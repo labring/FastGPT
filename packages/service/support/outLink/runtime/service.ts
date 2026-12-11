@@ -13,7 +13,7 @@ import type {
   WorkflowResponseItemType,
   WorkflowResponseType
 } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getErrResponse, getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrResponse, getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { getUsageSourceByPublishChannel } from '@fastgpt/global/support/wallet/usage/tools';
 import {
   getChatSourceByPublishChannel,
@@ -35,13 +35,14 @@ import {
   filterWorkflowQueryFiles,
   getWorkflowFileLimits
 } from '../../../core/workflow/utils/fileLimits';
-import { MongoChat } from '../../../core/chat/chatSchema';
-import { buildChatSourceQuery, type ChatSourceParams } from '../../../core/chat/source';
-import { MongoChatItem } from '../../../core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { ChatSourceParams } from '../../../core/chat/source';
 import { getRunningUserInfoByTmbId, getUserIdByTmbId } from '../../../support/user/team/utils';
 import { addOutLinkUsage } from '../../../support/outLink/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { authOutLinkLimit } from './auth';
 import { assertTeamFrequencyLimit, LimitTypeEnum } from '../../../common/api/frequencyLimit';
@@ -87,20 +88,55 @@ export const resetChat = ({
   chatId
 }: ChatSourceParams & { chatId: string }) => {
   const newChatId = getNanoid(26);
-  const chatSourceQuery = buildChatSourceQuery({ sourceType, sourceId });
+  const resolvedSourceId = String(sourceId);
+  const chatRepo = injectRepo(ChatRepoToken);
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  return mongoSessionRun(async (session) => {
-    await MongoChat.updateOne(
-      { ...chatSourceQuery, chatId },
-      { $set: { chatId: newChatId } },
-      { session }
-    );
-    await MongoChatItem.updateMany(
-      { ...chatSourceQuery, chatId },
-      { $set: { chatId: newChatId } },
-      { session }
-    );
-  });
+  return runInTransaction(
+    async (tx) => {
+      await chatRepo.reassignChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        fromChatId: chatId,
+        toChatId: newChatId,
+        tx
+      });
+      await chatItemRepo.reassignChatId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        fromChatId: chatId,
+        toChatId: newChatId,
+        tx
+      });
+    },
+    { repos: [ChatRepoToken, ChatItemRepoToken] }
+  );
+};
+
+const logResponderFailure = ({
+  message,
+  shareId,
+  chatId,
+  messageId,
+  error
+}: {
+  message: string;
+  shareId: string;
+  chatId: string;
+  messageId: string;
+  error: unknown;
+}) => {
+  const payload = {
+    shareId,
+    chatId,
+    messageId,
+    error: getErrResponse(error)
+  };
+  if (error instanceof UserError) {
+    logger.warn(message, payload);
+  } else {
+    logger.error(message, payload);
+  }
 };
 
 type RespondResult = { success: true } | { success: false; error: unknown };
@@ -293,11 +329,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       responseController.push({ type: 'done', content: RESET_CHAT_REPLY });
       const result = await responseController.result;
       if (!result.success) {
-        logger.error('Outlink reset responder failed', {
+        logResponderFailure({
+          message: 'Outlink reset responder failed',
           shareId: outLinkConfig.shareId,
           chatId,
           messageId,
-          error: getErrResponse(result.error)
+          error: result.error
         });
       }
       return { status: 'handled' };
@@ -312,10 +349,11 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
         limit: getMaxHistoryLimitFromNodes(nodes),
         field: `obj value`
       }),
-      MongoChat.findOne(
-        { ...buildChatSourceQuery(chatSource), chatId },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        sourceId: String(chatSource.sourceId),
+        chatId
+      })
     ]);
 
     // Ignore provider retries before consuming limits or starting platform output.
@@ -455,11 +493,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     // Wait for delivery so responder failures can be persisted with the final chat round.
     const respondResult = await responseController.result;
     if (!respondResult.success) {
-      logger.error('Outlink responder failed', {
+      logResponderFailure({
+        message: 'Outlink responder failed',
         shareId: outLinkConfig.shareId,
         chatId,
         messageId,
-        error: getErrResponse(respondResult.error)
+        error: respondResult.error
       });
     }
 
@@ -530,11 +569,12 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     }
     const result = await responseController.result;
     if (!result.success) {
-      logger.error('Outlink error responder failed', {
+      logResponderFailure({
+        message: 'Outlink error responder failed',
         shareId: outLinkConfig.shareId,
         chatId,
         messageId,
-        error: getErrResponse(result.error)
+        error: result.error
       });
     }
     return { status: 'handled' };

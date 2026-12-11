@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
 import {
@@ -80,14 +81,10 @@ async function handler(
     readableIdSet = new Set(readableIds);
   }
 
-  const collections = await MongoDatasetCollection.find(
-    {
-      teamId: dataset.teamId,
-      datasetId: dataset._id,
-      apiFileId: { $exists: true, $ne: null }
-    },
-    '_id name apiFileId apiFileParentId parentId type syncChildren metadata'
-  ).lean();
+  const collections = await injectRepo(DatasetCollectionRepoToken).listApiCollectionsForSyncState({
+    teamId: String(dataset.teamId),
+    datasetId: String(dataset._id)
+  });
 
   const legacySentinelIdSet = new Set(
     collections

@@ -4,8 +4,8 @@ import os from 'os';
 import { Types } from '@fastgpt/service/common/mongo';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
+import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import { pushChatLog } from '@fastgpt/service/core/chat/pushChatLog';
 import { serviceEnv } from '@fastgpt/service/env';
 
@@ -83,7 +83,7 @@ describe('pushChatLog 访问内网日志服务', () => {
     const chatId = 'push-chat-log-internal-chat';
     const teamId = String(new Types.ObjectId());
     const tmbId = String(new Types.ObjectId());
-    const [humanItem, aiItem] = await MongoChatItem.create([
+    const [humanItem, aiItem] = await insertChatItemDocs([
       {
         teamId,
         tmbId,
@@ -105,7 +105,7 @@ describe('pushChatLog 访问内网日志服务', () => {
         value: [{ text: { content: 'answer' } }]
       }
     ]);
-    await MongoChat.create({
+    await insertChatDoc({
       appId,
       chatId,
       teamId,

@@ -317,9 +317,20 @@ describe('wallet OpenAPI contracts', () => {
     expect(InvoiceSubmitBodySchema.shape.billIdList.parse(bills.map((bill) => bill._id))).toEqual([
       billId
     ]);
+
+    const fallbackBills = UnInvoiceListResponseSchema.parse([
+      {
+        _id: billId,
+        price: 9900,
+        type: 'futureBillType',
+        createTime: '2026-01-01T00:00:00.000Z',
+        orderId: 'invoice-order-future'
+      }
+    ]);
+    expect(fallbackBills[0].type).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('fills the legacy missing invoice contact phone with a placeholder', () => {
+  it('fills the legacy missing invoice contact phone with a placeholder and degrades unknown numeric status to undefined', () => {
     const response = InvoiceRecordsResponseSchema.parse({
       list: [
         {
@@ -333,12 +344,26 @@ describe('wallet OpenAPI contracts', () => {
           unifiedCreditCode: '91110000MA1234567X',
           needSpecialInvoice: false,
           emailAddress: 'billing@example.com'
+        },
+        {
+          _id: '68ad85a7463006c963799a04',
+          teamId: '68ad85a7463006c963799a02',
+          amount: 9900,
+          status: 99,
+          createTime: '2026-01-01T00:00:00.000Z',
+          billIdList: ['68ad85a7463006c963799a03'],
+          teamName: 'Example Team',
+          unifiedCreditCode: '91110000MA1234567X',
+          needSpecialInvoice: false,
+          emailAddress: 'billing@example.com'
         }
       ],
-      total: 1
+      total: 2
     });
 
     expect(response.list[0].contactPhone).toBe('-');
+    expect(response.list[0].status).toBe(InvoiceStatusEnum.submitted);
+    expect(response.list[1].status).toBeUndefined();
   });
 
   it('normalizes empty, null or whitespace invoice contact phone in team header to undefined', () => {

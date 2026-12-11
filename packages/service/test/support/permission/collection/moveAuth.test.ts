@@ -10,8 +10,9 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   authDatasetCollectionMove,
   authDatasetCollectionMoves
@@ -61,27 +62,38 @@ const fixture = async (enabled = true) => {
     });
   };
   await grant(datasetId, WriteRoleVal, PerResourceTypeEnum.dataset);
-  const source = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'source',
-    type: DatasetCollectionTypeEnum.folder
+  const [source, target] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'source',
+        nameSortKey: buildDatasetCollectionNameSortKey('source'),
+        type: DatasetCollectionTypeEnum.folder
+      },
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'target',
+        nameSortKey: buildDatasetCollectionNameSortKey('target'),
+        type: DatasetCollectionTypeEnum.folder
+      }
+    ]
   });
-  const target = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'target',
-    type: DatasetCollectionTypeEnum.folder
-  });
-  const file = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'file',
-    type: DatasetCollectionTypeEnum.apiFile,
-    parentId: source._id
+  const [file] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.apiFile,
+        parentId: source._id
+      }
+    ]
   });
   for (const parent of [source, target]) await grant(String(parent._id), ManageRoleVal);
   await grant(String(file._id), ReadRoleVal);
@@ -98,16 +110,20 @@ afterEach(() => {
 describe('authDatasetCollectionMoves', () => {
   it('2001 次移动只解析一次身份，父级与 ACL 按唯一 ID 分批，单条返回完整源节点', async () => {
     const { auth, move, teamId, datasetId, source, target, owner, actor } = await fixture();
-    const files = await MongoDatasetCollection.insertMany(
-      Array.from({ length: 2001 }, (_, i) => ({
-        teamId,
-        datasetId,
-        tmbId: owner.tmbId,
-        name: `file-${i}`,
-        type: DatasetCollectionTypeEnum.apiFile,
-        parentId: source._id
-      }))
-    );
+    const files = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: Array.from({ length: 2001 }, (_, i) => {
+        const name = `file-${i}`;
+        return {
+          teamId,
+          datasetId,
+          tmbId: String(owner.tmbId),
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type: DatasetCollectionTypeEnum.apiFile,
+          parentId: source._id
+        };
+      })
+    });
     await insertResourcePermissionDocs(
       files.map((file) => ({
         teamId,
@@ -117,7 +133,13 @@ describe('authDatasetCollectionMoves', () => {
         permission: ReadRoleVal
       }))
     );
-    const finds = vi.spyOn(MongoDatasetCollection, 'find');
+    const datasetCollectionModel =
+      connectionMongo.models['dataset_collections'] ??
+      connectionMongo.connection.models['dataset_collections'];
+    if (!datasetCollectionModel) {
+      throw new Error('Expected dataset_collections model to be registered');
+    }
+    const finds = vi.spyOn(datasetCollectionModel, 'find');
     const resourcePermissionModel = connectionMongo.connection.models['resource_permissions'];
     if (!resourcePermissionModel) {
       throw new Error('Expected resource_permissions model to be registered');
@@ -138,6 +160,9 @@ describe('authDatasetCollectionMoves', () => {
         throw new Error(`Expected query with ${field} filter`);
       }
       const idFilter = Reflect.get(query, field);
+      if (idFilter instanceof Types.ObjectId || typeof idFilter === 'string') {
+        return [idFilter];
+      }
       if (
         typeof idFilter !== 'object' ||
         idFilter === null ||
@@ -226,7 +251,10 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('Collection owner 仍受知识库 read 门槛约束', async () => {
     const { auth, move, file, actor, datasetId, grant } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { tmbId: actor.tmbId });
+    await injectRepo(DatasetCollectionRepoToken).transferOwnerById({
+      id: file._id,
+      toTmbId: String(actor.tmbId)
+    });
     await grant(datasetId, 0, PerResourceTypeEnum.dataset);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
       DatasetErrEnum.unAuthDataset
@@ -260,7 +288,10 @@ describe('authDatasetCollectionMoves', () => {
   it('关闭态仍允许集合 owner 写入，其余成员只有 read 无法移动', async () => {
     const { auth, move, datasetId, actor, file, grant } = await fixture(false);
     await grant(datasetId, ReadRoleVal, PerResourceTypeEnum.dataset);
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { tmbId: actor.tmbId });
+    await injectRepo(DatasetCollectionRepoToken).transferOwnerById({
+      id: file._id,
+      toTmbId: String(actor.tmbId)
+    });
     await expect(
       authDatasetCollectionMoves({
         ...auth,
@@ -275,7 +306,10 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('启用态集合 owner 无需读取自己的 ACL，新建目录目标沿用创建授权', async () => {
     const { auth, move, actor, file, source, datasetId } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { tmbId: actor.tmbId });
+    await injectRepo(DatasetCollectionRepoToken).transferOwnerById({
+      id: file._id,
+      toTmbId: String(actor.tmbId)
+    });
     await deleteResourcePermissionDocs({ resourceId: String(file._id) });
     const plannedId = String(new Types.ObjectId());
     await expect(
@@ -300,7 +334,12 @@ describe('authDatasetCollectionMoves', () => {
       }
     });
     // 全部由当前用户创建；源目录 manage、文件 read、目标目录只有 read
-    await MongoDatasetCollection.updateMany({ datasetId }, { tmbId: actor.tmbId });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateMany(
+        { datasetId: new Types.ObjectId(datasetId) },
+        { $set: { tmbId: new Types.ObjectId(actor.tmbId) } }
+      );
     await grant(String(source._id), ManageRoleVal);
     await grant(String(file._id), ReadRoleVal);
     await grant(String(target._id), ReadRoleVal);
@@ -345,7 +384,9 @@ describe('authDatasetCollectionMoves', () => {
   it.each(['source-root', 'target-root'])('根级移动 %s 仍要求团队创建权限', async (mode) => {
     const { auth, move, file, owner } = await fixture();
     if (mode === 'source-root')
-      await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { parentId: null } });
     const selectedMove = {
       ...move,
       targetParentId: mode === 'target-root' ? null : move.targetParentId
@@ -359,7 +400,9 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('根级集合移动要求对集合自身具备 manage 权限（开启态）', async () => {
     const { auth, move, file, grant } = await fixture();
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { parentId: null } });
     await grant(null, TeamDatasetCreatePermissionVal, PerResourceTypeEnum.team);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
       DatasetErrEnum.unAuthDatasetCollection
@@ -373,8 +416,13 @@ describe('authDatasetCollectionMoves', () => {
   });
   it('根级集合移动要求对集合自身具备 manage 权限（关闭态）', async () => {
     const { auth, move, file, target, actor, datasetId, grant } = await fixture(false);
-    await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
-    await MongoDatasetCollection.updateOne({ _id: target._id }, { tmbId: actor.tmbId });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(file._id) }, { $set: { parentId: null } });
+    await injectRepo(DatasetCollectionRepoToken).transferOwnerById({
+      id: target._id,
+      toTmbId: String(actor.tmbId)
+    });
     await grant(null, TeamDatasetCreatePermissionVal, PerResourceTypeEnum.team);
     await grant(datasetId, ReadRoleVal, PerResourceTypeEnum.dataset);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
@@ -420,10 +468,12 @@ describe('authDatasetCollectionMoves', () => {
   });
   it.each(['dataset', 'team'])('拒绝损坏的 %s 归属，即使用户是 owner', async (field) => {
     const { auth, move, target, owner } = await fixture();
-    await MongoDatasetCollection.updateOne(
-      { _id: target._id },
-      { [field === 'dataset' ? 'datasetId' : 'teamId']: new Types.ObjectId() }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(target._id) },
+        { $set: { [field === 'dataset' ? 'datasetId' : 'teamId']: new Types.ObjectId() } }
+      );
     await expect(
       authDatasetCollectionMoves({ ...auth, req: { auth: owner } as any, moves: [move] })
     ).rejects.toBe(DatasetErrEnum.unAuthDatasetCollection);
@@ -449,7 +499,7 @@ describe('authDatasetCollectionMoves', () => {
         moves: [{ ...move, collectionId: String(new Types.ObjectId()) }]
       })
     ).rejects.toBe(DatasetErrEnum.unExist);
-    await MongoDatasetCollection.deleteOne({ _id: target._id });
+    await injectRepo(DatasetCollectionRepoToken).deleteByIds({ collectionIds: [target._id] });
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
       DatasetErrEnum.unExist
     );

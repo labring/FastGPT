@@ -18,7 +18,8 @@
     "milvus-etcd": "v3.5.5",
     "milvus-standalone": "v2.6.22",
     "oceanbase": "4.3.5-lts",
-    "seekdb": "1.0.1.0-100000392025122619"
+    "seekdb": "1.0.1.0-100000392025122619",
+    "opengauss": "7.0.0-RC3.B025"
   },
   "images": {
     "cn": {
@@ -36,11 +37,12 @@
       "mongo": "docker.m.daocloud.io/library/mongo",
       "redis": "registry.cn-hangzhou.aliyuncs.com/fastgpt/redis",
       "rustfs": "ghcr.dockerproxy.net/rustfs/rustfs",
-      "pg": "docker.m.daocloud.io/pgvector/pgvector",
+      "pg": "ghcr.dockerproxy.net/labring/fastgpt-pg",
       "milvus-etcd": "quay.io/coreos/etcd",
-      "milvus-standalone": "milvusdb/milvus",
+      "milvus-standalone": "ghcr.dockerproxy.net/labring/milvus",
       "oceanbase": "ghcr.dockerproxy.net/oceanbase/oceanbase-ce",
-      "seekdb": "ghcr.dockerproxy.net/oceanbase/seekdb"
+      "seekdb": "ghcr.dockerproxy.net/oceanbase/seekdb",
+      "opengauss": "quay.io/opengauss/opengauss-server"
     },
     "global": {
       "fastgpt": "ghcr.io/labring/fastgpt",
@@ -53,15 +55,16 @@
       "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
       "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
       "aiproxy": "ghcr.io/labring/aiproxy",
-      "aiproxy-pg": "postgres",
-      "mongo": "mongo",
-      "redis": "redis",
+      "aiproxy-pg": "public.ecr.aws/docker/library/postgres",
+      "mongo": "public.ecr.aws/docker/library/mongo",
+      "redis": "public.ecr.aws/docker/library/redis",
       "rustfs": "ghcr.io/rustfs/rustfs",
-      "pg": "pgvector/pgvector",
+      "pg": "ghcr.io/labring/fastgpt-pg",
       "milvus-etcd": "quay.io/coreos/etcd",
-      "milvus-standalone": "milvusdb/milvus",
+      "milvus-standalone": "ghcr.io/labring/milvus",
       "oceanbase": "ghcr.io/oceanbase/oceanbase-ce",
-      "seekdb": "ghcr.io/oceanbase/seekdb"
+      "seekdb": "ghcr.io/oceanbase/seekdb",
+      "opengauss": "quay.io/opengauss/opengauss-server"
     }
   },
   "dataDirs": {

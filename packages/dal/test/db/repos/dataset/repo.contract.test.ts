@@ -575,6 +575,174 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       await repo.lockCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
     ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
 
+    // 历史无类型 Object 存量兼容：apiDatasetServer 含 null 子字段/半截子配置、空 websiteConfig 或废弃顶层字段脏值时，
+    // 读路径必须宽容归一化，避免 findById 500 或 list/ACL 传播静默跳行；顶层非对象脏值仍必须 Fail-Fast。
+    const legacyNullServerParentId = createEntityId();
+    const legacyNullServerDocId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyNullServerDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: new Types.ObjectId(legacyNullServerParentId),
+        type: DatasetTypeEnum.apiDataset,
+        name: 'Legacy Null Subfields KB',
+        websiteConfig: {},
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'legacy-api.example.com', authorization: null, basePath: null },
+          feishuServer: null,
+          yuqueServer: { broken: true },
+          dingtalkServer: {
+            appKey: 'dk-key',
+            userId: 'dk-user',
+            appSecret: null,
+            workspaceName: null
+          },
+          permissionSync: true
+        },
+        apiServer: { malformed: 123 },
+        feishuServer: {},
+        deleteTime: null
+      }
+    });
+    const loadedLegacyServer = await repo.findById({ id: legacyNullServerDocId, teamId });
+    expect(loadedLegacyServer?.websiteConfig).toBeUndefined();
+    expect(loadedLegacyServer?.apiServer).toBeUndefined();
+    expect(loadedLegacyServer?.feishuServer).toBeUndefined();
+    expect(loadedLegacyServer?.apiDatasetServer).toEqual({
+      apiServer: { baseUrl: 'https://legacy-api.example.com' },
+      dingtalkServer: { appKey: 'dk-key', userId: 'dk-user' },
+      permissionSync: true
+    });
+    expect(
+      await repo.listCollectionPermissionStatesByParents({
+        teamId,
+        parentIds: [legacyNullServerParentId]
+      })
+    ).toContainEqual(
+      expect.objectContaining({
+        _id: legacyNullServerDocId,
+        apiDatasetServer: { permissionSync: true }
+      })
+    );
+    await expect(repo.findById({ id: corruptedApiDocId, teamId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    // 权限级联与托管标志查询仅消费 permissionSync：目录上残留非对象 apiDatasetServer 不阻断遍历，完整读仍保持严格
+    const dirtyServerParentId = createEntityId();
+    const dirtyServerFolderId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyServerFolderId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: new Types.ObjectId(dirtyServerParentId),
+        type: DatasetTypeEnum.folder,
+        name: 'Legacy Corrupted ApiServer Folder',
+        inheritPermission: true,
+        apiDatasetServer: 'corrupted-non-object-server',
+        deleteTime: null
+      }
+    });
+    const dirtyFolderPermStates = await repo.listCollectionPermissionStatesByParents({
+      teamId,
+      parentIds: [dirtyServerParentId]
+    });
+    expect(dirtyFolderPermStates).toEqual([
+      {
+        _id: dirtyServerFolderId,
+        parentId: dirtyServerParentId,
+        type: DatasetTypeEnum.folder,
+        inheritPermission: true
+      }
+    ]);
+    expect(dirtyFolderPermStates[0]?.apiDatasetServer).toBeUndefined();
+    const dirtyFolderTypeState = await repo.findTypeAndApiServer({
+      datasetId: dirtyServerFolderId,
+      teamId
+    });
+    expect(dirtyFolderTypeState).toEqual({
+      _id: dirtyServerFolderId,
+      type: DatasetTypeEnum.folder
+    });
+    expect(dirtyFolderTypeState?.apiDatasetServer).toBeUndefined();
+    await expect(repo.findById({ id: dirtyServerFolderId, teamId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    // 成员交接列表保留严格资源身份校验，同时兼容历史缺失 name 的旧目录（展示名归一为空串）
+    const namelessTransferOwnerId = createEntityId();
+    const namelessTransferFolderId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(namelessTransferFolderId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(namelessTransferOwnerId),
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        deleteTime: null
+      }
+    });
+    expect(await repo.listTransferItemsByOwner({ teamId, tmbId: namelessTransferOwnerId })).toEqual(
+      [
+        {
+          _id: namelessTransferFolderId,
+          name: '',
+          type: DatasetTypeEnum.folder,
+          deleteTime: null
+        }
+      ]
+    );
+
+    // 删库/权限传播/成员交接关键列表遇到结构损坏行必须 Fail-Fast，不能静默跳行导致漏删或漏同步
+    const strictTeamId = createEntityId();
+    const strictOwnerId = createEntityId();
+    const strictParentId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(strictTeamId),
+        tmbId: new Types.ObjectId(strictOwnerId),
+        parentId: new Types.ObjectId(strictParentId),
+        type: 'unknown-corrupted-type',
+        name: 'Corrupted Child',
+        inheritPermission: 'not-a-boolean',
+        deleteTime: null
+      }
+    });
+    await expect(
+      repo.listDirectTreeChildren({ teamId: strictTeamId, parentIds: [strictParentId] })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    await expect(
+      repo.listCollectionPermissionStatesByParents({
+        teamId: strictTeamId,
+        parentIds: [strictParentId]
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    await expect(
+      repo.listTransferItemsByOwner({ teamId: strictTeamId, tmbId: strictOwnerId })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    const corruptedParentTeamId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(corruptedParentTeamId),
+        tmbId: new Types.ObjectId(strictOwnerId),
+        parentId: 'invalid-parent-id',
+        type: DatasetTypeEnum.dataset,
+        name: 'Corrupted Parent'
+      }
+    });
+    await expect(
+      repo.listIdParentsByTeam({ teamId: corruptedParentTeamId })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
     // 目录窄投影隔离：缺失 name 的旧目录仍能进入 listFolderHierarchyNodes；损坏 ancestorIds 的旧目录仍能进入 findFolderPathNodeById
     const namelessFolderId = createEntityId();
     const dirtyAncestorFolderId = createEntityId();
@@ -765,16 +933,6 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         view: 'deleteCleanup'
       })
     ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-
-    // 迁移分批扫描保留缺失 teamId
-    const latestId = await repo.findLatestActiveNonFolderId();
-    expect(latestId).not.toBeNull();
-    const migrationRows = await repo.listActiveNonFolderMigrationBatch({
-      endId: latestId!,
-      limit: 20
-    });
-    const missingTeamRow = migrationRows.find((row) => row._id === missingTeamIdDocId);
-    expect(missingTeamRow).toEqual({ _id: missingTeamIdDocId, teamId: undefined });
 
     await expect(repo.findById({ id: corruptedApiDocId, teamId })).rejects.toBeInstanceOf(
       DbRecordCorruptedError

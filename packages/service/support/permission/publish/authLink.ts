@@ -33,7 +33,7 @@ export async function authOutLinkCrud({
 }): Promise<
   AuthResponseType & {
     app: AppWithPermissionType;
-    outLink: Omit<OutLinkDTO, 'type'> & { type: PublishChannelEnum };
+    outLink: OutLinkDTO;
   }
 > {
   const result = await parseHeaderCert(props);
@@ -52,11 +52,6 @@ export async function authOutLinkCrud({
       return Promise.reject(OutLinkErrEnum.unAuthLink);
     }
 
-    // 鉴权边界对未知历史渠道类型 fail-closed，收窄为已注册 PublishChannelEnum 后再交给上层业务处理。
-    if (outLink.type === UNKNOWN_ENUM_VALUE) {
-      return Promise.reject(OutLinkErrEnum.linkUnInvalid);
-    }
-
     const { app } = await authAppByTmbId({
       tmbId,
       appId: outLink.appId,
@@ -66,10 +61,7 @@ export async function authOutLinkCrud({
     });
 
     return {
-      outLink: {
-        ...outLink,
-        type: outLink.type
-      },
+      outLink,
       app
     };
   })();

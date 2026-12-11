@@ -317,22 +317,6 @@ export type CreateSandboxProvisioningWriteInput = z.input<
   typeof CreateSandboxProvisioningWriteSchema
 >;
 
-/** 幂等写入 `archived` 迁移记录的写契约（支持保留 4.17.x 原始 `_id` 与时间戳）。 */
-export const CreateSandboxArchivedWriteSchema = z.object({
-  _id: EntityIdStringSchema.optional(),
-  sandboxId: z.string().min(1),
-  sourceType: SandboxSourceTypeSchema,
-  sourceId: z.string().min(1),
-  userId: z.string().min(1),
-  teamId: z.string().min(1).optional(),
-  createdAt: PersistedDateSchema.optional(),
-  lastActiveAt: PersistedDateSchema.optional(),
-  limit: SandboxLimitSchema.optional(),
-  versionId: z.string().min(1).optional(),
-  archive: SandboxArchiveInfoWriteSchema
-});
-export type CreateSandboxArchivedWriteInput = z.input<typeof CreateSandboxArchivedWriteSchema>;
-
 export type SandboxArchiveCandidateStatus = 'stopped' | 'running';
 
 /** 归档候选窄投影读模型（供 keyset 分批扫盘，避免拉取大字段）。 */
@@ -507,11 +491,6 @@ export type SandboxInstanceRepository = {
     params: { data: CreateSandboxProvisioningWriteInput } & DbWriteOptions
   ): Promise<{ instance: SandboxInstanceDTO | null; created: boolean }>;
 
-  /** 幂等插入 `archived` 迁移记录（若按唯一键已存在则返回 `false`，不覆盖在线记录）。 */
-  insertArchivedIfAbsent(
-    params: { data: CreateSandboxArchivedWriteInput } & DbWriteOptions
-  ): Promise<boolean>;
-
   /** 原子抢占一条记录进入过渡态，并生成本轮操作唯一 fencing token。 */
   claimOperation(
     params: ClaimSandboxOperationInput & DbWriteOptions
@@ -608,11 +587,6 @@ export type SandboxInstanceRepository = {
       userId?: string;
     } & DbReadOptions
   ): Promise<SandboxInstanceDTO[]>;
-
-  /** 按逻辑 `sandboxId` 或 `(sourceType, sourceId, userId)` 查找目标 v3 实例（供 4180 清理校验使用）。 */
-  findBySandboxIdOrSource(
-    params: { sandboxId: string; source?: SandboxSourceIdentity } & DbReadOptions
-  ): Promise<SandboxInstanceDTO | null>;
 
   /** 窄投影 `{ _id: 1 }` 判断 `sandboxId` 或 `(sourceType, sourceId, userId)` 是否已迁入 v3。 */
   existsBySandboxIdOrSource(

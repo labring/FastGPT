@@ -16,7 +16,7 @@ sources:
   - "packages/global/core/dataset/type.ts"
   - "packages/global/core/dataset/data/constants.ts"
   - "packages/service/core/dataset/model.ts"
-  - "packages/service/core/dataset/data/schema.ts"
+  - "packages/dal/db/repos/datasetData/mongo/schema.ts"
   - "packages/service/core/dataset/collection/schema.ts"
   - "packages/service/core/dataset/training/orchestration.ts"
   - "packages/service/core/dataset/training/qaService.ts"

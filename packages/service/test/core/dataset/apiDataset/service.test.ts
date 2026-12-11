@@ -6,7 +6,8 @@ const {
   mockCreateApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
   mockBulkMoveCollectionsParent,
-  mockCollectionFind,
+  mockListApiCollectionsForImport,
+  mockFindExistingIdsByApiFileIds,
   mockUpdateSyncScope,
   mockReEnableSyncFolders,
   mockReEnableAllPausedApiFolders,
@@ -20,7 +21,8 @@ const {
   mockCreateApiFileCollectionsBatch: vi.fn(),
   mockBulkInsertFolderCollections: vi.fn(),
   mockBulkMoveCollectionsParent: vi.fn(),
-  mockCollectionFind: vi.fn(),
+  mockListApiCollectionsForImport: vi.fn(),
+  mockFindExistingIdsByApiFileIds: vi.fn(),
   mockUpdateSyncScope: vi.fn(),
   mockReEnableSyncFolders: vi.fn(),
   mockReEnableAllPausedApiFolders: vi.fn(),
@@ -38,24 +40,27 @@ vi.mock('@fastgpt/dal/db/transaction', () => ({
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  return {
-    ...actual,
-    injectRepo: (token: { name: string }) => {
-      if (token.name === 'DatasetRepository') {
-        return {
-          updateSyncScope: mockUpdateSyncScope
-        };
-      }
-      if (token.name === 'DatasetCollectionApiSyncRepository') {
-        return {
-          reEnableSyncFolders: mockReEnableSyncFolders,
-          reEnableAllPausedApiFolders: mockReEnableAllPausedApiFolders
-        };
-      }
-      return actual.injectRepo(token as any);
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const withDataset = createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: {
+      updateSyncScope: mockUpdateSyncScope
     }
-  };
+  });
+  return createDalRepoContainerMock({
+    actual: withDataset,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: {
+      listApiCollectionsForImport: mockListApiCollectionsForImport,
+      findExistingIdsByApiFileIds: mockFindExistingIdsByApiFileIds,
+      reEnableSyncFolders: mockReEnableSyncFolders,
+      reEnableAllPausedApiFolders: mockReEnableAllPausedApiFolders
+    }
+  });
 });
 
 vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
@@ -65,10 +70,6 @@ vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
 vi.mock('@fastgpt/service/common/logger', () => ({
   LogCategories: { MODULE: { DATASET: 'dataset' } },
   getLogger: () => ({ info: vi.fn(), warn: mockLoggerWarn, error: mockLoggerError })
-}));
-
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  MongoDatasetCollection: { find: mockCollectionFind }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
@@ -162,7 +163,8 @@ const correctionUpdates = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   mockListFiles.mockResolvedValue([]);
-  mockCollectionFind.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
+  mockListApiCollectionsForImport.mockResolvedValue([]);
+  mockFindExistingIdsByApiFileIds.mockResolvedValue([]);
   mockBulkInsertFolderCollections.mockImplementation(async ({ docs }: any) => ({
     successApiFileIds: docs.map((d: any) => d.apiFileId),
     failedApiFileIds: []
@@ -256,13 +258,9 @@ describe('createApiDatasetCollection', () => {
       l2: [apiFile('l3', 'folder', true)],
       l3: [apiFile('l4', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi
-        .fn()
-        .mockResolvedValue([
-          { _id: localId('existing-l2-id'), apiFileId: 'l2', apiFileParentId: null, parentId: null }
-        ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: localId('existing-l2-id'), apiFileId: 'l2', apiFileParentId: null, parentId: null }
+    ]);
 
     await call({ apiFiles: [apiFile('l1', 'folder', true)], parentId: 'KB_ROOT' });
 
@@ -286,12 +284,10 @@ describe('createApiDatasetCollection', () => {
       b: [apiFile('c', 'folder', true)],
       c: [apiFile('d', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        { _id: localId('C'), apiFileId: 'c', apiFileParentId: null, parentId: null },
-        { _id: localId('D'), apiFileId: 'd', apiFileParentId: 'c', parentId: localId('C') }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: localId('C'), apiFileId: 'c', apiFileParentId: null, parentId: null },
+      { _id: localId('D'), apiFileId: 'd', apiFileParentId: 'c', parentId: localId('C') }
+    ]);
 
     await call({ apiFiles: [apiFile('b', 'folder', true)] });
 
@@ -332,29 +328,27 @@ describe('createApiDatasetCollection', () => {
       l2: [apiFile('l3', 'folder', true)],
       l3: [apiFile('l4', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        { _id: localId('OID_L1'), apiFileId: 'l1', apiFileParentId: null, parentId: null },
-        {
-          _id: localId('OID_L2'),
-          apiFileId: 'l2',
-          apiFileParentId: 'l1',
-          parentId: localId('OID_L1')
-        },
-        {
-          _id: localId('OID_L3'),
-          apiFileId: 'l3',
-          apiFileParentId: 'l2',
-          parentId: localId('OID_L2')
-        },
-        {
-          _id: localId('OID_L4'),
-          apiFileId: 'l4',
-          apiFileParentId: 'l3',
-          parentId: localId('OID_L3')
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: localId('OID_L1'), apiFileId: 'l1', apiFileParentId: null, parentId: null },
+      {
+        _id: localId('OID_L2'),
+        apiFileId: 'l2',
+        apiFileParentId: 'l1',
+        parentId: localId('OID_L1')
+      },
+      {
+        _id: localId('OID_L3'),
+        apiFileId: 'l3',
+        apiFileParentId: 'l2',
+        parentId: localId('OID_L2')
+      },
+      {
+        _id: localId('OID_L4'),
+        apiFileId: 'l4',
+        apiFileParentId: 'l3',
+        parentId: localId('OID_L3')
+      }
+    ]);
 
     const result = await call({ apiFiles: [apiFile('l1', 'folder', true)] });
 
@@ -411,13 +405,9 @@ describe('createApiDatasetCollection', () => {
 
   it('ACL 层级迁移抛错时中止导入，不继续创建新文件', async () => {
     setServerTree({ p: [apiFile('old', 'file'), apiFile('new', 'file')] });
-    mockCollectionFind.mockReturnValue({
-      lean: vi
-        .fn()
-        .mockResolvedValue([
-          { _id: localId('old'), apiFileId: 'old', type: 'apiFile', parentId: null }
-        ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: localId('old'), apiFileId: 'old', type: 'apiFile', parentId: null }
+    ]);
     const error = new Error('Bulk move collection parent failed');
     mockBulkMoveCollectionsParent.mockRejectedValueOnce(error);
     await expect(call({ apiFiles: [apiFile('p', 'folder', true)] })).rejects.toBe(error);
@@ -474,18 +464,16 @@ describe('createApiDatasetCollection', () => {
   it.each(['self', 'descendant'])('V1 重复导入在任何写入前拒绝目录环：%s', async (mode) => {
     const parent = localId('parent');
     const child = localId('child');
-    mockCollectionFind.mockReturnValue({
-      lean: async () => [
-        { _id: parent, apiFileId: 'parent', type: 'folder', parentId: null },
-        {
-          _id: child,
-          apiFileId: 'child',
-          type: 'folder',
-          parentId: parent,
-          apiFileParentId: 'parent'
-        }
-      ]
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: parent, apiFileId: 'parent', type: 'folder', parentId: null },
+      {
+        _id: child,
+        apiFileId: 'child',
+        type: 'folder',
+        parentId: parent,
+        apiFileParentId: 'parent'
+      }
+    ]);
     setServerTree({ parent: [apiFile('child', 'folder')] });
     await expect(
       call({
@@ -561,22 +549,20 @@ describe('createApiDatasetCollection', () => {
       q: [apiFile('ex-q', 'file')],
       n: [apiFile('ex-n', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: localId('EXQ'),
-          apiFileId: 'ex-q',
-          apiFileParentId: 'q',
-          parentId: localId('STALE')
-        },
-        {
-          _id: localId('EXN'),
-          apiFileId: 'ex-n',
-          apiFileParentId: null,
-          parentId: localId('STALE')
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: localId('EXQ'),
+        apiFileId: 'ex-q',
+        apiFileParentId: 'q',
+        parentId: localId('STALE')
+      },
+      {
+        _id: localId('EXN'),
+        apiFileId: 'ex-n',
+        apiFileParentId: null,
+        parentId: localId('STALE')
+      }
+    ]);
     // 同层 folder 批：n 落库、q 失败
     mockBulkInsertFolderCollections.mockImplementation(async ({ docs }: any) => {
       const ids = docs.map((doc: any) => doc.apiFileId);
@@ -607,16 +593,14 @@ describe('createApiDatasetCollection', () => {
     setServerTree({
       p: [...fileIds.map((id) => apiFile(id, 'file')), apiFile('new-file', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(
-        fileIds.map((apiFileId, i) => ({
-          _id: localId(`EX${i}`),
-          apiFileId,
-          apiFileParentId: 'p',
-          parentId: localId('STALE')
-        }))
-      )
-    });
+    mockListApiCollectionsForImport.mockResolvedValue(
+      fileIds.map((apiFileId, i) => ({
+        _id: localId(`EX${i}`),
+        apiFileId,
+        apiFileParentId: 'p',
+        parentId: localId('STALE')
+      }))
+    );
     mockBulkMoveCollectionsParent.mockImplementation(async ({ items }: any) => ({
       successIds: [],
       failedIds: items.map((u: any) => u._id),
@@ -778,16 +762,14 @@ describe('createApiDatasetCollection', () => {
   });
 
   it('dataset.syncAll 已为 true 但存在暂停目录时，整库导入仍校验 enableDatasetSyncAll 并在同一事务恢复', async () => {
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: new Types.ObjectId(),
-          apiFileId: 'paused-dir',
-          type: 'folder',
-          syncChildren: false
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: String(new Types.ObjectId()),
+        apiFileId: 'paused-dir',
+        type: 'folder',
+        syncChildren: false
+      }
+    ]);
     mockListFiles.mockResolvedValueOnce([apiFile('other-file', 'file', false, 'Other File')]);
     const authorizeChanges = vi.fn().mockResolvedValue(undefined);
 
@@ -856,24 +838,22 @@ describe('createApiDatasetCollection', () => {
     setServerTree({
       'paused-dir': [apiFile('existing-file', 'file'), apiFile('missing-file', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: localId('PAUSED'),
-          apiFileId: 'paused-dir',
-          type: 'folder',
-          parentId: null,
-          syncChildren: false
-        },
-        {
-          _id: localId('EXISTING'),
-          apiFileId: 'existing-file',
-          type: 'apiFile',
-          parentId: localId('PAUSED'),
-          apiFileParentId: 'paused-dir'
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: localId('PAUSED'),
+        apiFileId: 'paused-dir',
+        type: 'folder',
+        parentId: null,
+        syncChildren: false
+      },
+      {
+        _id: localId('EXISTING'),
+        apiFileId: 'existing-file',
+        type: 'apiFile',
+        parentId: localId('PAUSED'),
+        apiFileParentId: 'paused-dir'
+      }
+    ]);
     const authorizeChanges = vi.fn();
 
     await call({
@@ -904,24 +884,22 @@ describe('createApiDatasetCollection', () => {
     setServerTree({
       'doc-1': [apiFile('child-1', 'file')]
     });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: localId('DOC_DIR'),
-          apiFileId: 'doc-1#dir',
-          type: 'folder',
-          parentId: null,
-          syncChildren: false
-        },
-        {
-          _id: localId('DOC_BODY'),
-          apiFileId: 'doc-1',
-          type: 'apiFile',
-          parentId: localId('DOC_DIR'),
-          apiFileParentId: 'doc-1'
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: localId('DOC_DIR'),
+        apiFileId: 'doc-1#dir',
+        type: 'folder',
+        parentId: null,
+        syncChildren: false
+      },
+      {
+        _id: localId('DOC_BODY'),
+        apiFileId: 'doc-1',
+        type: 'apiFile',
+        parentId: localId('DOC_DIR'),
+        apiFileParentId: 'doc-1'
+      }
+    ]);
     const authorizeChanges = vi.fn();
 
     await call({
@@ -1008,18 +986,16 @@ describe('createApiDatasetCollection', () => {
 
   it('V1 显式目标父级同时用于新增文件、目录和旧记录校正', async () => {
     const targetParentId = localId('target');
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        { _id: targetParentId, type: 'folder', parentId: null },
-        { _id: localId('existing'), apiFileId: 'old', type: 'apiFile', parentId: null },
-        {
-          _id: localId('unchanged'),
-          apiFileId: 'unchanged',
-          type: 'apiFile',
-          parentId: targetParentId
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      { _id: targetParentId, type: 'folder', parentId: null },
+      { _id: localId('existing'), apiFileId: 'old', type: 'apiFile', parentId: null },
+      {
+        _id: localId('unchanged'),
+        apiFileId: 'unchanged',
+        type: 'apiFile',
+        parentId: targetParentId
+      }
+    ]);
     await call({
       apiFiles: [
         apiFile('new', 'file'),
@@ -1043,16 +1019,14 @@ describe('createApiDatasetCollection', () => {
 
   it('已有同 apiFileId 的正文记录不能被复用为派生目录', async () => {
     setServerTree({ doc: [apiFile('child', 'file')] });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: localId('REAL_FILE'),
-          apiFileId: 'doc#dir',
-          type: 'apiFile',
-          parentId: null
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: localId('REAL_FILE'),
+        apiFileId: 'doc#dir',
+        type: 'apiFile',
+        parentId: null
+      }
+    ]);
 
     await expect(call({ apiFiles: [apiFile('doc', 'file', true)] })).rejects.toThrow(
       'Api file record type conflicts with existing collection: apiFileId=doc#dir'
@@ -1063,16 +1037,14 @@ describe('createApiDatasetCollection', () => {
 
   it('当 matchedCount 小于 corrections 数量时触发未完全命中警告', async () => {
     setServerTree({ root: [apiFile('doc', 'file')] });
-    mockCollectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: localId('DOC_1'),
-          apiFileId: 'doc',
-          parentId: localId('OLD'),
-          apiFileParentId: 'other'
-        }
-      ])
-    });
+    mockListApiCollectionsForImport.mockResolvedValue([
+      {
+        _id: localId('DOC_1'),
+        apiFileId: 'doc',
+        parentId: localId('OLD'),
+        apiFileParentId: 'other'
+      }
+    ]);
     mockBulkMoveCollectionsParent.mockResolvedValueOnce({
       successIds: [localId('DOC_1')],
       failedIds: [],
@@ -1087,21 +1059,23 @@ describe('createApiDatasetCollection', () => {
   });
 
   describe('外部权限同步入队', () => {
-    /** 本地快照查询不带 apiFileId 过滤；根节点查询按 apiFileId 过滤，用一个实现分流。 */
-    const setFindByRootQuery = (localRows: any[], rootRows: any[]) =>
-      mockCollectionFind.mockImplementation((filter: any) => ({
-        lean: vi.fn().mockResolvedValue(filter.apiFileId ? rootRows : localRows)
-      }));
+    /** 本地快照查询与根节点查询分别路由到独立仓储方法。 */
+    const setFindByRootQuery = (localRows: unknown[], rootIds: string[]) => {
+      mockListApiCollectionsForImport.mockResolvedValue(localRows);
+      mockFindExistingIdsByApiFileIds.mockResolvedValue(rootIds);
+    };
     const syncDataset = () => createDataset({ apiServer: {}, permissionSync: true });
     const rootQueryIds = () => {
-      const filter = mockCollectionFind.mock.calls.at(-1)![0] as { apiFileId?: { $in: string[] } };
-      return filter.apiFileId?.$in;
+      const params = mockFindExistingIdsByApiFileIds.mock.calls.at(-1)?.[0] as
+        | { apiFileIds?: string[] }
+        | undefined;
+      return params?.apiFileIds;
     };
 
     it('只把本次选中的节点作为根入队，选中文件的 #dir 同为根', async () => {
       setServerTree({ doc: [apiFile('sub', 'file')] });
-      const rootRows = [{ _id: localId('ROOT_FOLDER') }, { _id: localId('ROOT_DOC') }];
-      setFindByRootQuery([], rootRows);
+      const rootIds = [localId('ROOT_FOLDER'), localId('ROOT_DOC')];
+      setFindByRootQuery([], rootIds);
 
       await call({
         apiFiles: [apiFile('folderA', 'folder'), apiFile('doc', 'file', true)],
@@ -1122,7 +1096,7 @@ describe('createApiDatasetCollection', () => {
           { _id: localId('PARENT'), apiFileId: 'parent', type: 'folder', parentId: null },
           { _id: localId('DOC'), apiFileId: 'doc', type: 'apiFile', parentId: localId('PARENT') }
         ],
-        [{ _id: localId('DOC') }]
+        [localId('DOC')]
       );
 
       await call({ apiFiles: [apiFile('doc', 'file')], dataset: syncDataset() });
@@ -1143,7 +1117,7 @@ describe('createApiDatasetCollection', () => {
     });
 
     it('未开启 permissionSync 时不入队', async () => {
-      setFindByRootQuery([], [{ _id: localId('DOC') }]);
+      setFindByRootQuery([], [localId('DOC')]);
 
       await call({ apiFiles: [apiFile('doc', 'file')] });
 

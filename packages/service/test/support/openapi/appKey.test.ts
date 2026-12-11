@@ -8,9 +8,10 @@ import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { transferAppApiKeys } from '@fastgpt/service/support/openapi/service';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
@@ -273,7 +274,7 @@ describe('application API key boundaries', () => {
       authAppApiKey: true
     });
     vi.mocked(mocked).mockResolvedValueOnce(cert);
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       appId,
@@ -404,9 +405,12 @@ describe('application API key boundaries', () => {
   it('hands over app keys to recoverable forbidden or pendingLeave app owners while still rejecting leave owners', async () => {
     const { owner, member, appId, appKey } = await fixture();
     const openApiRepo = injectRepo(OpenApiRepoToken);
-    for (const status of ['forbidden', 'pendingLeave'] as const) {
+    for (const status of [
+      TeamMemberStatusEnum.forbidden,
+      TeamMemberStatusEnum.pendingLeave
+    ] as const) {
       const keyDoc =
-        status === 'forbidden'
+        status === TeamMemberStatusEnum.forbidden
           ? appKey
           : await createOpenApiKey({
               teamId: owner.teamId,
@@ -416,7 +420,12 @@ describe('application API key boundaries', () => {
               apiKey: `fastgpt-${status}-owner-${Date.now()}`,
               name: `${status} Owner App Key`
             });
-      await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status } });
+      await injectRepo(TeamMemberRepoToken).updateStatusByTeamAndId({
+        teamId: owner.teamId,
+        id: owner.tmbId,
+        status,
+        updateTime: new Date()
+      });
       const changes = await transferAppApiKeys({
         teamId: owner.teamId,
         fromTmbIds: [member.tmbId.toUpperCase()],
@@ -441,7 +450,12 @@ describe('application API key boundaries', () => {
       apiKey: `fastgpt-leave-owner-${Date.now()}`,
       name: 'Leave Owner App Key'
     });
-    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'leave' } });
+    await injectRepo(TeamMemberRepoToken).updateStatusByTeamAndId({
+      teamId: owner.teamId,
+      id: owner.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
     await expect(
       transferAppApiKeys({ teamId: owner.teamId, fromTmbIds: [member.tmbId], appIds: [appId] })
     ).rejects.toThrow('Application Key owner is invalid');

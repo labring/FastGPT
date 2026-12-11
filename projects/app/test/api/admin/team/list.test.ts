@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as listTeamsApi from '@/pages/api/admin/team/list';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
@@ -7,12 +11,16 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Call } from '@test/utils/request';
 
 describe('GET /api/admin/team/list', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   let rootUser: any;
   let normalUser: any;
   let rootTeam: any;
@@ -21,10 +29,12 @@ describe('GET /api/admin/team/list', () => {
   let normalTmb: any;
 
   beforeEach(async () => {
-    [rootUser, normalUser] = await MongoUser.create([
-      { username: 'root', password: 'password', status: UserStatusEnum.active },
-      { username: 'bob', password: 'password', status: UserStatusEnum.active }
-    ]);
+    [rootUser, normalUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        { username: 'root', password: 'password', status: UserStatusEnum.active },
+        { username: 'bob', password: 'password', status: UserStatusEnum.active }
+      ]
+    });
 
     rootTeam = await MongoTeam.create({
       name: 'Root Base Team',
@@ -47,12 +57,15 @@ describe('GET /api/admin/team/list', () => {
       deleteTime: new Date()
     });
 
-    normalTmb = await MongoTeamMember.create({
-      teamId: alphaTeam._id,
-      userId: normalUser._id,
-      name: 'Bob',
-      role: TeamMemberRoleEnum.owner,
-      status: TeamMemberStatusEnum.active
+    normalTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(alphaTeam._id),
+        userId: String(normalUser._id),
+        name: 'Bob',
+        nameSortKey: buildTeamMemberNameSortKey('Bob'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
   });
 
@@ -153,22 +166,26 @@ describe('GET /api/admin/team/list', () => {
       ownerId: normalUser._id,
       createTime: new Date('2026-08-01T00:00:00Z')
     });
-    await MongoTeamMember.create([
-      {
-        teamId: alphaTeam._id,
-        userId: rootUser._id,
-        name: 'root',
-        status: TeamMemberStatusEnum.active,
-        lastSwitchTime: new Date('2026-04-17T09:00:00Z')
-      },
-      {
-        teamId: betaTeam._id,
-        userId: rootUser._id,
-        name: 'root',
-        status: TeamMemberStatusEnum.active,
-        lastSwitchTime: new Date('2026-04-17T08:00:00Z')
-      }
-    ]);
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(alphaTeam._id),
+          userId: String(rootUser._id),
+          name: 'root',
+          nameSortKey: buildTeamMemberNameSortKey('root'),
+          status: TeamMemberStatusEnum.active,
+          lastSwitchTime: new Date('2026-04-17T09:00:00Z')
+        },
+        {
+          teamId: String(betaTeam._id),
+          userId: String(rootUser._id),
+          name: 'root',
+          nameSortKey: buildTeamMemberNameSortKey('root'),
+          status: TeamMemberStatusEnum.active,
+          lastSwitchTime: new Date('2026-04-17T08:00:00Z')
+        }
+      ]
+    });
 
     const recentRes = await Call(listTeamsApi.default, {
       method: 'GET',
@@ -203,11 +220,12 @@ describe('GET /api/admin/team/list', () => {
         createTime: new Date(`2026-01-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
       }))
     );
-    await MongoTeamMember.create(
-      visitedTeams.map((team, index) => ({
-        teamId: team._id,
-        userId: rootUser._id,
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: visitedTeams.map((team, index) => ({
+        teamId: String(team._id),
+        userId: String(rootUser._id),
         name: 'root',
+        nameSortKey: buildTeamMemberNameSortKey('root'),
         status:
           index === 0
             ? TeamMemberStatusEnum.leave
@@ -216,7 +234,7 @@ describe('GET /api/admin/team/list', () => {
               : TeamMemberStatusEnum.active,
         lastSwitchTime: new Date(`2026-05-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
       }))
-    );
+    });
 
     const rootAuth = {
       userId: String(rootUser._id),
@@ -226,7 +244,9 @@ describe('GET /api/admin/team/list', () => {
       sessionId: 'root-session'
     } as any;
 
-    const aggregateSpy = vi.spyOn(MongoTeamMember, 'aggregate');
+    injectRepo(AdminTeamSelectorRepoToken);
+    const selectorModel = connectionMongo.connection.models.dal_admin_team_selector_view;
+    const aggregateSpy = vi.spyOn(selectorModel, 'aggregate');
     const pageSize1Res = await Call(listTeamsApi.default, {
       method: 'GET',
       query: { offset: '2', pageSize: '1' },
@@ -266,6 +286,71 @@ describe('GET /api/admin/team/list', () => {
     expect(collectedIds.indexOf(String(visitedTeams[1]._id))).toBeGreaterThan(
       collectedIds.indexOf(String(visitedTeams[2]._id))
     );
+  });
+
+  it('paginates across >200 switched teams without skipping record 201 at pageSize=201', async () => {
+    const totalSwitched = 205;
+    const baseTimeMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const switchedTeams = await MongoTeam.create(
+      Array.from({ length: totalSwitched }, (_, index) => ({
+        name: `BulkSwitched ${String(index).padStart(3, '0')}`,
+        ownerId: normalUser._id,
+        createTime: new Date(baseTimeMs + index * 1000)
+      }))
+    );
+    const unvisitedTeam = await MongoTeam.create({
+      name: 'BulkSwitched Unvisited',
+      ownerId: normalUser._id,
+      createTime: new Date(baseTimeMs - 1000)
+    });
+
+    await injectRepo(TeamMemberRepoToken).createMany({
+      items: switchedTeams.map((team, index) => ({
+        teamId: String(team._id),
+        userId: String(rootUser._id),
+        name: 'root',
+        nameSortKey: buildTeamMemberNameSortKey('root'),
+        status: TeamMemberStatusEnum.active,
+        lastSwitchTime: new Date(baseTimeMs + (index + 1) * 60_000)
+      }))
+    });
+
+    const rootAuth = {
+      userId: String(rootUser._id),
+      teamId: String(rootTeam._id),
+      tmbId: String(normalTmb._id),
+      isRoot: true,
+      sessionId: 'root-session'
+    } as any;
+
+    // search='BulkSwitched' 过滤自有 rootTeam，使 visitedLimit 精确等于 pageSize=201
+    const page1 = await Call(listTeamsApi.default, {
+      method: 'GET',
+      query: { offset: '0', pageSize: '201', search: 'BulkSwitched' },
+      auth: rootAuth
+    });
+    expect(page1.code).toBe(200);
+    expect(page1.data.total).toBe(totalSwitched + 1);
+    expect(page1.data.list).toHaveLength(201);
+
+    const page2 = await Call(listTeamsApi.default, {
+      method: 'GET',
+      query: { offset: '201', pageSize: '201', search: 'BulkSwitched' },
+      auth: rootAuth
+    });
+    expect(page2.code).toBe(200);
+    expect(page2.data.total).toBe(totalSwitched + 1);
+    expect(page2.data.list).toHaveLength(5);
+
+    const expectedOrderIds = [
+      ...switchedTeams.map((t) => String(t._id)).reverse(),
+      String(unvisitedTeam._id)
+    ];
+    const collectedIds = [...page1.data.list, ...page2.data.list].map((item: any) =>
+      String(item.teamId)
+    );
+    expect(collectedIds).toEqual(expectedOrderIds);
+    expect(new Set(collectedIds).size).toBe(totalSwitched + 1);
   });
 
   it('rejects non-root callers and non-GET methods', async () => {

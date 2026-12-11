@@ -1,8 +1,8 @@
 import { defineRepoToken } from '../../container';
-import type { OrgLookupRepository } from './repo.type';
-import { MongoOrgLookupRepository } from './mongo/repo';
+import type { OrgRepository } from './repo.type';
+import { MongoOrgRepository } from './mongo/repo';
 
-/** Org 主体解析仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const OrgLookupRepoToken = defineRepoToken<OrgLookupRepository>('OrgLookupRepository', {
-  mongo: (runtime) => new MongoOrgLookupRepository(runtime)
+/** 团队组织（部门）领域仓储 DI Token（Phase 1A Mongo 先行收口）。 */
+export const OrgRepoToken = defineRepoToken<OrgRepository>('OrgRepository', {
+  mongo: (runtime) => new MongoOrgRepository(runtime)
 });

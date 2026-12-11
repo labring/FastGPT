@@ -289,6 +289,20 @@ describe('useLinkedScroll', () => {
     expect(state.dataList).toEqual([{ id: 'previous-record' }, { id: 'first-record' }]);
   });
 
+  it('keeps a loaded record in view when a superseded anchor response arrives', async () => {
+    const loaded = { id: 'loaded-record' };
+    await render('first', { currentData: loaded });
+    await resolve(0, loaded.id);
+
+    await render('first', { currentData: { id: 'other-window' } });
+    expect(requests[1]?.params.initialId).toBe('other-window');
+    await render('first', { currentData: loaded });
+    expect(requests).toHaveLength(2);
+
+    await resolve(1, 'other-window');
+    expect(state.dataList).toEqual([loaded]);
+  });
+
   describe('getScrollTarget', () => {
     it.each([
       {

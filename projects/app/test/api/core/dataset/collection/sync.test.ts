@@ -14,10 +14,11 @@ import * as webFetch from '@fastgpt/service/common/string/cheerio';
 import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
 import * as collectionUtils from '@fastgpt/service/core/dataset/collection/utils';
 import * as datasetPermissionSync from '@fastgpt/service/core/dataset/datasetPermissionSync';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { Types } from '@fastgpt/service/common/mongo';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
@@ -47,16 +48,21 @@ const fixture = async (type = DatasetCollectionTypeEnum.link) => {
       collectionPermissionEnabled: true
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: collectionName,
-    type,
-    teamId: owner.teamId,
-    tmbId: owner.tmbId,
-    datasetId: dataset._id,
-    rawLink,
-    hashRawText: hashStr(rawText),
-    chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
-    metadata: { webPageSelector: 'main' }
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: collectionName,
+        nameSortKey: buildDatasetCollectionNameSortKey(collectionName),
+        type,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId: dataset._id,
+        rawLink,
+        hashRawText: hashStr(rawText),
+        chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+        metadata: { webPageSelector: 'main' }
+      }
+    ]
   });
   return { owner, member: members[0], dataset, collection };
 };
@@ -161,12 +167,15 @@ describe('sync collection audit', () => {
 
       expect(response.code).toBe(200);
       expect(response.data).toBe(DatasetCollectionSyncResultEnum.success);
-      expect(await MongoDatasetCollection.findById(context.collection._id).lean()).toBeNull();
-      const replacement = await MongoDatasetCollection.findOne({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: context.collection._id })
+      ).toBeNull();
+      const replacements = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: String(context.owner.teamId),
         datasetId: context.dataset._id
-      })
-        .lean()
-        .orFail();
+      });
+      expect(replacements).toHaveLength(1);
+      const replacement = replacements[0];
       expect(replacement).toMatchObject({
         name: 'Updated collection',
         hashRawText: hashStr(content)
@@ -194,7 +203,9 @@ describe('sync collection audit', () => {
 
     expect(response.code).not.toBe(200);
     expect(response.error).toBe('Can not fetch content from link');
-    expect(await MongoDatasetCollection.findById(context.collection._id).lean()).toMatchObject({
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: context.collection._id })
+    ).toMatchObject({
       name: collectionName,
       hashRawText: hashStr(rawText)
     });
@@ -287,13 +298,18 @@ const createDatasetAndCollection = async ({
       apiDatasetServer
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'sync-collection',
-    type: apiFileId ? DatasetCollectionTypeEnum.apiFile : DatasetCollectionTypeEnum.link,
-    teamId: users.owner.teamId,
-    tmbId: users.owner.tmbId,
-    datasetId: dataset._id,
-    apiFileId
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'sync-collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('sync-collection'),
+        type: apiFileId ? DatasetCollectionTypeEnum.apiFile : DatasetCollectionTypeEnum.link,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        datasetId: dataset._id,
+        apiFileId
+      }
+    ]
   });
 
   return { users, dataset, collection };

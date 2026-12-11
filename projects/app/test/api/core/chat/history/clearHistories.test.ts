@@ -1,9 +1,11 @@
 import handler from '@/pages/api/core/chat/history/clearHistories';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findChatDocs, findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -63,7 +65,7 @@ describe('clearHistories api test', () => {
     chatIds = [getNanoid(), getNanoid(), getNanoid()];
     await Promise.all(
       chatIds.map((chatId) =>
-        MongoChat.create({
+        insertChatDoc({
           teamId: testUser.teamId,
           tmbId: testUser.tmbId,
           sourceType: ChatSourceTypeEnum.app,
@@ -80,7 +82,7 @@ describe('clearHistories api test', () => {
     const otherChatId = getNanoid();
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: otherUser.teamId,
         tmbId: otherUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -97,8 +99,8 @@ describe('clearHistories api test', () => {
     expect(res.error).toBeUndefined();
 
     const [userChats, otherChat, clearedCkpt, otherCkpt] = await Promise.all([
-      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
-      MongoChat.findOne({ appId, chatId: otherChatId }, { deleteTime: 1 }).lean(),
+      findChatDocs({ appId, chatId: { $in: chatIds } }, { projection: { deleteTime: 1 } }),
+      findOneChatDoc({ appId, chatId: otherChatId }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
@@ -121,7 +123,7 @@ describe('clearHistories api test', () => {
   it('should filter by source when clearing API chats and only clean matched checkpoints', async () => {
     const apiChatId = getNanoid();
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -140,8 +142,8 @@ describe('clearHistories api test', () => {
     expect(res.code).toBe(200);
 
     const [apiChat, onlineChats, apiCkpt, onlineCkpt] = await Promise.all([
-      MongoChat.findOne({ appId, chatId: apiChatId }, { deleteTime: 1 }).lean(),
-      MongoChat.find({ appId, chatId: { $in: chatIds } }, { deleteTime: 1 }).lean(),
+      findOneChatDoc({ appId, chatId: apiChatId }, { projection: { deleteTime: 1 } }),
+      findChatDocs({ appId, chatId: { $in: chatIds } }, { projection: { deleteTime: 1 } }),
       workflowCheckpointService.findActiveByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
@@ -196,5 +198,69 @@ describe('clearHistories api test', () => {
     });
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
+  });
+
+  it('should soft delete visible legacy chat with empty chatId without breaking checkpoint cleanup', async () => {
+    const legacyEmptyApp = await MongoApp.create({
+      name: 'Legacy Empty ChatId App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const legacyEmptyAppId = String(legacyEmptyApp._id);
+    const otherUser = await getUser('other-user-empty-chat-id');
+    const otherUserChatId = getNanoid();
+
+    await Promise.all([
+      insertChatDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        appId: legacyEmptyAppId,
+        chatId: '',
+        source: ChatSourceEnum.online
+      }),
+      insertChatDoc({
+        teamId: otherUser.teamId,
+        tmbId: otherUser.tmbId,
+        appId: legacyEmptyAppId,
+        chatId: otherUserChatId,
+        source: ChatSourceEnum.online
+      })
+    ]);
+
+    const historyScope = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: legacyEmptyAppId,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sources: [ChatSourceEnum.online]
+    };
+    const chatRepo = injectRepo(ChatRepoToken);
+    const beforePage = await chatRepo.listHistoryPage({ scope: historyScope });
+    expect(beforePage.total).toBe(1);
+    expect(beforePage.list[0].chatId).toBe('');
+
+    const res = await Call<any, any, any>(handler, {
+      auth: testUser,
+      query: { appId: legacyEmptyAppId }
+    });
+    expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
+
+    const [deletedOwnChat, preservedOtherChat, afterPage] = await Promise.all([
+      findOneChatDoc(
+        { appId: legacyEmptyAppId, tmbId: testUser.tmbId, chatId: '' },
+        { projection: { deleteTime: 1 } }
+      ),
+      findOneChatDoc(
+        { appId: legacyEmptyAppId, tmbId: otherUser.tmbId, chatId: otherUserChatId },
+        { projection: { deleteTime: 1 } }
+      ),
+      chatRepo.listHistoryPage({ scope: historyScope })
+    ]);
+    expect(deletedOwnChat?.deleteTime).toBeInstanceOf(Date);
+    expect(preservedOtherChat?.deleteTime).toBeNull();
+    expect(afterPage).toEqual({ list: [], total: 0 });
   });
 });

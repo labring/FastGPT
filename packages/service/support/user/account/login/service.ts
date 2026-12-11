@@ -7,7 +7,10 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { getUserDetail } from '../../controller';
 import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import type { ClientSession } from '../../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
 import type { PasswordVerificationUser } from '../verification/password/type';
 import { reportCRMVisitorIdentity, resolveCRMVisitorId } from '../../../marketing/attribution';
 import { createUserSession } from '../../session';
@@ -17,7 +20,6 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { addAuditLog } from '../../audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../../types/http';
-import { MongoUser } from '../../schema';
 import { getPublicSessionCredentials } from '../../session/http';
 import { parseSessionDeviceInfo } from '../../session/device';
 
@@ -59,7 +61,10 @@ export const getPasswordLoginUser = async ({
   userId: string;
   session: ClientSession;
 }): Promise<PasswordLoginUser> => {
-  const user = await MongoUser.findById(userId).session(session);
+  const user = await injectRepo(UserRepoToken).findLoginById({
+    id: userId,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
   if (!user) {
     throw new UserError(UserErrEnum.invalidVerificationCode);
   }
@@ -101,18 +106,28 @@ export const completePasswordLogin = async ({
         : undefined
   });
 
-  user.lastLoginTmbId = userDetail.team.tmbId;
-  user.language = language;
   const visitorIdentity = resolveCRMVisitorId({
     storedFastgptSem: user.fastgpt_sem,
     incomingVisitorId: fastgpt_sem?.visitor_id
   });
-  if (visitorIdentity.shouldPersist) {
-    user.fastgpt_sem = visitorIdentity.fastgptSem;
-  }
-  await user.save({ session });
+  await injectRepo(UserRepoToken).updateProfileById({
+    id: user._id,
+    data: {
+      lastLoginTmbId: userDetail.team.tmbId,
+      language,
+      ...(visitorIdentity.shouldPersist ? { fastgpt_sem: visitorIdentity.fastgptSem } : {})
+    },
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
-  return { user, userDetail, visitorIdentity };
+  const updatedUser: PasswordLoginUser = {
+    ...user,
+    lastLoginTmbId: userDetail.team.tmbId,
+    language,
+    ...(visitorIdentity.shouldPersist ? { fastgpt_sem: visitorIdentity.fastgptSem } : {})
+  };
+
+  return { user: updatedUser, userDetail, visitorIdentity };
 };
 
 /**

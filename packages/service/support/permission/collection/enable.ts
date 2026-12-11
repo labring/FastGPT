@@ -4,8 +4,8 @@ import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import type { ClientSession } from '../../../common/mongo';
 import { getResourceOwnedClbs } from '../controller';
@@ -145,11 +145,15 @@ const enableWithinSession = async ({
   datasetId: string;
   session: ClientSession;
 }): Promise<number> => {
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetId = String(datasetId);
   // 每次事务重试都重读开关：并发启停会让本轮事务重试，重试后才看得到最新状态。
   const dataset = await injectRepo(DatasetRepoToken).findCollectionPermissionFlag({
-    datasetId: String(datasetId),
-    teamId: String(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    datasetId: normalizedDatasetId,
+    teamId: normalizedTeamId,
+    tx
   });
   if (!dataset) {
     throw new Error(`Dataset ${datasetId} not found in team ${teamId}`);
@@ -159,16 +163,24 @@ const enableWithinSession = async ({
   // 重跑若继续「清空 + 重建」，会跳过独立节点整棵子树，误删其继承后代已物化的 ACL 行。
   if (dataset.collectionPermissionEnabled === true) {
     logger.info(`[collectionPermission] enable skipped: already enabled, datasetId=${datasetId}`);
-    return MongoDatasetCollection.countDocuments({ teamId, datasetId }).session(session);
+    return datasetCollectionRepo.countByDataset({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      tx
+    });
   }
 
   // 每次事务重试都重读集合和 dataset ACL，避免复用并发创建前的旧快照。
-  const collections = await MongoDatasetCollection.find(
-    { teamId, datasetId },
-    '_id tmbId parentId inheritPermission type'
-  )
-    .session(session)
-    .lean<CollectionForEnable[]>();
+  const { items: collections, skippedCount } = await datasetCollectionRepo.listPermissionItems({
+    teamId: normalizedTeamId,
+    datasetId: normalizedDatasetId,
+    tx
+  });
+  if (skippedCount > 0) {
+    throw new Error(
+      `Cannot materialize collection permissions for dataset ${datasetId}: ${skippedCount} collection record(s) failed validation`
+    );
+  }
 
   assertValidCollectionTree(collections, datasetId);
 
@@ -193,18 +205,19 @@ const enableWithinSession = async ({
 
   if (collectionsToRefresh.length > 0) {
     // 1. 未配置独立 ACL 的 collection 统一回到继承态，建立可重放的纯继承基线。
-    await MongoDatasetCollection.updateMany(
-      { teamId, datasetId, inheritPermission: { $ne: false } },
-      { $set: { inheritPermission: true } },
-      { session }
-    );
+    await datasetCollectionRepo.resetInheritPermissionByDataset({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      onlyInheriting: true,
+      tx
+    });
 
     // 2. 旧 ACL 不能参与快照计算，否则会被误当成子级独有权限保留。
     await injectRepo(ResourcePermissionRepoToken).deleteByResources({
-      teamId: String(teamId),
+      teamId: normalizedTeamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: collectionsToRefresh.map((collection) => String(collection._id)),
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
   }
 
@@ -284,36 +297,42 @@ export const disableDatasetCollectionPermissions = async ({
   logger.info(`[collectionPermission] disable dataset: datasetId=${datasetId} teamId=${teamId}`);
 
   const collectionCount = await mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const normalizedTeamId = String(teamId);
+    const normalizedDatasetId = String(datasetId);
     // 外部权限同步托管时，关闭 collection 权限会让同步无处落 ACL，也会让读路径整体短路。
     // 且 permissionSync=true ⇒ collectionPermissionEnabled=true 是硬不变量，关闭必须先退出托管。
     const datasetConfig = await injectRepo(DatasetRepoToken).findApiServerById({
-      datasetId: String(datasetId),
-      teamId: String(teamId),
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      datasetId: normalizedDatasetId,
+      teamId: normalizedTeamId,
+      tx
     });
     if (datasetConfig && isPermissionSyncDataset(datasetConfig.apiDatasetServer)) {
       return Promise.reject(DatasetErrEnum.permissionSyncManaged);
     }
 
     // 重试时必须包含刚提交的新集合，不能在事务外固定待清理 ID 列表。
-    const collectionIds = (
-      await MongoDatasetCollection.distinct('_id', { teamId, datasetId }).session(session)
-    ).map(String);
+    const collectionIds = await datasetCollectionRepo.listIdsByDatasets({
+      teamId: normalizedTeamId,
+      datasetIds: [normalizedDatasetId],
+      tx
+    });
     if (collectionIds.length > 0) {
       await injectRepo(ResourcePermissionRepoToken).deleteByResources({
-        teamId: String(teamId),
+        teamId: normalizedTeamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceIds: collectionIds,
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
     }
 
     // 关闭即清理：collection 回到纯继承，避免重新启用时出现「独立态但无行」的悬空状态。
-    await MongoDatasetCollection.updateMany(
-      { teamId, datasetId },
-      { $set: { inheritPermission: true } },
-      { session }
-    );
+    await datasetCollectionRepo.resetInheritPermissionByDataset({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      tx
+    });
 
     await setDatasetCollectionPermissionEnabled({ datasetId, enabled: false, session });
     return collectionIds.length;

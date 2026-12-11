@@ -5,9 +5,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UpdateRootPasswordBody } from '@fastgpt/global/openapi/support/user/account/password/api';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updateRootPasswordApi from '@/pages/api/support/user/account/password/updateRoot';
 import { Call } from '@test/utils/request';
@@ -62,21 +68,25 @@ describe('password/updateRoot API', () => {
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
     setTestLicenseActive(false);
     getSystemInstanceConfig().proEnv.ssoUrl = '';
-    await MongoUser.deleteMany({ username: 'root' });
-    rootUser = await MongoUser.create({
-      username: 'root',
-      password: hashStr(OLD_PASSWORD)
+    await connectionMongo.connection.collection('users').deleteMany({ username: 'root' });
+    rootUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'root',
+        password: hashStr(OLD_PASSWORD)
+      }
     });
     testTeam = await MongoTeam.create({
       name: 'Root Team',
       ownerId: rootUser._id
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: rootUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(rootUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     vi.clearAllMocks();
   });
@@ -110,7 +120,9 @@ describe('password/updateRoot API', () => {
     });
     expect(response.data).not.toHaveProperty('refreshToken');
     expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
-    expect(await MongoUser.exists({ _id: rootUser._id, password: newPsw })).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({ id: rootUser._id, password: newPsw })
+    ).resolves.toBe(true);
     expect(delUserAllSession).toHaveBeenCalledWith(String(rootUser._id), ['current-session']);
   });
 
@@ -128,8 +140,11 @@ describe('password/updateRoot API', () => {
     );
 
     expect(response.code).toBe(200);
-    expect(await MongoUser.exists({ _id: rootUser._id, password: currentPsw })).toBeTruthy();
-    const updatedUser = await MongoUser.findById(rootUser._id).lean();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: rootUser._id, password: currentPsw })
+    ).resolves.toBe(true);
+    const updatedUser = await userRepo.findPasswordCheckById({ id: rootUser._id });
     expect(updatedUser?.passwordUpdateTime).toBeInstanceOf(Date);
     expect(delUserAllSession).toHaveBeenCalledWith(String(rootUser._id), ['current-session']);
   });
@@ -145,9 +160,12 @@ describe('password/updateRoot API', () => {
 
     expect(response.code).toBe(500);
     expect(response.error).toMatchObject({ message: UserErrEnum.oldPasswordError });
-    expect(
-      await MongoUser.exists({ _id: rootUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: rootUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects a wrong old password', async () => {
@@ -165,15 +183,21 @@ describe('password/updateRoot API', () => {
     expect(response.code).toBe(500);
     expect(response.error).toMatchObject({ message: UserErrEnum.oldPasswordError });
     expect(delUserAllSession).not.toHaveBeenCalled();
-    expect(
-      await MongoUser.exists({ _id: rootUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: rootUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects non-root users', async () => {
-    const normalUser = await MongoUser.create({
-      username: 'normal-user',
-      password: hashStr(OLD_PASSWORD)
+    const userRepo = injectRepo(UserRepoToken);
+    const normalUser = await userRepo.create({
+      data: {
+        username: 'normal-user',
+        password: hashStr(OLD_PASSWORD)
+      }
     });
 
     const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
@@ -188,9 +212,12 @@ describe('password/updateRoot API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: normalUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: normalUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects requests when commercial edition (isPlus) is active', async () => {
@@ -208,8 +235,11 @@ describe('password/updateRoot API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: rootUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: rootUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 });

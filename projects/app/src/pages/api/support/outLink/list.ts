@@ -51,17 +51,22 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     appId,
     type
   });
+  // 历史记录未落库 limit 字段时在列表响应边界补回原 Mongoose 默认限制对象，不改变运行时跳过限流语义。
+  const withListDefaultLimit = <T extends { limit?: unknown }>(item: T) =>
+    item.limit === undefined ? { ...item, limit: {} } : item;
+
   // 配置列表只返回已保存的偏好，套餐约束由聊天初始化时计算，不在读取时修改记录。
   return OutLinkListResponseSchema.parse(
     type === PublishChannelEnum.share
-      ? result.map(normalizeShareOutLinkAllowAnonymous)
+      ? result.map((item) => withListDefaultLimit(normalizeShareOutLinkAllowAnonymous(item)))
       : result.map(({ allowAnonymous: _allowAnonymous, isShowBrand: _isShowBrand, ...item }) => {
-          if (item.type !== PublishChannelEnum.wechat) return item;
+          const normalizedItem = withListDefaultLimit(item);
+          if (normalizedItem.type !== PublishChannelEnum.wechat) return normalizedItem;
 
-          const { data: app } = StoredWechatListAppSchema.safeParse(item.app);
+          const { data: app } = StoredWechatListAppSchema.safeParse(normalizedItem.app);
           const status = app?.status ?? 'offline';
           return {
-            ...item,
+            ...normalizedItem,
             // 升级时按同版本 App 切换。旧写实例会将此摘要写回连接配置，发布时需避免新旧实例混跑。
             app: {
               status,

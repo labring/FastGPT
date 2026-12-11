@@ -1,3 +1,4 @@
+import React from 'react';
 import { ChannelStatusEnum, ChannelStatusMap } from '@fastgpt/global/core/ai/model/channel';
 import MyTag, { type ColorSchemaType, type TagProps } from '@fastgpt/web/components/common/Tag';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';

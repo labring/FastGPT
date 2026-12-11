@@ -17,11 +17,13 @@ import {
 import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
 import {
   applyKeysetCursor,
+  getDashboardDateExpression,
   MAX_MONGO_INSERT_CHUNK_SIZE,
   type MongoUpsertUniqueKey
 } from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { withLocalReplicaReadOpts } from '@fastgpt/dal/db/mongo/session';
 import {
   dedupeNonEmptyStrings,
   PersistedDateSchema,
@@ -287,17 +289,20 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     teamId,
     codes,
     chunkSize,
+    onRowError,
     tx
   }: {
     teamId: string;
     codes: readonly string[];
     chunkSize?: number;
+    onRowError?: 'skip' | 'strict';
     tx?: DbSession;
   }) {
     const readOpts = this.readOpts({ tx });
     return this.findManyByInChunks({
       values: codes,
       chunkSize,
+      onRowError,
       buildFilter: (codeFilter) => ({
         teamId: this.oid(teamId),
         code: codeFilter
@@ -1601,6 +1606,39 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     expect(repo.exposeReadOpts({ useReadReplica: true, forcePrimary: true })).toEqual({
       readPreference: 'secondaryPreferred'
     });
+
+    // 5. withLocalReplicaReadOpts 仅在显式启用副本读且无会话时附加 local readConcern
+    expect(withLocalReplicaReadOpts(repo.exposeReadOpts({ useReadReplica: true }), true)).toEqual({
+      readPreference: 'secondaryPreferred',
+      readConcern: { level: 'local' }
+    });
+    expect(withLocalReplicaReadOpts(repo.exposeReadOpts({ useReadReplica: false }), false)).toEqual(
+      {}
+    );
+    expect(
+      withLocalReplicaReadOpts(repo.exposeReadOpts({ forcePrimary: true }), undefined)
+    ).toEqual({
+      readPreference: 'primary'
+    });
+    const plainSession = await harness.client.startSession();
+    try {
+      expect(
+        withLocalReplicaReadOpts(
+          { session: plainSession, readPreference: 'secondaryPreferred' },
+          true
+        )
+      ).toEqual({
+        session: plainSession,
+        readPreference: 'secondaryPreferred'
+      });
+    } finally {
+      await plainSession.endSession();
+    }
+    await runInTransaction(async (tx) => {
+      const txReadOpts = repo.exposeReadOpts({ useReadReplica: true, tx });
+      expect(withLocalReplicaReadOpts(txReadOpts, true)).toBe(txReadOpts);
+      expect(txReadOpts.readConcern).toBeUndefined();
+    });
   });
 
   it('rejects real unordered bulkWrite mixed E11000 + CastError while matching real 2-level cause-wrapped and quote-containing target duplicates', async () => {
@@ -1841,6 +1879,22 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     expect(keysetPage.items).toHaveLength(4);
     expect(keysetPage.items.every((item) => item.label === 'transformed')).toBe(true);
     expect(keysetPage.nextCursor).toBe(corruptedTailId);
+
+    // 5. findManyByInChunks onRowError: default 'skip' skips dirty rows while 'strict' fails fast
+    const skippedChunked = await repo.findByCodesInChunks({
+      teamId,
+      codes: ['c1', 'c5-corrupted', 'c6-valid'],
+      chunkSize: 2
+    });
+    expect(skippedChunked.map((row) => row.code).sort()).toEqual(['c1', 'c6-valid']);
+    await expect(
+      repo.findByCodesInChunks({
+        teamId,
+        codes: ['c1', 'c5-corrupted', 'c6-valid'],
+        chunkSize: 2,
+        onRowError: 'strict'
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
   });
 
   it('supports bulkUpsertChunked collidingOnly mode: retries only colliding indices and preserves uniqueConflictConstraint', async () => {
@@ -2109,5 +2163,45 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
     });
     expect(aggExplain.hasCollscan).toBe(false);
     expect(aggExplain.hasSort).toBe(true);
+
+    expect(
+      getDashboardDateExpression({ date: '$createTime', timezone: '+08:00', granularity: 'day' })
+    ).toEqual({
+      $dateToString: { format: '%Y-%m-%d', date: '$createTime', timezone: '+08:00' }
+    });
+    expect(
+      getDashboardDateExpression({ date: '$createTime', timezone: '+08:00', granularity: 'month' })
+    ).toEqual({
+      $dateToString: { format: '%Y-%m-01', date: '$createTime', timezone: '+08:00' }
+    });
+    expect(
+      getDashboardDateExpression({
+        date: '$createTime',
+        timezone: '+08:00',
+        granularity: 'quarter'
+      })
+    ).toEqual({
+      $dateToString: {
+        format: '%Y-%m-%d',
+        date: {
+          $dateFromParts: {
+            year: { $year: { date: '$createTime', timezone: '+08:00' } },
+            month: {
+              $subtract: [
+                { $month: { date: '$createTime', timezone: '+08:00' } },
+                {
+                  $mod: [
+                    { $subtract: [{ $month: { date: '$createTime', timezone: '+08:00' } }, 1] },
+                    3
+                  ]
+                }
+              ]
+            },
+            day: 1
+          }
+        },
+        timezone: 'UTC'
+      }
+    });
   });
 });

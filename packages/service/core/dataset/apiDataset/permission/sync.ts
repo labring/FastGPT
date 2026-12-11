@@ -1,4 +1,3 @@
-import { MongoDatasetCollection } from '../../collection/schema';
 import { getApiDatasetRequest } from '../index';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -8,10 +7,12 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { buildLegacyApiFileDirSourceMap } from '../utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionPermissionSyncRowDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
-import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { pickCollaboratorIdFields } from '../../../../support/permission/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -26,22 +27,13 @@ import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
-const userRepo = injectRepo(UserLookupRepoToken);
-const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
+const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+const userRepo = injectRepo(UserRepoToken);
+const teamMemberRepo = injectRepo(TeamMemberRepoToken);
 const memberGroupRepo = injectRepo(MemberGroupRepoToken);
-const orgRepo = injectRepo(OrgLookupRepoToken);
+const orgRepo = injectRepo(OrgRepoToken);
 
-type PermissionSyncCollectionRow = {
-  _id: unknown;
-  apiFileId: unknown;
-  apiFileParentId?: unknown;
-  type: string;
-  parentId?: unknown;
-  inheritPermission?: boolean;
-  metadata?: { apiFileSourceId?: unknown };
-};
-
-const SYNC_TARGET_FIELDS = '_id apiFileId apiFileParentId type parentId inheritPermission metadata';
+type PermissionSyncCollectionRow = DatasetCollectionPermissionSyncRowDTO;
 
 /**
  * collection 对应的外部文件 ID。
@@ -106,18 +98,20 @@ const expandPermissionSyncCollections = async ({
   };
 
   collect(
-    await MongoDatasetCollection.find(
-      { teamId, datasetId, _id: { $in: rootIds } },
-      SYNC_TARGET_FIELDS
-    ).lean<PermissionSyncCollectionRow[]>()
+    await datasetCollectionRepo.listPermissionSyncTargets({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      ids: rootIds
+    })
   );
 
   while (frontier.length > 0) {
     collect(
-      await MongoDatasetCollection.find(
-        { teamId, datasetId, parentId: { $in: frontier } },
-        SYNC_TARGET_FIELDS
-      ).lean<PermissionSyncCollectionRow[]>()
+      await datasetCollectionRepo.listPermissionSyncTargets({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        parentIds: frontier
+      })
     );
   }
 
@@ -176,10 +170,11 @@ export const syncCollectionPermissions = async ({
 
   const collections = collectionIds?.length
     ? await expandPermissionSyncCollections({ teamId, datasetId, rootCollectionIds: collectionIds })
-    : await MongoDatasetCollection.find(
-        { teamId, datasetId, apiFileId: { $exists: true, $ne: null } },
-        SYNC_TARGET_FIELDS
-      ).lean<PermissionSyncCollectionRow[]>();
+    : await datasetCollectionRepo.listPermissionSyncTargets({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        onlyWithApiFileId: true
+      });
 
   stats.checked = collections.length;
   if (collections.length === 0) return stats;

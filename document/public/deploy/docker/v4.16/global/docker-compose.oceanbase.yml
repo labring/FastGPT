@@ -136,7 +136,7 @@ services:
       retries: 1000
       start_period: 10s
   fastgpt-mongo:
-    image: mongo:5.0.32 # cpu 不支持 AVX 时候使用 4.4.29
+    image: public.ecr.aws/docker/library/mongo:5.0.32 # cpu 不支持 AVX 时候使用 4.4.29
     container_name: fastgpt-mongo
     restart: always
     networks:
@@ -184,7 +184,7 @@ services:
         # 等待docker-entrypoint.sh脚本执行的MongoDB服务进程
         wait $$!
   fastgpt-redis:
-    image: redis:7.2-alpine
+    image: public.ecr.aws/docker/library/redis:7.2-alpine
     container_name: fastgpt-redis
     networks:
       - data
@@ -529,11 +529,11 @@ services:
       timeout: 5s
       retries: 10
   fastgpt-aiproxy-pg:
-    image: pgvector/pgvector:0.8.0-pg15 # docker hub
+    image: public.ecr.aws/docker/library/postgres:18.7
     restart: unless-stopped
     container_name: fastgpt-aiproxy-pg
     volumes:
-      - fastgpt-aiproxy_pg:/var/lib/postgresql/data
+      - fastgpt-aiproxy_pg:/var/lib/postgresql
     networks:
       - aiproxy
     environment:

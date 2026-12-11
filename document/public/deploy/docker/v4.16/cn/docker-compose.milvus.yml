@@ -140,7 +140,7 @@ services:
       retries: 3
   fastgpt-vector:
     container_name: fastgpt-milvus-standalone
-    image: milvusdb/milvus:v2.6.22
+    image: ghcr.dockerproxy.net/labring/milvus:v2.6.22
     command: ['milvus', 'run', 'standalone']
     security_opt:
       - seccomp:unconfined
@@ -559,11 +559,11 @@ services:
       timeout: 5s
       retries: 10
   fastgpt-aiproxy-pg:
-    image: registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector:0.8.0-pg15 # docker hub
+    image: docker.m.daocloud.io/library/postgres:18.7
     restart: unless-stopped
     container_name: fastgpt-aiproxy-pg
     volumes:
-      - fastgpt-aiproxy_pg:/var/lib/postgresql/data
+      - fastgpt-aiproxy_pg:/var/lib/postgresql
     networks:
       - aiproxy
     environment:

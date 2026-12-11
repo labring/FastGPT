@@ -18,7 +18,7 @@ sources:
   - "packages/service/core/dataset/apiDataset/service.ts"
   - "packages/service/core/dataset/schema.ts"
   - "packages/service/core/dataset/collection/schema.ts"
-  - "packages/service/core/dataset/data/schema.ts"
+  - "packages/dal/db/repos/datasetData/mongo/schema.ts"
   - "packages/service/core/dataset/training/orchestration.ts"
   - "packages/service/core/dataset/training/qaService.ts"
   - "packages/service/core/ai/model/catalog/handle.ts"

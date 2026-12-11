@@ -1,12 +1,24 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import {
+  CHAT_ITEM_SELECTABLE_FIELDS,
+  type ChatItemProjectedDTO,
+  type ChatItemSelectableField
+} from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
-import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import {
+  AdminFbkSchema,
+  type ChatHistoryItemResType,
+  type HistoricalChatItemType,
+  type HistoricalChatItemWithResponsesType
+} from '@fastgpt/global/core/chat/type';
 import z from 'zod';
-import { MongoChatItem } from './chatItemSchema';
-import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ClientSession } from '../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
@@ -14,9 +26,29 @@ import {
   normalizeChatItemResponsePreviewData
 } from './nodeResponseStorage';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { buildChatSourceAggregateMatch, buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
-import { normalizeChatItemsInteractive } from './interactiveCard';
+import { normalizeChatItemsInteractive, parseHistoricalCompleteChatItem } from './interactiveCard';
+
+const SELECTABLE_FIELD_MAP = new Map<string, ChatItemSelectableField>(
+  CHAT_ITEM_SELECTABLE_FIELDS.map((field) => [field, field])
+);
+
+const parseChatItemSelectableFields = (
+  rawField: string,
+  includeObj: boolean
+): ChatItemSelectableField[] => {
+  const fields = new Set<ChatItemSelectableField>(['dataId']);
+  if (includeObj) {
+    fields.add('obj');
+  }
+  for (const token of rawField.split(/\s+/)) {
+    const matched = SELECTABLE_FIELD_MAP.get(token);
+    if (matched !== undefined) {
+      fields.add(matched);
+    }
+  }
+  return Array.from(fields);
+};
 
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 仅持久化历史允许无效交互回复降级为未识别，新请求仍使用严格的 UserChatSelectSchema。
@@ -35,10 +67,50 @@ const persistedAdminFeedbackRawSchema = z.object({
 
 export type ChatItemNodeResponseMode = 'none' | 'preview' | 'full';
 
+export type GetChatItemsParams<TField extends string = string> = {
+  includeDeleted?: boolean;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId?: string;
+  field: TField;
+  limit: number;
+  nodeResponseMode?: ChatItemNodeResponseMode;
+
+  offset?: number;
+  initialId?: string;
+  prevId?: string;
+  nextId?: string;
+  /** 公开链式分页补齐轮次，避免同轮 Human/AI 被不同页截断；其他内部读取保持原条数语义。 */
+  completeRound?: boolean;
+  includeInternalContext?: boolean;
+};
+
+export type GetChatItemsResult<THistory> = {
+  histories: THistory[];
+  total: number;
+  hasMorePrev: boolean;
+  hasMoreNext: boolean;
+};
+
+type CompleteChatItemFieldPattern =
+  | `${string}obj${string}value${string}`
+  | `${string}value${string}obj${string}`;
+
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
  * 恢复模式读取压缩点之后的完整历史，普通分页始终按消息 _id 排序。
  */
+export async function getChatItems(
+  params: GetChatItemsParams<CompleteChatItemFieldPattern> & {
+    nodeResponseMode: 'preview' | 'full';
+  }
+): Promise<GetChatItemsResult<HistoricalChatItemWithResponsesType>>;
+export async function getChatItems(
+  params: GetChatItemsParams<CompleteChatItemFieldPattern>
+): Promise<GetChatItemsResult<HistoricalChatItemType>>;
+export async function getChatItems(
+  params: GetChatItemsParams
+): Promise<GetChatItemsResult<ChatItemProjectedDTO>>;
 export async function getChatItems({
   includeDeleted = false,
   sourceType,
@@ -54,28 +126,11 @@ export async function getChatItems({
   nextId,
   completeRound = false,
   includeInternalContext = offset === 0 && limit === 0
-}: {
-  includeDeleted?: boolean;
-  sourceType: ChatSourceTypeEnum;
-  sourceId: string;
-  chatId?: string;
-  field: string;
-  limit: number;
-  nodeResponseMode?: ChatItemNodeResponseMode;
-
-  offset?: number;
-  initialId?: string;
-  prevId?: string;
-  nextId?: string;
-  /** 公开链式分页补齐轮次，避免同轮 Human/AI 被不同页截断；其他内部读取保持原条数语义。 */
-  completeRound?: boolean;
-  includeInternalContext?: boolean;
-}): Promise<{
-  histories: ChatItemMiniType[];
-  total: number;
-  hasMorePrev: boolean;
-  hasMoreNext: boolean;
-}> {
+}: GetChatItemsParams): Promise<
+  | GetChatItemsResult<HistoricalChatItemWithResponsesType>
+  | GetChatItemsResult<HistoricalChatItemType>
+  | GetChatItemsResult<ChatItemProjectedDTO>
+> {
   /**
    * 归一化历史持久化的管理员标注数据：兼容旧字段名（dataId/kbId/content）与缺失 collectionId，
    * 避免存量记录阻断整页会话读取。
@@ -108,7 +163,7 @@ export async function getChatItems({
   /**
    * 读取时校验交互回复、管理员标注和计划展示数据；无效数据按降级处理，不阻断整页历史读取。
    */
-  const normalizePersistedAgentData = (histories: ChatItemMiniType[]) => {
+  const normalizePersistedAgentData = (histories: ChatItemProjectedDTO[]) => {
     histories.forEach((item) => {
       if (item.obj === ChatRoleEnum.AI && item.adminFeedback !== undefined) {
         const normalizedFeedback = normalizePersistedAdminFeedback(item.adminFeedback);
@@ -119,10 +174,11 @@ export async function getChatItems({
         }
       }
 
-      if (!item.value) return;
+      if (!Array.isArray(item.value)) return;
 
       if (item.obj === ChatRoleEnum.Human) {
         item.value.forEach((value) => {
+          if (!isPlainRecord(value)) return;
           // 旧记录不能阻断整页历史读取；只移除无效交互信息，保留正文且不写回数据库。
           if (
             value.select !== undefined &&
@@ -137,18 +193,21 @@ export async function getChatItems({
       if (item.obj !== ChatRoleEnum.AI) return;
 
       item.value.forEach((value) => {
+        if (!isPlainRecord(value)) return;
         if (!includeInternalContext) delete value.inputContext;
-        if (!includeInternalContext && value.tools) {
+        if (!includeInternalContext && Array.isArray(value.tools)) {
           value.tools = value.tools.map((tool) => {
-            if (!tool.internalOnly) return tool;
+            if (!isPlainRecord(tool) || !tool.internalOnly) return tool;
             const { content: _content, ...publicTool } = tool;
             return { ...publicTool, params: '', response: '', hideDetails: true };
           });
         }
-        if (!includeInternalContext && value.toolResponses) {
-          value.toolResponses = value.toolResponses.map(
-            ({ content: _content, ...response }) => response
-          );
+        if (!includeInternalContext && Array.isArray(value.toolResponses)) {
+          value.toolResponses = value.toolResponses.map((response) => {
+            if (!isPlainRecord(response)) return response;
+            const { content: _content, ...publicResponse } = response;
+            return publicResponse;
+          });
         }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
@@ -161,7 +220,7 @@ export async function getChatItems({
         }
 
         logger.warn('Failed to parse persisted agent plan', {
-          planId: value.plan.planId,
+          planId: isPlainRecord(value.plan) ? value.plan.planId : undefined,
           issues: parsedPlan.error.issues
         });
         value.plan = undefined;
@@ -173,13 +232,10 @@ export async function getChatItems({
     return { histories: [], total: 0, hasMorePrev: false, hasMoreNext: false };
   }
 
-  const chatSource = { sourceType, sourceId };
+  const chatScope = { sourceType, sourceId, chatId };
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
   const shouldReadNodeResponse = nodeResponseMode || 'none';
-  field = `dataId ${completeRound ? 'obj' : ''} ${field}`;
-
-  const baseCondition = includeDeleted
-    ? { ...buildChatSourceQuery(chatSource), chatId }
-    : { ...buildChatSourceQuery(chatSource), chatId, deleteTime: null };
+  const selectableFields = parseChatItemSelectableFields(field, completeRound);
 
   /**
    * 对外分页按方向选择角色；内部消息读取保持旧的 dataId 定位。
@@ -189,19 +245,36 @@ export async function getChatItems({
   const findAnchor = async ({
     dataId,
     role,
-    projection,
+    fields,
     allowUnpaired = false
   }: {
     dataId: string;
     role: ChatRoleEnum;
-    projection: string | { _id: 1 };
+    fields?: readonly ChatItemSelectableField[];
     allowUnpaired?: boolean;
-  }) => {
-    const condition = { ...baseCondition, dataId };
-    if (!completeRound) return MongoChatItem.findOne(condition, projection).lean();
-    const item = await MongoChatItem.findOne({ ...condition, obj: role }, projection).lean();
+  }): Promise<ChatItemProjectedDTO | null> => {
+    if (!completeRound) {
+      return chatItemRepo.findByDataId({
+        ...chatScope,
+        includeDeleted,
+        dataId,
+        fields
+      });
+    }
+    const item = await chatItemRepo.findByDataId({
+      ...chatScope,
+      includeDeleted,
+      dataId,
+      obj: role,
+      fields
+    });
     if (item || !allowUnpaired) return item;
-    return MongoChatItem.findOne(condition, projection).lean();
+    return chatItemRepo.findByDataId({
+      ...chatScope,
+      includeDeleted,
+      dataId,
+      fields
+    });
   };
 
   const result = await (async () => {
@@ -209,44 +282,45 @@ export async function getChatItems({
     // 没有压缩点时必须读取完整会话，不能用分页窗口替代已移除的 Ask 消息快照。
     if (offset === 0 && limit === 0) {
       const [checkpoint, plan, count] = await Promise.all([
-        MongoChatItem.findOne(
-          {
-            ...baseCondition,
-            obj: ChatRoleEnum.AI,
-            value: {
-              $elemMatch: { contextCheckpoint: { $type: 'string' }, displayOnly: { $ne: true } }
-            }
-          },
-          { _id: 1 }
-        )
-          .sort({ _id: -1 })
-          .lean(),
-        MongoChatItem.findOne(
-          {
-            ...baseCondition,
-            obj: ChatRoleEnum.AI,
-            value: { $elemMatch: { plan: { $exists: true }, displayOnly: { $ne: true } } }
-          },
-          field
-        )
-          .sort({ _id: -1 })
-          .lean(),
-        MongoChatItem.countDocuments(baseCondition)
+        chatItemRepo.findLatestContextCheckpoint({
+          ...chatScope,
+          includeDeleted
+        }),
+        chatItemRepo.findLatestPlan({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields
+        }),
+        chatItemRepo.countByChat({
+          ...chatScope,
+          includeDeleted
+        })
       ]);
-      const tail = await MongoChatItem.find(
-        { ...baseCondition, ...(checkpoint ? { _id: { $gte: checkpoint._id } } : {}) },
-        field
-      )
-        .sort({ _id: 1 })
-        .lean();
-      if (checkpoint && plan && String(plan._id) < String(checkpoint._id)) tail.unshift(plan);
+      const tail = await chatItemRepo.listByChat({
+        ...chatScope,
+        includeDeleted,
+        fields: selectableFields,
+        sortDirection: 'asc',
+        ...(checkpoint ? { idRange: { gte: checkpoint._id } } : {})
+      });
+      if (checkpoint && plan && plan._id < checkpoint._id) tail.unshift(plan);
       return { histories: tail, total: count, hasMorePrev: false, hasMoreNext: false };
     }
     // Mode 1: offset pagination (original logic)
     if (offset !== undefined) {
       const [foundHistories, count] = await Promise.all([
-        MongoChatItem.find(baseCondition, field).sort({ _id: -1 }).skip(offset).limit(limit).lean(),
-        MongoChatItem.countDocuments(baseCondition)
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'desc',
+          offset,
+          limit
+        }),
+        chatItemRepo.countByChat({
+          ...chatScope,
+          includeDeleted
+        })
       ]);
       return {
         histories: foundHistories.reverse(),
@@ -260,17 +334,23 @@ export async function getChatItems({
       const prevItem = await findAnchor({
         dataId: prevId,
         role: ChatRoleEnum.Human,
-        projection: { _id: 1 },
         allowUnpaired: true
       });
       if (!prevItem) return Promise.reject(new UserError('Prev item not found'));
 
       const [items, count] = await Promise.all([
-        MongoChatItem.find({ ...baseCondition, _id: { $lt: prevItem._id } }, field)
-          .sort({ _id: -1 })
-          .limit(limit + 1)
-          .lean(),
-        MongoChatItem.countDocuments({ ...baseCondition })
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'desc',
+          idRange: { lt: prevItem._id },
+          limit: limit + 1
+        }),
+        chatItemRepo.countByChat({
+          ...chatScope,
+          includeDeleted
+        })
       ]);
 
       return {
@@ -285,17 +365,23 @@ export async function getChatItems({
       const nextItem = await findAnchor({
         dataId: nextId,
         role: ChatRoleEnum.AI,
-        projection: { _id: 1 },
         allowUnpaired: true
       });
       if (!nextItem) return Promise.reject(new UserError('Next item not found'));
 
       const [items, total] = await Promise.all([
-        MongoChatItem.find({ ...baseCondition, _id: { $gt: nextItem._id } }, field)
-          .sort({ _id: 1 })
-          .limit(limit + 1)
-          .lean(),
-        MongoChatItem.countDocuments({ ...baseCondition })
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'asc',
+          idRange: { gt: nextItem._id },
+          limit: limit + 1
+        }),
+        chatItemRepo.countByChat({
+          ...chatScope,
+          includeDeleted
+        })
       ]);
 
       return {
@@ -309,8 +395,18 @@ export async function getChatItems({
     else {
       if (!initialId) {
         const [foundHistories, count] = await Promise.all([
-          MongoChatItem.find(baseCondition, field).sort({ _id: -1 }).skip(0).limit(limit).lean(),
-          MongoChatItem.countDocuments(baseCondition)
+          chatItemRepo.listByChat({
+            ...chatScope,
+            includeDeleted,
+            fields: selectableFields,
+            sortDirection: 'desc',
+            offset: 0,
+            limit
+          }),
+          chatItemRepo.countByChat({
+            ...chatScope,
+            includeDeleted
+          })
         ]);
         return {
           histories: foundHistories.reverse(),
@@ -327,20 +423,31 @@ export async function getChatItems({
       const targetItem = await findAnchor({
         dataId: initialId,
         role: ChatRoleEnum.AI,
-        projection: field
+        fields: selectableFields
       });
       if (!targetItem) return Promise.reject(new UserError('Target item not found'));
 
       const [prevItems, nextItems, count] = await Promise.all([
-        MongoChatItem.find({ ...baseCondition, _id: { $lt: targetItem._id } }, field)
-          .sort({ _id: -1 })
-          .limit(halfLimit + 1)
-          .lean(),
-        MongoChatItem.find({ ...baseCondition, _id: { $gt: targetItem._id } }, field)
-          .sort({ _id: 1 })
-          .limit(ceilLimit + 1)
-          .lean(),
-        MongoChatItem.countDocuments(baseCondition)
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'desc',
+          idRange: { lt: targetItem._id },
+          limit: halfLimit + 1
+        }),
+        chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'asc',
+          idRange: { gt: targetItem._id },
+          limit: ceilLimit + 1
+        }),
+        chatItemRepo.countByChat({
+          ...chatScope,
+          includeDeleted
+        })
       ]);
 
       return {
@@ -360,50 +467,63 @@ export async function getChatItems({
     if (!completeRound || result.histories.length === 0) return result;
 
     /** 优先补齐同 dataId 的配对消息；旧版本独立 dataId 使用相邻的 Human/AI 配对。 */
-    const extendBoundary = async (direction: 'prev' | 'next') => {
+    const extendBoundary = async (direction: 'prev' | 'next'): Promise<ChatItemProjectedDTO[]> => {
       const before = direction === 'prev';
       const boundary = before ? result.histories[0] : result.histories[result.histories.length - 1];
       const expectedBoundaryRole = before ? ChatRoleEnum.AI : ChatRoleEnum.Human;
       if (boundary.obj !== expectedBoundaryRole) return [];
 
       const pairedRole = before ? ChatRoleEnum.Human : ChatRoleEnum.AI;
-      const range = before ? { $lt: boundary._id } : { $gt: boundary._id };
-      const paired = await MongoChatItem.findOne(
-        { ...baseCondition, dataId: boundary.dataId, obj: pairedRole, _id: range },
-        { _id: 1 }
-      )
-        .sort({ _id: before ? -1 : 1 })
-        .lean();
-      if (paired) {
+      const pairedId = boundary.dataId
+        ? await chatItemRepo.findPairedIdByDataIdAndRole({
+            ...chatScope,
+            includeDeleted,
+            dataId: boundary.dataId,
+            obj: pairedRole,
+            direction: before ? 'before' : 'after',
+            anchorId: boundary._id
+          })
+        : null;
+      if (pairedId) {
         // 用连续区间补齐，保持消息的排序和连续性。
-        return MongoChatItem.find(
-          {
-            ...baseCondition,
-            _id: before
-              ? { $gte: paired._id, $lt: boundary._id }
-              : { $gt: boundary._id, $lte: paired._id }
-          },
-          field
-        )
-          .sort({ _id: 1 })
-          .lean();
+        return chatItemRepo.listByChat({
+          ...chatScope,
+          includeDeleted,
+          fields: selectableFields,
+          sortDirection: 'asc',
+          idRange: before
+            ? { gte: pairedId, lt: boundary._id }
+            : { gt: boundary._id, lte: pairedId }
+        });
       }
-      const adjacent = await MongoChatItem.findOne({ ...baseCondition, _id: range }, field)
-        .sort({ _id: before ? -1 : 1 })
-        .lean();
+      const [adjacent] = await chatItemRepo.listByChat({
+        ...chatScope,
+        includeDeleted,
+        fields: selectableFields,
+        sortDirection: before ? 'desc' : 'asc',
+        idRange: before ? { lt: boundary._id } : { gt: boundary._id },
+        limit: 1
+      });
       return adjacent?.obj === pairedRole ? [adjacent] : [];
     };
 
     const [prefix, suffix] = await Promise.all([extendBoundary('prev'), extendBoundary('next')]);
     const [morePrev, moreNext] = await Promise.all([
       prefix.length > 0
-        ? MongoChatItem.exists({ ...baseCondition, _id: { $lt: prefix[0]._id } }).then(Boolean)
+        ? chatItemRepo.existsInIdDirection({
+            ...chatScope,
+            includeDeleted,
+            direction: 'before',
+            anchorId: prefix[0]._id
+          })
         : result.hasMorePrev,
       suffix.length > 0
-        ? MongoChatItem.exists({
-            ...baseCondition,
-            _id: { $gt: suffix[suffix.length - 1]._id }
-          }).then(Boolean)
+        ? chatItemRepo.existsInIdDirection({
+            ...chatScope,
+            includeDeleted,
+            direction: 'after',
+            anchorId: suffix[suffix.length - 1]._id
+          })
         : result.hasMoreNext
     ]);
     return {
@@ -415,68 +535,111 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
-  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段）。
+  // 在拼接预览/完整 nodeResponse 前完成读边界归一化与消息结构校验，避免合成 preview responseData 误触发库 ID 格式约束。
   const normalizedHistories = normalizeChatItemsInteractive({
     histories,
     hasMoreNext
   });
+  const loadNodeResponsesMap = async (
+    targetHistories: readonly { obj?: ChatRoleEnum; dataId?: string }[]
+  ): Promise<Map<string, ChatHistoryItemResType[]> | undefined> => {
+    if (shouldReadNodeResponse === 'none' || targetHistories.length === 0) {
+      return undefined;
+    }
 
-  if (shouldReadNodeResponse !== 'none' && normalizedHistories.length > 0) {
-    const chatItemDataIds = normalizedHistories.flatMap((item) =>
+    const chatItemDataIds = targetHistories.flatMap((item) =>
       item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
     );
-
-    if (chatItemDataIds.length > 0) {
-      const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {
-        const map = new Map<string, T[]>();
-        rows.forEach((row) => {
-          const val = map.get(row.chatItemDataId) || [];
-          val.push(row);
-          map.set(row.chatItemDataId, val);
-        });
-        return map;
-      };
-
-      const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
-      if (shouldReadNodeResponse === 'preview') {
-        const rows = await chatItemResponseRepo.listByChatItemDataIds({
-          sourceType,
-          sourceId,
-          chatId,
-          chatItemDataIds,
-          mode: 'preview'
-        });
-        const previewResponsesMap = groupByChatItemDataId(rows);
-
-        normalizedHistories.forEach((item) => {
-          if (item.obj !== ChatRoleEnum.AI) return;
-
-          item.responseData = previewResponsesMap
-            .get(String(item.dataId))
-            ?.flatMap((row) => (row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []));
-        });
-      } else {
-        const rows = await chatItemResponseRepo.listByChatItemDataIds({
-          sourceType,
-          sourceId,
-          chatId,
-          chatItemDataIds,
-          mode: 'full'
-        });
-        const fullResponsesMap = groupByChatItemDataId(rows);
-
-        normalizedHistories.forEach((item) => {
-          if (item.obj !== ChatRoleEnum.AI) return;
-
-          item.responseData = composeChatItemResponseData({
-            rows: fullResponsesMap.get(String(item.dataId)) || []
-          });
-        });
-      }
+    if (chatItemDataIds.length === 0) {
+      return undefined;
     }
+
+    const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
+    const rows = await chatItemResponseRepo.listByChatItemDataIds({
+      sourceType,
+      sourceId,
+      chatId,
+      chatItemDataIds,
+      mode: shouldReadNodeResponse
+    });
+    const grouped = new Map<string, typeof rows>();
+    rows.forEach((row) => {
+      const list = grouped.get(row.chatItemDataId) ?? [];
+      list.push(row);
+      grouped.set(row.chatItemDataId, list);
+    });
+
+    const responsesMap = new Map<string, ChatHistoryItemResType[]>();
+    grouped.forEach((itemRows, dataId) => {
+      responsesMap.set(
+        dataId,
+        shouldReadNodeResponse === 'preview'
+          ? itemRows.flatMap((row) =>
+              row.data ? [normalizeChatItemResponsePreviewData(row.data)] : []
+            )
+          : composeChatItemResponseData({ rows: itemRows })
+      );
+    });
+    return responsesMap;
+  };
+
+  const hasCompleteMessageFields =
+    selectableFields.includes('obj') && selectableFields.includes('value');
+  if (!hasCompleteMessageFields) {
+    const responsesMap = await loadNodeResponsesMap(normalizedHistories);
+    if (responsesMap) {
+      normalizedHistories.forEach((item) => {
+        if (item.obj !== ChatRoleEnum.AI) return;
+        const attached = responsesMap.get(String(item.dataId));
+        item.responseData = shouldReadNodeResponse === 'full' ? (attached ?? []) : attached;
+      });
+    }
+    return {
+      histories: normalizedHistories,
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
   }
 
-  return { histories: normalizedHistories, total, hasMorePrev, hasMoreNext };
+  const parsedHistories = normalizedHistories.map(parseHistoricalCompleteChatItem);
+  if (shouldReadNodeResponse === 'none') {
+    return {
+      histories: parsedHistories,
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
+  }
+
+  const responsesMap = await loadNodeResponsesMap(parsedHistories);
+  if (!responsesMap) {
+    return {
+      histories: parsedHistories.map((item): HistoricalChatItemWithResponsesType => {
+        if (item.obj !== ChatRoleEnum.AI) return item;
+        const { responseData: _rawResponseData, ...rest } = item;
+        return rest;
+      }),
+      total,
+      hasMorePrev,
+      hasMoreNext
+    };
+  }
+
+  return {
+    histories: parsedHistories.map((item): HistoricalChatItemWithResponsesType => {
+      if (item.obj !== ChatRoleEnum.AI) return item;
+      const { responseData: _rawResponseData, ...rest } = item;
+      const attached = responsesMap.get(String(item.dataId));
+      if (shouldReadNodeResponse === 'full') {
+        return { ...rest, responseData: attached ?? [] };
+      }
+      return attached !== undefined ? { ...rest, responseData: attached } : rest;
+    }),
+    total,
+    hasMorePrev,
+    hasMoreNext
+  };
 }
 
 /**
@@ -500,74 +663,14 @@ export async function updateChatFeedbackCount({
   session?: ClientSession;
 }): Promise<void> {
   const chatSource = { sourceType, sourceId };
-  const sourceQuery = buildChatSourceQuery(chatSource);
-  const sourceAggregateMatch = buildChatSourceAggregateMatch(chatSource);
   try {
-    // Aggregate feedback statistics from chatItems
-    const stats = await MongoChatItem.aggregate(
-      [
-        {
-          $match: {
-            ...sourceAggregateMatch,
-            chatId,
-            obj: ChatRoleEnum.AI
-          }
-        },
-        {
-          $group: {
-            _id: null,
-            goodFeedbackCount: {
-              $sum: {
-                $cond: [{ $ifNull: ['$userGoodFeedback', false] }, 1, 0]
-              }
-            },
-            badFeedbackCount: {
-              $sum: {
-                $cond: [{ $ifNull: ['$userBadFeedback', false] }, 1, 0]
-              }
-            },
-            // Calculate unread good feedback count
-            unreadGoodFeedbackCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $ne: [{ $ifNull: ['$isFeedbackRead', false] }, true] },
-                      { $ne: [{ $ifNull: ['$userGoodFeedback', null] }, null] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            },
-            // Calculate unread bad feedback count
-            unreadBadFeedbackCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $ne: [{ $ifNull: ['$isFeedbackRead', false] }, true] },
-                      { $ne: [{ $ifNull: ['$userBadFeedback', null] }, null] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            }
-          }
-        }
-      ],
-      { session }
-    );
-
-    const feedbackStats = stats[0] || {
-      goodFeedbackCount: 0,
-      badFeedbackCount: 0,
-      unreadGoodFeedbackCount: 0,
-      unreadBadFeedbackCount: 0
-    };
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const feedbackStats = await injectRepo(ChatItemRepoToken).aggregateFeedbackStats({
+      sourceType,
+      sourceId,
+      chatId,
+      tx
+    });
 
     // Calculate boolean flags
     const hasGoodFeedback = feedbackStats.goodFeedbackCount > 0;
@@ -575,54 +678,18 @@ export async function updateChatFeedbackCount({
     const hasUnreadGoodFeedback = feedbackStats.unreadGoodFeedbackCount > 0;
     const hasUnreadBadFeedback = feedbackStats.unreadBadFeedbackCount > 0;
 
-    // Build update object - only set fields that are true, unset fields that are false
-    const updateObj: Record<string, any> = {};
-    const unsetObj: Record<string, any> = {};
-
-    if (hasGoodFeedback) {
-      updateObj.hasGoodFeedback = true;
-    } else {
-      unsetObj.hasGoodFeedback = '';
-    }
-
-    if (hasBadFeedback) {
-      updateObj.hasBadFeedback = true;
-    } else {
-      unsetObj.hasBadFeedback = '';
-    }
-
-    if (hasUnreadGoodFeedback) {
-      updateObj.hasUnreadGoodFeedback = true;
-    } else {
-      unsetObj.hasUnreadGoodFeedback = '';
-    }
-
-    if (hasUnreadBadFeedback) {
-      updateObj.hasUnreadBadFeedback = true;
-    } else {
-      unsetObj.hasUnreadBadFeedback = '';
-    }
-
-    // Build the final update query
-    const updateQuery: Record<string, any> = {};
-    if (Object.keys(updateObj).length > 0) {
-      updateQuery.$set = updateObj;
-    }
-    if (Object.keys(unsetObj).length > 0) {
-      updateQuery.$unset = unsetObj;
-    }
-
-    // Update Chat table with aggregated statistics and boolean flags
-    await MongoChat.updateOne(
-      {
-        ...sourceQuery,
-        chatId
+    await injectRepo(ChatRepoToken).syncFeedbackFlags({
+      sourceType,
+      sourceId,
+      chatId,
+      flags: {
+        hasGoodFeedback,
+        hasBadFeedback,
+        hasUnreadGoodFeedback,
+        hasUnreadBadFeedback
       },
-      updateQuery,
-      {
-        session
-      }
-    );
+      tx
+    });
 
     logger.debug('Chat feedback count updated', {
       sourceType: chatSource.sourceType,

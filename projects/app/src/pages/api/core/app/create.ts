@@ -39,6 +39,7 @@ import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/res
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
@@ -54,7 +55,7 @@ import {
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 
@@ -98,11 +99,10 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
         per: TeamAppCreatePermissionVal
       });
 
-  const tmb = await MongoTeamMember.findById({ _id: tmbId }, 'userId')
-    .populate<{
-      user: { username: string };
-    }>('user', 'username')
-    .lean();
+  const tmb = await injectRepo(TeamMemberRepoToken).findUserIdById({ id: String(tmbId) });
+  const creatorUser = tmb
+    ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
+    : null;
 
   // 创建app
   const appId = await onCreateApp({
@@ -117,8 +117,8 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     referenceSnapshots,
     teamId,
     tmbId,
-    userAvatar: tmb?.avatar,
-    username: tmb?.user?.username,
+    userAvatar: undefined,
+    username: creatorUser?.username,
     templateId,
     inheritPermission,
     isRoot

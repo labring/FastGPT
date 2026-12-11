@@ -1,5 +1,5 @@
-import { MongoDatasetCollection } from '../../collection/schema';
-import { readFromSecondary } from '../../../../common/mongo/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { computeFilterIntersection } from '../utils';
 
 type CollectionMetadataMatch = {
@@ -23,15 +23,16 @@ export const expandCollectionIds = async ({
   if (!parentCollectionIds) return;
   if (parentCollectionIds.length === 0) return [];
 
-  const collections = await MongoDatasetCollection.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds },
-      _id: { $in: parentCollectionIds }
-    },
-    '_id type',
-    { ...readFromSecondary }
-  ).lean();
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetIds = datasetIds.map(String);
+
+  const collections = await datasetCollectionRepo.listIdsAndTypesByDatasetsAndIds({
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    ids: parentCollectionIds.map(String),
+    useReadReplica: true
+  });
 
   const resultIds = new Set(
     collections.filter((item) => item.type !== 'folder').map((item) => String(item._id))
@@ -41,19 +42,16 @@ export const expandCollectionIds = async ({
     .map((item) => String(item._id));
 
   if (folderIds.length > 0) {
-    const children = await MongoDatasetCollection.find(
-      {
-        teamId,
-        datasetId: { $in: datasetIds },
-        parentId: { $in: folderIds }
-      },
-      '_id',
-      { ...readFromSecondary }
-    ).lean();
+    const childCollectionIds = await datasetCollectionRepo.listIdsByDatasetsAndParents({
+      teamId: normalizedTeamId,
+      datasetIds: normalizedDatasetIds,
+      parentIds: folderIds,
+      useReadReplica: true
+    });
     const childIds = await expandCollectionIds({
       teamId,
       datasetIds,
-      parentCollectionIds: children.map((item) => String(item._id))
+      parentCollectionIds: childCollectionIds
     });
     childIds?.forEach((id) => resultIds.add(id));
   }
@@ -77,20 +75,13 @@ export const applySharedCollectionMetadataFilters = async ({
   const lteCreateTime = metadataMatch.createTime?.$lte;
   const createTimeCollectionIds =
     getCreateTime || lteCreateTime
-      ? (
-          await MongoDatasetCollection.find(
-            {
-              teamId,
-              datasetId: { $in: datasetIds },
-              createTime: {
-                ...(getCreateTime ? { $gte: new Date(getCreateTime) } : {}),
-                ...(lteCreateTime ? { $lte: new Date(lteCreateTime) } : {})
-              }
-            },
-            '_id',
-            { ...readFromSecondary }
-          )
-        ).map((item) => String(item._id))
+      ? await injectRepo(DatasetCollectionRepoToken).listIdsByDatasetsAndCreateTime({
+          teamId: String(teamId),
+          datasetIds: datasetIds.map(String),
+          ...(getCreateTime ? { createTimeGte: new Date(getCreateTime) } : {}),
+          ...(lteCreateTime ? { createTimeLte: new Date(lteCreateTime) } : {}),
+          useReadReplica: true
+        })
       : undefined;
 
   const inputCollectionIds =

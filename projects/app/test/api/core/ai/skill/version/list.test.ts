@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/ai/skill/version/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { insertAgentSkillDoc, updateOneAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -28,7 +28,9 @@ describe('skill version list', () => {
       }
     });
 
-    const member = await MongoTeamMember.findById(publisher.tmbId).lean();
+    const member = await injectRepo(TeamMemberRepoToken).findUserAndAvatarById({
+      id: publisher.tmbId
+    });
     const res = await Call(handler, {
       auth: root,
       body: {

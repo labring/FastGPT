@@ -11,20 +11,26 @@ import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { ChatItemInteractiveEntryPatch } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type {
   InteractiveAction,
   InteractiveCardStatus
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ClientSession } from '../../../common/mongo';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { writePrimary } from '../../../common/mongo/utils';
-import { MongoChatItem } from '../chatItemSchema';
-import { MongoChat } from '../chatSchema';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun,
+  resolveBridgedDbSession
+} from '../../../common/mongo/sessionRun';
 import { validateChatRoundDataIds } from './dataIdValidation';
 import { canWriteGeneratedTitle, syncGeneratedChatTitleFromUserContent } from '../title';
-import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from '../source';
+import type { ChatSourceParams } from '../source';
 import { tryStartChatGenerationLease } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
@@ -159,9 +165,8 @@ export const prepareChatRound = async (
   const { chatId, teamId, tmbId, responseChatItemId } = params;
   const chatSource = {
     sourceType: params.sourceType,
-    sourceId: params.sourceId
+    sourceId: String(params.sourceId)
   };
-  const sourceWriteFields = buildChatSourceWriteFields(chatSource);
 
   if (isSkipSaveChatId(chatId)) {
     return {
@@ -187,12 +192,17 @@ export const prepareChatRound = async (
   };
 
   let shouldGenerateTitle = false;
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+
+  const chatRepo = injectRepo(ChatRepoToken);
 
   await mongoSessionRun(async (session) => {
-    const previousChat = await MongoChat.findOne({ ...buildChatSourceQuery(chatSource), chatId })
-      .select('title customTitle')
-      .session(session)
-      .lean();
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const previousChat = await chatRepo.findTitleStateBySourceChatId({
+      ...chatSource,
+      chatId,
+      tx
+    });
     if (!previousChat) throw new Error(`Chat was not initialized by preChatRound: ${chatId}`);
 
     shouldGenerateTitle = canWriteGeneratedTitle(previousChat);
@@ -200,28 +210,28 @@ export const prepareChatRound = async (
     await sealLegacyTailInteractiveInTx({
       ...chatSource,
       chatId,
-      session
+      tx
     });
 
-    await MongoChatItem.create(
-      [
+    await chatItemRepo.createMany({
+      items: [
         {
-          teamId,
-          tmbId,
+          teamId: String(teamId),
+          tmbId: String(tmbId),
           chatId,
-          ...sourceWriteFields,
+          ...chatSource,
           ...userPayload
         },
         {
-          teamId,
-          tmbId,
+          teamId: String(teamId),
+          tmbId: String(tmbId),
           chatId,
-          ...sourceWriteFields,
+          ...chatSource,
           ...aiPlaceholder
         }
       ],
-      { session, ordered: true, ...writePrimary }
-    );
+      tx
+    });
 
     // Human 消息已在此事务内首次持久化，必须同事务转正其携带的附件：
     // 若附件已被 Cron 认领待删则中止提交，避免后续工作流执行期/失败后留下指向已删对象的消息引用。
@@ -241,15 +251,22 @@ export const sealLegacyTailInteractiveInTx = async ({
   sourceType,
   sourceId,
   chatId,
-  session
-}: ChatSourceParams & { chatId: string; session?: ClientSession }) => {
-  const tailItem = await MongoChatItem.findOne(
-    { ...buildChatSourceQuery({ sourceType, sourceId }), chatId, deleteTime: null },
-    { _id: 1, dataId: 1, obj: 1, 'value.interactive': 1, 'value.displayOnly': 1 }
-  )
-    .sort({ _id: -1 })
-    .session(session ?? null)
-    .lean();
+  session,
+  tx
+}: ChatSourceParams & { chatId: string; session?: ClientSession; tx?: DbSession }) => {
+  const resolvedTx = resolveBridgedDbSession({
+    session,
+    tx,
+    datasource: 'main',
+    operationName: 'sealLegacyTailInteractiveInTx'
+  });
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+  const tailItem = await chatItemRepo.findLatestActiveInteractiveTail({
+    sourceType,
+    sourceId: String(sourceId),
+    chatId,
+    tx: resolvedTx
+  });
   if (
     tailItem?.obj !== ChatRoleEnum.AI ||
     !Array.isArray(tailItem.value) ||
@@ -260,30 +277,36 @@ export const sealLegacyTailInteractiveInTx = async ({
     return;
   }
 
-  const [sealed] = normalizeChatItemsInteractive({ histories: [tailItem], hasMoreNext: false });
+  const [sealed] = normalizeChatItemsInteractive({
+    histories: [
+      {
+        ...(tailItem.dataId !== undefined ? { dataId: tailItem.dataId } : {}),
+        obj: ChatRoleEnum.AI,
+        value: tailItem.value
+      }
+    ],
+    hasMoreNext: false
+  });
   if (sealed?.obj !== ChatRoleEnum.AI) return;
 
-  const $set: Record<string, unknown> = {};
-  const $unset: Record<string, ''> = {};
-  tailItem.value.forEach((item, idx) => {
+  const updates: ChatItemInteractiveEntryPatch[] = [];
+  tailItem.value.forEach((item, index) => {
     if (!isPlainRecord(item.interactive) || typeof item.interactive.status === 'string') return;
-    const nextCard = sealed.value[idx]?.interactive;
-    if (nextCard) {
-      $set[`value.${idx}.interactive`] = nextCard;
-    } else {
-      $unset[`value.${idx}.interactive`] = '';
-    }
+    updates.push({
+      index,
+      interactive: sealed.value[index]?.interactive ?? null
+    });
   });
-  const update = {
-    ...(Object.keys($set).length > 0 ? { $set } : {}),
-    ...(Object.keys($unset).length > 0 ? { $unset } : {})
-  };
-  if (Object.keys(update).length > 0) {
-    await MongoChatItem.updateOne({ _id: tailItem._id }, update, { session });
+  if (updates.length > 0) {
+    await chatItemRepo.patchValueInteractiveEntries({
+      id: tailItem._id,
+      updates,
+      tx: resolvedTx
+    });
   }
 };
 
-/** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 session，免整条消息读写）。 */
+/** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 session/tx，免整条消息读写）。 */
 export const updateChatItemInteractiveCardStatus = async ({
   sourceType,
   sourceId,
@@ -293,7 +316,8 @@ export const updateChatItemInteractiveCardStatus = async ({
   fromStatus,
   toStatus,
   pendingInterruptCount,
-  session
+  session,
+  tx
 }: ChatSourceParams & {
   chatId: string;
   aiChatItemDataId: string;
@@ -302,37 +326,26 @@ export const updateChatItemInteractiveCardStatus = async ({
   toStatus: InteractiveCardStatus;
   pendingInterruptCount?: number;
   session?: ClientSession;
+  tx?: DbSession;
 }) => {
+  const resolvedTx = resolveBridgedDbSession({
+    session,
+    tx,
+    datasource: 'main',
+    operationName: 'updateChatItemInteractiveCardStatus'
+  });
   if (interruptIds.length === 0) return;
-  await MongoChatItem.updateOne(
-    {
-      ...buildChatSourceQuery({ sourceType, sourceId }),
-      chatId,
-      dataId: aiChatItemDataId,
-      obj: ChatRoleEnum.AI,
-      deleteTime: null
-    },
-    pendingInterruptCount && pendingInterruptCount > 1
-      ? {
-          $set: {
-            'value.$[card].interactive.status': toStatus,
-            'value.$[card].interactive.pendingInterruptCount': pendingInterruptCount
-          }
-        }
-      : {
-          $set: { 'value.$[card].interactive.status': toStatus },
-          $unset: { 'value.$[card].interactive.pendingInterruptCount': '' }
-        },
-    {
-      arrayFilters: [
-        {
-          'card.interactive.interruptId': { $in: [...interruptIds] },
-          'card.interactive.status': fromStatus
-        }
-      ],
-      session
-    }
-  );
+  await injectRepo(ChatItemRepoToken).updateInteractiveCardStatus({
+    sourceType,
+    sourceId: String(sourceId),
+    chatId,
+    aiChatItemDataId,
+    interruptIds,
+    fromStatus,
+    toStatus,
+    pendingInterruptCount,
+    tx: resolvedTx
+  });
 };
 
 /**
@@ -450,18 +463,13 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       resolvedCheckpoint.answeringInterrupt.continuationMode === 'submit'
     ) {
       const { checkpoint, answeringInterrupt } = resolvedCheckpoint;
-      const previousAiItem = await MongoChatItem.findOne(
-        {
-          ...buildChatSourceQuery({ sourceType: params.sourceType, sourceId: params.sourceId }),
-          chatId,
-          dataId: checkpoint.aiChatItemDataId,
-          obj: ChatRoleEnum.AI,
-          deleteTime: null
-        },
-        'dataId'
-      )
-        .lean()
-        .exec();
+      const previousAiItem = await injectRepo(ChatItemRepoToken).findActiveRefByDataId({
+        sourceType: params.sourceType,
+        sourceId: String(params.sourceId),
+        chatId,
+        dataId: checkpoint.aiChatItemDataId,
+        obj: ChatRoleEnum.AI
+      });
 
       if (!previousAiItem?.dataId) {
         throw new Error(`Interactive continue chat item not found: ${chatId}`);

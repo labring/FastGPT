@@ -10,13 +10,6 @@ import {
 import type { DeprecatedMongoIndexDefinition } from '@fastgpt/service/common/mongo/schemaIndexes';
 import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
-import {
-  LEGACY_DEPRECATED_MONGO_INDEXES,
-  runLegacyDeprecatedMongoIndexCleanup
-} from '@fastgpt/service/common/mongo/legacyDeprecatedIndexCleanup';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
 const logger = {
@@ -79,7 +72,7 @@ describe('runtime configuration scope indexes', () => {
     expect(await model.countDocuments()).toBe(2);
     expect(getSchemaDeprecatedMongoIndexes(systemInstanceConfigCollection!.schema)).toEqual([]);
   });
-  it('removes only the deprecated legacy scope index via explicit cleanup and retains migration source records', async () => {
+  it('keeps startup index sync additive-only when an undeclared legacy scope index exists', async () => {
     const model = createModel({ schema: MongoSystemConfigs.schema, prefix: 'RuntimeScopeIndexes' });
     await model.collection.createIndex({ type: 1 });
     await model.collection.createIndex(
@@ -95,15 +88,6 @@ describe('runtime configuration scope indexes', () => {
     expect(getSchemaDeprecatedMongoIndexes(MongoSystemConfigs.schema)).toEqual([]);
     await MongoIndexManager.syncModelIndexes({ model, logger });
     expect(await getIndexNames(model)).toContain('runtime_scope_type_unique');
-
-    const cleanupRes = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter((e) => e.collectionName === 'systemConfigs'),
-      collectionOverrides: { systemConfigs: model.collection.collectionName }
-    });
-    expect(cleanupRes).toEqual([
-      expect.objectContaining({ indexName: 'runtime_scope_type_unique', status: 'dropped' })
-    ]);
-    expect(await getIndexNames(model)).not.toContain('runtime_scope_type_unique');
     expect(await getIndexNames(model)).toContain('type_1');
     expect(await model.countDocuments()).toBe(1);
   });
@@ -308,21 +292,22 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     );
   });
 
-  it('keeps legacy share and customer indexes while removing obsolete chat indexes via explicit cleanup', async () => {
+  it('keeps legacy share, current cursor, and customer indexes additive-only while excluding retired chat indexes from schema', async () => {
+    const chatCollection = coreMongoCollections.find((item) => item.name === 'chats');
+    expect(chatCollection).toBeDefined();
+    const chatSchema = chatCollection!.schema;
     const schema = new Schema({}, { autoIndex: false });
-    const [key, options] = MongoChat.schema.indexes().find(([key]) => 'publishSource.id' in key)!;
+    const [key, options] = chatSchema.indexes().find(([key]) => 'publishSource.id' in key)!;
     defineIndex(schema, { key, options });
-    const [legacyKey, legacyOptions] = MongoChat.schema
-      .indexes()
-      .find(([key]) => 'shareId' in key)!;
+    const [legacyKey, legacyOptions] = chatSchema.indexes().find(([key]) => 'shareId' in key)!;
     defineIndex(schema, { key: legacyKey, options: legacyOptions });
-    const [cursorLogKey, cursorLogOptions] = MongoChat.schema
+    const [cursorLogKey, cursorLogOptions] = chatSchema
       .indexes()
       .find(
         ([key]) => JSON.stringify(key) === JSON.stringify({ appId: 1, updateTime: -1, _id: -1 })
       )!;
     defineIndex(schema, { key: cursorLogKey, options: cursorLogOptions });
-    expect(getSchemaDeprecatedMongoIndexes(MongoChat.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(chatSchema)).toEqual([]);
     const model = createModel({ schema, prefix: 'ChatLeaseIndex' });
     await model.collection.createIndex(
       { shareId: 1, outLinkUid: 1, updateTime: -1 },
@@ -343,44 +328,28 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     await model.collection.createIndex({ shareId: 1 }, { name: 'customer_share_index' });
 
     await MongoIndexManager.syncModelIndexes({ model, logger });
-    const cleanupRes = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter((e) => e.collectionName === 'chats'),
-      collectionOverrides: { chats: model.collection.collectionName }
-    });
     const indexNames = await getIndexNames(model);
     expect(indexNames).toContain('appId_1_updateTime_-1__id_-1');
-    expect(indexNames).not.toContain('appId_1_updateTime_-1');
-    expect(indexNames).not.toContain('chatGenerateStatus_1_updateTime_1');
+    expect(indexNames).toContain('appId_1_updateTime_-1');
+    expect(indexNames).toContain('chatGenerateStatus_1_updateTime_1');
     expect(indexNames).toContain('shareId_1_outLinkUid_1_updateTime_-1');
     expect(indexNames).toContain(
       'publishSource.type_1_publishSource.id_1_outLinkUid_1_updateTime_-1'
     );
     expect(indexNames).toContain('customer_chat_index');
     expect(indexNames).toContain('customer_share_index');
-    expect(cleanupRes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: 'dropped',
-          indexName: 'appId_1_updateTime_-1'
-        }),
-        expect.objectContaining({
-          status: 'dropped',
-          indexName: 'chatGenerateStatus_1_updateTime_1'
-        })
-      ])
-    );
-    expect(MongoChat.schema.path('shareId')).toBeDefined();
-    expect(MongoChat.schema.indexes().some(([key]) => 'shareId' in key)).toBe(true);
-    expect(MongoChat.schema.path('chatGenerateStatus')).toBeUndefined();
-    expect(MongoChat.schema.indexes().some(([key]) => 'chatGenerateStatus' in key)).toBe(false);
+    expect(chatSchema.path('shareId')).toBeDefined();
+    expect(chatSchema.indexes().some(([key]) => 'shareId' in key)).toBe(true);
+    expect(chatSchema.path('chatGenerateStatus')).toBeUndefined();
+    expect(chatSchema.indexes().some(([key]) => 'chatGenerateStatus' in key)).toBe(false);
     expect(
-      MongoChat.schema
+      chatSchema
         .indexes()
         .some(([key]) => JSON.stringify(key) === JSON.stringify({ appId: 1, updateTime: -1 }))
     ).toBe(false);
   });
 
-  it('replaces model status testedAt indexes with requestEndedAt indexes via explicit cleanup', async () => {
+  it('replaces model status schema declarations cleanly without deleting undeclared historical indexes on startup', async () => {
     const schema = new Schema({}, { autoIndex: false });
     defineIndex(schema, { key: { modelId: 1, requestEndedAt: -1 } });
     defineIndex(schema, {
@@ -403,19 +372,16 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     );
 
     await MongoIndexManager.syncModelIndexes({ model, logger });
-    await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-        (e) => e.collectionName === 'model_status_probe_records'
-      ),
-      collectionOverrides: { model_status_probe_records: model.collection.collectionName }
-    });
 
     const indexes = await model.collection.indexes();
     expect(indexes.map(({ name }) => name)).toEqual(
-      expect.arrayContaining(['modelId_1_requestEndedAt_-1', 'requestEndedAt_1', '_id_'])
-    );
-    expect(indexes.map(({ name }) => name)).not.toEqual(
-      expect.arrayContaining(['modelId_1_testedAt_-1', 'testedAt_1'])
+      expect.arrayContaining([
+        'modelId_1_requestEndedAt_-1',
+        'requestEndedAt_1',
+        'modelId_1_testedAt_-1',
+        'testedAt_1',
+        '_id_'
+      ])
     );
   });
 });
@@ -722,11 +688,15 @@ describe('MongoIndexManager.cleanupModelDeprecatedIndexes', () => {
 
 describe('dataset collection index consolidation', () => {
   it('consolidates obsolete indexes and adds a partial index for document training', async () => {
+    const datasetColCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_collections'
+    );
+    expect(datasetColCollection).toBeDefined();
     const schema = new Schema({}, { autoIndex: false });
-    MongoDatasetCollection.schema.indexes().forEach(([key, options]) => {
+    datasetColCollection!.indexes.forEach(({ key, options }) => {
       defineIndex(schema, { key, options });
     });
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetCollection.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(datasetColCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'CollectionConsolidatedIndex' });
     await model.collection.createIndex({
       teamId: 1,
@@ -739,15 +709,9 @@ describe('dataset collection index consolidation', () => {
     await model.collection.createIndex({ fileId: 1 }, { name: 'customer_file_lookup' });
 
     await MongoIndexManager.syncModelIndexes({ model, logger });
-    const cleanupRes = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-        (e) => e.collectionName === 'dataset_collections'
-      ),
-      collectionOverrides: { dataset_collections: model.collection.collectionName }
-    });
     const indexes = await model.collection.indexes();
     const names = new Set(indexes.map(({ name }) => name));
-    expect(names.size).toBe(12); // 11 条内置索引（含 _id、fg_dataset_col_parent_name_sort 与 fg_dataset_collection_training_pause）及 1 条客户索引。
+    expect(names.size).toBe(15); // 11 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
     expect(indexes).toContainEqual(
       expect.objectContaining({
         name: 'fg_dataset_collection_training_pause',
@@ -762,49 +726,43 @@ describe('dataset collection index consolidation', () => {
     expect(names).toContain('teamId_1_datasetId_1_type_1_parentId_1_inheritPermission_1__id_1');
     expect(names).toContain('teamId_1_datasetId_1_forbid_1__id_1');
     expect(names).toContain('customer_file_lookup');
-    expect(cleanupRes.filter(({ status }) => status === 'dropped')).toHaveLength(3);
-    expect(names).not.toContain('teamId_1_datasetId_1_tags_1');
-    expect(names).not.toContain('teamId_1_metadata.relatedImgId_1');
-    expect(names).not.toContain('teamId_1_datasetId_1_parentId_1_inheritPermission_1');
+    expect(names).toContain('teamId_1_datasetId_1_tags_1');
+    expect(names).toContain('teamId_1_metadata.relatedImgId_1');
+    expect(names).toContain('teamId_1_datasetId_1_parentId_1_inheritPermission_1');
   });
 });
 
 describe('dataset training TTL index migration', () => {
-  it('excludes retired dataset_trainings from DAL index management and deprecated index cleanup', () => {
+  it('excludes retired dataset_trainings from DAL index management', () => {
     expect(coreMongoCollections.find((item) => item.name === 'dataset_trainings')).toBeUndefined();
-    expect(
-      LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-        (entry) => entry.collectionName === 'dataset_trainings'
-      )
-    ).toEqual([]);
   });
 });
 
 describe('dataset rebuild status index migration', () => {
-  it('drops the old rebuilding index via explicit cleanup and retains the replacement and customer indexes', async () => {
+  it('keeps startup index sync additive-only when creating indexStatus index alongside legacy and customer indexes', async () => {
     const schema = new Schema(
       { rebuilding: Boolean, indexStatus: String, teamId: String, datasetId: String },
       { autoIndex: false }
     );
     defineIndex(schema, { key: { indexStatus: 1, teamId: 1, datasetId: 1 } });
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetData.schema)).toEqual([]);
+    const datasetDataCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_datas'
+    );
+    expect(datasetDataCollection).toBeDefined();
+    expect(getSchemaDeprecatedMongoIndexes(datasetDataCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'DatasetRebuildIndex' });
     await model.collection.createIndex({ rebuilding: 1, teamId: 1, datasetId: 1 });
     await model.collection.createIndex({ rebuilding: 1 }, { name: 'customer_rebuild_status' });
     await MongoIndexManager.syncModelIndexes({ model, logger });
-    await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter((e) => e.collectionName === 'dataset_datas'),
-      collectionOverrides: { dataset_datas: model.collection.collectionName }
-    });
     const names = await getIndexNames(model);
-    expect(names.has('rebuilding_1_teamId_1_datasetId_1')).toBe(false);
+    expect(names.has('rebuilding_1_teamId_1_datasetId_1')).toBe(true);
     expect(names.has('indexStatus_1_teamId_1_datasetId_1')).toBe(true);
     expect(names.has('customer_rebuild_status')).toBe(true);
   });
 });
 
 describe('sandbox quota index migration', () => {
-  it('removes the old source quota index via explicit cleanup and retains current v3 and customer indexes', async () => {
+  it('syncs all current v3 sandbox indexes safely without dropping undeclared legacy or customer indexes', async () => {
     const sandboxCollection = coreMongoCollections.find(
       (item) => item.name === 'agent_sandbox_instances_v3'
     );
@@ -819,15 +777,9 @@ describe('sandbox quota index migration', () => {
     await model.collection.createIndex({ sourceType: 1 }, { name: 'customer_sandbox_source' });
 
     await MongoIndexManager.syncModelIndexes({ model, logger });
-    await runLegacyDeprecatedMongoIndexCleanup({
-      entries: LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-        (e) => e.collectionName === 'agent_sandbox_instances_v2'
-      ),
-      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName }
-    });
 
     const names = await getIndexNames(model);
-    expect(names).not.toContain('sourceType_1_status_1_provider_1');
+    expect(names).toContain('sourceType_1_status_1_provider_1');
     expect(names).toContain('provider_1_sandboxId_1');
     expect(names).toContain('teamId_1_status_1');
     expect(names).toContain('status_1_lastActiveAt_1');
@@ -835,178 +787,6 @@ describe('sandbox quota index migration', () => {
     expect(names).toContain('sourceType_1_sourceId_1_userId_1');
     expect(names).toContain('fg_sandbox_inst_claim_name');
     expect(names).toContain('customer_sandbox_source');
-    expect(LEGACY_DEPRECATED_MONGO_INDEXES).toHaveLength(18);
-  });
-});
-
-describe('legacy deprecated index explicit option signature protection', () => {
-  it('declares explicit options on every LEGACY_DEPRECATED_MONGO_INDEXES entry and refuses to drop customer-customized same-name same-key indexes', async () => {
-    expect(LEGACY_DEPRECATED_MONGO_INDEXES).toHaveLength(18);
-    for (const entry of LEGACY_DEPRECATED_MONGO_INDEXES) {
-      expect(entry.options).toBeDefined();
-      expect(typeof entry.options).toBe('object');
-    }
-
-    const userIdEntry = LEGACY_DEPRECATED_MONGO_INDEXES.find(
-      (entry) => entry.indexName === 'userId_1'
-    );
-    expect(userIdEntry).toBeDefined();
-    expect(userIdEntry?.options).toEqual({});
-
-    const chatCursorEntry = LEGACY_DEPRECATED_MONGO_INDEXES.find(
-      (entry) => entry.collectionName === 'chats' && entry.indexName === 'appId_1_updateTime_-1'
-    );
-    expect(chatCursorEntry).toBeDefined();
-    expect(chatCursorEntry?.options).toEqual({});
-
-    const customerVariants: Array<{
-      label: string;
-      createOptions: Record<string, unknown>;
-    }> = [
-      {
-        label: 'partial unique index',
-        createOptions: {
-          name: 'userId_1',
-          unique: true,
-          partialFilterExpression: { status: 'active' }
-        }
-      },
-      {
-        label: 'partial non-unique index',
-        createOptions: {
-          name: 'userId_1',
-          partialFilterExpression: { status: 'active' }
-        }
-      },
-      {
-        label: 'TTL index',
-        createOptions: {
-          name: 'userId_1',
-          expireAfterSeconds: 3600
-        }
-      },
-      {
-        label: 'collation index',
-        createOptions: {
-          name: 'userId_1',
-          collation: { locale: 'en', strength: 2 }
-        }
-      }
-    ];
-
-    for (const variant of customerVariants) {
-      const schema = new Schema({ userId: String, status: String }, { autoIndex: false });
-      const model = createModel({ schema, prefix: 'LegacyOptProtect' });
-      await model.collection.createIndex({ userId: 1 }, variant.createOptions as any);
-
-      const results = await runLegacyDeprecatedMongoIndexCleanup({
-        entries: [userIdEntry!],
-        collectionOverrides: { [userIdEntry!.collectionName]: model.collection.collectionName }
-      });
-
-      expect(results, `expected skipped_mismatch for ${variant.label}`).toEqual([
-        expect.objectContaining({
-          indexName: 'userId_1',
-          status: 'skipped_mismatch'
-        })
-      ]);
-      expect(await getIndexNames(model)).toContain('userId_1');
-    }
-  });
-
-  it('previews, drops matching retired agent_sandbox_instances_v2 indexes, and preserves option-mismatched custom indexes', async () => {
-    const sandboxEntries = LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-      (entry) => entry.collectionName === 'agent_sandbox_instances_v2'
-    );
-    expect(sandboxEntries.map((entry) => entry.indexName)).toEqual([
-      'sourceType_1_status_1_provider_1',
-      'status_1_metadata.operation.heartbeatAt_1'
-    ]);
-
-    const schema = new Schema(
-      { sourceType: String, status: String, provider: String, metadata: Object },
-      { autoIndex: false }
-    );
-    const model = createModel({ schema, prefix: 'SandboxExplicitCleanup' });
-    await model.collection.createIndex(
-      { sourceType: 1, status: 1, provider: 1 },
-      { name: 'sourceType_1_status_1_provider_1' }
-    );
-    // 同名同 key 但带 partialFilterExpression 的自定义索引应被保守保留
-    await model.collection.createIndex(
-      { status: 1, 'metadata.operation.heartbeatAt': 1 },
-      {
-        name: 'status_1_metadata.operation.heartbeatAt_1',
-        partialFilterExpression: { status: 'running' }
-      }
-    );
-
-    // 替代索引 { teamId: 1, status: 1 } 尚未创建前，带 requiredIndexes 的淘汰索引必须先返回 skipped_prerequisite_not_ready
-    const blockedBeforePrereq = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: sandboxEntries,
-      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
-      apply: true
-    });
-    expect(blockedBeforePrereq).toEqual([
-      expect.objectContaining({
-        indexName: 'sourceType_1_status_1_provider_1',
-        status: 'skipped_prerequisite_not_ready'
-      }),
-      expect.objectContaining({
-        indexName: 'status_1_metadata.operation.heartbeatAt_1',
-        status: 'skipped_mismatch'
-      })
-    ]);
-    expect(Array.from(await getIndexNames(model))).toEqual(
-      expect.arrayContaining([
-        'sourceType_1_status_1_provider_1',
-        'status_1_metadata.operation.heartbeatAt_1'
-      ])
-    );
-
-    // 补齐替代索引 { teamId: 1, status: 1 } 后，预览与实际执行按预期清理 sourceType_1_status_1_provider_1
-    await model.collection.createIndex({ teamId: 1, status: 1 }, { name: 'teamId_1_status_1' });
-
-    const preview = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: sandboxEntries,
-      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
-      apply: false
-    });
-    expect(preview).toEqual([
-      expect.objectContaining({
-        indexName: 'sourceType_1_status_1_provider_1',
-        status: 'dropped'
-      }),
-      expect.objectContaining({
-        indexName: 'status_1_metadata.operation.heartbeatAt_1',
-        status: 'skipped_mismatch'
-      })
-    ]);
-    expect(Array.from(await getIndexNames(model))).toEqual(
-      expect.arrayContaining([
-        'sourceType_1_status_1_provider_1',
-        'status_1_metadata.operation.heartbeatAt_1'
-      ])
-    );
-
-    const applied = await runLegacyDeprecatedMongoIndexCleanup({
-      entries: sandboxEntries,
-      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
-      apply: true
-    });
-    expect(applied).toEqual([
-      expect.objectContaining({
-        indexName: 'sourceType_1_status_1_provider_1',
-        status: 'dropped'
-      }),
-      expect.objectContaining({
-        indexName: 'status_1_metadata.operation.heartbeatAt_1',
-        status: 'skipped_mismatch'
-      })
-    ]);
-    const finalNames = await getIndexNames(model);
-    expect(finalNames).not.toContain('sourceType_1_status_1_provider_1');
-    expect(finalNames).toContain('status_1_metadata.operation.heartbeatAt_1');
   });
 });
 

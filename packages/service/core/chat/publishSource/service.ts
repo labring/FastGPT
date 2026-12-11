@@ -1,5 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
-import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getChatPublishSourceName,
   getChatPublishSourceType
@@ -10,8 +12,7 @@ import type {
   ChatPublishSourceType,
   ChatPublishSourceResponseType
 } from '@fastgpt/global/core/chat/publishSource/type';
-import { MongoChat } from '../chatSchema';
-import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from '../source';
+import type { ChatSourceParams } from '../source';
 import { assertChatPublishSource, resolveCurrentChatPublishSource } from './utils';
 import { getChatPublishSourceNames } from './entity';
 
@@ -38,10 +39,12 @@ export const updateChatPublishSource = async (
   const apiRequest = current.type === ChatSourceEnum.api;
   const hasTestSandboxEnabled =
     current.type === ChatSourceEnum.test && typeof params.appSandboxEnabled === 'boolean';
-  const sourceQuery = { ...buildChatSourceQuery(params), chatId: params.chatId };
+  const sourceId = String(params.sourceId);
+  const chatRepo = injectRepo(ChatRepoToken);
   const now = new Date();
-  const $set = {
-    ...buildChatSourceWriteFields(params),
+  const baseWriteData = {
+    sourceType: params.sourceType,
+    sourceId,
     chatId: params.chatId,
     teamId: params.teamId,
     tmbId: params.tmbId,
@@ -49,20 +52,18 @@ export const updateChatPublishSource = async (
     source: current.type,
     ...(name ? { sourceName: name } : {}),
     ...(params.outLinkUid !== undefined ? { outLinkUid: params.outLinkUid } : {}),
-    updateTime: now,
-    hasBeenRead: false
-  };
-  const $unset = {
-    ...(!name ? { sourceName: '' } : {}),
-    ...(params.outLinkUid === undefined ? { outLinkUid: '' } : {})
+    ...(hasTestSandboxEnabled ? { appSandboxEnabled: params.appSandboxEnabled } : {}),
+    now
   };
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const chat = await MongoChat.findOne(sourceQuery)
-      .select('_id teamId publishSource outLinkUid')
-      .lean();
+    const chat = await chatRepo.findPublishSourceGuardBySourceChatId({
+      sourceType: params.sourceType,
+      sourceId,
+      chatId: params.chatId
+    });
     if (chat) {
-      if (String(chat.teamId) !== params.teamId) throw ChatErrEnum.unAuthChat;
+      if (chat.teamId !== params.teamId) throw ChatErrEnum.unAuthChat;
       assertChatPublishSource({ previous: chat.publishSource, current });
       // API 会话使用者首次绑定后不可更换；即使漏传或换入口，也不能清除已有绑定。
       const userGuarded = apiRequest || chat.publishSource?.type === ChatSourceEnum.api;
@@ -73,45 +74,30 @@ export const updateChatPublishSource = async (
       ) {
         throw ChatErrEnum.unAuthChat;
       }
-      const result = await MongoChat.updateOne(
-        {
-          _id: chat._id,
-          teamId: params.teamId,
+      const matched = await chatRepo.compareAndSetPublishSource({
+        data: {
+          ...baseWriteData,
+          id: chat._id,
+          guardMode: guarded ? 'publishSourceAndUser' : userGuarded ? 'userOnly' : 'none',
           ...(guarded
             ? {
-                'publishSource.type': chat.publishSource?.type ?? null,
-                'publishSource.id': chat.publishSource?.id ?? null,
-                outLinkUid: chat.outLinkUid ?? null
+                expectedPublishSource: chat.publishSource,
+                expectedOutLinkUid: chat.outLinkUid
               }
             : userGuarded
-              ? { outLinkUid: chat.outLinkUid ?? null }
+              ? { expectedOutLinkUid: chat.outLinkUid }
               : {})
-        },
-        {
-          $set: {
-            ...$set,
-            ...(hasTestSandboxEnabled
-              ? { [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]: params.appSandboxEnabled }
-              : {})
-          },
-          $unset
         }
-      );
-      if (result.matchedCount) return current;
+      });
+      if (matched) return current;
       continue;
     }
 
     try {
-      await MongoChat.create({
-        ...$set,
-        ...(hasTestSandboxEnabled
-          ? { metadata: { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: params.appSandboxEnabled } }
-          : {}),
-        createTime: now
-      });
+      await chatRepo.createPublishSourceChat({ data: baseWriteData });
       return current;
     } catch (error) {
-      if ((error as { code?: number }).code !== 11000) throw error;
+      if (!isDbUniqueConflictError(error)) throw error;
       // 新会话在读与创建之间已被另一请求写入，下一轮须按真实旧来源重新检查。
     }
   }

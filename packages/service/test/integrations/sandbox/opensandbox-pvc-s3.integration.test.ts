@@ -5,7 +5,6 @@ import JSZip from 'jszip';
 import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
-import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -23,7 +22,6 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
-import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
 import { ORPHAN_VOLUME_GRACE_PERIOD_MS } from '@fastgpt/service/core/ai/sandbox/constants';
@@ -46,7 +44,6 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/runtime';
 import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
-import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import {
   createRuntimeOpenSandboxClient,
   disconnectSandbox
@@ -590,7 +587,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     expect((await orphanClient.getInfo())?.status.state ?? 'UnExist').toBe('UnExist');
   });
 
-  it('gates pending v2 legacy records (409), protects v2 PVCs and sandbox/archive/ S3 objects during runtime, and unblocks after migration succeeds', async () => {
+  it('protects v2 PVCs and sandbox/archive/ S3 objects while allowing runtime v3 creation', async () => {
     const devboxCase = await createAppQuery('legacy-devbox-gate');
     const legacyZipCase = await createAppQuery('legacy-zip-gate');
     const v2ProtectedPvcCase = await createAppQuery('legacy-v2-pvc-protect');
@@ -598,7 +595,6 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const v2ProtectedClaim = `${vmConfig.volumeNamePrefix.toLowerCase()}-${v2ProtectedPvcCase.query.sandboxId}-0`;
     const legacyArchiveKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(v2ProtectedPvcCase.query.sandboxId)}/package.zip`;
     const legacyCollection = getLegacySandboxInstanceCollection();
-    const migrationStateCollection = getSystemMigrationStateCollection();
 
     cleanupTasks.push(
       () => cleanupAppSandbox(devboxCase.query, s3Sandbox),
@@ -614,45 +610,13 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
             ]
           }
         });
-        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId });
         await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(v2ProtectedClaim)).catch(() => {});
         await deleteSessionVolume(v2ProtectedClaim, { allowLegacyUnlabeled: true }).catch(() => {});
         await s3Sandbox.removeObject(legacyArchiveKey).catch(() => {});
       }
     );
 
-    // 1. v2 中存在未迁移的 sealosdevbox 与 opensandbox 记录时，在 sandboxMigrationId 未 succeeded 前应返回 409
-    await legacyCollection.insertOne({
-      provider: 'sealosdevbox',
-      sandboxId: devboxCase.query.sandboxId,
-      sourceType: devboxCase.query.sourceType,
-      sourceId: devboxCase.query.sourceId,
-      userId: devboxCase.query.userId,
-      teamId: devboxCase.teamId,
-      status: SandboxInstanceStatusEnum.stopped,
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    await expect(getSandboxClient(devboxCase.query)).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-
-    await legacyCollection.insertOne({
-      provider: 'opensandbox',
-      sandboxId: legacyZipCase.query.sandboxId,
-      sourceType: legacyZipCase.query.sourceType,
-      sourceId: legacyZipCase.query.sourceId,
-      userId: legacyZipCase.query.userId,
-      teamId: legacyZipCase.teamId,
-      status: SandboxInstanceStatusEnum.archived,
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-    await expect(getSandboxClient(legacyZipCase.query)).rejects.toThrow(
-      SandboxErrEnum.agentSandboxMigrationInProgress
-    );
-
-    // 2. 孤儿卷 GC 必须同时检查 v2 引用：即使 v3 无记录且超过 30m 宽限期，也不得删除 v2 仍引用的 PVC
+    // 1. 孤儿卷 GC 必须同时检查 v2 引用：即使 v3 无记录且超过 30m 宽限期，也不得删除 v2 仍引用的 PVC
     await ensureSessionVolume(v2ProtectedClaim);
     await legacyCollection.insertOne({
       provider: 'opensandbox',
@@ -677,11 +641,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     });
     expect(await listSessionVolumes()).toContain(v2ProtectedClaim);
 
-    // 3. 迁移任务 succeeded 后放行重建 v3，且运行期物理删除 v3 不得篡改 v2 也不得删除 sandbox/archive/ 旧归档
-    await migrationStateCollection.insertOne({
-      _id: sandboxMigrationId,
-      status: SystemMigrationStatusEnum.succeeded
-    });
+    // 2. 运行期新建与物理删除 v3 不再受 4.18.0 迁移门禁阻断，且不篡改 v2 也不得删除 sandbox/archive/ 旧归档
     await s3Sandbox.client.uploadObject({
       key: legacyArchiveKey,
       body: Buffer.from('legacy-zip-bytes')

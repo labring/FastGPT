@@ -24,11 +24,20 @@ import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
-import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { rawText2Chunks, type DatasetImportTable } from '../read';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type {
+  DatasetCollectionBasicMetaDTO,
+  DatasetCollectionDeleteDetailDTO,
+  DatasetCollectionDTO,
+  DatasetCollectionIdDatasetDTO,
+  DatasetCollectionSubtreeNodeView
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { datasetQaTrainingService } from '../training/qaService';
-import { MongoDatasetCollection } from './schema';
+import { buildDatasetCollectionNameSortKey } from './sortKey';
 import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
@@ -143,11 +152,12 @@ export const bulkInsertFolderCollections = async ({
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
       try {
-        const landed = await MongoDatasetCollection.find(
-          { teamId, _id: { $in: batch.map((doc) => doc._id) } },
-          '_id'
-        ).lean();
-        const landedIds = new Set(landed.map((item) => String(item._id)));
+        const landedIds = new Set(
+          await injectRepo(DatasetCollectionRepoToken).findExistingIds({
+            teamId: String(teamId),
+            ids: batch.map((doc) => String(doc._id))
+          })
+        );
 
         for (const doc of batch) {
           if (landedIds.has(String(doc._id))) successApiFileIds.push(doc.apiFileId);
@@ -158,7 +168,7 @@ export const bulkInsertFolderCollections = async ({
           teamId,
           datasetId,
           batchSize: batch.length,
-          landedSize: landed.length,
+          landedSize: landedIds.size,
           error
         });
       } catch (recoveryError) {
@@ -208,38 +218,15 @@ export const bulkUpdateCollectionsParent = async ({
   const failedIds: string[] = [];
   if (updates.length === 0) return { successIds, failedIds, matchedCount: 0 };
 
-  let matchedCount = 0;
   try {
-    // 已 resolve 的 BulkWriteResult 不含 writeErrors；mongoose 只在 mongoose.results[i] 标记未执行的 op（cast/校验失败），成功为 null
-    const result: {
-      matchedCount?: number;
-      mongoose?: { validationErrors?: Error[]; results?: Array<unknown | null> };
-    } = await MongoDatasetCollection.bulkWrite(
-      updates.map((item) => ({
-        updateOne: {
-          filter: { _id: item._id, teamId },
-          update: {
-            // 模型类型侧 parentId 是 string（global DatasetCollectionSchemaType.ParentIdSchema），mongoose schema 侧是 Schema.Types.ObjectId，传 hex 串由驱动转回 ObjectId
-            $set: {
-              parentId: item.parentId ? String(item.parentId) : null,
-              ...(item.apiFileParentId !== null && item.apiFileParentId !== undefined
-                ? { apiFileParentId: item.apiFileParentId }
-                : {})
-            },
-            // 远端根节点没有父级；清除旧字段，避免存入接口 schema 不接受的 null。
-            ...(item.apiFileParentId === null || item.apiFileParentId === undefined
-              ? { $unset: { apiFileParentId: 1 } }
-              : {})
-          }
-        }
+    return await injectRepo(DatasetCollectionRepoToken).bulkUpdateParents({
+      teamId: String(teamId),
+      updates: updates.map((item) => ({
+        id: String(item._id),
+        parentId: item.parentId ? String(item.parentId) : null,
+        apiFileParentId: item.apiFileParentId
       })),
-      { ordered: false, ...(session ? { session } : {}) }
-    );
-    matchedCount = result.matchedCount ?? 0;
-
-    updates.forEach((item, index) => {
-      if (result.mongoose?.results?.[index]) failedIds.push(item._id);
-      else successIds.push(item._id);
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
   } catch (error) {
     logger.warn('Bulk update collection parent failed', {
@@ -250,7 +237,7 @@ export const bulkUpdateCollectionsParent = async ({
     failedIds.push(...updates.map((item) => item._id));
   }
 
-  return { successIds, failedIds, matchedCount };
+  return { successIds, failedIds, matchedCount: 0 };
 };
 
 export type BulkMoveCollectionParentItem = {
@@ -292,6 +279,8 @@ export const bulkMoveCollectionsParent = async ({
     list.push(item);
     byDataset.set(item.datasetId, list);
   }
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const tx = bridgeClientSessionToDbSession(session, 'main');
   for (const [datasetId, updates] of byDataset) {
     await assertParentPlanAcyclic({
       changes: updates.map((item) => ({
@@ -299,12 +288,12 @@ export const bulkMoveCollectionsParent = async ({
         parentId: item.newParentId ? String(item.newParentId) : null
       })),
       loadParents: async (ids) => {
-        const parents = await MongoDatasetCollection.find(
-          { teamId, datasetId, _id: { $in: ids } },
-          '_id parentId'
-        )
-          .session(session)
-          .lean();
+        const parents = await collectionRepo.listIdAndParentByIds({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          ids: ids.map(String),
+          tx
+        });
         return parents.map((item) => ({
           id: String(item._id),
           parentId: item.parentId ? String(item.parentId) : null
@@ -317,12 +306,12 @@ export const bulkMoveCollectionsParent = async ({
   for (const [datasetId, updates] of byDataset) {
     for (let offset = 0; offset < updates.length; offset += 1000) {
       const batch = updates.slice(offset, offset + 1000);
-      const sources = await MongoDatasetCollection.find(
-        { teamId, datasetId, _id: { $in: batch.map((item) => item._id) } },
-        '_id parentId type inheritPermission'
-      )
-        .session(session)
-        .lean();
+      const sources = await collectionRepo.listMoveSourceStatesByIds({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        ids: batch.map((item) => String(item._id)),
+        tx
+      });
       const byId = new Map(sources.map((item) => [String(item._id), item]));
       if (
         batch.some((item) => {
@@ -693,6 +682,8 @@ export async function createCollections({
     throw new UserError('Chunk images cannot be imported as source files');
 
   const fn = async (s: ClientSession) => {
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const tx = bridgeClientSessionToDbSession(s, 'main');
     // 权限复用必须读取本事务的真实来源；不能把请求或规划时的 ACL 快照直接写给新集合。
     const permissionSourceIds = [
       ...new Set(
@@ -701,14 +692,18 @@ export async function createCollections({
         )
       )
     ];
-    const sources = new Map<string, DatasetCollectionSchemaType>();
-    for (let offset = 0; offset < permissionSourceIds.length; offset += 1000) {
-      const rows = await MongoDatasetCollection.find(
-        { _id: { $in: permissionSourceIds.slice(offset, offset + 1000) } },
-        '_id teamId datasetId tmbId parentId type inheritPermission'
-      )
-        .session(s)
-        .lean();
+    const sources = new Map<
+      string,
+      Pick<
+        DatasetCollectionSchemaType,
+        '_id' | 'teamId' | 'datasetId' | 'tmbId' | 'parentId' | 'type' | 'inheritPermission'
+      >
+    >();
+    if (permissionSourceIds.length > 0) {
+      const rows = await collectionRepo.findPermissionSourcesByIds({
+        ids: permissionSourceIds.map(String),
+        tx
+      });
       for (const row of rows) sources.set(String(row._id), row);
     }
     const permissionSourceById = new Map<string, string>();
@@ -793,14 +788,12 @@ export async function createCollections({
           const key = JSON.stringify([doc.teamId, doc.datasetId, id]);
           const cached = parentCache.get(key);
           if (cached) return cached;
-          const parent = Promise.resolve(
-            MongoDatasetCollection.findOne(
-              { _id: id, teamId: doc.teamId, datasetId: doc.datasetId },
-              '_id parentId type'
-            )
-              .session(s)
-              .lean()
-          );
+          const parent = collectionRepo.findParentLinkById({
+            id: String(id),
+            teamId: String(doc.teamId),
+            datasetId: String(doc.datasetId),
+            tx
+          });
           parentCache.set(key, parent);
           return parent;
         },
@@ -812,7 +805,18 @@ export async function createCollections({
     }
 
     // 2. 创建集合并按父级去重初始化快照。关闭态不需要 collection ACL；独立态仍须拒绝。
-    const created = await MongoDatasetCollection.insertMany(docs, { session: s, ordered: true });
+    const created = await collectionRepo.createMany({
+      items: docs.map((doc) => ({
+        ...doc,
+        _id: String(doc._id),
+        teamId: String(doc.teamId),
+        tmbId: String(doc.tmbId),
+        datasetId: String(doc.datasetId),
+        parentId: doc.parentId ? String(doc.parentId) : null,
+        nameSortKey: buildDatasetCollectionNameSortKey(doc.name)
+      })),
+      tx
+    });
     const byTeam = new Map<string, typeof docs>();
     for (const doc of docs) {
       const items = byTeam.get(doc.teamId) ?? [];
@@ -1023,7 +1027,10 @@ export async function delCollection({
   delImg = true,
   delFile = true
 }: {
-  collections: DatasetCollectionSchemaType[];
+  collections: Pick<
+    DatasetCollectionSchemaType,
+    '_id' | 'teamId' | 'datasetId' | 'type' | 'fileId' | 'metadata'
+  >[];
   session: ClientSession;
   delImg: boolean;
   delFile: boolean;
@@ -1037,19 +1044,17 @@ export async function delCollection({
   const datasetIds = Array.from(new Set(collections.map((item) => String(item.datasetId))));
   const collectionIds = collections.map((item) => String(item._id));
 
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const imageCollectionIds = collections
     .filter((item) => item.type === DatasetCollectionTypeEnum.images)
     .map((item) => String(item._id));
-  const imageDatas = await MongoDatasetData.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds },
-      collectionId: { $in: imageCollectionIds }
-    },
-    { imageId: 1, datasetId: 1 }
-  )
-    .session(session)
-    .lean();
+  const imageDatas = await datasetDataRepo.listImageRefsByCollections({
+    teamId: String(teamId),
+    datasetIds,
+    collectionIds: imageCollectionIds,
+    tx
+  });
   // 只删除归属于该图片集合 dataset 的 key，避免脏数据里的外库 key 被跨库物理删除。
   const imageIds = imageDatas
     .filter(
@@ -1064,16 +1069,14 @@ export async function delCollection({
     .map((item) => item.imageId!);
 
   const remove = async () => {
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
     // 从事务内真实集合读取范围，不能依赖调用方投影是否携带新字段。
     const imageScopes = delImg
-      ? await MongoDatasetCollection.find({
-          teamId,
-          _id: { $in: collectionIds },
-          chunkImagePrefixId: { $exists: true }
+      ? await collectionRepo.listChunkImageScopesByIds({
+          teamId: String(teamId),
+          collectionIds,
+          tx
         })
-          .select('datasetId chunkImagePrefixId')
-          .session(session)
-          .lean()
       : [];
     const fileKeys = delFile
       ? collections
@@ -1087,20 +1090,23 @@ export async function delCollection({
       : [];
     const chunkImagePrefixes = getChunkImageCleanupPrefixes(imageScopes);
     const keysToDelete = [...new Set([...fileKeys, ...(delImg ? imageIds : [])])];
-    const tx = bridgeClientSessionToDbSession(session);
     // 同一 session 不并行发起 Mongo 写入；重建失败时旧分块和旧任务必须随集合一起恢复。
     // 先写集合记录，使删除与文档 Worker 的 runId 提交互斥。
-    await MongoDatasetCollection.deleteMany({ teamId, _id: { $in: collectionIds } }, { session });
+    await collectionRepo.deleteByIds({ teamId: String(teamId), collectionIds, tx });
     await datasetQaTrainingService.deleteMany({
       teamId: String(teamId),
       datasetIds: datasetIds.map(String),
       collectionIds: collectionIds.map(String),
       tx
     });
-    await MongoDatasetData.deleteMany(
-      { teamId, datasetId: { $in: datasetIds }, collectionId: { $in: collectionIds } },
-      { session }
-    );
+    await datasetDataRepo.deleteByScope({
+      scope: {
+        teamId: String(teamId),
+        datasetIds,
+        collectionIds
+      },
+      tx
+    });
 
     await Promise.all([
       // Delete images if needed
@@ -1144,6 +1150,34 @@ export async function delCollection({
   return retryFn(remove);
 }
 
+const ID_DATASET_FIELDS = new Set(['_id', 'datasetId']);
+const BASIC_META_FIELDS = new Set(['_id', 'parentId', 'name', 'metadata']);
+const DELETE_DETAIL_FIELDS = new Set([
+  '_id',
+  'teamId',
+  'name',
+  'type',
+  'datasetId',
+  'fileId',
+  'metadata',
+  'parentId',
+  'apiFileId',
+  'apiFileParentId'
+]);
+
+/** 将调用方请求的空格字段串精确收敛为对应的最小集合子树窄视图。 */
+export const resolveCollectionSubtreeNodeView = (
+  fields?: string
+): DatasetCollectionSubtreeNodeView => {
+  if (!fields) return 'full';
+  const tokens = fields.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return 'full';
+  if (tokens.every((token) => ID_DATASET_FIELDS.has(token))) return 'idDataset';
+  if (tokens.every((token) => BASIC_META_FIELDS.has(token))) return 'basicMeta';
+  if (tokens.every((token) => DELETE_DETAIL_FIELDS.has(token))) return 'deleteDetail';
+  return 'full';
+};
+
 /** 查找团队内 collection 及其全部子节点，固定根的 dataset 范围；返回 [根, ...子孙]。 */
 export async function findCollectionAndAllChildren({
   teamId,
@@ -1153,22 +1187,69 @@ export async function findCollectionAndAllChildren({
   teamId: string;
   collectionId: string;
   fields?: string;
-}) {
-  const root = await MongoDatasetCollection.findOne({ _id: collectionId, teamId }).lean();
+}): Promise<
+  Array<
+    | DatasetCollectionIdDatasetDTO
+    | DatasetCollectionBasicMetaDTO
+    | DatasetCollectionDeleteDetailDTO
+    | DatasetCollectionDTO
+  >
+> {
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedCollectionId = String(collectionId);
+  const view = resolveCollectionSubtreeNodeView(fields);
+
+  const root = await collectionRepo.findSubtreeNodeById({
+    id: normalizedCollectionId,
+    teamId: normalizedTeamId,
+    view: 'idDataset'
+  });
   if (!root) {
     throw new Error('Collection not found');
   }
-  const find = async (id: string): Promise<any[]> => {
-    const children = await MongoDatasetCollection.find(
-      { teamId, datasetId: root.datasetId, parentId: id },
-      fields
-    ).lean();
-    let list = children;
+  const rootDatasetId = String(root.datasetId);
+
+  const find = async (
+    id: string
+  ): Promise<
+    Array<
+      | DatasetCollectionIdDatasetDTO
+      | DatasetCollectionBasicMetaDTO
+      | DatasetCollectionDeleteDetailDTO
+      | DatasetCollectionDTO
+    >
+  > => {
+    const children = await collectionRepo.listSubtreeNodesByParent({
+      teamId: normalizedTeamId,
+      datasetId: rootDatasetId,
+      parentId: id,
+      view
+    });
+    let list: Array<
+      | DatasetCollectionIdDatasetDTO
+      | DatasetCollectionBasicMetaDTO
+      | DatasetCollectionDeleteDetailDTO
+      | DatasetCollectionDTO
+    > = children;
     for (const child of children) {
       list = list.concat(await find(String(child._id)));
     }
     return list;
   };
-  const children = await find(collectionId);
-  return [root, ...children];
+
+  const rootNode =
+    view === 'idDataset'
+      ? root
+      : await collectionRepo.findSubtreeNodeById({
+          id: normalizedCollectionId,
+          teamId: normalizedTeamId,
+          view
+        });
+  if (!rootNode) {
+    throw new Error('Collection not found');
+  }
+
+  const children = await find(normalizedCollectionId);
+  return [rootNode, ...children];
 }

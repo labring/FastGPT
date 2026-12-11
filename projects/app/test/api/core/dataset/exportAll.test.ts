@@ -14,9 +14,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { insertDatasetDataDoc, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import * as multipart from '@fastgpt/service/common/file/multerCore';
 import * as fileParseResource from '@fastgpt/service/worker/fileParseResource';
@@ -106,12 +107,17 @@ const createFileCollection = async ({
   owner: TestUser;
   datasetId: string;
 }) => {
-  const collection = await MongoDatasetCollection.create({
-    name,
-    type: DatasetCollectionTypeEnum.file,
-    teamId: owner.teamId,
-    tmbId: owner.tmbId,
-    datasetId
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId
+      }
+    ]
   });
   // 启用态下每个 collection 都有 owner 行，保持与线上物化结果一致。
   await insertResourcePermissionDoc({
@@ -121,7 +127,7 @@ const createFileCollection = async ({
     tmbId: owner.tmbId,
     permission: OwnerRoleVal
   });
-  await MongoDatasetData.create({
+  await insertDatasetDataDoc({
     teamId: owner.teamId,
     tmbId: owner.tmbId,
     datasetId,
@@ -222,7 +228,7 @@ it('round-trips sparse backups at the restore limits and rejects them before dow
   const datasetId = String(dataset._id);
   const wide = await createFileCollection({ name: 'wide', owner, datasetId });
   const sparse = await createFileCollection({ name: 'sparse', owner, datasetId });
-  await MongoDatasetData.updateOne(
+  await updateOneDatasetDataDoc(
     { collectionId: wide._id },
     {
       $set: {
@@ -230,10 +236,7 @@ it('round-trips sparse backups at the restore limits and rejects them before dow
       }
     }
   );
-  await MongoDatasetData.updateOne(
-    { collectionId: sparse._id },
-    { $set: { metadata: { count: 1 } } }
-  );
+  await updateOneDatasetDataDoc({ collectionId: sparse._id }, { $set: { metadata: { count: 1 } } });
 
   const limits = { maxRows: 3, maxColumns: 4, maxCells: 6 };
   Object.assign(XLSX_PARSE_LIMITS, limits);
@@ -356,7 +359,7 @@ describe('export dataset respects collection permission', () => {
     const dataset = await createDataset({ name: 'training-dataset', owner });
     const datasetId = String(dataset._id);
     const collection = await createFileCollection({ name: 'training-file', owner, datasetId });
-    await MongoDatasetData.updateOne(
+    await updateOneDatasetDataDoc(
       { collectionId: collection._id },
       {
         $set: {

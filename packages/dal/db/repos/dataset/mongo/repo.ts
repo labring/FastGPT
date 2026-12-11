@@ -52,7 +52,6 @@ import {
   DatasetTypeApiServerReadSchema,
   DatasetVectorDataRowReadSchema,
   DatasetVectorIndexFieldSchema,
-  DatasetVectorIndexMigrationRowReadSchema,
   DatasetVectorIndexStateStrictSchema,
   DatasetVlmModelRefReadSchema,
   UpdateDatasetConfigWriteSchema,
@@ -96,7 +95,6 @@ import {
   type DatasetTypeApiServerDTO,
   type DatasetVectorDataRowDTO,
   type DatasetVectorIndexField,
-  type DatasetVectorIndexMigrationRowDTO,
   type DatasetVectorIndexState,
   type DatasetVlmModelRefDTO,
   type UpdateDatasetConfigWriteInput
@@ -200,12 +198,12 @@ const PERMISSION_SYNC_TARGET_PROJECTION = {
 const COLLECTION_PERMISSION_META_PROJECTION = {
   _id: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const TYPE_API_SERVER_PROJECTION = {
   _id: 1,
   type: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
   _id: 1,
@@ -219,7 +217,7 @@ const COLLECTION_PERMISSION_STATE_PROJECTION = {
   type: 1,
   inheritPermission: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  'apiDatasetServer.permissionSync': 1
 } as const;
 const SYNC_SCOPE_PROJECTION = { _id: 1, syncAll: 1 } as const;
 const SEARCH_TARGET_PROJECTION = {
@@ -251,7 +249,6 @@ const EMBEDDING_SWITCH_PROJECTION_BATCH = {
   vlmModelId: 1
 } as const;
 const VECTOR_DATA_PROJECTION = { _id: 1, vectorData: 1 } as const;
-const VECTOR_INDEX_MIGRATION_PROJECTION = { _id: 1, teamId: 1 } as const;
 const MODEL_REFERENCE_PROJECTION = {
   _id: 1,
   agentModelId: 1,
@@ -949,7 +946,8 @@ export class MongoDatasetRepository
     }
 
     const docs = await this.model.find({ teamId: teamOid }, ID_PARENT_PROJECTION, readOpts).lean();
-    return this.parseList(docs, DatasetIdParentReadSchema);
+    // 团队删库根节点枚举必须逐行 Fail-Fast，防止静默丢行遗漏整棵子树清理。
+    return docs.map((doc) => this.parseRow(doc, DatasetIdParentReadSchema));
   }
 
   async findParentLinkById({
@@ -1237,11 +1235,13 @@ export class MongoDatasetRepository
       return [];
     }
 
+    // 权限树级联展开禁止 Warn & Skip 静默丢行，避免遗漏子目录权限同步。
     return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: TREE_NODE_PROJECTION,
       readSchema: DatasetTreeNodeReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -1913,11 +1913,13 @@ export class MongoDatasetRepository
       return [];
     }
 
+    // 跨树集合 ACL 传播按层展开禁止 Warn & Skip，避免静默跳过子节点及其整棵子树。
     return this.findManyByInChunks({
       values: parentOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: COLLECTION_PERMISSION_STATE_PROJECTION,
       readSchema: DatasetCollectionPermissionStateReadSchema,
+      onRowError: 'strict',
       readOpts,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -2441,94 +2443,6 @@ export class MongoDatasetRepository
     return (res.matchedCount ?? 0) > 0;
   }
 
-  async findLatestActiveNonFolderId({ tx, useReadReplica }: DbReadOptions = {}): Promise<
-    string | null
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const doc = await this.model
-      .findOne({ deleteTime: null, type: { $ne: DatasetTypeEnum.folder } }, ID_PROJECTION, {
-        ...readOpts,
-        sort: { _id: -1 }
-      })
-      .lean();
-    return this.parseNullable(doc, DatasetIdReadSchema)?._id ?? null;
-  }
-
-  async countActiveNonFolderInIdRange({
-    endId,
-    afterId,
-    tx,
-    useReadReplica
-  }: { endId: string; afterId?: string | null } & DbReadOptions): Promise<number> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    if (endOid === null) {
-      return 0;
-    }
-    const afterOid = afterId !== undefined && afterId !== null ? this.tryOid(afterId) : undefined;
-    if (afterOid === null) {
-      return 0;
-    }
-
-    return this.model.countDocuments(
-      {
-        deleteTime: null,
-        type: { $ne: DatasetTypeEnum.folder },
-        _id: {
-          $lte: endOid,
-          ...(afterOid !== undefined ? { $gt: afterOid } : {})
-        }
-      },
-      readOpts
-    );
-  }
-
-  async listActiveNonFolderMigrationBatch({
-    endId,
-    afterId,
-    limit,
-    tx,
-    useReadReplica
-  }: {
-    endId: string;
-    afterId?: string | null;
-    limit: number;
-  } & DbReadOptions): Promise<DatasetVectorIndexMigrationRowDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const endOid = this.tryOid(endId);
-    if (endOid === null) {
-      return [];
-    }
-    const afterOid = afterId !== undefined && afterId !== null ? this.tryOid(afterId) : undefined;
-    if (afterOid === null) {
-      return [];
-    }
-    const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
-    if (safeLimit <= 0) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find(
-        {
-          deleteTime: null,
-          type: { $ne: DatasetTypeEnum.folder },
-          _id: {
-            $lte: endOid,
-            ...(afterOid !== undefined ? { $gt: afterOid } : {})
-          }
-        },
-        VECTOR_INDEX_MIGRATION_PROJECTION,
-        {
-          ...readOpts,
-          sort: { _id: 1 },
-          limit: safeLimit
-        }
-      )
-      .lean();
-    return this.parseList(docs, DatasetVectorIndexMigrationRowReadSchema);
-  }
-
   async create({
     data,
     tx
@@ -2838,7 +2752,8 @@ export class MongoDatasetRepository
     const docs = await this.model
       .find({ teamId: teamOid, tmbId: tmbOid }, TRANSFER_ITEM_PROJECTION, readOpts)
       .lean();
-    return this.parseList(docs, DatasetTransferItemReadSchema);
+    // 成员离职资产交接必须逐行 Fail-Fast，避免静默漏转归属知识库。
+    return docs.map((doc) => this.parseRow(doc, DatasetTransferItemReadSchema));
   }
 
   async transferOwnerById({

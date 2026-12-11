@@ -8,8 +8,15 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
+import {
+  countChatItemDocs,
+  findChatItemDocById,
+  findChatItemDocs,
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  updateOneChatItemDoc
+} from '@test/utils/chatItemFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -31,7 +38,7 @@ describe('delete chat record api', () => {
   let chatId: string;
 
   const createChatItem = async (dataId: string) =>
-    MongoChatItem.create({
+    insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -62,7 +69,7 @@ describe('delete chat record api', () => {
     appId = String(app._id);
     chatId = getNanoid();
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -86,7 +93,7 @@ describe('delete chat record api', () => {
         allowAnonymous: true
       }
     });
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { appId, chatId },
       { $set: { publishSource: { type: 'share', id: link._id }, outLinkUid } }
     );
@@ -98,17 +105,15 @@ describe('delete chat record api', () => {
 
     const denied = await Call(handler, request('another-visitor'));
     expect(denied.code).not.toBe(200);
-    expect(await MongoChatItem.countDocuments({ appId, chatId, deleteTime: null })).toBe(2);
+    expect(await countChatItemDocs({ appId, chatId, deleteTime: null })).toBe(2);
 
     const res = await Call(handler, request(outLinkUid));
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
     expect(
-      (await MongoChatItem.findOne({ appId, chatId, dataId: 'delete-1' }).lean())?.deleteTime
+      (await findOneChatItemDoc({ appId, chatId, dataId: 'delete-1' }))?.deleteTime
     ).toBeInstanceOf(Date);
-    expect(
-      (await MongoChatItem.findOne({ appId, chatId, dataId: 'keep-1' }).lean())?.deleteTime
-    ).toBeNull();
+    expect((await findOneChatItemDoc({ appId, chatId, dataId: 'keep-1' }))?.deleteTime).toBeNull();
   });
 
   it.each([
@@ -130,8 +135,7 @@ describe('delete chat record api', () => {
     expect(res.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(res.error.context.inputSource).toBe('body');
     expect(
-      (await MongoChatItem.findOne({ appId, chatId, dataId: 'keep-invalid-input' }).lean())
-        ?.deleteTime
+      (await findOneChatItemDoc({ appId, chatId, dataId: 'keep-invalid-input' }))?.deleteTime
     ).toBeNull();
   });
 
@@ -154,17 +158,17 @@ describe('delete chat record api', () => {
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    const deletedItems = await MongoChatItem.find({
+    const deletedItems = await findChatItemDocs({
       appId,
       chatId,
       dataId: { $in: ['delete-1', 'delete-2'] }
-    }).lean();
+    });
     expect(deletedItems).toHaveLength(2);
     deletedItems.forEach((item) => {
       expect(item.deleteTime).toBeInstanceOf(Date);
     });
 
-    const keptItem = await MongoChatItem.findOne({ appId, chatId, dataId: 'keep-1' }).lean();
+    const keptItem = await findOneChatItemDoc({ appId, chatId, dataId: 'keep-1' });
     expect(keptItem?.deleteTime).toBeNull();
   });
 
@@ -187,8 +191,8 @@ describe('delete chat record api', () => {
 
     expect(res.code).toBe(200);
 
-    const bodyItem = await MongoChatItem.findOne({ appId, chatId, dataId: 'body-id' }).lean();
-    const queryItem = await MongoChatItem.findOne({ appId, chatId, dataId: 'query-id' }).lean();
+    const bodyItem = await findOneChatItemDoc({ appId, chatId, dataId: 'body-id' });
+    const queryItem = await findOneChatItemDoc({ appId, chatId, dataId: 'query-id' });
     expect(bodyItem?.deleteTime).toBeInstanceOf(Date);
     expect(queryItem?.deleteTime).toBeNull();
   });
@@ -224,13 +228,13 @@ describe('delete chat record api', () => {
         })
       }
     };
-    const previousAi = await MongoChatItem.create({
+    const previousAi = await insertChatItemDoc({
       ...source,
       obj: ChatRoleEnum.AI,
       dataId: 'question-round',
       value: [{ interactive }]
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       ...source,
       obj: ChatRoleEnum.Human,
       dataId: 'answer-round',
@@ -249,9 +253,9 @@ describe('delete chat record api', () => {
       body: { appId, chatId, contentIds: ['answer-round'] }
     });
     expect(res.code).toBe(200);
-    const remaining = await MongoChatItem.findById(previousAi._id).lean();
+    const remaining = await findChatItemDocById(previousAi._id);
     expect(remaining?.value).toEqual([{ interactive }]);
-    expect(await MongoChatItem.countDocuments({ appId, chatId, deleteTime: null })).toBe(1);
+    expect(await countChatItemDocs({ appId, chatId, deleteTime: null })).toBe(1);
   });
 
   it('rejects Query-only deletion without changing messages', async () => {
@@ -270,7 +274,7 @@ describe('delete chat record api', () => {
     expect(res.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(res.error.context.inputSource).toBe('body');
     expect(
-      (await MongoChatItem.findOne({ appId, chatId, dataId: 'keep-query-only' }).lean())?.deleteTime
+      (await findOneChatItemDoc({ appId, chatId, dataId: 'keep-query-only' }))?.deleteTime
     ).toBeNull();
   });
 
@@ -287,7 +291,7 @@ describe('delete chat record api', () => {
 
     expect(res.code).toBe(200);
 
-    const item = await MongoChatItem.findOne({ appId, chatId, dataId: 'keep-empty-target' }).lean();
+    const item = await findOneChatItemDoc({ appId, chatId, dataId: 'keep-empty-target' });
     expect(item?.deleteTime).toBeNull();
   });
 
@@ -303,7 +307,7 @@ describe('delete chat record api', () => {
     const contentId = getNanoid();
 
     const [, , legacyItem] = await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -311,7 +315,7 @@ describe('delete chat record api', () => {
         chatId: skillChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -322,7 +326,7 @@ describe('delete chat record api', () => {
         obj: ChatRoleEnum.AI,
         value: [{ type: 'text', text: { content: 'skill answer' } }]
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -334,8 +338,8 @@ describe('delete chat record api', () => {
         value: [{ type: 'text', text: { content: 'legacy answer' } }]
       })
     ]);
-    await MongoChatItem.updateOne({ _id: legacyItem._id }, { $unset: { sourceType: '' } });
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc({ _id: legacyItem._id }, { $unset: { sourceType: '' } });
+    await updateOneChatItemDoc(
       {
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
@@ -358,18 +362,18 @@ describe('delete chat record api', () => {
     expect(res.code).toBe(200);
 
     const [skillItem, legacyResultItem] = await Promise.all([
-      MongoChatItem.findOne({
+      findOneChatItemDoc({
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
         chatId: skillChatId,
         dataId: contentId
-      }).lean(),
-      MongoChatItem.findOne({
+      }),
+      findOneChatItemDoc({
         sourceType: { $exists: false },
         appId: skillId,
         chatId: skillChatId,
         dataId: contentId
-      }).lean()
+      })
     ]);
     expect(skillItem?.deleteTime).toBeInstanceOf(Date);
     expect(legacyResultItem?.deleteTime).toBeNull();
@@ -395,7 +399,7 @@ describe('delete chat record api', () => {
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -403,7 +407,7 @@ describe('delete chat record api', () => {
         chatId: skillChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -427,12 +431,12 @@ describe('delete chat record api', () => {
 
     expect(res.code).not.toBe(200);
 
-    const item = await MongoChatItem.findOne({
+    const item = await findOneChatItemDoc({
       sourceType: ChatSourceTypeEnum.skillEdit,
       appId: skillId,
       chatId: skillChatId,
       dataId: contentId
-    }).lean();
+    });
     expect(item?.deleteTime).toBeNull();
   });
 });

@@ -93,7 +93,12 @@ export const WecomWebSocketAppSchema = z.object({
 export type WecomWebSocketAppType = z.infer<typeof WecomWebSocketAppSchema>;
 
 export const WechatConnectionStatusValues = ['online', 'offline', 'error'] as const;
-const WechatConnectionErrorValues = ['invalid_url', 'private_address', 'request_failed'] as const;
+const WechatConnectionErrorValues = [
+  'invalid_url',
+  'private_address',
+  'request_failed',
+  'session_expired'
+] as const;
 
 /** 微信渠道连接状态读契约：显式未知状态回退为 `'unknown'`，不伪造为 `'online'` 或静默改成 `'offline'`。 */
 const WechatConnectionStatusReadSchema = fallbackEnum(WechatConnectionStatusValues);

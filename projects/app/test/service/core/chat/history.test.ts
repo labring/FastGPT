@@ -1,4 +1,3 @@
-import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildChatHistoryMatch, buildClearChatHistoriesMatch } from '@/service/core/chat/history';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -28,6 +27,8 @@ describe('chat history access', () => {
 
   it('keeps history selection personal even when resource access permits other members', async () => {
     expect(await buildChatHistoryMatch(params)).toMatchObject({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
       teamId: 'team-1',
       tmbId: 'member-1'
     });
@@ -44,18 +45,18 @@ describe('chat history access', () => {
       const match = await buildClearChatHistoriesMatch({ ...params, sourceType });
       expect(match).toMatchObject({
         sourceType,
-        appId: 'app-1',
+        sourceId: 'app-1',
         teamId: 'team-1',
         tmbId: 'member-1'
       });
-      expect(match).not.toHaveProperty('source');
+      expect(match).not.toHaveProperty('sources');
       expect(authChatTargetCrud).toHaveBeenCalledTimes(1);
     }
   );
 
   it('keeps ordinary App web and API clear scopes', async () => {
     expect(await buildClearChatHistoriesMatch(params)).toMatchObject({
-      $and: [buildChatPublishSourceFilter([ChatSourceEnum.online])],
+      sources: [ChatSourceEnum.online],
       tmbId: 'member-1'
     });
     vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
@@ -64,7 +65,7 @@ describe('chat history access', () => {
       authType: AuthUserTypeEnum.apikey
     } as any);
     const apiMatch = await buildClearChatHistoriesMatch(params);
-    expect(apiMatch).toMatchObject({ $and: [buildChatPublishSourceFilter([ChatSourceEnum.api])] });
+    expect(apiMatch).toMatchObject({ sources: [ChatSourceEnum.api] });
     expect(apiMatch).not.toHaveProperty('tmbId');
   });
 
@@ -81,7 +82,7 @@ describe('chat history access', () => {
     ).toMatchObject({
       tmbId: 'member-2',
       teamId: 'team-1',
-      $and: [buildChatPublishSourceFilter([ChatSourceEnum.api])]
+      sources: [ChatSourceEnum.api]
     });
   });
 
@@ -98,10 +99,10 @@ describe('chat history access', () => {
       outLinkAuthData: { shareId: 'share-1', outLinkUid: 'external' }
     });
     expect(match).toMatchObject({
-      'publishSource.type': ChatSourceEnum.share,
-      'publishSource.id': '6909d3c4b6a72185d0f08101',
+      publishSourceType: ChatSourceEnum.share,
+      publishSourceId: '6909d3c4b6a72185d0f08101',
       outLinkUid: 'external',
-      updateTime: { $gte: expect.any(Date) }
+      minUpdateTime: expect.any(Date)
     });
     expect(authChatTargetCrud).toHaveBeenCalledTimes(1);
   });

@@ -1,9 +1,11 @@
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { PasswordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import type {
   PasswordVerificationDependencies,
   PasswordVerificationUser
 } from '@fastgpt/service/support/user/account/verification/password/type';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import {
   getDataId,
   VerificationMaterialError
@@ -19,11 +21,15 @@ const createMockSession = (): ClientSession =>
     inTransaction: () => false
   }) as ClientSession;
 
-const createMockUser = (): PasswordVerificationUser =>
-  new MongoUser({
-    username: 'test@example.com',
-    password: 'hashed-password'
-  });
+const createMockUser = (): PasswordVerificationUser => ({
+  _id: '507f1f77bcf86cd799439011',
+  username: 'test@example.com',
+  status: UserStatusEnum.active,
+  language: undefined,
+  lastLoginTmbId: undefined,
+  fastgpt_sem: undefined,
+  contact: undefined
+});
 
 const createDependencies = (
   overrides: Partial<PasswordVerificationDependencies> = {}
@@ -99,7 +105,9 @@ describe('PasswordVerificationService default adapters', () => {
     expect(authMaterial?.expireAt.getTime()).toBeGreaterThanOrEqual(beforeIssue.getTime() + 30_000);
     expect(authMaterial?.expireAt.getTime()).toBeLessThanOrEqual(afterIssue.getTime() + 30_000);
 
-    const storedUser = await MongoUser.create({ username, password });
+    const storedUser = await injectRepo(UserRepoToken).create({
+      data: { username, password }
+    });
     const result = await service.withVerifiedCredentials(
       { username, password, code, purpose: 'login' },
       async ({ user }) => user

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
@@ -12,7 +13,8 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const { disableApiDatasetSyncAllInSession } =
   await import('@fastgpt/service/core/dataset/apiDataset/service');
-const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
+const { buildDatasetCollectionNameSortKey } =
+  await import('@fastgpt/service/core/dataset/collection/sortKey');
 const { countResourcePermissionDocs, insertResourcePermissionDoc } =
   await import('@test/utils/resourcePermissionFixture');
 
@@ -41,28 +43,33 @@ const seedLegacySystemRootFixture = async () => {
     .collection('datasets')
     .updateOne({ _id: new Types.ObjectId(datasetId) }, { $set: { syncScopeVersion: 1 } });
 
-  await MongoDatasetCollection.create({
-    _id: sentinelId,
-    teamId,
-    tmbId,
-    datasetId,
-    name: 'SYSTEM_ROOT',
-    type: DatasetCollectionTypeEnum.folder,
-    apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-    inheritPermission: false
-  });
-
-  await MongoDatasetCollection.create({
-    _id: childId,
-    teamId,
-    tmbId,
-    datasetId,
-    parentId: sentinelId,
-    name: 'child-doc',
-    type: DatasetCollectionTypeEnum.apiFile,
-    apiFileId: 'file-1',
-    apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-    inheritPermission: true
+  await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        _id: sentinelId,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'SYSTEM_ROOT',
+        nameSortKey: buildDatasetCollectionNameSortKey('SYSTEM_ROOT'),
+        type: DatasetCollectionTypeEnum.folder,
+        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        inheritPermission: false
+      },
+      {
+        _id: childId,
+        teamId,
+        tmbId,
+        datasetId,
+        parentId: sentinelId,
+        name: 'child-doc',
+        nameSortKey: buildDatasetCollectionNameSortKey('child-doc'),
+        type: DatasetCollectionTypeEnum.apiFile,
+        apiFileId: 'file-1',
+        apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        inheritPermission: true
+      }
+    ]
   });
 
   await insertResourcePermissionDoc({
@@ -97,10 +104,10 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
     expect(dataset?.syncAll).toBe(true);
     expect(dataset?.syncScopeVersion).toBe(1);
 
-    const sentinel = await MongoDatasetCollection.findById(sentinelId).lean();
+    const sentinel = await injectRepo(DatasetCollectionRepoToken).findById({ id: sentinelId });
     expect(sentinel).not.toBeNull();
 
-    const child = await MongoDatasetCollection.findById(childId).lean();
+    const child = await injectRepo(DatasetCollectionRepoToken).findById({ id: childId });
     expect(String(child?.parentId)).toBe(sentinelId);
     expect(child?.inheritPermission).toBe(true);
     expect(child?.apiFileParentId).toBe(LEGACY_SYSTEM_ROOT_API_FILE_ID);
@@ -130,10 +137,10 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
     expect(dataset?.syncAll).toBe(false);
     expect(dataset?.syncScopeVersion).toBe(2);
 
-    const sentinel = await MongoDatasetCollection.findById(sentinelId).lean();
+    const sentinel = await injectRepo(DatasetCollectionRepoToken).findById({ id: sentinelId });
     expect(sentinel).toBeNull();
 
-    const child = await MongoDatasetCollection.findById(childId).lean();
+    const child = await injectRepo(DatasetCollectionRepoToken).findById({ id: childId });
     expect(child?.parentId).toBeNull();
     expect(child?.inheritPermission).toBe(false);
     expect(child?.apiFileParentId).toBeUndefined();

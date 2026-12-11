@@ -3,6 +3,7 @@ import paginationHandler from '@/pages/api/core/chat/record/getPaginationRecords
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
+  ChatFileTypeEnum,
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
@@ -15,8 +16,8 @@ import type {
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
+import { insertChatItemDoc, updateOneChatItemDoc } from '@test/utils/chatItemFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -46,7 +47,7 @@ describe('getRecords_v2 skill edit target', () => {
     text?: string;
     deleteTime?: Date | null;
   } = {}) =>
-    MongoChatItem.create({
+    insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -70,7 +71,7 @@ describe('getRecords_v2 skill edit target', () => {
     skillId = String(skill._id);
     chatId = getNanoid();
 
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -97,7 +98,7 @@ describe('getRecords_v2 skill edit target', () => {
       createSkillItem({ dataId: deletedId, deleteTime: new Date() }),
       createSkillItem({ targetChatId: otherChatId }),
       createSkillItem({ sourceId: String(otherSkill._id) }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -109,7 +110,7 @@ describe('getRecords_v2 skill edit target', () => {
         value: [{ type: 'text', text: { content: 'legacy item' } }]
       })
     ]);
-    await MongoChatItem.updateOne(
+    await updateOneChatItemDoc(
       {
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
@@ -156,7 +157,7 @@ describe('getRecords_v2 skill edit target', () => {
   });
 
   it('returns readable history when a persisted Preview reply has no recognized action', async () => {
-    const human = await MongoChatItem.create({
+    const human = await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -222,16 +223,15 @@ describe('getRecords_v2 skill edit target', () => {
     });
     const helperChatId = getNanoid();
     const [, humanItem, aiItem] = await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
-        userId: testUser.userId,
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
         appId: String(app._id),
         chatId: helperChatId,
         source: ChatSourceEnum.test
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -242,7 +242,7 @@ describe('getRecords_v2 skill edit target', () => {
         obj: ChatRoleEnum.Human,
         value: [{ text: { content: 'build an app' } }]
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         teamId: testUser.teamId,
         tmbId: testUser.tmbId,
         userId: testUser.userId,
@@ -321,7 +321,7 @@ describe('getRecords_v2 skill edit target', () => {
       chatId: shareChatId
     };
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         ...base,
         tmbId: testUser.tmbId,
         source: ChatSourceEnum.share,
@@ -329,7 +329,7 @@ describe('getRecords_v2 skill edit target', () => {
         outLinkUid,
         publishSource: { type: ChatSourceEnum.share, id: String(outLink._id) }
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'nested',
@@ -349,7 +349,7 @@ describe('getRecords_v2 skill edit target', () => {
           }
         }
       ]),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'internal',
@@ -410,21 +410,21 @@ describe('getRecords_v2 skill edit target', () => {
       chatId: legacyChatId
     };
 
-    await MongoChat.create({
+    await insertChatDoc({
       ...base,
       tmbId: testUser.tmbId,
       source: ChatSourceEnum.online
     });
 
     await Promise.all([
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'legacy-q',
         obj: ChatRoleEnum.Human,
         value: [{ text: { content: '[]' } }]
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'legacy-a',
@@ -537,12 +537,12 @@ describe('getRecords_v2 skill edit target', () => {
     };
 
     await Promise.all([
-      MongoChat.create({
+      insertChatDoc({
         ...base,
         tmbId: testUser.tmbId,
         source: ChatSourceEnum.online
       }),
-      MongoChatItem.create({
+      insertChatItemDoc({
         ...base,
         tmbId: testUser.tmbId,
         dataId: 'ai-quote',
@@ -610,7 +610,7 @@ describe('getRecords_v2 skill edit target', () => {
     });
     const appId = String(app._id);
     const reconcileChatId = getNanoid();
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -619,7 +619,7 @@ describe('getRecords_v2 skill edit target', () => {
       source: ChatSourceEnum.online,
       title: 'Reconcile Chat'
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -685,5 +685,183 @@ describe('getRecords_v2 skill edit target', () => {
     ]);
     expect((v2Expired.data.list[0] as any).value[0].interactive.status).toBe('expired');
     expect(paginatedExpired.data.list[0].value[0].interactive.status).toBe('expired');
+  });
+
+  it('normalizes legacy non-record AI value entries (string/null) without failing getRecords_v2', async () => {
+    const app = await MongoApp.create({
+      name: 'Legacy Non-Record Value App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const legacyChatId = getNanoid();
+
+    await Promise.all([
+      insertChatDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: legacyChatId,
+        source: ChatSourceEnum.online,
+        title: 'Legacy Mixed Value Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: legacyChatId,
+        dataId: 'legacy-mixed-ai',
+        obj: ChatRoleEnum.AI,
+        value: [
+          'corrupted-string-entry',
+          null,
+          { type: 'text', text: { content: 'Preserved valid answer' } }
+        ]
+      })
+    ]);
+
+    const res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: legacyChatId, pageSize: 10 }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0].dataId).toBe('legacy-mixed-ai');
+    expect((res.data.list[0] as any).value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: { content: 'Preserved valid answer' } })
+      ])
+    );
+  });
+
+  it('preserves persisted null userGoodFeedback/userBadFeedback in getPaginationRecords', async () => {
+    const app = await MongoApp.create({
+      name: 'Nullable Feedback Records App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const fbChatId = getNanoid();
+
+    await Promise.all([
+      insertChatDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fbChatId,
+        source: ChatSourceEnum.online,
+        title: 'Nullable Feedback Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fbChatId,
+        dataId: 'ai-null-fb-paginated',
+        obj: ChatRoleEnum.AI,
+        value: [{ type: 'text', text: { content: 'Feedback cleared answer' } }],
+        userGoodFeedback: null,
+        userBadFeedback: null
+      })
+    ]);
+
+    const res = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: fbChatId, offset: 0, pageSize: 10 }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0].dataId).toBe('ai-null-fb-paginated');
+    expect(res.data.list[0].userGoodFeedback).toBeNull();
+    expect(res.data.list[0].userBadFeedback).toBeNull();
+  });
+
+  it('preserves cross-version unknown attachment metadata and falls back type to unknown in getRecords_v2 and getPaginationRecords', async () => {
+    const app = await MongoApp.create({
+      name: 'Cross Version File Records App',
+      type: AppTypeEnum.simple,
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      modules: []
+    });
+    const appId = String(app._id);
+    const fileChatId = getNanoid();
+
+    await Promise.all([
+      insertChatDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fileChatId,
+        source: ChatSourceEnum.online,
+        title: 'Unknown File Type Chat'
+      }),
+      insertChatItemDoc({
+        teamId: testUser.teamId,
+        tmbId: testUser.tmbId,
+        userId: testUser.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: fileChatId,
+        dataId: 'human-future-file',
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            type: 'file',
+            file: {
+              type: 'future_file',
+              name: 'cross-version.bin',
+              url: 'https://example.com/cross-version.bin'
+            }
+          }
+        ]
+      })
+    ]);
+
+    const v2Res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: { appId, chatId: fileChatId, pageSize: 10 }
+    });
+    expect(v2Res.code).toBe(200);
+    expect(v2Res.data.list).toHaveLength(1);
+    const v2Item = v2Res.data.list[0];
+    expect(v2Item.obj).toBe(ChatRoleEnum.Human);
+    if (v2Item.obj === ChatRoleEnum.Human) {
+      expect(v2Item.value[0]).toEqual({
+        file: {
+          type: ChatFileTypeEnum.unknown,
+          name: 'cross-version.bin',
+          url: 'https://example.com/cross-version.bin'
+        }
+      });
+    }
+
+    const pageRes = await Call<any, any, any>(paginationHandler, {
+      auth: testUser,
+      body: { appId, chatId: fileChatId, offset: 0, pageSize: 10 }
+    });
+    expect(pageRes.code).toBe(200);
+    expect(pageRes.data.list).toHaveLength(1);
+    expect(pageRes.data.list[0].value[0]).toMatchObject({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'cross-version.bin',
+        url: 'https://example.com/cross-version.bin'
+      }
+    });
   });
 });

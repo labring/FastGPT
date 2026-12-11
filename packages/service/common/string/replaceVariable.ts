@@ -1,6 +1,5 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../system/migrationCoverageLog';
 import { SYSTEM_STRING_LENGTH_UNIT } from '../../env.const';
 import { getLogger, LogCategories } from '../logger';
 
@@ -8,14 +7,8 @@ const VARIABLE_PLACEHOLDER_PATTERN = /\{\{([^}]+)\}\}/g;
 const MAX_REPLACEMENT_DEPTH = 10;
 const logger = getLogger(LogCategories.SYSTEM);
 
-export const getSystemMaxStringLength = () => {
-  const value = getSystemInstanceConfig().resource.systemMaxStringLengthM;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.replaceVariable.getSystemMaxStringLength',
-    fields: [{ path: 'resource.systemMaxStringLengthM', value }]
-  });
-  return value * SYSTEM_STRING_LENGTH_UNIT;
-};
+export const getSystemMaxStringLength = () =>
+  getSystemInstanceConfig().resource.systemMaxStringLengthM * SYSTEM_STRING_LENGTH_UNIT;
 
 /**
  * 将变量值按变量替换的历史语义转成字符串。

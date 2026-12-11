@@ -15,10 +15,9 @@ import {
 } from '@fastgpt/service/support/permission/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -78,12 +77,14 @@ describe('test getClbsWithInfo', () => {
       data: { avatar: 'test avatar' }
     });
 
-    await MongoOrgModel.updateOne(
+    await connectionMongo.connection.collection('team_orgs').updateOne(
       {
-        _id: orgs[0]._id
+        _id: new Types.ObjectId(orgs[0]._id)
       },
       {
-        avatar: 'test avatar'
+        $set: {
+          avatar: 'test avatar'
+        }
       }
     );
 
@@ -190,10 +191,13 @@ describe('test getClbsInfo edge cases', () => {
     const users = await getFakeUsers(1);
 
     // team member pointing to a non-existent user (deleted/soft-deleted)
-    const orphanTmb = await MongoTeamMember.create({
-      teamId: users.owner.teamId,
-      userId: new Types.ObjectId(),
-      status: 'active'
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const orphanTmb = await teamMemberRepo.create({
+      data: {
+        teamId: users.owner.teamId,
+        userId: new Types.ObjectId().toHexString(),
+        status: TeamMemberStatusEnum.active
+      }
     });
 
     const result = await getClbsInfo({
@@ -212,14 +216,16 @@ describe('test getClbsInfo edge cases', () => {
     const users = await getFakeUsers(1);
     // username is required by the Mongoose schema, so bypass validation to
     // simulate a legacy document with an empty username
-    const { insertedId } = await MongoUser.collection.insertOne({
+    const { insertedId } = await connectionMongo.connection.collection('users').insertOne({
       username: '',
       password: '123456'
     });
-    const tmb = await MongoTeamMember.create({
-      teamId: users.owner.teamId,
-      userId: insertedId,
-      status: 'active'
+    const tmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: users.owner.teamId,
+        userId: String(insertedId),
+        status: TeamMemberStatusEnum.active
+      }
     });
 
     const result = await getClbsInfo({
@@ -264,6 +270,29 @@ describe('test getClbsInfo edge cases', () => {
     expect(result).toHaveLength(1);
     expect(result[0].name).toBe('Legacy Corrupted Date Group');
     expect(result[0].avatar).toBe('/imgs/legacy-clb-group.png');
+  });
+
+  it('should resolve name and avatar for legacy orgs with corrupted updateTime', async () => {
+    const users = await getFakeUsers(1);
+    const legacyOrgId = new Types.ObjectId();
+    await connectionMongo.connection.collection('team_orgs').insertOne({
+      _id: legacyOrgId,
+      teamId: new Types.ObjectId(users.owner.teamId),
+      pathId: 'legacy-corrupted-date-org',
+      path: '',
+      name: 'Legacy Corrupted Date Org',
+      avatar: '/imgs/legacy-clb-org.png',
+      updateTime: 'not-a-date'
+    });
+
+    const result = await getClbsInfo({
+      clbs: [{ orgId: legacyOrgId.toHexString(), permission: ReadRoleVal }],
+      teamId: users.owner.teamId
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].name).toBe('Legacy Corrupted Date Org');
+    expect(result[0].avatar).toBe('/imgs/legacy-clb-org.png');
   });
 });
 

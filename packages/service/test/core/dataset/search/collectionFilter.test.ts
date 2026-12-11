@@ -1,29 +1,43 @@
+import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type {
   DatasetCollectionTagV2FilterRecord,
   DatasetCollectionTagV2Repository
 } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
-import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTagTypeEnum,
+  DatasetCollectionTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const collectionFindMock = vi.hoisted(() => vi.fn());
+const listTagPrefilterCandidatesMock = vi.hoisted(() =>
+  vi.fn<DatasetCollectionRepository['listTagPrefilterCandidates']>()
+);
+const listIdsAndTypesByDatasetsAndIdsMock = vi.hoisted(() =>
+  vi.fn<DatasetCollectionRepository['listIdsAndTypesByDatasetsAndIds']>()
+);
 const tagFindMock = vi.hoisted(() =>
   vi.fn<DatasetCollectionTagV2Repository['findForCollectionFilter']>()
 );
 
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  DatasetColCollectionName: 'dataset_collections',
-  MongoDatasetCollection: { find: collectionFindMock }
-}));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const { createDatasetCollectionTagV2ContainerMock } =
-    await import('@test/utils/datasetCollectionTagV2Fixture');
-  return createDatasetCollectionTagV2ContainerMock(
-    await importOriginal<typeof import('@fastgpt/dal/db/container')>(),
-    {
-      findForCollectionFilter: tagFindMock
+  const [{ createDatasetCollectionTagV2ContainerMock }, { createDalRepoContainerMock }, actual] =
+    await Promise.all([
+      import('@test/utils/datasetCollectionTagV2Fixture'),
+      import('../../../utils/dalRepoMock'),
+      importOriginal<typeof import('@fastgpt/dal/db/container')>()
+    ]);
+  const withTagV2 = createDatasetCollectionTagV2ContainerMock(actual, {
+    findForCollectionFilter: tagFindMock
+  });
+  return createDalRepoContainerMock({
+    actual: withTagV2,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: {
+      listTagPrefilterCandidates: listTagPrefilterCandidatesMock,
+      listIdsAndTypesByDatasetsAndIds: listIdsAndTypesByDatasetsAndIdsMock
     }
-  );
+  });
 });
 
 import {
@@ -31,11 +45,6 @@ import {
   filterCollectionByKeyValueTags,
   filterCollectionByMetadata
 } from '../../../../core/dataset/search/filter/collectionFilter';
-
-const findResult = (data: unknown[]) => {
-  const chain = { hint: () => chain, lean: vi.fn().mockResolvedValue(data) };
-  return chain;
-};
 
 type MockTagInput = {
   _id: string;
@@ -60,16 +69,15 @@ const mockTagsAndCollections = ({
   collections = []
 }: {
   tags?: MockTagInput[];
-  collections?: any[];
+  collections?: Array<{ _id: string; tags?: unknown[] }>;
 }) => {
   tagFindMock.mockResolvedValue(tags.map(toFilterRecord));
-  collectionFindMock.mockImplementation((query?: any) => {
-    let result = collections;
-    if (query?._id?.$in) {
-      const ids = new Set(query._id.$in.map(String));
-      result = collections.filter((c) => ids.has(String(c._id)));
-    }
-    return findResult(result);
+  listTagPrefilterCandidatesMock.mockResolvedValue(collections);
+  listIdsAndTypesByDatasetsAndIdsMock.mockImplementation(async ({ ids }) => {
+    const idSet = new Set(ids);
+    return collections
+      .filter((col) => idSet.has(col._id))
+      .map((col) => ({ _id: col._id, type: DatasetCollectionTypeEnum.file }));
   });
 };
 
@@ -244,13 +252,13 @@ describe('filterCollectionByKeyValueTags', () => {
     });
     expect(res).toEqual(['c1', 'c2']);
 
-    // 验证 MongoDB find 仅按肯定条件的 tagId 粗筛，没有强制 status-id
-    expect(collectionFindMock).toHaveBeenCalledWith(
+    // 验证仓储预筛仅按肯定条件的 tagId 粗筛，没有强制 status-id
+    expect(listTagPrefilterCandidatesMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        'tags.tagId': { $all: ['cat-id'] }
-      }),
-      expect.any(String),
-      expect.any(Object)
+        teamId: 'team-1',
+        datasetId: 'dataset-1',
+        requiredAllTagIds: ['cat-id']
+      })
     );
   });
 
@@ -266,14 +274,9 @@ describe('filterCollectionByKeyValueTags', () => {
     tagFindMock.mockResolvedValue([
       toFilterRecord({ _id: 'tag-num', datasetId: 'dataset-1', tag: 'count', tagType: 'number' })
     ]);
-    collectionFindMock.mockImplementation((query?: any) => {
-      let result = collectionsByDataset[String(query?.datasetId)] ?? [];
-      if (query?._id?.$in) {
-        const ids = new Set(query._id.$in.map(String));
-        result = result.filter((collection) => ids.has(String(collection._id)));
-      }
-      return findResult(result);
-    });
+    listTagPrefilterCandidatesMock.mockImplementation(
+      async (params) => collectionsByDataset[String(params.datasetId)] ?? []
+    );
 
     await expect(
       filterCollectionByKeyValueTags({
@@ -352,7 +355,7 @@ describe('filterCollectionByMetadata', () => {
         metadataFilterEnabled: false
       })
     ).resolves.toBeUndefined();
-    expect(collectionFindMock).not.toHaveBeenCalled();
+    expect(listTagPrefilterCandidatesMock).not.toHaveBeenCalled();
     expect(tagFindMock).not.toHaveBeenCalled();
   });
 

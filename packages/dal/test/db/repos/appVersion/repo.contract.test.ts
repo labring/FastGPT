@@ -1130,6 +1130,58 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(names).toHaveLength(6);
 
+        // 历史空串 tmbId 与含坏项/非数组 referenceSnapshots 草稿：逐条保留有效快照、仅丢弃坏项，非数组归约为 undefined
+        const selfHealAppId = createEntityId();
+        const selfHealDraftId = createEntityId();
+        const validLegacySnapshot = {
+          reference: ['legacy-removed-node', 'result'] as [string, string],
+          sourceLabel: '历史节点',
+          outputLabel: '结果'
+        };
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(selfHealDraftId),
+            appId: new Types.ObjectId(selfHealAppId),
+            tmbId: '',
+            time: new Date('2026-06-02T00:00:00.000Z'),
+            nodes: [makeNode('draft-self-heal')],
+            edges: [],
+            referenceSnapshots: [
+              validLegacySnapshot,
+              'corrupted-legacy-snapshot',
+              { reference: ['incomplete-tuple'] },
+              null
+            ],
+            isPublish: false
+          }
+        });
+        const loadedDraft = await repo.findLatestByAppId({ appId: selfHealAppId });
+        expect(loadedDraft).toMatchObject({
+          _id: selfHealDraftId,
+          appId: selfHealAppId,
+          tmbId: undefined,
+          referenceSnapshots: [validLegacySnapshot]
+        });
+
+        const nonArraySnapshotAppId = createEntityId();
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            appId: new Types.ObjectId(nonArraySnapshotAppId),
+            tmbId: createEntityId(),
+            time: new Date('2026-06-02T00:01:00.000Z'),
+            nodes: [makeNode('draft-non-array-snapshots')],
+            edges: [],
+            referenceSnapshots: 'corrupted-non-array',
+            isPublish: false
+          }
+        });
+        expect(
+          (await repo.findLatestByAppId({ appId: nonArraySnapshotAppId }))?.referenceSnapshots
+        ).toBeUndefined();
+
         // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
         const page = await repo.findPageByAppId({ appId });
         expect(page.total).toBe(6);

@@ -9,7 +9,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -121,7 +121,7 @@ describe('authChatCompletionHeaderRequest', () => {
       tmbId: member.tmbId,
       appId: app._id
     });
-    await MongoChat.create({
+    await insertChatDoc({
       appId: app._id,
       chatId,
       teamId: owner.teamId,
@@ -157,7 +157,7 @@ describe('authChatCompletionHeaderRequest', () => {
       tmbId: memberB.tmbId,
       appId: app._id
     });
-    await MongoChat.create({
+    await insertChatDoc({
       appId: app._id,
       chatId,
       teamId: owner.teamId,
@@ -188,7 +188,7 @@ describe('authChatCompletionHeaderRequest', () => {
       const owner = await getUser('completion-fixed-uid-' + type);
       const app = await createApiApp(owner);
       const chatId = 'fixed-uid';
-      await MongoChat.create({
+      await insertChatDoc({
         appId: app._id,
         chatId,
         teamId: owner.teamId,

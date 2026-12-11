@@ -10,6 +10,7 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import {
   AuthUserTypeEnum,
@@ -25,7 +26,6 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import { CollectionPermission } from '@fastgpt/global/support/permission/collection/controller';
 import { getCollectionWithDataset } from '../../../core/dataset/controller';
-import { MongoDatasetData } from '../../../core/dataset/data/schema';
 import { assertDatasetDataWritable } from '../../../core/dataset/data/utils';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
@@ -358,8 +358,9 @@ export async function authDatasetData({
   dataId: string;
   assertWritable?: boolean;
 }) {
-  // get mongo dataset.data
-  const datasetData = await MongoDatasetData.findById(dataId);
+  const datasetData = await injectRepo(DatasetDataRepoToken).findById({
+    id: String(dataId)
+  });
 
   if (!datasetData) {
     return Promise.reject(i18nT('common:core.dataset.error.Data not found'));
@@ -384,7 +385,7 @@ export async function authDatasetData({
   const data: DatasetDataItemType = {
     id: String(datasetData._id),
     teamId: String(datasetData.teamId),
-    updateTime: datasetData.updateTime,
+    updateTime: datasetData.updateTime ?? new Date(0),
     q: datasetData.q,
     a: datasetData.a,
     imageId: datasetData.imageId,

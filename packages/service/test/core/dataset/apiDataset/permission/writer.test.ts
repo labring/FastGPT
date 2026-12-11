@@ -30,7 +30,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'DatasetRepository') {
         return { bumpCollectionPermissionVersion };
       }
-      if (token.name === 'DatasetCollectionApiSyncRepository') {
+      if (token.name === 'DatasetCollectionRepository') {
         return {
           markIndependent,
           findDatasetIdById,

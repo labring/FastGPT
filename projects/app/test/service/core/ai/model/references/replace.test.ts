@@ -56,13 +56,14 @@ import {
   getAppVersionCollection,
   updateOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { findOneTeamAuditDoc, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -518,14 +519,20 @@ describe('replace team model references', () => {
           chunkSettings: { imageIndex: true }
         }
       });
-      const collection = await MongoDatasetCollection.create({
-        ...actor,
-        datasetId: dataset._id,
-        name,
-        imageIndex: true,
-        type: DatasetCollectionTypeEnum.file
+      const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(actor.teamId),
+            tmbId: String(actor.tmbId),
+            datasetId: String(dataset._id),
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
+            imageIndex: true,
+            type: DatasetCollectionTypeEnum.file
+          }
+        ]
       });
-      const data = await MongoDatasetData.create({
+      const data = await insertDatasetDataDoc({
         ...actor,
         datasetId: dataset._id,
         collectionId: collection._id,
@@ -556,12 +563,12 @@ describe('replace team model references', () => {
       chunkSettings: { imageIndex: true }
     });
     await expect(
-      MongoDatasetCollection.findById(ready.collection._id).lean()
+      injectRepo(DatasetCollectionRepoToken).findById({ id: ready.collection._id })
     ).resolves.toMatchObject({
       imageIndex: true,
       training: { status: 'active', usageId: expect.any(String) }
     });
-    await expect(MongoDatasetData.findById(ready.data._id).lean()).resolves.toMatchObject({
+    await expect(findDatasetDataDocById(ready.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
     await expect(datasetRepo.findById({ id: busy.dataset._id })).resolves.toMatchObject({
@@ -569,7 +576,7 @@ describe('replace team model references', () => {
       vlmModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId
     });
-    await expect(MongoDatasetData.findById(busy.data._id).lean()).resolves.toMatchObject({
+    await expect(findDatasetDataDocById(busy.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.index
     });
     expect(datasetTrainingMQService.enqueueBatch).toHaveBeenCalledWith([
@@ -905,7 +912,9 @@ describe('replace team model references', () => {
     const update = datasetsCollection.updateOne.bind(datasetsCollection);
     vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
-      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      await connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .updateOne({ _id: new Types.ObjectId(tmbId) }, { $unset: { role: '' } });
       return result;
     });
 
@@ -942,7 +951,9 @@ describe('replace team model references', () => {
     const update = datasetsCollection.updateOne.bind(datasetsCollection);
     vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
-      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      await connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .updateOne({ _id: new Types.ObjectId(tmbId) }, { $unset: { role: '' } });
       return result;
     });
 
@@ -995,7 +1006,9 @@ describe('replace team model references', () => {
     const update = datasetsCollection.updateOne.bind(datasetsCollection);
     vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
-      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      await connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .updateOne({ _id: new Types.ObjectId(tmbId) }, { $unset: { role: '' } });
       return result;
     });
 

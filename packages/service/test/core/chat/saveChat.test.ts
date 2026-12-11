@@ -17,8 +17,15 @@ import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkp
 import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
+import {
+  clearChatItemCollection,
+  countChatItemDocs,
+  findChatItemDocs,
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  insertChatItemDocs
+} from '@test/utils/chatItemFixture';
 import {
   findAppChatLogDocs,
   findOneAppChatLogDoc,
@@ -30,7 +37,11 @@ import {
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   ChatSourceEnum,
@@ -47,12 +58,28 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 
 const axiosPostMock = vi.hoisted(() => vi.fn());
+const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@fastgpt/service/common/api/axios')>();
@@ -121,9 +148,11 @@ describe('pushChatRecords', () => {
     axiosPostMock.mockReset();
 
     // Create test user
-    const user = await MongoUser.create({
-      username: 'test-user',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user',
+        password: 'test-password'
+      }
     });
     // Create test team
     const team = await MongoTeam.create({
@@ -136,14 +165,16 @@ describe('pushChatRecords', () => {
     testTeamId = String(team._id);
 
     // Create team member
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 
@@ -160,6 +191,7 @@ describe('pushChatRecords', () => {
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(chatItemRepoOverrides);
     serviceEnv.CHAT_LOG_URL = originalChatLogUrl;
     serviceEnv.CHAT_LOG_INTERVAL = originalChatLogInterval;
     serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = originalChatLogSourceIdPrefix;
@@ -185,7 +217,7 @@ describe('pushChatRecords', () => {
           source: 'share',
           sourceName: '新渠道'
         };
-        await MongoChat.create({
+        await insertChatDoc({
           appId: testAppId,
           sourceType: ChatSourceTypeEnum.app,
           teamId: testTeamId,
@@ -193,7 +225,7 @@ describe('pushChatRecords', () => {
           chatId: props.chatId,
           ...latest
         });
-        await MongoChatItem.create(
+        await insertChatItemDocs(
           [ChatRoleEnum.Human, ChatRoleEnum.AI].map((obj) => ({
             appId: testAppId,
             sourceType: ChatSourceTypeEnum.app,
@@ -209,7 +241,7 @@ describe('pushChatRecords', () => {
         if (kind === 'fail')
           await failChatRound({ ...props, responseChatItemId: dataId, error: new Error('failed') });
         if (kind === 'legacy') await pushChatRecords(props);
-        const saved = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId }).lean();
+        const saved = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
         expect(saved?.source).toBe(latest.source);
         expect(saved?.sourceName).toBe(latest.sourceName);
         expect(saved).not.toHaveProperty('shareId');
@@ -265,7 +297,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props);
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId });
+      const chatItems = await findChatItemDocs({ appId: testAppId });
       expect(chatItems).toHaveLength(0);
     });
 
@@ -276,7 +308,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props);
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId });
+      const chatItems = await findChatItemDocs({ appId: testAppId });
       expect(chatItems).toHaveLength(0);
     });
 
@@ -309,7 +341,7 @@ describe('pushChatRecords', () => {
       await pushChatRecords(props);
 
       // Check chat items were created
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: props.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: props.chatId });
       expect(chatItems).toHaveLength(2);
 
       // Check human message
@@ -323,7 +355,7 @@ describe('pushChatRecords', () => {
       expect(aiItem?.value[0].text?.content).toBe('I am doing well, thank you!');
 
       // Check chat record
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId });
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat).toBeDefined();
       expect(chat?.title).toBe('');
       expect(String(chat?.teamId)).toBe(props.teamId);
@@ -350,8 +382,10 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId }).lean();
-      expect(chat?.variableList?.[0].valueType).toBe(WorkflowIOValueTypeEnum.string);
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
+      expect(chat?.variableList).toEqual([
+        expect.objectContaining({ valueType: WorkflowIOValueTypeEnum.string })
+      ]);
     });
 
     it('should prevent malformed variableList from being saved', async () => {
@@ -366,7 +400,7 @@ describe('pushChatRecords', () => {
       );
 
       await pushChatRecords(props);
-      expect(await MongoChat.exists({ appId: testAppId, chatId: props.chatId })).toBeNull();
+      expect(await findOneChatDoc({ appId: testAppId, chatId: props.chatId })).toBeNull();
     });
 
     it('should persist agent loop control values in AI chat item value', async () => {
@@ -420,11 +454,11 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const aiItem = await MongoChatItem.findOne({
+      const aiItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
-      }).lean();
+      });
 
       expect(aiItem?.value).toEqual(
         expect.arrayContaining([{ plan }, { agentPlanUpdate }, { agentAsk }])
@@ -503,7 +537,7 @@ describe('pushChatRecords', () => {
       await pushChatRecords(props);
 
       const [aiItem, responseCount, log] = await Promise.all([
-        MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
+        findOneChatItemDoc({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
         countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId }),
         findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId })
       ]);
@@ -588,8 +622,8 @@ describe('pushChatRecords', () => {
       await pushChatRecords(props);
 
       const [chat, aiItem, log, responseCount] = await Promise.all([
-        MongoChat.findOne({ appId: testAppId, chatId: props.chatId }),
-        MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
+        findOneChatDoc({ appId: testAppId, chatId: props.chatId }),
+        findOneChatItemDoc({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
         findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId }),
         countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId })
       ]);
@@ -628,10 +662,10 @@ describe('pushChatRecords', () => {
         }
       });
 
-      const chat = await MongoChat.findOne({
+      const chat = await findOneChatDoc({
         appId: testAppId,
         chatId: firstProps.chatId
-      }).lean();
+      });
       expect(chat?.summary).toEqual({
         llmInputTokens: 10,
         llmOutputTokens: 16
@@ -709,7 +743,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props2);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props1.chatId });
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat?.metadata).toMatchObject({
         source: 'web',
         version: '1.0',
@@ -739,7 +773,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId }).lean();
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat?.metadata).toEqual({ source: 'api' });
       expect(chat?.summary).toEqual({
         llmInputTokens: 3,
@@ -764,7 +798,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props1);
 
-      const chat1 = await MongoChat.findOne({ appId: testAppId, chatId: props1.chatId }).lean();
+      const chat1 = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat1?.metadata).toEqual({
         custom: 'keep',
         originIp: '139.162.20.230'
@@ -785,7 +819,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props2);
 
-      const chat2 = await MongoChat.findOne({ appId: testAppId, chatId: props1.chatId }).lean();
+      const chat2 = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
       expect(chat2?.metadata).toEqual({
         custom: 'keep',
         extra: 'v2',
@@ -806,7 +840,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props3);
 
-      const chat3 = await MongoChat.findOne({ appId: testAppId, chatId: props3.chatId }).lean();
+      const chat3 = await findOneChatDoc({ appId: testAppId, chatId: props3.chatId });
       expect(chat3?.metadata).toEqual({ custom: 'ok', originIp: '139.162.20.230' });
 
       const props4 = createMockProps(
@@ -822,7 +856,7 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(props4);
 
-      const chat4 = await MongoChat.findOne({ appId: testAppId, chatId: props4.chatId }).lean();
+      const chat4 = await findOneChatDoc({ appId: testAppId, chatId: props4.chatId });
       expect(chat4?.metadata).toEqual({ custom: 'ok' });
     });
 
@@ -836,7 +870,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const aiItem = await MongoChatItem.findOne({
+      const aiItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
@@ -889,7 +923,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await MongoChat.create({
+      await insertChatDoc({
         appId: testAppId,
         chatId: props.chatId,
         teamId: testTeamId,
@@ -898,7 +932,7 @@ describe('pushChatRecords', () => {
         source: props.source,
         hasBeenRead: false
       });
-      await MongoChatItem.create([
+      await insertChatItemDocs([
         {
           teamId: testTeamId,
           tmbId: testTmbId,
@@ -923,7 +957,7 @@ describe('pushChatRecords', () => {
 
       await finalizeChatRound(props);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId }).lean();
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat).not.toHaveProperty('chatGenerateStatus');
       expect(chat?.hasBeenRead).toBe(false);
       expect(chat?.summary).toEqual({
@@ -931,7 +965,7 @@ describe('pushChatRecords', () => {
         llmOutputTokens: 17
       });
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: props.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: props.chatId });
       expect(chatItems).toHaveLength(2);
 
       const aiItem = chatItems.find((item) => item.obj === ChatRoleEnum.AI);
@@ -999,7 +1033,7 @@ describe('pushChatRecords', () => {
         minioKey: fileKey,
         expiredTime: new Date(Date.now() + 60 * 60 * 1000)
       });
-      await MongoChat.create({
+      await insertChatDoc({
         appId: testAppId,
         chatId: props.chatId,
         teamId: testTeamId,
@@ -1008,7 +1042,7 @@ describe('pushChatRecords', () => {
         source: props.source,
         hasBeenRead: false
       });
-      await MongoChatItem.create([
+      await insertChatItemDocs([
         {
           teamId: testTeamId,
           tmbId: testTmbId,
@@ -1040,13 +1074,16 @@ describe('pushChatRecords', () => {
         })
       ).toEqual([]);
 
-      const humanItem = await MongoChatItem.findOne({
+      const humanItem = await findOneChatItemDoc({
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.Human
-      }).lean();
-      expect(humanItem?.value[0].file).toEqual({
+      });
+      if (humanItem?.obj !== ChatRoleEnum.Human) {
+        throw new Error('Expected Human chat item');
+      }
+      expect(humanItem.value[0].file).toEqual({
         type: ChatFileTypeEnum.file,
         name: 'spec.md',
         url: '',
@@ -1058,7 +1095,7 @@ describe('pushChatRecords', () => {
       const responseChatItemId = 'prepared-ai-error';
       const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
 
-      await MongoChat.create({
+      await insertChatDoc({
         appId: testAppId,
         chatId: props.chatId,
         teamId: testTeamId,
@@ -1067,7 +1104,7 @@ describe('pushChatRecords', () => {
         source: props.source,
         hasBeenRead: false
       });
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testTeamId,
         tmbId: testTmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -1086,11 +1123,11 @@ describe('pushChatRecords', () => {
         error: new Error('stream failed')
       });
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId });
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: props.chatId });
       expect(chat).not.toHaveProperty('chatGenerateStatus');
       expect(chat?.hasBeenRead).toBe(false);
 
-      const aiItem = await MongoChatItem.findOne({
+      const aiItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         dataId: responseChatItemId,
@@ -1122,12 +1159,21 @@ describe('pushChatRecords', () => {
       value: any[],
       extra: Record<string, unknown> = {}
     ) => {
-      await MongoChat.updateOne(
-        { sourceType: ChatSourceTypeEnum.app, appId: testAppId, chatId },
-        { $setOnInsert: { teamId: testTeamId, tmbId: testTmbId, source: ChatSourceEnum.online } },
-        { upsert: true }
-      );
-      return MongoChatItem.create({
+      if (
+        !(await findOneChatDoc({ sourceType: ChatSourceTypeEnum.app, appId: testAppId, chatId }))
+      ) {
+        await insertChatDoc({
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId,
+          teamId: testTeamId,
+          tmbId: testTmbId,
+          source: ChatSourceEnum.online,
+          variables: {},
+          summary: { llmInputTokens: 0, llmOutputTokens: 0 }
+        });
+      }
+      return insertChatItemDoc({
         chatId,
         dataId,
         teamId: testTeamId,
@@ -1232,11 +1278,11 @@ describe('pushChatRecords', () => {
         answeringInterrupt
       });
 
-      const saved = await MongoChatItem.findOne({
+      const saved = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
-      }).lean();
+      });
       if (!saved || saved.obj !== ChatRoleEnum.AI) throw new Error('AI chat item was not saved');
       expect(saved.memories).toEqual({
         [rootKey]: rootMemory,
@@ -1280,7 +1326,7 @@ describe('pushChatRecords', () => {
         }
       });
 
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         chatId,
         teamId: testTeamId,
         tmbId: testTmbId,
@@ -1382,7 +1428,7 @@ describe('pushChatRecords', () => {
             shouldFinalizePreparedRound: false
           })
         ).resolves.toBeUndefined();
-        expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
+        expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
       }
     );
 
@@ -1402,7 +1448,7 @@ describe('pushChatRecords', () => {
       }
     ])('should skip update when $label', async ({ chatId, aiChatItemDataId, seedHuman }) => {
       if (seedHuman) {
-        await MongoChatItem.create({
+        await insertChatItemDoc({
           chatId,
           teamId: testTeamId,
           tmbId: testTmbId,
@@ -1434,7 +1480,7 @@ describe('pushChatRecords', () => {
 
       await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
-      expect(await MongoChat.findOne({ appId: testAppId, chatId: props.chatId })).toBeNull();
+      expect(await findOneChatDoc({ appId: testAppId, chatId: props.chatId })).toBeNull();
     });
 
     it('should update userSelect interactive value by interruptId, merge AI values, accumulate duration, and leave zero runtime fields', async () => {
@@ -1476,12 +1522,12 @@ describe('pushChatRecords', () => {
 
       await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
-      const chatItem = await MongoChatItem.findOne({
+      const chatItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI,
         dataId: 'data-id-1'
-      }).lean();
+      });
       if (!chatItem || chatItem.obj !== ChatRoleEnum.AI) {
         throw new Error('chatItem does not have AI value');
       }
@@ -1579,7 +1625,7 @@ describe('pushChatRecords', () => {
 
       await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
-      const chatItem = await MongoChatItem.findOne({
+      const chatItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
@@ -1723,8 +1769,8 @@ describe('pushChatRecords', () => {
           teamId: testTeamId,
           tmbId: testTmbId
         };
-        await MongoChat.create({ ...source, source: props.source, title: 'Test' });
-        await MongoChatItem.create({
+        await insertChatDoc({ ...source, source: props.source, title: 'Test' });
+        await insertChatItemDoc({
           ...source,
           obj: ChatRoleEnum.AI,
           dataId: 'previous-ai',
@@ -1744,9 +1790,10 @@ describe('pushChatRecords', () => {
             answeringInterrupt: prepared.answeringInterrupt ?? answeringInterrupt,
             shouldFinalizePreparedRound: true
           });
-          const records = await MongoChatItem.find({ ...source, deleteTime: null })
-            .sort({ _id: 1 })
-            .lean();
+          const records = await findChatItemDocs(
+            { ...source, deleteTime: null },
+            { sort: { _id: 1 } }
+          );
           expect(records.map((item) => item.obj)).toEqual([
             ChatRoleEnum.AI,
             ChatRoleEnum.Human,
@@ -1831,7 +1878,7 @@ describe('pushChatRecords', () => {
         )
       });
 
-      const chatItem = await MongoChatItem.findOne({
+      const chatItem = await findOneChatItemDoc({
         appId: testAppId,
         chatId: 'test-chat-id',
         obj: ChatRoleEnum.AI,
@@ -1914,7 +1961,7 @@ describe('pushChatRecords', () => {
         )
       });
 
-      const updated = await MongoChatItem.findOne({
+      const updated = await findOneChatItemDoc({
         appId: testAppId,
         chatId,
         dataId: 'plan-compact-data-id'
@@ -1983,12 +2030,12 @@ describe('pushChatRecords', () => {
 
         await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
-        const chatItem = await MongoChatItem.findOne({
+        const chatItem = await findOneChatItemDoc({
           appId: testAppId,
           chatId,
           obj: ChatRoleEnum.AI,
           dataId: 'payment-ai-1'
-        }).lean();
+        });
         if (!chatItem || chatItem.obj !== ChatRoleEnum.AI) {
           throw new Error('Expected AI chatItem');
         }
@@ -2093,7 +2140,7 @@ describe('pushChatRecords', () => {
 
       // 10 轮完成后：断点彻底物理删除，单条 ChatItem 文档体积控制在几 KB 内且零运行态字段
       expect(await findActiveCkpt(chatId)).toBeNull();
-      const finalAi = await MongoChatItem.findOne({ appId: testAppId, chatId, dataId }).lean();
+      const finalAi = await findOneChatItemDoc({ appId: testAppId, chatId, dataId });
       if (!finalAi || finalAi.obj !== ChatRoleEnum.AI) throw new Error('Expected final AI');
       const serialized = JSON.stringify(finalAi.value);
       expect(serialized.length).toBeLessThan(8 * 1024);
@@ -2198,12 +2245,12 @@ describe('pushChatRecords', () => {
         pendingInterrupts: [expect.objectContaining({ interruptId: 'select-mixed-2' })]
       });
       const readAiTurn1Card = async () => {
-        const doc = await MongoChatItem.findOne({
+        const doc = await findOneChatItemDoc({
           appId: testAppId,
           chatId,
           dataId: 'ai-turn-1',
           obj: ChatRoleEnum.AI
-        }).lean();
+        });
         return doc?.obj === ChatRoleEnum.AI ? doc.value[0]?.interactive : undefined;
       };
       expect(await readAiTurn1Card()).toMatchObject({ status: 'submitted' });
@@ -2250,7 +2297,7 @@ describe('pushChatRecords', () => {
         chatId: string,
         rows: Array<{ dataId: string; obj: ChatRoleEnum; value: unknown[] }>
       ) =>
-        MongoChatItem.create(
+        insertChatItemDocs(
           rows.map((r) => ({
             teamId: testTeamId,
             tmbId: testTmbId,
@@ -2320,15 +2367,24 @@ describe('pushChatRecords', () => {
         }
       ]);
       expect((await load('legacy-exp')).status).toBe('expired');
-      const findOneSpy = vi.spyOn(MongoChatItem, 'findOne');
+      const tailCalls: Array<Parameters<ChatItemRepository['findLatestActiveInteractiveTail']>[0]> =
+        [];
+      chatItemRepoOverrides.findLatestActiveInteractiveTail = async (params) => {
+        tailCalls.push(params);
+        delete chatItemRepoOverrides.findLatestActiveInteractiveTail;
+        return injectRepo(ChatItemRepoToken).findLatestActiveInteractiveTail(params);
+      };
       try {
         await appendRound('legacy-exp', 'r2', 'New normal question');
       } finally {
-        expect(findOneSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ chatId: 'legacy-exp', deleteTime: null }),
-          { _id: 1, dataId: 1, obj: 1, 'value.interactive': 1, 'value.displayOnly': 1 }
-        );
-        findOneSpy.mockRestore();
+        expect(tailCalls).toEqual([
+          expect.objectContaining({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId: 'legacy-exp'
+          })
+        ]);
+        resetDalRepoOverrides(chatItemRepoOverrides);
       }
       const after = await load('legacy-exp');
       expect(after.status).toBe('expired');
@@ -2438,7 +2494,7 @@ describe('pushChatRecords', () => {
         if (boundary === 'finalize') {
           const prepared = await preChatRound({ ...props, responseChatItemId: dataId });
           try {
-            await MongoChat.updateOne(
+            await updateOneChatDoc(
               { appId: testAppId, chatId },
               { $set: { deleteTime: new Date() } }
             );
@@ -2448,7 +2504,7 @@ describe('pushChatRecords', () => {
           }
         } else if (boundary === 'push') {
           await createAiChatItem(chatId, `${dataId}-seed`, []);
-          await MongoChat.updateOne(
+          await updateOneChatDoc(
             { appId: testAppId, chatId },
             { $set: { deleteTime: new Date() } }
           );
@@ -2461,7 +2517,7 @@ describe('pushChatRecords', () => {
             prompt: selectPrompt
           });
           await createAiChatItem(chatId, dataId, [{ interactive: seeded.card }]);
-          await MongoChat.updateOne(
+          await updateOneChatDoc(
             { appId: testAppId, chatId },
             { $set: { deleteTime: new Date() } }
           );
@@ -2600,6 +2656,313 @@ describe('pushChatRecords', () => {
       const aiRecord = records.histories.find((item) => item.obj === ChatRoleEnum.AI);
 
       expect(aiRecord?.responseData?.map((item) => item.id)).toEqual(['existing-root', 'new-root']);
+    });
+
+    it('aborts transaction without overwriting committed continuation when interactive item snapshot is stale', async () => {
+      const chatId = 'interactive-stale-snapshot-chat';
+      const dataId = 'stale-ai-1';
+      await pushChatRecords(
+        createMockProps(
+          {
+            chatId,
+            workflowRuntimeSummary: {
+              citeCollectionIds: [],
+              responseIds: [],
+              finishedNodeIds: [],
+              hasLoopRunBreak: false,
+              hasToolStop: false,
+              hasNestedEnd: false,
+              errorCount: 0,
+              totalPoints: 1,
+              llmInputTokens: 10,
+              llmOutputTokens: 20
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-stale-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'go', value: 'Go' }] }
+        }
+      });
+
+      await injectRepo(ChatItemRepoToken).createMany({
+        items: [
+          {
+            teamId: testTeamId,
+            tmbId: testTmbId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId,
+            dataId,
+            obj: ChatRoleEnum.AI,
+            value: [{ interactive: card }]
+          }
+        ]
+      });
+
+      const loserFileKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/loser.md`;
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: S3Buckets.private,
+        minioKey: loserFileKey,
+        expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+      });
+
+      // 两次续跑均先读出同一版本快照（version=0），再顺序提交以复现并发过期快照写保护。
+      let firstReadResolve!: () => void;
+      const firstReadPromise = new Promise<void>((resolve) => {
+        firstReadResolve = resolve;
+      });
+      let bothReadResolve!: () => void;
+      const bothReadPromise = new Promise<void>((resolve) => {
+        bothReadResolve = resolve;
+      });
+      let firstCommittedResolve!: () => void;
+      const firstCommittedPromise = new Promise<void>((resolve) => {
+        firstCommittedResolve = resolve;
+      });
+      let readCount = 0;
+
+      const realRepo = injectRepo(ChatItemRepoToken);
+      const realFindActiveAi = realRepo.findActiveAiForInteractiveUpdate.bind(realRepo);
+
+      chatItemRepoOverrides.findActiveAiForInteractiveUpdate = async (params) => {
+        const snapshot = await realFindActiveAi(params);
+        readCount += 1;
+        if (readCount === 1) {
+          // 显式等待首个调用完成读快照后再发起第二个并发调用，避免微任务调度反超造成自等待死锁。
+          firstReadResolve();
+          await bothReadPromise;
+        } else {
+          bothReadResolve();
+          await firstCommittedPromise;
+        }
+        return snapshot;
+      };
+
+      try {
+        const firstPromise = updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Go' } }] },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: [{ text: { content: 'winner-reply' } }]
+              },
+              durationSeconds: 1.5,
+              workflowRuntimeSummary: {
+                citeCollectionIds: [],
+                responseIds: [],
+                finishedNodeIds: [],
+                hasLoopRunBreak: false,
+                hasToolStop: false,
+                hasNestedEnd: false,
+                errorCount: 0,
+                totalPoints: 2,
+                llmInputTokens: 5,
+                llmOutputTokens: 7
+              }
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint,
+          answeringInterrupt
+        }).finally(() => {
+          firstCommittedResolve();
+        });
+
+        await firstReadPromise;
+
+        const secondPromise = updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [
+                  { text: { content: 'Go' } },
+                  {
+                    file: {
+                      type: ChatFileTypeEnum.file,
+                      name: 'loser.md',
+                      url: 'https://example.com/loser',
+                      key: loserFileKey
+                    }
+                  }
+                ]
+              },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: [{ text: { content: 'loser-reply' } }]
+              },
+              durationSeconds: 9.5,
+              workflowRuntimeSummary: {
+                citeCollectionIds: [],
+                responseIds: [],
+                finishedNodeIds: [],
+                hasLoopRunBreak: false,
+                hasToolStop: false,
+                hasNestedEnd: false,
+                errorCount: 1,
+                totalPoints: 99,
+                llmInputTokens: 100,
+                llmOutputTokens: 200
+              }
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint,
+          answeringInterrupt
+        });
+
+        await expect(firstPromise).resolves.toBeUndefined();
+        await expect(secondPromise).rejects.toThrow(/version conflict or deleted/);
+      } finally {
+        firstReadResolve();
+        bothReadResolve();
+        firstCommittedResolve();
+        resetDalRepoOverrides(chatItemRepoOverrides);
+      }
+
+      const savedAi = await findOneChatItemDoc({ appId: testAppId, chatId, dataId });
+      expect(savedAi?.value).toEqual([
+        {
+          interactive: expect.objectContaining({ status: 'submitted' })
+        },
+        { text: { content: 'winner-reply' } }
+      ]);
+      expect(savedAi?.durationSeconds).toBe(1.5);
+
+      const savedChat = await findOneChatDoc({ appId: testAppId, chatId });
+      expect(savedChat?.summary).toMatchObject({
+        llmInputTokens: 15,
+        llmOutputTokens: 27
+      });
+      expect(savedChat?.errorCount ?? 0).toBe(0);
+
+      // 失败方未转正附件且未重复累加应用日志桶
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [loserFileKey]
+        })
+      ).toEqual([loserFileKey]);
+      const buckets = await findAppChatLogDocs({ appId: testAppId, chatId });
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]).toMatchObject({
+        totalPoints: 3,
+        totalInputTokens: 15,
+        totalOutputTokens: 27,
+        errorCount: 0
+      });
+    });
+
+    it('aborts transaction and skips side effects when interactive item is hard-deleted after read', async () => {
+      const chatId = 'interactive-hard-delete-race-chat';
+      const dataId = 'deleted-ai-1';
+
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-del-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'go', value: 'Go' }] }
+        }
+      });
+
+      await createAiChatItem(chatId, dataId, [{ interactive: card }]);
+
+      const fileKey = `chat/${ChatSourceTypeEnum.app}/${testAppId}/${testTmbId}/${chatId}/abort.md`;
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: S3Buckets.private,
+        minioKey: fileKey,
+        expiredTime: new Date(Date.now() + 60 * 60 * 1000)
+      });
+
+      const realRepo = injectRepo(ChatItemRepoToken);
+      const realFindActiveAi = realRepo.findActiveAiForInteractiveUpdate.bind(realRepo);
+
+      chatItemRepoOverrides.findActiveAiForInteractiveUpdate = async (params) => {
+        const snapshot = await realFindActiveAi(params);
+        await clearChatItemCollection({ appId: testAppId, chatId });
+        delete chatItemRepoOverrides.findActiveAiForInteractiveUpdate;
+        return snapshot;
+      };
+
+      try {
+        await expect(
+          updateInteractiveChat({
+            ...createMockProps(
+              {
+                chatId,
+                userContent: {
+                  obj: ChatRoleEnum.Human,
+                  value: [
+                    { text: { content: 'Go' } },
+                    {
+                      file: {
+                        type: ChatFileTypeEnum.file,
+                        name: 'abort.md',
+                        url: 'https://example.com/abort',
+                        key: fileKey
+                      }
+                    }
+                  ]
+                },
+                aiContent: {
+                  obj: ChatRoleEnum.AI,
+                  value: [{ text: { content: 'should-not-commit' } }]
+                },
+                variables: { leaked: true },
+                durationSeconds: 4,
+                workflowRuntimeSummary: {
+                  citeCollectionIds: [],
+                  responseIds: [],
+                  finishedNodeIds: [],
+                  hasLoopRunBreak: false,
+                  hasToolStop: false,
+                  hasNestedEnd: false,
+                  errorCount: 1,
+                  totalPoints: 10,
+                  llmInputTokens: 50,
+                  llmOutputTokens: 60
+                }
+              },
+              { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+            ),
+            activeCheckpoint,
+            answeringInterrupt
+          })
+        ).rejects.toThrow(/version conflict or deleted/);
+      } finally {
+        resetDalRepoOverrides(chatItemRepoOverrides);
+      }
+
+      // 事务回滚：ChatDocument、S3 TTL、WorkflowCheckpoint 与 AppChatLog 均未产生副作用
+      const chatDoc = await findOneChatDoc({ appId: testAppId, chatId });
+      expect(chatDoc).toBeTruthy();
+      expect(chatDoc?.variables).toEqual({});
+      expect(chatDoc?.summary).toMatchObject({ llmInputTokens: 0, llmOutputTokens: 0 });
+      expect(chatDoc?.errorCount ?? 0).toBe(0);
+
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [fileKey]
+        })
+      ).toEqual([fileKey]);
+
+      const activeCkpt = await findActiveCkpt(chatId);
+      expect(activeCkpt?.pendingInterrupts[0]?.interruptId).toBe('int-del-1');
+      expect(await findAppChatLogDocs({ appId: testAppId, chatId })).toEqual([]);
     });
   });
 });

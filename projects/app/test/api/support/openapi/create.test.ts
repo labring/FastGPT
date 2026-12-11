@@ -1,7 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { EditApiKeyProps } from '@/global/support/openapi/api';
 import * as createapi from '@/pages/api/support/openapi/create';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
@@ -16,7 +18,6 @@ import {
 } from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 
@@ -172,7 +173,12 @@ describe('support/openapi/create', () => {
     });
     lock.beforeCreate = async () => {
       await MongoApp.updateOne({ _id: app._id }, { $set: { tmbId: users.owner.tmbId } });
-      await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { status: 'leave' } });
+      await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+        id: member.tmbId,
+        userId: member.userId,
+        status: TeamMemberStatusEnum.leave,
+        updateTime: new Date()
+      });
     };
     const res = await Call(createapi.default, {
       auth: member,
@@ -193,7 +199,12 @@ describe('support/openapi/create', () => {
       permission: TeamApikeyCreatePermissionVal
     });
     lock.beforeCreate = async () => {
-      await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { status: 'leave' } });
+      await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+        id: member.tmbId,
+        userId: member.userId,
+        status: TeamMemberStatusEnum.leave,
+        updateTime: new Date()
+      });
     };
 
     const res = await Call(createapi.default, {

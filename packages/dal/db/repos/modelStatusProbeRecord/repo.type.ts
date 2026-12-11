@@ -1,7 +1,10 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { ModelStatusProbeStatusSchema } from '@fastgpt/global/core/ai/model/status';
+import {
+  ModelStatusProbeStatusReadSchema,
+  ModelStatusProbeStatusSchema
+} from '@fastgpt/global/core/ai/model/status';
 import { ModelStatusProbeRecordSchema } from '@fastgpt/global/openapi/admin/system/model/status';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -24,7 +27,7 @@ export const ModelStatusProbeRecordDomainReadSchema = z.object({
   model: ModelStatusProbeRecordSchema.shape.model,
   provider: ModelStatusProbeRecordSchema.shape.provider,
   type: ModelStatusProbeRecordSchema.shape.type,
-  status: ModelStatusProbeStatusSchema,
+  status: ModelStatusProbeStatusReadSchema,
   latencyMs: optionalNullToUndefined(z.number().finite().nonnegative()),
   attempts: z.number().int().min(1).max(4),
   error: optionalNullToUndefined(z.string()),

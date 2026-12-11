@@ -137,6 +137,7 @@
   "response.moderation_result": "Moderation Result",
   "response.moderation_result_block": "Risk content, blocked",
   "response.moderation_result_error": "Moderation service error, content blocked",
+  "response.moderation_result_pass": "Moderation passed",
   "response.moderation_result_suspected": "Suspected risk, blocked",
   "response.moderation_stage": "Moderation Target",
   "response.moderation_stage_entry": "User input information",

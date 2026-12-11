@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert icon="💡" context="info">
 
-后续版本已移除独立迁移接口 `GET /api/admin/4162/milvus` 以及旧全文表和迁移记录集合（`dataset_data_texts`、`full_text_migration_logs`、`full_text_migration_faileds`）。如果当前 Milvus 部署仍处于 `V4.16.2` 之前版本且尚未将旧表 `modeldata` 迁移至 `modeldata_v2`，**请先部署并运行 `V4.17.x` 或 `V4.18.x` 镜像**（例如 `v4.18.1`），按本页流程执行迁移、`?removeOld=1` 清理旧表及旧全文表后，再升级到最新版本。
+后续版本已移除独立迁移接口 `GET /api/admin/4162/milvus` 以及旧全文表和迁移记录集合（`dataset_data_texts`、`full_text_migration_logs`、`full_text_migration_faileds`）。如果当前 Milvus 部署尚未将旧表 `modeldata` 迁移至 `modeldata_v2`（包括仍处于 `V4.16.2` 之前版本，或已升级至 `V4.16.2+` 但尚未完成迁移的实例），**请先部署并运行 `V4.17.x` 或 `V4.18.x` 镜像**（例如 `v4.18.1`），按本页流程完成数据复制与检索验证后即可升级到最新版本；`?removeOld=1` 仅在确认回滚窗口结束后按需执行。
 
 </Alert>
 
@@ -37,7 +37,7 @@ import { Alert } from '@/components/docs/Alert';
 
 ```yaml
 # docker-compose 中 Milvus 服务
-image: milvusdb/milvus:v2.6.22
+image: ghcr.io/labring/milvus:v2.6.22
 ```
 
 > 旧 `modeldata` 是后续迁移的向量数据源。升级后应先确认该集合存在且非空；如果集合缺失或为空，请停止迁移并从备份恢复 Milvus 数据。
@@ -77,11 +77,11 @@ curl 'http://host/api/admin/4162/milvus?resumeMigrationId=<uuid>' \
 - 接口返回 `status: done`、`targetCount >= processedCount`。
 - 在知识库中做一次全文检索 / 混合检索冒烟，确认命中正常。
 
-### 7. 主动删除旧表 `modeldata`
+### 7. 回滚窗口结束后按需清理旧表 `modeldata`
 
-迁移完成后旧表 `modeldata` **不会自动删除**。管理员确认迁移无误后，主动删除：
+迁移完成后旧表 `modeldata` **不会自动删除**，可先升级到最新版本并观察运行状态。确认回滚窗口结束、迁移与检索均无误后，再按需清理：
 
-- 通过迁移接口显式删除（仅在 `4.17.x` / `4.18.x` 镜像中提供；校验通过后 drop `modeldata` 并清空 MongoDB 旧全文表 `dataset_data_texts`）：
+- 在迁移使用的 `4.17.x` / `4.18.x` 镜像中通过迁移接口显式删除（校验通过后 drop `modeldata` 并清空 MongoDB 旧全文表 `dataset_data_texts`；若已升级到无此接口的最新版，可在 Milvus 中手工删除已确认废弃的旧表 `modeldata`）：
 
   ```bash
   curl 'http://host/api/admin/4162/milvus?removeOld=1' \

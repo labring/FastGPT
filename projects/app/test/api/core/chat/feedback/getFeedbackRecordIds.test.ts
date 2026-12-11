@@ -11,8 +11,8 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatItemDoc } from '@test/utils/chatItemFixture';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -37,7 +37,7 @@ describe('getFeedbackRecordIds api test', () => {
     chatId = getNanoid();
 
     // Create chat
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -48,7 +48,7 @@ describe('getFeedbackRecordIds api test', () => {
 
     // Create chat items with different feedback types
     // Item 1: Good feedback, read
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -63,7 +63,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 2: Good feedback, unread
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -78,7 +78,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 3: Bad feedback, read
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -93,7 +93,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 4: Bad feedback, unread
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -108,7 +108,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 5: No feedback
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -121,7 +121,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 6: Human message (should not be included)
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,
@@ -135,7 +135,7 @@ describe('getFeedbackRecordIds api test', () => {
     });
 
     // Item 7: Same physical appId/chatId under another source type should not be included.
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       userId: testUser.userId,

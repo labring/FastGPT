@@ -13,8 +13,9 @@ import {
   assertUserPasswordAvailable,
   updatePassword
 } from '@fastgpt/service/support/user/account/password/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
@@ -44,7 +45,7 @@ async function handler(
 
   const credentials = await withUserLock(userId, async () => {
     // 开启 SSO 禁用密码策略后，受限 SSO 用户不允许继续维护平台密码。
-    const user = await MongoUser.findById(userId);
+    const user = await injectRepo(UserRepoToken).findUsernameById({ id: userId });
     if (!user) throw new Error('Failed to update password');
     await assertUserPasswordAvailable(user.username);
 

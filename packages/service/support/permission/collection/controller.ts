@@ -4,7 +4,7 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { ClientSession } from '../../../common/mongo';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
+import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
 import {
@@ -29,6 +29,7 @@ import {
 } from '../resourcePermissionPolicy';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type {
   ResourcePermissionDTO,
@@ -173,11 +174,12 @@ export async function moveCollectionPermission({
       datasetId: collection.datasetId,
       session
     });
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { parentId: targetParentId, inheritPermission: false } },
-      { session }
-    );
+    await injectRepo(DatasetCollectionRepoToken).setParentAndInheritPermission({
+      id: String(collection._id),
+      parentId: targetParentId ? String(targetParentId) : null,
+      inheritPermission: false,
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
     return;
   }
 
@@ -198,18 +200,19 @@ export async function moveCollectionPermission({
   await resourcePermissionService.moveResourcePermissions({
     resource: collection,
     newParentId: targetParentId,
-    resourceModel: MongoDatasetCollection,
+    resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
     resourceType: PerResourceTypeEnum.collection,
     newParentCollaborators: newParentClbs,
     oldParentCollaborators: oldParentClbs,
     session
   });
 
-  await MongoDatasetCollection.updateOne(
-    { _id: collection._id },
-    { $set: { parentId: targetParentId, inheritPermission: true } },
-    { session }
-  );
+  await injectRepo(DatasetCollectionRepoToken).setParentAndInheritPermission({
+    id: String(collection._id),
+    parentId: targetParentId ? String(targetParentId) : null,
+    inheritPermission: true,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 }
 
 /**
@@ -242,7 +245,7 @@ export async function resumeCollectionInheritPermission({
 
     return resourcePermissionService.resumeResourcePermissionInheritance({
       resource: collection,
-      resourceModel: MongoDatasetCollection,
+      resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.collection,
       parentResourceType: collection.parentId
         ? PerResourceTypeEnum.collection
@@ -365,12 +368,13 @@ export const syncRootCollections = async ({
     affectedIdSet.has(getCollaboratorId(collaborator))
   );
 
-  const rootChildren = await MongoDatasetCollection.find(
-    { teamId, datasetId, parentId: null, inheritPermission: { $ne: false } },
-    '_id type tmbId'
-  )
-    .lean()
-    .session(session);
+  const rootChildren = await injectRepo(
+    DatasetCollectionRepoToken
+  ).listRootInheritingForPermissionSync({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
   if (rootChildren.length === 0) return;
 
   // 只加载受影响协作者的 ACL 行（无 N+1，也不拉全量快照）
@@ -447,7 +451,7 @@ export const syncRootCollections = async ({
         parentId: null,
         inheritPermission: true
       },
-      resourceModel: MongoDatasetCollection,
+      resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.collection,
       oldParentCollaborators: oldSnapshot,
       newParentCollaborators: newSnapshot,
@@ -808,7 +812,7 @@ export async function syncMovedCollectionPermissionDescendants({
         parentId: null,
         inheritPermission: true
       },
-      resourceModel: MongoDatasetCollection,
+      resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.collection,
       oldParentCollaborators: folder.oldSnapshot,
       newParentCollaborators: folder.newSnapshot,
@@ -911,12 +915,12 @@ export async function moveCollectionPermissionsBatch({
     const loadedExternalIds = new Set<string>();
     while (currExtIds.length > 0) {
       for (const id of currExtIds) loadedExternalIds.add(id);
-      const docs = await MongoDatasetCollection.find(
-        { teamId, datasetId, _id: { $in: currExtIds } },
-        '_id parentId inheritPermission'
-      )
-        .session(session)
-        .lean();
+      const docs = await injectRepo(DatasetCollectionRepoToken).listTreeNodesByIds({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        ids: currExtIds,
+        tx
+      });
       const nextIds = new Set<string>();
       for (const doc of docs) {
         const id = String(doc._id);

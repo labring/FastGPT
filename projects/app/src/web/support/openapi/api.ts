@@ -1,4 +1,5 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
+import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 import type {
   CreateApiKeyBodyType,
   CreateApiKeyResponseType,
@@ -11,16 +12,23 @@ import type {
   UpdateApiKeyBodyType,
   UpdateApiKeyResponseType
 } from '@fastgpt/global/openapi/support/openapi/api';
-import type {
-  CreateOpenApiTagBodyType,
-  CreateOpenApiTagResponseType,
-  DeleteOpenApiTagQueryType,
-  DeleteOpenApiTagResponseType,
-  GetOpenApiTagListQueryType,
-  GetOpenApiTagListResponseType,
-  UpdateOpenApiTagBodyType,
-  UpdateOpenApiTagResponseType
+import {
+  OpenApiTagTypeReadSchema,
+  type CreateOpenApiTagBodyType,
+  type CreateOpenApiTagResponseType,
+  type DeleteOpenApiTagQueryType,
+  type DeleteOpenApiTagResponseType,
+  type GetOpenApiTagListQueryType,
+  type GetOpenApiTagListResponseType,
+  type OpenApiTagType,
+  type UpdateOpenApiTagBodyType,
+  type UpdateOpenApiTagResponseType
 } from '@fastgpt/global/openapi/support/openapi/tag';
+
+const normalizeOpenApiTag = (tag: OpenApiTagType): OpenApiTagType => ({
+  ...tag,
+  type: OpenApiTagTypeReadSchema.parse(tag.type)
+});
 
 /**
  * crete a api key
@@ -46,7 +54,12 @@ export const getOpenApiKeys = (params?: GetApiKeyListQueryType) => {
       ...rest,
       tags: tags && tags.length > 0 ? tags.join(',') : undefined
     }
-  });
+  }).then((res) =>
+    normalizeArrayResponse(res, (item) => ({
+      ...item,
+      tags: item.tags === undefined ? [] : normalizeArrayResponse(item.tags, normalizeOpenApiTag)
+    }))
+  );
 };
 
 /**
@@ -62,10 +75,14 @@ export const delOpenApiById = (id: DeleteApiKeyQueryType['id']) =>
   DELETE<DeleteApiKeyResponseType>({ url: `/support/openapi/delete`, data: { id } });
 
 export const getOpenApiTags = (params?: GetOpenApiTagListQueryType) =>
-  GET<GetOpenApiTagListResponseType>({ url: '/support/openapi/tag/list', params });
+  GET<GetOpenApiTagListResponseType>({ url: '/support/openapi/tag/list', params }).then((res) =>
+    normalizeArrayResponse(res, normalizeOpenApiTag)
+  );
 
 export const createOpenApiTag = (data: CreateOpenApiTagBodyType) =>
-  POST<CreateOpenApiTagResponseType>({ url: '/support/openapi/tag/create', data });
+  POST<CreateOpenApiTagResponseType>({ url: '/support/openapi/tag/create', data }).then(
+    normalizeOpenApiTag
+  );
 
 export const updateOpenApiTag = (data: UpdateOpenApiTagBodyType) =>
   PUT<UpdateOpenApiTagResponseType>({ url: '/support/openapi/tag/update', data });

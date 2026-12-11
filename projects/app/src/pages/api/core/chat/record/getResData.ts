@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -11,7 +12,6 @@ import {
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 
 export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResType[]> {
   const { customUid, authProxy, sourceType, sourceId, chatId, dataId, outLinkAuthData } =
@@ -36,15 +36,12 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
   });
   const resolvedSourceId = authRes.sourceId;
 
-  const chatData = await MongoChatItem.findOne(
-    {
-      ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }),
-      chatId,
-      dataId,
-      obj: ChatRoleEnum.AI
-    },
-    'dataId obj responseData'
-  ).lean();
+  const chatData = await injectRepo(ChatItemRepoToken).findAiInlineResponseByDataId({
+    sourceType,
+    sourceId: resolvedSourceId,
+    chatId,
+    dataId
+  });
 
   if (chatData?.obj !== ChatRoleEnum.AI) {
     return [];
@@ -57,7 +54,9 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
     sourceId: resolvedSourceId,
     chatId,
     chatItemDataId: dataId,
-    fallbackResponseData: hasInlineResponseData ? chatData.responseData || [] : undefined
+    fallbackResponseData: hasInlineResponseData
+      ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
+      : undefined
   });
   if (outLinkAuthData?.shareId) {
     return filterPublicNodeResponseData({

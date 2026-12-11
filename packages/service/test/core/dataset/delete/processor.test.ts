@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -28,7 +29,6 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
@@ -80,7 +80,9 @@ describe('datasetDeleteProcessor', () => {
       runId: 'in-flight',
       runningItems: { [scope.collectionId]: TrainingModeEnum.parse }
     };
-    await MongoDatasetCollection.updateOne({ _id: scope.collectionId }, { $set: { training } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(scope.collectionId) }, { $set: { training } });
     const abort = new Error('Abort dataset deletion');
 
     await expect(
@@ -99,7 +101,9 @@ describe('datasetDeleteProcessor', () => {
     expect(
       await injectRepo(DatasetRepoToken).existsActive({ id: scope.datasetId, teamId: scope.teamId })
     ).toBe(true);
-    expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+    ).toMatchObject({
       training
     });
   });
@@ -702,12 +706,11 @@ describe('deleteTeamAllDatasets', () => {
         };
       });
       for (const [index, { scope }] of contexts.entries()) {
-        await MongoDatasetCollection.updateOne(
-          { _id: scope.collectionId },
-          {
-            chunkImagePrefixId: scope.collectionId
-          }
-        );
+        await injectRepo(DatasetCollectionRepoToken).ensureChunkImagePrefixId({
+          teamId: scope.teamId,
+          datasetId: scope.datasetId,
+          collectionId: scope.collectionId
+        });
         await bucket.client.uploadObject({ key: images[index].key, body: Buffer.from('fixture') });
         await bucket.client.uploadObject({
           key: images[index].legacyKey,
@@ -733,7 +736,11 @@ describe('deleteTeamAllDatasets', () => {
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
       expect(await datasetRepo.count({ teamId: String(user.teamId) })).toBe(0);
-      expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
+      expect(
+        await connectionMongo.connection
+          .db!.collection('dataset_collections')
+          .countDocuments({ teamId: new Types.ObjectId(user.teamId) })
+      ).toBe(0);
       const pendingOutbox = await connectionMongo.connection
         .db!.collection('s3_ttls')
         .find({ prefixKey: { $exists: true } })

@@ -1,4 +1,4 @@
-import type { TeamMetaType, UserModelSchema } from '../type';
+import type { TeamMetaType } from '../type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { TeamMemberRoleEnum, TeamMemberStatusEnum } from './constant';
 import type { GroupMemberRole } from '../../permission/memberGroup/constant';
@@ -54,11 +54,6 @@ export type TeamMemberSchema = {
   /** 进入 `pendingLeave` 前是否已由管理员显式停用（`forbidden`）；为 true 时暂存期间不放行个人 API Key 与 MCP，同步复出后恢复为 `forbidden`。 */
   forbiddenBeforePendingLeave?: boolean;
   avatar: string;
-};
-
-export type TeamMemberWithTeamAndUserSchema = TeamMemberSchema & {
-  team: TeamSchema;
-  user: UserModelSchema;
 };
 
 export const TeamTmbItemSchema = ThidPartyAccountSchema.extend({

@@ -12,8 +12,9 @@ import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants
 import { STTModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AIModelPath } from '@fastgpt/global/openapi/core/ai/model';
 import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -88,7 +89,12 @@ describe('team model reference routes', () => {
     expect((await Call(handler, { ...request, auth: root })).code).toBe(200);
 
     for (const status of [TeamMemberStatusEnum.forbidden, TeamMemberStatusEnum.leave]) {
-      await MongoTeamMember.updateOne({ _id: root.tmbId }, { status });
+      await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+        id: root.tmbId,
+        userId: root.userId,
+        status,
+        updateTime: new Date()
+      });
       expect((await Call(handler, { ...request, auth: root })).error).toBe(TeamErrEnum.unAuthTeam);
     }
   });

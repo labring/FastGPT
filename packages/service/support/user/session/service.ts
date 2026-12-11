@@ -2,10 +2,10 @@ import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
-import { MongoUser } from '../schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoTeam } from '../team/teamSchema';
-import { MongoTeamMember } from '../team/teamMemberSchema';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { withUserLock } from '../lock';
 import {
   delUserAllSession,
@@ -44,16 +44,12 @@ export const findActiveSessionAccount = async ({
   isRoot: boolean;
 }) => {
   const [user, member, team] = await Promise.all([
-    MongoUser.findById(userId, 'username status').lean(),
-    MongoTeamMember.findOne(
-      {
-        _id: tmbId,
-        userId,
-        teamId,
-        status: TeamMemberStatusEnum.active
-      },
-      '_id avatar'
-    ).lean(),
+    injectRepo(UserRepoToken).findIdentityStatusById({ id: userId }),
+    injectRepo(TeamMemberRepoToken).findActiveAvatarByIdentity({
+      id: String(tmbId),
+      userId: String(userId),
+      teamId: String(teamId)
+    }),
     MongoTeam.findOne({ _id: teamId, deleteTime: null }, '_id').lean()
   ]);
 

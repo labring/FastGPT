@@ -97,11 +97,12 @@ const { loadSystemModels } =
 Object.assign(global, { feConfigs: { isPlus: true }, systemEnv: {}, agentUserTmbIds: new Set() });
 await loadSystemModels();
 const { MongoDataset } = await import('../../../../packages/service/core/dataset/schema');
-const { MongoDatasetCollection } =
-  await import('../../../../packages/service/core/dataset/collection/schema');
-const { MongoDatasetData } = await import('../../../../packages/service/core/dataset/data/schema');
-const { datasetDataTrainingStatusMatch } =
-  await import('../../../../packages/service/core/dataset/data/query');
+const { injectRepo } = await import('../../../../packages/dal/db/container');
+const { DatasetCollectionRepoToken } =
+  await import('../../../../packages/dal/db/repos/datasetCollection/repo');
+const { datasetDataTrainingStatuses } =
+  await import('../../../../packages/global/core/dataset/data/utils');
+const { DATASET_DATA_COLLECTION_NAME } = await import('../../../../test/utils/datasetDataFixture');
 const { datasetQaTrainingService } =
   await import('../../../../packages/service/core/dataset/training/qaService');
 const { cheerioToHtml } = await import('../../../../packages/service/common/string/cheerio');
@@ -166,23 +167,50 @@ const trainingQueueStates = [
 ] as const;
 /** 所有业务数据查询仅覆盖本例 teamId 与 datasetId，训练队列按本例 collectionId 过滤。 */
 const snapshot = async (id: string) => {
-  const scope = { teamId: fixture.teamId, datasetId: id };
-  const [collections, data, trainingData, qa, queuedJobs] = await Promise.all([
-    MongoDatasetCollection.find(scope)
-      .select('_id rawLink hashRawText name training')
-      .sort({ rawLink: 1 })
-      .lean(),
-    MongoDatasetData.find(scope)
-      .select('_id collectionId indexStatus indexError')
+  const scopeFilter = {
+    teamId: new mongo.Types.ObjectId(fixture.teamId),
+    datasetId: new mongo.Types.ObjectId(id)
+  };
+  const dataCollection = db.collection(DATASET_DATA_COLLECTION_NAME);
+  const toSnapshotRow = (doc: Record<string, unknown>) => ({
+    _id: String(doc._id),
+    collectionId: String(doc.collectionId),
+    ...(typeof doc.indexStatus === 'string' ? { indexStatus: doc.indexStatus } : {}),
+    ...(typeof doc.indexError === 'boolean' ? { indexError: doc.indexError } : {})
+  });
+  const [collections, dataDocs, trainingDataDocs, qa, queuedJobs] = await Promise.all([
+    injectRepo(DatasetCollectionRepoToken)
+      .listByDataset({ teamId: fixture.teamId, datasetId: id })
+      .then((rows) =>
+        rows
+          .map(({ _id, rawLink, hashRawText, name, training }) => ({
+            _id,
+            rawLink,
+            hashRawText,
+            name,
+            ...(training ? { training } : {})
+          }))
+          .sort((a, b) => (a.rawLink ?? '').localeCompare(b.rawLink ?? ''))
+      ),
+    dataCollection
+      .find(scopeFilter, { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } })
       .sort({ _id: 1 })
-      .lean(),
-    MongoDatasetData.find({ ...scope, ...datasetDataTrainingStatusMatch })
-      .select('_id collectionId indexStatus indexError')
+      .toArray(),
+    dataCollection
+      .find(
+        {
+          ...scopeFilter,
+          indexStatus: { $in: [...datasetDataTrainingStatuses] }
+        },
+        { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } }
+      )
       .sort({ _id: 1 })
-      .lean(),
+      .toArray(),
     datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' }),
     datasetTrainingMQService.getQueue().getJobs([...trainingQueueStates])
   ]);
+  const data = dataDocs.map(toSnapshotRow);
+  const trainingData = trainingDataDocs.map(toSnapshotRow);
   const collectionIds = new Set(collections.map((item) => String(item._id).toLowerCase()));
   const jobs: TrainingJob[] = queuedJobs
     .flatMap((job) => {
@@ -413,7 +441,7 @@ const handlers: Record<string, () => Promise<unknown>> = {
     const { id, r: before } = await baseline();
     const old = collectionAt(before, '/b');
     routeSet(['/', '/a', '/n']);
-    const collectionName = MongoDatasetCollection.collection.name;
+    const collectionName = 'dataset_collections';
     await db.command({
       collMod: collectionName,
       validator: { rawLink: { $ne: origin + '/n' } },
@@ -509,7 +537,10 @@ try {
   await worker.close();
   for (const id of datasetIds) {
     try {
-      const collections = await MongoDatasetCollection.find({ datasetId: id });
+      const collections = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: fixture.teamId,
+        datasetId: id
+      });
       await mongoSessionRun(async (session) =>
         delCollection({ collections, session, delFile: true, delImg: true })
       );

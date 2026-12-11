@@ -35,8 +35,8 @@ import skillPath from '@/pages/api/core/ai/skill/folder/path';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { AGENT_SKILL_COLLECTION_NAME, updateOneAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import {
   countResourcePermissionDocs,
@@ -327,7 +327,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'collection',
-        collectionName: MongoDatasetCollection.collection.name,
+        collectionName: 'dataset_collections',
         resourceType: PerResourceTypeEnum.collection,
         folderType: 'folder',
         leafType: 'virtual',
@@ -841,7 +841,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
         });
         expect(result.collectionIds).toHaveLength(1);
         expect(
-          String((await MongoDatasetCollection.findById(result.collectionIds[0]).lean())?.parentId)
+          String(
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: result.collectionIds[0] }))
+              ?.parentId
+          )
         ).toBe(String(parentId));
         const overflowId = new Types.ObjectId();
         expect(
@@ -858,7 +861,11 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
             ]
           })
         ).toEqual({ successApiFileIds: [], failedApiFileIds: ['external-21'] });
-        expect(await MongoDatasetCollection.countDocuments({ _id: overflowId })).toBe(0);
+        expect(
+          await connectionMongo.connection
+            .db!.collection('dataset_collections')
+            .countDocuments({ _id: overflowId })
+        ).toBe(0);
         await expect(
           createCollections({
             collections: [
@@ -879,7 +886,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           })
         ).rejects.toBe(CommonErrEnum.folderDepthLimit);
         expect(
-          await MongoDatasetCollection.countDocuments({
+          await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
             name: { $in: ['mixed-external-integration', 'mixed-manual-integration'] }
           })
         ).toBe(0);

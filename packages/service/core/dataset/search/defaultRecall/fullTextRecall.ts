@@ -1,14 +1,10 @@
 import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type {
-  DatasetCollectionSchemaType,
-  DatasetDataSchemaType,
-  SearchDataResponseItemType
-} from '@fastgpt/global/core/dataset/type';
-import { readFromSecondary } from '../../../../common/mongo/utils';
+import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionRecallSourceDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { MongoDatasetCollection } from '../../collection/schema';
 import { searchVectorFullTextDocs, type VectorFullTextDocHit } from '../../fullText/store';
-import { datasetCollectionSelectField } from './constant';
 import { buildSearchResultItem, concatRecallLists } from './result';
 import { trackDatasetSearchStage } from '../../../../common/opsPerf/datasetSearch';
 
@@ -21,18 +17,15 @@ type FullTextTaskItems = { source: FullTextRecallSource; items: VectorFullTextDo
 /** 查询命中的 collection 元数据并构建查找 map。 */
 const loadCollectionMap = async (
   collectionIds: string[]
-): Promise<Map<string, DatasetCollectionSchemaType>> => {
+): Promise<Map<string, DatasetCollectionRecallSourceDTO>> => {
   if (collectionIds.length === 0) return new Map();
 
-  const collections = await MongoDatasetCollection.find(
-    {
-      _id: { $in: collectionIds }
-    },
-    datasetCollectionSelectField,
-    { ...readFromSecondary }
-  ).lean();
+  const collections = await injectRepo(DatasetCollectionRepoToken).findRecallSourcesByIds({
+    ids: collectionIds.map(String),
+    useReadReplica: true
+  });
 
-  const map = new Map<string, DatasetCollectionSchemaType>();
+  const map = new Map<string, DatasetCollectionRecallSourceDTO>();
   collections.forEach((item) => {
     map.set(String(item._id), item);
   });
@@ -46,7 +39,7 @@ const loadCollectionMap = async (
 const buildItemFromFullTextSearch = (
   item: VectorFullTextDocHit,
   index: number,
-  collectionMaps: Map<string, DatasetCollectionSchemaType>
+  collectionMaps: Map<string, DatasetCollectionRecallSourceDTO>
 ): SearchDataResponseItemType | undefined => {
   const collection = collectionMaps.get(String(item.collectionId));
   if (!collection) {

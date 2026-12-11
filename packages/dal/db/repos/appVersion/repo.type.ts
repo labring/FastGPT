@@ -12,7 +12,11 @@ import {
 } from '@fastgpt/global/core/app/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
-import { WorkflowReferenceSnapshotsSchema } from '@fastgpt/global/core/workflow/type/io';
+import {
+  WorkflowReferenceSnapshotSchema,
+  WorkflowReferenceSnapshotsSchema,
+  type WorkflowReferenceSnapshot
+} from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -86,9 +90,31 @@ const ValidatedAppResourcesReadSchema = z.preprocess(
     .optional()
 );
 
+/** 历史 `tmbId` 为物理字符串字段：兼容缺失、`null` 与空串 `''`（v4.8.6 无作者或早期脏记录），归约为 `undefined`。 */
+const LegacyOptionalTmbIdReadSchema = z.preprocess(
+  (value) => (value === null || value === '' ? undefined : value),
+  EntityIdSchema.optional()
+);
+
+/**
+ * 历史 `referenceSnapshots` 读容错契约（对齐 `ValidatedAppResourcesReadSchema`）：
+ * - 缺失、`null` 与非数组脏值归一化为 `undefined`；
+ * - 数组逐条复用共享 `WorkflowReferenceSnapshotSchema`，仅丢弃损坏条目并保留有效快照，
+ *   避免草稿自动保存继承时把有效历史引用快照一并清空；写路径仍使用完整 `WorkflowReferenceSnapshotsSchema` 强校验。
+ */
+const TolerantReferenceSnapshotsReadSchema = z.preprocess(
+  (value) => (Array.isArray(value) ? value : undefined),
+  z
+    .array(WorkflowReferenceSnapshotSchema.optional().catch(undefined))
+    .transform((items) =>
+      items.filter((item): item is WorkflowReferenceSnapshot => item !== undefined)
+    )
+    .optional()
+);
+
 /**
  * AppVersion 领域读模型契约：
- * - `tmbId` 兼容物理 String、历史 ObjectId 以及 v4.8.6 无作者版本（缺省/`null` 归约为 `undefined`）；
+ * - `tmbId` 兼容物理 String、历史 ObjectId 以及 v4.8.6 无作者版本（缺省/`null`/空串归约为 `undefined`）；
  * - `nodes` / `edges` / `chatConfig` / `resources` 保留历史原始形态（`unknown[]` / `Record<string, unknown>`），
  *   由现有迁移与资源解析函数（`normalizeAppWorkflow` / `resolveStoredAppResources`）收窄与回退；
  * - `time` / `versionName` / `referenceSnapshots` / `isPublish` / `isAutoSave` / `resourceRefs`
@@ -96,13 +122,13 @@ const ValidatedAppResourcesReadSchema = z.preprocess(
  */
 export const AppVersionReadSchema = z.object({
   _id: EntityIdSchema,
-  tmbId: optionalNullToUndefined(EntityIdSchema),
+  tmbId: LegacyOptionalTmbIdReadSchema,
   appId: EntityIdSchema,
   time: optionalNullToUndefined(PersistedDateSchema),
   nodes: nullishToDefault(z.array(z.unknown()), () => []),
   edges: nullishToDefault(z.array(z.unknown()), () => []),
   chatConfig: optionalNullToUndefined(PlainRecordSchema),
-  referenceSnapshots: optionalNullToUndefined(WorkflowReferenceSnapshotsSchema),
+  referenceSnapshots: TolerantReferenceSnapshotsReadSchema,
   isPublish: optionalNullToUndefined(z.boolean()),
   isAutoSave: optionalNullToUndefined(z.boolean()),
   versionName: optionalNullToUndefined(z.string()),

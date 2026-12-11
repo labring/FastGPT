@@ -264,3 +264,40 @@ export const normalizeMongoNumericFields = (doc: unknown, fields: readonly strin
 /** 对非空去重数组生成等值或 `$in` 过滤条件（单元素退化为等值以简化索引扫描计划）。 */
 export const buildEqOrInFilter = <T>(values: readonly T[]): T | { $in: T[] } =>
   values.length === 1 ? values[0] : { $in: [...values] };
+
+export type MongoDashboardDateGranularity = 'day' | 'month' | 'quarter';
+
+/** 生成按当地日历分桶的日期字符串；季度从 1/4/7/10 月开始，保留旧版 MongoDB 兼容性。 */
+export const getDashboardDateExpression = ({
+  date,
+  timezone,
+  granularity = 'day'
+}: {
+  date: string;
+  timezone: string;
+  granularity?: MongoDashboardDateGranularity;
+}) => {
+  if (granularity === 'quarter') {
+    const month = { $month: { date, timezone } };
+    return {
+      $dateToString: {
+        format: '%Y-%m-%d',
+        date: {
+          $dateFromParts: {
+            year: { $year: { date, timezone } },
+            month: { $subtract: [month, { $mod: [{ $subtract: [month, 1] }, 3] }] },
+            day: 1
+          }
+        },
+        timezone: 'UTC'
+      }
+    };
+  }
+  return {
+    $dateToString: {
+      format: granularity === 'month' ? '%Y-%m-01' : '%Y-%m-%d',
+      date,
+      timezone
+    }
+  };
+};

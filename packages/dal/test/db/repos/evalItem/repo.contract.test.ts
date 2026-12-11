@@ -19,6 +19,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
 import {
+  CreateEvalItemWriteSchema,
   DEFAULT_EVAL_ITEM_RETRY,
   MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
   MAX_EVAL_ITEM_PAGE_LIMIT
@@ -136,6 +137,22 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
             items: [{ evalId: evalId1, question: 'q', expectedResponse: 'a', retry: -1 }]
           })
         ).rejects.toThrow();
+        expect(
+          CreateEvalItemWriteSchema.safeParse({
+            evalId: evalId1,
+            question: 'q',
+            expectedResponse: 'a',
+            status: 99
+          }).success
+        ).toBe(false);
+        expect(
+          CreateEvalItemWriteSchema.safeParse({
+            evalId: evalId1,
+            question: 'q',
+            expectedResponse: 'a',
+            status: 'queuing'
+          }).success
+        ).toBe(false);
         await expect(
           repo.saveItemResponse({ id: 'bad-id', claimToken: 't', response: 'r' })
         ).rejects.toThrow();
@@ -897,6 +914,50 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(true);
 
         expect(await repo.claimNextRunnableItem({ evalId })).toEqual({ status: 'empty' });
+      });
+
+      it('normalizes unknown numeric statuses to undefined in findPageByEvalId without dropping rows while preserving legacy nullish queuing defaults', async () => {
+        const evalId = createEntityId();
+        const unknownStatusId = createEntityId();
+        const legacyNullStatusId = createEntityId();
+
+        await ctx.insertRawRow({
+          table: EvalItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(unknownStatusId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Future status Q',
+            expectedResponse: 'Future status A',
+            status: 99,
+            retry: 1
+          }
+        });
+        await ctx.insertRawRow({
+          table: EvalItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyNullStatusId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Legacy null status Q',
+            expectedResponse: 'Legacy null status A',
+            status: null,
+            retry: 1
+          }
+        });
+
+        const page = await repo.findPageByEvalId({ evalId });
+        expect(page.total).toBe(2);
+        expect(page.list).toHaveLength(2);
+        const byId = new Map(page.list.map((item) => [item._id, item]));
+        expect(byId.get(unknownStatusId)?.status).toBeUndefined();
+        expect(byId.get(legacyNullStatusId)?.status).toBe(EvaluationStatusEnum.queuing);
+
+        // 单行 findById 仍对未知状态 Fail-Fast，同时兼容历史 null 归约为 queuing
+        await expect(repo.findById({ id: unknownStatusId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        expect((await repo.findById({ id: legacyNullStatusId }))?.status).toBe(
+          EvaluationStatusEnum.queuing
+        );
       });
     });
   }

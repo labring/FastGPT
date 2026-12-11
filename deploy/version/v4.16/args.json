@@ -11,15 +11,16 @@
     "opensandbox-execd": "v1.0.21",
     "opensandbox-egress": "v1.1.5",
     "aiproxy": "v0.6.5",
-    "aiproxy-pg": "0.8.0-pg15",
+    "aiproxy-pg": "18.7",
     "mongo": "5.0.32",
     "redis": "7.2-alpine",
-    "pg": "0.8.0-pg15",
+    "pg": "0.8.7-pg18",
     "milvus-etcd": "v3.5.5",
     "milvus-standalone": "v2.6.22",
     "oceanbase": "4.3.5-lts",
     "seekdb": "1.0.1.0-100000392025122619",
-    "rustfs": "1.0.4"
+    "rustfs": "1.0.4",
+    "opengauss": "7.0.0-RC3.B025"
   },
   "images": {
     "cn": {
@@ -34,15 +35,16 @@
       "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
       "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
       "aiproxy": "registry.cn-hangzhou.aliyuncs.com/labring/aiproxy",
-      "aiproxy-pg": "registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector",
+      "aiproxy-pg": "docker.m.daocloud.io/library/postgres",
       "mongo": "registry.cn-hangzhou.aliyuncs.com/fastgpt/mongo",
       "redis": "registry.cn-hangzhou.aliyuncs.com/fastgpt/redis",
-      "pg": "registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector",
+      "pg": "ghcr.dockerproxy.net/labring/fastgpt-pg",
       "milvus-etcd": "quay.io/coreos/etcd",
-      "milvus-standalone": "milvusdb/milvus",
+      "milvus-standalone": "ghcr.dockerproxy.net/labring/milvus",
       "oceanbase": "ghcr.dockerproxy.net/oceanbase/oceanbase-ce",
       "seekdb": "ghcr.dockerproxy.net/oceanbase/seekdb",
-      "rustfs": "ghcr.dockerproxy.net/rustfs/rustfs"
+      "rustfs": "ghcr.dockerproxy.net/rustfs/rustfs",
+      "opengauss": "quay.io/opengauss/opengauss-server"
     },
     "global": {
       "fastgpt": "ghcr.io/labring/fastgpt",
@@ -56,18 +58,20 @@
       "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
       "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
       "aiproxy": "ghcr.io/labring/aiproxy",
-      "aiproxy-pg": "pgvector/pgvector",
-      "mongo": "mongo",
-      "redis": "redis",
-      "pg": "pgvector/pgvector",
+      "aiproxy-pg": "public.ecr.aws/docker/library/postgres",
+      "mongo": "public.ecr.aws/docker/library/mongo",
+      "redis": "public.ecr.aws/docker/library/redis",
+      "pg": "ghcr.io/labring/fastgpt-pg",
       "milvus-etcd": "quay.io/coreos/etcd",
-      "milvus-standalone": "milvusdb/milvus",
+      "milvus-standalone": "ghcr.io/labring/milvus",
       "oceanbase": "ghcr.io/oceanbase/oceanbase-ce",
       "seekdb": "ghcr.io/oceanbase/seekdb",
-      "rustfs": "ghcr.io/rustfs/rustfs"
+      "rustfs": "ghcr.io/rustfs/rustfs",
+      "opengauss": "quay.io/opengauss/opengauss-server"
     }
   },
   "dataDirs": {
-    "pg": "/var/lib/postgresql/data"
+    "aiproxy-pg": "/var/lib/postgresql",
+    "pg": "/var/lib/postgresql"
   }
 }

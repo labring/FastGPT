@@ -12,5 +12,10 @@ export const DAL_MONGO_COLLECTION_NAMES = {
   evals: 'evals',
   evalItems: 'eval_items',
   groupMembers: 'team_group_members',
-  memberGroups: 'team_member_groups'
+  memberGroups: 'team_member_groups',
+  orgMembers: 'team_org_members',
+  orgs: 'team_orgs',
+  teamMembers: 'team_members',
+  teams: 'teams',
+  users: 'users'
 } as const;

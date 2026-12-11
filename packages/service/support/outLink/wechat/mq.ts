@@ -9,7 +9,7 @@ import {
   type WechatReplyJobData
 } from '@fastgpt/dal/redis/bullmq';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { ILinkClient } from './ilinkClient';
+import { ILinkClient, isWechatSessionExpiredResponse } from './ilinkClient';
 import { WechatRequestPolicyError } from './request';
 import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { wechatPollingFailureCache } from '@fastgpt/dal/redis/caches';
@@ -93,16 +93,29 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
       binding,
       lastError
     });
-    signal.throwIfAborted();
-    await wechatPollingFailureCache.clear(shareId, bindingKey);
+    // 渠道已通过 CAS 停用进入终态，清理失败仅记录 warn 并依赖 300 秒 TTL 兜底，不覆盖停用告警或状态。
+    await wechatPollingFailureCache.clear(shareId, bindingKey).catch((clearError) => {
+      logger.warn('Failed to clear Wechat polling failure cache', {
+        shareId,
+        error: String(clearError)
+      });
+    });
     return updated;
   };
 
-  const recordPollingFailure = async () => {
+  const recordPollingFailure = async (context: Record<string, unknown>) => {
     const failures = await wechatPollingFailureCache.increment(shareId, bindingKey);
-    if (failures < MAX_CONSECUTIVE_FAILURES) return;
+    if (failures < MAX_CONSECUTIVE_FAILURES) {
+      // 瞬时错误先降级为 warn 并退避重试，避免偶发抖动直接触发线上告警。
+      logger.warn('Wechat getUpdates polling failed, will retry', {
+        shareId,
+        failures,
+        ...context
+      });
+      return;
+    }
     if (await stopPollingWithError('request_failed')) {
-      logger.error('Too many failures, stop polling', { shareId, failures });
+      logger.error('Too many failures, stop polling', { shareId, failures, ...context });
     }
   };
 
@@ -112,11 +125,15 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
       return await client.getUpdates(app.syncBuf || '');
     } catch (error) {
       signal.throwIfAborted();
-      logger.error('Wechat getUpdates request failed', { shareId, error: String(error) });
       if (error instanceof WechatRequestPolicyError) {
+        logger.warn('Wechat getUpdates blocked by policy, stop polling', {
+          shareId,
+          reason: error.reason,
+          error: String(error)
+        });
         await stopPollingWithError(error.reason);
       } else {
-        await recordPollingFailure();
+        await recordPollingFailure({ error: String(error) });
       }
       throw error;
     }
@@ -135,24 +152,32 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     errcode: resp.errcode
   });
 
+  if (isWechatSessionExpiredResponse(resp)) {
+    // 微信侧登录会话已失效，重试无法自愈；立即停用并记录 warn，避免刷屏告警。
+    logger.warn('Wechat session expired, stop polling', {
+      shareId,
+      ret: resp.ret,
+      errcode: resp.errcode
+    });
+    await stopPollingWithError('session_expired');
+    return 'stopped';
+  }
+
   const isError =
     (resp.ret !== undefined && resp.ret !== 0) ||
     (resp.errcode !== undefined && resp.errcode !== 0);
 
   if (isError) {
-    logger.error('getUpdates API error', {
-      shareId,
+    await recordPollingFailure({
       ret: resp.ret,
-      errcode: resp.errcode,
-      errmsg: resp.errmsg
+      errcode: resp.errcode
     });
-
-    await recordPollingFailure();
 
     // 抛错走 'failed' 事件 → 续链带退避
     throw new Error(`getUpdates API error: ret=${resp.ret} errcode=${resp.errcode}`);
   }
 
+  // 成功轮询必须先确认失败计数清零再入队或推进游标，避免旧计数残留导致后续单次抖动误停渠道。
   await wechatPollingFailureCache.clear(shareId, bindingKey);
   signal.throwIfAborted();
 
@@ -219,12 +244,18 @@ async function processWechatReplyJob(job: Job<WechatReplyJobData>): Promise<void
   try {
     await wechatOutlinkProvider(job.data);
   } catch (error) {
-    logger.error('Reply job failed', {
+    const payload = {
       shareId: job.data.shareId,
       userId: job.data.userId,
       lastMsgId: job.data.lastMsgId,
       error: String(error)
-    });
+    };
+    if (error instanceof WechatRequestPolicyError) {
+      // 历史渠道地址策略拒绝不触发系统 error 告警，仍抛出以保留 BullMQ 失败记录。
+      logger.warn('Wechat reply job rejected by policy', payload);
+    } else {
+      logger.error('Reply job failed', payload);
+    }
     throw error;
   }
 }

@@ -489,11 +489,11 @@ services:
       timeout: 5s
       retries: 10
   fastgpt-aiproxy-pg:
-    image: ${{aiproxy-pg.image}}:${{aiproxy-pg.tag}} # docker hub
+    image: ${{aiproxy-pg.image}}:${{aiproxy-pg.tag}}
     restart: unless-stopped
     container_name: fastgpt-aiproxy-pg
     volumes:
-      - fastgpt-aiproxy_pg:/var/lib/postgresql/data
+      - fastgpt-aiproxy_pg:${{aiproxy-pg.dataDir}}
     networks:
       - aiproxy
     environment:

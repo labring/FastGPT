@@ -9,6 +9,7 @@ import {
   compactAssistantPlanSnapshots,
   normalizeAIChatValue
 } from '@fastgpt/global/core/chat/adapt';
+import type { HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowDispatchProps } from '../types/runtime';
 import type {
   RuntimeNodeItemType,
@@ -60,7 +61,6 @@ type Props = Pick<
   | 'uid'
   | 'chatId'
   | 'responseChatItemId'
-  | 'histories'
   | 'query'
   | 'chatConfig'
   | 'stream'
@@ -68,6 +68,7 @@ type Props = Pick<
   | 'nodeResponseParentId'
   | 'usageId'
 > & {
+  histories: readonly HistoricalChatItemType[];
   workflowStreamResponse?: WorkflowResponseType;
   mode: WorkflowRuntimeControl['mode'];
   /** 可选覆盖叶子节点停止宽限期（毫秒），用于测试覆盖默认 1000ms。 */

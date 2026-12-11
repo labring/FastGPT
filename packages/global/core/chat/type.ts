@@ -1,12 +1,13 @@
-import { ChatIdSchema, ChatSourceSchema } from './schema';
+import {
+  ChatFileTypeReadSchema,
+  ChatFileTypeWriteSchema,
+  ChatGenerateStatusReadSchema,
+  ChatIdSchema,
+  ChatSourceSchema
+} from './schema';
 import { ChatPublishSourceSchema } from './publishSource/type';
 import { SearchDataResponseQuoteListItemSchema } from '../dataset/type';
-import {
-  ChatFileTypeEnum,
-  ChatGenerateStatusEnum,
-  ChatRoleEnum,
-  ChatSourceTypeEnum
-} from './constants';
+import { type ChatFileTypeEnum, ChatRoleEnum, ChatSourceTypeEnum } from './constants';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
@@ -177,13 +178,17 @@ export type ChatWithAppSchema = z.infer<typeof ChatWithAppSchema>;
 /* --------- chat item ---------- */
 // User
 export const UserChatItemFileItemSchema = z.object({
-  type: z.enum(ChatFileTypeEnum),
+  type: ChatFileTypeWriteSchema,
   name: z.string().optional(),
   // 外链附件的 null key 按缺省处理，解析后仍保持 string | undefined。
   key: optionalNullToUndefined(z.string()),
   url: z.string()
 });
 export type UserChatItemFileItemType = z.infer<typeof UserChatItemFileItemSchema>;
+
+const UserChatItemFileItemReadSchema = UserChatItemFileItemSchema.extend({
+  type: ChatFileTypeReadSchema
+});
 
 export type ChatFileStoreValue =
   | {
@@ -218,6 +223,15 @@ export const UserChatItemSchema = z.object({
   hideInUI: z.boolean().optional()
 });
 export type UserChatItemType = z.infer<typeof UserChatItemSchema>;
+
+/** 聊天记录读边界专用用户消息契约：仅在历史/记录读取侧将未知附件类型回退为 `unknown`，保持工作流调试与 CLI 入参严格。 */
+export const UserChatItemReadSchema = UserChatItemSchema.extend({
+  value: z.array(
+    UserChatItemValueItemSchema.extend({
+      file: UserChatItemFileItemReadSchema.optional()
+    })
+  )
+});
 
 // System
 export const SystemChatItemValueItemSchema = z.object({
@@ -387,7 +401,7 @@ export type HistoryItemType = z.infer<typeof HistoryItemSchema>;
 
 const ChatHistoryItemExtraShape = {
   top: z.boolean().optional(),
-  chatGenerateStatus: z.enum(ChatGenerateStatusEnum).optional(),
+  chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
   hasBeenRead: z.boolean().optional()
 };
 export const ChatHistoryItemSchema = z.union([
@@ -434,3 +448,89 @@ export const ChatItemMiniSchema = ChatItemObjItemSchema.and(
   })
 ).and(ResponseTagItemSchema);
 export type ChatItemMiniType = z.infer<typeof ChatItemMiniSchema>;
+
+// 与历史存量文档及读边界 1:1 对齐：未知附件类型经 ChatFileTypeReadSchema 回退为 unknown，
+// 允许尚未签发临时 URL 的私有存储记录 `{ key, name, type }`、显式 `null` 反馈与稀疏旧版 `tool`/`tools`。
+export const HistoricalUserChatItemFileSchema = UserChatItemFileItemReadSchema.extend({
+  url: z.string().nullish()
+});
+export type HistoricalUserChatItemFileType = z.infer<typeof HistoricalUserChatItemFileSchema>;
+
+export const HistoricalUserChatItemValueItemSchema = UserChatItemValueItemSchema.extend({
+  text: UserChatItemValueItemSchema.shape.text.nullish(),
+  file: HistoricalUserChatItemFileSchema.nullish()
+}).loose();
+export type HistoricalUserChatItemValueItemType = z.infer<
+  typeof HistoricalUserChatItemValueItemSchema
+>;
+
+export const HistoricalSystemChatItemValueItemSchema = SystemChatItemValueItemSchema.loose();
+export type HistoricalSystemChatItemValueItemType = z.infer<
+  typeof HistoricalSystemChatItemValueItemSchema
+>;
+
+export const HistoricalToolModuleResponseItemSchema = ToolModuleResponseItemSchema.partial();
+export type HistoricalToolModuleResponseItemType = z.infer<
+  typeof HistoricalToolModuleResponseItemSchema
+>;
+
+export const HistoricalAIChatItemValueItemSchema = AIChatItemValueSchema.extend({
+  tool: HistoricalToolModuleResponseItemSchema.nullish(),
+  tools: z.array(HistoricalToolModuleResponseItemSchema).nullish()
+}).loose();
+export type HistoricalAIChatItemValueItemType = z.infer<typeof HistoricalAIChatItemValueItemSchema>;
+
+export const HistoricalUserChatItemSchema = UserChatItemSchema.extend({
+  _id: z.string().optional(),
+  dataId: z.string().optional(),
+  value: z.array(HistoricalUserChatItemValueItemSchema),
+  ...ResponseTagItemSchema.shape
+}).loose();
+export type HistoricalUserChatItemType = z.infer<typeof HistoricalUserChatItemSchema>;
+
+export const HistoricalSystemChatItemSchema = SystemChatItemSchema.extend({
+  _id: z.string().optional(),
+  dataId: z.string().optional(),
+  value: z.array(HistoricalSystemChatItemValueItemSchema),
+  ...ResponseTagItemSchema.shape
+}).loose();
+export type HistoricalSystemChatItemType = z.infer<typeof HistoricalSystemChatItemSchema>;
+
+const HistoricalAIChatItemShape = {
+  _id: z.string().optional(),
+  dataId: z.string().optional(),
+  value: z.array(HistoricalAIChatItemValueItemSchema),
+  // 保留合法持久化的 null 反馈三态（与 MongoDB 清空反馈后的物理存储 1:1 对齐）。
+  userGoodFeedback: z.string().nullish(),
+  userBadFeedback: z.string().nullish(),
+  ...ResponseTagItemSchema.shape
+};
+
+export const HistoricalAIChatItemSchema = AIChatItemSchema.extend({
+  ...HistoricalAIChatItemShape,
+  // 历史库记录可能含分表前遗留无 nodeId 的旧 responseData、显式 null 或 preview 轻量响应行。
+  responseData: z.array(z.unknown()).nullish()
+}).loose();
+export type HistoricalAIChatItemType = z.infer<typeof HistoricalAIChatItemSchema>;
+
+export const HistoricalAIChatItemWithResponsesSchema = AIChatItemSchema.extend({
+  ...HistoricalAIChatItemShape,
+  responseData: z.array(ChatHistoryItemResSchema).optional()
+}).loose();
+export type HistoricalAIChatItemWithResponsesType = z.infer<
+  typeof HistoricalAIChatItemWithResponsesSchema
+>;
+
+/** 历史持久化完整消息读契约：统一由历史读 Schema 推导，避免手写过窄类型与重复断言。 */
+export const HistoricalChatItemSchema = z.discriminatedUnion('obj', [
+  HistoricalUserChatItemSchema,
+  HistoricalSystemChatItemSchema,
+  HistoricalAIChatItemSchema
+]);
+export type HistoricalChatItemType = z.infer<typeof HistoricalChatItemSchema>;
+
+/** 已在服务层补齐结构化节点响应（`nodeResponseMode: 'preview' | 'full'`）的历史消息读类型。 */
+export type HistoricalChatItemWithResponsesType =
+  | HistoricalUserChatItemType
+  | HistoricalSystemChatItemType
+  | HistoricalAIChatItemWithResponsesType;

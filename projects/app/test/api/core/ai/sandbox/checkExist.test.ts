@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxUnavailableReasonEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 
@@ -122,5 +123,44 @@ describe('sandbox checkExist API', () => {
       userId: 'member-1',
       chatId: 'chat-1'
     });
+  });
+
+  it.each([SandboxUnavailableReasonEnum.appDisabled, SandboxUnavailableReasonEnum.systemDisabled])(
+    'returns exists: false with unavailableReason when uid is undefined and sandbox is unavailable: %s',
+    async (reason) => {
+      mocks.authSandboxSession.mockResolvedValueOnce({
+        uid: undefined,
+        teamId: 'team-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId
+      });
+      mocks.resolveSandboxSessionAvailability.mockResolvedValueOnce({
+        available: false,
+        reason
+      });
+
+      await expect(handler({ body: { appId, chatId: 'chat-1' } })).resolves.toEqual({
+        exists: false,
+        unavailableReason: reason
+      });
+      expect(mocks.buildSandboxClientQueryFromChatSource).not.toHaveBeenCalled();
+      expect(mocks.checkSandboxSessionExist).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects with unAuthChat when uid is undefined and sandbox is available', async () => {
+    mocks.authSandboxSession.mockResolvedValueOnce({
+      uid: undefined,
+      teamId: 'team-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId
+    });
+    mocks.resolveSandboxSessionAvailability.mockResolvedValueOnce({ available: true });
+
+    await expect(handler({ body: { appId, chatId: 'chat-1' } })).rejects.toBe(
+      ChatErrEnum.unAuthChat
+    );
+    expect(mocks.buildSandboxClientQueryFromChatSource).not.toHaveBeenCalled();
+    expect(mocks.checkSandboxSessionExist).not.toHaveBeenCalled();
   });
 });

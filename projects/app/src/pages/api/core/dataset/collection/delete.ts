@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { findCollectionAndChild } from '@fastgpt/service/core/dataset/collection/utils';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   createApiFileSourceResolver,
@@ -47,19 +48,16 @@ async function handler(req: ApiRequestProps) {
     const { datasetId, apiFileIds } = body;
     // 外部集成只知道 API 文件身份：用请求头 teamId + datasetId 定位内部 _id，后续复用原有删除流程
     const { teamId } = await parseHeaderCert({ req, authToken: true, authApiKey: true });
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const normalizedTeamId = String(teamId);
+    const normalizedDatasetId = String(datasetId);
     // apiFileId 可以标识远端文件或目录。带子文档的文件会生成「派生目录 + 正文」，
     // 派生目录用 metadata.apiFileSourceId 关联远端 ID，必须一起命中才能删除完整子树。
-    const matched = await MongoDatasetCollection.find(
-      {
-        teamId,
-        datasetId,
-        $or: [
-          { apiFileId: { $in: apiFileIds } },
-          { 'metadata.apiFileSourceId': { $in: apiFileIds } }
-        ]
-      },
-      '_id parentId'
-    ).lean();
+    const matched = await datasetCollectionRepo.findIdAndParentByApiFileIdOrSource({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      apiFileIds
+    });
 
     if (matched.length === 0) {
       return Promise.reject(DatasetErrEnum.unExistCollection);
@@ -76,10 +74,11 @@ async function handler(req: ApiRequestProps) {
       [...parentById.values()].filter((id): id is string => id !== null && !parentById.has(id))
     );
     while (pendingIds.size > 0) {
-      const ancestors = await MongoDatasetCollection.find(
-        { _id: { $in: [...pendingIds] }, teamId, datasetId },
-        '_id parentId'
-      ).lean();
+      const ancestors = await datasetCollectionRepo.listIdAndParentByIds({
+        teamId: normalizedTeamId,
+        datasetId: normalizedDatasetId,
+        ids: [...pendingIds]
+      });
       // 不存在或不属于当前知识库的父级视为断链，不能沿它继续查找其他团队或知识库。
       for (const id of pendingIds) parentById.set(id, null);
       for (const ancestor of ancestors) {
@@ -154,22 +153,20 @@ async function handler(req: ApiRequestProps) {
 
   // delete
   await mongoSessionRun(async (session) => {
+    const tx = bridgeClientSessionToDbSession(session);
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
     const disableFolderIds = new Set<string>();
     const disableSyncAllDatasetIds = new Set<string>();
     let hasLegacySystemRootRefs = false;
 
     if (deletingApiCollections.length > 0) {
       const deletingIdSet = new Set(collections.map((item) => String(item._id)));
-      const datasetApiCollections = await MongoDatasetCollection.find(
-        {
-          teamId,
-          datasetId: collection.datasetId,
-          apiFileId: { $exists: true, $ne: null }
-        },
-        '_id parentId type apiFileId apiFileParentId metadata'
-      )
-        .session(session)
-        .lean();
+      const datasetApiCollections = await datasetCollectionRepo.listPermissionSyncTargets({
+        teamId: String(teamId),
+        datasetId: String(collection.datasetId),
+        onlyWithApiFileId: true,
+        tx
+      });
 
       hasLegacySystemRootRefs = datasetApiCollections.some(
         (item) =>
@@ -231,19 +228,16 @@ async function handler(req: ApiRequestProps) {
     });
 
     if (disableFolderIds.size > 0) {
-      await MongoDatasetCollection.updateMany(
-        {
-          _id: { $in: [...disableFolderIds] },
-          teamId,
-          datasetId: collection.datasetId
-        },
-        { $set: { syncChildren: false } },
-        { session }
-      );
+      await datasetCollectionRepo.setSyncChildrenByIds({
+        teamId: String(teamId),
+        datasetId: String(collection.datasetId),
+        collectionIds: [...disableFolderIds],
+        syncChildren: false,
+        tx
+      });
     }
 
     if (disableSyncAllDatasetIds.size > 0) {
-      const tx = bridgeClientSessionToDbSession(session);
       // 与关闭 syncAll、暂停目录共用同一状态转换入口：关闭全量同步并按需拆除存量 SYSTEM_ROOT 哨兵。
       for (const dsId of disableSyncAllDatasetIds) {
         await disableApiDatasetSyncAllInSession({

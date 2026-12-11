@@ -1,28 +1,7 @@
-import {
-  createDefaultInstanceConfig,
-  getTestInstanceConfig,
-  setTestLicenseActive
-} from '@test/utils/instanceConfigSnapshot';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import {
-  checkTeamAIPoints,
-  checkTeamMemberLimit,
-  checkTeamAppTypeLimit,
-  checkTeamDatasetFolderLimit,
-  checkDatasetIndexLimit,
-  checkTeamDatasetLimit,
-  checkTeamDatasetSyncPermission,
-  checkTeamSandboxPermission,
-  getAppQuotaResource,
-  withTeamResourceQuotaLock
-} from '@fastgpt/service/support/permission/teamLimit';
-import { quotaLock } from '@fastgpt/dal/redis/lease/quotaLock';
-import * as walletUtils from '@fastgpt/service/support/wallet/sub/utils';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -30,19 +9,57 @@ import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/c
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
-const datasetRepoOverrides = vi.hoisted<Partial<DatasetRepository>>(() => ({}));
+const { datasetRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(() => ({
+  datasetRepoOverrides: {} as Partial<DatasetRepository>,
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
+}));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  return createDalRepoContainerMock({
+  const withDataset = createDalRepoContainerMock({
     actual,
     tokenName: 'DatasetRepository',
     overrides: datasetRepoOverrides
   });
+  return createDalRepoContainerMock({
+    actual: withDataset,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
 });
+
+// Reset cached `team/controller` preloaded by `test/setup.ts` so it sees the mocked container.
+vi.resetModules();
+
+const [
+  { createDefaultInstanceConfig, getTestInstanceConfig, setTestLicenseActive },
+  {
+    checkTeamAIPoints,
+    checkTeamMemberLimit,
+    checkTeamAppTypeLimit,
+    checkTeamDatasetFolderLimit,
+    checkDatasetIndexLimit,
+    checkTeamDatasetLimit,
+    checkTeamDatasetSyncPermission,
+    checkTeamSandboxPermission,
+    getAppQuotaResource,
+    withTeamResourceQuotaLock
+  },
+  { quotaLock },
+  walletUtils,
+  { MongoApp },
+  vectorController
+] = await Promise.all([
+  import('@test/utils/instanceConfigSnapshot'),
+  import('@fastgpt/service/support/permission/teamLimit'),
+  import('@fastgpt/dal/redis/lease/quotaLock'),
+  import('@fastgpt/service/support/wallet/sub/utils'),
+  import('@fastgpt/service/core/app/schema'),
+  import('@fastgpt/service/common/vectorDB/controller')
+]);
 
 beforeEach(() => {
   global.systemInstanceConfig = createDefaultInstanceConfig();
@@ -50,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetDalRepoOverrides(datasetRepoOverrides);
+  resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
 // Valid ObjectId for testing
@@ -171,7 +189,7 @@ describe('checkTeamMemberLimit', () => {
   });
 
   it('当团队成员数量未超限时正常通过', async () => {
-    vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(5);
+    teamMemberRepoOverrides.countByTeam = vi.fn().mockResolvedValue(5);
 
     const mockStandard = {
       standard: {
@@ -184,7 +202,7 @@ describe('checkTeamMemberLimit', () => {
   });
 
   it('当新增成员后超过限制时抛出错误', async () => {
-    vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(8);
+    teamMemberRepoOverrides.countByTeam = vi.fn().mockResolvedValue(8);
 
     const mockStandard = {
       standard: {
@@ -197,7 +215,7 @@ describe('checkTeamMemberLimit', () => {
   });
 
   it('当新增成员后刚好达到限制时正常通过', async () => {
-    vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(8);
+    teamMemberRepoOverrides.countByTeam = vi.fn().mockResolvedValue(8);
 
     const mockStandard = {
       standard: {
@@ -210,7 +228,7 @@ describe('checkTeamMemberLimit', () => {
   });
 
   it('当 maxTeamMember 未设置时不限制', async () => {
-    vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(100);
+    teamMemberRepoOverrides.countByTeam = vi.fn().mockResolvedValue(100);
 
     const mockStandard = {
       standard: {}
@@ -221,7 +239,8 @@ describe('checkTeamMemberLimit', () => {
   });
 
   it('查询时仅统计有效在册状态成员（排除已离开与待确认离开）', async () => {
-    const countSpy = vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(5);
+    const countSpy = vi.fn().mockResolvedValue(5);
+    teamMemberRepoOverrides.countByTeam = countSpy;
 
     const mockStandard = {
       standard: {
@@ -234,7 +253,7 @@ describe('checkTeamMemberLimit', () => {
 
     expect(countSpy).toHaveBeenCalledWith({
       teamId: mockTeamId,
-      status: { $in: [...effectiveTeamMemberStatuses] }
+      statuses: [...effectiveTeamMemberStatuses]
     });
   });
 });

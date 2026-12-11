@@ -1,8 +1,8 @@
 import { defineRepoToken } from '../../container';
-import type { UserLookupRepository } from './repo.type';
-import { MongoUserLookupRepository } from './mongo/repo';
+import { MongoUserRepository } from './mongo/repo';
+import type { UserRepository } from './repo.type';
 
-/** User 主体解析仓储 DI Token（当前仅提供 MongoDB 实现）。 */
-export const UserLookupRepoToken = defineRepoToken<UserLookupRepository>('UserLookupRepository', {
-  mongo: (runtime) => new MongoUserLookupRepository(runtime)
+/** `users` 领域仓储 DI Token（Phase 1A Mongo 先行收口）。 */
+export const UserRepoToken = defineRepoToken<UserRepository>('UserRepository', {
+  mongo: (runtime) => new MongoUserRepository(runtime)
 });

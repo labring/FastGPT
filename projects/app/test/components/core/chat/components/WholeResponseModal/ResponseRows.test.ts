@@ -4,6 +4,10 @@ import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  ModerationActionEnum,
+  ModerationStageEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
@@ -195,5 +199,32 @@ describe('AiChatRows token usage display', () => {
     expect(html).toContain('flagged snippet');
     expect(html).not.toContain('chat:response.moderation_stage_output');
     expect(html).not.toContain('chat:response.moderation_result_block');
+  });
+
+  it('renders pass moderation verdict with dedicated pass text instead of common:UnKnow', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        ChakraProvider,
+        null,
+        React.createElement(CommonInfoRows, {
+          activeModule: {
+            id: 'res-mod-pass',
+            nodeId: 'node-mod-pass',
+            moduleName: 'AI',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moderationRecords: [
+              {
+                stage: ModerationStageEnum.entry,
+                verdict: 'pass',
+                actionTaken: ModerationActionEnum.pass,
+                content: 'clean snippet'
+              }
+            ]
+          }
+        })
+      )
+    );
+    expect(html).toContain('chat:response.moderation_result_pass');
+    expect(html).not.toContain('common:UnKnow');
   });
 });

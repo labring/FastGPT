@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   GetApiDatasetFileListExistIdQuerySchema,
@@ -27,15 +28,10 @@ async function handler(
     authApiKey: true
   });
 
-  const collections = await MongoDatasetCollection.find(
-    {
-      teamId: dataset.teamId,
-      datasetId: dataset._id
-    },
-    '_id apiFileId'
-  ).lean();
-
-  const existIds = collections.map((col) => col.apiFileId).filter(Boolean) as string[];
+  const existIds = await injectRepo(DatasetCollectionRepoToken).listApiFileIdsByDataset({
+    teamId: String(dataset.teamId),
+    datasetId: String(dataset._id)
+  });
 
   return GetApiDatasetFileListExistIdResponseSchema.parse(existIds);
 }

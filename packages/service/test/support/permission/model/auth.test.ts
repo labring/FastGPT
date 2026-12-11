@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -23,7 +24,6 @@ import {
   clearAllMemberModelsCache,
   clearMemberModelsCache
 } from '@fastgpt/service/support/permission/model/cache';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { clearAIModelCollections } from '@test/utils/aiModelFixture';
 import {
   clearResourcePermissionCollection,
@@ -93,7 +93,7 @@ beforeEach(async () => {
     clearTmpDataCollection(),
     connectionMongo.connection.collection('team_group_members').deleteMany({}),
     connectionMongo.connection.collection('team_member_groups').deleteMany({}),
-    MongoOrgMemberModel.deleteMany({})
+    connectionMongo.connection.collection('team_org_members').deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
   clearTeamModelCatalogCache();
@@ -200,8 +200,10 @@ describe('authModels', () => {
     await injectRepo(GroupMemberRepoToken).create({
       data: { tmbId, groupId: group._id, role: 'member' }
     });
-    const orgId = new Types.ObjectId();
-    await MongoOrgMemberModel.create({ teamId, tmbId, orgId });
+    const orgId = new Types.ObjectId().toHexString();
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, tmbId, orgId }]
+    });
     const first = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
     const second = await createModel({
       ...owner,

@@ -655,6 +655,8 @@
   "recommendation_copy": "推薦語",
   "submitted_completed": "提交時間/完成時間",
   "submission_status": "提交狀態",
+  "invoice_status_submitted": "等待開票",
+  "invoice_status_completed": "已完成",
   "actions": "操作",
   "operator": "操作人員",
   "operation_content": "操作內容",

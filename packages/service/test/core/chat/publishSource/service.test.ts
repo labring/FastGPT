@@ -1,29 +1,58 @@
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { getFakeUsers } from '@test/datas/users';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  countChatDocs,
+  findChatDocs,
+  findOneChatDoc,
+  insertChatDoc,
+  insertRawChatDocs,
+  updateOneChatDoc
+} from '@test/utils/chatFixture';
 import { getOutLinkCollection } from '@test/utils/outLinkFixture';
 import { getChatPublishSourceNames } from '@fastgpt/service/core/chat/publishSource/entity';
 import {
   extendChatPublishSources,
   updateChatPublishSource
 } from '@fastgpt/service/core/chat/publishSource/service';
+import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 
 const oid = () => new Types.ObjectId().toString();
+const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatRepository',
+    overrides: chatRepoOverrides
+  });
+});
 let scope: { teamId: string; tmbId: string; sourceId: string; sourceType: ChatSourceTypeEnum };
 const chatId = 'publish-source-test';
 
 beforeEach(() => {
+  resetDalRepoOverrides(chatRepoOverrides);
   scope = { teamId: oid(), tmbId: oid(), sourceId: oid(), sourceType: ChatSourceTypeEnum.app };
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(chatRepoOverrides);
 });
 
 describe('updateChatPublishSource', () => {
@@ -35,7 +64,7 @@ describe('updateChatPublishSource', () => {
       publishSource: { type: ChatSourceEnum.unknown, id: oid() },
       sourceName: '无法确认的渠道'
     });
-    const chat = await MongoChat.findOne({ chatId }).lean();
+    const chat = await findOneChatDoc({ chatId });
     expect(chat).toMatchObject({ source: 'unknown', publishSource: { type: 'unknown' } });
     expect(chat?.publishSource).not.toHaveProperty('id');
     expect(chat).not.toHaveProperty('sourceName');
@@ -50,12 +79,12 @@ describe('updateChatPublishSource', () => {
       publishSource: { type: ChatSourceEnum.api, id },
       sourceName: '后台'
     });
-    let chat = await MongoChat.findOne({ chatId }).lean();
+    let chat = await findOneChatDoc({ chatId });
     expect(String(chat?.publishSource?.id)).toBe(id);
     expect(chat?.sourceName).toBe('后台');
     expect(chat?.publishSource).not.toHaveProperty('_id');
     await updateChatPublishSource({ ...scope, chatId, source: 'online' });
-    chat = await MongoChat.findOne({ chatId }).lean();
+    chat = await findOneChatDoc({ chatId });
     expect(chat?.publishSource).toEqual({ type: 'online' });
     expect(chat).not.toHaveProperty('sourceName');
     expect(chat).not.toHaveProperty('shareId');
@@ -71,22 +100,22 @@ describe('updateChatPublishSource', () => {
       publishSource: { type: ChatSourceEnum.api, id: oid() }
     };
     await updateChatPublishSource(params);
-    const before = await MongoChat.findOne({ chatId }).lean();
+    const before = await findOneChatDoc({ chatId });
     for (const outLinkUid of ['u2', undefined, '']) {
       await expect(updateChatPublishSource({ ...params, outLinkUid })).rejects.toBe(
         ChatErrEnum.unAuthChat
       );
-      expect(await MongoChat.findOne({ chatId }).lean()).toEqual(before);
+      expect(await findOneChatDoc({ chatId })).toEqual(before);
     }
     await expect(updateChatPublishSource({ ...scope, chatId, source: 'online' })).rejects.toBe(
       ChatErrEnum.unAuthChat
     );
-    expect(await MongoChat.findOne({ chatId }).lean()).toEqual(before);
+    expect(await findOneChatDoc({ chatId })).toEqual(before);
     await updateChatPublishSource({
       ...params,
       publishSource: { type: ChatSourceEnum.api, id: oid() }
     });
-    expect((await MongoChat.findOne({ chatId }).lean())?.outLinkUid).toBe('u1');
+    expect((await findOneChatDoc({ chatId }))?.outLinkUid).toBe('u1');
   });
 
   it('默认身份可继续使用空值，但不能中途绑定外部用户', async () => {
@@ -99,11 +128,11 @@ describe('updateChatPublishSource', () => {
     await updateChatPublishSource(params);
     await updateChatPublishSource({ ...params, outLinkUid: '' });
     await updateChatPublishSource(params);
-    const before = await MongoChat.findOne({ chatId }).lean();
+    const before = await findOneChatDoc({ chatId });
     await expect(updateChatPublishSource({ ...params, outLinkUid: 'u1' })).rejects.toBe(
       ChatErrEnum.unAuthChat
     );
-    expect(await MongoChat.findOne({ chatId }).lean()).toEqual(before);
+    expect(await findOneChatDoc({ chatId })).toEqual(before);
   });
 
   it('默认身份在读取后被其他请求绑定时，不覆盖并按新快照拒绝', async () => {
@@ -114,22 +143,16 @@ describe('updateChatPublishSource', () => {
       publishSource: { type: ChatSourceEnum.api, id: oid() }
     };
     await updateChatPublishSource(params);
-    const updateOne = MongoChat.updateOne.bind(MongoChat);
-    const write = vi.spyOn(MongoChat, 'updateOne').mockImplementationOnce(((
-      query: any,
-      update: any,
-      options: any
-    ) => {
-      return (async () => {
-        await MongoChat.collection.updateOne({ chatId }, { $set: { outLinkUid: 'winner' } });
-        return updateOne(query, update, options);
-      })();
-    }) as any);
+    chatRepoOverrides.compareAndSetPublishSource = vi.fn().mockImplementationOnce(async (input) => {
+      await updateOneChatDoc({ chatId }, { $set: { outLinkUid: 'winner' } });
+      resetDalRepoOverrides(chatRepoOverrides);
+      return injectRepo(ChatRepoToken).compareAndSetPublishSource(input);
+    });
     try {
       await expect(updateChatPublishSource(params)).rejects.toBe(ChatErrEnum.unAuthChat);
-      expect((await MongoChat.findOne({ chatId }).lean())?.outLinkUid).toBe('winner');
+      expect((await findOneChatDoc({ chatId }))?.outLinkUid).toBe('winner');
     } finally {
-      write.mockRestore();
+      resetDalRepoOverrides(chatRepoOverrides);
     }
   });
 
@@ -142,7 +165,7 @@ describe('updateChatPublishSource', () => {
       outLinkUid: 'u1',
       publishSource: { type: ChatSourceEnum.share, id }
     };
-    await MongoChat.create({
+    await insertChatDoc({
       ...scope,
       appId: scope.sourceId,
       chatId,
@@ -153,7 +176,7 @@ describe('updateChatPublishSource', () => {
       ChatErrEnum.unAuthChat
     );
     await updateChatPublishSource(params);
-    const migrated = await MongoChat.findOne({ chatId }).lean();
+    const migrated = await findOneChatDoc({ chatId });
     expect(migrated).not.toHaveProperty('shareId');
     expect(String(migrated?.publishSource?.id)).toBe(id);
     await expect(updateChatPublishSource({ ...params, outLinkUid: 'u2' })).rejects.toBe(
@@ -188,15 +211,17 @@ describe('updateChatPublishSource', () => {
       ...(type ? { type } : {}),
       ...(hasId ? { id: new Types.ObjectId(name === 'other-key' ? oid() : id) } : {})
     };
-    await MongoChat.collection.insertOne({
-      appId: new Types.ObjectId(scope.sourceId),
-      sourceType: scope.sourceType,
-      teamId: new Types.ObjectId(scope.teamId),
-      tmbId: new Types.ObjectId(scope.tmbId),
-      chatId,
-      source: 'mcp',
-      ...(name === 'missing-source' ? {} : { publishSource: previous })
-    });
+    await insertRawChatDocs([
+      {
+        appId: new Types.ObjectId(scope.sourceId),
+        sourceType: scope.sourceType,
+        teamId: new Types.ObjectId(scope.teamId),
+        tmbId: new Types.ObjectId(scope.tmbId),
+        chatId,
+        source: 'mcp',
+        ...(name === 'missing-source' ? {} : { publishSource: previous })
+      }
+    ]);
     const call = () =>
       updateChatPublishSource({
         ...scope,
@@ -206,10 +231,10 @@ describe('updateChatPublishSource', () => {
       });
     if (allowed) {
       await call();
-      expect(String((await MongoChat.findOne({ chatId }).lean())?.publishSource?.id)).toBe(id);
+      expect(String((await findOneChatDoc({ chatId }))?.publishSource?.id)).toBe(id);
     } else {
       await expect(call()).rejects.toBe(ChatErrEnum.unAuthChat);
-      expect((await MongoChat.findOne({ chatId }).lean())?.publishSource).toEqual(previous);
+      expect((await findOneChatDoc({ chatId }))?.publishSource).toEqual(previous);
     }
   });
 
@@ -218,7 +243,7 @@ describe('updateChatPublishSource', () => {
     await expect(
       updateChatPublishSource({ ...scope, teamId: oid(), chatId, source: 'online' })
     ).rejects.toBe(ChatErrEnum.unAuthChat);
-    expect(await MongoChat.countDocuments({ chatId })).toBe(1);
+    expect(await countChatDocs({ chatId })).toBe(1);
   });
 
   it('来源快照条件未命中时重读，重试耗尽后保持原来源', async () => {
@@ -230,35 +255,39 @@ describe('updateChatPublishSource', () => {
       publishSource: { type: ChatSourceEnum.mcp, id }
     };
     await updateChatPublishSource(params);
-    const write = vi.spyOn(MongoChat, 'updateOne').mockResolvedValue({ matchedCount: 0 } as any);
+    const write = vi.fn().mockResolvedValue(false);
+    chatRepoOverrides.compareAndSetPublishSource = write;
     try {
       await expect(updateChatPublishSource(params)).rejects.toBe(ChatErrEnum.unAuthChat);
       expect(write).toHaveBeenCalledTimes(3);
-      expect(write.mock.calls[0][0]).toMatchObject({
-        'publishSource.type': ChatSourceEnum.mcp,
-        'publishSource.id': expect.anything()
+      expect(write.mock.calls[0]?.[0]?.data).toMatchObject({
+        guardMode: 'publishSourceAndUser',
+        expectedPublishSource: { type: ChatSourceEnum.mcp, id }
       });
-      expect(String((await MongoChat.findOne({ chatId }).lean())?.publishSource?.id)).toBe(id);
+      expect(String((await findOneChatDoc({ chatId }))?.publishSource?.id)).toBe(id);
     } finally {
-      write.mockRestore();
+      resetDalRepoOverrides(chatRepoOverrides);
     }
   });
 
   it('创建唯一键竞争后重读，并透传非唯一键的存储错误', async () => {
     await updateChatPublishSource({ ...scope, chatId, source: 'online' });
-    const find = vi.spyOn(MongoChat, 'findOne');
-    const first = MongoChat.findOne({ _id: oid() });
-    find.mockReturnValueOnce(first);
+    chatRepoOverrides.findPublishSourceGuardBySourceChatId = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        resetDalRepoOverrides(chatRepoOverrides);
+        return null;
+      });
     await updateChatPublishSource({ ...scope, chatId, source: 'test' });
-    find.mockRestore();
+    resetDalRepoOverrides(chatRepoOverrides);
     const error = new Error('write failed');
-    const create = vi.spyOn(MongoChat, 'create').mockRejectedValueOnce(error);
+    chatRepoOverrides.createPublishSourceChat = vi.fn().mockRejectedValueOnce(error);
     try {
       await expect(
         updateChatPublishSource({ ...scope, chatId: 'new-failed', source: 'online' })
       ).rejects.toBe(error);
     } finally {
-      create.mockRestore();
+      resetDalRepoOverrides(chatRepoOverrides);
     }
   });
 
@@ -269,18 +298,18 @@ describe('updateChatPublishSource', () => {
       source: ChatSourceEnum.test,
       appSandboxEnabled: true
     });
-    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+    expect((await findOneChatDoc({ chatId }))?.metadata).toEqual({
       [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: true
     });
 
-    await MongoChat.updateOne({ chatId }, { $set: { 'metadata.custom': 'keep' } });
+    await updateOneChatDoc({ chatId }, { $set: { 'metadata.custom': 'keep' } });
     await updateChatPublishSource({
       ...scope,
       chatId,
       source: ChatSourceEnum.test,
       appSandboxEnabled: false
     });
-    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+    expect((await findOneChatDoc({ chatId }))?.metadata).toEqual({
       [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false,
       custom: 'keep'
     });
@@ -291,7 +320,7 @@ describe('updateChatPublishSource', () => {
       source: ChatSourceEnum.online,
       appSandboxEnabled: true
     });
-    expect((await MongoChat.findOne({ chatId: 'online-chat' }).lean())?.metadata).toBeUndefined();
+    expect((await findOneChatDoc({ chatId: 'online-chat' }))?.metadata).toBeUndefined();
   });
 });
 
@@ -436,11 +465,9 @@ describe('来源查询兼容的 Mongo 语义', () => {
       { chatId: 'array-type', publishSource: { type: ['api'] } },
       { chatId: 'array-source', source: ['api'] }
     ];
-    await MongoChat.collection.insertMany(records.map((record) => ({ ...base, ...record })));
+    await insertRawChatDocs(records.map((record) => ({ ...base, ...record })));
     expect(
-      (await MongoChat.find(buildChatPublishSourceFilter(['share'])).lean())
-        .map((c) => c.chatId)
-        .sort()
+      (await findChatDocs(buildChatPublishSourceFilter(['share']))).map((c) => c.chatId).sort()
     ).toEqual(['id-only', 'legacy-share', 'new-share', 'null-source', 'type-only']);
     const unknownIds = [
       'unknown',
@@ -453,21 +480,67 @@ describe('来源查询兼容的 Mongo 语义', () => {
       'array-source'
     ];
     expect(
-      (await MongoChat.find(buildChatPublishSourceFilter(['unknown'])).lean())
-        .map((c) => c.chatId)
-        .sort()
+      (await findChatDocs(buildChatPublishSourceFilter(['unknown']))).map((c) => c.chatId).sort()
     ).toEqual(unknownIds.sort());
     expect(
-      (await MongoChat.find(buildChatPublishSourceFilter(['api', 'unknown'])).lean())
+      (await findChatDocs(buildChatPublishSourceFilter(['api', 'unknown'])))
         .map((c) => c.chatId)
         .sort()
     ).toEqual([...unknownIds, 'new-api', 'legacy-api'].sort());
     expect(
-      (await MongoChat.find(buildChatPublishSourceFilter(['api'])).lean())
-        .map((c) => c.chatId)
-        .sort()
+      (await findChatDocs(buildChatPublishSourceFilter(['api']))).map((c) => c.chatId).sort()
     ).toEqual(['legacy-api', 'new-api']);
-    expect(await MongoChat.countDocuments(buildChatPublishSourceFilter())).toBe(records.length);
-    expect(await MongoChat.countDocuments(buildChatPublishSourceFilter([]))).toBe(0);
+    expect(await countChatDocs(buildChatPublishSourceFilter())).toBe(records.length);
+    expect(await countChatDocs(buildChatPublishSourceFilter([]))).toBe(0);
+  });
+
+  it('真库 authChatTargetCrud 读取历史 source: ["api"] 会话不抛错且保留标题与变量', async () => {
+    const { owner } = await getFakeUsers(1);
+    const shareId = `legacy-array-source-${oid()}`;
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        appId: scope.sourceId,
+        type: PublishChannelEnum.share,
+        shareId,
+        name: 'Legacy Array Source Share',
+        allowAnonymous: true
+      }
+    });
+    await insertRawChatDocs([
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(owner.teamId),
+        tmbId: new Types.ObjectId(owner.tmbId),
+        appId: new Types.ObjectId(scope.sourceId),
+        sourceType: ChatSourceTypeEnum.app,
+        chatId: 'legacy-array-source-auth',
+        source: ['api'],
+        title: '历史数组渠道会话',
+        variables: { city: 'Hangzhou' },
+        outLinkUid: 'guest-array-source'
+      }
+    ]);
+
+    const authRes = await authChatTargetCrud({
+      req: { headers: {} } as any,
+      authToken: true,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: scope.sourceId,
+      chatId: 'legacy-array-source-auth',
+      outLinkAuthData: {
+        shareId,
+        outLinkUid: 'guest-array-source'
+      }
+    });
+
+    expect(authRes.uid).toBe('guest-array-source');
+    expect(authRes.chat).toMatchObject({
+      chatId: 'legacy-array-source-auth',
+      title: '历史数组渠道会话',
+      variables: { city: 'Hangzhou' }
+    });
+    expect(authRes.chat?.source).toBeUndefined();
   });
 });

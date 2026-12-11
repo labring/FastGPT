@@ -5,7 +5,8 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRef, useState } from 'react';
 import { Box, Button, Flex, FormLabel, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
-import { type InvoiceSchemaType } from '@fastgpt/global/support/wallet/bill/type';
+import { type InvoiceRecordType } from '@fastgpt/global/openapi/support/wallet/bill/invoice/api';
+import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import dayjs from 'dayjs';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
@@ -14,9 +15,22 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { downloadFetch } from '@/web/common/system/utils';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 
+const getInvoiceStatusMeta = (
+  status: InvoiceStatusEnum | undefined,
+  t: ReturnType<typeof useSafeTranslation>['t']
+) => {
+  if (status === InvoiceStatusEnum.submitted) {
+    return { bg: 'blue.50', color: 'blue.600', label: t('account_bill:submitted') };
+  }
+  if (status === InvoiceStatusEnum.completed) {
+    return { bg: 'green.50', color: 'green.600', label: t('account_bill:completed') };
+  }
+  return { bg: 'myGray.100', color: 'myGray.600', label: t('common:UnKnow') };
+};
+
 const InvoiceTable = () => {
   const { t } = useSafeTranslation();
-  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceSchemaType | ''>('');
+  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceRecordType | ''>('');
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const {
     data: invoices,
@@ -67,55 +81,54 @@ const InvoiceTable = () => {
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {invoices.map((item, i) => (
-              <Tr key={item._id}>
-                <Td>{i + 1}</Td>
-                <Td>
-                  {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
-                </Td>
-                <Td>{t('account_bill:yuan', { amount: formatStorePrice2Read(item.amount) })}</Td>
-                <Td minW={'160px'}>
-                  <Flex
-                    px={'0.75rem'}
-                    py={'0.38rem'}
-                    w={'fit-content'}
-                    whiteSpace={'nowrap'}
-                    h={'1.75rem'}
-                    bg={item.status === 1 ? 'blue.50' : 'green.50'}
-                    rounded={'md'}
-                    justify={'center'}
-                    align={'center'}
-                    color={item.status === 1 ? 'blue.600' : 'green.600'}
-                  >
-                    <MyIcon name="point" w={'6px'} h={'6px'} flexShrink={0} />
-                    <Box ml={'0.25rem'}>
-                      {item.status === 1
-                        ? t('account_bill:submitted')
-                        : t('account_bill:completed')}
-                    </Box>
-                  </Flex>
-                </Td>
-                <Td>
-                  <Button
-                    onClick={() => setInvoiceDetailData(item)}
-                    h={'2rem'}
-                    w={'4.5rem'}
-                    variant={'whiteBase'}
-                    size={'sm'}
-                    py={'0.5rem'}
-                    px={'0.75rem'}
-                    _hover={{
-                      color: 'blue.600'
-                    }}
-                  >
-                    <Flex>
-                      <MyIcon name="paragraph" w={'16px'} h={'16px'} />
-                      <Box ml={'0.38rem'}>{t('account_bill:detail')}</Box>
+            {invoices.map((item, i) => {
+              const statusMeta = getInvoiceStatusMeta(item.status, t);
+              return (
+                <Tr key={item._id}>
+                  <Td>{i + 1}</Td>
+                  <Td>
+                    {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
+                  </Td>
+                  <Td>{t('account_bill:yuan', { amount: formatStorePrice2Read(item.amount) })}</Td>
+                  <Td minW={'160px'}>
+                    <Flex
+                      px={'0.75rem'}
+                      py={'0.38rem'}
+                      w={'fit-content'}
+                      whiteSpace={'nowrap'}
+                      h={'1.75rem'}
+                      bg={statusMeta.bg}
+                      rounded={'md'}
+                      justify={'center'}
+                      align={'center'}
+                      color={statusMeta.color}
+                    >
+                      <MyIcon name="point" w={'6px'} h={'6px'} flexShrink={0} />
+                      <Box ml={'0.25rem'}>{statusMeta.label}</Box>
                     </Flex>
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
+                  </Td>
+                  <Td>
+                    <Button
+                      onClick={() => setInvoiceDetailData(item)}
+                      h={'2rem'}
+                      w={'4.5rem'}
+                      variant={'whiteBase'}
+                      size={'sm'}
+                      py={'0.5rem'}
+                      px={'0.75rem'}
+                      _hover={{
+                        color: 'blue.600'
+                      }}
+                    >
+                      <Flex>
+                        <MyIcon name="paragraph" w={'16px'} h={'16px'} />
+                        <Box ml={'0.38rem'}>{t('account_bill:detail')}</Box>
+                      </Flex>
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && invoices.length === 0 && (
@@ -146,7 +159,7 @@ function InvoiceDetailModal({
   invoice,
   onClose
 }: {
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceRecordType;
   onClose: () => void;
 }) {
   const { t } = useSafeTranslation();
@@ -182,7 +195,7 @@ function InvoiceDetailModal({
       />
       <LabelItem label={t('account_bill:contact_phone')} value={invoice.contactPhone} />
       <LabelItem label={t('account_bill:email_address')} value={invoice.emailAddress} />
-      {invoice.status === 2 && (
+      {invoice.status === InvoiceStatusEnum.completed && (
         <Flex alignItems={'center'} justify={'space-between'}>
           <FormLabel flex={'0 0 120px'}>{t('account_bill:Invoice_document')}</FormLabel>
           <Box cursor={'pointer'} onClick={() => handleDownloadInvoice(invoice._id)}>

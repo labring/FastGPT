@@ -52,11 +52,18 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  return createDalRepoContainerMock({
+  const withDatasetMock = createDalRepoContainerMock({
     actual,
     tokenName: 'DatasetRepository',
     overrides: {
       findById: mockFindDataset
+    }
+  });
+  return createDalRepoContainerMock({
+    actual: withDatasetMock,
+    tokenName: 'DatasetDataRepository',
+    overrides: {
+      findById: mockFindDatasetDataById
     }
   });
 });
@@ -71,12 +78,6 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
 
 vi.mock('@fastgpt/service/support/permission/collection/auth', () => ({
   resolveCollectionPermission: mockResolveCollectionPermission
-}));
-
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {
-    findById: mockFindDatasetDataById
-  }
 }));
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
@@ -968,5 +969,30 @@ describe('authDatasetData imageId signing binding', () => {
 
     expect(result.datasetData.teamId).toBe(String(teamObjectId));
     expect(typeof result.datasetData.teamId).toBe('string');
+    expect(result.datasetData.updateTime).toEqual(new Date(0));
+  });
+
+  it('falls back null updateTime to epoch Date(0) in authDatasetData', async () => {
+    mockFindDatasetDataById.mockResolvedValue({
+      _id: dataId,
+      teamId: 'team-a',
+      collectionId,
+      datasetId,
+      q: 'q',
+      a: 'a',
+      updateTime: null,
+      chunkIndex: 0,
+      indexes: [],
+      tmbId: 'tmb-a'
+    });
+
+    const result = await authDatasetData({
+      req: mockReq,
+      authToken: true,
+      dataId,
+      per: ReadPermissionVal
+    });
+
+    expect(result.datasetData.updateTime).toEqual(new Date(0));
   });
 });

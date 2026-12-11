@@ -1,4 +1,5 @@
 import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
+import type { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   OutLinkBrandConfigType,
   OutLinkBrandingType
@@ -72,7 +73,9 @@ export const getOutLinkBrandUpdate = async ({
   isShowBrand,
   getTeamCanHideShareBrand
 }: {
-  outLink: Pick<OutLinkSchemaType, 'teamId' | 'type' | 'isShowBrand'>;
+  outLink: Pick<OutLinkSchemaType, 'teamId' | 'isShowBrand'> & {
+    type: PublishChannelEnum | typeof UNKNOWN_ENUM_VALUE;
+  };
   getTeamCanHideShareBrand: (teamId: string) => Promise<boolean>;
 } & OutLinkBrandConfigType): Promise<OutLinkBrandConfigType> => {
   if (

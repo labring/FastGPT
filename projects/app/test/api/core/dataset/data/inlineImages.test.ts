@@ -9,11 +9,19 @@ import { Call } from '@test/utils/request';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  clearDatasetDataCollection,
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  findDatasetDataDocs,
+  insertDatasetDataDoc,
+  updateDatasetDataDocs,
+  updateOneDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import * as datasetSource from '@fastgpt/service/common/s3/sources/dataset';
@@ -95,7 +103,7 @@ describe('direct data image ingestion', () => {
       });
       expect(inserted.code, String(inserted.error?.message ?? JSON.stringify(inserted))).toBe(200);
       const dataId = inserted.data.dataIds[0];
-      const original = (await MongoDatasetData.findById(dataId).lean())!;
+      const original = (await findDatasetDataDocById(dataId))!;
       expect(original.q).toContain(`/chunk-images/${scope.collectionId}/`);
       expect(original.q).not.toContain('base64,');
       expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
@@ -108,7 +116,7 @@ describe('direct data image ingestion', () => {
         }
       });
       expect(edited.code, String(edited.error?.message ?? JSON.stringify(edited))).toBe(200);
-      const current = (await MongoDatasetData.findById(dataId).lean())!;
+      const current = (await findDatasetDataDocById(dataId))!;
       expect(current.q).toContain('edited before');
       expect(current.q).not.toContain('base64,');
       expect(current.a).toBe('keep this answer');
@@ -134,7 +142,7 @@ describe('direct data image ingestion', () => {
       const tasks =
         trainingType === 'qa'
           ? await datasetQaTrainingService.list({ collectionId: String(scope.collectionId) })
-          : await MongoDatasetData.find({ collectionId: scope.collectionId }).lean();
+          : await findDatasetDataDocs({ collectionId: scope.collectionId });
       expect(tasks).toHaveLength(2);
       expect(tasks[0].q).toBe(tasks[1].q);
       expect(tasks[0].q).not.toContain('base64,');
@@ -145,8 +153,8 @@ describe('direct data image ingestion', () => {
 
   it('normalizes a failed training task edit while preserving its unsubmitted answer', async () => {
     const { root, scope } = await createContext();
-    await MongoDatasetCollection.updateOne(
-      { _id: scope.collectionId },
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(scope.collectionId) },
       {
         $set: {
           training: {
@@ -157,7 +165,7 @@ describe('direct data image ingestion', () => {
         }
       }
     );
-    const task = await MongoDatasetData.create({
+    const task = await insertDatasetDataDoc({
       ...scope,
       indexStatus: DatasetDataIndexStageEnum.index,
       indexError: true,
@@ -170,7 +178,7 @@ describe('direct data image ingestion', () => {
       body: { dataId: String(task._id), q: imageText }
     });
     expect(result.code, String(result.error?.message ?? JSON.stringify(result))).toBe(200);
-    const updated = (await MongoDatasetData.findById(task._id).lean())!;
+    const updated = (await findDatasetDataDocById(task._id))!;
     expect(updated.q).toContain(`/chunk-images/${scope.collectionId}/`);
     expect(updated.q).not.toContain('base64,');
     expect(updated.a).toBe('keep original answer');
@@ -182,7 +190,7 @@ describe('direct data image ingestion', () => {
       (n) =>
         `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/file/${String(n).repeat(32)}.png`
     );
-    await MongoDatasetData.updateOne(
+    await updateOneDatasetDataDoc(
       { _id: task._id },
       {
         $set: {
@@ -205,7 +213,7 @@ describe('direct data image ingestion', () => {
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
     // 历史任务或分块未提交字段含旧 Base64（合法或非法）时，仅编辑另一字段不应上传未提交字段或拒绝编辑
-    const legacyValidTask = await MongoDatasetData.create({
+    const legacyValidTask = await insertDatasetDataDoc({
       ...scope,
       indexStatus: DatasetDataIndexStageEnum.index,
       indexError: true,
@@ -221,11 +229,11 @@ describe('direct data image ingestion', () => {
     expect(editOnlyQ.code, String(editOnlyQ.error?.message ?? JSON.stringify(editOnlyQ))).toBe(200);
     expect(storage.uploadObject).not.toHaveBeenCalled();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
-    const savedLegacyValid = (await MongoDatasetData.findById(legacyValidTask._id).lean())!;
+    const savedLegacyValid = (await findDatasetDataDocById(legacyValidTask._id))!;
     expect(savedLegacyValid.q).toBe('plain text updated q');
     expect(savedLegacyValid.a).toBe(imageText);
 
-    const legacyInvalidTask = await MongoDatasetData.create({
+    const legacyInvalidTask = await insertDatasetDataDoc({
       ...scope,
       indexStatus: DatasetDataIndexStageEnum.index,
       indexError: true,
@@ -245,12 +253,12 @@ describe('direct data image ingestion', () => {
     ).toBe(200);
     expect(storage.uploadObject).not.toHaveBeenCalled();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
-    const savedLegacyInvalid = (await MongoDatasetData.findById(legacyInvalidTask._id).lean())!;
+    const savedLegacyInvalid = (await findDatasetDataDocById(legacyInvalidTask._id))!;
     expect(savedLegacyInvalid.q).toBe('fixed q only');
     expect(savedLegacyInvalid.a).toBe('![broken](data:image/png;base64,@@@)');
 
     // data/update 仅修改 q 时同样不触发未提交历史 Base64 的上传或报错
-    const legacyRow = await MongoDatasetData.create({
+    const legacyRow = await insertDatasetDataDoc({
       ...scope,
       q: 'legacy row q',
       a: '![broken](data:image/png;base64,@@@)',
@@ -267,7 +275,7 @@ describe('direct data image ingestion', () => {
     ).toBe(200);
     expect(storage.uploadObject).not.toHaveBeenCalled();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
-    const savedLegacyRow = (await MongoDatasetData.findById(legacyRow._id).lean())!;
+    const savedLegacyRow = (await findDatasetDataDocById(legacyRow._id))!;
     expect(savedLegacyRow.q).toBe('updated row q only');
     expect(savedLegacyRow.a).toBe('![broken](data:image/png;base64,@@@)');
   });
@@ -284,7 +292,7 @@ describe('direct data image ingestion', () => {
       const dataId = inserted.data.dataIds[0];
       // 在外部向量写入期间制造真实并发删除，图片提升不能随着空更新提交。
       mockVectorInsert.mockImplementationOnce(async () => {
-        await MongoDatasetData.deleteOne({ _id: dataId });
+        await clearDatasetDataCollection({ _id: dataId });
         return { insertIds: ['replacement_vector'] };
       });
       const edited = await Call(updateHandler, {
@@ -292,7 +300,7 @@ describe('direct data image ingestion', () => {
         body: { dataId, q: imageText, ...(explicitIndexes && { indexes: [] }) }
       });
       expect(edited.code).not.toBe(200);
-      expect(await MongoDatasetData.findById(dataId)).toBeNull();
+      expect(await findDatasetDataDocById(dataId)).toBeNull();
       expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(1);
     }
   );
@@ -325,10 +333,10 @@ describe('direct data image ingestion', () => {
       }
     });
     expect(pushed.code, String(pushed.error?.message ?? JSON.stringify(pushed))).toBe(200);
-    const items = await MongoDatasetData.find({ collectionId: scope.collectionId }).lean();
+    const items = await findDatasetDataDocs({ collectionId: scope.collectionId });
     const key = storage.uploadObject.mock.calls[0][0].key;
     // 预落库数据等待索引，测试明确置为已就绪后调用真实删除入口。
-    await MongoDatasetData.updateMany(
+    await updateDatasetDataDocs(
       { collectionId: scope.collectionId },
       { $unset: { indexStatus: '' } }
     );
@@ -336,14 +344,16 @@ describe('direct data image ingestion', () => {
       const deleted = await Call(deleteHandler, { auth: root, query: { id: String(item._id) } });
       expect(deleted.code, String(deleted.error?.message ?? JSON.stringify(deleted))).toBe(200);
     }
-    expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countDatasetDataDocs({ collectionId: scope.collectionId })).toBe(0);
     expect(await storage.getObjectMetadata({ key })).toBeTruthy();
     const removed = await Call(deleteCollectionHandler, {
       auth: root,
       body: { collectionIds: [scope.collectionId] }
     });
     expect(removed.code, String(removed.error?.message ?? JSON.stringify(removed))).toBe(200);
-    expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
+    ).toBeNull();
     expect(enqueue).toHaveBeenCalledWith({
       prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`
     });
@@ -369,7 +379,7 @@ describe('direct data image ingestion', () => {
       }
     });
     expect(inserted.code, String(inserted.error?.message ?? JSON.stringify(inserted))).toBe(200);
-    const nestedRow = (await MongoDatasetData.findById(inserted.data.dataIds[0]).lean())!;
+    const nestedRow = (await findDatasetDataDocById(inserted.data.dataIds[0]))!;
     const nestedFormatted = await formatDatasetDataValue(
       { q: nestedRow.q, a: nestedRow.a, imageId: nestedRow.imageId },
       { datasetIds: [scope.datasetId] }
@@ -379,7 +389,7 @@ describe('direct data image ingestion', () => {
     );
 
     const mainImageKey = `dataset/${scope.datasetId}/file/${'9'.repeat(32)}.png`;
-    const imageRow = await MongoDatasetData.create({
+    const imageRow = await insertDatasetDataDoc({
       ...scope,
       q: 'Main image caption',
       imageId: mainImageKey,
@@ -395,7 +405,7 @@ describe('direct data image ingestion', () => {
       }
     });
     expect(edited.code, String(edited.error?.message ?? JSON.stringify(edited))).toBe(200);
-    const updatedImageRow = (await MongoDatasetData.findById(imageRow._id).lean())!;
+    const updatedImageRow = (await findDatasetDataDocById(imageRow._id))!;
     expect(updatedImageRow.a).toContain(`/chunk-images/${scope.collectionId}/`);
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 

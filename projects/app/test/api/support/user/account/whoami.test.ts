@@ -12,10 +12,10 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { createOpenApiKeys } from '@test/utils/openApiFixture';
 import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import * as sessionService from '@fastgpt/service/support/user/session';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -158,10 +158,12 @@ describe('GET /api/support/user/account/whoami', () => {
     expect(JSON.stringify(personalResult)).not.toContain('fastgpt-cli-personal-a1b2');
 
     // 应用 Key 创建者离职后仍可用。
-    await MongoTeamMember.updateOne(
-      { _id: member.tmbId },
-      { $set: { status: TeamMemberStatusEnum.leave } }
-    );
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: member.tmbId,
+      userId: member.userId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
     const appResult = await handler({
       headers: {
         authorization: 'Bearer fastgpt-cli-app-c3d4'

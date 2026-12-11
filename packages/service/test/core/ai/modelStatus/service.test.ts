@@ -834,6 +834,67 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
     ).toBe(2);
   });
 
+  it('keeps unknown cross-version probe statuses neutral in timeline/stability and avoids false recovery webhooks', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5,
+      webhookUrl: 'https://example.com/status-hook'
+    };
+
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'blue',
+      latencyMs: 120,
+      attempts: 1,
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const snapshot = await getModelStatus();
+    const llmStatus = snapshot.models.find((item) => item.modelId === llmModelId);
+    expect(llmStatus).toMatchObject({
+      status: 'unknown',
+      stabilityPercent: 0,
+      totalChecks: 1
+    });
+    expect(llmStatus?.latest?.status).toBe('unknown');
+    expect(llmStatus?.points).toHaveLength(1);
+    expect(llmStatus?.points[0]).toMatchObject({
+      status: 'unknown',
+      totalChecks: 1,
+      failedChecks: 0
+    });
+    expect(llmStatus?.points[0]?.latencyMs).toBeUndefined();
+
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '' });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const probeRes = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(probeRes.skipped).toBe(false);
+    expect(probeRes.records.every((r) => r.status === 'green')).toBe(true);
+    // 上一条状态为未知跨版本状态（非 red），本次 green 探活不应误发 model_status_recovered 告警
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 混合样例（1 条 unknown + 1 条 green）：保守 fail-closed 稳定率将未知探测计入分母 -> 50%，失败次数保持 0
+    const mixedSnapshot = await getModelStatus();
+    const mixedLlmStatus = mixedSnapshot.models.find((item) => item.modelId === llmModelId);
+    expect(mixedLlmStatus).toMatchObject({
+      status: 'green',
+      stabilityPercent: 50,
+      totalChecks: 2
+    });
+    expect(mixedLlmStatus?.points.reduce((sum, p) => sum + p.failedChecks, 0)).toBe(0);
+  });
+
   it('audits webhookToken actions accurately without false positives on identical resubmission or missing empty-string clears', async () => {
     await getSystemInstanceConfigCollection().deleteMany({ domain: 'modelStatusProbe' });
     const audit = {

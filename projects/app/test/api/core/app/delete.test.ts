@@ -16,14 +16,18 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
+import {
+  clearChatItemCollection,
+  countChatItemDocs,
+  insertChatItemDoc
+} from '@test/utils/chatItemFixture';
 import {
   clearChatItemResponseCollection,
   countChatItemResponseDocs,
@@ -49,7 +53,6 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
@@ -690,9 +693,11 @@ describe('App Delete Data Cleanup Verification', () => {
         await appLogKeysService.deleteByAppId({ appId: targetAppId });
         await appLogKeysService.deleteByAppId({ appId: siblingAppId });
         await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
-        await MongoTeamMember.deleteMany({ teamId: ownerAuth.teamId });
+        await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId: ownerAuth.teamId });
         await MongoTeam.deleteOne({ _id: ownerAuth.teamId });
-        await MongoUser.deleteOne({ _id: ownerAuth.userId });
+        await connectionMongo.connection
+          .collection('users')
+          .deleteOne({ _id: new Types.ObjectId(ownerAuth.userId) });
       }
     });
   });
@@ -702,31 +707,27 @@ describe('App Delete Data Cleanup Verification', () => {
     const timestamp = Date.now();
 
     // 1. 创建聊天记录
-    await MongoChat.create({
+    await insertChatDoc({
       appId: appId,
       teamId: teamId,
       tmbId: rootUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
       chatId: `test-chat-${timestamp}`,
       title: 'Test Chat',
-      source: ChatSourceEnum.test,
-      customTitle: false,
-      variables: [],
-      status: 'finish'
+      source: ChatSourceEnum.test
     });
 
     // 2. 创建聊天项
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       appId: appId,
       teamId: teamId,
       tmbId: rootUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
       chatId: `test-chat-${timestamp}`,
-      time: timestamp,
+      time: new Date(timestamp),
       obj: 'Human',
-      value: 'Hello, this is a test message',
-      userBadFeedback: null,
-      adminBadFeedback: null
+      value: [{ text: { content: 'Hello, this is a test message' } }],
+      userBadFeedback: null
     });
 
     // 3. 创建聊天项响应
@@ -817,8 +818,8 @@ describe('App Delete Data Cleanup Verification', () => {
 
   // 辅助函数：验证测试数据存在
   async function verifyTestDataExists(appId: string, teamId: string) {
-    expect(await MongoChat.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatItem.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countChatDocs({ appId })).toBeGreaterThan(0);
+    expect(await countChatItemDocs({ appId })).toBeGreaterThan(0);
     expect(await countChatItemResponseDocs({ appId })).toBeGreaterThan(0);
     expect(await countOutLinksByAppId(appId)).toBeGreaterThan(0);
     expect(await countOpenApiDocs({ appId })).toBeGreaterThan(0);
@@ -852,8 +853,8 @@ describe('App Delete Data Cleanup Verification', () => {
   // 辅助函数：验证所有数据被删除
   async function verifyAllDataDeleted(appId: string, teamId: string) {
     // 验证聊天相关数据被删除
-    expect(await MongoChat.countDocuments({ appId })).toBe(0);
-    expect(await MongoChatItem.countDocuments({ appId })).toBe(0);
+    expect(await countChatDocs({ appId })).toBe(0);
+    expect(await countChatItemDocs({ appId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId })).toBe(0);
 
     // 验证应用配置数据被删除
@@ -894,8 +895,8 @@ describe('App Delete Data Cleanup Verification', () => {
   // 辅助函数：清理测试数据
   async function cleanupTestData(appId: string, teamId: string) {
     await mongoSessionRun(async (session) => {
-      await MongoChat.deleteMany({ appId }, { session });
-      await MongoChatItem.deleteMany({ appId }, { session });
+      await clearChatCollection({ appId }, { session });
+      await clearChatItemCollection({ appId }, { session });
       await clearChatItemResponseCollection({ appId }, { session });
       await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
         teamId: String(teamId),

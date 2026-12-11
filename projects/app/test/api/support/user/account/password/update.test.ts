@@ -8,9 +8,14 @@ import { createPasswordChangeSession } from '@fastgpt/service/support/user/accou
 import { expireTmpDataByFilter } from '@test/utils/tmpDataFixture';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updatePasswordApi from '@/pages/api/support/user/account/password/update';
 import { Call } from '@test/utils/request';
@@ -67,20 +72,24 @@ describe('password/update API', () => {
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
     setTestLicenseActive(false);
     getSystemInstanceConfig().proEnv.ssoUrl = '';
-    testUser = await MongoUser.create({
-      username: 'password-update-user',
-      password: hashStr(OLD_PASSWORD)
+    testUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'password-update-user',
+        password: hashStr(OLD_PASSWORD)
+      }
     });
     testTeam = await MongoTeam.create({
       name: 'Password Update Team',
       ownerId: testUser._id
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
-    testTmb = await MongoTeamMember.create({
-      teamId: testTeam._id,
-      userId: testUser._id,
-      status: 'active',
-      role: 'owner'
+    testTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(testTeam._id),
+        userId: String(testUser._id),
+        status: TeamMemberStatusEnum.active,
+        role: TeamMemberRoleEnum.owner
+      }
     });
     vi.clearAllMocks();
   });
@@ -133,8 +142,11 @@ describe('password/update API', () => {
       limit: expect.any(Number)
     });
     expect(mocks.withUserLock).toHaveBeenCalledWith(String(testUser._id), expect.any(Function));
-    expect(await MongoUser.exists({ _id: testUser._id, password: body.newPsw })).toBeTruthy();
-    const updatedUser = await MongoUser.findById(testUser._id).lean();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({ id: testUser._id, password: body.newPsw })
+    ).resolves.toBe(true);
+    const updatedUser = await userRepo.findPasswordCheckById({ id: testUser._id });
     expect(updatedUser?.passwordUpdateTime).toBeInstanceOf(Date);
   });
 
@@ -149,9 +161,12 @@ describe('password/update API', () => {
 
     expect(response.code).toBe(500);
     expect(mocks.withUserLock).not.toHaveBeenCalled();
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('consumes the session after a successful password update', async () => {
@@ -179,9 +194,12 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects an expired password change session', async () => {
@@ -196,14 +214,21 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('keeps the session available when the password update is rejected', async () => {
+    const userRepo = injectRepo(UserRepoToken);
     const body = await getBody({ newPsw: hashStr('retried-password') });
-    await MongoUser.updateOne({ _id: testUser._id }, { status: UserStatusEnum.forbidden });
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { status: UserStatusEnum.forbidden }
+    });
 
     const rejectedResponse = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
@@ -212,7 +237,10 @@ describe('password/update API', () => {
 
     expect(rejectedResponse.code).toBe(500);
 
-    await MongoUser.updateOne({ _id: testUser._id }, { status: UserStatusEnum.active });
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { status: UserStatusEnum.active }
+    });
 
     const retryResponse = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
@@ -220,13 +248,19 @@ describe('password/update API', () => {
     );
 
     expect(retryResponse.code).toBe(200);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr('retried-password') })
-    ).toBeTruthy();
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr('retried-password')
+      })
+    ).resolves.toBe(true);
   });
 
   it('sets the first password for an account without a stored password', async () => {
-    const userWithoutPassword = await MongoUser.create({ username: 'password-first-set-user' });
+    const userRepo = injectRepo(UserRepoToken);
+    const userWithoutPassword = await userRepo.create({
+      data: { username: 'password-first-set-user' }
+    });
     const body = await getBody({ userId: String(userWithoutPassword._id) });
 
     const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
@@ -238,10 +272,13 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(200);
-    expect(
-      await MongoUser.exists({ _id: userWithoutPassword._id, password: body.newPsw })
-    ).toBeTruthy();
-    const updatedUser = await MongoUser.findById(userWithoutPassword._id).lean();
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: userWithoutPassword._id,
+        password: body.newPsw
+      })
+    ).resolves.toBe(true);
+    const updatedUser = await userRepo.findPasswordCheckById({ id: userWithoutPassword._id });
     expect(updatedUser?.passwordUpdateTime).toBeInstanceOf(Date);
   });
 
@@ -255,10 +292,14 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(200);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
-    const updatedUser = await MongoUser.findById(testUser._id).lean();
+    const userRepo = injectRepo(UserRepoToken);
+    await expect(
+      userRepo.existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
+    const updatedUser = await userRepo.findPasswordCheckById({ id: testUser._id });
     expect(updatedUser?.passwordUpdateTime).toBeInstanceOf(Date);
   });
 
@@ -272,9 +313,12 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects a missing password change session', async () => {
@@ -284,9 +328,12 @@ describe('password/update API', () => {
     });
 
     expect(response.code).toBe(500);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects non-string password input', async () => {
@@ -321,9 +368,12 @@ describe('password/update API', () => {
 
     // root 不再被 isRoot 拦在入口：密码改由运行期维护，页面改密路径与普通用户一致。
     expect(response.code).toBe(200);
-    expect(
-      await MongoUser.exists({ _id: testUser._id, password: hashStr('new-password') })
-    ).toBeTruthy();
+    await expect(
+      injectRepo(UserRepoToken).existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr('new-password')
+      })
+    ).resolves.toBe(true);
   });
 
   it('rejects requests without a current Session', async () => {
@@ -338,8 +388,12 @@ describe('password/update API', () => {
   });
 
   it('rejects a restricted SSO user before changing password or sessions', async () => {
+    const userRepo = injectRepo(UserRepoToken);
     global.getSsoConfiguredHandler = () => true;
-    await MongoUser.updateOne({ _id: testUser._id }, { username: 'tenant-user' });
+    await userRepo.updateProfileById({
+      id: testUser._id,
+      data: { username: 'tenant-user' }
+    });
     getSystemInstanceConfig().proEnv.ssoUrl = 'https://sso.example.com';
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
     vi.mocked(delUserAllSession).mockClear();
@@ -356,9 +410,12 @@ describe('password/update API', () => {
     expect(response.error).toMatchObject({ message: UserErrEnum.ssoPasswordUnavailable });
     expect(delUserAllSession).not.toHaveBeenCalled();
     await expect(
-      MongoUser.exists({ _id: testUser._id, password: hashStr(OLD_PASSWORD) })
-    ).resolves.toBeTruthy();
-    const unchangedUser = await MongoUser.findById(testUser._id).lean();
+      userRepo.existsByIdAndPassword({
+        id: testUser._id,
+        password: hashStr(OLD_PASSWORD)
+      })
+    ).resolves.toBe(true);
+    const unchangedUser = await userRepo.findPasswordCheckById({ id: testUser._id });
     expect(unchangedUser?.passwordUpdateTime).toBeUndefined();
   });
 });

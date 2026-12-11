@@ -1,17 +1,22 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { countChatDocs, findOneChatDoc, insertRawChatDocs } from '@test/utils/chatFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
@@ -34,24 +39,35 @@ describe.each([
   let proxyId: string;
   beforeEach(async () => {
     vi.clearAllMocks();
-    const user = await MongoUser.create({ username: 'identity-owner', password: 'password' });
+    const userRepo = injectRepo(UserRepoToken);
+    const user = await userRepo.create({
+      data: { username: 'identity-owner', password: 'password' }
+    });
     const team = await MongoTeam.create({ name: 'Identity team', ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Owner',
-      role: 'owner',
-      status: 'active'
+    const proxyUser = await userRepo.create({
+      data: { username: 'identity-proxy', password: 'password' }
     });
-    const proxyUser = await MongoUser.create({ username: 'identity-proxy', password: 'password' });
-    const proxy = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: proxyUser._id,
-      name: 'Proxy',
-      role: 'owner',
-      status: 'active'
+    const [member, proxy] = await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(team._id),
+          userId: String(user._id),
+          name: 'Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Owner'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId: String(team._id),
+          userId: String(proxyUser._id),
+          name: 'Proxy',
+          nameSortKey: buildTeamMemberNameSortKey('Proxy'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      ]
     });
-    proxyId = String(proxy._id);
+    proxyId = proxy._id;
     const app = await MongoApp.create({
       teamId: team._id,
       tmbId: member._id,
@@ -112,7 +128,7 @@ describe.each([
           runningUserInfo: expect.objectContaining({ tmbId: expect.anything() })
         })
       );
-      const chat = await MongoChat.findOne({ appId, chatId: 'identity-chat' }).lean();
+      const chat = await findOneChatDoc({ appId, chatId: 'identity-chat' });
       expect(String(chat?.tmbId)).toBe(auth.tmbId);
       expect(chat?.outLinkUid).toBe(customUid);
     }
@@ -132,7 +148,7 @@ describe.each([
     expect(jsonRes).not.toHaveBeenCalled();
     expect(sseErrRes).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).toHaveBeenCalledWith(expect.objectContaining({ uid: proxyId }));
-    const chat = await MongoChat.findOne({ appId, chatId: 'proxy-chat' }).lean();
+    const chat = await findOneChatDoc({ appId, chatId: 'proxy-chat' });
     expect(String(chat?.tmbId)).toBe(proxyId);
     expect(chat?.outLinkUid).toBeUndefined();
   });
@@ -155,7 +171,7 @@ describe.each([
       cause: { issues: [expect.objectContaining({ code: 'invalid_union' })] }
     });
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(await MongoChat.countDocuments()).toBe(0);
+    expect(await countChatDocs()).toBe(0);
   });
 
   it.each(['missing', 'type-only', 'id-only', 'same', 'other-channel', 'other-user'] as const)(
@@ -182,17 +198,19 @@ describe.each([
         };
       })();
       // 历史来源可缺 type/id；原生写入保留该形态，会话不再存储 shareId。
-      await MongoChat.collection.insertOne({
-        teamId: new Types.ObjectId(auth.teamId),
-        tmbId: new Types.ObjectId(auth.tmbId),
-        appId: new Types.ObjectId(appId),
-        sourceType: 'app',
-        chatId: 'share-chat',
-        source: 'share',
-        outLinkUid: 'u1',
-        ...(publishSource ? { publishSource } : {})
-      });
-      const before = await MongoChat.findOne({ appId, chatId: 'share-chat' }).lean();
+      await insertRawChatDocs([
+        {
+          teamId: new Types.ObjectId(auth.teamId),
+          tmbId: new Types.ObjectId(auth.tmbId),
+          appId: new Types.ObjectId(appId),
+          sourceType: 'app',
+          chatId: 'share-chat',
+          source: 'share',
+          outLinkUid: 'u1',
+          ...(publishSource ? { publishSource } : {})
+        }
+      ]);
+      const before = await findOneChatDoc({ appId, chatId: 'share-chat' });
       await Call(handler, {
         headers: {},
         body: {
@@ -204,7 +222,7 @@ describe.each([
           messages: [{ role: 'user', content: 'hi' }]
         }
       });
-      const after = await MongoChat.findOne({ appId, chatId: 'share-chat' }).lean();
+      const after = await findOneChatDoc({ appId, chatId: 'share-chat' });
       if (scenario === 'other-channel' || scenario === 'other-user') {
         expect(jsonRes).toHaveBeenCalledWith(
           expect.anything(),

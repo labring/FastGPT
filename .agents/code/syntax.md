@@ -264,6 +264,7 @@ export const UpdateConfigSchema = z.object({
 - **保持高频核心 TS `enum` 纯净，在读边界派生兜底并在业务入口收窄**：不要为兼容旧值直接向高频核心 TS `enum`（如工作流节点/应用类型等）塞入 `'unknown'` 成员污染内部引擎与字典映射表；通过 `fallbackEnum` 在读边界产出 `E | 'unknown'` 或 `E | undefined`，由 TypeScript 强制业务消费入口先显式处理未知分支，收窄为纯净 `E` 后再传入核心逻辑。
 - **单一可信源、读写分离与业务显式处理**：跨文件复用的业务枚举应在所属域集中定义共享 Read Schema（兜底）与按需 Write Schema（`strictEnum`），不因兼容历史读取放宽写路径约束。业务侧严禁将未知值映射为“确认”“管理员”“放行”等有效业务动作：展示/列表保留同条记录其余可读内容并禁用依赖类型的操作；统计/图表/导出归入未知分组或统一口径过滤；权限/计费/执行引擎一律 fail-closed。
 - **特殊结构兜底位置与回归验证**：`.catch()` 放在最小字段或子结构上，避免单点脏值炸穿整条记录或整页列表；`z.discriminatedUnion` 判别键保持 `strictEnum`，历史不兼容分支在 union 整体或外层数组容错过滤；`z.record(keyEnum, value)` 不直接对键枚举加 `.catch()`（防多未知键覆盖），改用 `z.partialRecord` 并在外层清洗。回归验证须同时覆盖合法值原语义、旧/未知值降级及业务兜底分支。
+- **跨层收敛约定（命名、双端读边界、筛选两分法与薄 UI）**：新增枚举契约统一命名为 `*WriteSchema` / `*ReadSchema`（禁止新造 `*StrictSchema` 变体）；凡响应体含 `*ReadSchema` 枚举的接口，客户端须在 `projects/app/src/web/**/api.ts` 通过 `@/web/common/api/readBoundary`（或同类读边界函数）归一化，避免旧前端直连新服务端失效；查询筛选入参默认用 `strictEnum`（尤其多值数组、审计/导出/计费筛选），禁止在数组内静默丢弃未知项或放宽为全量；枚举到文案/徽标映射收敛为领域单处纯函数，避免在多 TSX 组件复制 `=== UNKNOWN_ENUM_VALUE` 分支。
 
 ```typescript
 import {

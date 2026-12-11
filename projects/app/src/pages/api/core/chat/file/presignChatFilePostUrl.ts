@@ -5,6 +5,7 @@ import type { CreatePostPresignedUrlResponseType } from '@fastgpt/global/common/
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { PresignChatFilePostUrlSchema } from '@fastgpt/global/openapi/core/chat/file/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -125,6 +126,9 @@ async function handler(req: ApiRequestProps): Promise<CreatePostPresignedUrlResp
     chatId,
     outLinkAuthData
   });
+  if (!authRes.uid) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
 
   const fileSelectConfig = await (async () => {
     if (authRes.sourceType === ChatSourceTypeEnum.app) {

@@ -21,19 +21,27 @@ import {
   TeamManagePermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberCollectionName,
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -41,9 +49,7 @@ import {
   insertResourcePermissionDocs,
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers } from '@test/datas/users';
@@ -83,12 +89,26 @@ const createTeamHelpers = (teamId: string) => ({
     insertResourcePermissionDocs(rows.map((row) => ({ teamId, ...row }))),
   app: (tmbId: string, name: string, extra: Record<string, unknown> = {}) =>
     MongoApp.create({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
-  col: (
+  col: async (
     tmbId: string,
     datasetId: unknown,
     name: string,
     type = DatasetCollectionTypeEnum.virtual
-  ) => MongoDatasetCollection.create({ teamId, tmbId, datasetId, name, type }),
+  ) => {
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId: String(datasetId),
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type
+        }
+      ]
+    });
+    return collection;
+  },
   key: (tmbId: string, type: ApiKeyTypeEnum, name: string, appId?: unknown) =>
     injectRepo(OpenApiRepoToken).create({
       data: {
@@ -374,9 +394,10 @@ describe('transferTeamMemberResources', () => {
     for (const ds of [enabledDs, disabledDs, managedDs]) {
       expect((await datasetRepo.findById({ id: ds._id }))?.tmbId).toBe(target.tmbId);
     }
-    expect(await ownerOf(MongoDatasetCollection, enabledCol._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoDatasetCollection, disabledCol._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoDatasetCollection, managedCol._id)).toBe(leaving.tmbId);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    expect((await collectionRepo.findById({ id: enabledCol._id }))?.tmbId).toBe(target.tmbId);
+    expect((await collectionRepo.findById({ id: disabledCol._id }))?.tmbId).toBe(target.tmbId);
+    expect((await collectionRepo.findById({ id: managedCol._id }))?.tmbId).toBe(leaving.tmbId);
     expect(String((await findAgentSkillById(ownedSkill._id))?.tmbId)).toBe(target.tmbId);
 
     const openApiRepo = injectRepo(OpenApiRepoToken);
@@ -472,20 +493,28 @@ describe('transferTeamMemberResources', () => {
   it('rejects self-transfer (case-insensitive), inactive target, and cross-team target without mutating data', async () => {
     const teamA = await getFakeUsers(2);
     const seed = createTeamHelpers(teamA.owner.teamId);
-    const otherUser = await MongoUser.create({ username: `cross-${Date.now()}`, password: 'pwd' });
+    const otherUser = await injectRepo(UserRepoToken).create({
+      data: { username: `cross-${Date.now()}`, password: 'pwd' }
+    });
     const otherTeam = await MongoTeam.create({ name: 'Other Team', ownerId: otherUser._id });
-    const otherMember = await MongoTeamMember.create({
-      teamId: otherTeam._id,
-      userId: otherUser._id,
-      name: 'Other Owner',
-      role: 'owner',
-      status: TeamMemberStatusEnum.active
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const otherMember = await teamMemberRepo.create({
+      data: {
+        teamId: String(otherTeam._id),
+        userId: String(otherUser._id),
+        name: 'Other Owner',
+        nameSortKey: buildTeamMemberNameSortKey('Other Owner'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
     });
     const [leaving, inactive] = teamA.members;
-    await MongoTeamMember.updateOne(
-      { _id: inactive.tmbId },
-      { $set: { status: TeamMemberStatusEnum.leave } }
-    );
+    await teamMemberRepo.updateStatusByTeamAndId({
+      teamId: teamA.owner.teamId,
+      id: inactive.tmbId,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
     const app = await seed.app(leaving.tmbId, 'Protected');
     const personalKey = await seed.key(leaving.tmbId, ApiKeyTypeEnum.personal, 'Protected');
     const mcpKeyRepo = injectRepo(McpKeyRepoToken);
@@ -597,7 +626,9 @@ describe('transferTeamMemberResources', () => {
       }
     }
 
-    expect(await ownerOf(MongoDatasetCollection, ownedCol._id)).toBe(leaving.tmbId);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: ownedCol._id }))?.tmbId
+    ).toBe(leaving.tmbId);
     expect(
       await permOf({
         teamId,
@@ -627,5 +658,83 @@ describe('transferTeamMemberResources', () => {
       .findOne({ _id: new Types.ObjectId(dataset._id) });
     expect(finalDs?.apiDatasetServer?.permissionSync).toBe(true);
     expect(finalDs?.collectionPermissionVersion).toBeGreaterThanOrEqual(2);
+  });
+
+  it('历史缺失 name 的知识库目录在成员离职交接中仍能正常转移所有权', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const folder = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'temporary-folder-name',
+        type: DatasetTypeEnum.folder
+      }
+    });
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'Normal Dataset',
+        type: DatasetTypeEnum.dataset
+      }
+    });
+
+    // 模拟历史库中缺失 name 字段的旧目录文档
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne({ _id: new Types.ObjectId(folder._id) }, { $unset: { name: '' } });
+
+    const result = await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    const rawFolder = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(folder._id) });
+    const rawDataset = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(dataset._id) });
+    expect(String(rawFolder?.tmbId)).toBe(target.tmbId);
+    expect(String(rawDataset?.tmbId)).toBe(target.tmbId);
+    expect(result.transferredResources).toEqual(
+      expect.arrayContaining([
+        { kind: 'datasetFolder', name: '' },
+        { kind: 'dataset', name: 'Normal Dataset' }
+      ])
+    );
+  });
+
+  it('transfers resources even when the target member has a malformed non-string name', async () => {
+    const { owner, members } = await getFakeUsers(2);
+    const [leaving, target] = members;
+    const app = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: leaving.tmbId,
+      name: 'App for malformed target',
+      type: AppTypeEnum.simple
+    });
+
+    await connectionMongo.connection
+      .collection(TeamMemberCollectionName)
+      .updateOne({ _id: new Types.ObjectId(target.tmbId) }, { $set: { name: 12345 } });
+
+    const result = await transferTeamMemberResources({
+      teamId: owner.teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    expect(await ownerOf(MongoApp, app._id)).toBe(target.tmbId);
+    expect(result.transferredResources).toContainEqual({
+      kind: 'agent',
+      name: 'App for malformed target'
+    });
   });
 });

@@ -5,9 +5,9 @@ import { readFile } from 'node:fs/promises';
 export async function runLifecycleOperation({ input, load, mongo, db }) {
   const oid = (value) => new mongo.Types.ObjectId(value);
   const teamId = input.teamId;
-  const { MongoTeamMember } = load('packages/service/support/user/team/teamMemberSchema.ts');
+  const teamMembersCollection = db.collection('team_members');
   const member = input.memberId
-    ? await MongoTeamMember.findOne({ _id: input.memberId, teamId }).lean()
+    ? await teamMembersCollection.findOne({ _id: oid(input.memberId), teamId: oid(teamId) })
     : undefined;
   if (input.memberId) assert.ok(member, '成员必须属于本轮团队');
   const { getSystemInstanceConfig } = load(
@@ -80,7 +80,7 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     return { action: input.action, wroteKeys, rolledBack: true, before, after: await snapshot() };
   }
   if (input.action === 'sync') {
-    const teamMembers = await MongoTeamMember.find({ teamId }).lean();
+    const teamMembers = await teamMembersCollection.find({ teamId: oid(teamId) }).toArray();
     const users = await db
       .collection('users')
       .find({ _id: { $in: teamMembers.map((row) => oid(row.userId)) } })
@@ -98,7 +98,7 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
   }
   if (input.action === 'cancel') {
     assert.ok(member);
-    const memberships = await MongoTeamMember.find({ userId: member.userId }).lean();
+    const memberships = await teamMembersCollection.find({ userId: member.userId }).toArray();
     assert.ok(
       memberships.every((row) => String(row.teamId) === teamId),
       '注销服务不能涉及清单外团队'
@@ -163,11 +163,11 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
   }
   if (input.action === 'race-owner-leave') {
     const app = await db.collection('apps').findOne({ _id: oid(input.appId), teamId: oid(teamId) });
-    const receiver = await MongoTeamMember.findOne({
-      _id: input.newOwnerId,
-      teamId,
+    const receiver = await teamMembersCollection.findOne({
+      _id: oid(input.newOwnerId),
+      teamId: oid(teamId),
       status: 'active'
-    }).lean();
+    });
     assert.ok(member && app && receiver);
     const remove = () => controller.removeUserFromTeam({ teamId, memberId: input.memberId });
     const transfer = () =>

@@ -81,10 +81,12 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
   const commonField =
     'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg';
   const fieldMap = {
-    [GetChatTypeEnum.normal]: `${commonField} ${loadCustomFeedbacks ? 'customFeedbacks' : ''}`,
+    [GetChatTypeEnum.normal]: loadCustomFeedbacks
+      ? (`${commonField} customFeedbacks` as const)
+      : commonField,
     [GetChatTypeEnum.outLink]: commonField,
     [GetChatTypeEnum.home]: commonField
-  };
+  } as const;
 
   const {
     total,

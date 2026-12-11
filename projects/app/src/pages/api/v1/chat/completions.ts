@@ -37,7 +37,8 @@ import {
   finalizeChatStreamResponse
 } from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { pushResult2Remote, addOutLinkUsage } from '@fastgpt/service/support/outLink/tools';
@@ -52,7 +53,6 @@ import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { type AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -269,10 +269,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         limit,
         field: `obj value memories nodeOutputs`
       }),
-      MongoChat.findOne(
-        { ...buildChatSourceQuery(chatSource), chatId },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
     ]);
 
     // Get store variables(Api variable precedence)
@@ -693,10 +693,13 @@ const authShareChat = async ({
   }
 
   // get chat
-  const chat = await MongoChat.findOne({
-    ...buildChatSourceQuery({ sourceType: ChatSourceTypeEnum.app, sourceId: String(appId) }),
-    chatId
-  }).lean();
+  const chat = chatId
+    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: String(appId),
+        chatId
+      })
+    : null;
   if (chat) {
     assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
     if (chat.outLinkUid !== uid) {

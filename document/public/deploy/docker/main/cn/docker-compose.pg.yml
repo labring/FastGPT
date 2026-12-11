@@ -52,7 +52,7 @@ x-vec-config: &x-vec-config
 
 services:
   fastgpt-vector:
-    image: docker.m.daocloud.io/pgvector/pgvector:0.8.7-pg18
+    image: ghcr.dockerproxy.net/labring/fastgpt-pg:0.8.7-pg18
     container_name: fastgpt-pg
     restart: always
     networks:

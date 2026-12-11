@@ -3,16 +3,9 @@ import z from 'zod';
 import { BoolSchema, IntSchema } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { isHttpUrl } from '@fastgpt/global/common/string/url';
+import { StorageVendorSchema } from '@fastgpt/global/common/system/config/schemas/storage';
+import { LogLevelSchema, StorageCosProtocolSchema } from '@fastgpt/global/common/system/env';
 
-const LogLevelSchema = strictEnum(['trace', 'debug', 'info', 'warning', 'error', 'fatal'], {
-  reason: '启动期日志级别环境变量强校验，配置错误需立即失败'
-});
-const StorageVendorSchema = strictEnum(['minio', 'aws-s3', 'r2', 'cos', 'oss'], {
-  reason: '启动期对象存储供应商环境变量强校验，配置错误需立即失败'
-});
-const StorageCosProtocolSchema = strictEnum(['https:', 'http:'], {
-  reason: '启动期 COS 协议环境变量强校验，配置错误需立即失败'
-});
 // 将仅包含空白字符的令牌环境变量归一为 undefined，确保 AUTH_TOKEN / COMMUNITY_AUTH_TOKEN 严格 fail-closed。
 const OptionalTokenSchema = z
   .string()

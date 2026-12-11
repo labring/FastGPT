@@ -1,4 +1,5 @@
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -665,6 +666,27 @@ describe('presignChatFilePostUrl', () => {
       })
     ).rejects.toBe(S3ErrEnum.fileUploadDisabled);
 
+    expect(mocks.createUploadChatFileURL).not.toHaveBeenCalled();
+  });
+
+  it('rejects when authChatTargetCrud returns undefined uid', async () => {
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      teamId: 'team-id',
+      uid: undefined
+    });
+
+    await expect(
+      callHandler({
+        filename,
+        contentType: 'image/png',
+        appId,
+        chatId
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    expect(mocks.findAppById).not.toHaveBeenCalled();
     expect(mocks.createUploadChatFileURL).not.toHaveBeenCalled();
   });
 });

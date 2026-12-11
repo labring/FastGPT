@@ -8,6 +8,18 @@ import {
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { addDays } from 'date-fns';
 
 const mockGetToolFilePrefix = vi.hoisted(() => vi.fn());
@@ -653,5 +665,67 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(isDebugInvokeToolId('systemTool-kbSearch')).toBe(false);
     expect(isDebugInvokeToolId(' debug:tmbId:123 ')).toBe(true);
     expect(isDebugInvokeToolId('debug-local-tool')).toBe(true);
+  });
+});
+
+describe('InvokeProcessor.handleGetUserInfo', () => {
+  it('按窄投影返回插件用户所属部门，不被历史记录的 path: null 静默丢弃', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: `invoke-userinfo-${Date.now()}`,
+        password: 'password',
+        status: UserStatusEnum.active
+      }
+    });
+    const team = await MongoTeam.create({
+      name: 'Invoke UserInfo Team',
+      ownerId: user._id
+    });
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Invoke Member',
+        nameSortKey: buildTeamMemberNameSortKey('Invoke Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    const legacyOrgId = new Types.ObjectId();
+    await connectionMongo.connection.collection('team_orgs').insertOne({
+      _id: legacyOrgId,
+      teamId: team._id,
+      pathId: 'legacy-dept-path',
+      path: null,
+      name: 'Legacy Dept'
+    });
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(team._id),
+          orgId: legacyOrgId.toHexString(),
+          tmbId: String(member._id)
+        }
+      ]
+    });
+
+    const processor = new InvokeProcessor({
+      appId: String(new Types.ObjectId()),
+      chatId: String(new Types.ObjectId()),
+      uId: String(user._id),
+      teamId: String(team._id),
+      tmbId: String(member._id),
+      permissions: [PluginPermissionEnum['userInfo:read']]
+    });
+
+    const userInfo = await processor.handleGetUserInfo();
+    expect(userInfo.orgs).toEqual([
+      {
+        name: 'Legacy Dept',
+        pathId: 'legacy-dept-path'
+      }
+    ]);
+    expect(userInfo.groups).toEqual([{ name: 'Invoke UserInfo Team' }]);
   });
 });

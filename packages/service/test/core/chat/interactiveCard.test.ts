@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -8,6 +9,8 @@ import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/templa
 import {
   buildClientInteractiveCardFromInterrupt,
   normalizeChatItemsInteractive,
+  normalizeCompleteProjectedChatItems,
+  parseHistoricalCompleteChatItem,
   reconcilePendingInteractiveCards,
   toClientInteractiveCard
 } from '@fastgpt/service/core/chat/interactiveCard';
@@ -343,5 +346,250 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(
       tailActive[0].obj === ChatRoleEnum.AI && tailActive[0].value[0].interactive?.status
     ).toBe('pending');
+  });
+
+  it('preserves sparse projected keys and feedback three-state at read boundary, and narrows complete messages via Zod schemas', () => {
+    const projectedRows: ChatItemProjectedDTO[] = [
+      {
+        _id: '65ab7007462ada7dbb899901',
+        dataId: 'h-fb',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'hi' } }],
+        userGoodFeedback: 'good-on-human'
+      },
+      {
+        _id: '65ab7007462ada7dbb899902',
+        dataId: 'ai-obj-only',
+        obj: ChatRoleEnum.AI
+      },
+      {
+        _id: '65ab7007462ada7dbb899903',
+        dataId: 'ai-full',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+            }
+          }
+        ]
+      }
+    ];
+
+    const normalized = normalizeChatItemsInteractive({ histories: projectedRows });
+    expect(normalized[0].userGoodFeedback).toBe('good-on-human');
+    expect(Object.hasOwn(normalized[1], 'value')).toBe(false);
+    expect(normalized[1].value).toBeUndefined();
+    expect(normalized[2].value?.[0]).toMatchObject({
+      interactive: {
+        type: 'userSelect',
+        status: 'expired'
+      }
+    });
+
+    const parsedHuman = parseHistoricalCompleteChatItem(normalized[0]);
+    expect(parsedHuman).toMatchObject({ userGoodFeedback: 'good-on-human' });
+    expect(() => parseHistoricalCompleteChatItem(normalized[1])).toThrow(
+      /missing required normalized fields/
+    );
+    expect(() =>
+      parseHistoricalCompleteChatItem({
+        _id: '65ab7007462ada7dbb899904',
+        dataId: 'missing-obj',
+        value: [{ text: { content: 'orphan' } }]
+      })
+    ).toThrow(/missing required normalized fields/);
+
+    const legacyMixedValueRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899905',
+      dataId: 'ai-legacy-corrupted-entry',
+      obj: ChatRoleEnum.AI,
+      value: [
+        'corrupted-string-entry',
+        null,
+        {
+          interactive: {
+            type: 'userSelect',
+            params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    };
+
+    // 未经归一化的原始字符串、null 及旧格式嵌套 interactive 不得跳过读边界归一化直过 parseHistoricalCompleteChatItem。
+    for (const unnormalizedRow of [
+      legacyMixedValueRow,
+      {
+        _id: '65ab7007462ada7dbb899906',
+        obj: ChatRoleEnum.AI,
+        value: ['corrupted-string-entry']
+      },
+      {
+        _id: '65ab7007462ada7dbb899907',
+        obj: ChatRoleEnum.AI,
+        value: [null]
+      },
+      {
+        _id: '65ab7007462ada7dbb899908',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'childrenInteractive',
+              params: {
+                childrenResponse: {
+                  type: 'userSelect',
+                  params: { description: 'pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ] satisfies ChatItemProjectedDTO[]) {
+      expect(() => parseHistoricalCompleteChatItem(unnormalizedRow)).toThrow(
+        /missing required normalized fields/
+      );
+    }
+
+    const [normalizedLegacyMixed] = normalizeChatItemsInteractive({
+      histories: [legacyMixedValueRow]
+    });
+    const parsedLegacyMixed = parseHistoricalCompleteChatItem(normalizedLegacyMixed);
+    expect(parsedLegacyMixed.value[0]).toEqual(
+      Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-string-entry')
+    );
+    expect(parsedLegacyMixed.value[1]).toEqual({});
+    expect(parsedLegacyMixed.value[2]).toMatchObject({
+      interactive: {
+        type: 'userSelect',
+        status: 'expired'
+      }
+    });
+
+    const combinedComplete = normalizeCompleteProjectedChatItems({
+      histories: [projectedRows[0], legacyMixedValueRow]
+    });
+    expect(combinedComplete).toHaveLength(2);
+    expect(combinedComplete[0]).toMatchObject({ userGoodFeedback: 'good-on-human' });
+    expect(combinedComplete[1].value[0]).toEqual(
+      Object.assign<Record<string, unknown>, unknown>({}, 'corrupted-string-entry')
+    );
+    expect(combinedComplete[1].value[1]).toEqual({});
+    expect(() => normalizeCompleteProjectedChatItems({ histories: [projectedRows[1]] })).toThrow();
+
+    // 1. 合法持久化的 null 反馈三态：历史完整读边界统一保留 null 与 responseData: null。
+    const nullFeedbackRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899909',
+      dataId: 'ai-null-feedback',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'feedback cleared' } }],
+      responseData: null,
+      userGoodFeedback: null,
+      userBadFeedback: null
+    };
+
+    const persistedNullFeedback = parseHistoricalCompleteChatItem(nullFeedbackRow);
+    if (persistedNullFeedback.obj !== ChatRoleEnum.AI) {
+      throw new Error('Expected AI historical item');
+    }
+    expect(persistedNullFeedback.userGoodFeedback).toBeNull();
+    expect(persistedNullFeedback.userBadFeedback).toBeNull();
+    expect(persistedNullFeedback.responseData).toBeNull();
+
+    const [normalizedNullFeedback] = normalizeCompleteProjectedChatItems({
+      histories: [nullFeedbackRow]
+    });
+    if (normalizedNullFeedback.obj !== ChatRoleEnum.AI) {
+      throw new Error('Expected AI normalized item');
+    }
+    expect(normalizedNullFeedback.userGoodFeedback).toBeNull();
+    expect(normalizedNullFeedback.userBadFeedback).toBeNull();
+    expect(normalizedNullFeedback.responseData).toBeNull();
+
+    // 2. 兼容跨版本未知 Human.file.type（降级为 unknown 并保留文件名与 URL/key），以及缺失 url 的私有附件与稀疏 tool。
+    const unknownFileWithUrlRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899913',
+      dataId: 'human-future-file-url',
+      obj: ChatRoleEnum.Human,
+      value: [
+        {
+          type: 'file',
+          file: {
+            type: 'future_file',
+            name: 'archive.bin',
+            url: 'https://example.com/archive.bin'
+          }
+        }
+      ]
+    };
+    const parsedUnknownWithUrl = parseHistoricalCompleteChatItem(unknownFileWithUrlRow);
+    expect(parsedUnknownWithUrl.value[0]).toEqual({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'archive.bin',
+        url: 'https://example.com/archive.bin'
+      }
+    });
+    const [normalizedUnknownWithUrl] = normalizeCompleteProjectedChatItems({
+      histories: [unknownFileWithUrlRow]
+    });
+    expect(normalizedUnknownWithUrl.value[0]).toEqual({
+      type: 'file',
+      file: {
+        type: ChatFileTypeEnum.unknown,
+        name: 'archive.bin',
+        url: 'https://example.com/archive.bin'
+      }
+    });
+
+    const legacyCompatibleHuman = parseHistoricalCompleteChatItem({
+      _id: '65ab7007462ada7dbb899911',
+      dataId: 'human-file-no-url',
+      obj: ChatRoleEnum.Human,
+      value: [
+        {
+          type: 'file',
+          file: { type: 'future_file', key: 'chat/files/spec.bin', name: 'spec.bin' }
+        }
+      ]
+    });
+    if (legacyCompatibleHuman.obj !== ChatRoleEnum.Human) {
+      throw new Error('Expected Human historical item');
+    }
+    const inferredUrl: string | null | undefined = legacyCompatibleHuman.value[0]?.file?.url;
+    expect(inferredUrl).toBeUndefined();
+    expect(legacyCompatibleHuman.value[0]).toEqual({
+      type: 'file',
+      file: { type: ChatFileTypeEnum.unknown, key: 'chat/files/spec.bin', name: 'spec.bin' }
+    });
+
+    const legacyToolAi = parseHistoricalCompleteChatItem({
+      _id: '65ab7007462ada7dbb899912',
+      dataId: 'ai-legacy-tool',
+      obj: ChatRoleEnum.AI,
+      value: [{ tool: { id: 'tool-1', hideDetails: true } }],
+      responseData: null
+    });
+    expect(legacyToolAi.value[0]).toEqual({ tool: { id: 'tool-1', hideDetails: true } });
+
+    // 3. 历史消费边界遇到坏子字段（如 text.content: 12）时按降级剥离并保留同条/同行合法字段，不抛 500 阻断读取。
+    const invalidInnerFieldRow: ChatItemProjectedDTO = {
+      _id: '65ab7007462ada7dbb899910',
+      dataId: 'ai-invalid-text-content',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 12 } }, { text: { content: 'Valid sibling text' } }]
+    };
+    const degradedParsed = parseHistoricalCompleteChatItem(invalidInnerFieldRow);
+    expect(degradedParsed.value[0]).toEqual({});
+    expect(degradedParsed.value[1]).toEqual({ text: { content: 'Valid sibling text' } });
+
+    const degradedComplete = normalizeCompleteProjectedChatItems({
+      histories: [invalidInnerFieldRow]
+    });
+    expect(degradedComplete[0].value[0]).toEqual({});
+    expect(degradedComplete[0].value[1]).toEqual({ text: { content: 'Valid sibling text' } });
   });
 });

@@ -9,13 +9,13 @@ Volume archiving or directory copying applies to deployments with writes stopped
 
 Record application and database versions, the actual Compose configuration, environment variables, and persistent mounts. Inspect configuration with `docker compose config`; its output can contain credentials and must be stored securely.
 
-| Data | What to verify |
-| --- | --- |
-| MongoDB | Applications, conversations, knowledge collections, chunks, permissions, and other records; actual mounts or database backup locations |
-| Vector backend | The selected PG, Milvus, or other backend and all its persistent data |
-| Object storage | Files, parsed text, and other objects in public/private buckets; use the applicable self-hosted or managed backup procedure |
-| Other dependencies | Persistent data and restoration requirements for Redis, AI Proxy, and other enabled services |
-| Configuration and credentials | Compose configuration, secrets, model channels, storage buckets, and endpoint settings |
+| Data                          | What to verify                                                                                                                         |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| MongoDB                       | Applications, conversations, knowledge collections, chunks, permissions, and other records; actual mounts or database backup locations |
+| Vector backend                | The selected PG, Milvus, or other backend and all its persistent data                                                                  |
+| Object storage                | Files, parsed text, and other objects in public/private buckets; use the applicable self-hosted or managed backup procedure            |
+| Other dependencies            | Persistent data and restoration requirements for Redis, AI Proxy, and other enabled services                                           |
+| Configuration and credentials | Compose configuration, secrets, model channels, storage buckets, and endpoint settings                                                 |
 
 ## 2. Stop services
 
@@ -33,11 +33,11 @@ Current official Docker Compose templates store persistent data in named volumes
 
 ```bash
 # Export a named volume on the source host (repeat for each active volume)
-docker run --rm -v fastgpt-mongo:/data:ro -v "$PWD":/backup alpine tar czf /backup/fastgpt-mongo.tar.gz -C /data .
+docker run --rm -v fastgpt-mongo:/data:ro -v "$PWD":/backup public.ecr.aws/docker/library/alpine tar czf /backup/fastgpt-mongo.tar.gz -C /data .
 
 # Restore into the named volume on the target host
 docker volume create fastgpt-mongo
-docker run --rm -v fastgpt-mongo:/data -v "$PWD":/backup alpine tar xzf /backup/fastgpt-mongo.tar.gz -C /data
+docker run --rm -v fastgpt-mongo:/data -v "$PWD":/backup public.ecr.aws/docker/library/alpine tar xzf /backup/fastgpt-mongo.tar.gz -C /data
 ```
 
 For older templates or custom bind-mounted host directories (such as `pg/data` and `mongo/data`), copy all mounted directories according to your configuration inventory while preserving file ownership, permissions, and directory layout (`cp -a` or `rsync -a`). Use the vendor's backup and restoration tools for managed databases and external object storage.

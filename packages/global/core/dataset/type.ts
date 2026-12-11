@@ -32,6 +32,7 @@ import z from 'zod';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { PermissionSchema } from '../../support/permission/controller';
 import { IntSchema, NumSchema } from '../../common/zod';
+import { strictEnum } from '../../common/zod/enum';
 import { LOGO_ICON } from '../../common/system/constants';
 
 /* ===== Tag Type ===== */
@@ -243,12 +244,17 @@ export const DatasetCollectionTrainingStatusSchema = z.enum([
 ]);
 export type DatasetCollectionTrainingStatus = z.infer<typeof DatasetCollectionTrainingStatusSchema>;
 
+export const DatasetCollectionParseStatusSchema = strictEnum(['active', 'error'], {
+  reason: '文档解析状态决定解析队列执行与失败重试状态机，不可静默降级'
+});
+export type DatasetCollectionParseStatus = z.infer<typeof DatasetCollectionParseStatusSchema>;
+
 /** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
   status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
   parse: z
-    .object({ status: z.enum(['active', 'error']), errorMsg: z.string().optional() })
+    .object({ status: DatasetCollectionParseStatusSchema, errorMsg: z.string().optional() })
     .optional(),
   usageId: ObjectIdSchema,
   runId: z.string().optional(),

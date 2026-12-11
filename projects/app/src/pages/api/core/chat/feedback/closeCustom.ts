@@ -1,9 +1,12 @@
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -11,7 +14,6 @@ import {
   CloseCustomFeedbackResponseSchema,
   type CloseCustomFeedbackResponseType
 } from '@fastgpt/global/openapi/core/chat/feedback/api';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 
 async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackResponseType> {
   const { customUid, authProxy, sourceType, sourceId, chatId, dataId, index, outLinkAuthData } =
@@ -32,23 +34,19 @@ async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackRespons
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
-  const chatSourceQuery = buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId });
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   await mongoSessionRun(async (session) => {
-    // 同一轮 Human/AI 共用 dataId，两个写入都必须限定 AI，避免命中用户消息。
-    // Remove custom feedback at index
-    await MongoChatItem.findOneAndUpdate(
-      { ...chatSourceQuery, chatId, dataId, obj: ChatRoleEnum.AI },
-      { $unset: { [`customFeedbacks.${index}`]: 1 } },
-      { session }
-    );
-
-    // Remove null values from array
-    await MongoChatItem.updateOne(
-      { ...chatSourceQuery, chatId, dataId, obj: ChatRoleEnum.AI },
-      { $pull: { customFeedbacks: null } },
-      { session }
-    );
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    // 同一轮 Human/AI 共用 dataId，由仓储方法固定限定 AI 并单次原子移除目标下标元素及空洞。
+    await chatItemRepo.removeCustomFeedbackAtIndex({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      dataId,
+      index,
+      tx
+    });
 
     // Update ChatLog feedback statistics
     await updateChatFeedbackCount({

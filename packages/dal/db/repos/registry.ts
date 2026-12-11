@@ -12,14 +12,18 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
+import { chatMongoCollection } from './chat/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
+import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
+import { datasetDataMongoCollection } from './datasetData/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -36,6 +40,8 @@ import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
+import { orgMongoCollection } from './org/mongo/schema';
+import { orgMemberMongoCollection } from './orgMember/mongo/schema';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
@@ -52,6 +58,7 @@ import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { teamMemberMongoCollection } from './teamMember/mongo/schema';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -60,6 +67,7 @@ import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
+import { userMongoCollection } from './user/mongo/schema';
 import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
@@ -76,14 +84,18 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appTemplateMongoCollection,
   appTemplateTypeMongoCollection,
   appVersionMongoCollection,
+  chatMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
+  chatItemMongoCollection,
   chatItemResponseMongoCollection,
   chatSettingMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
+  datasetCollectionMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
+  datasetDataMongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,
@@ -100,6 +112,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   openApiTagMongoCollection,
   opsPerfBucketMongoCollection,
   opsPerfEventMongoCollection,
+  orgMongoCollection,
+  orgMemberMongoCollection,
   outLinkMongoCollection,
   pluginToolSecretMongoCollection,
   resourcePermissionMongoCollection,
@@ -116,6 +130,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   teamAuditMongoCollection,
   teamDiscountCouponMongoCollection,
   teamInstalledPluginMongoCollection,
+  teamMemberMongoCollection,
   teamSubCouponMongoCollection,
   teamSubscriptionMongoCollection,
   timerLockMongoCollection,
@@ -124,6 +139,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   ttsBufferMongoCollection,
   usageMongoCollection,
   usageItemMongoCollection,
+  userMongoCollection,
   workflowCheckpointMongoCollection
 ];
 

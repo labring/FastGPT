@@ -6,13 +6,14 @@ import toolListHandler from '@/pages/api/support/mcp/server/toolList';
 import updateHandler from '@/pages/api/support/mcp/update';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -401,7 +402,12 @@ describe('support/mcp publish management', () => {
     });
     lock.beforeCreate = async () => {
       await MongoApp.updateOne({ _id: app._id }, { $set: { tmbId: owner.tmbId } });
-      await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { status: 'leave' } });
+      await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+        id: member.tmbId,
+        userId: member.userId,
+        status: TeamMemberStatusEnum.leave,
+        updateTime: new Date()
+      });
     };
 
     const result = await Call(createHandler, {

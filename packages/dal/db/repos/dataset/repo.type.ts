@@ -1,10 +1,11 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { BoolSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
-  ApiDatasetServerPatchSchema,
   APIFileServerSchema,
+  ApiDatasetServerPatchSchema,
   DingtalkServerSchema,
   FeishuServerSchema,
   YuqueServerSchema
@@ -25,7 +26,7 @@ import {
   DatasetVectorIndexStateSchema,
   type DatasetVectorData
 } from '@fastgpt/global/core/dataset/vectorData/type';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 知识库类型严格枚举（决定目录树、权限继承与同步分发路径，不可静默降级）。 */
@@ -45,11 +46,81 @@ export const DatasetVectorIndexStateStrictSchema = strictEnum(DatasetVectorIndex
 });
 export type DatasetVectorIndexState = NonNullable<DatasetVectorData['pgIndex']>;
 
+/**
+ * 清理存量普通对象中的 `null`/`undefined` 属性（非普通对象归约为 `undefined`，干净对象零浅拷贝）：
+ * 用于在不复制共享 Schema 字段定义的前提下，让读边界仅执行单次共享 Schema 解析并兼容旧 `null` 可选子字段。
+ */
+const stripNullishObjectEntries = (value: unknown): unknown => {
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  let stripped: Record<string, unknown> | undefined;
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === null || entry === undefined) {
+      if (!stripped) {
+        stripped = {};
+        for (const [prevKey, prevEntry] of Object.entries(value)) {
+          if (prevKey === key) break;
+          stripped[prevKey] = prevEntry;
+        }
+      }
+    } else if (stripped) {
+      stripped[key] = entry;
+    }
+  }
+  return stripped ?? value;
+};
+
+/**
+ * 兼容旧版无类型 Mongoose `Object` 存量文档中的半截/空对象子配置（单次解析）：
+ * - `null`/`undefined`/非对象直接归约为 `undefined`；
+ * - 剔除存量 `null` 可选子字段后交由现行共享 Schema 单次校验（继承全部必填字段与归一化规则）；
+ * - 缺失必填字段或类型损坏的历史子对象降级为 `undefined`，避免阻断整条知识库读取。
+ */
+const tolerantLegacyObjectField = <TSchema extends z.ZodTypeAny>(schema: TSchema) =>
+  z.preprocess(stripNullishObjectEntries, schema.optional()).catch(undefined);
+
 /** 网站知识库配置读模型。 */
 const DatasetWebsiteConfigReadSchema = z.object({
   url: z.string(),
   selector: nullishToDefault(z.string(), 'body')
 });
+
+/**
+ * 知识库外部来源配置读模型（宽出严进）：
+ * - 直接从 `ApiDatasetServerPatchSchema` 与四个现行 Provider Schema 派生，保持单一契约来源与单次解析；
+ * - 顶层非对象脏值（如字符串/数组）仍触发 Fail-Fast `DbRecordCorruptedError`；
+ * - 对象形态下兼容旧无类型 `Object` 存量文档中的 `null` 子字段、遗留半截子配置对象，以及目录上的脏 `permissionSync` 字段以便清除。
+ */
+const DatasetApiDatasetServerReadSchema = ApiDatasetServerPatchSchema.extend({
+  apiServer: tolerantLegacyObjectField(APIFileServerSchema),
+  feishuServer: tolerantLegacyObjectField(FeishuServerSchema),
+  yuqueServer: tolerantLegacyObjectField(YuqueServerSchema),
+  dingtalkServer: tolerantLegacyObjectField(DingtalkServerSchema),
+  permissionSync: optionalNullToUndefined(BoolSchema)
+}).transform((value) => omitUndefinedFields(value));
+
+/**
+ * 跨树权限同步与离职交接锁库专用的外部托管标志窄读契约：
+ * 仅提取 `permissionSync` 布尔标志，隔离目录或存量脏记录上无关的非对象 `apiDatasetServer` 与子配置，
+ * 避免祖先 ACL 修改或成员交接在业务剪枝前因无关字段异常整体回滚。
+ */
+const DatasetPermissionSyncFlagServerReadSchema = z
+  .unknown()
+  .optional()
+  .transform((value): { permissionSync: boolean } | undefined => {
+    if (!isPlainRecord(value)) {
+      return undefined;
+    }
+    const parsed = BoolSchema.safeParse(value.permissionSync);
+    return parsed.success ? { permissionSync: parsed.data } : undefined;
+  });
+
+/** 展示用字符串容错归一化（历史缺失或非字符串降级为 `undefined`，避免阻断审计补查或离职交接）。 */
+const optionalAuditDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
 
 /** 分块配置读模型（兼容历史缺省/未知枚举与空值，不因旧脏值阻断读取）。 */
 const DatasetChunkSettingsReadSchema = z.object({
@@ -114,22 +185,22 @@ export const DatasetReadSchema = z.object({
   agentModelId: optionalNullToUndefined(z.string()),
   vlmModel: optionalNullToUndefined(z.string()),
   vlmModelId: optionalNullToUndefined(z.string()),
-  websiteConfig: optionalNullToUndefined(DatasetWebsiteConfigReadSchema),
+  websiteConfig: tolerantLegacyObjectField(DatasetWebsiteConfigReadSchema),
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
   sangforFileParseConfig: optionalNullToUndefined(DatasetSangforFileParseConfigReadSchema),
   inheritPermission: nullishToDefault(z.boolean(), true),
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
-  apiDatasetServer: optionalNullToUndefined(ApiDatasetServerPatchSchema),
+  apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
   deleteTime: PersistedDateSchema.nullish(),
   autoSync: optionalNullToUndefined(z.boolean()),
   syncAll: optionalNullToUndefined(z.boolean()),
   externalReadUrl: optionalNullToUndefined(z.string()),
   defaultPermission: optionalNullToUndefined(z.number()),
-  apiServer: optionalNullToUndefined(APIFileServerSchema),
-  feishuServer: optionalNullToUndefined(FeishuServerSchema),
-  yuqueServer: optionalNullToUndefined(YuqueServerSchema),
-  dingtalkServer: optionalNullToUndefined(DingtalkServerSchema)
+  apiServer: tolerantLegacyObjectField(APIFileServerSchema),
+  feishuServer: tolerantLegacyObjectField(FeishuServerSchema),
+  yuqueServer: tolerantLegacyObjectField(YuqueServerSchema),
+  dingtalkServer: tolerantLegacyObjectField(DingtalkServerSchema)
 });
 export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
 
@@ -312,12 +383,13 @@ export type DatasetSubtreeNodeViewMap = {
 };
 export type DatasetSubtreeNodeView = keyof DatasetSubtreeNodeViewMap;
 
-/** 成员离职知识库交接窄 Read Schema。 */
+/** 成员离职知识库交接窄 Read Schema（资源身份/类型/删除态严格校验，通知展示名兼容历史缺失或非字符串）。 */
 export const DatasetTransferItemReadSchema = DatasetReadSchema.pick({
   _id: true,
-  name: true,
   type: true,
   deleteTime: true
+}).extend({
+  name: optionalAuditDisplayStringSchema.transform((value): string => value ?? '')
 });
 export type DatasetTransferItemDTO = z.infer<typeof DatasetTransferItemReadSchema>;
 
@@ -345,21 +417,23 @@ export const DatasetPermissionSyncTargetReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetPermissionSyncTargetDTO = z.infer<typeof DatasetPermissionSyncTargetReadSchema>;
 
-/** 成员离职交接与锁库所需的集合权限元信息窄 Read Schema（仅投影 `_id`/`collectionPermissionEnabled`/`apiDatasetServer`）。 */
+/** 成员离职交接与锁库所需的集合权限元信息窄 Read Schema（仅消费托管标志，隔离无关外部配置脏字段）。 */
 export const DatasetCollectionPermissionMetaReadSchema = DatasetReadSchema.pick({
   _id: true,
-  collectionPermissionEnabled: true,
-  apiDatasetServer: true
+  collectionPermissionEnabled: true
+}).extend({
+  apiDatasetServer: DatasetPermissionSyncFlagServerReadSchema
 });
 export type DatasetCollectionPermissionMetaDTO = z.infer<
   typeof DatasetCollectionPermissionMetaReadSchema
 >;
 
-/** 跨树同步根节点判定所需的类型与托管配置窄 Read Schema（仅投影 `_id`/`type`/`apiDatasetServer`）。 */
+/** 跨树同步根节点判定所需的类型与托管标志窄 Read Schema（仅消费托管标志，隔离目录上无关外部配置脏字段）。 */
 export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
   _id: true,
-  type: true,
-  apiDatasetServer: true
+  type: true
+}).extend({
+  apiDatasetServer: DatasetPermissionSyncFlagServerReadSchema
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
@@ -372,14 +446,15 @@ export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpdateLockReadSchema>;
 
-/** 跨树权限同步按层展开子节点专用的窄 Read Schema（仅投影子节点 BFS 消费的 6 个字段）。 */
+/** 跨树权限同步按层展开子节点专用的窄 Read Schema（仅消费托管标志，避免目录残留非对象 `apiDatasetServer` 阻断 ACL 级联）。 */
 export const DatasetCollectionPermissionStateReadSchema = DatasetReadSchema.pick({
   _id: true,
   parentId: true,
   type: true,
   inheritPermission: true,
-  collectionPermissionEnabled: true,
-  apiDatasetServer: true
+  collectionPermissionEnabled: true
+}).extend({
+  apiDatasetServer: DatasetPermissionSyncFlagServerReadSchema
 });
 export type DatasetCollectionPermissionStateDTO = z.infer<
   typeof DatasetCollectionPermissionStateReadSchema
@@ -427,11 +502,6 @@ export const DatasetVectorDataRowReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetVectorDataRowDTO = z.infer<typeof DatasetVectorDataRowReadSchema>;
 
-const optionalAuditDisplayStringSchema = z
-  .unknown()
-  .optional()
-  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
-
 const auditDisplayDeleteTimeSchema = z
   .unknown()
   .optional()
@@ -460,21 +530,6 @@ export const DatasetAuditDisplayReadSchema = z.object({
   deleteTime: auditDisplayDeleteTimeSchema
 });
 export type DatasetAuditDisplayDTO = z.infer<typeof DatasetAuditDisplayReadSchema>;
-
-/**
- * 向量局部索引初始化迁移行窄 Read Schema：
- * 保留缺失或非法的历史 `teamId` 原始字符串，交由迁移任务显式校验并报错，避免被静默过滤。
- */
-export const DatasetVectorIndexMigrationRowReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: z
-    .unknown()
-    .optional()
-    .transform((value) => (value === null || value === undefined ? undefined : String(value)))
-});
-export type DatasetVectorIndexMigrationRowDTO = z.infer<
-  typeof DatasetVectorIndexMigrationRowReadSchema
->;
 
 /**
  * 模型引用字段的数据库无关 CAS 预期态，用于在不泄露底层驱动类型的前提下精确匹配历史异构存储值
@@ -950,19 +1005,6 @@ export type DatasetRepository = {
       checkedAt?: Date;
     } & DbWriteOptions
   ) => Promise<boolean>;
-
-  /** 查询全库最新一条活跃非目录知识库的 `_id`（供向量局部索引迁移确定游标上界）。 */
-  findLatestActiveNonFolderId: (params?: DbReadOptions) => Promise<string | null>;
-
-  /** 统计游标区间 `(afterId, endId]` 内活跃非目录知识库数量。 */
-  countActiveNonFolderInIdRange: (
-    params: { endId: string; afterId?: string | null } & DbReadOptions
-  ) => Promise<number>;
-
-  /** 按 `_id` 升序分批读取游标区间 `(afterId, endId]` 内活跃非目录知识库（保留原始 `teamId` 供迁移校验）。 */
-  listActiveNonFolderMigrationBatch: (
-    params: { endId: string; afterId?: string | null; limit: number } & DbReadOptions
-  ) => Promise<DatasetVectorIndexMigrationRowDTO[]>;
 
   /** 创建知识库或目录，返回完整归一化 DTO。 */
   create: (params: { data: CreateDatasetWriteInput } & DbWriteOptions) => Promise<DatasetDTO>;

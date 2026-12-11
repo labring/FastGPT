@@ -11,9 +11,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   authApiFileImportChanges,
   type ApiFileImportChanges
@@ -55,28 +56,39 @@ const fixture = async () => {
       { repos: [ResourcePermissionRepoToken] }
     );
   await acl(datasetId, WriteRoleVal, PerResourceTypeEnum.dataset);
-  const source = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'restricted',
-    type: DatasetCollectionTypeEnum.folder,
-    inheritPermission: false
+  const [source, target] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'restricted',
+        nameSortKey: buildDatasetCollectionNameSortKey('restricted'),
+        type: DatasetCollectionTypeEnum.folder,
+        inheritPermission: false
+      },
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'target',
+        nameSortKey: buildDatasetCollectionNameSortKey('target'),
+        type: DatasetCollectionTypeEnum.folder
+      }
+    ]
   });
-  const target = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'target',
-    type: DatasetCollectionTypeEnum.folder
-  });
-  const file = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'file',
-    type: DatasetCollectionTypeEnum.apiFile,
-    parentId: source._id
+  const [file] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.apiFile,
+        parentId: source._id
+      }
+    ]
   });
   await acl(String(source._id), 0);
   await acl(String(target._id), ManageRoleVal);
@@ -183,12 +195,17 @@ describe('authApiFileImportChanges', () => {
       }
     });
     await acl(String(foreign._id), WriteRoleVal, PerResourceTypeEnum.dataset);
-    const folder = await MongoDatasetCollection.create({
-      teamId,
-      datasetId: foreign._id,
-      tmbId: owner.tmbId,
-      type: DatasetCollectionTypeEnum.folder,
-      name: 'foreign-folder'
+    const [folder] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          datasetId: String(foreign._id),
+          tmbId: String(owner.tmbId),
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'foreign-folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('foreign-folder')
+        }
+      ]
     });
     await acl(String(folder._id), WriteRoleVal);
     await expect(call({ creationParentIds: [String(folder._id)] })).rejects.toBe(

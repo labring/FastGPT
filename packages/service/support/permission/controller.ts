@@ -15,10 +15,10 @@ import type {
   CollaboratorItemDetailType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
-import { MongoUser } from '../../support/user/schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from './org/orgSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 
 /**
@@ -222,10 +222,16 @@ export const getClbsInfo = async ({
 
   const [tmbInfos, orgInfos, groupInfos] = await Promise.all([
     tmbIds.length > 0
-      ? MongoTeamMember.find({ _id: { $in: tmbIds }, teamId }, '_id name avatar userId').lean()
+      ? injectRepo(TeamMemberRepoToken).listDisplaysWithUserByIds({
+          teamId: String(teamId),
+          ids: tmbIds.map(String)
+        })
       : [],
     orgIds.length > 0
-      ? MongoOrgModel.find({ _id: { $in: orgIds }, teamId }, '_id name avatar').lean()
+      ? injectRepo(OrgRepoToken).listDisplaysByIds({
+          teamId: String(teamId),
+          ids: orgIds.map(String)
+        })
       : [],
     groupIds.length > 0
       ? injectRepo(MemberGroupRepoToken).listDisplaysByIds({ teamId: String(teamId), groupIds })
@@ -237,12 +243,12 @@ export const getClbsInfo = async ({
   );
 
   // userId -> username; batch query avoids N+1
-  const userIds = tmbInfos.map((info) => info.userId).filter(Boolean);
+  const userIds = tmbInfos.map((info) => info.userId).filter((id): id is string => Boolean(id));
   const users =
     showUsername && userIds.length > 0
-      ? await MongoUser.find({ _id: { $in: userIds } }, '_id username').lean()
+      ? await injectRepo(UserRepoToken).listUsernamesByIds({ ids: userIds })
       : [];
-  const userIdToUsername = new Map(users.map((u) => [u._id.toString(), u.username || undefined]));
+  const userIdToUsername = new Map(users.map((u) => [u._id, u.username || undefined]));
 
   return clbs.map((clb) => {
     const info = infoMap.get(getCollaboratorId(clb));

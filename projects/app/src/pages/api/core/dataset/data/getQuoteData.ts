@@ -4,11 +4,12 @@ import {
   resolveOptionalAppApiKeyChatTarget
 } from '@fastgpt/service/core/chat/auth';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { formatDatasetDataValue } from '@fastgpt/service/core/dataset/data/controller';
@@ -55,13 +56,17 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       });
       const resolvedSourceId = authRes.sourceId;
 
-      const datasetData = await MongoDatasetData.findById(dataId).lean();
+      const datasetData = await injectRepo(DatasetDataRepoToken).findQuoteDetailById({
+        id: String(dataId)
+      });
       if (!datasetData) {
         return Promise.reject(new UserError(i18nT('common:data_not_found')));
       }
 
       const [collection] = await Promise.all([
-        MongoDatasetCollection.findById(datasetData.collectionId).lean(),
+        injectRepo(DatasetCollectionRepoToken).findById({
+          id: String(datasetData.collectionId)
+        }),
         authCollectionInChat({
           sourceType,
           sourceId: resolvedSourceId,

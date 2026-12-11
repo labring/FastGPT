@@ -1,82 +1,59 @@
 import { describe, expect, it } from 'vitest';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { getSchemaDeprecatedMongoIndexes } from '@fastgpt/service/common/mongo';
-import { LEGACY_DEPRECATED_MONGO_INDEXES } from '@fastgpt/service/common/mongo/legacyDeprecatedIndexCleanup';
+
+const chatCollection = coreMongoCollections.find((item) => item.name === 'chats');
+if (!chatCollection) {
+  throw new Error('chats collection definition not found in coreMongoCollections');
+}
+const chatSchema = chatCollection.schema;
 
 const hasIndex = (
-  indexes: ReturnType<typeof MongoChat.schema.indexes>,
+  indexes: ReturnType<typeof chatSchema.indexes>,
   keys: Record<string, 1 | -1>,
   options?: Record<string, unknown>
 ) =>
   indexes.some(([indexKeys, indexOptions]) => {
     return (
       JSON.stringify(indexKeys) === JSON.stringify(keys) &&
-      (!options || Object.entries(options).every(([key, value]) => indexOptions?.[key] === value))
+      (!options ||
+        Object.entries(options).every(
+          ([key, value]) =>
+            Boolean(indexOptions) &&
+            Object.getOwnPropertyDescriptor(indexOptions, key)?.value === value
+        ))
     );
   });
 
-const findIndex = (
-  indexes: ReturnType<typeof MongoChat.schema.indexes>,
-  keys: Record<string, 1 | -1>
-) => indexes.find(([indexKeys]) => JSON.stringify(indexKeys) === JSON.stringify(keys));
+const findIndex = (indexes: ReturnType<typeof chatSchema.indexes>, keys: Record<string, 1 | -1>) =>
+  indexes.find(([indexKeys]) => JSON.stringify(indexKeys) === JSON.stringify(keys));
 
 describe('chat schema indexes', () => {
   it('requires sourceType for new chat writes without silently defaulting to app', () => {
-    for (const schema of [MongoChat.schema, MongoChatItem.schema]) {
-      const sourceTypePath = schema.path('sourceType');
+    const sourceTypePath = chatSchema.path('sourceType');
 
-      expect(sourceTypePath?.options.required).toBe(true);
-      expect(sourceTypePath?.options.default).toBeUndefined();
-    }
+    expect(sourceTypePath?.options.required).toBe(true);
+    expect(sourceTypePath?.options.default).toBeUndefined();
   });
 
   it('declares source-aware unique chat identity index', () => {
-    const indexes = MongoChat.schema.indexes();
+    const indexes = chatSchema.indexes();
     const sourceAwareIndex = findIndex(indexes, { sourceType: 1, appId: 1, chatId: 1 });
 
     expect(sourceAwareIndex?.[1]?.unique).toBe(true);
   });
 
   it('declares cursor search index and deprecates the redundant prefix index', () => {
-    expect(hasIndex(MongoChat.schema.indexes(), { appId: 1, updateTime: -1, _id: -1 })).toBe(true);
-    expect(hasIndex(MongoChat.schema.indexes(), { appId: 1, updateTime: -1 })).toBe(false);
+    expect(hasIndex(chatSchema.indexes(), { appId: 1, updateTime: -1, _id: -1 })).toBe(true);
+    expect(hasIndex(chatSchema.indexes(), { appId: 1, updateTime: -1 })).toBe(false);
   });
 
-  it('keeps deprecated share data and its index while moving obsolete chat indexes to explicit cleanup registry', () => {
-    expect(MongoChat.schema.path('shareId')).toBeDefined();
-    expect(
-      hasIndex(MongoChat.schema.indexes(), { shareId: 1, outLinkUid: 1, updateTime: -1 })
-    ).toBe(true);
-    // 零墓碑原则：业务 Schema 不再保留 deprecated: true，历史废弃索引统一收口至显式清理清单。
-    expect(getSchemaDeprecatedMongoIndexes(MongoChat.schema)).toEqual([]);
-    const legacyChatIndexes = LEGACY_DEPRECATED_MONGO_INDEXES.filter(
-      (entry) => entry.collectionName === 'chats'
+  it('keeps deprecated share data and its index while excluding retired chat indexes from schema declarations', () => {
+    expect(chatSchema.path('shareId')).toBeDefined();
+    expect(hasIndex(chatSchema.indexes(), { shareId: 1, outLinkUid: 1, updateTime: -1 })).toBe(
+      true
     );
-    expect(legacyChatIndexes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          datasource: 'main',
-          indexName: 'appId_1_updateTime_-1',
-          key: { appId: 1, updateTime: -1 },
-          options: {}
-        }),
-        expect.objectContaining({
-          datasource: 'main',
-          indexName: 'chatGenerateStatus_1_updateTime_1',
-          key: { chatGenerateStatus: 1, updateTime: 1 },
-          options: { partialFilterExpression: { chatGenerateStatus: 0 } }
-        })
-      ])
-    );
-  });
-
-  it('keeps legacy chat item read and pagination indexes', () => {
-    const indexes = MongoChatItem.schema.indexes();
-
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, dataId: 1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, deleteTime: 1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, _id: -1 })).toBe(true);
-    expect(hasIndex(indexes, { appId: 1, chatId: 1, obj: 1, _id: -1 })).toBe(true);
+    expect(hasIndex(chatSchema.indexes(), { chatGenerateStatus: 1, updateTime: 1 })).toBe(false);
+    expect(getSchemaDeprecatedMongoIndexes(chatSchema)).toEqual([]);
   });
 });

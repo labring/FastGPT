@@ -20,9 +20,9 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
   findResourcePermissionDocs,
   insertResourcePermissionDoc
@@ -93,7 +93,9 @@ const createCollection = async ({
     auth: owner,
     body: { datasetId, name: 'child', type, inheritPermission }
   });
-  const collection = await MongoDatasetCollection.findById(res.data).lean();
+  const collection = res.data
+    ? await injectRepo(DatasetCollectionRepoToken).findById({ id: res.data })
+    : null;
   return { res, collection };
 };
 

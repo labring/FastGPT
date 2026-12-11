@@ -2,7 +2,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { getChangedCollaborators } from '@fastgpt/global/support/permission/utils';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
+import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
 import { getResourceOwnedClbs } from '../controller';
 import { resourcePermissionService } from '../resourcePermissionService';
 import type { ClientSession } from '../../../common/mongo';
@@ -73,7 +73,7 @@ export async function updateCollectionCollaboratorsWithAuth({
       newCollaborators: collaborators,
       resourceType: PerResourceTypeEnum.collection,
       resource: collection,
-      resourceModel: MongoDatasetCollection,
+      resourceTreeAdapter: datasetCollectionResourceTreePermissionAdapter,
       oldCollaborators: oldChildClbs,
       parentCollaborators: parentClbs,
       session

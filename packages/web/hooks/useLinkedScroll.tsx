@@ -20,7 +20,7 @@ export type LinkedScrollPaginationLoading = {
 
 export type LinkedScrollDataProps = BoxProps & {
   children: ReactNode;
-  ScrollContainerRef?: React.RefObject<HTMLDivElement>;
+  ScrollContainerRef?: React.MutableRefObject<HTMLDivElement | null>;
   /** 显式传递分页状态，使 memo 包裹的布局也能更新请求提示。 */
   paginationLoading?: LinkedScrollPaginationLoading;
 };
@@ -75,10 +75,11 @@ export function useLinkedScroll<
     top: null as TData['list'][number] | null,
     bottom: null as TData['list'][number] | null
   });
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLElement | null>>(new Map());
   const previousParamsRef = useRef(params);
   const paramsVersionRef = useRef(0);
+  const initialRequestVersionRef = useRef(0);
   // 滚动事件和布局变化可能在请求状态完成渲染前重复触发，使用 ref 立即锁住同一方向的分页请求。
   const prevLoadingRef = useRef(false);
   const nextLoadingRef = useRef(false);
@@ -146,6 +147,8 @@ export function useLinkedScroll<
 
   const { runAsync: loadInitData, loading: isInitialLoading } = useRequest(
     async ({ scrollWhenFinish, refresh } = { scrollWhenFinish: true, refresh: false }) => {
+      // 缓存定位也会取代在途的窗口请求，前后分页继续按窗口版本校验。
+      const initialRequestVersion = ++initialRequestVersionRef.current;
       // 已经被加载的数据，直接滚动到该位置
       const item = dataList.find((item) => getId(item) === currentId);
       if (item && !refresh) {
@@ -161,7 +164,11 @@ export function useLinkedScroll<
         pageSize,
         ...params
       } as TParams);
-      if (paramsVersion !== paramsVersionRef.current) return;
+      if (
+        initialRequestVersion !== initialRequestVersionRef.current ||
+        paramsVersion !== paramsVersionRef.current
+      )
+        return;
 
       if (refresh) {
         itemRefs.current.clear();
@@ -319,13 +326,10 @@ export function useLinkedScroll<
     const actualContainerRef = ScrollContainerRef || containerRef;
     const scroll = useScroll(actualContainerRef);
 
-    // Merge refs: set both internal and external refs when element mounts
     const setRefs = useCallback(
       (el: HTMLDivElement | null) => {
-        // @ts-ignore - RefObject.current is readonly, but we need to set it
         containerRef.current = el;
         if (ScrollContainerRef) {
-          // @ts-ignore - RefObject.current is readonly, but we need to set it
           ScrollContainerRef.current = el;
         }
       },

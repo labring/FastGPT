@@ -1,7 +1,6 @@
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
 import { serviceEnv } from '../../env';
 import { getStorageExternalEndpoint, getStorageS3CdnEndpoint } from '../s3/config/constants';
-import { logInstanceConfigRead } from '../system/migrationCoverageLog';
 
 const appendHost = ({
   list,
@@ -45,20 +44,6 @@ export const validateFileUrlDomain = (url: string): boolean => {
     const security = getSystemInstanceConfig().security;
     const checkExternalFile = security?.checkExternalFile;
     const fileUrlWhitelist = security?.fileUrlWhitelist;
-    logInstanceConfigRead({
-      callsite: 'runtime.common.security.fileUrlValidator',
-      source: 'instance-config',
-      fields: [
-        {
-          path: 'security.checkExternalFile',
-          value: checkExternalFile
-        },
-        {
-          path: 'security.fileUrlWhitelist',
-          value: fileUrlWhitelist
-        }
-      ]
-    });
 
     // 宽容读取可能保留错误类型；不能把损坏的开关或名单解释为关闭限制。
     if (checkExternalFile === false) return true;

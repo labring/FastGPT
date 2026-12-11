@@ -379,9 +379,7 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'pro/admin/test/core/ai/workflowBuilder/task/storage.test.ts',
   'projects/app/test/api/core/plugin/admin/pkg/upload.test.ts',
   'projects/app/test/integration/resourceHierarchy.local.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261110_migrate_sql_fulltext/quality.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261110_migrate_sql_fulltext/service.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261116_migrate_system_configs/defaultConfig.test.ts',
+  'packages/service/test/common/system/systemInstanceConfig/defaultConfig.test.ts',
   'test/eslint/noRawZodEnum.test.ts',
   'test/testRunner.test.ts',
   'test/scripts/affected.test.ts'

@@ -1,15 +1,21 @@
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { MemberGroupSchemaType } from '@fastgpt/global/support/permission/memberGroup/type';
 import { TeamManagePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
@@ -23,19 +29,24 @@ import type { parseHeaderCertRet } from '@test/mocks/request';
  * indexes while still creating an isolated team/member for each caller.
  */
 export async function getRootUser(): Promise<parseHeaderCertRet> {
-  const rootUser = await (async () => {
-    const existingRoot = await MongoUser.findOne({ username: 'root' });
-    if (existingRoot) return existingRoot;
+  const userRepo = injectRepo(UserRepoToken);
+  const rootUserId = await (async () => {
+    const existingRootId = await userRepo.findIdByUsername({ username: 'root' });
+    if (existingRootId) return existingRootId;
 
     try {
-      return await MongoUser.create({
-        username: 'root',
-        password: '123456'
-      });
+      return (
+        await userRepo.create({
+          data: {
+            username: 'root',
+            password: '123456'
+          }
+        })
+      )._id;
     } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
-        const concurrentRoot = await MongoUser.findOne({ username: 'root' });
-        if (concurrentRoot) return concurrentRoot;
+      if (isDbUniqueConflictError(error)) {
+        const concurrentRootId = await userRepo.findIdByUsername({ username: 'root' });
+        if (concurrentRootId) return concurrentRootId;
       }
 
       throw error;
@@ -44,7 +55,7 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
 
   const team = await MongoTeam.create({
     name: 'test team',
-    ownerId: rootUser._id
+    ownerId: rootUserId
   });
 
   // Initialize free subscription plan for the team
@@ -52,14 +63,16 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
     teamId: String(team._id)
   });
 
-  const tmb = await MongoTeamMember.create({
-    teamId: team._id,
-    userId: rootUser._id,
-    status: 'active'
+  const tmb = await injectRepo(TeamMemberRepoToken).create({
+    data: {
+      teamId: String(team._id),
+      userId: String(rootUserId),
+      status: TeamMemberStatusEnum.active
+    }
   });
 
   return {
-    userId: String(rootUser._id),
+    userId: String(rootUserId),
     apikey: '',
     appId: '',
     authType: AuthUserTypeEnum.token,
@@ -72,9 +85,11 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
 }
 
 export async function getUser(username: string, teamId?: string): Promise<parseHeaderCertRet> {
-  const user = await MongoUser.create({
-    username,
-    password: '123456'
+  const user = await injectRepo(UserRepoToken).create({
+    data: {
+      username,
+      password: '123456'
+    }
   });
 
   const tmb = await (async () => {
@@ -89,12 +104,15 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
         teamId: String(team._id)
       });
 
-      const tmb = await MongoTeamMember.create({
-        name: username,
-        teamId: team._id,
-        userId: user._id,
-        status: 'active',
-        role: 'owner'
+      const tmb = await injectRepo(TeamMemberRepoToken).create({
+        data: {
+          name: username,
+          nameSortKey: buildTeamMemberNameSortKey(username),
+          teamId: String(team._id),
+          userId: String(user._id),
+          status: TeamMemberStatusEnum.active,
+          role: TeamMemberRoleEnum.owner
+        }
       });
 
       await injectRepo(MemberGroupRepoToken).create({
@@ -107,10 +125,12 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
 
       return tmb;
     }
-    return MongoTeamMember.create({
-      teamId,
-      userId: user._id,
-      status: 'active'
+    return injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(teamId),
+        userId: String(user._id),
+        status: TeamMemberStatusEnum.active
+      }
     });
   })();
 
@@ -186,14 +206,14 @@ export async function getFakeOrgs() {
   const pathIds = ['root', 'org1', 'org2', 'org3', 'org4', 'org5'];
   const paths = ['', '/root', '/root', '/root', '/root/org1', '/root/org1/org4'];
   const teamId = (await getFakeUser('Owner')).teamId;
-  return MongoOrgModel.create(
-    pathIds.map((pathId, i) => ({
+  return injectRepo(OrgRepoToken).createMany({
+    items: pathIds.map((pathId, i) => ({
       pathId,
       name: pathId,
       path: paths[i],
       teamId
     }))
-  ) as Promise<OrgSchemaType[]>;
+  }) as Promise<OrgSchemaType[]>;
 }
 
 export async function clean() {
