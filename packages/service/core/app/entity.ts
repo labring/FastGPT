@@ -29,7 +29,7 @@ export const createPublishedAppVersionIfCurrent = async ({
   if (!tx) throw new Error('Publishing an app version requires a MongoDB transaction');
 
   const appRepo = injectRepo(AppRepoToken);
-  const app = await appRepo.findActiveById({ id: appId, teamId, tx });
+  const app = await appRepo.findActivePublishedMetaById({ id: appId, teamId, tx });
   if (!app || app.publishedVersionId !== expectedVersionId) {
     throw new PublishedAppVersionConflictError('Published version changed');
   }
@@ -91,7 +91,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   }
 
   const appRepo = injectRepo(AppRepoToken);
-  const app = await appRepo.findActiveById({ id: appId, teamId, tx });
+  const app = await appRepo.findActivePublishedMetaById({ id: appId, teamId, tx });
   if (!app || app.publishedVersionId !== expectedVersionId) {
     throw new PublishedAppVersionConflictError('Published version changed');
   }

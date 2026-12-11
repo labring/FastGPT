@@ -6,8 +6,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  getAppCreatedTimestamp,
+  resolveAppListParentScope
+} from '@fastgpt/service/core/app/controller';
 import { getInteractiveAppIdSet } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -17,7 +19,6 @@ import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import type { AppListParentScope } from '@fastgpt/dal/db/repos/app/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -26,15 +27,6 @@ import {
   type ListAppBodyType,
   type ListAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
-
-const resolveListParentScope = (parentId: ParentIdType): AppListParentScope => {
-  if (parentId === undefined) return { kind: 'none' };
-  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
-  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
-};
-
-const getEntityCreatedTimestamp = (id: string) =>
-  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);
 
 /*
   获取 APP 列表权限
@@ -111,7 +103,7 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
       types: type ? (Array.isArray(type) ? type : [type]) : undefined,
       excludeHidden: !type,
       tmbIds,
-      parentScope: searchKey ? { kind: 'none' } : resolveListParentScope(parentId),
+      parentScope: searchKey ? { kind: 'none' } : resolveAppListParentScope(parentId),
       searchKey
     },
     sort,
@@ -152,7 +144,7 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
         ...rest,
         avatar: app.avatar,
         intro: app.intro ?? '',
-        createTime: app.createTime ?? getEntityCreatedTimestamp(String(app._id)),
+        createTime: app.createTime ?? getAppCreatedTimestamp(String(app._id)),
         parentId: app.parentId,
         permission: Per,
         private: privateApp,

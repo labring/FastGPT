@@ -1,6 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
@@ -33,6 +32,7 @@ import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   beforeUpdateAppFormat,
+  resolveOptionalAppParentId,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
@@ -243,11 +243,6 @@ export const onCreateApp = async ({
   const appCheckType = isFolder ? 'folder' : quotaResource;
 
   const appRepo = injectRepo(AppRepoToken);
-  const resolveOptionalCreateParentId = (value?: ParentIdType): string | null | undefined => {
-    if (value === undefined) return undefined;
-    if (value === null || value === '') return null;
-    return isValidEntityId(value) ? value : undefined;
-  };
 
   // 普通应用与工具分属两棵目录树，父文件夹类型必须是同一棵树内的文件夹。
   await validateParentFolderType({ parentId, childType: type });
@@ -350,7 +345,7 @@ export const onCreateApp = async ({
 
         const createdApp = await appRepo.create({
           data: {
-            parentId: resolveOptionalCreateParentId(parentId),
+            parentId: resolveOptionalAppParentId(parentId),
             ...(ancestorIds ? { ancestorIds } : {}),
             avatar: finalAvatar ?? undefined,
             name: name ?? '',

@@ -774,8 +774,10 @@ export async function getServerSideProps(context: any) {
       const outLink = await injectRepo(OutLinkRepoToken).findPublicShareMetaByShareId({ shareId });
       if (!outLink) return undefined;
 
-      // 应用层按 appId 显式回表，1:1 保持原 `.populate('associatedApp')` 语义并解除跨集合虚拟引用。
-      const associatedApp = await injectRepo(AppRepoToken).findById({ id: outLink.appId });
+      // 应用层按 appId 显式回表窄摘要，1:1 保持原 `.populate('associatedApp')` 展示语义并隔离无关历史脏字段。
+      const associatedApp = await injectRepo(AppRepoToken).findFavouriteSummaryById({
+        id: outLink.appId
+      });
 
       return {
         outLink,

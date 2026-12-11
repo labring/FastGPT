@@ -184,7 +184,7 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
   const appList = await profileStage(
     { event: 'app.list', params: { appCount: callableApps.length } },
     () =>
-      injectRepo(AppRepoToken).listMcpAppsByIds({
+      injectRepo(AppRepoToken).listMcpSummariesByIds({
         ids: callableApps.map((app) => app.appId),
         types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
       })

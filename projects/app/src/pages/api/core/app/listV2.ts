@@ -6,14 +6,16 @@ import {
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
-import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   countTeamAppsByPublishedResourceGroups,
   getAppPublishedResourceType
 } from '@fastgpt/service/core/app/resourceLookup';
+import {
+  getAppCreatedTimestamp,
+  resolveAppListParentScope
+} from '@fastgpt/service/core/app/controller';
 import { getInteractiveAppIdSet } from '@fastgpt/service/core/app/version/controller';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -41,15 +43,6 @@ import {
 import { getAppFolderListScope, hasReadableAppFolderChild } from '@/service/core/app/visibleList';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
-
-const resolveListParentScope = (parentId: ParentIdType): AppListParentScope => {
-  if (parentId === undefined) return { kind: 'none' };
-  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
-  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
-};
-
-const getEntityCreatedTimestamp = (id: string) =>
-  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);
 
 const getListSortSpec = (sort?: AppListSortEnum): readonly [keyof AppListItemDTO, 1 | -1] => {
   if (sort === AppListSortEnum.createTimeAsc) return ['createTime', 1];
@@ -145,7 +138,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
   const parentScope: AppListParentScope = (() => {
     // ID 查询不参与目录导航，保留 ACL 与请求 ID 的交集。
     if (isAppIdsQuery) return { kind: 'none' };
-    if (!searchKey && teamPer.isOwner) return resolveListParentScope(parentId);
+    if (!searchKey && teamPer.isOwner) return resolveAppListParentScope(parentId);
     if (parentId) return { kind: 'parentIds', parentIds: folderScope.folderIds };
     return { kind: 'rootOrParentIds', parentIds: folderScope.folderIds };
   })();
@@ -295,7 +288,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
       ...rest,
       avatar: app.avatar,
       intro: app.intro ?? '',
-      createTime: app.createTime ?? getEntityCreatedTimestamp(String(app._id)),
+      createTime: app.createTime ?? getAppCreatedTimestamp(String(app._id)),
       parentId: app.parentId,
       permission: Per,
       private: privateApp,

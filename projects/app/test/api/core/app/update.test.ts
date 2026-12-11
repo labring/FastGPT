@@ -115,6 +115,28 @@ describe('app update avatar transaction consistency', () => {
     }
   });
 
+  it('persists explicit intro: null instead of ignoring nullable intro clears', async () => {
+    const { owner } = await getFakeUsers(1);
+    const app = await insertAppDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.simple,
+      name: 'Nullable Intro App',
+      intro: 'Initial Intro'
+    });
+
+    const res = await Call(handler, {
+      auth: owner,
+      query: { appId: String(app._id) },
+      body: {
+        intro: null
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect((await findAppById(app._id))?.intro).toBeNull();
+  });
+
   it('uses the in-transaction pre-update avatar instead of stale authApp avatar under concurrent updates', async () => {
     const { owner } = await getFakeUsers(1);
     const avatarA = `/api/system/img/avatar/${owner.teamId}/a.png`;

@@ -3,8 +3,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
-import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   PerResourceTypeEnum,
@@ -29,17 +27,12 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { checkCreateFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
+import { resolveOptionalAppParentId } from '@fastgpt/service/core/app/controller';
 import { validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 import {
   CreateAppFolderBodySchema,
   type CreateAppFolderBodyType
 } from '@fastgpt/global/openapi/core/app/folder/api';
-
-const resolveOptionalCreateParentId = (value?: ParentIdType): string | null | undefined => {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  return isValidEntityId(value) ? value : undefined;
-};
 
 async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<void> {
   const {
@@ -99,7 +92,7 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
 
         const app = await appRepo.create({
           data: {
-            parentId: resolveOptionalCreateParentId(parentId),
+            parentId: resolveOptionalAppParentId(parentId),
             ancestorIds,
             avatar: FolderImgUrl,
             name,

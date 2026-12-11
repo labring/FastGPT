@@ -33,14 +33,17 @@ import {
   AppIdReadSchema,
   AppLegacyMcpChildReadSchema,
   AppListItemReadSchema,
+  AppMcpSummaryReadSchema,
   AppNameAndDeletedReadSchema,
   AppNameReadSchema,
   AppOwnerRefReadSchema,
   AppParentLinkReadSchema,
   AppPartialReadSchema,
   AppPublishedLookupSummaryReadSchema,
+  AppPublishedMetaReadSchema,
   AppPublishedPointerReadSchema,
   AppReadSchema,
+  AppReferenceSourceNodeReadSchema,
   AppScheduledTriggerDueReadSchema,
   AppTeamScopeReadSchema,
   AppTmbIdReadSchema,
@@ -65,11 +68,13 @@ import {
   type AppLegacyMcpChildDTO,
   type AppListFilter,
   type AppListItemDTO,
+  type AppMcpSummaryDTO,
   type AppNameAndDeletedDTO,
   type AppOwnerRefDTO,
   type AppParentLinkDTO,
   type AppPartialDTO,
   type AppPublishedLookupSummaryDTO,
+  type AppPublishedMetaDTO,
   type AppPublishedPointerDTO,
   type AppRepository,
   type AppScheduledTriggerDueDTO,
@@ -104,6 +109,21 @@ const NAME_AND_DELETED_PROJECTION = { _id: 1, name: 1, deleteTime: 1 } as const;
 const AUDIT_SUMMARY_PROJECTION = { _id: 1, name: 1, avatar: 1, type: 1, deleteTime: 1 } as const;
 const TRANSFER_ITEM_PROJECTION = { _id: 1, name: 1, type: 1, deleteTime: 1 } as const;
 const OWNER_REF_PROJECTION = { _id: 1, tmbId: 1 } as const;
+const REFERENCE_SOURCE_NODE_PROJECTION = { _id: 1, type: 1, deleteTime: 1 } as const;
+const PUBLISHED_META_PROJECTION = {
+  _id: 1,
+  name: 1,
+  avatar: 1,
+  type: 1,
+  publishedVersionId: 1,
+  updateTime: 1
+} as const;
+const MCP_SUMMARY_PROJECTION = {
+  _id: 1,
+  name: 1,
+  intro: 1,
+  publishedVersionId: 1
+} as const;
 const LEGACY_MCP_CHILD_PROJECTION = { _id: 1, name: 1, intro: 1, modules: 1 } as const;
 const WORKFLOW_TOOL_SUMMARY_PROJECTION = {
   _id: 1,
@@ -232,6 +252,11 @@ export class MongoAppRepository
         return {
           projection: OWNER_REF_PROJECTION,
           readSchema: AppOwnerRefReadSchema
+        };
+      case 'referenceSource':
+        return {
+          projection: REFERENCE_SOURCE_NODE_PROJECTION,
+          readSchema: AppReferenceSourceNodeReadSchema
         };
       case 'full':
         return {
@@ -454,12 +479,11 @@ export class MongoAppRepository
     return this.parseNullable(doc);
   }
 
-  async findActiveById({
-    id,
-    teamId,
-    tx,
-    useReadReplica
-  }: { id: string; teamId?: string } & DbReadOptions): Promise<AppDTO | null> {
+  private async findActiveByIdWithSchema<TSchema extends z.ZodTypeAny>(
+    { id, teamId, tx, useReadReplica }: { id: string; teamId?: string } & DbReadOptions,
+    projection: Record<string, 1> | undefined,
+    readSchema: TSchema
+  ): Promise<z.output<TSchema> | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const oid = this.tryOid(id);
     if (oid === null) {
@@ -476,8 +500,24 @@ export class MongoAppRepository
       }
       filter.teamId = teamOid;
     }
-    const doc = await this.model.findOne(filter, undefined, readOpts).lean();
-    return this.parseNullable(doc);
+    const doc = await this.model.findOne(filter, projection, readOpts).lean();
+    return this.parseNullable(doc, readSchema);
+  }
+
+  async findActiveById(
+    params: { id: string; teamId?: string } & DbReadOptions
+  ): Promise<AppDTO | null> {
+    return this.findActiveByIdWithSchema(params, undefined, AppReadSchema);
+  }
+
+  async findActivePublishedMetaById(
+    params: { id: string; teamId: string } & DbReadOptions
+  ): Promise<AppPublishedMetaDTO | null> {
+    return this.findActiveByIdWithSchema(
+      params,
+      PUBLISHED_META_PROJECTION,
+      AppPublishedMetaReadSchema
+    );
   }
 
   async findTypeById({
@@ -1397,12 +1437,16 @@ export class MongoAppRepository
     return this.parseList(docs, AppLegacyMcpChildReadSchema);
   }
 
-  async listMcpAppsByIds({
-    ids,
-    types,
-    tx,
-    useReadReplica
-  }: { ids: readonly string[]; types: readonly AppTypeEnum[] } & DbReadOptions): Promise<AppDTO[]> {
+  private async listByIdsAndTypes<TSchema extends z.ZodTypeAny>(
+    {
+      ids,
+      types,
+      tx,
+      useReadReplica
+    }: { ids: readonly string[]; types: readonly AppTypeEnum[] } & DbReadOptions,
+    projection: Record<string, 1> | undefined,
+    readSchema: TSchema
+  ): Promise<z.output<TSchema>[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const idOids = this.validUniqueOids(ids);
     if (idOids.length === 0 || types.length === 0) {
@@ -1411,13 +1455,26 @@ export class MongoAppRepository
     return this.findManyByInChunks({
       values: idOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      readSchema: AppReadSchema,
+      ...(projection !== undefined ? { projection } : {}),
+      readSchema,
       readOpts,
       buildFilter: (idFilter) => ({
         _id: idFilter,
         type: buildEqOrInFilter(types)
       })
     });
+  }
+
+  async listMcpSummariesByIds(
+    params: { ids: readonly string[]; types: readonly AppTypeEnum[] } & DbReadOptions
+  ): Promise<AppMcpSummaryDTO[]> {
+    return this.listByIdsAndTypes(params, MCP_SUMMARY_PROJECTION, AppMcpSummaryReadSchema);
+  }
+
+  async listMcpAppsByIds(
+    params: { ids: readonly string[]; types: readonly AppTypeEnum[] } & DbReadOptions
+  ): Promise<AppDTO[]> {
+    return this.listByIdsAndTypes(params, undefined, AppReadSchema);
   }
 
   async listActiveWorkflowTools({
@@ -1725,8 +1782,6 @@ export class MongoAppRepository
       return { list: [], total: 0 };
     }
 
-    const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, { defaultLimit: 20, maxLimit: 500 });
     const match: FilterQuery<AppMongoDoc> = {
       ...(parsedAppId.oid !== undefined ? { _id: parsedAppId.oid } : {}),
       ...(parsedTeamId.oid !== undefined ? { teamId: parsedTeamId.oid } : {}),
@@ -1735,24 +1790,17 @@ export class MongoAppRepository
         : {})
     };
 
-    const [docs, total] = await this.runMongoReadPair({
-      readOpts,
-      runFirst: () =>
-        this.model
-          .find(match, ADMIN_SEARCH_PROJECTION, {
-            ...readOpts,
-            sort: { _id: -1 },
-            skip: safeOffset,
-            limit: safeLimit
-          })
-          .lean(),
-      runSecond: () => this.model.countDocuments(match, readOpts)
+    return this.findOffsetPage({
+      filter: match,
+      projection: ADMIN_SEARCH_PROJECTION,
+      sort: { _id: -1 },
+      offset,
+      limit,
+      defaultLimit: 20,
+      maxLimit: 500,
+      readSchema: AppAdminSearchItemReadSchema,
+      readOpts
     });
-
-    return {
-      list: this.parseList(docs, AppAdminSearchItemReadSchema),
-      total
-    };
   }
 
   iterateTeamPublishedVersionIds({

@@ -1374,11 +1374,11 @@ describe('replace team model references', () => {
     });
 
     const appRepo = injectRepo(AppRepoToken);
-    const realFindActiveById = appRepo.findActiveById.bind(appRepo);
+    const realFindActivePublishedMetaById = appRepo.findActivePublishedMetaById.bind(appRepo);
     let injected = false;
     let concurrentV2Id = '';
-    appRepoOverrides.findActiveById = vi.fn(async (params) => {
-      const doc = await realFindActiveById(params);
+    appRepoOverrides.findActivePublishedMetaById = vi.fn(async (params) => {
+      const doc = await realFindActivePublishedMetaById(params);
       if (
         !injected &&
         doc &&

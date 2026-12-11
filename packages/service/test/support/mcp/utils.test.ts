@@ -21,12 +21,14 @@ import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 
 const {
+  mockListMcpSummariesByIds,
   mockListMcpAppsByIds,
   mockMcpKeyFindByKey,
   appRepoOverrides,
   teamRepoOverrides,
   teamMemberRepoOverrides
 } = vi.hoisted(() => ({
+  mockListMcpSummariesByIds: vi.fn<AppRepository['listMcpSummariesByIds']>(),
   mockListMcpAppsByIds: vi.fn<AppRepository['listMcpAppsByIds']>(),
   mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
   appRepoOverrides: {} as Partial<AppRepository>,
@@ -129,6 +131,7 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
 beforeEach(() => {
   vi.clearAllMocks();
   resetDalRepoOverrides(appRepoOverrides);
+  appRepoOverrides.listMcpSummariesByIds = mockListMcpSummariesByIds;
   appRepoOverrides.listMcpAppsByIds = mockListMcpAppsByIds;
   teamRepoOverrides.existsActiveById = vi.fn(async () => true);
   teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
@@ -258,12 +261,13 @@ describe('getMcpServerTools', () => {
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
-    mockListMcpAppsByIds.mockResolvedValue([
-      createMockMcpApp({
+    mockListMcpSummariesByIds.mockResolvedValue([
+      {
         _id: 'test-app',
         name: 'Test App',
-        type: AppTypeEnum.workflowTool
-      })
+        intro: '',
+        publishedVersionId: undefined
+      }
     ]);
 
     vi.mocked(authAppByTmbId).mockResolvedValue(undefined);
@@ -304,12 +308,13 @@ describe('getMcpServerTools', () => {
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
-    mockListMcpAppsByIds.mockResolvedValue([
-      createMockMcpApp({
+    mockListMcpSummariesByIds.mockResolvedValue([
+      {
         _id: 'test-app',
         name: 'Test App',
-        type: AppTypeEnum.workflowTool
-      })
+        intro: '',
+        publishedVersionId: undefined
+      }
     ]);
 
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
@@ -360,12 +365,13 @@ describe('getMcpServerTools', () => {
       ]
     });
 
-    mockListMcpAppsByIds.mockResolvedValue([
-      createMockMcpApp({
+    mockListMcpSummariesByIds.mockResolvedValue([
+      {
         _id: 'valid-app',
         name: 'Valid App',
-        type: AppTypeEnum.workflowTool
-      })
+        intro: '',
+        publishedVersionId: undefined
+      }
     ]);
 
     vi.mocked(getAppLatestVersion).mockResolvedValue({
@@ -382,7 +388,7 @@ describe('getMcpServerTools', () => {
     const tools = await getMcpServerTools('test-key');
     expect(tools).toHaveLength(1);
     expect(tools[0].name).toBe('valid-tool');
-    expect(mockListMcpAppsByIds).toHaveBeenCalledWith({
+    expect(mockListMcpSummariesByIds).toHaveBeenCalledWith({
       ids: ['valid-app'],
       types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
     });

@@ -382,6 +382,34 @@ export const AppLegacyMcpChildReadSchema = z.object({
 });
 export type AppLegacyMcpChildDTO = z.infer<typeof AppLegacyMcpChildReadSchema>;
 
+/** MCP 工具列表展示所需的 4 字段窄视图（隔离无关严格字段与工作流大字段）。 */
+export const AppMcpSummaryReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: TolerantDisplayNameSchema,
+  intro: nullishToDefault(z.string(), ''),
+  publishedVersionId: OptionalEntityIdSchema
+});
+export type AppMcpSummaryDTO = z.infer<typeof AppMcpSummaryReadSchema>;
+
+/** 引用来源子树遍历窄视图（仅 `_id`/`type`/`deleteTime`，容忍未知历史应用类型）。 */
+export const AppReferenceSourceNodeReadSchema = z.object({
+  _id: EntityIdSchema,
+  type: fallbackEnum(AppTypeEnum),
+  deleteTime: PersistedDateSchema.nullish()
+});
+export type AppReferenceSourceNodeDTO = z.infer<typeof AppReferenceSourceNodeReadSchema>;
+
+/** 发布版本并发锁元信息窄视图（仅 `_id`/`name`/`avatar`/`type`/`publishedVersionId`/`updateTime`）。 */
+export const AppPublishedMetaReadSchema = AppReadSchema.pick({
+  _id: true,
+  name: true,
+  avatar: true,
+  type: true,
+  publishedVersionId: true,
+  updateTime: true
+});
+export type AppPublishedMetaDTO = z.infer<typeof AppPublishedMetaReadSchema>;
+
 /** 个人工作流工具列表窄视图。 */
 export const AppWorkflowToolSummaryReadSchema = AppReadSchema.pick({
   _id: true,
@@ -394,10 +422,11 @@ export const AppWorkflowToolSummaryReadSchema = AppReadSchema.pick({
 });
 export type AppWorkflowToolSummaryDTO = z.infer<typeof AppWorkflowToolSummaryReadSchema>;
 
-/** 子树遍历严格视图映射（`'id'` | `'owner'` | `'full'`）。 */
+/** 子树遍历严格视图映射（`'id'` | `'owner'` | `'referenceSource'` | `'full'`）。 */
 export type AppSubtreeNodeViewMap = {
   id: AppIdDTO;
   owner: AppOwnerRefDTO;
+  referenceSource: AppReferenceSourceNodeDTO;
   full: AppDTO;
 };
 export type AppSubtreeNodeView = keyof AppSubtreeNodeViewMap;
@@ -468,8 +497,8 @@ export const UpdateAppMetadataWriteSchema = z.object({
   name: z.string().optional(),
   type: AppTypeWriteSchema.optional(),
   avatar: z.string().optional(),
-  intro: z.string().optional(),
-  updateTime: z.date()
+  intro: z.string().nullable().optional(),
+  updateTime: PersistedDateSchema
 });
 export type UpdateAppMetadataWriteInput = z.input<typeof UpdateAppMetadataWriteSchema>;
 
@@ -479,18 +508,18 @@ export const MoveAppWriteSchema = z.object({
   parentId: EntityIdStringSchema.nullable(),
   ancestorIds: z.array(EntityIdStringSchema).optional(),
   inheritPermission: z.boolean().optional(),
-  updateTime: z.date()
+  updateTime: PersistedDateSchema
 });
 export type MoveAppWriteInput = z.input<typeof MoveAppWriteSchema>;
 
 /** 发布正式版本时更新应用状态与定时触发器写契约。 */
 export const PublishAppStateWriteSchema = z.object({
   id: EntityIdStringSchema,
-  updateTime: z.date(),
+  updateTime: PersistedDateSchema,
   version: AppVersionWriteSchema,
   publishedVersionId: EntityIdStringSchema.optional(),
   scheduledTriggerConfig: ScheduledTriggerConfigWriteSchema.optional(),
-  scheduledTriggerNextTime: z.date().optional(),
+  scheduledTriggerNextTime: PersistedDateSchema.optional(),
   clearScheduledTrigger: z.boolean().optional(),
   nodeVersionId: EntityIdStringSchema
 });
@@ -505,6 +534,11 @@ export type AppRepository = {
   findActiveById: (
     params: { id: string; teamId?: string } & DbReadOptions
   ) => Promise<AppDTO | null>;
+
+  /** 按主键与团队读取未软删除应用的发布并发锁窄视图（`_id`/`name`/`avatar`/`type`/`publishedVersionId`/`updateTime`）。 */
+  findActivePublishedMetaById: (
+    params: { id: string; teamId: string } & DbReadOptions
+  ) => Promise<AppPublishedMetaDTO | null>;
 
   /** 按主键仅读取应用类型。 */
   findTypeById: (params: { id: string } & DbReadOptions) => Promise<AppTypeEnum | null>;
@@ -708,6 +742,11 @@ export type AppRepository = {
   listLegacyMcpChildApps: (
     params: { teamId: string; parentId: string } & DbReadOptions
   ) => Promise<AppLegacyMcpChildDTO[]>;
+
+  /** 按 ID 与允许类型批量读取 MCP 工具列表展示摘要（仅 4 字段，隔离非严格字段与工作流大字段）。 */
+  listMcpSummariesByIds: (
+    params: { ids: readonly string[]; types: readonly AppTypeEnum[] } & DbReadOptions
+  ) => Promise<AppMcpSummaryDTO[]>;
 
   /** 按 ID 与允许类型批量读取完整 MCP 工具应用（用于工具定义与执行）。 */
   listMcpAppsByIds: (

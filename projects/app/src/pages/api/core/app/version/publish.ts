@@ -186,11 +186,9 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
 
-      const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
+      const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
         id: appId,
         updateTime: new Date(),
-        version: 'v2',
-        nodeVersionId: version._id,
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
       if (!updated) throw AppErrEnum.unExist;

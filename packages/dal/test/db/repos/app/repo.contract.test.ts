@@ -148,6 +148,54 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         publishedVersionId: versionId
       }
     ]);
+
+    // 显式 intro: null 持久化保留 null（不忽略置空），且窄摘要读取兼容非严格字段脏数据。
+    await repo.updateMetadataAndReturnPreviousAvatar({
+      id: created._id,
+      data: {
+        intro: null,
+        updateTime: new Date('2026-12-01T11:30:00.000Z')
+      }
+    });
+    expect(await repo.findActivePublishedMetaById({ id: created._id, teamId })).toMatchObject({
+      _id: created._id,
+      name: 'Contract App Renamed Twice',
+      avatar: '/avatar/new.png',
+      type: AppTypeEnum.simple,
+      publishedVersionId: versionId
+    });
+    const dirtyMcpSummaryId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: dirtyMcpSummaryId,
+        teamId: 'corrupted-team',
+        tmbId: 'corrupted-tmb',
+        type: AppTypeEnum.workflowTool,
+        name: 'Dirty MCP App',
+        intro: null,
+        publishedVersionId: new Types.ObjectId(versionId)
+      }
+    });
+    expect(await repo.findFavouriteSummaryById({ id: dirtyMcpSummaryId.toHexString() })).toEqual({
+      _id: dirtyMcpSummaryId.toHexString(),
+      name: 'Dirty MCP App',
+      avatar: undefined,
+      intro: ''
+    });
+    expect(
+      await repo.listMcpSummariesByIds({
+        ids: [dirtyMcpSummaryId.toHexString()],
+        types: [AppTypeEnum.workflowTool]
+      })
+    ).toEqual([
+      {
+        _id: dirtyMcpSummaryId.toHexString(),
+        name: 'Dirty MCP App',
+        intro: '',
+        publishedVersionId: versionId
+      }
+    ]);
   });
 
   it('supports directory hierarchy, subtree views, moveById, ancestorIds rewrite, and strict corrupted subtree handling', async () => {
@@ -275,6 +323,28 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(
       await repo.listSubtreeNodesByParent({ teamId, parentId: targetFolder._id, view: 'owner' })
     ).toEqual([{ _id: childFolder._id, tmbId }]);
+    const legacyUnknownChildId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: legacyUnknownChildId,
+        teamId: new Types.ObjectId(teamId),
+        parentId: new Types.ObjectId(targetFolder._id),
+        type: 'legacy-app-type',
+        name: 'Legacy Unknown Child',
+        deleteTime: null
+      }
+    });
+    expect(
+      await repo.listSubtreeNodesByParent({
+        teamId,
+        parentId: targetFolder._id,
+        view: 'referenceSource'
+      })
+    ).toEqual([
+      { _id: childFolder._id, type: AppTypeEnum.folder, deleteTime: null },
+      { _id: legacyUnknownChildId.toHexString(), type: 'unknown', deleteTime: null }
+    ]);
 
     await ctx.insertRawRow({
       table: AppCollectionName,

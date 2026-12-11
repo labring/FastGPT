@@ -85,7 +85,7 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
           ...(name && { name }),
           ...(type && { type }),
           ...(nextAvatar && { avatar: nextAvatar }),
-          ...(intro !== undefined && intro !== null && { intro }),
+          ...(intro !== undefined && { intro }),
           updateTime: new Date()
         },
         tx

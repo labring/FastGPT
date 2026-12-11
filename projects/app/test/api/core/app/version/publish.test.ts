@@ -11,6 +11,7 @@ import {
   type TTSModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -515,6 +516,36 @@ describe('publish manually selected datasets', () => {
     const draft = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(draft?.resources).toEqual([]);
     expect(draft?.nodes).toHaveLength(1);
+  });
+
+  it('autoSave only touches updateTime and never overwrites version, publishedVersionId, or pluginData.nodeVersion', async () => {
+    const user = await getUser('autosave-preserve-pointer');
+    const publishedVersionId = createEntityId();
+    const publishedNodeVersionId = createEntityId();
+    const initialUpdateTime = new Date('2026-01-01T00:00:00.000Z');
+    const app = await insertAppDoc({
+      name: 'AutoSave Pointer App',
+      type: AppTypeEnum.simple,
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      version: 'v1',
+      updateTime: initialUpdateTime,
+      publishedVersionId,
+      pluginData: { nodeVersion: publishedNodeVersionId }
+    });
+
+    const saved = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: { isPublish: false, autoSave: true, nodes: [] }
+    });
+
+    expect(saved.code, JSON.stringify(saved)).toBe(200);
+    const updatedApp = await findAppById(app._id);
+    expect(updatedApp?.version).toBe('v1');
+    expect(String(updatedApp?.publishedVersionId)).toBe(String(publishedVersionId));
+    expect(String(updatedApp?.pluginData?.nodeVersion)).toBe(String(publishedNodeVersionId));
+    expect(updatedApp?.updateTime?.getTime()).toBeGreaterThan(initialUpdateTime.getTime());
   });
 
   it('uses the application team when root publishes an application from another team', async () => {

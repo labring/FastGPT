@@ -1,10 +1,17 @@
-import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import type {
-  AppIdDTO,
-  AppOwnerRefDTO,
-  AppSubtreeNodeView
+import {
+  AppFieldNames,
+  type AppDTO,
+  type AppField,
+  type AppIdDTO,
+  type AppListParentScope,
+  type AppOwnerRefDTO,
+  type AppPartialDTO,
+  type AppReferenceSourceNodeDTO,
+  type AppSubtreeNodeView
 } from '@fastgpt/dal/db/repos/app/repo.type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -235,6 +242,7 @@ export const beforeUpdateAppFormat = async ({
 const resolveSubtreeNodeView = (fields?: string): AppSubtreeNodeView => {
   if (fields === '_id') return 'id';
   if (fields === '_id tmbId') return 'owner';
+  if (fields === '_id type deleteTime') return 'referenceSource';
   return 'full';
 };
 
@@ -255,6 +263,11 @@ export async function findAppAndAllChildren(params: {
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
+  fields: '_id type deleteTime';
+}): Promise<AppReferenceSourceNodeDTO[]>;
+export async function findAppAndAllChildren(params: {
+  teamId: string;
+  appId: string;
   fields?: string;
 }): Promise<AppEntityType[]>;
 export async function findAppAndAllChildren({
@@ -265,7 +278,7 @@ export async function findAppAndAllChildren({
   teamId: string;
   appId: string;
   fields?: string;
-}): Promise<AppIdDTO[] | AppOwnerRefDTO[] | AppEntityType[]> {
+}): Promise<AppIdDTO[] | AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppEntityType[]> {
   const appRepo = injectRepo(AppRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedAppId = String(appId);
@@ -308,6 +321,17 @@ export async function findAppAndAllChildren({
         findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner' }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'owner' })
+      });
+    case 'referenceSource':
+      return collectSubtree({
+        findRoot: () =>
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource' }),
+        findChildren: (parentId) =>
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'referenceSource'
+          })
       });
     case 'full':
       return collectSubtree({
@@ -565,3 +589,54 @@ export const updateAppPin = async ({
     tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
   });
 };
+
+const APP_FIELD_SET = new Set<string>(AppFieldNames);
+
+const resolveProjectedAppFields = (field: Record<string, boolean>): AppField[] => {
+  const fields = Object.entries(field)
+    .filter(([key, enabled]) => enabled && APP_FIELD_SET.has(key))
+    .map(([key]) => key as AppField);
+  if (!fields.includes('publishedVersionId')) {
+    fields.push('publishedVersionId');
+  }
+  return fields;
+};
+
+/** 按团队与 ID 列表读取工具集应用，支持按布尔字段映射裁剪返回投影（默认必含 `publishedVersionId`）。 */
+export const getProjectedAppToolsets = async ({
+  teamId,
+  ids,
+  field
+}: {
+  teamId: string;
+  ids: string[];
+  field?: Record<string, boolean>;
+}): Promise<(AppDTO | AppPartialDTO)[]> => {
+  const appRepo = injectRepo(AppRepoToken);
+  if (!field) {
+    return appRepo.listByTeamAndIds({ teamId, ids });
+  }
+  return appRepo.listPartialByTeamAndIds({
+    teamId,
+    ids,
+    fields: resolveProjectedAppFields(field)
+  });
+};
+
+/** 将路由层 `parentId` 入参解析为仓储三态目录过滤作用域。 */
+export const resolveAppListParentScope = (parentId: ParentIdType): AppListParentScope => {
+  if (parentId === undefined) return { kind: 'none' };
+  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
+  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
+};
+
+/** 将路由层可选 `parentId` 规范化为创建入参格式（空串/`null` 归 `null`，非法 ID 忽略为 `undefined`）。 */
+export const resolveOptionalAppParentId = (value?: ParentIdType): string | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  return isValidEntityId(value) ? value : undefined;
+};
+
+/** 当老文档缺失 `createTime` 时，从 24-hex ObjectId 前缀推导创建时间。 */
+export const getAppCreatedTimestamp = (id: string) =>
+  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);
