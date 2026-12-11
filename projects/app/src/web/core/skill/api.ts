@@ -1,4 +1,6 @@
 import { GET, DELETE, POST, POSTRawFile } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
 import { downloadFetch } from '@/web/common/system/utils';
@@ -40,8 +42,19 @@ import type {
 } from '@fastgpt/global/openapi/common/batch/api';
 
 /** 分页或按 ID 获取 Skill 列表；提供 ID 时优先按 ID 查询。 */
-export const getSkillListV2 = (data: ListSkillsV2Query, cancelToken?: AbortController) =>
-  POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } });
+export const getSkillListV2 = async (
+  data: ListSkillsV2Query,
+  cancelToken?: AbortController
+): Promise<ListSkillsResponse> =>
+  normalizeListResponse(
+    await POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'skill sourceMember') }
+        : {})
+    })
+  );
 
 /** 获取 Skill 详情 */
 export const getSkillDetail = (data: GetSkillDetailQuery) =>
@@ -192,8 +205,16 @@ export const exportSkill = (skillId: string, skillName: string) => {
 };
 
 /** 获取 Skill 历史版本列表（支持分页滚动加载） */
-export const getSkillVersionList = (data: ListSkillVersionsBody) =>
-  POST<ListSkillVersionsResponse>({ url: '/core/ai/skill/version/list', data });
+export const getSkillVersionList = async (
+  data: ListSkillVersionsBody
+): Promise<ListSkillVersionsResponse> =>
+  normalizeListResponse(
+    await POST<ListSkillVersionsResponse>({ url: '/core/ai/skill/version/list', data }),
+    (item) => ({
+      ...item,
+      sourceMember: normalizeSourceMember(item.sourceMember, 'skill version sourceMember')
+    })
+  );
 
 /** 切换 Skill 当前激活版本 */
 export const postSwitchSkillVersion = (data: SwitchSkillVersionBody) =>

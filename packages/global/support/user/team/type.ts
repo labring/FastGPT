@@ -1,10 +1,28 @@
 import type { TeamMetaType } from '../type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { TeamMemberRoleEnum, TeamMemberStatusEnum } from './constant';
 import type { GroupMemberRole } from '../../permission/memberGroup/constant';
 import { TeamPermission } from '../../permission/user/controller';
 import { z } from 'zod';
 import { TeamAccountCancellationStatusSchema } from '../account/cancellation/type';
+
+/** 团队成员状态写契约：用于写路径变更与查询筛选入参，非法值必须返回 400。 */
+export const TeamMemberStatusWriteSchema = strictEnum(TeamMemberStatusEnum, {
+  reason: '团队成员状态写路径与查询筛选强校验，禁止静默降级为活跃状态或放宽筛选'
+});
+
+/** 团队成员状态读契约：保留历史 `'waiting'`（已弃用），其余显式未知状态统一回退为 `'unknown'`，绝不可误判为活跃成员。 */
+export const TeamMemberStatusReadSchema = fallbackEnum({
+  ...TeamMemberStatusEnum,
+  waiting: 'waiting'
+} as const);
+
+/** 团队成员角色读契约：保留 `owner` 与历史 `null`/`undefined`，其余未知角色 fail-closed 降级为 `undefined`。 */
+export const TeamMemberRoleReadSchema = z.union([
+  z.null(),
+  optionalFallbackEnum(TeamMemberRoleEnum)
+]);
 
 export const OpenaiAccountSchema = z.object({
   key: z.string(),
@@ -69,8 +87,8 @@ export const TeamTmbItemSchema = ThidPartyAccountSchema.extend({
   avatar: z.string().nullish(),
   balance: z.number().optional(),
   tmbId: ObjectIdSchema,
-  role: z.enum(TeamMemberRoleEnum).nullish(),
-  status: z.enum(TeamMemberStatusEnum),
+  role: TeamMemberRoleReadSchema,
+  status: TeamMemberStatusReadSchema,
   notificationAccount: z.string().nullish(),
   permission: z.instanceof(TeamPermission),
   isWecomTeam: z.boolean().optional(),

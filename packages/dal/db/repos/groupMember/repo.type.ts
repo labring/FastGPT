@@ -1,14 +1,18 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { GroupMemberRoleReadSchema } from '@fastgpt/global/support/permission/memberGroup/type';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
-const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
+export const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
   `${GroupMemberRole}`,
   ...`${GroupMemberRole}`[]
 ];
-export const GroupMemberRoleSchema = z.enum(GROUP_MEMBER_ROLE_VALUES);
+export const GroupMemberRoleSchema = strictEnum(GROUP_MEMBER_ROLE_VALUES, {
+  reason: '群组成员角色直接控制鉴权与写库，不可静默降级'
+});
 export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
 
 /**
@@ -23,6 +27,15 @@ export const GroupMemberReadSchema = z.object({
   role: nullishToDefault(GroupMemberRoleSchema, GroupMemberRole.member)
 });
 export type GroupMemberDTO = z.infer<typeof GroupMemberReadSchema>;
+
+/** 群组成员展示/编辑视图读模型：仅用于列表与编辑展示，不可用于鉴权或写权限放行。 */
+export const GroupMemberDisplayReadSchema = z.object({
+  _id: EntityIdSchema,
+  groupId: EntityIdSchema,
+  tmbId: EntityIdSchema,
+  role: nullishToDefault(GroupMemberRoleReadSchema, GroupMemberRole.member)
+});
+export type GroupMemberDisplayDTO = z.infer<typeof GroupMemberDisplayReadSchema>;
 
 /** 新建群组成员关系严进写模型。 */
 export const CreateGroupMemberWriteSchema = z.object({
@@ -61,6 +74,14 @@ export type GroupMemberRepository = {
       tmbIds?: readonly string[];
     } & DbReadOptions
   ) => Promise<GroupMemberDTO[]>;
+
+  /**
+   * 按群组查询展示/编辑视图的成员关系（保留跨版本未知角色为 `'unknown'`，不因严格校验静默丢行）。
+   * 仅用于成员列表与群组编辑器展示；鉴权与写权限判定必须继续使用 `findByGroupAndTmb` / `listByTmb` / `listByGroupIds`。
+   */
+  listDisplayByGroupId: (
+    params: { groupId: string } & DbReadOptions
+  ) => Promise<GroupMemberDisplayDTO[]>;
 
   /** 创建单条群组成员关系。 */
   create: (

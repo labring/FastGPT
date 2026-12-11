@@ -187,4 +187,32 @@ describe('whoami OpenAPI contract', () => {
       }).success
     ).toBe(false);
   });
+
+  it('degrades unrecognized team roles to null fail-closed while preserving owner', () => {
+    const parsed = WhoamiResponseSchema.parse({
+      authType: AuthUserTypeEnum.apikey,
+      apiKeyType: ApiKeyTypeEnum.personal,
+      user: { userId: objectIdLike, username: 'developer@fastgpt.in' },
+      team: {
+        teamId: objectIdLike,
+        teamName: '核心研发',
+        tmbId: objectIdLike,
+        role: 'future_admin_role',
+        permission: basePermission
+      },
+      apiKey: {
+        id: objectIdLike,
+        name: 'CI-Key',
+        maskedKey: '******1234',
+        authProxy: false,
+        limit: {
+          expiredTime: null,
+          maxUsagePoints: -1,
+          usagePoints: 0,
+          remainingPoints: null
+        }
+      }
+    });
+    expect(parsed.team.role).toBeNull();
+  });
 });

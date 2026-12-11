@@ -1,9 +1,10 @@
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
@@ -201,6 +202,54 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     expect(await repo.listByGroupIds({ groupIds: [groupId] })).toEqual([]);
   });
 
+  it('exposes unknown cross-version roles on listDisplayByGroupId while keeping strict auth reads and blocking replaceByGroup', async () => {
+    const groupId = createEntityId();
+    const ownerTmbId = createEntityId();
+    const futureTmbId = createEntityId();
+    const otherTmbId = createEntityId();
+
+    await repo.create({ data: { groupId, tmbId: ownerTmbId, role: GroupMemberRole.owner } });
+    await ctx.insertRawRow({
+      table: GroupMemberCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        groupId: new Types.ObjectId(groupId),
+        tmbId: new Types.ObjectId(futureTmbId),
+        role: 'future_role'
+      }
+    });
+
+    // 鉴权/写域读仍严格跳过未识别角色行；展示/编辑读保留该行并将角色标记为 'unknown'
+    const strictRows = await repo.listByGroupIds({ groupIds: [groupId] });
+    expect(strictRows.map((row) => row.tmbId)).toEqual([ownerTmbId]);
+
+    const displayRows = await repo.listDisplayByGroupId({ groupId });
+    expect(displayRows).toHaveLength(2);
+    expect(displayRows.find((row) => row.tmbId === ownerTmbId)?.role).toBe(GroupMemberRole.owner);
+    expect(displayRows.find((row) => row.tmbId === futureTmbId)?.role).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 含未知角色时，全量替换必须在事务内拒绝执行，避免静默删掉未知角色成员
+    await expect(
+      runInTransaction(
+        (tx) =>
+          repo.replaceByGroup({
+            groupId,
+            members: [
+              { tmbId: ownerTmbId, role: GroupMemberRole.owner },
+              { tmbId: otherTmbId, role: GroupMemberRole.member }
+            ],
+            tx
+          }),
+        { repos: [GroupMemberRepoToken] }
+      )
+    ).rejects.toThrow(DbError);
+
+    const preservedRows = await repo.listDisplayByGroupId({ groupId });
+    expect(preservedRows.map((row) => `${row.tmbId}:${row.role}`).sort()).toEqual(
+      [`${ownerTmbId}:${GroupMemberRole.owner}`, `${futureTmbId}:${UNKNOWN_ENUM_VALUE}`].sort()
+    );
+  });
+
   it('atomically transfers single group owner and batch-reassigns >500 owned groups inside active tx', async () => {
     const groupId = createEntityId();
     const oldOwner = createEntityId();
@@ -346,6 +395,15 @@ describe('GroupMemberRepository MongoDB-specific indexes, explain, active-tx gua
       expect(byGroup.explain.hasSort).toBe(false);
       expect(byGroup.explain.usesIndex('groupId_1')).toBe(true);
 
+      const displayByGroup = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listDisplayByGroupId({ groupId })
+      });
+      expect(displayByGroup.explain.hasCollscan).toBe(false);
+      expect(displayByGroup.explain.hasSort).toBe(false);
+      expect(displayByGroup.explain.usesIndex('groupId_1')).toBe(true);
+
       // WriteSchema 严进校验：拒绝运行时 ObjectId 等非字符串实体 ID
       expect(
         CreateGroupMemberWriteSchema.safeParse({
@@ -416,6 +474,9 @@ describe('GroupMemberRepository MongoDB-specific indexes, explain, active-tx gua
 
         // 首行 readOpts/txOpts 即使在空数组/非法 ID 早退前也必须拒绝外方言 OceanBase tx
         await assertRejectsOceanBaseTx((obTx) => repo.listByGroupIds({ groupIds: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listDisplayByGroupId({ groupId: 'invalid', tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) => repo.listByTmb({ tmbId: 'invalid', tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) => repo.deleteByGroupIds({ groupIds: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>

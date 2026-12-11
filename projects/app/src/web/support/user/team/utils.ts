@@ -1,5 +1,4 @@
-import { getTeamMembers } from './api';
-import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
+import { getTeamMembers, type TeamMemberReadItemType } from './api';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 
 /**
@@ -14,7 +13,7 @@ export const getAllTeamMembers = async (
   >,
   controller: AbortController
 ) => {
-  const members: TeamMemberItemType[] = [];
+  const members: TeamMemberReadItemType[] = [];
   const memberIds = new Set<string>();
   let total: number | undefined;
 

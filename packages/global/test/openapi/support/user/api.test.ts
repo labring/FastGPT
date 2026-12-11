@@ -42,8 +42,16 @@ import {
 } from '@fastgpt/global/openapi/support/user/team/collaborator/api';
 import {
   AcceptInvitationWithMemberNameBodySchema,
-  GetInvitationLinkInfoResponseSchema
+  CreateInvitationLinkBodySchema,
+  GetInvitationLinkInfoResponseSchema,
+  GetInvitationLinkListResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
+import { ReferencedAppsResponseSchema } from '@fastgpt/global/core/app/type';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ListSkillsResponseSchema } from '@fastgpt/global/openapi/core/ai/skill/api';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { GetUsageResponseSchema } from '@fastgpt/global/openapi/support/wallet/usage/api';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum, TeamAuditEventList } from '@fastgpt/global/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { InformLevelEnum } from '@fastgpt/global/support/user/inform/constants';
@@ -791,5 +799,275 @@ describe('support user OpenAPI contracts', () => {
     ).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'transferTmbId', required: true })])
     );
+  });
+
+  it('distinguishes omitted vs explicit unknown member statuses, degrades unknown roles/limits, and rejects invalid writes', () => {
+    // 聚合搜索：历史缺省 status 仍按 active，显式未知状态降级为 unknown（绝不误判为 active）
+    const searchRes = SearchMembersOrgsGroupsResponseSchema.parse({
+      members: [
+        {
+          tmbId: objectId,
+          userId: objectId,
+          teamId: objectId,
+          name: 'Legacy',
+          memberName: 'Legacy',
+          createTime: '2026-01-01T00:00:00Z'
+        },
+        {
+          tmbId: secondObjectId,
+          userId: secondObjectId,
+          teamId: objectId,
+          name: 'Suspended',
+          memberName: 'Suspended',
+          status: 'future_suspended',
+          createTime: '2026-01-01T00:00:00Z'
+        }
+      ],
+      orgs: [],
+      groups: []
+    });
+    expect(searchRes.members.map((m) => m.status)).toEqual([
+      TeamMemberStatusEnum.active,
+      'unknown'
+    ]);
+
+    // 团队列表筛选严格拒绝非法状态；响应对未知状态降级 unknown，保留 role: null，未知 role 降级 undefined
+    expect(GetTeamListQuerySchema.safeParse({ status: 'future_status' }).success).toBe(false);
+    const teamList = GetTeamListResponseSchema.parse([
+      {
+        userId: objectId,
+        teamId: objectId,
+        teamName: 'T1',
+        memberName: 'M1',
+        tmbId: objectId,
+        role: null,
+        status: 'future_status',
+        permission: {
+          value: 0,
+          role: 0,
+          isOwner: false,
+          hasManagePer: false,
+          hasWritePer: false,
+          hasReadPer: false,
+          hasManageRole: false,
+          hasWriteRole: false,
+          hasReadRole: false
+        }
+      },
+      {
+        userId: objectId,
+        teamId: secondObjectId,
+        teamName: 'T2',
+        memberName: 'M2',
+        tmbId: secondObjectId,
+        role: 'future_role',
+        status: TeamMemberStatusEnum.active,
+        permission: {
+          value: 0,
+          role: 0,
+          isOwner: false,
+          hasManagePer: false,
+          hasWritePer: false,
+          hasReadPer: false,
+          hasManageRole: false,
+          hasWriteRole: false,
+          hasReadRole: false
+        }
+      }
+    ]);
+    expect(teamList[0]?.role).toBeNull();
+    expect(teamList[0]?.status).toBe('unknown');
+    expect(teamList[1]?.role).toBeUndefined();
+
+    // 成员列表：未知状态与未知 groupRole 均显式降级为 unknown，缺省 groupRole 保持 undefined
+    const memberPage = ListTeamMembersResponseSchema.parse({
+      total: 2,
+      list: [
+        {
+          userId: objectId,
+          username: 'u1',
+          tmbId: objectId,
+          teamId: objectId,
+          memberName: 'M1',
+          status: 'future_status',
+          groupRole: 'future_role',
+          createTime: '2026-01-01T00:00:00Z'
+        },
+        {
+          userId: secondObjectId,
+          username: 'u2',
+          tmbId: secondObjectId,
+          teamId: objectId,
+          memberName: 'M2',
+          status: 'waiting',
+          createTime: '2026-01-01T00:00:00Z'
+        }
+      ]
+    });
+    expect(memberPage.list[0]?.status).toBe('unknown');
+    expect(memberPage.list[0]?.groupRole).toBe('unknown');
+    expect(memberPage.list[1]?.status).toBe('waiting');
+    expect(memberPage.list[1]?.groupRole).toBeUndefined();
+
+    // 邀请链接：管理列表对未知数字 usedTimesLimit 降级为 undefined；邀请详情与创建写路径严格拒绝未知限制，同时保留存量缺省
+    const linkList = GetInvitationLinkListResponseSchema.parse([
+      {
+        _id: objectId,
+        linkId: 'link-1',
+        teamId: objectId,
+        usedTimesLimit: 99,
+        expires: '2026-08-26T00:00:00.000Z',
+        description: 'invite',
+        members: []
+      }
+    ]);
+    expect(linkList[0]?.usedTimesLimit).toBeUndefined();
+    expect(
+      GetInvitationLinkInfoResponseSchema.safeParse({
+        _id: objectId,
+        linkId: 'link-1',
+        teamId: objectId,
+        teamName: 'FastGPT Team',
+        alreadyJoined: false,
+        usedTimesLimit: 99,
+        expires: '2026-08-26T00:00:00.000Z',
+        description: 'invite',
+        members: []
+      }).success
+    ).toBe(false);
+    expect(
+      GetInvitationLinkInfoResponseSchema.parse({
+        _id: objectId,
+        linkId: 'link-1',
+        teamId: objectId,
+        teamName: 'FastGPT Team',
+        alreadyJoined: false,
+        expires: '2026-08-26T00:00:00.000Z',
+        description: 'invite',
+        members: []
+      }).usedTimesLimit
+    ).toBeUndefined();
+    expect(
+      CreateInvitationLinkBodySchema.safeParse({
+        description: 'invite',
+        expires: '99d',
+        usedTimesLimit: 1
+      }).success
+    ).toBe(false);
+    expect(
+      CreateInvitationLinkBodySchema.safeParse({
+        description: 'invite',
+        expires: '7d',
+        usedTimesLimit: 99
+      }).success
+    ).toBe(false);
+
+    // 用量、Skill 列表与应用引用列表经 SourceMemberSchema 复用成员状态读契约：保留历史 waiting，未知状态降级为 unknown 而不中断整页
+    const usagePage = GetUsageResponseSchema.parse({
+      total: 3,
+      list: [
+        {
+          id: objectId,
+          time: '2026-01-01T08:00:00.000Z',
+          appName: 'App 1',
+          source: UsageSourceEnum.fastgpt,
+          totalPoints: 1,
+          list: [],
+          sourceMember: { name: 'Legacy', avatar: null, status: 'waiting' }
+        },
+        {
+          id: secondObjectId,
+          time: '2026-01-01T08:01:00.000Z',
+          appName: 'App 2',
+          source: UsageSourceEnum.fastgpt,
+          totalPoints: 2,
+          list: [],
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        },
+        {
+          id: thirdObjectId,
+          time: '2026-01-01T08:02:00.000Z',
+          appName: 'App 3',
+          source: UsageSourceEnum.fastgpt,
+          totalPoints: 3,
+          list: [],
+          sourceMember: { name: 'Active', avatar: null, status: TeamMemberStatusEnum.active }
+        }
+      ]
+    });
+    expect(usagePage.list.map((item) => item.sourceMember.status)).toEqual([
+      'waiting',
+      'unknown',
+      TeamMemberStatusEnum.active
+    ]);
+
+    const skillPage = ListSkillsResponseSchema.parse({
+      total: 2,
+      list: [
+        {
+          _id: objectId,
+          name: 'Skill 1',
+          description: '',
+          category: [],
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          createTime: '2026-01-01T08:00:00.000Z',
+          updateTime: '2026-01-01T08:00:00.000Z',
+          permission: {
+            value: 0,
+            role: 0,
+            isOwner: true,
+            hasManagePer: true,
+            hasWritePer: true,
+            hasReadPer: true,
+            hasManageRole: true,
+            hasWriteRole: true,
+            hasReadRole: true
+          },
+          sourceMember: { name: 'Legacy', avatar: null, status: 'waiting' }
+        },
+        {
+          _id: secondObjectId,
+          name: 'Skill 2',
+          description: '',
+          category: [],
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          createTime: '2026-01-01T08:00:00.000Z',
+          updateTime: '2026-01-01T08:00:00.000Z',
+          permission: {
+            value: 0,
+            role: 0,
+            isOwner: true,
+            hasManagePer: true,
+            hasWritePer: true,
+            hasReadPer: true,
+            hasManageRole: true,
+            hasWriteRole: true,
+            hasReadRole: true
+          },
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        }
+      ]
+    });
+    expect(skillPage.list.map((item) => item.sourceMember?.status)).toEqual(['waiting', 'unknown']);
+
+    const referencedApps = ReferencedAppsResponseSchema.parse({
+      list: [
+        {
+          _id: objectId,
+          name: 'App 1',
+          intro: '',
+          tmbId: objectId,
+          type: AppTypeEnum.workflow,
+          updateTime: '2026-01-01T08:00:00.000Z',
+          sourceMember: { name: 'Future', avatar: null, status: 'future_status' }
+        }
+      ],
+      hiddenApps: [{ sourceMember: { name: 'Legacy', avatar: null, status: 'waiting' } }],
+      hiddenCount: 1
+    });
+    expect(referencedApps.list[0]?.sourceMember?.status).toBe('unknown');
+    expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
   });
 });

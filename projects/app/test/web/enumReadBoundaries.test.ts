@@ -27,13 +27,25 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
+import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
+import { getAppVersionList } from '@/web/core/app/api/version';
+import { getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
+import { getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
+import { getOperationLogs as getAdminOperationLogs } from '@/web/admin/system/audit/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
+import { getOpenApiKeys } from '@/web/support/openapi/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+import {
+  getDashboardData,
+  getUsageFilterOptions,
+  getUserUsages
+} from '@/web/support/wallet/usage/api';
 
 describe('frontend HTTP read boundary enum normalization', () => {
   beforeEach(() => {
@@ -284,5 +296,181 @@ describe('frontend HTTP read boundary enum normalization', () => {
         appTimespan: AppLogTimespanEnum.day
       })
     ).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown sourceMember status across usage, openapi, audit, logs, apps, datasets, and versions', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'u1',
+          source: 'future_source',
+          sourceMember: { name: 'Legacy', status: 'waiting' },
+          list: []
+        }
+      ],
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      }
+    });
+    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    expect(usages.list[0]?.source).toBe(UNKNOWN_ENUM_VALUE);
+    expect(usages.list[0]?.sourceMember.status).toBe('waiting');
+    expect(usages.context?.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [],
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      }
+    });
+    const dashboard = await getDashboardData({
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      unit: 'day'
+    });
+    expect(!Array.isArray(dashboard) && dashboard.context.selectedItems[0]?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      },
+      options: [{ id: 'm2', name: 'Legacy', status: 'waiting' }],
+      total: 1,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    const filterOptions = await getUsageFilterOptions({
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(filterOptions.context.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(filterOptions.options[0]?.status).toBe('waiting');
+
+    mocks.get.mockResolvedValueOnce([
+      { _id: 'k1', sourceMember: { name: 'Alice', status: 'future_status' }, tags: [] }
+    ]);
+    const apiKeys = await getOpenApiKeys();
+    expect(apiKeys[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'a1',
+          sourceMember: { name: 'Admin', status: 'future_status' },
+          event: 'FUTURE_ADMIN_EVENT',
+          timestamp: '2026-01-01T00:00:00Z'
+        }
+      ]
+    });
+    const adminLogs = await getAdminOperationLogs({ pageNum: 1, pageSize: 20 });
+    expect(adminLogs.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'l1',
+          chatId: 'c1',
+          source: ChatSourceEnum.online,
+          sourceMember: { name: 'User', status: 'future_status' },
+          authMember: { name: 'Auth', status: 'waiting' }
+        }
+      ]
+    });
+    const chatLogs = await searchAppChatLogs({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z'
+    });
+    expect(chatLogs.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(chatLogs.list[0]?.authMember?.status).toBe('waiting');
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'v1', sourceMember: { name: 'Pub', status: 'future_status' } }]
+    });
+    const appVersions = await getAppVersionList({ appId: 'a1', pageNum: 1, pageSize: 20 });
+    expect(appVersions.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'sv1', sourceMember: { name: 'Pub', status: 'future_status' } }]
+    });
+    const skillVersions = await getSkillVersionList({ skillId: 's1', pageNum: 1, pageSize: 20 });
+    expect(skillVersions.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'app1', sourceMember: { name: 'Owner', status: 'future_status' } }
+    ]);
+    expect((await getMyApps())[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'app1', sourceMember: { name: 'Owner', status: 'future_status' } }]
+    });
+    expect((await getMyAppsV2({ pageNum: 1, pageSize: 20 })).list[0]?.sourceMember?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'ds1', sourceMember: { name: 'Owner', status: 'future_status' } }
+    ]);
+    expect((await getDatasets({}))[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'ds1', sourceMember: { name: 'Owner', status: 'future_status' } }]
+    });
+    expect((await getDatasetsV2({ pageNum: 1, pageSize: 20 })).list[0]?.sourceMember?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'sk1', sourceMember: { name: 'Legacy', status: 'waiting' } },
+        { _id: 'sk2', sourceMember: { name: 'Future', status: 'future_status' } }
+      ]
+    });
+    const skills = await getSkillListV2({ page: 1, pageSize: 20 });
+    expect(skills.list.map((item) => item.sourceMember?.status)).toEqual([
+      'waiting',
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({
+      list: [{ _id: 'app1', sourceMember: { name: 'Future', status: 'future_status' } }],
+      hiddenApps: [{ sourceMember: { name: 'Legacy', status: 'waiting' } }],
+      hiddenCount: 1
+    });
+    const referencedApps = await getReferencedApps({
+      resourceType: 'dataset',
+      resourceId: '68ad85a7463006c963799a05'
+    });
+    expect(referencedApps.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
   });
 });
