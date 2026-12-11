@@ -17,7 +17,8 @@ import { getLogger, LogCategories } from '../../logger';
 import { DailyActiveDedupeCache } from '@fastgpt/dal/redis/caches';
 import type {
   TeamEnterpriseAuthStatusEnum,
-  TeamEnterpriseAuthTaskStatusEnum
+  TeamEnterpriseAuthStatusReadType,
+  TeamEnterpriseAuthTaskStatusReadType
 } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
 import type { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
@@ -228,8 +229,8 @@ export const pushTrack = {
   enterpriseAuthStart: (
     data: PushTrackTeamType & {
       result: 'success' | 'failed';
-      status?: `${TeamEnterpriseAuthStatusEnum}`;
-      taskStatus?: `${TeamEnterpriseAuthTaskStatusEnum}`;
+      status?: TeamEnterpriseAuthStatusReadType;
+      taskStatus?: TeamEnterpriseAuthTaskStatusReadType;
       errorCode?: string;
       hasCurrentTask?: boolean;
     }

@@ -2,19 +2,15 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
-  LEGACY_TEAM_MEMBER_WAITING_STATUS,
   type TeamMemberAuditDisplayDTO,
   type TeamMemberDisplayDTO,
   type TeamMemberDTO,
-  type TeamMemberNameDTO,
-  type TeamMemberStoredStatus
+  type TeamMemberNameDTO
 } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import type {
-  TeamMemberRoleEnum,
-  TeamMemberStatusEnum
-} from '@fastgpt/global/support/user/team/constant';
+import type { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import type { TeamMemberStatusReadType } from '@fastgpt/global/support/user/team/type';
 import type { Types, ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { MongoTeam } from './teamSchema';
@@ -26,16 +22,11 @@ export type TeamMemberMapEntry = {
   name?: string;
   isSetMemberName?: boolean;
   role?: TeamMemberRoleEnum;
-  status?: TeamMemberStatusEnum;
+  status?: TeamMemberStatusReadType;
   avatar?: string;
   createTime?: Date;
   updateTime?: Date;
 };
-
-const toBusinessMemberStatus = (
-  status?: TeamMemberStoredStatus
-): TeamMemberStatusEnum | undefined =>
-  status === LEGACY_TEAM_MEMBER_WAITING_STATUS ? undefined : status;
 
 const normalizeMapEntry = (
   item: TeamMemberNameDTO | TeamMemberDisplayDTO | TeamMemberAuditDisplayDTO | TeamMemberDTO
@@ -48,7 +39,7 @@ const normalizeMapEntry = (
     entry.avatar = item.avatar;
   }
   if ('status' in item) {
-    entry.status = toBusinessMemberStatus(item.status);
+    entry.status = item.status;
   }
   if ('teamId' in item) {
     entry.teamId = item.teamId;

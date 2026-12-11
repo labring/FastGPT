@@ -17,12 +17,14 @@ export const TeamMemberStatusReadSchema = fallbackEnum({
   ...TeamMemberStatusEnum,
   waiting: 'waiting'
 } as const);
+export type TeamMemberStatusReadType = z.infer<typeof TeamMemberStatusReadSchema>;
 
 /** 团队成员角色读契约：保留 `owner` 与历史 `null`/`undefined`，其余未知角色 fail-closed 降级为 `undefined`。 */
 export const TeamMemberRoleReadSchema = z.union([
   z.null(),
   optionalFallbackEnum(TeamMemberRoleEnum)
 ]);
+export type TeamMemberRoleReadType = z.infer<typeof TeamMemberRoleReadSchema>;
 
 export const OpenaiAccountSchema = z.object({
   key: z.string(),
@@ -113,7 +115,7 @@ export type TeamMemberItemType<
   isSetMemberName: boolean;
   avatar: string;
   role: `${TeamMemberRoleEnum}`;
-  status: `${TeamMemberStatusEnum}`;
+  status: TeamMemberStatusReadType;
   contact?: string | null;
   createTime: Date;
   updateTime?: Date;

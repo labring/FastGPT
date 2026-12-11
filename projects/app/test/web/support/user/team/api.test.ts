@@ -48,17 +48,19 @@ describe('team and enterpriseAuth client read boundaries', () => {
     vi.mocked(POST).mockResolvedValueOnce({
       total: 3,
       list: [
-        { tmbId: 'm1', status: 'waiting', groupRole: 'owner' },
-        { tmbId: 'm2', status: 'future_status', groupRole: 'future_role' },
-        { tmbId: 'm3', status: TeamMemberStatusEnum.active }
+        { tmbId: 'm1', role: 'owner', status: 'waiting', groupRole: 'owner' },
+        { tmbId: 'm2', role: 'future_role', status: 'future_status', groupRole: 'future_role' },
+        { tmbId: 'm3', role: null, status: TeamMemberStatusEnum.active }
       ]
     });
     const members = await getTeamMembers({ offset: 0, pageSize: 20 });
-    expect(members.list[0]).toMatchObject({ status: 'waiting', groupRole: 'owner' });
+    expect(members.list[0]).toMatchObject({ role: 'owner', status: 'waiting', groupRole: 'owner' });
     expect(members.list[1]).toMatchObject({
+      role: undefined,
       status: UNKNOWN_ENUM_VALUE,
       groupRole: UNKNOWN_ENUM_VALUE
     });
+    expect(members.list[2]).toMatchObject({ role: null, status: TeamMemberStatusEnum.active });
     expect('groupRole' in (members.list[2] ?? {})).toBe(false);
 
     vi.mocked(GET).mockResolvedValueOnce([{ linkId: 'l1', usedTimesLimit: 99, members: [] }]);

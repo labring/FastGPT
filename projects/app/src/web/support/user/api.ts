@@ -14,6 +14,7 @@ import {
   SearchMemberStatusReadSchema,
   type SearchMembersOrgsGroupsResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
+import { TeamMemberRoleReadSchema } from '@fastgpt/global/support/user/team/type';
 import type {
   PreLoginResponseType,
   LoginByCodeRequestBodyType,
@@ -281,6 +282,7 @@ export const getSearchMembersOrgsGroups = async (
       ? {
           members: normalizeArrayResponse(response.members, (member) => ({
             ...member,
+            role: TeamMemberRoleReadSchema.parse(member.role),
             status: SearchMemberStatusReadSchema.parse(member.status)
           }))
         }

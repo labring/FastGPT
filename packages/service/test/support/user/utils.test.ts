@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { addSourceMember, clearWebSyncLimit } from '../../../support/user/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  addSourceMember,
+  clearWebSyncLimit,
+  formatSourceMember
+} from '../../../support/user/utils';
 import { MongoTeam } from '../../../support/user/team/teamSchema';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
 
@@ -92,5 +98,18 @@ describe('support user utils', () => {
       avatar: '',
       status: 'leave'
     });
+  });
+
+  it('preserves waiting and unknown statuses in formatSourceMember without promoting to active', () => {
+    expect(formatSourceMember({ name: 'Legacy', status: undefined }).status).toBe(
+      TeamMemberStatusEnum.active
+    );
+    expect(formatSourceMember({ name: 'Waiting', status: 'waiting' }).status).toBe('waiting');
+    expect(formatSourceMember({ name: 'Unknown', status: UNKNOWN_ENUM_VALUE }).status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(formatSourceMember({ name: 'NullStatus', status: null }).status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
   });
 });

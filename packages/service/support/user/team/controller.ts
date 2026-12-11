@@ -3,7 +3,6 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
-  LEGACY_TEAM_MEMBER_WAITING_STATUS,
   type TeamMemberDTO,
   type TeamMemberDisplayDTO,
   type TeamMemberSessionInfoDTO
@@ -87,10 +86,7 @@ async function buildTeamTmbItem(
   // root 代管租户团队时不写入持久化 role='owner' 以免污染团队真实 owner 查询，但在运行时权限中始终具备团队最高所有权。
   const isRootUser = memberUser?.username === 'root';
   const isOwner = tmb.role === TeamMemberRoleEnum.owner || isRootUser;
-  const normalizedStatus =
-    tmb.status === LEGACY_TEAM_MEMBER_WAITING_STATUS || tmb.status === undefined
-      ? TeamMemberStatusEnum.active
-      : tmb.status;
+  const normalizedStatus = tmb.status === undefined ? TeamMemberStatusEnum.active : tmb.status;
 
   return {
     userId: tmb.userId,

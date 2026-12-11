@@ -11,11 +11,13 @@ import type {
   UpdateInviteProps,
   UpdateTeamProps
 } from '@fastgpt/global/support/user/team/controller';
-import type {
-  TeamTmbItemType,
-  TeamMemberItemType,
-  TeamMemberSchema,
-  TeamInvoiceHeaderType
+import {
+  TeamMemberRoleReadSchema,
+  type TeamMemberRoleReadType,
+  type TeamTmbItemType,
+  type TeamMemberItemType,
+  type TeamMemberSchema,
+  type TeamInvoiceHeaderType
 } from '@fastgpt/global/support/user/team/type';
 import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
 import type {
@@ -41,15 +43,16 @@ import {
   type TeamMemberListStatusReadType
 } from '@fastgpt/global/openapi/support/user/team/member/api';
 
-/** 前端成员分页读边界条目类型：状态与群组角色字段宽化为含 `'unknown'` 的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
+/** 前端成员分页读边界条目类型：状态、角色与群组角色字段宽化为含降级语义的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
 export type TeamMemberReadItemType<
   Options extends {
     withPermission?: boolean;
     withOrgs?: boolean;
     withGroupRole?: boolean;
   } = { withPermission: true; withOrgs: true; withGroupRole: false }
-> = Omit<TeamMemberItemType<Options>, 'status' | 'groupRole'> & {
+> = Omit<TeamMemberItemType<Options>, 'status' | 'role' | 'groupRole'> & {
   status: TeamMemberListStatusReadType;
+  role: TeamMemberRoleReadType;
 } & (Options['withGroupRole'] extends true
     ? {
         groupRole?: GroupMemberRoleReadType;
@@ -107,6 +110,7 @@ export const getTeamMembers = async (
     const { groupRole: _rawGroupRole, ...rest } = item;
     return {
       ...rest,
+      role: TeamMemberRoleReadSchema.parse(item.role),
       status: TeamMemberListStatusReadSchema.parse(item.status),
       ...(groupRole !== undefined ? { groupRole } : {})
     };

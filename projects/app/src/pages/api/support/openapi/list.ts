@@ -19,6 +19,7 @@ import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
+import { formatSourceMember } from '@fastgpt/service/support/user/utils';
 
 type OpenApiListItem = OpenApiSchema & {
   canCopy: boolean;
@@ -141,12 +142,13 @@ async function handler(
   const responseList = sortOpenApiList({
     list: openApis.map((item) => {
       const scope = resolveApiKeyScope(item);
+      const member = members.get(String(item.tmbId));
       return {
         ...item,
         disabled: Boolean(item.disabled),
         appId: scope.type === ApiKeyTypeEnum.app ? scope.appId : undefined,
         ...scope,
-        sourceMember: members.get(String(item.tmbId)),
+        sourceMember: member ? formatSourceMember(member) : undefined,
         apiKey: maskApiKey(item.apiKey),
         authProxy:
           scope.type === ApiKeyTypeEnum.personal && !scope.defaultAppId && !!item.authProxy,

@@ -228,6 +228,15 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     expect(displayRows.find((row) => row.tmbId === ownerTmbId)?.role).toBe(GroupMemberRole.owner);
     expect(displayRows.find((row) => row.tmbId === futureTmbId)?.role).toBe(UNKNOWN_ENUM_VALUE);
 
+    const displayBatchRows = await repo.listDisplayByGroupIds({ groupIds: [groupId] });
+    expect(displayBatchRows).toHaveLength(2);
+    expect(displayBatchRows.find((row) => row.tmbId === futureTmbId)?.role).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect((await repo.findDisplayByGroupAndTmb({ groupId, tmbId: futureTmbId }))?.role).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
     // 含未知角色时，全量替换必须在事务内拒绝执行，避免静默删掉未知角色成员
     await expect(
       runInTransaction(
