@@ -156,7 +156,8 @@ export const checkWorkflowNodeResourceRules = ({
     systemInputConfig &&
     !isToolInputValueConfigured({
       input: systemInputConfig,
-      hasSystemSecret: effectiveHasSystemSecret
+      hasSystemSecret: effectiveHasSystemSecret,
+      allowOptionalUnconfiguredSecret: true
     })
   ) {
     issues.push({
