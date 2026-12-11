@@ -5,14 +5,7 @@ type MarketplaceMongoIndexLogger = {
   warn: (message: string, data?: Record<string, unknown>) => void;
 };
 
-export type MarketplaceMongoIndexSyncResult = {
-  modelName: string;
-  collectionName: string;
-  toDrop: unknown[];
-  toCreate: unknown[];
-};
-
-const modelIndexTasks = new Map<Model<any>, Promise<MarketplaceMongoIndexSyncResult>>();
+const modelIndexTasks = new Map<Model<any>, Promise<void>>();
 
 /** 显式注册当前 Schema 所需的 MongoDB 索引。 */
 export const defineIndex = (
@@ -28,7 +21,7 @@ const syncMarketplaceModelIndexesInner = async ({
 }: {
   model: Model<any>;
   logger?: MarketplaceMongoIndexLogger;
-}): Promise<MarketplaceMongoIndexSyncResult> => {
+}): Promise<void> => {
   const collectionName = model.collection.collectionName;
   const diff = await model.diffIndexes({ indexOptionsToCreate: true });
 
@@ -48,13 +41,6 @@ const syncMarketplaceModelIndexesInner = async ({
       created: diff.toCreate.length
     });
   }
-
-  return {
-    modelName: model.modelName,
-    collectionName,
-    toDrop: diff.toDrop,
-    toCreate: diff.toCreate
-  };
 };
 
 /**
@@ -68,7 +54,7 @@ export const syncMarketplaceModelIndexes = async ({
 }: {
   model: Model<any>;
   logger?: MarketplaceMongoIndexLogger;
-}): Promise<MarketplaceMongoIndexSyncResult> => {
+}): Promise<void> => {
   const existingTask = modelIndexTasks.get(model);
   if (existingTask) {
     return existingTask;
@@ -78,7 +64,7 @@ export const syncMarketplaceModelIndexes = async ({
   modelIndexTasks.set(model, task);
 
   try {
-    return await task;
+    await task;
   } finally {
     if (modelIndexTasks.get(model) === task) {
       modelIndexTasks.delete(model);

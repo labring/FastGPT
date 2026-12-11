@@ -61,7 +61,7 @@ describe('marketplace mongo indexes helper', () => {
     });
     const createSpy = vi.spyOn(model, 'createIndexes').mockResolvedValue(undefined);
 
-    const result = await syncMarketplaceModelIndexes({ model, logger });
+    await expect(syncMarketplaceModelIndexes({ model, logger })).resolves.toBeUndefined();
 
     expect(diffSpy).toHaveBeenCalledExactlyOnceWith({ indexOptionsToCreate: true });
     expect(createSpy).toHaveBeenCalledExactlyOnceWith({ background: true });
@@ -70,25 +70,20 @@ describe('marketplace mongo indexes helper', () => {
       collectionName: model.collection.collectionName,
       created: 1
     });
-    expect(result).toEqual({
-      modelName: model.modelName,
-      collectionName: model.collection.collectionName,
-      toDrop: [],
-      toCreate: [{ pluginId: 1, version: 1 }]
-    });
   });
 
   it('warns on extra database indexes without dropping them and skips info log when nothing created', async () => {
     const logger = { info: vi.fn(), warn: vi.fn() };
     const model = createIsolatedModel();
-    vi.spyOn(model, 'diffIndexes').mockResolvedValue({
+    const diffSpy = vi.spyOn(model, 'diffIndexes').mockResolvedValue({
       toDrop: ['legacy_custom_idx'],
       toCreate: []
     });
     const createSpy = vi.spyOn(model, 'createIndexes').mockResolvedValue(undefined);
 
-    const result = await syncMarketplaceModelIndexes({ model, logger });
+    await expect(syncMarketplaceModelIndexes({ model, logger })).resolves.toBeUndefined();
 
+    expect(diffSpy).toHaveBeenCalledExactlyOnceWith({ indexOptionsToCreate: true });
     expect(createSpy).toHaveBeenCalledExactlyOnceWith({ background: true });
     expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
       'Detected MongoDB indexes not declared by FastGPT schema',
@@ -98,14 +93,13 @@ describe('marketplace mongo indexes helper', () => {
       }
     );
     expect(logger.info).not.toHaveBeenCalled();
-    expect(result.toDrop).toEqual(['legacy_custom_idx']);
   });
 
   it('deduplicates concurrent sync calls per model and allows subsequent re-sync after completion or failure', async () => {
     const deferred = createDeferred<{ toDrop: unknown[]; toCreate: unknown[] }>();
     const model = createIsolatedModel();
     const diffSpy = vi.spyOn(model, 'diffIndexes').mockImplementationOnce(() => deferred.promise);
-    vi.spyOn(model, 'createIndexes').mockResolvedValue(undefined);
+    const createSpy = vi.spyOn(model, 'createIndexes').mockResolvedValue(undefined);
     const logger = { info: vi.fn(), warn: vi.fn() };
 
     const first = syncMarketplaceModelIndexes({ model, logger });
@@ -117,10 +111,20 @@ describe('marketplace mongo indexes helper', () => {
     await expect(first).rejects.toThrow('transient diff error');
     await expect(second).rejects.toThrow('transient diff error');
 
-    diffSpy.mockResolvedValueOnce({ toDrop: [], toCreate: [] });
-    await expect(syncMarketplaceModelIndexes({ model, logger })).resolves.toMatchObject({
-      collectionName: model.collection.collectionName
-    });
+    const successDeferred = createDeferred<{ toDrop: unknown[]; toCreate: unknown[] }>();
+    diffSpy.mockImplementationOnce(() => successDeferred.promise);
+    const third = syncMarketplaceModelIndexes({ model, logger });
+    const fourth = syncMarketplaceModelIndexes({ model, logger });
     expect(diffSpy).toHaveBeenCalledTimes(2);
+
+    successDeferred.resolve({ toDrop: [], toCreate: [] });
+    await expect(third).resolves.toBeUndefined();
+    await expect(fourth).resolves.toBeUndefined();
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    diffSpy.mockResolvedValueOnce({ toDrop: [], toCreate: [] });
+    await expect(syncMarketplaceModelIndexes({ model, logger })).resolves.toBeUndefined();
+    expect(diffSpy).toHaveBeenCalledTimes(3);
+    expect(createSpy).toHaveBeenCalledTimes(2);
   });
 });

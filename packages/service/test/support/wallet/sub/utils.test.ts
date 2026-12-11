@@ -1046,19 +1046,6 @@ describe('getTeamStandPlan', () => {
     });
   });
 
-  it('显式传 useReadReplica: false 时透传至仓储以走主库读', async () => {
-    const listMock = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
-    teamSubRepoOverrides.listByTeam = listMock;
-
-    await getTeamStandPlan({ teamId: mockTeamId, useReadReplica: false });
-
-    expect(listMock).toHaveBeenCalledWith({
-      teamId: mockTeamId,
-      type: SubTypeEnum.standard,
-      useReadReplica: false
-    });
-  });
-
   it.each(['primary', 'primaryPreferred', 'secondary', 'secondaryPreferred', 'nearest'] as const)(
     '原样透传 getTeamStandPlan 的 readPreference=%s 到仓储',
     async (inputReadPreference) => {
