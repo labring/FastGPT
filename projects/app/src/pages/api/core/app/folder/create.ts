@@ -96,7 +96,7 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
             ancestorIds,
             avatar: FolderImgUrl,
             name,
-            intro: intro ?? undefined,
+            intro,
             teamId,
             tmbId,
             type,

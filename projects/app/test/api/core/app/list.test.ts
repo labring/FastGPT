@@ -1058,4 +1058,33 @@ describe('POST /api/core/app/list', () => {
     expect(response.data.list[0]?.permission.isOwner).toBe(false);
     expect(response.data.list[0]?.relatedAppCount).toBeUndefined();
   });
+
+  it('preserves null updateTime on legacy apps so both list and listV2 succeed', async () => {
+    const user = await getUser(`app-list-null-update-${getNanoid(6)}`);
+    const legacyApp = await insertAppDoc({
+      name: 'Legacy Null UpdateTime App',
+      type: AppTypeEnum.simple,
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      updateTime: null
+    });
+    expect((await findAppById(legacyApp._id))?.updateTime).toBeNull();
+
+    const [v1Res, v2Res] = await Promise.all([
+      Call<ListAppBodyType, Record<string, never>, ListAppResponseType>(handler, {
+        auth: user,
+        body: { type: AppTypeEnum.simple }
+      }),
+      Call<ListAppV2BodyType, Record<string, never>, ListAppV2ResponseType>(handlerV2, {
+        auth: user,
+        body: { type: AppTypeEnum.simple }
+      })
+    ]);
+
+    expect(v1Res.code).toBe(200);
+    expect(v1Res.data.map((item) => item.name)).toContain('Legacy Null UpdateTime App');
+    expect(v2Res.code).toBe(200);
+    expect(v2Res.data.total).toBe(1);
+    expect(v2Res.data.list.map((item) => item.name)).toEqual(['Legacy Null UpdateTime App']);
+  });
 });

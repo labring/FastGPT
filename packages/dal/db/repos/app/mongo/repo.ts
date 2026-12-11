@@ -25,6 +25,7 @@ import {
   AppAdminSearchItemReadSchema,
   AppAuditSummaryReadSchema,
   AppBasicInfoReadSchema,
+  AppDeleteNodeReadSchema,
   AppFavouriteSummaryReadSchema,
   AppFieldNames,
   AppFolderPathNodeReadSchema,
@@ -39,6 +40,7 @@ import {
   AppOwnerRefReadSchema,
   AppParentLinkReadSchema,
   AppPartialReadSchema,
+  AppPublishedLockReadSchema,
   AppPublishedLookupSummaryReadSchema,
   AppPublishedMetaReadSchema,
   AppPublishedPointerReadSchema,
@@ -73,6 +75,7 @@ import {
   type AppOwnerRefDTO,
   type AppParentLinkDTO,
   type AppPartialDTO,
+  type AppPublishedLockDTO,
   type AppPublishedLookupSummaryDTO,
   type AppPublishedMetaDTO,
   type AppPublishedPointerDTO,
@@ -110,11 +113,16 @@ const AUDIT_SUMMARY_PROJECTION = { _id: 1, name: 1, avatar: 1, type: 1, deleteTi
 const TRANSFER_ITEM_PROJECTION = { _id: 1, name: 1, type: 1, deleteTime: 1 } as const;
 const OWNER_REF_PROJECTION = { _id: 1, tmbId: 1 } as const;
 const REFERENCE_SOURCE_NODE_PROJECTION = { _id: 1, type: 1, deleteTime: 1 } as const;
+const DELETE_NODE_PROJECTION = { _id: 1, type: 1, avatar: 1 } as const;
 const PUBLISHED_META_PROJECTION = {
   _id: 1,
   name: 1,
   avatar: 1,
   type: 1,
+  publishedVersionId: 1
+} as const;
+const PUBLISHED_LOCK_PROJECTION = {
+  _id: 1,
   publishedVersionId: 1,
   updateTime: 1
 } as const;
@@ -257,6 +265,11 @@ export class MongoAppRepository
         return {
           projection: REFERENCE_SOURCE_NODE_PROJECTION,
           readSchema: AppReferenceSourceNodeReadSchema
+        };
+      case 'deleteCleanup':
+        return {
+          projection: DELETE_NODE_PROJECTION,
+          readSchema: AppDeleteNodeReadSchema
         };
       case 'full':
         return {
@@ -517,6 +530,16 @@ export class MongoAppRepository
       params,
       PUBLISHED_META_PROJECTION,
       AppPublishedMetaReadSchema
+    );
+  }
+
+  async findActivePublishedLockById(
+    params: { id: string; teamId: string } & DbReadOptions
+  ): Promise<AppPublishedLockDTO | null> {
+    return this.findActiveByIdWithSchema(
+      params,
+      PUBLISHED_LOCK_PROJECTION,
+      AppPublishedLockReadSchema
     );
   }
 
@@ -1547,15 +1570,14 @@ export class MongoAppRepository
   }: { searchKey?: string; limit: number } & DbReadOptions): Promise<AppBasicInfoDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const safeLimit = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 200 });
-    const trimmed = searchKey?.trim();
     const filter: FilterQuery<AppMongoDoc> = {
       type: 'plugin',
-      ...(trimmed !== undefined && trimmed.length > 0
+      ...(searchKey !== undefined && searchKey.length > 0
         ? {
             $or: [
-              { name: { $regex: new RegExp(replaceRegChars(trimmed), 'i') } },
-              { intro: { $regex: new RegExp(replaceRegChars(trimmed), 'i') } },
-              ...(isValidEntityId(trimmed) ? [{ _id: this.oid(trimmed) }] : [])
+              { name: { $regex: new RegExp(replaceRegChars(searchKey), 'i') } },
+              { intro: { $regex: new RegExp(replaceRegChars(searchKey), 'i') } },
+              ...(isValidEntityId(searchKey) ? [{ _id: this.oid(searchKey) }] : [])
             ]
           }
         : {})

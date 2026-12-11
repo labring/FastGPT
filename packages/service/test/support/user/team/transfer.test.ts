@@ -28,7 +28,7 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { findAppById, insertAppDoc } from '@test/utils/appFixture';
+import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -738,5 +738,37 @@ describe('transferTeamMemberResources', () => {
       kind: 'agent',
       name: 'App for malformed target'
     });
+  });
+
+  it('transfers soft-deleted legacy apps with unknown types and omits them from notifications without rolling back', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const activeApp = await insertAppDoc({
+      teamId,
+      tmbId: leaving.tmbId,
+      name: 'Active App',
+      type: AppTypeEnum.simple
+    });
+    const deletedUnknownId = new Types.ObjectId();
+    await connectionMongo.connection.db!.collection(APP_COLLECTION_NAME).insertOne({
+      _id: deletedUnknownId,
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(leaving.tmbId),
+      type: 'legacy_deleted_type',
+      deleteTime: new Date('2026-01-01T00:00:00.000Z')
+    });
+
+    const result = await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+
+    expect(await ownerOf(activeApp._id)).toBe(target.tmbId);
+    expect(await ownerOf(deletedUnknownId)).toBe(target.tmbId);
+    expect(result.transferredResources).toEqual([{ kind: 'agent', name: 'Active App' }]);
   });
 });

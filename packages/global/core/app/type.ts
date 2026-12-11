@@ -291,8 +291,6 @@ export const AppSchemaTypeSchema = AppStorageSchemaTypeSchema.omit({ ancestorIds
   intro: z.string()
 });
 export type AppSchemaType = z.infer<typeof AppSchemaTypeSchema>;
-/** Mongo storage also carries the folder-only path omitted from client-facing App schemas. */
-export type AppMongoSchemaType = AppSchemaType & Pick<AppStorageSchemaType, 'ancestorIds'>;
 
 export type AppListItemType = {
   _id: string;
@@ -388,7 +386,7 @@ export type ReferencedAppsResponse = z.infer<typeof ReferencedAppsResponseSchema
  */
 export type AppEntityType = Omit<AppSchemaType, 'avatar' | 'updateTime'> & {
   avatar?: string;
-  updateTime?: Date;
+  updateTime?: Date | null;
 };
 
 /** 鉴权得到的 App 行：Mongo 元数据 + 权限。工作流图在 Version 上。 */

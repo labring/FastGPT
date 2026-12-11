@@ -49,7 +49,12 @@ import {
   hasWorkflowResource
 } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
+import {
+  findAppById,
+  getAppCollection,
+  insertAppDoc,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 import {
   countAppVersionDocs,
   createAppVersionDoc,
@@ -1374,11 +1379,11 @@ describe('replace team model references', () => {
     });
 
     const appRepo = injectRepo(AppRepoToken);
-    const realFindActivePublishedMetaById = appRepo.findActivePublishedMetaById.bind(appRepo);
+    const realFindActivePublishedLockById = appRepo.findActivePublishedLockById.bind(appRepo);
     let injected = false;
     let concurrentV2Id = '';
-    appRepoOverrides.findActivePublishedMetaById = vi.fn(async (params) => {
-      const doc = await realFindActivePublishedMetaById(params);
+    appRepoOverrides.findActivePublishedLockById = vi.fn(async (params) => {
+      const doc = await realFindActivePublishedLockById(params);
       if (
         !injected &&
         doc &&
@@ -1481,6 +1486,48 @@ describe('replace team model references', () => {
       { type: 'dataset', id: 'authorized-dataset' },
       { type: 'model', id: activeLlm.modelId }
     ]);
+  });
+
+  it('heals stale resources snapshots in-place even when app doc misses name and has unknown type or null updateTime', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const app = await insertAppDoc({
+      teamId: actor.teamId,
+      tmbId: actor.tmbId,
+      type: AppTypeEnum.workflow,
+      name: '待剔除名称应用'
+    });
+    const appId = String(app._id);
+    const published = await createAppVersionDoc({
+      appId,
+      tmbId: actor.tmbId,
+      versionName: '历史版本',
+      isPublish: true,
+      nodes: [chatNode('authorized', activeLlm.modelId)],
+      edges: [],
+      resources: [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'model', id: 'stale-removed-llm' }
+      ]
+    });
+    await updateOneAppDoc({
+      filter: { _id: appId },
+      update: {
+        $set: {
+          publishedVersionId: published._id,
+          type: 'legacy_unknown_type',
+          updateTime: null
+        },
+        $unset: { name: '' }
+      }
+    });
+    expect(await getAppCollection().findOne({ _id: app._id })).not.toHaveProperty('name');
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const saved = await findOneAppVersionDoc({ _id: published._id });
+    expect(saved?.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
   });
 
   it('reports failure instead of completed when matched references cannot be replaced', async () => {

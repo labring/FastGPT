@@ -17,6 +17,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findOneAppVersionDoc, updateManyAppVersionDocs } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -330,5 +331,29 @@ describe('get app detail api', () => {
         metadataLocale: 'en'
       }
     ]);
+  });
+
+  it('succeeds when a legacy app document persists updateTime as null', async () => {
+    const owner = await getUser(`detail-null-update-${getNanoid(6)}`);
+    const legacyApp = await insertAppDoc({
+      name: 'Legacy Null UpdateTime Detail App',
+      type: AppTypeEnum.workflow,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      updateTime: null
+    });
+
+    const res = await Call<Record<string, never>, GetAppDetailQueryType, GetAppDetailResponseType>(
+      handler,
+      {
+        auth: owner,
+        headers: {},
+        query: { appId: String(legacyApp._id) }
+      }
+    );
+
+    expect(res.code).toBe(200);
+    expect(res.data._id).toBe(String(legacyApp._id));
+    expect(res.data.updateTime).toEqual(new Date(0));
   });
 });

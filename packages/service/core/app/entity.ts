@@ -91,7 +91,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   }
 
   const appRepo = injectRepo(AppRepoToken);
-  const app = await appRepo.findActivePublishedMetaById({ id: appId, teamId, tx });
+  const app = await appRepo.findActivePublishedLockById({ id: appId, teamId, tx });
   if (!app || app.publishedVersionId !== expectedVersionId) {
     throw new PublishedAppVersionConflictError('Published version changed');
   }

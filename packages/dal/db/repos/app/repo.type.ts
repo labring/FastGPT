@@ -5,6 +5,7 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum, type AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import {
+  NullableDisplayStringSchema,
   nullishToDefault,
   omitUndefinedFields,
   OptionalDisplayStringSchema,
@@ -131,7 +132,7 @@ export const AppReadSchema = z.object({
   avatar: OptionalDisplayStringSchema,
   intro: nullishToDefault(z.string(), ''),
   templateId: OptionalDisplayStringSchema,
-  updateTime: optionalNullToUndefined(PersistedDateSchema),
+  updateTime: PersistedDateSchema.nullish(),
   createTime: optionalNullToUndefined(PersistedDateSchema),
   modules: TolerantLegacyArrayReadSchema,
   edges: TolerantLegacyArrayReadSchema,
@@ -279,12 +280,12 @@ export const AppAuditSummaryReadSchema = z.object({
 });
 export type AppAuditSummaryDTO = z.infer<typeof AppAuditSummaryReadSchema>;
 
-/** 成员离职转移使用的 4 字段严格窄视图。 */
-export const AppTransferItemReadSchema = AppReadSchema.pick({
-  _id: true,
-  name: true,
-  type: true,
-  deleteTime: true
+/** 成员离职转移使用的 4 字段窄视图（资源身份与删除态严格校验，`type`/`name` 容忍历史未知类型与缺失名称，避免单个旧应用回滚整次交接）。 */
+export const AppTransferItemReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: TolerantDisplayNameSchema,
+  type: fallbackEnum(AppTypeEnum),
+  deleteTime: PersistedDateSchema.nullish()
 });
 export type AppTransferItemDTO = z.infer<typeof AppTransferItemReadSchema>;
 
@@ -309,7 +310,7 @@ export const AppListItemReadSchema = z
     intro: nullishToDefault(z.string(), ''),
     tmbId: EntityIdSchema,
     createTime: optionalNullToUndefined(PersistedDateSchema),
-    updateTime: optionalNullToUndefined(PersistedDateSchema),
+    updateTime: PersistedDateSchema.nullish(),
     pluginData: AppPluginDataReadSchema,
     inheritPermission: optionalNullToUndefined(z.boolean()),
     publishedVersionId: OptionalEntityIdSchema,
@@ -336,14 +337,22 @@ export const AppListItemReadSchema = z
   }));
 export type AppListItemDTO = z.infer<typeof AppListItemReadSchema>;
 
-/** 管理端应用检索页窄视图（`_id`/`name`/`intro`/`tmbId`/`teamId`）。 */
-export const AppAdminSearchItemReadSchema = z.object({
-  _id: EntityIdSchema,
-  name: TolerantDisplayNameSchema,
-  intro: nullishToDefault(z.string(), ''),
-  tmbId: EntityIdSchema,
-  teamId: EntityIdSchema
-});
+/** 管理端应用检索页窄视图（`_id`/`name`/`intro`/`tmbId`/`teamId`，`intro` 保留缺省、`null` 与字符串三态以匹配旧 `.lean()` 透传语义）。 */
+export const AppAdminSearchItemReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    name: TolerantDisplayNameSchema,
+    intro: NullableDisplayStringSchema,
+    tmbId: EntityIdSchema,
+    teamId: EntityIdSchema
+  })
+  .transform(({ _id, name, intro, tmbId, teamId }) => ({
+    _id,
+    name,
+    tmbId,
+    teamId,
+    ...omitUndefinedFields({ intro })
+  }));
 export type AppAdminSearchItemDTO = z.infer<typeof AppAdminSearchItemReadSchema>;
 
 /** 已发布应用资源反查摘要窄视图（`resourceLookup.ts` 专用，对历史未知 `type`/缺失 `name` 容错避免误漏统计）。 */
@@ -355,7 +364,7 @@ export const AppPublishedLookupSummaryReadSchema = z.object({
   name: TolerantDisplayNameSchema,
   intro: nullishToDefault(z.string(), ''),
   tmbId: EntityIdSchema,
-  updateTime: optionalNullToUndefined(PersistedDateSchema),
+  updateTime: PersistedDateSchema.nullish(),
   inheritPermission: optionalNullToUndefined(z.boolean()),
   publishedVersionId: OptionalEntityIdSchema
 });
@@ -399,16 +408,31 @@ export const AppReferenceSourceNodeReadSchema = z.object({
 });
 export type AppReferenceSourceNodeDTO = z.infer<typeof AppReferenceSourceNodeReadSchema>;
 
-/** 发布版本并发锁元信息窄视图（仅 `_id`/`name`/`avatar`/`type`/`publishedVersionId`/`updateTime`）。 */
+/** 应用子树删除与异步清理窄视图（仅 `_id`/`type`/`avatar`，`type` 容忍历史未知枚举避免阻断整棵树软删/硬删）。 */
+export const AppDeleteNodeReadSchema = z.object({
+  _id: EntityIdSchema,
+  type: fallbackEnum(AppTypeEnum),
+  avatar: OptionalDisplayStringSchema
+});
+export type AppDeleteNodeDTO = z.infer<typeof AppDeleteNodeReadSchema>;
+
+/** 发布版本并发锁元信息窄视图（仅 `_id`/`name`/`avatar`/`type`/`publishedVersionId`）。 */
 export const AppPublishedMetaReadSchema = AppReadSchema.pick({
   _id: true,
   name: true,
   avatar: true,
   type: true,
-  publishedVersionId: true,
-  updateTime: true
+  publishedVersionId: true
 });
 export type AppPublishedMetaDTO = z.infer<typeof AppPublishedMetaReadSchema>;
+
+/** 发布版本原地清理并发锁窄视图（仅 `_id`/`publishedVersionId`/`updateTime`，隔离 `name`/`type` 等未消费字段）。 */
+export const AppPublishedLockReadSchema = z.object({
+  _id: EntityIdSchema,
+  publishedVersionId: OptionalEntityIdSchema,
+  updateTime: PersistedDateSchema.nullish()
+});
+export type AppPublishedLockDTO = z.infer<typeof AppPublishedLockReadSchema>;
 
 /** 个人工作流工具列表窄视图。 */
 export const AppWorkflowToolSummaryReadSchema = AppReadSchema.pick({
@@ -422,11 +446,12 @@ export const AppWorkflowToolSummaryReadSchema = AppReadSchema.pick({
 });
 export type AppWorkflowToolSummaryDTO = z.infer<typeof AppWorkflowToolSummaryReadSchema>;
 
-/** 子树遍历严格视图映射（`'id'` | `'owner'` | `'referenceSource'` | `'full'`）。 */
+/** 子树遍历严格视图映射（`'id'` | `'owner'` | `'referenceSource'` | `'deleteCleanup'` | `'full'`）。 */
 export type AppSubtreeNodeViewMap = {
   id: AppIdDTO;
   owner: AppOwnerRefDTO;
   referenceSource: AppReferenceSourceNodeDTO;
+  deleteCleanup: AppDeleteNodeDTO;
   full: AppDTO;
 };
 export type AppSubtreeNodeView = keyof AppSubtreeNodeViewMap;
@@ -485,7 +510,7 @@ export const CreateAppWriteSchema = z.object({
   type: AppTypeWriteSchema,
   version: AppVersionWriteSchema.optional(),
   avatar: z.string().optional(),
-  intro: z.string().optional(),
+  intro: z.string().nullable().optional(),
   pluginData: PluginDataWriteSchema,
   templateId: z.string().optional(),
   inheritPermission: z.boolean().optional()
@@ -535,10 +560,15 @@ export type AppRepository = {
     params: { id: string; teamId?: string } & DbReadOptions
   ) => Promise<AppDTO | null>;
 
-  /** 按主键与团队读取未软删除应用的发布并发锁窄视图（`_id`/`name`/`avatar`/`type`/`publishedVersionId`/`updateTime`）。 */
+  /** 按主键与团队读取未软删除应用的发布并发元信息窄视图（`_id`/`name`/`avatar`/`type`/`publishedVersionId`）。 */
   findActivePublishedMetaById: (
     params: { id: string; teamId: string } & DbReadOptions
   ) => Promise<AppPublishedMetaDTO | null>;
+
+  /** 按主键与团队读取未软删除应用的发布指针与更新时间并发锁窄视图（`_id`/`publishedVersionId`/`updateTime`）。 */
+  findActivePublishedLockById: (
+    params: { id: string; teamId: string } & DbReadOptions
+  ) => Promise<AppPublishedLockDTO | null>;
 
   /** 按主键仅读取应用类型。 */
   findTypeById: (params: { id: string } & DbReadOptions) => Promise<AppTypeEnum | null>;

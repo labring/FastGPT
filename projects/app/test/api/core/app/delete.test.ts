@@ -5,6 +5,7 @@ import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
 import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
 import handler from '@/pages/api/core/app/del';
 import {
+  APP_COLLECTION_NAME,
   countAppDocs,
   deleteAppDocs,
   deleteOneAppDoc,
@@ -316,6 +317,43 @@ describe('App Delete API Integration', () => {
     // Cleanup
     await deleteOneAppDoc({ _id: testApp._id });
     await mcpKeyRepo.deleteById({ id: mcpKey._id });
+  });
+
+  it('soft-deletes and hard-deletes a folder subtree containing legacy unknown-type or nameless children', async () => {
+    const folder = await insertAppDoc({
+      name: 'Legacy Subtree Folder',
+      teamId: rootUser.teamId,
+      tmbId: rootUser.tmbId,
+      type: AppTypeEnum.folder
+    });
+    const legacyChildId = new Types.ObjectId();
+    await connectionMongo.connection.db!.collection(APP_COLLECTION_NAME).insertOne({
+      _id: legacyChildId,
+      parentId: folder._id,
+      teamId: new Types.ObjectId(rootUser.teamId),
+      type: 'legacy_custom_app',
+      deleteTime: null
+    });
+
+    const mockQueue = {
+      add: vi.fn().mockResolvedValue({ id: 'job-legacy-subtree' })
+    };
+    mockGetQueue.mockReturnValue(mockQueue as any);
+
+    const delRes = await Call(handler, {
+      auth: rootUser,
+      query: { appId: String(folder._id) }
+    });
+    expect(delRes.code).toBe(200);
+    expect(delRes.data).toEqual([String(legacyChildId)]);
+
+    await appDeleteProcessor({
+      data: { teamId: rootUser.teamId, appId: String(folder._id) },
+      id: 'job-legacy-subtree'
+    } as Parameters<typeof appDeleteProcessor>[0]);
+
+    expect(await findOneAppDoc({ _id: folder._id })).toBeNull();
+    expect(await findOneAppDoc({ _id: legacyChildId })).toBeNull();
   });
 
   it('should handle folder deletion correctly', async () => {

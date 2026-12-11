@@ -59,6 +59,21 @@ export const AppListSortSchema = strictEnum(APP_LIST_SORT_VALUES, {
 export type AppListSortEnum = z.infer<typeof AppListSortSchema>;
 export const AppListSortEnum = AppListSortSchema.enum;
 
+export type AppListSortField = 'updateTime' | 'createTime';
+export type AppListSortDirection = 1 | -1;
+export type AppListSortSpec = readonly [field: AppListSortField, direction: AppListSortDirection];
+
+/** 列表排序枚举到领域字段与方向的框架无关单一来源（供仓储排序与合并列表内存排序共用）。 */
+export const APP_LIST_SORT_SPEC_MAP: Record<AppListSortEnum, AppListSortSpec> = {
+  [AppListSortEnum.updateTimeDesc]: ['updateTime', -1],
+  [AppListSortEnum.createTimeDesc]: ['createTime', -1],
+  [AppListSortEnum.createTimeAsc]: ['createTime', 1]
+};
+
+/** 解析列表排序枚举对应的字段与方向，缺省按 `updateTime` 倒序。 */
+export const getAppListSortSpec = (sort?: AppListSortEnum): AppListSortSpec =>
+  APP_LIST_SORT_SPEC_MAP[sort ?? AppListSortEnum.updateTimeDesc];
+
 export const defaultTTSConfig: AppTTSConfigType = { type: 'web' };
 
 export const defaultAutoExecuteConfig: AppAutoExecuteConfigType = {

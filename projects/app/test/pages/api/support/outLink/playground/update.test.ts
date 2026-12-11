@@ -254,7 +254,7 @@ describe('Playground Visibility Update API', () => {
 
     // Update config for second app
     const updateData: UpdatePlaygroundVisibilityConfigBody = {
-      appId: testApp2._id,
+      appId: String(testApp2._id),
       showRunningStatus: false,
       showCite: false,
       showFullText: true,

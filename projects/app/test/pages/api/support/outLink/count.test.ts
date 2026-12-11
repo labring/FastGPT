@@ -66,23 +66,25 @@ describe('OutLink Count API', () => {
     });
 
   it('aggregates counted channels, fills missing values, excludes other types and isolates apps', async () => {
+    const testAppId = String(testApp._id);
+    const otherAppId = String(otherApp._id);
     await Promise.all([
-      createOutLink(testApp._id, PublishChannelEnum.share),
-      createOutLink(testApp._id, PublishChannelEnum.share),
-      createOutLink(testApp._id, PublishChannelEnum.feishu),
-      createOutLink(testApp._id, PublishChannelEnum.wecom),
-      createOutLink(testApp._id, PublishChannelEnum.officialAccount),
-      createOutLink(testApp._id, PublishChannelEnum.apikey),
-      createOutLink(testApp._id, PublishChannelEnum.playground),
-      createOutLink(testApp._id, PublishChannelEnum.iframe),
-      createOutLink(otherApp._id, PublishChannelEnum.share),
-      createOutLink(otherApp._id, PublishChannelEnum.dingtalk),
-      createOutLink(otherApp._id, PublishChannelEnum.wechat)
+      createOutLink(testAppId, PublishChannelEnum.share),
+      createOutLink(testAppId, PublishChannelEnum.share),
+      createOutLink(testAppId, PublishChannelEnum.feishu),
+      createOutLink(testAppId, PublishChannelEnum.wecom),
+      createOutLink(testAppId, PublishChannelEnum.officialAccount),
+      createOutLink(testAppId, PublishChannelEnum.apikey),
+      createOutLink(testAppId, PublishChannelEnum.playground),
+      createOutLink(testAppId, PublishChannelEnum.iframe),
+      createOutLink(otherAppId, PublishChannelEnum.share),
+      createOutLink(otherAppId, PublishChannelEnum.dingtalk),
+      createOutLink(otherAppId, PublishChannelEnum.wechat)
     ]);
 
     const res = await Call<OutLinkCountResponseType>(countApi.default, {
       auth: rootUser,
-      query: { appId: testApp._id }
+      query: { appId: testAppId }
     });
 
     expect(res.code).toBe(200);
@@ -99,7 +101,7 @@ describe('OutLink Count API', () => {
   it('returns zero for every countable channel without configurations', async () => {
     const res = await Call<OutLinkCountResponseType>(countApi.default, {
       auth: rootUser,
-      query: { appId: emptyApp._id }
+      query: { appId: String(emptyApp._id) }
     });
 
     expect(res.code).toBe(200);
@@ -114,20 +116,21 @@ describe('OutLink Count API', () => {
   });
 
   it('ignores unknown historical channel types in storage and in grouped count output', async () => {
-    await createOutLink(testApp._id, PublishChannelEnum.share);
+    const testAppId = String(testApp._id);
+    await createOutLink(testAppId, PublishChannelEnum.share);
     await getOutLinkCollection().insertOne({
       _id: new Types.ObjectId(),
       shareId: `legacy-unknown-${Math.random()}`,
       teamId: new Types.ObjectId(String(rootUser.teamId)),
       tmbId: new Types.ObjectId(String(rootUser.tmbId)),
-      appId: new Types.ObjectId(String(testApp._id)),
+      appId: new Types.ObjectId(testAppId),
       name: 'Legacy Unknown Channel',
       type: 'legacy_custom_channel'
     });
 
     const liveRes = await Call<OutLinkCountResponseType>(countApi.default, {
       auth: rootUser,
-      query: { appId: testApp._id }
+      query: { appId: testAppId }
     });
     expect(liveRes.code).toBe(200);
     expect(liveRes.data).toEqual({
@@ -148,7 +151,7 @@ describe('OutLink Count API', () => {
     try {
       const consumerRes = await Call<OutLinkCountResponseType>(countApi.default, {
         auth: rootUser,
-        query: { appId: testApp._id }
+        query: { appId: testAppId }
       });
       expect(consumerRes.code).toBe(200);
       expect(consumerRes.data).toEqual({
@@ -176,7 +179,7 @@ describe('OutLink Count API', () => {
 
   it('rejects unauthenticated requests', async () => {
     const res = await Call<OutLinkCountResponseType>(countApi.default, {
-      query: { appId: testApp._id }
+      query: { appId: String(testApp._id) }
     });
 
     expect(res.code).toBe(500);

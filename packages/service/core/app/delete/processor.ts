@@ -1,15 +1,15 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppDeleteNodeDTO } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import type { AppDeleteJobData } from './index';
 import { findAppAndAllChildren, deleteAppDataProcessor } from '../controller';
 import { batchRun } from '@fastgpt/global/common/system/utils';
-import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
 
-const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppEntityType[] }) => {
+const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppDeleteNodeDTO[] }) => {
   // 每个 App 使用独立 Source Lease；任务内串行用于限制外部资源清理压力。
   const results = await batchRun({
     arr: apps,
@@ -32,7 +32,8 @@ export const appDeleteProcessor: Processor<AppDeleteJobData> = async (job) => {
     // 1. 查找应用及其所有子应用
     const apps = await findAppAndAllChildren({
       teamId,
-      appId
+      appId,
+      fields: '_id type avatar'
     });
 
     if (!apps || apps.length === 0) {

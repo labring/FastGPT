@@ -16,9 +16,8 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import type { AppDTO, AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
@@ -234,15 +233,36 @@ describe('toolList', () => {
 });
 
 describe('callMcpServerTool', () => {
-  const createAppFixture = (overrides: Partial<AppSchemaType> = {}): AppSchemaType => ({
+  const createAppFixture = (overrides: Partial<AppDTO> = {}): AppDTO => ({
     _id: 'app-id',
+    parentId: null,
+    ancestorIds: undefined,
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    type: AppTypeEnum.workflowTool,
+    version: undefined,
     name: 'Plugin App',
     avatar: '',
     intro: '',
-    type: AppTypeEnum.workflowTool,
-    teamId: 'team-id',
-    tmbId: 'tmb-id',
+    templateId: undefined,
     updateTime: new Date(),
+    createTime: undefined,
+    modules: undefined,
+    edges: undefined,
+    chatConfig: undefined,
+    resourceRefs: undefined,
+    pluginData: undefined,
+    scheduledTriggerConfig: undefined,
+    scheduledTriggerNextTime: undefined,
+    publishedVersionId: undefined,
+    inheritPermission: undefined,
+    favourite: undefined,
+    quick: undefined,
+    isPinned: undefined,
+    pinnedAt: undefined,
+    defaultPermission: undefined,
+    inited: undefined,
+    deleteTime: undefined,
     ...overrides
   });
 

@@ -5,6 +5,7 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import {
   AppFieldNames,
   type AppDTO,
+  type AppDeleteNodeDTO,
   type AppField,
   type AppIdDTO,
   type AppListParentScope,
@@ -243,6 +244,7 @@ const resolveSubtreeNodeView = (fields?: string): AppSubtreeNodeView => {
   if (fields === '_id') return 'id';
   if (fields === '_id tmbId') return 'owner';
   if (fields === '_id type deleteTime') return 'referenceSource';
+  if (fields === '_id type avatar') return 'deleteCleanup';
   return 'full';
 };
 
@@ -268,6 +270,11 @@ export async function findAppAndAllChildren(params: {
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
+  fields: '_id type avatar';
+}): Promise<AppDeleteNodeDTO[]>;
+export async function findAppAndAllChildren(params: {
+  teamId: string;
+  appId: string;
   fields?: string;
 }): Promise<AppEntityType[]>;
 export async function findAppAndAllChildren({
@@ -278,7 +285,9 @@ export async function findAppAndAllChildren({
   teamId: string;
   appId: string;
   fields?: string;
-}): Promise<AppIdDTO[] | AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppEntityType[]> {
+}): Promise<
+  AppIdDTO[] | AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[] | AppEntityType[]
+> {
   const appRepo = injectRepo(AppRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedAppId = String(appId);
@@ -331,6 +340,16 @@ export async function findAppAndAllChildren({
             teamId: normalizedTeamId,
             parentId,
             view: 'referenceSource'
+          })
+      });
+    case 'deleteCleanup':
+      return collectSubtree({
+        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup' }),
+        findChildren: (parentId) =>
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'deleteCleanup'
           })
       });
     case 'full':
@@ -394,7 +413,7 @@ export const deleteAppDataProcessor = async ({
   app,
   teamId
 }: {
-  app: AppEntityType;
+  app: AppDeleteNodeDTO | AppEntityType;
   teamId: string;
 }) => {
   const appId = String(app._id);

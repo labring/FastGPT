@@ -13,11 +13,11 @@ export type AppRawDocInput = {
   name?: string;
   type?: AppTypeEnum | string;
   version?: 'v1' | 'v2' | string;
-  avatar?: string;
-  intro?: string;
+  avatar?: string | null;
+  intro?: string | null;
   templateId?: string;
-  updateTime?: Date;
-  createTime?: Date;
+  updateTime?: Date | null;
+  createTime?: Date | null;
   modules?: unknown[];
   edges?: unknown[];
   chatConfig?: Record<string, unknown>;
@@ -45,11 +45,11 @@ export type AppRawStoredDoc = {
   name: string;
   type: AppTypeEnum | string;
   version?: string;
-  avatar?: string;
-  intro: string;
+  avatar?: string | null;
+  intro?: string | null;
   templateId?: string;
-  updateTime: Date;
-  createTime?: Date;
+  updateTime?: Date | null;
+  createTime?: Date | null;
   modules?: unknown[];
   edges?: unknown[];
   chatConfig?: Record<string, unknown>;
@@ -160,8 +160,8 @@ const toStoredRawDoc = (doc: AppRawDocInput): AppRawStoredDoc => {
         : normalizeEntityIdField(doc.parentId),
     name: doc.name ?? 'Test App',
     type: doc.type ?? AppTypeEnum.simple,
-    intro: doc.intro ?? '',
-    updateTime: doc.updateTime ?? now,
+    intro: doc.intro === undefined ? '' : doc.intro,
+    updateTime: doc.updateTime === undefined ? now : doc.updateTime,
     deleteTime: doc.deleteTime ?? null
   };
   if (doc.ancestorIds !== undefined) {

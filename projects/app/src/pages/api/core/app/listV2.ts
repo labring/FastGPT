@@ -7,7 +7,7 @@ import { AppPermission } from '@fastgpt/global/support/permission/app/controller
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
-import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum, getAppListSortSpec } from '@fastgpt/global/core/app/constants';
 import {
   countTeamAppsByPublishedResourceGroups,
   getAppPublishedResourceType
@@ -43,12 +43,6 @@ import {
 import { getAppFolderListScope, hasReadableAppFolderChild } from '@/service/core/app/visibleList';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
-
-const getListSortSpec = (sort?: AppListSortEnum): readonly [keyof AppListItemDTO, 1 | -1] => {
-  if (sort === AppListSortEnum.createTimeAsc) return ['createTime', 1];
-  if (sort === AppListSortEnum.createTimeDesc) return ['createTime', -1];
-  return ['updateTime', -1];
-};
 
 /** 分页或按 ID 列出可读应用；解析时优先保留 ID 查询字段，仍受团队、权限及公共筛选条件约束。 */
 async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListAppV2ResponseType> {
@@ -191,7 +185,7 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
           includePinnedFields: pinnedFirst
         })
       : [];
-    const sortField = getListSortSpec(sort);
+    const sortField = getAppListSortSpec(sort);
     const compareValue = (left: unknown, right: unknown, direction: number) => {
       const leftValue = left instanceof Date ? left.getTime() : String(left ?? '');
       const rightValue = right instanceof Date ? right.getTime() : String(right ?? '');

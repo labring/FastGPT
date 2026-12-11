@@ -2,13 +2,16 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type {
   TransferredResourceItem,
   TransferredResourceKind
 } from '@fastgpt/global/support/user/team/type';
 
-const mapAppTypeToTransferredKind = (type: AppTypeEnum): TransferredResourceKind | null => {
+const mapAppTypeToTransferredKind = (
+  type: AppTypeEnum | UnknownEnumValue
+): TransferredResourceKind | null => {
   if (type === AppTypeEnum.hidden) return null;
   if (type === AppTypeEnum.simple || type === AppTypeEnum.chatAgent) return 'agent';
   if (type === AppTypeEnum.workflow) return 'workflow';

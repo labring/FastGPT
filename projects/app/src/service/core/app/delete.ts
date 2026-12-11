@@ -32,7 +32,11 @@ export const deleteApp = async ({
     appId,
     per: OwnerPermissionVal
   });
-  const deleteAppsList = await findAppAndAllChildren({ teamId, appId });
+  const deleteAppsList = await findAppAndAllChildren({
+    teamId,
+    appId,
+    fields: '_id type avatar'
+  });
   const deleteIds = deleteAppsList.map((item) => item._id);
 
   await mongoSessionRun(async (session) => {
@@ -64,6 +68,6 @@ export const deleteApp = async ({
   pushTrack.countAppNodes({ teamId, tmbId, appId });
 
   return deleteAppsList
-    .filter((item) => !AppFolderTypeList.includes(item.type))
+    .filter((item) => !AppFolderTypeList.some((folderType) => folderType === item.type))
     .map((item) => String(item._id));
 };

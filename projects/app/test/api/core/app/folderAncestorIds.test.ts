@@ -108,4 +108,32 @@ describe('POST /api/core/app/folder/create ancestorIds', () => {
       createFolder('tool-folder-in-tool', AppTypeEnum.toolFolder, String(toolRoot._id))
     ).resolves.toMatchObject({ code: 200 });
   });
+
+  it('preserves explicit null intro vs omitted intro when creating a folder', async () => {
+    const { owner } = await getFakeUsers(1);
+
+    await expect(
+      Call(handler, {
+        auth: owner,
+        body: { name: 'Null Intro Folder', type: AppTypeEnum.folder, intro: null }
+      })
+    ).resolves.toMatchObject({ code: 200 });
+    await expect(
+      Call(handler, {
+        auth: owner,
+        body: { name: 'Omitted Intro Folder', type: AppTypeEnum.folder }
+      })
+    ).resolves.toMatchObject({ code: 200 });
+
+    const [nullIntroFolder, omittedIntroFolder] = await Promise.all([
+      findOneAppDoc({ teamId: owner.teamId, name: 'Null Intro Folder', type: AppTypeEnum.folder }),
+      findOneAppDoc({
+        teamId: owner.teamId,
+        name: 'Omitted Intro Folder',
+        type: AppTypeEnum.folder
+      })
+    ]);
+    expect(nullIntroFolder?.intro).toBeNull();
+    expect(omittedIntroFolder?.intro).toBe('');
+  });
 });

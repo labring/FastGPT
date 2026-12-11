@@ -1,6 +1,7 @@
-import { mongo, Types } from 'mongoose';
+import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppListSortEnum, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
@@ -8,6 +9,7 @@ import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { getDbRuntime } from '../../../../db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -19,7 +21,11 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { AppCollectionName, appMongoCollection } from '../../../../db/repos/app/mongo/schema';
+import {
+  AppCollectionName,
+  appMongoCollection,
+  type AppMongoDoc
+} from '../../../../db/repos/app/mongo/schema';
 
 const backends = createContractBackends({
   mongoCollections: [appMongoCollection]
@@ -765,6 +771,205 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect([...page1, ...page2].map((item) => item._id).sort()).toEqual(
       apps.map((a) => a._id).sort()
     );
+  });
+
+  it('preserves null updateTime, 3-state intro, raw system-tool whitespace search, and narrow tolerant control views', async () => {
+    const teamId = createEntityId();
+    const ownerId = createEntityId();
+    const versionId = createEntityId();
+
+    // 1. updateTime: null vs 缺失语义在详情/列表/发布反查视图中原样保留
+    const nullUpdateTimeId = new Types.ObjectId();
+    const omittedUpdateTimeId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: nullUpdateTimeId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: AppTypeEnum.simple,
+        name: 'Null UpdateTime App',
+        intro: null,
+        publishedVersionId: new Types.ObjectId(versionId),
+        updateTime: null,
+        deleteTime: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: omittedUpdateTimeId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: AppTypeEnum.simple,
+        name: 'Omitted UpdateTime And Intro App',
+        deleteTime: null
+      }
+    });
+
+    const foundById = await repo.findById({ id: nullUpdateTimeId.toHexString() });
+    const foundActive = await repo.findActiveById({ id: nullUpdateTimeId.toHexString(), teamId });
+    expect(foundById?.updateTime).toBeNull();
+    expect(foundActive?.updateTime).toBeNull();
+    expect(
+      (await repo.findById({ id: omittedUpdateTimeId.toHexString() }))?.updateTime
+    ).toBeUndefined();
+
+    const listRows = await repo.findList({ filter: { teamId } });
+    const pageRows = await repo.findListPage({ filter: { teamId }, offset: 0, limit: 10 });
+    const byIdsRows = await repo.listListItemsByIds({
+      teamId,
+      ids: [nullUpdateTimeId.toHexString(), omittedUpdateTimeId.toHexString()]
+    });
+    const publishedRows = await repo.listPublishedAppsByTeam({ teamId });
+    for (const rows of [listRows, pageRows.list, byIdsRows, publishedRows]) {
+      const nullRow = rows.find((item) => item._id === nullUpdateTimeId.toHexString());
+      expect(nullRow).toBeDefined();
+      expect(nullRow?.updateTime).toBeNull();
+    }
+    const omittedListRow = byIdsRows.find((item) => item._id === omittedUpdateTimeId.toHexString());
+    expect(omittedListRow).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(omittedListRow, 'updateTime')).toBe(false);
+
+    // 2. findActivePublishedLockById 隔离 name/type 等未消费字段，且保留 null updateTime
+    const namelessPublishedId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: namelessPublishedId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: 'legacy-app-type',
+        publishedVersionId: new Types.ObjectId(versionId),
+        updateTime: null,
+        deleteTime: null
+      }
+    });
+    expect(
+      await repo.findActivePublishedLockById({
+        id: namelessPublishedId.toHexString(),
+        teamId
+      })
+    ).toEqual({
+      _id: namelessPublishedId.toHexString(),
+      publishedVersionId: versionId,
+      updateTime: null
+    });
+
+    // 3. deleteCleanup 子树视图隔离未知 type、缺失 name/tmbId，严格校验 _id
+    const folder = await repo.create({
+      data: { teamId, tmbId: ownerId, type: AppTypeEnum.folder, name: 'Delete Parent' }
+    });
+    const legacyUnknownChildId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: legacyUnknownChildId,
+        teamId: new Types.ObjectId(teamId),
+        parentId: new Types.ObjectId(folder._id),
+        type: 'legacy-unknown-app',
+        deleteTime: new Date('2026-12-01T00:00:00.000Z')
+      }
+    });
+    expect(
+      await repo.findSubtreeNodeById({
+        id: legacyUnknownChildId.toHexString(),
+        view: 'deleteCleanup'
+      })
+    ).toEqual({
+      _id: legacyUnknownChildId.toHexString(),
+      type: UNKNOWN_ENUM_VALUE,
+      avatar: undefined
+    });
+    expect(
+      await repo.listSubtreeNodesByParent({
+        teamId,
+        parentId: folder._id,
+        view: 'deleteCleanup'
+      })
+    ).toEqual([
+      {
+        _id: legacyUnknownChildId.toHexString(),
+        type: UNKNOWN_ENUM_VALUE,
+        avatar: undefined
+      }
+    ]);
+
+    // 4. listTransferItemsByOwner 容忍未知 type 与缺失 name，但严格拒绝损坏的 deleteTime
+    const deletedUnknownId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: deletedUnknownId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: 'legacy-transfer-type',
+        deleteTime: new Date('2026-12-02T00:00:00.000Z')
+      }
+    });
+    const transferRows = await repo.listTransferItemsByOwner({ teamId, tmbId: ownerId });
+    expect(transferRows).toContainEqual({
+      _id: deletedUnknownId.toHexString(),
+      name: '',
+      type: UNKNOWN_ENUM_VALUE,
+      deleteTime: new Date('2026-12-02T00:00:00.000Z')
+    });
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: AppTypeEnum.simple,
+        name: 'Corrupt DeleteTime',
+        deleteTime: 'not-a-date'
+      }
+    });
+    await expect(repo.listTransferItemsByOwner({ teamId, tmbId: ownerId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    // 5. create 与 findAdminSearchPage 保留 intro 三态（undefined 走默认 ''、null 保留 null、字符串保留原值、缺省键不补）
+    const createdNullIntro = await repo.create({
+      data: {
+        teamId,
+        tmbId: ownerId,
+        name: 'Folder Null Intro',
+        type: AppTypeEnum.folder,
+        intro: null
+      }
+    });
+    const createdDefaultIntro = await repo.create({
+      data: { teamId, tmbId: ownerId, name: 'Folder Default Intro', type: AppTypeEnum.folder }
+    });
+    const rawAppCollection = getDbRuntime().bindMongoModel<AppMongoDoc, Model<AppMongoDoc>>(
+      appMongoCollection
+    ).collection;
+    const [rawNullIntro, rawDefaultIntro] = await Promise.all([
+      rawAppCollection.findOne({ _id: new Types.ObjectId(createdNullIntro._id) }),
+      rawAppCollection.findOne({ _id: new Types.ObjectId(createdDefaultIntro._id) })
+    ]);
+    expect(rawNullIntro?.intro).toBeNull();
+    expect(rawDefaultIntro?.intro).toBe('');
+
+    const adminPage = await repo.findAdminSearchPage({ teamId, offset: 0, limit: 20 });
+    expect(adminPage.list.find((item) => item._id === createdNullIntro._id)?.intro).toBeNull();
+    expect(adminPage.list.find((item) => item._id === createdDefaultIntro._id)?.intro).toBe('');
+    const omittedIntroAdminRow = adminPage.list.find(
+      (item) => item._id === omittedUpdateTimeId.toHexString()
+    );
+    expect(omittedIntroAdminRow).toBeDefined();
+    expect(Object.prototype.hasOwnProperty.call(omittedIntroAdminRow, 'intro')).toBe(false);
+
+    // 6. listSystemWorkflowTools 保留原始空格搜索语义（不 trim）
+    const spaceTool = await repo.create({
+      data: { teamId, tmbId: ownerId, name: 'Alpha Beta', type: AppTypeEnum.workflowTool }
+    });
+    await repo.create({
+      data: { teamId, tmbId: ownerId, name: 'Other', type: AppTypeEnum.workflowTool }
+    });
+    const spaceHits = await repo.listSystemWorkflowTools({ searchKey: ' ', limit: 20 });
+    expect(spaceHits.map((item) => item._id)).toEqual([spaceTool._id]);
   });
 });
 

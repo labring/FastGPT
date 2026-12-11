@@ -117,8 +117,8 @@ describe('support/openapi/create', () => {
       }))
     );
     await insertRawOpenApiDoc({
-      teamId: app.teamId,
-      tmbId: app.tmbId,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
       type: ApiKeyTypeEnum.personal,
       appId: new Types.ObjectId(appId),
       apiKey: 'migrated-default-app-quota'
