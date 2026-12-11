@@ -949,8 +949,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         | {
             inputTokens: number;
             outputTokens: number;
-            cacheReadTokens: number;
-            cacheCreationTokens: number;
+            cacheReadTokens?: number;
+            cacheCreationTokens?: number;
             totalPoints: number;
           }
         | undefined;
@@ -1021,8 +1021,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           // 首次失败与后续重试各自独立按档计价。
           const reportedInputTokens = attempt.rawUsage?.prompt_tokens ?? 0;
           const reportedOutputTokens = attempt.rawUsage?.completion_tokens ?? 0;
-          const reportedCacheReadTokens = attempt.rawUsage?.cache_read_tokens ?? 0;
-          const reportedCacheCreationTokens = attempt.rawUsage?.cache_write_tokens ?? 0;
+          const reportedCacheReadTokens = attempt.rawUsage?.cache_read_tokens;
+          const reportedCacheCreationTokens = attempt.rawUsage?.cache_write_tokens;
           if (reportedInputTokens > 0 || reportedOutputTokens > 0) {
             const failedPoints = attempt.usage.usedUserOpenAIKey
               ? 0
@@ -1030,13 +1030,13 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                   model: modelData,
                   inputTokens: reportedInputTokens,
                   outputTokens: reportedOutputTokens,
-                  cacheReadTokens: reportedCacheReadTokens,
-                  cacheCreationTokens: reportedCacheCreationTokens
+                  cacheReadTokens: reportedCacheReadTokens ?? 0,
+                  cacheCreationTokens: reportedCacheCreationTokens ?? 0
                 }).totalPoints;
             inputTokens += reportedInputTokens;
             outputTokens += reportedOutputTokens;
-            cacheReadTokens += reportedCacheReadTokens;
-            cacheCreationTokens += reportedCacheCreationTokens;
+            cacheReadTokens += reportedCacheReadTokens ?? 0;
+            cacheCreationTokens += reportedCacheCreationTokens ?? 0;
             llmTotalPoints += failedPoints;
             pendingOverflowRetryUsage = {
               inputTokens: reportedInputTokens,
@@ -1199,13 +1199,22 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             cacheReadTokens: usage.cacheReadTokens,
             cacheCreationTokens: usage.cacheCreationTokens
           }).totalPoints;
+      // 未上报缓存 token 时保持 undefined，避免与未开启缓存计费的常规响应口径不一致。
+      const combinedCacheReadTokens =
+        usage.cacheReadTokens !== undefined ||
+        pendingOverflowRetryUsage?.cacheReadTokens !== undefined
+          ? (usage.cacheReadTokens ?? 0) + (pendingOverflowRetryUsage?.cacheReadTokens ?? 0)
+          : undefined;
+      const combinedCacheCreationTokens =
+        usage.cacheCreationTokens !== undefined ||
+        pendingOverflowRetryUsage?.cacheCreationTokens !== undefined
+          ? (usage.cacheCreationTokens ?? 0) + (pendingOverflowRetryUsage?.cacheCreationTokens ?? 0)
+          : undefined;
       const combinedStepUsage = {
         inputTokens: usage.inputTokens + (pendingOverflowRetryUsage?.inputTokens ?? 0),
         outputTokens: usage.outputTokens + (pendingOverflowRetryUsage?.outputTokens ?? 0),
-        cacheReadTokens:
-          (usage.cacheReadTokens ?? 0) + (pendingOverflowRetryUsage?.cacheReadTokens ?? 0),
-        cacheCreationTokens:
-          (usage.cacheCreationTokens ?? 0) + (pendingOverflowRetryUsage?.cacheCreationTokens ?? 0),
+        cacheReadTokens: combinedCacheReadTokens,
+        cacheCreationTokens: combinedCacheCreationTokens,
         totalPoints: totalPoints + (pendingOverflowRetryUsage?.totalPoints ?? 0)
       };
       pendingOverflowRetryUsage = undefined;
