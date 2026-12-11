@@ -7,6 +7,7 @@ import { useBoolean } from 'ahooks';
 import { SystemToolSecretInputTypeMap } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { getAgentToolSource, getSystemToolSecretToolId } from '@fastgpt/global/core/app/tool/utils';
 import SecretInputModal, {
+  parseToolParamsFormValue,
   type SecretReferenceList,
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
@@ -44,7 +45,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
   const [isOpen, { setTrue, setFalse }] = useBoolean(false);
 
   const activeButtonText = useMemo(() => {
-    const val = inputConfig?.value as ToolParamsFormType;
+    const val = parseToolParamsFormValue(inputConfig?.value, inputList);
     if (!val) {
       return t('workflow:tool_active_config');
     }
@@ -52,7 +53,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
     return t('workflow:tool_active_config_type', {
       type: t(SystemToolSecretInputTypeMap[val.type]?.text)
     });
-  }, [inputConfig?.value, t]);
+  }, [inputConfig?.value, inputList, t]);
 
   /** 提交密钥配置：只改这一个输入记录的值，走字段句柄而不是整节点 patch。 */
   const onSubmit = (data: ToolParamsFormType) => {

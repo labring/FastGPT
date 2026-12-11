@@ -316,6 +316,11 @@ describe('dispatchRunTool runtime toolset auth', () => {
       keyType: SystemToolSecretInputTypeEnum.manual,
       expectedPoints: 2,
       title: 'manual key'
+    },
+    {
+      keyType: SystemToolSecretInputTypeEnum.unconfigured,
+      expectedPoints: 2,
+      title: 'explicitly unconfigured key (no system key billing)'
     }
   ])('charges call cost and key-dependent cost for $title', async ({ keyType, expectedPoints }) => {
     getSystemToolRuntimeMock.mockResolvedValueOnce({
@@ -1452,5 +1457,59 @@ describe('parseToolId', () => {
         secrets: { apiKey: 'app-team-secret' }
       })
     );
+  });
+
+  it('rejects explicitly unconfigured required-secret tool while preserving legacy undefined fallback billing', async () => {
+    const toolRuntime = {
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 1,
+      systemKeyCost: 5,
+      secretsVal: { apiKey: 'platform-key' }
+    };
+    const toolDetail = {
+      secretSchema: {
+        type: 'object',
+        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        required: ['apiKey']
+      }
+    };
+
+    // 1. 显式未激活态（复制/导入/导出清除后）：不启用平台密钥，直接返回错误、不计系统密钥费
+    runToolStreamMock.mockClear();
+    getSystemToolRuntimeMock.mockResolvedValueOnce(toolRuntime);
+    getSystemToolDetailMock.mockResolvedValueOnce(toolDetail);
+    const unconfiguredProps = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      {
+        keyword: 'fastgpt',
+        system_input_config: { type: SystemToolSecretInputTypeEnum.unconfigured }
+      }
+    );
+    const unconfiguredRes = await dispatchRunTool(unconfiguredProps);
+    expect(unconfiguredRes.error).toBeDefined();
+    expect(runToolStreamMock).not.toHaveBeenCalled();
+    expect(unconfiguredProps.usagePush).not.toHaveBeenCalled();
+
+    // 2. 真正的历史缺省（undefined）：保留 v4.18.0 回退，使用平台密钥并计费 1 + 5 = 6
+    getSystemToolRuntimeMock.mockResolvedValueOnce(toolRuntime);
+    getSystemToolDetailMock.mockResolvedValueOnce(toolDetail);
+    runToolStreamMock.mockResolvedValueOnce({ output: { result: 'ok' } });
+    const legacyProps = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      { keyword: 'fastgpt' }
+    );
+    await dispatchRunTool(legacyProps);
+    expect(runToolStreamMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        secrets: { apiKey: 'platform-key' }
+      })
+    );
+    expect(legacyProps.usagePush).toHaveBeenCalledWith([
+      {
+        moduleName: 'Tool node',
+        totalPoints: 6
+      }
+    ]);
   });
 });

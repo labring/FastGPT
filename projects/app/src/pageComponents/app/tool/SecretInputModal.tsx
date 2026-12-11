@@ -1,5 +1,8 @@
 import { Box, Button, Flex, HStack, Input, Tag, VStack, useDisclosure } from '@chakra-ui/react';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import {
+  type ActiveSystemToolSecretInputType,
+  SystemToolSecretInputTypeEnum
+} from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
@@ -45,7 +48,7 @@ import { SecretRadioDot } from './ToolSecret/ToolSecretCard';
 import { notifyTeamSecretMutated } from './ToolSecret/useInvalidTeamSecretsMap';
 
 export type ToolParamsFormType = {
-  type: SystemToolSecretInputTypeEnum;
+  type: ActiveSystemToolSecretInputType;
   secretId?: string;
   value?: Record<string, SecretInputValue>;
 };
@@ -70,7 +73,7 @@ type SecretInputFormProps = {
   formId?: string;
   showTitle?: boolean;
   onChange?: (data: ToolParamsFormType) => void;
-  onTypeChange?: (type: SystemToolSecretInputTypeEnum) => void;
+  onTypeChange?: (type: ActiveSystemToolSecretInputType) => void;
   onTeamSecretValidityChange?: (valid: boolean) => void;
   showExpandControl?: boolean;
   isExpanded?: boolean;
@@ -115,7 +118,11 @@ export const parseToolParamsFormValue = (
   inputList?: InputConfigType[]
 ): ToolParamsFormType | undefined => {
   const parsed = SystemToolInputConfigParamSchema.safeParse(value);
-  if (!parsed.success || parsed.data.type === undefined) {
+  if (
+    !parsed.success ||
+    parsed.data.type === undefined ||
+    parsed.data.type === SystemToolSecretInputTypeEnum.unconfigured
+  ) {
     return undefined;
   }
 
@@ -376,7 +383,7 @@ export const SecretInputForm = ({
     }
   );
 
-  const changeConfigType = (type: SystemToolSecretInputTypeEnum, nextSecretId?: string) => {
+  const changeConfigType = (type: ActiveSystemToolSecretInputType, nextSecretId?: string) => {
     userTouchedSelectionRef.current = true;
     setUserTouchedSelection(true);
     setValue('type', type);
@@ -409,16 +416,17 @@ export const SecretInputForm = ({
     }
   };
 
-  const isCardExpanded = (type: SystemToolSecretInputTypeEnum) => configType === type && isExpanded;
+  const isCardExpanded = (type: ActiveSystemToolSecretInputType) =>
+    configType === type && isExpanded;
 
-  const expandCard = (type: SystemToolSecretInputTypeEnum) => {
+  const expandCard = (type: ActiveSystemToolSecretInputType) => {
     if (configType !== type) {
       changeConfigType(type);
     }
     onToggleExpand?.(true);
   };
 
-  const renderExpandButton = (type: SystemToolSecretInputTypeEnum) => {
+  const renderExpandButton = (type: ActiveSystemToolSecretInputType) => {
     if (!showExpandControl || isCardExpanded(type)) return null;
 
     return (

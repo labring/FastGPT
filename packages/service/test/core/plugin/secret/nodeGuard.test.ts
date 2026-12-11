@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { computedSystemToolUsage } from '@fastgpt/service/core/app/tool/runtime/utils';
+import { resolveSystemToolInputConfig } from '@fastgpt/service/core/plugin/secret/service';
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { createMockPluginToolSecretRepo } from './testHelpers';
 
@@ -220,8 +224,10 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       secretRepo: repo
     });
 
-    // 无权限的私有密钥被清空回退为未激活态
-    expect(toolNode.inputs[0].value).toBeUndefined();
+    // 无权限的私有密钥被清空回退为显式未激活态
+    expect(toolNode.inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
     // 有权限的共享密钥被保留
     const agentSelectedTools = agentNode.inputs[0].value;
     expect(Array.isArray(agentSelectedTools)).toBe(true);
@@ -476,8 +482,12 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       tmbId: memberB,
       secretRepo: repo
     });
-    expect(copyNodes[0].inputs[0].value).toBeUndefined();
-    expect(copyNodes[1].inputs[0].value).toBeUndefined();
+    expect(copyNodes[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
+    expect(copyNodes[1].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
   });
 
   it('assertHomeChatNodesTeamSecretAccess allows persisted home setting bindings and rejects unauthorized injected bindings', async () => {
@@ -841,7 +851,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       tmbId: memberB,
       secretRepo: repo
     });
-    expect(node.inputs[0].value).toBeUndefined();
+    expect(node.inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
   });
 
   it('supports http-prefixed system pluginId in nodeGuard bindings without stripping http-', async () => {
@@ -881,5 +893,80 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
         source: 'system'
       })
     ).toBe(true);
+  });
+
+  it('keeps stripped team secrets unconfigured across serialization, resolution, and billing', async () => {
+    const teamId = createEntityId();
+    const copierB = createEntityId();
+    const missingSecretId = createEntityId();
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([])
+    });
+    const toolNode = makeToolNode({ secretId: missingSecretId });
+    const agentNode = makeAgentNode({ secretId: missingSecretId });
+
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: [toolNode, agentNode],
+      teamId,
+      tmbId: copierB,
+      secretRepo: repo
+    });
+
+    const serializedPayload: unknown = JSON.parse(JSON.stringify([toolNode, agentNode]));
+    const serializedNodes = z
+      .tuple([
+        z.object({
+          inputs: z.array(
+            z.object({
+              value: SystemToolInputConfigParamSchema
+            })
+          )
+        }),
+        z.object({
+          inputs: z.array(
+            z.object({
+              value: z.array(
+                z.object({
+                  config: z.record(z.string(), SystemToolInputConfigParamSchema).optional()
+                })
+              )
+            })
+          )
+        })
+      ])
+      .parse(serializedPayload);
+    const strippedToolConfig = serializedNodes[0].inputs[0].value;
+    const strippedAgentConfig =
+      serializedNodes[1].inputs[0].value[0]?.config?.[NodeInputKeyEnum.systemInputConfig];
+
+    expect(strippedToolConfig).toEqual({ type: SystemToolSecretInputTypeEnum.unconfigured });
+    expect(strippedAgentConfig).toEqual({ type: SystemToolSecretInputTypeEnum.unconfigured });
+
+    const toolPricing = { currentCost: 1, systemKeyCost: 5 };
+    // 含必填字段时直接阻断，不再偷偷回退启用平台密钥与系统密钥费用
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: strippedToolConfig,
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: { apiKey: 'platform-secret' },
+        inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }]
+      })
+    ).rejects.toThrow(/not configured/i);
+
+    // 仅可选字段时也不启用平台系统密钥，仅收工具基础费 1 而非 6
+    const optionalResult = await resolveSystemToolInputConfig({
+      systemInputConfig: strippedAgentConfig,
+      teamId,
+      toolId: 'systemTool-github',
+      runtimeToolSource: 'system',
+      toolSecretsVal: { apiKey: 'platform-secret' },
+      inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: false }]
+    });
+    expect(optionalResult).toEqual({ inputConfigParams: {}, useSystemKey: false });
+    expect(
+      computedSystemToolUsage({ tool: toolPricing, useSystemKey: optionalResult.useSystemKey })
+    ).toBe(1);
   });
 });

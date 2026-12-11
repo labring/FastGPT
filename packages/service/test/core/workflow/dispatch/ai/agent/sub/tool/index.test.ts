@@ -665,6 +665,11 @@ describe('dispatchTool runtime toolset auth', () => {
       keyType: SystemToolSecretInputTypeEnum.manual,
       expectedPoints: 2,
       title: 'manual key'
+    },
+    {
+      keyType: SystemToolSecretInputTypeEnum.unconfigured,
+      expectedPoints: 2,
+      title: 'explicitly unconfigured key (no system key billing)'
     }
   ])(
     'charges call cost and key-dependent cost for $title in Agent execution',

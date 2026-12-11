@@ -560,6 +560,13 @@ describe('isToolInputValueConfigured', () => {
         inputList: [{ key: 'required', label: 'Required', inputType: 'secret', required: true }]
       },
       false
+    ],
+    [
+      {
+        value: { type: 'unconfigured' },
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }]
+      },
+      false
     ]
   ])('checks required system input entries: %j', ({ value, inputList }, expected) => {
     expect(

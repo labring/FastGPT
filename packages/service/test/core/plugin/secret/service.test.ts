@@ -3,6 +3,7 @@ import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginTool
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
+import { computedSystemToolUsage } from '@fastgpt/service/core/app/tool/runtime/utils';
 import { encryptSystemToolSecrets } from '@fastgpt/service/core/app/tool/systemTool/secrets';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import {
@@ -400,6 +401,78 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
       inputConfigParams: {},
       useSystemKey: true
     });
+  });
+
+  it('distinguishes explicitly unconfigured state from legacy undefined fallback and billing', async () => {
+    const teamId = createEntityId();
+    const requiredInputList: InputConfigType[] = [
+      { key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }
+    ];
+    const optionalInputList: InputConfigType[] = [
+      { key: 'apiKey', label: 'API Key', inputType: 'secret', required: false }
+    ];
+    const toolPricing = { currentCost: 1, systemKeyCost: 5 };
+
+    // 显式未激活态（有必填项）：即使平台系统密钥已配置，也直接报错且绝不回退平台密钥
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: { type: SystemToolSecretInputTypeEnum.unconfigured },
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: { apiKey: 'platform-key' },
+        inputList: requiredInputList
+      })
+    ).rejects.toThrow(/not configured/i);
+
+    // 显式未激活态（仅可选项）：不读取平台系统密钥、不收取系统密钥费（费用 1 而非 6）
+    const unconfiguredOptional = await resolveSystemToolInputConfig({
+      systemInputConfig: { type: SystemToolSecretInputTypeEnum.unconfigured },
+      teamId,
+      toolId: 'systemTool-dalle3',
+      runtimeToolSource: 'system',
+      toolSecretsVal: { apiKey: 'platform-key' },
+      inputList: optionalInputList
+    });
+    expect(unconfiguredOptional).toEqual({
+      inputConfigParams: {},
+      useSystemKey: false
+    });
+    expect(
+      computedSystemToolUsage({
+        tool: toolPricing,
+        useSystemKey: unconfiguredOptional.useSystemKey
+      })
+    ).toBe(1);
+
+    // 未知非空模式：直接报错，绝不静默降级启用平台系统密钥
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: { type: 'unknown_future_mode' as any },
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: { apiKey: 'platform-key' },
+        inputList: optionalInputList
+      })
+    ).rejects.toThrow(/not configured/i);
+
+    // 真正的 v4.18.0 历史缺省（undefined）：沿用平台系统密钥并计入系统密钥费（1 + 5 = 6）
+    const legacyFallback = await resolveSystemToolInputConfig({
+      systemInputConfig: undefined,
+      teamId,
+      toolId: 'systemTool-dalle3',
+      runtimeToolSource: 'system',
+      toolSecretsVal: { apiKey: 'platform-key' },
+      inputList: requiredInputList
+    });
+    expect(legacyFallback).toEqual({
+      inputConfigParams: { apiKey: 'platform-key' },
+      useSystemKey: true
+    });
+    expect(
+      computedSystemToolUsage({ tool: toolPricing, useSystemKey: legacyFallback.useSystemKey })
+    ).toBe(6);
   });
 
   it('passes pre-normalized pluginId cleanly in PluginToolSecretService and resolves http-prefixed system tool secrets', async () => {

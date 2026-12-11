@@ -1,7 +1,10 @@
 import type { PluginToolSecretRepository } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import {
+  SystemToolSecretInputTypeEnum,
+  UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
+} from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -163,7 +166,7 @@ const extractNodeTeamSecretBindings = (
             : undefined,
           source: normalizedSource,
           clear: () => {
-            configInput.value = undefined;
+            configInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
           }
         });
       }
@@ -177,11 +180,6 @@ const extractNodeTeamSecretBindings = (
 
       for (const selectedTool of selectedToolsInput.value) {
         if (!isRecord(selectedTool)) continue;
-        const config = selectedTool.config;
-        if (!isRecord(config)) continue;
-        const secretId = getTeamSecretId(config[NodeInputKeyEnum.systemInputConfig]);
-        if (secretId === undefined) continue;
-
         const toolConfig = isRecord(selectedTool.toolConfig) ? selectedTool.toolConfig : undefined;
         const systemTool = isRecord(toolConfig?.systemTool) ? toolConfig.systemTool : undefined;
         const systemToolSet = isRecord(toolConfig?.systemToolSet)
@@ -197,18 +195,47 @@ const extractNodeTeamSecretBindings = (
           (typeof selectedTool.source === 'string' ? selectedTool.source : undefined);
         const normalizedSource = normalizeToolSecretSource(rawSource);
         const toolKey = typeof selectedTool.id === 'string' ? selectedTool.id : (rawToolId ?? '');
+        const normalizedPluginId = rawToolId
+          ? normalizeToolSecretPluginId(rawToolId, normalizedSource)
+          : undefined;
 
-        bindings.push({
-          slotKey: `agent:${node.nodeId}:tool:${toolKey}:${normalizedSource}`,
-          secretId,
-          pluginId: rawToolId
-            ? normalizeToolSecretPluginId(rawToolId, normalizedSource)
-            : undefined,
-          source: normalizedSource,
-          clear: () => {
-            delete config[NodeInputKeyEnum.systemInputConfig];
+        const config = selectedTool.config;
+        if (isRecord(config)) {
+          const secretId = getTeamSecretId(config[NodeInputKeyEnum.systemInputConfig]);
+          if (secretId !== undefined) {
+            bindings.push({
+              slotKey: `agent:${node.nodeId}:tool:${toolKey}:${normalizedSource}`,
+              secretId,
+              pluginId: normalizedPluginId,
+              source: normalizedSource,
+              clear: () => {
+                config[NodeInputKeyEnum.systemInputConfig] = {
+                  ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
+                };
+              }
+            });
           }
-        });
+        }
+
+        if (Array.isArray(selectedTool.inputs)) {
+          const toolSecretInput = selectedTool.inputs.find(
+            (item) => isRecord(item) && item.key === NodeInputKeyEnum.systemInputConfig
+          );
+          if (isRecord(toolSecretInput)) {
+            const secretId = getTeamSecretId(toolSecretInput.value);
+            if (secretId !== undefined) {
+              bindings.push({
+                slotKey: `agent:${node.nodeId}:tool-input:${toolKey}:${normalizedSource}`,
+                secretId,
+                pluginId: normalizedPluginId,
+                source: normalizedSource,
+                clear: () => {
+                  toolSecretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+                }
+              });
+            }
+          }
+        }
       }
     }
   }
@@ -376,7 +403,7 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
           node.toolConfig?.systemToolSet?.source ??
           node.source;
         if (isTeamPluginSource(normalizeToolSecretSource(rawSource))) {
-          configInput.value = undefined;
+          configInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
         }
       }
     }
@@ -402,14 +429,16 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
           isRecord(selectedTool.config) &&
           isSystemSecretType(selectedTool.config[NodeInputKeyEnum.systemInputConfig])
         ) {
-          delete selectedTool.config[NodeInputKeyEnum.systemInputConfig];
+          selectedTool.config[NodeInputKeyEnum.systemInputConfig] = {
+            ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
+          };
         }
         if (Array.isArray(selectedTool.inputs)) {
           const toolSecretInput = selectedTool.inputs.find(
             (item) => isRecord(item) && item.key === NodeInputKeyEnum.systemInputConfig
           );
           if (isRecord(toolSecretInput) && isSystemSecretType(toolSecretInput.value)) {
-            toolSecretInput.value = undefined;
+            toolSecretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
           }
         }
       }

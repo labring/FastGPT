@@ -1,5 +1,6 @@
 import z from 'zod';
 import { EntityIdStringSchema } from '../../../common/string/entityId';
+import { strictEnum } from '../../../common/zod/enum';
 import { SystemToolSecretInputTypeEnum } from '../../app/tool/systemTool/constants';
 
 export const PluginToolSecretNameSchema = z.string().trim().min(1).max(64).meta({
@@ -67,7 +68,9 @@ export type PluginToolSecretCollaboratorTargetType = z.infer<
 
 /** 节点与运行时 system_input_config 参数结构（兼容历史缺省 type 的配置）。 */
 export const SystemToolInputConfigParamSchema = z.object({
-  type: z.nativeEnum(SystemToolSecretInputTypeEnum).optional(),
+  type: strictEnum(SystemToolSecretInputTypeEnum, {
+    reason: '工具凭据模式决定密钥解析与平台密钥计费边界，未知模式不可静默降级为缺省态'
+  }).optional(),
   secretId: z.string().optional(),
   value: z.record(z.string(), z.unknown()).optional()
 });

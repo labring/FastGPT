@@ -22,7 +22,16 @@ export const prepareWorkflowBuilderToolSecrets = async ({
   return Promise.all(
     nodes.map(async (node) => {
       const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.systemInputConfig);
-      if (!input || isToolInputValueConfigured({ input })) return node;
+      if (
+        !input ||
+        (typeof input.value === 'object' &&
+          input.value !== null &&
+          !Array.isArray(input.value) &&
+          input.value.type === SystemToolSecretInputTypeEnum.unconfigured) ||
+        isToolInputValueConfigured({ input })
+      ) {
+        return node;
+      }
 
       const systemTool = node.toolConfig?.systemTool ?? node.toolConfig?.systemToolSet;
       const appId = node.pluginId ?? systemTool?.toolId;

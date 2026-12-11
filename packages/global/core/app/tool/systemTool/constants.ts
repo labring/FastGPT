@@ -10,10 +10,24 @@ export enum SystemToolSecretInputTypeEnum {
   /**
    * 自定义的（临时密钥）
    */
-  manual = 'manual'
+  manual = 'manual',
+  /** 显式未激活态（复制/导入/脱敏导出清除原绑定后持久化，区别于历史缺省，运行时不回退平台系统密钥与计费） */
+  unconfigured = 'unconfigured'
 }
 
-export const SystemToolSecretInputTypeMap = {
+export type ActiveSystemToolSecretInputType = Exclude<
+  SystemToolSecretInputTypeEnum,
+  SystemToolSecretInputTypeEnum.unconfigured
+>;
+
+export const UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG = {
+  type: SystemToolSecretInputTypeEnum.unconfigured
+} as const;
+
+export const SystemToolSecretInputTypeMap: Record<
+  ActiveSystemToolSecretInputType,
+  { text: ReturnType<typeof i18nT> }
+> = {
   [SystemToolSecretInputTypeEnum.system]: {
     text: i18nT('common:System')
   },

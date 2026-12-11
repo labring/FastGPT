@@ -84,6 +84,12 @@ export const getNodeInputValueSchema = ({
       },
       {
         type: 'object',
+        required: ['type'],
+        additionalProperties: false,
+        properties: { type: { const: SystemToolSecretInputTypeEnum.unconfigured } }
+      },
+      {
+        type: 'object',
         required: ['type', 'value'],
         additionalProperties: false,
         properties: {

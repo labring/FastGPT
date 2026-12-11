@@ -268,11 +268,15 @@ const getConfigFormValues = (tool: FlowNodeTemplateType) =>
         : undefined;
       const inputValue = input.value ?? input.defaultValue;
       const jsonEditorInputValue = input.value !== undefined ? input.value : input.defaultValue;
+      const parsedSecretValue =
+        input.key === NodeInputKeyEnum.systemInputConfig
+          ? parseToolParamsFormValue(inputValue, input.inputList)
+          : undefined;
       acc[input.key] =
         input.key === NodeInputKeyEnum.systemInputConfig
-          ? inputValue !== undefined
+          ? parsedSecretValue !== undefined
             ? getSecretInputFormValue({
-                value: parseToolParamsFormValue(inputValue, input.inputList),
+                value: parsedSecretValue,
                 hasSystemSecret: tool.hasSystemSecret === true
               })
             : undefined

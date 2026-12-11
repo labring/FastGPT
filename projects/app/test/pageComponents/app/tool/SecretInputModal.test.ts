@@ -988,17 +988,24 @@ describe('sanitizeImportedWorkflowSecrets', () => {
         source: 'system'
       })
     );
-    // 无权访问的跨团队 secretId 降级为未激活态
-    expect(sanitized[0].inputs[0].value).toBeUndefined();
+    // 无权访问的跨团队 secretId 降级为显式未激活态
+    expect(sanitized[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
+    expect(parseToolParamsFormValue(sanitized[0].inputs[0].value)).toBeUndefined();
     // 有权访问的 secretId 保留
     expect(sanitized[1].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
       secretId: allowedSecretId
     });
-    // Agent 子工具中的无权引用与团队插件 system 绑定均被清空
+    // Agent 子工具中的无权引用与团队插件 system 绑定均被降级为显式未激活态
     const agentTools = sanitized[2].inputs[0].value as Array<{ config: Record<string, unknown> }>;
-    expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toBeUndefined();
-    expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toBeUndefined();
+    expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
+    expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
   });
 
   it('rejects import fail-closed when fetchSecretList fails instead of silently clearing user secrets', async () => {

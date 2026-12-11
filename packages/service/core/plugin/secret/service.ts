@@ -116,7 +116,8 @@ export class PluginToolSecretService {
  * - manual：走手工临时密钥与工作流变量引用解析，不收取系统密钥费用；
  * - team：按 (secretId, teamId, source, parentPluginId) 查库并解密，按当前版本 secretSchema 过滤与必填校验，随应用生效；
  * - system：团队自安装插件禁止使用系统密钥；非 debug 来源时校验管理员系统密钥仍有效后返回，并收取系统密钥费用；
- * - 历史兼容（缺省 system_input_config）：非 debug、非团队自安装插件若平台系统密钥已配置且满足当前版本必填项，按系统密钥兜底兼容历史节点；否则在存在必填项时直接报错。
+ * - unconfigured：显式未激活/已清除态，绝不回退平台系统密钥与计费，存在必填项时直接报错；
+ * - 历史兼容（真正缺省 type === undefined）：非 debug、非团队自安装插件若平台系统密钥已配置且满足当前版本必填项，按系统密钥兜底兼容 v4.18.0 历史节点；未知非空模式直接报错，绝不降级到平台密钥。
  */
 export const resolveSystemToolInputConfig = async ({
   systemInputConfig,
@@ -243,7 +244,29 @@ export const resolveSystemToolInputConfig = async ({
       };
     }
 
+    case SystemToolSecretInputTypeEnum.unconfigured: {
+      // 复制/导入/脱敏导出显式清除后的未激活态，绝不回退平台系统密钥或产生系统密钥费用。
+      if (inputList?.some((item) => item.required)) {
+        throw createToolSecretUserError({
+          message: 'Tool secret is not configured',
+          displayKey: i18nT('app:tool_secret_error_not_configured')
+        });
+      }
+      return {
+        inputConfigParams: {},
+        useSystemKey: false
+      };
+    }
+
     default: {
+      // 未知非空模式不可静默归约为历史缺省并启用平台系统密钥。
+      if (systemInputConfig?.type !== undefined) {
+        throw createToolSecretUserError({
+          message: 'Tool secret is not configured',
+          displayKey: i18nT('app:tool_secret_error_not_configured')
+        });
+      }
+
       if (isDebugToolSource(runtimeToolSource)) {
         return {
           inputConfigParams: {},

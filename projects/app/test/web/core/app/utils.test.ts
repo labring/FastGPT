@@ -20,6 +20,7 @@ import {
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 describe('form2AppWorkflow', () => {
@@ -397,7 +398,9 @@ describe('filterSensitiveFormData', () => {
 
     expect(result.dataset).toEqual(defaultForm.dataset);
     expect(result.aiSettings).toEqual(appForm.aiSettings);
-    expect(resultSecretInput?.value).toBeUndefined();
+    expect(resultSecretInput?.value).toEqual({
+      type: SystemToolSecretInputTypeEnum.unconfigured
+    });
     expect(resultHistoryInput?.value).toBe(5);
     expect(appForm.selectedTools[0].inputs[0].value).toEqual(toolSecretValue);
   });

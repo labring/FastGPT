@@ -32,8 +32,8 @@ import {
   assertSelectedToolsTeamSecretAccess
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { resolveSystemToolInputConfig } from '@fastgpt/service/core/plugin/secret/service';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -386,22 +386,31 @@ describe('Team tool secret end-to-end integration', () => {
         }
       });
 
-      const parentOrg = await MongoOrgModel.create({
-        teamId: teamOwner.teamId,
-        name: '技术部',
-        pathId: 'tech',
-        path: ''
+      const orgRepo = injectRepo(OrgRepoToken);
+      const parentOrg = await orgRepo.create({
+        data: {
+          teamId: teamOwner.teamId,
+          name: '技术部',
+          pathId: 'tech',
+          path: ''
+        }
       });
-      const childOrg = await MongoOrgModel.create({
-        teamId: teamOwner.teamId,
-        name: '平台组',
-        pathId: 'platform',
-        path: '/tech'
+      const childOrg = await orgRepo.create({
+        data: {
+          teamId: teamOwner.teamId,
+          name: '平台组',
+          pathId: 'platform',
+          path: '/tech'
+        }
       });
-      await MongoOrgMemberModel.create({
-        teamId: teamOwner.teamId,
-        orgId: childOrg._id,
-        tmbId: memberD.tmbId
+      await injectRepo(OrgMemberRepoToken).createMany({
+        items: [
+          {
+            teamId: teamOwner.teamId,
+            orgId: childOrg._id,
+            tmbId: memberD.tmbId
+          }
+        ]
       });
 
       // 5. 增量编辑：传占位符保留原密文 + 修改非密文字段 + 细粒度共享给 memberB / group / parentOrg（含重复项与创建者自身去重）
@@ -901,7 +910,9 @@ describe('Team tool secret end-to-end integration', () => {
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
 
-      expect(copiedToolInput?.value).toBeUndefined();
+      expect(copiedToolInput?.value).toEqual({
+        type: SystemToolSecretInputTypeEnum.unconfigured
+      });
       expect(copiedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
         secretId: sharedSecretId
@@ -976,9 +987,9 @@ describe('Team tool secret end-to-end integration', () => {
       const transitionedAgentTools = transitionedNodes
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
-      expect(
-        transitionedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]
-      ).toBeUndefined();
+      expect(transitionedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
+        type: SystemToolSecretInputTypeEnum.unconfigured
+      });
 
       // 3. 撤回共享前：memberB 副本应用在 list 与运行时均可用
       const v1InputList = jsonSchema2SecretInput({ jsonSchema: SEARXNG_V1_SCHEMA as any });
@@ -1063,9 +1074,9 @@ describe('Team tool secret end-to-end integration', () => {
       const copiedAfterRevokeAgentTools = copiedAfterRevokeNodes
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
-      expect(
-        copiedAfterRevokeAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]
-      ).toBeUndefined();
+      expect(copiedAfterRevokeAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
+        type: SystemToolSecretInputTypeEnum.unconfigured
+      });
 
       const runAfterRevoke = await resolveSystemToolInputConfig({
         systemInputConfig: {
