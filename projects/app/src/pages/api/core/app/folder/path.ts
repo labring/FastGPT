@@ -53,7 +53,13 @@ async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
       activeOnly: true,
       folderTypes: [AppTypeEnum.folder, AppTypeEnum.toolFolder]
     });
-    if (!parentFolder) return [];
+    if (
+      !parentFolder ||
+      (parentFolder.type !== AppTypeEnum.folder && parentFolder.type !== AppTypeEnum.toolFolder)
+    ) {
+      return [];
+    }
+    const parentFolderType = parentFolder.type;
 
     return getFolderParentPathItems({
       folderId: parentFolderId,
@@ -61,7 +67,7 @@ async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
         appRepo.findFolderPathNode({
           id: String(id),
           teamId,
-          type: parentFolder.type
+          type: parentFolderType
         })
     });
   };

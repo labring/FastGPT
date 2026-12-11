@@ -322,14 +322,16 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       ancestorIds: [targetFolder._id, rootFolder._id]
     });
 
-    // Subtree reads（严格模式）：正常树读取 + 坏行不得静默丢失
-    expect(await repo.findSubtreeNodeById({ id: targetFolder._id, view: 'id' })).toEqual({
-      _id: targetFolder._id
+    // Subtree reads（严格模式）：正常树读取 + 缺失 tmbId / 未知 type 容错 + 坏行不得静默丢失
+    expect(await repo.findSubtreeNodeById({ id: targetFolder._id, view: 'owner' })).toEqual({
+      _id: targetFolder._id,
+      tmbId
     });
     expect(
       await repo.listSubtreeNodesByParent({ teamId, parentId: targetFolder._id, view: 'owner' })
     ).toEqual([{ _id: childFolder._id, tmbId }]);
     const legacyUnknownChildId = new Types.ObjectId();
+    const legacyDeletedStringChildId = new Types.ObjectId();
     await ctx.insertRawRow({
       table: AppCollectionName,
       row: {
@@ -341,6 +343,17 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleteTime: null
       }
     });
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: legacyDeletedStringChildId,
+        teamId: new Types.ObjectId(teamId),
+        parentId: new Types.ObjectId(targetFolder._id),
+        type: AppTypeEnum.simple,
+        name: 'Legacy String DeleteTime Child',
+        deleteTime: '2026-01-01T00:00:00.000Z'
+      }
+    });
     expect(
       await repo.listSubtreeNodesByParent({
         teamId,
@@ -348,9 +361,43 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         view: 'referenceSource'
       })
     ).toEqual([
-      { _id: childFolder._id, type: AppTypeEnum.folder, deleteTime: null },
-      { _id: legacyUnknownChildId.toHexString(), type: 'unknown', deleteTime: null }
+      { _id: childFolder._id, type: AppTypeEnum.folder, deleted: false },
+      { _id: legacyUnknownChildId.toHexString(), type: UNKNOWN_ENUM_VALUE, deleted: false },
+      { _id: legacyDeletedStringChildId.toHexString(), type: AppTypeEnum.simple, deleted: true }
     ]);
+    expect(
+      await repo.listSubtreeNodesByParent({
+        teamId,
+        parentId: targetFolder._id,
+        view: 'owner'
+      })
+    ).toEqual([
+      { _id: childFolder._id, tmbId },
+      { _id: legacyUnknownChildId.toHexString(), tmbId: undefined },
+      { _id: legacyDeletedStringChildId.toHexString(), tmbId: undefined }
+    ]);
+    expect(await repo.listFolderStructureChildren({ teamId, parentId: targetFolder._id })).toEqual([
+      { _id: childFolder._id, parentId: targetFolder._id, type: AppTypeEnum.folder },
+      {
+        _id: legacyUnknownChildId.toHexString(),
+        parentId: targetFolder._id,
+        type: UNKNOWN_ENUM_VALUE
+      },
+      {
+        _id: legacyDeletedStringChildId.toHexString(),
+        parentId: targetFolder._id,
+        type: AppTypeEnum.simple
+      }
+    ]);
+    expect(
+      await repo.listTreeLinksForFilter({
+        filter: { teamId, excludeHidden: true }
+      })
+    ).toContainEqual({
+      _id: legacyUnknownChildId.toHexString(),
+      parentId: targetFolder._id,
+      type: UNKNOWN_ENUM_VALUE
+    });
 
     await ctx.insertRawRow({
       table: AppCollectionName,
@@ -359,16 +406,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         teamId: new Types.ObjectId(teamId),
         parentId: new Types.ObjectId(targetFolder._id),
         inheritPermission: 'not-a-bool',
-        name: 'Corrupted Child Missing TmbId',
+        name: 'Corrupted Child InheritPermission',
         type: AppTypeEnum.simple,
         deleteTime: null
       }
     });
     await expect(
       repo.listDirectTreeChildren({ teamId, parentIds: [targetFolder._id] })
-    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-    await expect(
-      repo.listSubtreeNodesByParent({ teamId, parentId: targetFolder._id, view: 'owner' })
     ).rejects.toBeInstanceOf(DbRecordCorruptedError);
   });
 
@@ -540,8 +584,9 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(await repo.findHiddenIdByTeam({ teamId })).toBe(hiddenApp._id);
     expect(rootPage.list.some((item) => item._id === hiddenApp._id)).toBe(false);
 
-    // 审计窄视图在存在未知类型/坏行时容错降级
+    // 审计及名称+删除态窄视图在存在未知类型/非 Date 删除标记时容错降级
     const unknownTypeId = new Types.ObjectId();
+    const legacyAuditStringDeleteId = new Types.ObjectId();
     await ctx.insertRawRow({
       table: AppCollectionName,
       row: {
@@ -553,14 +598,47 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleteTime: null
       }
     });
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: legacyAuditStringDeleteId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        type: AppTypeEnum.simple,
+        name: 'Legacy String Deleted Audit',
+        deleteTime: '2026-01-01T00:00:00.000Z'
+      }
+    });
     const auditRows = await repo.listAuditSummariesByIds({
       teamId,
-      ids: [unknownTypeId.toHexString(), rootPinnedLater._id]
+      ids: [
+        unknownTypeId.toHexString(),
+        legacyAuditStringDeleteId.toHexString(),
+        rootPinnedLater._id
+      ]
     });
     expect(auditRows.find((r) => r._id === unknownTypeId.toHexString())).toMatchObject({
       _id: unknownTypeId.toHexString(),
-      name: 'Future App'
+      name: 'Future App',
+      deleted: false
     });
+    expect(auditRows.find((r) => r._id === legacyAuditStringDeleteId.toHexString())).toMatchObject({
+      _id: legacyAuditStringDeleteId.toHexString(),
+      name: 'Legacy String Deleted Audit',
+      deleted: true
+    });
+    expect(
+      await repo.listNameAndDeletedByIds({
+        ids: [unknownTypeId.toHexString(), legacyAuditStringDeleteId.toHexString()]
+      })
+    ).toEqual([
+      { _id: unknownTypeId.toHexString(), name: 'Future App', deleted: false },
+      {
+        _id: legacyAuditStringDeleteId.toHexString(),
+        name: 'Legacy String Deleted Audit',
+        deleted: true
+      }
+    ]);
   });
 
   it('handles published pointer CAS, scheduled trigger raw config CAS, pin/favourite/quick/transfer/delete mutations, and oversized chunked reads', async () => {
@@ -831,8 +909,9 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(omittedListRow).toBeDefined();
     expect(Object.prototype.hasOwnProperty.call(omittedListRow, 'updateTime')).toBe(false);
 
-    // 2. findActivePublishedLockById 隔离 name/type 等未消费字段，且保留 null updateTime
+    // 2. findActivePublishedLockById 隔离 name/type 等未消费字段，并将非 Date updateTime 归约为 undefined 供调用方回退并 CAS 写回 Date
     const namelessPublishedId = new Types.ObjectId();
+    const stringDatePublishedId = new Types.ObjectId();
     await ctx.insertRawRow({
       table: AppCollectionName,
       row: {
@@ -845,6 +924,19 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleteTime: null
       }
     });
+    await ctx.insertRawRow({
+      table: AppCollectionName,
+      row: {
+        _id: stringDatePublishedId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(ownerId),
+        type: AppTypeEnum.simple,
+        name: 'String UpdateTime App',
+        publishedVersionId: new Types.ObjectId(versionId),
+        updateTime: '2026-01-01T00:00:00.000Z',
+        deleteTime: null
+      }
+    });
     expect(
       await repo.findActivePublishedLockById({
         id: namelessPublishedId.toHexString(),
@@ -853,8 +945,30 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     ).toEqual({
       _id: namelessPublishedId.toHexString(),
       publishedVersionId: versionId,
-      updateTime: null
+      updateTime: undefined
     });
+    expect(
+      await repo.findActivePublishedLockById({
+        id: stringDatePublishedId.toHexString(),
+        teamId
+      })
+    ).toEqual({
+      _id: stringDatePublishedId.toHexString(),
+      publishedVersionId: versionId,
+      updateTime: undefined
+    });
+    const healedTime = new Date('2026-12-03T00:00:00.000Z');
+    expect(
+      await repo.casTouchUpdateTimeForPublishedVersion({
+        teamId,
+        appId: stringDatePublishedId.toHexString(),
+        expectedVersionId: versionId,
+        nextUpdateTime: healedTime
+      })
+    ).toBe(true);
+    expect((await repo.findById({ id: stringDatePublishedId.toHexString() }))?.updateTime).toEqual(
+      healedTime
+    );
 
     // 3. deleteCleanup 子树视图隔离未知 type、缺失 name/tmbId，严格校验 _id
     const folder = await repo.create({
@@ -895,8 +1009,9 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       }
     ]);
 
-    // 4. listTransferItemsByOwner 容忍未知 type 与缺失 name，但严格拒绝损坏的 deleteTime
+    // 4. listTransferItemsByOwner 容忍未知 type、缺失 name 与历史非 Date 删除标记（保留旧 != null 语义）
     const deletedUnknownId = new Types.ObjectId();
+    const stringDeleteTimeId = new Types.ObjectId();
     await ctx.insertRawRow({
       table: AppCollectionName,
       row: {
@@ -907,17 +1022,10 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleteTime: new Date('2026-12-02T00:00:00.000Z')
       }
     });
-    const transferRows = await repo.listTransferItemsByOwner({ teamId, tmbId: ownerId });
-    expect(transferRows).toContainEqual({
-      _id: deletedUnknownId.toHexString(),
-      name: '',
-      type: UNKNOWN_ENUM_VALUE,
-      deleteTime: new Date('2026-12-02T00:00:00.000Z')
-    });
     await ctx.insertRawRow({
       table: AppCollectionName,
       row: {
-        _id: new Types.ObjectId(),
+        _id: stringDeleteTimeId,
         teamId: new Types.ObjectId(teamId),
         tmbId: new Types.ObjectId(ownerId),
         type: AppTypeEnum.simple,
@@ -925,9 +1033,25 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleteTime: 'not-a-date'
       }
     });
-    await expect(repo.listTransferItemsByOwner({ teamId, tmbId: ownerId })).rejects.toBeInstanceOf(
-      DbRecordCorruptedError
-    );
+    const transferRows = await repo.listTransferItemsByOwner({ teamId, tmbId: ownerId });
+    expect(transferRows).toContainEqual({
+      _id: deletedUnknownId.toHexString(),
+      name: '',
+      type: UNKNOWN_ENUM_VALUE,
+      deleted: true
+    });
+    expect(transferRows).toContainEqual({
+      _id: stringDeleteTimeId.toHexString(),
+      name: 'Corrupt DeleteTime',
+      type: AppTypeEnum.simple,
+      deleted: true
+    });
+    expect(transferRows).toContainEqual({
+      _id: folder._id,
+      name: 'Delete Parent',
+      type: AppTypeEnum.folder,
+      deleted: false
+    });
 
     // 5. create 与 findAdminSearchPage 保留 intro 三态（undefined 走默认 ''、null 保留 null、字符串保留原值、缺省键不补）
     const createdNullIntro = await repo.create({

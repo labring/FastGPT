@@ -251,11 +251,6 @@ export class MongoAppRepository
 
   private getSubtreeNodeViewConfig(view: AppSubtreeNodeView) {
     switch (view) {
-      case 'id':
-        return {
-          projection: ID_PROJECTION,
-          readSchema: AppIdReadSchema
-        };
       case 'owner':
         return {
           projection: OWNER_REF_PROJECTION,
@@ -270,11 +265,6 @@ export class MongoAppRepository
         return {
           projection: DELETE_NODE_PROJECTION,
           readSchema: AppDeleteNodeReadSchema
-        };
-      case 'full':
-        return {
-          projection: undefined,
-          readSchema: AppReadSchema
         };
     }
   }

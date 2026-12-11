@@ -159,7 +159,11 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
     await appRecordService.recordUsage({ appId: standaloneId, tmbId, teamId });
 
     // 1. 验证 findAppAndAllChildren 返回可序列化 string _id，传入 deleteAppsImmediate 彻底清理父子应用记录
-    const treeApps = await findAppAndAllChildren({ teamId, appId: folderId, fields: '_id' });
+    const treeApps = await findAppAndAllChildren({
+      teamId,
+      appId: folderId,
+      fields: '_id type avatar'
+    });
     expect(treeApps.every((item) => typeof item._id === 'string')).toBe(true);
     await mongoSessionRun(async (session) => {
       await deleteAppsImmediate({

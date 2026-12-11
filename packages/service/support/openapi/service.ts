@@ -68,9 +68,12 @@ export const transferAppApiKeys = async ({
           tx: activeTx
         })
       : [];
-  const appMap = new Map(
-    apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
-  );
+  const appMap = new Map<string, string>();
+  for (const app of apps) {
+    if (app.tmbId !== undefined) {
+      appMap.set(normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId)));
+    }
+  }
   // 同步模式手动停用（forbidden）与待确认离开（pendingLeave）均保留应用归属等待恢复或交接，
   // 因此允许同团队 active/forbidden/pendingLeave 应用负责人承接已有应用绑定 Key，同时继续拒绝已离职（leave）负责人。
   const validOwnerIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndIds({

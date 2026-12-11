@@ -165,7 +165,6 @@ export type AppPartialDTO = z.infer<typeof AppPartialReadSchema>;
 
 /** 仅含主键的窄 Read Schema（用于存在性/删除校验，隔离无关脏字段）。 */
 export const AppIdReadSchema = AppReadSchema.pick({ _id: true });
-export type AppIdDTO = z.infer<typeof AppIdReadSchema>;
 
 /** 团队作用域窄视图（用于沙箱 source 校验；历史无 `teamId` 脏行保留 `undefined` 由调用方拦截）。 */
 export const AppTeamScopeReadSchema = z.object({
@@ -217,11 +216,11 @@ export const AppParentLinkReadSchema = AppReadSchema.pick({
 });
 export type AppParentLinkDTO = z.infer<typeof AppParentLinkReadSchema>;
 
-/** 目录深度/树归属校验窄视图（仅 `_id`/`parentId`/`type`）。 */
-export const AppFolderStructureNodeReadSchema = AppReadSchema.pick({
-  _id: true,
-  parentId: true,
-  type: true
+/** 目录深度/树归属与可见子节点计算窄视图（仅 `_id`/`parentId`/`type`，`type` 容忍历史未知枚举以在深度校验和列表合并中跳过非目录叶子）。 */
+export const AppFolderStructureNodeReadSchema = z.object({
+  _id: EntityIdSchema,
+  parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
+  type: fallbackEnum(AppTypeEnum)
 });
 export type AppFolderStructureNodeDTO = z.infer<typeof AppFolderStructureNodeReadSchema>;
 
@@ -259,40 +258,61 @@ export const AppFavouriteSummaryReadSchema = z.object({
 });
 export type AppFavouriteSummaryDTO = z.infer<typeof AppFavouriteSummaryReadSchema>;
 
-/** 名称与软删除状态窄视图（`getAppNameAndDeletedMap` 专用）。 */
-export const AppNameAndDeletedReadSchema = z.object({
-  _id: EntityIdSchema,
-  name: TolerantDisplayNameSchema,
-  deleteTime: PersistedDateSchema.nullish()
-});
+/** 名称与软删除状态窄视图（`getAppNameAndDeletedMap` 专用，保留旧 `deleteTime != null` 非空语义而不校验或虚构日期）。 */
+export const AppNameAndDeletedReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    name: TolerantDisplayNameSchema,
+    deleteTime: z.unknown().optional()
+  })
+  .transform(({ _id, name, deleteTime }) => ({
+    _id,
+    name,
+    deleted: deleteTime !== null && deleteTime !== undefined
+  }));
 export type AppNameAndDeletedDTO = z.infer<typeof AppNameAndDeletedReadSchema>;
 
 /**
  * 审计补查与评测审计共用的 5 字段窄视图（隔离无关历史脏字段）：
- * `name`/`avatar`/`type` 容错归一化，防止存活记录在批读中被跳行而误标 `deleted: true`。
+ * `name`/`avatar`/`type` 容错归一化，`deleteTime` 按旧真值判定归约为 `deleted`，防止存活或历史脏日期记录丢行/抛错。
  */
-export const AppAuditSummaryReadSchema = z.object({
-  _id: EntityIdSchema,
-  name: OptionalDisplayStringSchema,
-  avatar: OptionalDisplayStringSchema,
-  type: fallbackEnum(AppTypeEnum),
-  deleteTime: PersistedDateSchema.nullish()
-});
+export const AppAuditSummaryReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    name: OptionalDisplayStringSchema,
+    avatar: OptionalDisplayStringSchema,
+    type: fallbackEnum(AppTypeEnum),
+    deleteTime: z.unknown().optional()
+  })
+  .transform(({ _id, name, avatar, type, deleteTime }) => ({
+    _id,
+    name,
+    avatar,
+    type,
+    deleted: Boolean(deleteTime)
+  }));
 export type AppAuditSummaryDTO = z.infer<typeof AppAuditSummaryReadSchema>;
 
-/** 成员离职转移使用的 4 字段窄视图（资源身份与删除态严格校验，`type`/`name` 容忍历史未知类型与缺失名称，避免单个旧应用回滚整次交接）。 */
-export const AppTransferItemReadSchema = z.object({
-  _id: EntityIdSchema,
-  name: TolerantDisplayNameSchema,
-  type: fallbackEnum(AppTypeEnum),
-  deleteTime: PersistedDateSchema.nullish()
-});
+/** 成员离职转移使用的 4 字段窄视图（`deleteTime` 保留旧 `!= null` 非空标记判定以排除通知而不阻断整次转移，`type`/`name` 容忍历史未知值）。 */
+export const AppTransferItemReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    name: TolerantDisplayNameSchema,
+    type: fallbackEnum(AppTypeEnum),
+    deleteTime: z.unknown().optional()
+  })
+  .transform(({ _id, name, type, deleteTime }) => ({
+    _id,
+    name,
+    type,
+    deleted: deleteTime !== null && deleteTime !== undefined
+  }));
 export type AppTransferItemDTO = z.infer<typeof AppTransferItemReadSchema>;
 
-/** 所有权映射与转移使用的严格窄视图（`_id`/`tmbId`）。 */
-export const AppOwnerRefReadSchema = AppReadSchema.pick({
-  _id: true,
-  tmbId: true
+/** 所有权映射与转移使用的窄视图（`_id`/`tmbId`；保留缺失或无效 `tmbId` 的历史节点为 `undefined`，不阻断子树遍历与团队级转主，由调用方按原所有者谓词过滤）。 */
+export const AppOwnerRefReadSchema = z.object({
+  _id: EntityIdSchema,
+  tmbId: OptionalEntityIdSchema
 });
 export type AppOwnerRefDTO = z.infer<typeof AppOwnerRefReadSchema>;
 
@@ -400,12 +420,18 @@ export const AppMcpSummaryReadSchema = z.object({
 });
 export type AppMcpSummaryDTO = z.infer<typeof AppMcpSummaryReadSchema>;
 
-/** 引用来源子树遍历窄视图（仅 `_id`/`type`/`deleteTime`，容忍未知历史应用类型）。 */
-export const AppReferenceSourceNodeReadSchema = z.object({
-  _id: EntityIdSchema,
-  type: fallbackEnum(AppTypeEnum),
-  deleteTime: PersistedDateSchema.nullish()
-});
+/** 引用来源子树遍历窄视图（仅 `_id`/`type`/`deleteTime`，容忍未知历史应用类型并按旧真值语义归约 `deleted`）。 */
+export const AppReferenceSourceNodeReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    type: fallbackEnum(AppTypeEnum),
+    deleteTime: z.unknown().optional()
+  })
+  .transform(({ _id, type, deleteTime }) => ({
+    _id,
+    type,
+    deleted: Boolean(deleteTime)
+  }));
 export type AppReferenceSourceNodeDTO = z.infer<typeof AppReferenceSourceNodeReadSchema>;
 
 /** 应用子树删除与异步清理窄视图（仅 `_id`/`type`/`avatar`，`type` 容忍历史未知枚举避免阻断整棵树软删/硬删）。 */
@@ -426,11 +452,20 @@ export const AppPublishedMetaReadSchema = AppReadSchema.pick({
 });
 export type AppPublishedMetaDTO = z.infer<typeof AppPublishedMetaReadSchema>;
 
-/** 发布版本原地清理并发锁窄视图（仅 `_id`/`publishedVersionId`/`updateTime`，隔离 `name`/`type` 等未消费字段）。 */
+/** 发布锁宽容日期解析：仅保留有效 BSON Date，缺失/`null`/历史非 Date 值归一为 `undefined`，交调用方回退 0 毫秒并 CAS 写回有效日期。 */
+const TolerantPersistedDateReadSchema = z
+  .unknown()
+  .optional()
+  .transform((value): Date | undefined => {
+    const parsed = PersistedDateSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  });
+
+/** 发布版本原地清理并发锁窄视图（仅 `_id`/`publishedVersionId`/`updateTime`，隔离 `name`/`type` 与非 Date 历史 `updateTime`）。 */
 export const AppPublishedLockReadSchema = z.object({
   _id: EntityIdSchema,
   publishedVersionId: OptionalEntityIdSchema,
-  updateTime: PersistedDateSchema.nullish()
+  updateTime: TolerantPersistedDateReadSchema
 });
 export type AppPublishedLockDTO = z.infer<typeof AppPublishedLockReadSchema>;
 
@@ -446,16 +481,13 @@ export const AppWorkflowToolSummaryReadSchema = AppReadSchema.pick({
 });
 export type AppWorkflowToolSummaryDTO = z.infer<typeof AppWorkflowToolSummaryReadSchema>;
 
-/** 子树遍历严格视图映射（`'id'` | `'owner'` | `'referenceSource'` | `'deleteCleanup'` | `'full'`）。 */
+/** 子树遍历严格视图映射（仅保留生产在用的 `'owner'` | `'referenceSource'` | `'deleteCleanup'` 窄视图）。 */
 export type AppSubtreeNodeViewMap = {
-  id: AppIdDTO;
   owner: AppOwnerRefDTO;
   referenceSource: AppReferenceSourceNodeDTO;
   deleteCleanup: AppDeleteNodeDTO;
-  full: AppDTO;
 };
 export type AppSubtreeNodeView = keyof AppSubtreeNodeViewMap;
-export type AppSubtreeNodeDTO = AppSubtreeNodeViewMap[AppSubtreeNodeView];
 
 /** 列表查询中的目录父级作用域（DB 无关）。 */
 export type AppListParentScope =

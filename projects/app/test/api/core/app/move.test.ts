@@ -598,4 +598,41 @@ describe('configured move depth', () => {
       expect(String((await findAppById(leaf._id))?.parentId)).toBe(targets.at(-1));
     }
   );
+
+  it('ignores legacy unknown-type leaf children during folder move depth checks', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+
+    const targetFolder = await createAppWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'target-folder',
+      type: AppTypeEnum.folder
+    });
+    const movingFolder = await createAppWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'moving-folder',
+      type: AppTypeEnum.folder
+    });
+    const legacyLeaf = await insertAppDoc({
+      teamId,
+      tmbId,
+      name: 'legacy-unknown-leaf',
+      parentId: movingFolder._id,
+      type: 'legacy_unknown_leaf'
+    });
+
+    const res = await Call(updateHandler, {
+      auth: owner,
+      query: { appId: String(movingFolder._id) },
+      body: { parentId: String(targetFolder._id) }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.error).toBeUndefined();
+    expect(String((await findAppById(movingFolder._id))?.parentId)).toBe(String(targetFolder._id));
+    expect(String((await findAppById(legacyLeaf._id))?.parentId)).toBe(String(movingFolder._id));
+  });
 });

@@ -7,12 +7,10 @@ import {
   type AppDTO,
   type AppDeleteNodeDTO,
   type AppField,
-  type AppIdDTO,
   type AppListParentScope,
   type AppOwnerRefDTO,
   type AppPartialDTO,
-  type AppReferenceSourceNodeDTO,
-  type AppSubtreeNodeView
+  type AppReferenceSourceNodeDTO
 } from '@fastgpt/dal/db/repos/app/repo.type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -240,23 +238,6 @@ export const beforeUpdateAppFormat = async ({
 };
 
 /* Get apps */
-const resolveSubtreeNodeView = (fields?: string): AppSubtreeNodeView => {
-  if (fields === '_id') return 'id';
-  if (fields === '_id tmbId') return 'owner';
-  if (fields === '_id type deleteTime') return 'referenceSource';
-  if (fields === '_id type avatar') return 'deleteCleanup';
-  return 'full';
-};
-
-export async function findAppAndAllChildren(params: {
-  teamId: string;
-  appId: string;
-}): Promise<AppEntityType[]>;
-export async function findAppAndAllChildren(params: {
-  teamId: string;
-  appId: string;
-  fields: '_id';
-}): Promise<AppIdDTO[]>;
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
@@ -272,11 +253,6 @@ export async function findAppAndAllChildren(params: {
   appId: string;
   fields: '_id type avatar';
 }): Promise<AppDeleteNodeDTO[]>;
-export async function findAppAndAllChildren(params: {
-  teamId: string;
-  appId: string;
-  fields?: string;
-}): Promise<AppEntityType[]>;
 export async function findAppAndAllChildren({
   teamId,
   appId,
@@ -284,10 +260,8 @@ export async function findAppAndAllChildren({
 }: {
   teamId: string;
   appId: string;
-  fields?: string;
-}): Promise<
-  AppIdDTO[] | AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[] | AppEntityType[]
-> {
+  fields: '_id tmbId' | '_id type deleteTime' | '_id type avatar';
+}): Promise<AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[]> {
   const appRepo = injectRepo(AppRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedAppId = String(appId);
@@ -317,21 +291,14 @@ export async function findAppAndAllChildren({
     return [app, ...childApps];
   };
 
-  const view = resolveSubtreeNodeView(fields);
-  switch (view) {
-    case 'id':
-      return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'id' }),
-        findChildren: (parentId) =>
-          appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'id' })
-      });
-    case 'owner':
+  switch (fields) {
+    case '_id tmbId':
       return collectSubtree({
         findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner' }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'owner' })
       });
-    case 'referenceSource':
+    case '_id type deleteTime':
       return collectSubtree({
         findRoot: () =>
           appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource' }),
@@ -342,7 +309,7 @@ export async function findAppAndAllChildren({
             view: 'referenceSource'
           })
       });
-    case 'deleteCleanup':
+    case '_id type avatar':
       return collectSubtree({
         findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup' }),
         findChildren: (parentId) =>
@@ -351,12 +318,6 @@ export async function findAppAndAllChildren({
             parentId,
             view: 'deleteCleanup'
           })
-      });
-    case 'full':
-      return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'full' }),
-        findChildren: (parentId) =>
-          appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'full' })
       });
   }
 }
@@ -391,7 +352,7 @@ export async function getAppNameAndDeletedMap(
       app._id,
       {
         name: app.name,
-        deleted: app.deleteTime !== null && app.deleteTime !== undefined
+        deleted: app.deleted
       }
     ])
   );

@@ -50,6 +50,7 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
+  APP_COLLECTION_NAME,
   findAppById,
   getAppCollection,
   insertAppDoc,
@@ -2054,5 +2055,31 @@ describe('replace team model references', () => {
     const inPlaceSaved = await readPublished(inPlaceAppId);
     expect(String(inPlaceSaved.version._id)).toBe(String(inPlaceVersion._id));
     assertPermissionBoundary(inPlaceSaved.version.resources ?? []);
+  });
+
+  it('falls back on non-Date legacy updateTime during in-place resource cleanup and heals updateTime to a valid Date', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('chat-legacy-update-time', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+
+    await connectionMongo.connection
+      .db!.collection(APP_COLLECTION_NAME)
+      .updateOne(
+        { _id: new Types.ObjectId(appId) },
+        { $set: { updateTime: '2026-01-01T00:00:00.000Z' } }
+      );
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).toBe(String(published._id));
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+    const updatedApp = await findAppById(appId);
+    expect(updatedApp?.updateTime).toBeInstanceOf(Date);
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
   });
 });

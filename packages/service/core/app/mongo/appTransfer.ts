@@ -50,7 +50,7 @@ export const transferMemberApps = async ({
   }
   const resources: TransferredResourceItem[] = [];
   for (const app of rows) {
-    if (app.deleteTime !== null && app.deleteTime !== undefined) continue;
+    if (app.deleted) continue;
     const kind = mapAppTypeToTransferredKind(app.type);
     if (kind) resources.push({ kind, name: app.name });
   }
@@ -77,5 +77,11 @@ export const findActiveAppOwnersByIds = async ({
     tx
   });
 
-  return new Map(apps.map((app) => [normalizeEntityId(app._id), normalizeEntityId(app.tmbId)]));
+  const ownerMap = new Map<string, string>();
+  for (const app of apps) {
+    if (app.tmbId !== undefined) {
+      ownerMap.set(normalizeEntityId(app._id), normalizeEntityId(app.tmbId));
+    }
+  }
+  return ownerMap;
 };

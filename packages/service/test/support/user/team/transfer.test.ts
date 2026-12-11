@@ -740,7 +740,7 @@ describe('transferTeamMemberResources', () => {
     });
   });
 
-  it('transfers soft-deleted legacy apps with unknown types and omits them from notifications without rolling back', async () => {
+  it('transfers soft-deleted legacy apps with unknown types or non-Date deleteTime and omits them from notifications without rolling back', async () => {
     const {
       owner,
       members: [leaving, target]
@@ -753,13 +753,24 @@ describe('transferTeamMemberResources', () => {
       type: AppTypeEnum.simple
     });
     const deletedUnknownId = new Types.ObjectId();
-    await connectionMongo.connection.db!.collection(APP_COLLECTION_NAME).insertOne({
-      _id: deletedUnknownId,
-      teamId: new Types.ObjectId(teamId),
-      tmbId: new Types.ObjectId(leaving.tmbId),
-      type: 'legacy_deleted_type',
-      deleteTime: new Date('2026-01-01T00:00:00.000Z')
-    });
+    const stringDeletedAppId = new Types.ObjectId();
+    await connectionMongo.connection.db!.collection(APP_COLLECTION_NAME).insertMany([
+      {
+        _id: deletedUnknownId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(leaving.tmbId),
+        type: 'legacy_deleted_type',
+        deleteTime: new Date('2026-01-01T00:00:00.000Z')
+      },
+      {
+        _id: stringDeletedAppId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(leaving.tmbId),
+        name: 'Legacy String DeleteTime App',
+        type: AppTypeEnum.simple,
+        deleteTime: 'not-a-date'
+      }
+    ]);
 
     const result = await transferTeamMemberResources({
       teamId,
@@ -769,6 +780,7 @@ describe('transferTeamMemberResources', () => {
 
     expect(await ownerOf(activeApp._id)).toBe(target.tmbId);
     expect(await ownerOf(deletedUnknownId)).toBe(target.tmbId);
+    expect(await ownerOf(stringDeletedAppId)).toBe(target.tmbId);
     expect(result.transferredResources).toEqual([{ kind: 'agent', name: 'Active App' }]);
   });
 });
