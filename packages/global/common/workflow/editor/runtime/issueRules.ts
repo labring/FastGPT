@@ -437,7 +437,8 @@ export const collectNodeIssues = (
     systemInputConfig &&
     !isToolInputValueConfigured({
       input: systemInputConfig,
-      hasSystemSecret: effectiveHasSystemSecret
+      hasSystemSecret: effectiveHasSystemSecret,
+      allowOptionalUnconfiguredSecret: true
     })
   ) {
     addIssue({ code: 'tool_waiting_config', inputKey: NodeInputKeyEnum.systemInputConfig });
