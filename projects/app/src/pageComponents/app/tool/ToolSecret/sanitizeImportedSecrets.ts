@@ -1,9 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
-import {
-  SystemToolSecretInputTypeEnum,
-  UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-} from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -105,7 +103,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
         source,
         version: node.version,
         clear: () => {
-          secretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+          secretInput.value = createUnconfiguredSystemToolInputConfig();
         }
       });
     }
@@ -141,9 +139,8 @@ export const sanitizeImportedWorkflowSecrets = async ({
             source,
             version,
             clear: () => {
-              config[NodeInputKeyEnum.systemInputConfig] = {
-                ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-              };
+              config[NodeInputKeyEnum.systemInputConfig] =
+                createUnconfiguredSystemToolInputConfig();
             }
           });
         }
@@ -159,7 +156,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
               source,
               version,
               clear: () => {
-                toolSecretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+                toolSecretInput.value = createUnconfiguredSystemToolInputConfig();
               }
             });
           }

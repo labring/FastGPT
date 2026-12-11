@@ -11,6 +11,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
@@ -141,6 +142,20 @@ export const resolveSystemToolInputConfig = async ({
   inputConfigParams: Record<string, unknown>;
   useSystemKey: boolean;
 }> => {
+  if (isUnconfiguredSystemToolInputConfig(systemInputConfig)) {
+    // 复制/导入/脱敏导出显式清除后的未激活态，绝不回退平台系统密钥或产生系统密钥费用。
+    if (inputList?.some((item) => item.required)) {
+      throw createToolSecretUserError({
+        message: 'Tool secret is not configured',
+        displayKey: i18nT('app:tool_secret_error_not_configured')
+      });
+    }
+    return {
+      inputConfigParams: {},
+      useSystemKey: false
+    };
+  }
+
   switch (systemInputConfig?.type) {
     case SystemToolSecretInputTypeEnum.team: {
       const rawSecretId = systemInputConfig.secretId?.trim();
@@ -241,20 +256,6 @@ export const resolveSystemToolInputConfig = async ({
       return {
         inputConfigParams: toolSecretsVal ?? {},
         useSystemKey: true
-      };
-    }
-
-    case SystemToolSecretInputTypeEnum.unconfigured: {
-      // 复制/导入/脱敏导出显式清除后的未激活态，绝不回退平台系统密钥或产生系统密钥费用。
-      if (inputList?.some((item) => item.required)) {
-        throw createToolSecretUserError({
-          message: 'Tool secret is not configured',
-          displayKey: i18nT('app:tool_secret_error_not_configured')
-        });
-      }
-      return {
-        inputConfigParams: {},
-        useSystemKey: false
       };
     }
 

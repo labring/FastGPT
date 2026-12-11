@@ -911,7 +911,9 @@ describe('Team tool secret end-to-end integration', () => {
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
 
       expect(copiedToolInput?.value).toEqual({
-        type: SystemToolSecretInputTypeEnum.unconfigured
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {},
+        unconfigured: true
       });
       expect(copiedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
@@ -988,7 +990,9 @@ describe('Team tool secret end-to-end integration', () => {
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(transitionedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
-        type: SystemToolSecretInputTypeEnum.unconfigured
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {},
+        unconfigured: true
       });
 
       // 3. 撤回共享前：memberB 副本应用在 list 与运行时均可用
@@ -1075,7 +1079,9 @@ describe('Team tool secret end-to-end integration', () => {
         .find((n) => n.nodeId === 'agent-1')
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
       expect(copiedAfterRevokeAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
-        type: SystemToolSecretInputTypeEnum.unconfigured
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {},
+        unconfigured: true
       });
 
       const runAfterRevoke = await resolveSystemToolInputConfig({

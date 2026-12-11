@@ -1,10 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import {
-  SystemToolSecretInputTypeEnum,
-  UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-} from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { sanitizeSystemToolInputConfigForExport } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { stripAgentPromptRefs } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import { getWorkflowSecretInputKind } from '@fastgpt/global/common/workflow/input';
 import {
@@ -504,22 +501,7 @@ export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
   };
   const clearSystemInputConfig = (input: StoreNodeItemType['inputs'][number]) => {
     if (!isRecord(input.value)) return;
-    // 托管命名密钥绑定团队内 secretId，导出/发布模板时重置为显式未激活态，防止泄露或导入后误启用平台密钥。
-    if (input.value.type === SystemToolSecretInputTypeEnum.team) {
-      input.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
-      return;
-    }
-    const configValue = input.value.value;
-    if (!isRecord(configValue)) return;
-
-    const secretKeys = new Set(
-      (input.inputList ?? []).filter((item) => item.inputType === 'secret').map((item) => item.key)
-    );
-    input.value.value = Object.fromEntries(
-      Object.entries(configValue).filter(
-        ([key, value]) => secretKeys.has(key) && keepSecretRef(value)
-      )
-    );
+    input.value = sanitizeSystemToolInputConfigForExport(input.value, input.inputList);
   };
   const clearToolCredentials = (toolConfig: unknown) => {
     if (!isRecord(toolConfig)) return;

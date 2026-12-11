@@ -1,10 +1,8 @@
 import type { PluginToolSecretRepository } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  SystemToolSecretInputTypeEnum,
-  UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-} from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { normalizeToolSecretPluginId } from '@fastgpt/global/core/plugin/secret/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -166,7 +164,7 @@ const extractNodeTeamSecretBindings = (
             : undefined,
           source: normalizedSource,
           clear: () => {
-            configInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+            configInput.value = createUnconfiguredSystemToolInputConfig();
           }
         });
       }
@@ -209,9 +207,8 @@ const extractNodeTeamSecretBindings = (
               pluginId: normalizedPluginId,
               source: normalizedSource,
               clear: () => {
-                config[NodeInputKeyEnum.systemInputConfig] = {
-                  ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-                };
+                config[NodeInputKeyEnum.systemInputConfig] =
+                  createUnconfiguredSystemToolInputConfig();
               }
             });
           }
@@ -230,7 +227,7 @@ const extractNodeTeamSecretBindings = (
                 pluginId: normalizedPluginId,
                 source: normalizedSource,
                 clear: () => {
-                  toolSecretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+                  toolSecretInput.value = createUnconfiguredSystemToolInputConfig();
                 }
               });
             }
@@ -403,7 +400,7 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
           node.toolConfig?.systemToolSet?.source ??
           node.source;
         if (isTeamPluginSource(normalizeToolSecretSource(rawSource))) {
-          configInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+          configInput.value = createUnconfiguredSystemToolInputConfig();
         }
       }
     }
@@ -429,16 +426,15 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
           isRecord(selectedTool.config) &&
           isSystemSecretType(selectedTool.config[NodeInputKeyEnum.systemInputConfig])
         ) {
-          selectedTool.config[NodeInputKeyEnum.systemInputConfig] = {
-            ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG
-          };
+          selectedTool.config[NodeInputKeyEnum.systemInputConfig] =
+            createUnconfiguredSystemToolInputConfig();
         }
         if (Array.isArray(selectedTool.inputs)) {
           const toolSecretInput = selectedTool.inputs.find(
             (item) => isRecord(item) && item.key === NodeInputKeyEnum.systemInputConfig
           );
           if (isRecord(toolSecretInput) && isSystemSecretType(toolSecretInput.value)) {
-            toolSecretInput.value = { ...UNCONFIGURED_SYSTEM_TOOL_INPUT_CONFIG };
+            toolSecretInput.value = createUnconfiguredSystemToolInputConfig();
           }
         }
       }

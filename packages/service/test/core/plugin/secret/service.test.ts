@@ -416,7 +416,11 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
     // 显式未激活态（有必填项）：即使平台系统密钥已配置，也直接报错且绝不回退平台密钥
     await expect(
       resolveSystemToolInputConfig({
-        systemInputConfig: { type: SystemToolSecretInputTypeEnum.unconfigured },
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.manual,
+          value: {},
+          unconfigured: true
+        },
         teamId,
         toolId: 'systemTool-dalle3',
         runtimeToolSource: 'system',
@@ -427,7 +431,11 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
 
     // 显式未激活态（仅可选项）：不读取平台系统密钥、不收取系统密钥费（费用 1 而非 6）
     const unconfiguredOptional = await resolveSystemToolInputConfig({
-      systemInputConfig: { type: SystemToolSecretInputTypeEnum.unconfigured },
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {},
+        unconfigured: true
+      },
       teamId,
       toolId: 'systemTool-dalle3',
       runtimeToolSource: 'system',

@@ -657,23 +657,27 @@ describe('dispatchTool runtime toolset auth', () => {
 
   it.each([
     {
-      keyType: SystemToolSecretInputTypeEnum.system,
+      systemInputConfig: { type: SystemToolSecretInputTypeEnum.system, value: {} },
       expectedPoints: 5,
       title: 'system key'
     },
     {
-      keyType: SystemToolSecretInputTypeEnum.manual,
+      systemInputConfig: { type: SystemToolSecretInputTypeEnum.manual, value: {} },
       expectedPoints: 2,
       title: 'manual key'
     },
     {
-      keyType: SystemToolSecretInputTypeEnum.unconfigured,
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {},
+        unconfigured: true as const
+      },
       expectedPoints: 2,
       title: 'explicitly unconfigured key (no system key billing)'
     }
   ])(
     'charges call cost and key-dependent cost for $title in Agent execution',
-    async ({ keyType, expectedPoints }) => {
+    async ({ systemInputConfig, expectedPoints }) => {
       getSystemToolRuntimeMock.mockResolvedValueOnce({
         id: 'search',
         version: '1.0.0',
@@ -691,10 +695,7 @@ describe('dispatchTool runtime toolset auth', () => {
           },
           {
             keyword: 'fastgpt',
-            system_input_config: {
-              type: keyType,
-              value: {}
-            }
+            system_input_config: systemInputConfig
           }
         )
       );

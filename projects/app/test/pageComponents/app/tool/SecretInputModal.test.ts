@@ -343,6 +343,50 @@ describe('SecretInputForm authorization output', () => {
     });
   });
 
+  it('preserves explicit unconfigured state in inline mode without auto-emitting system or team secret until user selects', async () => {
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: []
+    };
+    await act(async () =>
+      root.render(
+        React.createElement(SecretInputForm, {
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: {
+            ...input,
+            value: {
+              type: SystemToolSecretInputTypeEnum.manual,
+              value: {},
+              unconfigured: true
+            }
+          },
+          hasSystemSecret: true,
+          onChange
+        })
+      )
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 未操作密钥控件时绝不自动回写 { type: 'system' }，避免编辑普通参数保存时意外启用计费
+    expect(onChange).not.toHaveBeenCalled();
+
+    const systemButton = dom.window.document.querySelector(
+      '[data-mode="system"]'
+    ) as HTMLButtonElement | null;
+    expect(systemButton).not.toBeNull();
+    expect(systemButton?.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      systemButton!.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.system
+    });
+  });
+
   it('normalizes legacy manual credentials and removes value when switching to platform authorization', async () => {
     const value: ToolParamsFormType = {
       type: SystemToolSecretInputTypeEnum.manual,
@@ -990,7 +1034,9 @@ describe('sanitizeImportedWorkflowSecrets', () => {
     );
     // 无权访问的跨团队 secretId 降级为显式未激活态
     expect(sanitized[0].inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
     expect(parseToolParamsFormValue(sanitized[0].inputs[0].value)).toBeUndefined();
     // 有权访问的 secretId 保留
@@ -1001,10 +1047,14 @@ describe('sanitizeImportedWorkflowSecrets', () => {
     // Agent 子工具中的无权引用与团队插件 system 绑定均被降级为显式未激活态
     const agentTools = sanitized[2].inputs[0].value as Array<{ config: Record<string, unknown> }>;
     expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
     expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
   });
 

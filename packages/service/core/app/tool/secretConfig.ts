@@ -5,6 +5,10 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
+  createUnconfiguredSystemToolInputConfig,
+  isUnconfiguredSystemToolInputConfig
+} from '@fastgpt/global/core/app/tool/systemTool/utils';
+import {
   encryptSecretValue,
   resolveSecretValue,
   storeSecretValue
@@ -116,7 +120,9 @@ export const formatToolInputSecrets = ({
       typeof input.value === 'object' &&
       input.value !== null
     ) {
-      if (input.value.type === SystemToolSecretInputTypeEnum.team) {
+      if (isUnconfiguredSystemToolInputConfig(input.value)) {
+        input.value = createUnconfiguredSystemToolInputConfig();
+      } else if (input.value.type === SystemToolSecretInputTypeEnum.team) {
         delete input.value.value;
         if (typeof input.value.secretId === 'string') {
           input.value.secretId = input.value.secretId.trim();

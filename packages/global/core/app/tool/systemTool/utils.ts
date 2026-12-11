@@ -1,5 +1,6 @@
 import type { JSONSchemaInputType } from '../../jsonschema';
 import { resolveLocalJsonSchemaRef, validateToolPropertyValue } from '../runtime';
+import { SystemToolSecretInputTypeEnum } from './constants';
 
 const isSchemaRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -121,4 +122,64 @@ export const stripUnsetOptionalToolInputs = ({
       return true;
     })
   );
+};
+
+/** 构造新的显式未激活系统工具凭据配置（每次返回独立对象，避免调用方原地修改共享空表）。 */
+export const createUnconfiguredSystemToolInputConfig = () => ({
+  type: SystemToolSecretInputTypeEnum.manual,
+  value: {} as Record<string, unknown>,
+  unconfigured: true as const
+});
+
+/**
+ * 判断 system_input_config 是否为显式未激活态。
+ * 兼容 `{ type: 'manual', value: {}, unconfigured: true }`（v4.18.1 滚动升级安全写法）以及防御性兼容 `{ type: 'unconfigured' }`。
+ */
+export const isUnconfiguredSystemToolInputConfig = (value: unknown): boolean => {
+  if (!isSchemaRecord(value)) return false;
+  return (
+    value.type === 'unconfigured' ||
+    (value.type === SystemToolSecretInputTypeEnum.manual && value.unconfigured === true)
+  );
+};
+
+/**
+ * 统一导出脱敏系统工具凭据配置（简易应用与工作流共用同一契约）：
+ * - `system`：保留平台系统密钥模式，清理历史残留的多余 `value`/`secretId`；
+ * - `team` / 显式未激活态 / 未知结构：重置为显式未激活态，防止泄露 `secretId` 或导入后回退平台密钥；
+ * - `manual`：清除明文与密文值，仅保留 `secret` 字段上的工作流变量引用 `ref`。
+ */
+export const sanitizeSystemToolInputConfigForExport = (
+  value: unknown,
+  inputList?: Array<{ key: string; inputType?: string }>
+): Record<string, unknown> => {
+  if (!isSchemaRecord(value)) {
+    return createUnconfiguredSystemToolInputConfig();
+  }
+  if (isUnconfiguredSystemToolInputConfig(value)) {
+    return createUnconfiguredSystemToolInputConfig();
+  }
+  if (value.type === SystemToolSecretInputTypeEnum.system) {
+    return { type: SystemToolSecretInputTypeEnum.system };
+  }
+  if (value.type === SystemToolSecretInputTypeEnum.team) {
+    return createUnconfiguredSystemToolInputConfig();
+  }
+  if (value.type === SystemToolSecretInputTypeEnum.manual) {
+    const configValue = value.value;
+    if (!isSchemaRecord(configValue)) {
+      return { type: SystemToolSecretInputTypeEnum.manual, value: {} };
+    }
+    const secretKeys = new Set(
+      (inputList ?? []).filter((item) => item.inputType === 'secret').map((item) => item.key)
+    );
+    const sanitizedEntries = Object.entries(configValue).filter(
+      ([key, fieldVal]) => secretKeys.has(key) && isSchemaRecord(fieldVal) && 'ref' in fieldVal
+    );
+    return {
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: Object.fromEntries(sanitizedEntries)
+    };
+  }
+  return createUnconfiguredSystemToolInputConfig();
 };

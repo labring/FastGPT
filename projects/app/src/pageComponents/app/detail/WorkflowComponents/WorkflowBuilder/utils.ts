@@ -5,6 +5,7 @@ import type {
 } from '@fastgpt/global/core/workflow/type/node';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { getClientToolPreviewNode } from '@/web/core/app/api/tool';
 
@@ -24,10 +25,7 @@ export const prepareWorkflowBuilderToolSecrets = async ({
       const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.systemInputConfig);
       if (
         !input ||
-        (typeof input.value === 'object' &&
-          input.value !== null &&
-          !Array.isArray(input.value) &&
-          input.value.type === SystemToolSecretInputTypeEnum.unconfigured) ||
+        isUnconfiguredSystemToolInputConfig(input.value) ||
         isToolInputValueConfigured({ input })
       ) {
         return node;

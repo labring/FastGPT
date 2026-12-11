@@ -32,6 +32,10 @@ import {
 } from '@/pageComponents/app/tool/SecretInputModal';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
+  createUnconfiguredSystemToolInputConfig,
+  isUnconfiguredSystemToolInputConfig
+} from '@fastgpt/global/core/app/tool/systemTool/utils';
+import {
   getAgentToolSource,
   getSystemToolSecretToolId,
   isDebugToolSource,
@@ -274,12 +278,14 @@ const getConfigFormValues = (tool: FlowNodeTemplateType) =>
           : undefined;
       acc[input.key] =
         input.key === NodeInputKeyEnum.systemInputConfig
-          ? parsedSecretValue !== undefined
-            ? getSecretInputFormValue({
-                value: parsedSecretValue,
-                hasSystemSecret: tool.hasSystemSecret === true
-              })
-            : undefined
+          ? isUnconfiguredSystemToolInputConfig(inputValue)
+            ? createUnconfiguredSystemToolInputConfig()
+            : parsedSecretValue !== undefined
+              ? getSecretInputFormValue({
+                  value: parsedSecretValue,
+                  hasSystemSecret: tool.hasSystemSecret === true
+                })
+              : undefined
           : developerInputType === FlowNodeInputTypeEnum.JSONEditor
             ? formatJsonEditorValue(jsonEditorInputValue)
             : inputValue;
@@ -598,6 +604,10 @@ const SecretInputControl = ({
       name={input.key}
       rules={{
         validate: (value) => {
+          // 显式未激活态允许用户仅修改普通参数并保存，不强迫启用或自动切换密钥。
+          if (isUnconfiguredSystemToolInputConfig(value)) {
+            return true;
+          }
           const val = parseToolParamsFormValue(value, input.inputList);
           if (val?.type === SystemToolSecretInputTypeEnum.team && !teamSecretValidRef.current) {
             return false;
@@ -610,7 +620,9 @@ const SecretInputControl = ({
         }
       }}
       render={({ field: { onChange, value } }) => {
-        const val = parseToolParamsFormValue(value, input.inputList);
+        const val = isUnconfiguredSystemToolInputConfig(value)
+          ? value
+          : parseToolParamsFormValue(value, input.inputList);
         const secretToolId = getSystemToolSecretToolId(configTool);
         const secretSource = getAgentToolSource(configTool);
 

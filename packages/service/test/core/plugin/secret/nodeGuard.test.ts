@@ -226,7 +226,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
 
     // 无权限的私有密钥被清空回退为显式未激活态
     expect(toolNode.inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
     // 有权限的共享密钥被保留
     const agentSelectedTools = agentNode.inputs[0].value;
@@ -483,10 +485,14 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       secretRepo: repo
     });
     expect(copyNodes[0].inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
     expect(copyNodes[1].inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
   });
 
@@ -852,7 +858,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       secretRepo: repo
     });
     expect(node.inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
   });
 
@@ -939,8 +947,16 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     const strippedAgentConfig =
       serializedNodes[1].inputs[0].value[0]?.config?.[NodeInputKeyEnum.systemInputConfig];
 
-    expect(strippedToolConfig).toEqual({ type: SystemToolSecretInputTypeEnum.unconfigured });
-    expect(strippedAgentConfig).toEqual({ type: SystemToolSecretInputTypeEnum.unconfigured });
+    expect(strippedToolConfig).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
+    });
+    expect(strippedAgentConfig).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
+    });
 
     const toolPricing = { currentCost: 1, systemKeyCost: 5 };
     // 含必填字段时直接阻断，不再偷偷回退启用平台密钥与系统密钥费用

@@ -563,6 +563,13 @@ describe('isToolInputValueConfigured', () => {
     ],
     [
       {
+        value: { type: 'manual', value: {}, unconfigured: true },
+        inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }]
+      },
+      false
+    ],
+    [
+      {
         value: { type: 'unconfigured' },
         inputList: [{ key: 'optional', label: 'Optional', inputType: 'secret', required: false }]
       },

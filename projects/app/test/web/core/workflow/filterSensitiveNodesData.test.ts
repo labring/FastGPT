@@ -449,7 +449,9 @@ describe('filterSensitiveNodesData', () => {
 
     const filtered = filterSensitiveNodesData(nodes);
     expect(filtered[0].inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.unconfigured
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {},
+      unconfigured: true
     });
     expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(false);
   });

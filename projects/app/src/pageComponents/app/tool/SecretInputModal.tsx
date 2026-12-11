@@ -1,8 +1,6 @@
 import { Box, Button, Flex, HStack, Input, Tag, VStack, useDisclosure } from '@chakra-ui/react';
-import {
-  type ActiveSystemToolSecretInputType,
-  SystemToolSecretInputTypeEnum
-} from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { isUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
@@ -48,9 +46,13 @@ import { SecretRadioDot } from './ToolSecret/ToolSecretCard';
 import { notifyTeamSecretMutated } from './ToolSecret/useInvalidTeamSecretsMap';
 
 export type ToolParamsFormType = {
-  type: ActiveSystemToolSecretInputType;
+  type: SystemToolSecretInputTypeEnum;
   secretId?: string;
   value?: Record<string, SecretInputValue>;
+};
+
+type SecretInputFormValues = Omit<ToolParamsFormType, 'type'> & {
+  type?: SystemToolSecretInputTypeEnum;
 };
 
 type SecretInputFormProps = {
@@ -73,7 +75,7 @@ type SecretInputFormProps = {
   formId?: string;
   showTitle?: boolean;
   onChange?: (data: ToolParamsFormType) => void;
-  onTypeChange?: (type: ActiveSystemToolSecretInputType) => void;
+  onTypeChange?: (type: SystemToolSecretInputTypeEnum) => void;
   onTeamSecretValidityChange?: (valid: boolean) => void;
   showExpandControl?: boolean;
   isExpanded?: boolean;
@@ -117,12 +119,11 @@ export const parseToolParamsFormValue = (
   value: unknown,
   inputList?: InputConfigType[]
 ): ToolParamsFormType | undefined => {
+  if (isUnconfiguredSystemToolInputConfig(value)) {
+    return undefined;
+  }
   const parsed = SystemToolInputConfigParamSchema.safeParse(value);
-  if (
-    !parsed.success ||
-    parsed.data.type === undefined ||
-    parsed.data.type === SystemToolSecretInputTypeEnum.unconfigured
-  ) {
+  if (!parsed.success || parsed.data.type === undefined) {
     return undefined;
   }
 
@@ -208,10 +209,14 @@ export const SecretInputForm = ({
     items: PluginToolSecretListItemType[];
   }>({ scopeKey: toolScopeKey, items: [] });
 
+  const isExplicitlyUnconfigured = isUnconfiguredSystemToolInputConfig(inputConfig.value);
   const initialValue = parseToolParamsFormValue(inputConfig.value, inputList);
   const isInitiallyInvalidSystemSecret =
     initialValue?.type === SystemToolSecretInputTypeEnum.system && !effectiveHasSystemSecret;
-  // 冻结挂载时的初始配置态：避免内联表单首次 onChange 回写父级后，冲掉异步拉取密钥列表时的自动选中优先级，也避免每次切换密钥触发列表重拉。
+  // 内联编辑模式遇到显式未激活态（如复制/导入清除绑定后）时，保留未选中状态直到用户主动点选凭据，
+  // 避免仅编辑普通参数并保存时静默回写系统密钥或托管密钥。
+  const preserveUnconfiguredInline = isExplicitlyUnconfigured && !onSubmit;
+  const preserveUnconfiguredInlineRef = useRef(preserveUnconfiguredInline);
   const wasInitiallyConfiguredRef = useRef(
     Boolean(initialValue) && !isInitiallyInvalidSystemSecret
   );
@@ -242,37 +247,39 @@ export const SecretInputForm = ({
       : { type: SystemToolSecretInputTypeEnum.manual };
   }, []);
 
-  const form = useForm<ToolParamsFormType>({
+  const form = useForm<SecretInputFormValues>({
     defaultValues: (() => {
       const defaultValue = isInitiallyInvalidSystemSecret ? undefined : initialValue;
       const defaultFields = defaultValue?.value;
-      return normalizeFormValue(
-        defaultValue
-          ? {
-              ...defaultValue,
-              ...(defaultValue.type === SystemToolSecretInputTypeEnum.manual
-                ? {
-                    value: inputList.reduce<Record<string, SecretInputValue>>((acc, item) => {
-                      acc[item.key] = normalizeInputValue(
-                        defaultFields?.[item.key],
-                        item.inputType
-                      );
-                      return acc;
-                    }, {})
-                  }
-                : {})
-            }
-          : {
-              type: effectiveHasSystemSecret
-                ? SystemToolSecretInputTypeEnum.system
-                : SystemToolSecretInputTypeEnum.manual,
-              value:
-                inputList?.reduce<Record<string, SecretInputValue>>((acc, item) => {
-                  acc[item.key] = { value: '' };
+      if (defaultValue) {
+        return normalizeFormValue({
+          ...defaultValue,
+          ...(defaultValue.type === SystemToolSecretInputTypeEnum.manual
+            ? {
+                value: inputList.reduce<Record<string, SecretInputValue>>((acc, item) => {
+                  acc[item.key] = normalizeInputValue(defaultFields?.[item.key], item.inputType);
                   return acc;
-                }, {}) || {}
-            }
-      );
+                }, {})
+              }
+            : {})
+        });
+      }
+      const emptyManualValues =
+        inputList?.reduce<Record<string, SecretInputValue>>((acc, item) => {
+          acc[item.key] = { value: '' };
+          return acc;
+        }, {}) || {};
+      if (preserveUnconfiguredInline) {
+        return {
+          value: emptyManualValues
+        };
+      }
+      return normalizeFormValue({
+        type: effectiveHasSystemSecret
+          ? SystemToolSecretInputTypeEnum.system
+          : SystemToolSecretInputTypeEnum.manual,
+        value: emptyManualValues
+      });
     })()
   });
   const { unregister, setValue, getValues, handleSubmit, control, register } = form;
@@ -301,7 +308,14 @@ export const SecretInputForm = ({
       onSuccess(data) {
         setCreatedSecretsState({ scopeKey: toolScopeKey, items: [] });
         // 首次未配置状态按产品优先级自动选中：我的密钥 > 团队密钥（商业版）> 系统密钥 > 临时密钥
-        if (!data || wasInitiallyConfiguredRef.current || userTouchedSelectionRef.current) return;
+        if (
+          !data ||
+          wasInitiallyConfiguredRef.current ||
+          userTouchedSelectionRef.current ||
+          preserveUnconfiguredInlineRef.current
+        ) {
+          return;
+        }
         const firstAvailableMine = data.mySecrets.find((item) => item.available);
         if (firstAvailableMine) {
           setValue('type', SystemToolSecretInputTypeEnum.team);
@@ -383,7 +397,7 @@ export const SecretInputForm = ({
     }
   );
 
-  const changeConfigType = (type: ActiveSystemToolSecretInputType, nextSecretId?: string) => {
+  const changeConfigType = (type: SystemToolSecretInputTypeEnum, nextSecretId?: string) => {
     userTouchedSelectionRef.current = true;
     setUserTouchedSelection(true);
     setValue('type', type);
@@ -416,17 +430,17 @@ export const SecretInputForm = ({
     }
   };
 
-  const isCardExpanded = (type: ActiveSystemToolSecretInputType) =>
+  const isCardExpanded = (type: SystemToolSecretInputTypeEnum) =>
     configType === type && isExpanded;
 
-  const expandCard = (type: ActiveSystemToolSecretInputType) => {
+  const expandCard = (type: SystemToolSecretInputTypeEnum) => {
     if (configType !== type) {
       changeConfigType(type);
     }
     onToggleExpand?.(true);
   };
 
-  const renderExpandButton = (type: ActiveSystemToolSecretInputType) => {
+  const renderExpandButton = (type: SystemToolSecretInputTypeEnum) => {
     if (!showExpandControl || isCardExpanded(type)) return null;
 
     return (
@@ -518,6 +532,9 @@ export const SecretInputForm = ({
   });
 
   useEffect(() => {
+    if (preserveUnconfiguredInlineRef.current && !userTouchedSelectionRef.current) {
+      return;
+    }
     const parsed = parseToolParamsFormValue(formValues, inputList);
     if (parsed) {
       emitOnChange(normalizeFormValue(parsed));
@@ -551,7 +568,11 @@ export const SecretInputForm = ({
       onSubmit={
         onSubmit
           ? handleSubmit((data) => {
-              const normalized = normalizeFormValue(data);
+              if (!data.type) return;
+              const normalized = normalizeFormValue({
+                ...data,
+                type: data.type
+              });
               if (normalized.type === SystemToolSecretInputTypeEnum.team && normalized.secretId) {
                 notifyTeamSecretMutated(normalized.secretId);
               }

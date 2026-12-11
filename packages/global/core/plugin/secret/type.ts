@@ -72,6 +72,7 @@ export const SystemToolInputConfigParamSchema = z.object({
     reason: '工具凭据模式决定密钥解析与平台密钥计费边界，未知模式不可静默降级为缺省态'
   }).optional(),
   secretId: z.string().optional(),
-  value: z.record(z.string(), z.unknown()).optional()
+  value: z.record(z.string(), z.unknown()).optional(),
+  unconfigured: z.literal(true).optional()
 });
 export type SystemToolInputConfigParamType = z.infer<typeof SystemToolInputConfigParamSchema>;
