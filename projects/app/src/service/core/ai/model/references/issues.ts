@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetModelIssueCandidateDTO } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -26,7 +27,6 @@ import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/delete
 import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import { findAppModelIssueCandidates } from '@fastgpt/service/core/app/mongo/modelIssues';
 import { findPublishedAppVersionNames } from '@fastgpt/service/core/app/resourceLookup';
-import { countModelIssueDatasetData } from '@fastgpt/service/core/dataset/mongo/modelIssues';
 import { isDisableSuperAdmin } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
@@ -178,7 +178,7 @@ export const getPersonalModelIssues = async (
       )
     )
   ];
-  const [deleted, lookup, publishedVersionNames, datasetDataCounts] = await Promise.all([
+  const [deleted, lookup, publishedVersionNames, datasetDataRows] = await Promise.all([
     deletedIds.length ? findDeletedModelSummaries({ modelIds: deletedIds, teamId }) : [],
     responseIssues.some(({ status }) => status !== 'invalid')
       ? getTeamModelHandle({ teamId }).then((handle) =>
@@ -190,11 +190,15 @@ export const getPersonalModelIssues = async (
           page.flatMap(({ row }) => ('publishedVersionId' in row ? [row] : []))
         )
       : undefined,
-    query.withResourceDetails && isDataset
-      ? countModelIssueDatasetData({ teamId, datasetIds: page.map(({ row }) => String(row._id)) })
+    query.withResourceDetails && isDataset && page.length > 0
+      ? injectRepo(DatasetDataRepoToken).countByDatasets({
+          scopes: page.map(({ row }) => ({ teamId, datasetId: String(row._id) }))
+        })
       : undefined
   ]);
   const deletedById = new Map(deleted.map((model) => [model._id, model]));
+  const datasetDataCounts =
+    datasetDataRows && new Map(datasetDataRows.map(({ datasetId, total }) => [datasetId, total]));
 
   const toIssueDto = (issue: Issue): ModelIssueResourceItem['issues'][number] => {
     const modelId = normalizeEntityId(issue.modelId);

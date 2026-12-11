@@ -28,7 +28,7 @@ import {
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import {
   countAppVersionDocs,
   findOneAppVersionDoc,
@@ -303,7 +303,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     const oldVectorIndexes = [
       { type: DatasetDataIndexTypeEnum.custom, text: 'Existing chunk', dataId: modelId() }
     ];
-    const existingData = await MongoDatasetData.create({
+    const existingData = await insertDatasetDataDoc({
       teamId,
       tmbId: new Types.ObjectId(),
       datasetId: invalidLegacyId,
@@ -365,7 +365,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       isActive: false,
       deleteTime: expect.any(Date)
     });
-    expect((await MongoDatasetData.findById(existingData._id).lean())?.indexes).toMatchObject(
+    expect((await findDatasetDataDocById(existingData._id))?.indexes).toMatchObject(
       oldVectorIndexes
     );
     const invalidLegacy = await findDatasetRawDoc(invalidLegacyId);
