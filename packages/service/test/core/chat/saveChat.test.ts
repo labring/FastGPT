@@ -51,6 +51,7 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { AIChatItemValueSchema } from '@fastgpt/global/core/chat/type';
 import {
   FlowNodeTypeEnum,
   FlowNodeInputTypeEnum
@@ -2959,6 +2960,136 @@ describe('pushChatRecords', () => {
       const activeCkpt = await findActiveCkpt(chatId);
       expect(activeCkpt?.pendingInterrupts[0]?.interruptId).toBe('int-del-1');
       expect(await findAppChatLogDocs({ appId: testAppId, chatId })).toEqual([]);
+    });
+
+    it('should backfill response, content, and subAgentRef from both resumed toolResponses[] and tools[] without persisting BSON nulls', async () => {
+      const chatId = 'chat-subagent-ref-resume';
+      const dataId = 'ai-subagent-resume-1';
+      const subAgentRef = {
+        subSessionId: '507f1f77bcf86cd799439015',
+        runSeq: 1,
+        status: 'completed' as const
+      };
+      const resumedContent = [{ type: 'text' as const, text: 'Structured resumed payload' }];
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'int-subagent-1',
+        prompt: {
+          type: 'userInput',
+          params: { description: 'Confirm', inputForm: [] }
+        }
+      });
+      await createAiChatItem(chatId, dataId, [
+        {
+          tools: [
+            {
+              id: 'call_sub_1',
+              functionName: 'researcher',
+              toolName: 'Researcher',
+              toolAvatar: '',
+              params: '{}',
+              response: 'none'
+            },
+            {
+              id: 'call_sub_2',
+              functionName: 'reviewer',
+              toolName: 'Reviewer',
+              toolAvatar: '',
+              params: '{}'
+            },
+            {
+              id: 'call_plain_3',
+              functionName: 'plain_form',
+              toolName: 'PlainForm',
+              toolAvatar: '',
+              params: '{}',
+              response: 'none'
+            }
+          ]
+        },
+        { interactive: card }
+      ]);
+
+      const props = createMockProps(
+        {
+          chatId,
+          aiContent: {
+            dataId,
+            obj: ChatRoleEnum.AI,
+            value: [
+              {
+                // eventCollector 在 event.resumed === true 时的真实产出形态：
+                // 1) 无 content 的子 Agent 恢复；2) 无 content 且无 subAgentRef 的普通工具恢复
+                toolResponses: [
+                  {
+                    id: 'call_sub_1',
+                    response: 'Final sub-agent answer',
+                    subAgentRef
+                  },
+                  {
+                    id: 'call_plain_3',
+                    response: 'Plain resumed result'
+                  }
+                ],
+                hideInUI: true
+              },
+              {
+                tools: [
+                  {
+                    id: 'call_sub_2',
+                    functionName: 'reviewer',
+                    toolName: 'Reviewer',
+                    toolAvatar: '',
+                    params: '{}',
+                    response: 'Direct tools merge',
+                    content: resumedContent,
+                    subAgentRef: { ...subAgentRef, runSeq: 2 }
+                  }
+                ]
+              },
+              { text: { content: 'Done' } }
+            ]
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+
+      await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
+
+      const updated = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId,
+        obj: ChatRoleEnum.AI
+      });
+      // 落库重读必须严格通过 Zod 校验（拦截 Mixed 对象 undefined -> BSON null 导致 getRecords_v2 500）
+      const parsedValue = AIChatItemValueSchema.array().parse(updated?.value);
+      const tools = parsedValue.flatMap((v) => v.tools ?? []);
+      const sub1 = tools.find((t) => t.id === 'call_sub_1');
+      const sub2 = tools.find((t) => t.id === 'call_sub_2');
+      const plain3 = tools.find((t) => t.id === 'call_plain_3');
+
+      expect(sub1).toMatchObject({
+        id: 'call_sub_1',
+        response: 'Final sub-agent answer',
+        subAgentRef
+      });
+      expect(sub1).not.toHaveProperty('content');
+      expect(sub2).toMatchObject({
+        id: 'call_sub_2',
+        response: 'Direct tools merge',
+        content: resumedContent,
+        subAgentRef: { ...subAgentRef, runSeq: 2 }
+      });
+      expect(plain3).toMatchObject({
+        id: 'call_plain_3',
+        response: 'Plain resumed result'
+      });
+      expect(plain3).not.toHaveProperty('content');
+      expect(plain3).not.toHaveProperty('subAgentRef');
+      // 已回填的隐藏 toolResponses 包装行不应再冗余落盘
+      expect(parsedValue.some((v) => v.toolResponses?.length)).toBe(false);
     });
   });
 });

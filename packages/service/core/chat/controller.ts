@@ -11,6 +11,7 @@ import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   AdminFbkSchema,
+  type AIChatItemValueItemType,
   type ChatHistoryItemResType,
   type HistoricalChatItemType,
   type HistoricalChatItemWithResponsesType
@@ -95,6 +96,39 @@ export type GetChatItemsResult<THistory> = {
 type CompleteChatItemFieldPattern =
   | `${string}obj${string}value${string}`
   | `${string}value${string}obj${string}`;
+
+/**
+ * 裁剪对外可见的 AI 响应值数组：剥离仅用于服务端恢复的 `inputContext`、`tool.content` 图片载荷与
+ * `internalOnly` 工具敏感参数/响应，供普通历史读取与子 Agent 懒加载 API 共用。
+ */
+export function sanitizeVisibleAIResponseValues(
+  values: readonly AIChatItemValueItemType[]
+): AIChatItemValueItemType[];
+export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unknown[];
+export function sanitizeVisibleAIResponseValues(values: readonly unknown[]): unknown[] {
+  return values.map((value) => {
+    if (!isPlainRecord(value)) return value;
+    const { inputContext: _inputContext, ...rest } = value;
+    const next: Record<string, unknown> = { ...rest };
+    if (Array.isArray(next.tools)) {
+      next.tools = next.tools.map((tool) => {
+        if (!isPlainRecord(tool)) return tool;
+        const { content: _content, ...publicTool } = tool;
+        return tool.internalOnly
+          ? { ...publicTool, params: '', response: '', hideDetails: true }
+          : publicTool;
+      });
+    }
+    if (Array.isArray(next.toolResponses)) {
+      next.toolResponses = next.toolResponses.map((response) => {
+        if (!isPlainRecord(response)) return response;
+        const { content: _content, ...publicResponse } = response;
+        return publicResponse;
+      });
+    }
+    return next;
+  });
+}
 
 /**
  * 在完整会话和删除状态范围内读取消息。完整轮次模式按方向选择锚点角色并补齐页首、页尾；
@@ -192,23 +226,12 @@ export async function getChatItems({
 
       if (item.obj !== ChatRoleEnum.AI) return;
 
+      if (!includeInternalContext) {
+        item.value = sanitizeVisibleAIResponseValues(item.value);
+      }
+
       item.value.forEach((value) => {
         if (!isPlainRecord(value)) return;
-        if (!includeInternalContext) delete value.inputContext;
-        if (!includeInternalContext && Array.isArray(value.tools)) {
-          value.tools = value.tools.map((tool) => {
-            if (!isPlainRecord(tool) || !tool.internalOnly) return tool;
-            const { content: _content, ...publicTool } = tool;
-            return { ...publicTool, params: '', response: '', hideDetails: true };
-          });
-        }
-        if (!includeInternalContext && Array.isArray(value.toolResponses)) {
-          value.toolResponses = value.toolResponses.map((response) => {
-            if (!isPlainRecord(response)) return response;
-            const { content: _content, ...publicResponse } = response;
-            return publicResponse;
-          });
-        }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
         if (!value.plan) return;

@@ -9,9 +9,13 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
+  deleteChatBatchBySource,
   deleteChatResourcesBySource,
+  rebindChatId,
   softDeleteChatItems
 } from '@fastgpt/service/core/chat/delete';
 import {
@@ -791,5 +795,183 @@ describe('deleteChatResourcesBySource', () => {
       })
     ).rejects.toThrow();
     expect(await countChatDocs({ appId: sourceId })).toBe(1);
+  });
+
+  it('keeps chat_subagent_items untouched on soft delete (Option A) and rebinds/deletes all 5 tables', async () => {
+    const sourceId = '65f000000000000000000012';
+    const [subSessionId, targetAppId] = [createEntityId(), createEntityId()];
+    const { chatId, teamId, tmbId } = await createChatTree({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId
+    });
+    const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+    await insertChatItemDoc({
+      sourceType: ChatSourceTypeEnum.app,
+      teamId,
+      tmbId,
+      appId: sourceId,
+      chatId,
+      dataId: 'round-2',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'round 2 answer' } }]
+    });
+    const makeSubRun = (runSeq: number, rootChatItemDataId: string, rootChatId = chatId) => ({
+      teamId,
+      subSessionId,
+      targetAppId,
+      rootSourceType: ChatSourceTypeEnum.app,
+      rootSourceId: sourceId,
+      rootChatId,
+      rootChatItemDataId,
+      runSeq,
+      status: 'completed' as const,
+      input: [{ text: { content: `step ${runSeq}` } }],
+      steps: [{ text: { content: `answer ${runSeq}` } }]
+    });
+
+    await subagentRepo.insertRun({ run: makeSubRun(1, 'round-1') });
+    await subagentRepo.insertRun({ run: makeSubRun(2, 'round-2') });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      aiChatItemDataId: 'round-2',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-sub-1',
+          scopePath: 'root',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
+
+    // 1. Option A：softDeleteChatItems 清理断点但不改动 chat_subagent_items（由 chatitems.deleteTime 作为唯一事实源）
+    await softDeleteChatItems({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      contentIds: ['round-2']
+    });
+    const readRuns = (rootChatId: string) =>
+      subagentRepo.findRunsBySubSession({
+        teamId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId,
+        subSessionId
+      });
+    expect((await readRuns(chatId)).map((r) => r.runSeq)).toEqual([1, 2]);
+    expect(
+      await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId
+      })
+    ).toBeNull();
+
+    // 2. rebindChatId 单事务原子改绑全部 4 张表
+    const newChatId = getNanoid(26);
+    await rebindChatId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      oldChatId: chatId,
+      newChatId
+    });
+    expect(await countChatDocs({ appId: sourceId, chatId: newChatId })).toBe(1);
+    expect(await countChatItemDocs({ appId: sourceId, chatId: newChatId })).toBe(2);
+    expect(await countChatItemResponseDocs({ appId: sourceId, chatId: newChatId })).toBe(1);
+    expect(await readRuns(newChatId)).toHaveLength(2);
+
+    // 3. deleteChatResourcesBySource（事务内 5 表）与 deleteChatBatchBySource（事务外子表 + 事务内主表/断点/S3）均完整清理
+    await deleteChatResourcesBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatIds: [newChatId]
+    });
+    expect(await readRuns(newChatId)).toEqual([]);
+
+    const batchTree = await createChatTree({ sourceType: ChatSourceTypeEnum.app, sourceId });
+    await subagentRepo.insertRun({ run: makeSubRun(1, 'batch-r1', batchTree.chatId) });
+    await deleteChatBatchBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chats: [{ chatId: batchTree.chatId, uId: tmbId }],
+      deleteChildrenInTx: false
+    });
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
+    expect(await readRuns(batchTree.chatId)).toEqual([]);
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledWith({
+      items: [
+        { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: batchTree.chatId, uId: tmbId }
+      ],
+      tx: expect.anything()
+    });
+  });
+
+  it('skips chat access query on whole-source delete and still cleans resource-scoped orphaned children', async () => {
+    const sourceId = '65f000000000000000000015';
+    const [subSessionId, targetAppId] = [createEntityId(), createEntityId()];
+    const { chatId, teamId } = await createChatTree({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId
+    });
+    const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+    await subagentRepo.insertRun({
+      run: {
+        teamId,
+        subSessionId,
+        targetAppId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId: chatId,
+        rootChatItemDataId: 'whole-source-r1',
+        runSeq: 1,
+        status: 'completed',
+        input: [{ text: { content: 'step' } }],
+        steps: [{ text: { content: 'answer' } }]
+      }
+    });
+
+    const realChatRepo = injectRepo(ChatRepoToken);
+    const listSpy = vi.fn(realChatRepo.listAccessRecordsBySource.bind(realChatRepo));
+    chatRepoOverrides.listAccessRecordsBySource = listSpy;
+    try {
+      await deleteChatResourcesBySource({ sourceType: ChatSourceTypeEnum.app, sourceId });
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+    }
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
+    expect(
+      await subagentRepo.findRunsBySubSession({
+        teamId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId: chatId,
+        subSessionId
+      })
+    ).toEqual([]);
+
+    // Resource-level scope without chatIds cleans orphaned child docs even when 0 chats rows exist
+    const orphanTree = await createChatTree({ sourceType: ChatSourceTypeEnum.app, sourceId });
+    await clearChatCollection({ appId: sourceId });
+    await deleteChatResourcesBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      scope: { teamId }
+    });
+    expect(await countChatItemDocs({ appId: sourceId, chatId: orphanTree.chatId })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
   });
 });

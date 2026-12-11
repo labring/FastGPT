@@ -92,6 +92,8 @@
     "./db/repos/chatItemResponse/repo.type": "./db/repos/chatItemResponse/repo.type.ts",
     "./db/repos/chatSetting/repo": "./db/repos/chatSetting/repo.ts",
     "./db/repos/chatSetting/repo.type": "./db/repos/chatSetting/repo.type.ts",
+    "./db/repos/chatSubagentItem/repo": "./db/repos/chatSubagentItem/repo.ts",
+    "./db/repos/chatSubagentItem/repo.type": "./db/repos/chatSubagentItem/repo.type.ts",
     "./db/repos/countLimit/repo": "./db/repos/countLimit/repo.ts",
     "./db/repos/countLimit/repo.type": "./db/repos/countLimit/repo.type.ts",
     "./db/repos/dataset/repo": "./db/repos/dataset/repo.ts",

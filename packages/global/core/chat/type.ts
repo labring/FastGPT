@@ -7,7 +7,12 @@ import {
 } from './schema';
 import { ChatPublishSourceSchema } from './publishSource/type';
 import { SearchDataResponseQuoteListItemSchema } from '../dataset/type';
-import { type ChatFileTypeEnum, ChatRoleEnum, ChatSourceTypeEnum } from './constants';
+import {
+  type ChatFileTypeEnum,
+  ChatRoleEnum,
+  ChatSourceTypeEnum,
+  SUB_AGENT_RUN_STATUS_VALUES
+} from './constants';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
@@ -25,8 +30,10 @@ import {
   AgentPlanReadSchema,
   AgentPlanStatusSchema
 } from '../ai/agent/type';
+import { EntityIdStringSchema } from '../../common/string/entityId';
 import { ObjectIdSchema } from '../../common/type/mongo';
-import { BoolSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
+import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
+import { requiredFallbackEnum } from '../../common/zod/enum';
 import { WorkflowBuilderVersionSchema } from '../workflow/builder/type';
 import { ChatAgentBuilderVersionSchema } from '../ai/auxiliaryGeneration/chatAgentBuilderVersion';
 import { UserChatSelectSchema } from './input/type';
@@ -45,6 +52,19 @@ export const ChatHistoryItemResSchema = DispatchNodeResponseSchema.extend({
 });
 export type ChatHistoryItemResType = z.infer<typeof ChatHistoryItemResSchema>;
 
+export const SubAgentToolRefSchema = z.object({
+  subSessionId: EntityIdStringSchema.meta({
+    description: '子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）'
+  }),
+  runSeq: IntSchema.min(1).meta({
+    description: '本次工具调用对应的子 Agent 单调运行轮次号'
+  }),
+  status: requiredFallbackEnum(SUB_AGENT_RUN_STATUS_VALUES).meta({
+    description: '本次子 Agent 调用的运行状态'
+  })
+});
+export type SubAgentToolRefType = z.infer<typeof SubAgentToolRefSchema>;
+
 /* One tool run response  */
 export type ToolRunResponseItemType = any;
 /* tool module response */
@@ -59,6 +79,9 @@ export const ToolModuleResponseItemSchema = z.object({
     .array(ChatCompletionToolMessageContentPartSchema)
     .optional()
     .meta({ description: '工具实际返回给模型的结构化内容' }),
+  subAgentRef: SubAgentToolRefSchema.optional().meta({
+    description: '子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑'
+  }),
   hideDetails: BoolSchema.optional().meta({ description: '仅展示工具信息，不提供参数或响应详情' }),
   hideInUI: z.boolean().optional().meta({ description: '隐藏内部工具展示，仍保留模型上下文' }),
   internalOnly: z
@@ -289,7 +312,10 @@ export const AIChatItemValueSchema = z.object({
         content: z
           .array(ChatCompletionToolMessageContentPartSchema)
           .optional()
-          .meta({ description: '子工具恢复时返回给模型的结构化内容' })
+          .meta({ description: '子工具恢复时返回给模型的结构化内容' }),
+        subAgentRef: SubAgentToolRefSchema.optional().meta({
+          description: '子 Agent 工具恢复完成后回填的执行引用指针'
+        })
       })
     )
     .optional()

@@ -4,7 +4,11 @@ import { updateChatPublishSource } from '../publishSource/service';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  isSkipSaveChatId,
+  NO_RECORD_CHAT_ID
+} from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatEntryModerationError } from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
@@ -36,11 +40,6 @@ import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   chatCheckpointService
 } from '../../workflow/checkpoint/service';
-
-export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
-
-/** 判断当前 chatId 是否为不落库的运行标记。 */
-export const isSkipSaveChatId = (chatId?: string) => chatId === NO_RECORD_CHAT_ID;
 
 const resolvePreChatRoundChatId = (chatId?: string) =>
   chatId === NO_RECORD_CHAT_ID ? chatId : chatId || getNanoid(24);

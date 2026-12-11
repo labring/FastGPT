@@ -1,7 +1,9 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { strictEnum } from '../../../../common/zod/enum';
+import { IntSchema } from '../../../../common/zod';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { DatasetCiteItemSchema } from '../../../../core/dataset/type';
 import {
@@ -15,6 +17,7 @@ import {
   ClientChatItemMiniSchema,
   UserChatItemReadSchema,
   SystemChatItemSchema,
+  ClientAIChatItemValueSchema,
   ResponseTagItemSchema
 } from '../../../../core/chat/type';
 import { AppTTSConfigInputSchema } from '../../app/common/api';
@@ -303,3 +306,35 @@ export const AudioTranscriptionsFormRawSchema = z.object({
   })
 });
 export type AudioTranscriptionsFormType = z.infer<typeof AudioTranscriptionsFormRawSchema>;
+
+/* ============================================================================
+ * API: 获取子 Agent 执行步骤记录
+ * Route: GET /api/core/chat/subagent/items
+ * Method: GET
+ * Description: 按根会话权限懒加载指定子 Agent 单轮执行步骤
+ * Tags: ['Chat', 'Read']
+ * ============================================================================ */
+
+export const GetSubAgentItemsQueryRawSchema = createOutLinkChatTargetQuerySchema({
+  chatId: ChatIdSchema.min(1).meta({
+    example: 'chat123',
+    description: '根会话 ID'
+  }),
+  subSessionId: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '子 Agent 会话 ID（subAgentRef.subSessionId）'
+  }),
+  runSeq: IntSchema.min(1).meta({
+    example: 1,
+    description: '本次工具调用对应的子 Agent 运行轮次号'
+  })
+});
+export const GetSubAgentItemsQuerySchema = GetSubAgentItemsQueryRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetSubAgentItemsQueryType = z.infer<typeof GetSubAgentItemsQueryRawSchema>;
+
+export const GetSubAgentItemsResponseSchema = z.array(ClientAIChatItemValueSchema).meta({
+  description: '指定子 Agent 运行轮次的 AI 执行步骤列表'
+});
+export type GetSubAgentItemsResponseType = z.infer<typeof GetSubAgentItemsResponseSchema>;
