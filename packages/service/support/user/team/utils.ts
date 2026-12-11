@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
@@ -13,7 +14,6 @@ import type { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/const
 import type { TeamMemberStatusReadType } from '@fastgpt/global/support/user/team/type';
 import type { Types, ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
-import { MongoTeam } from './teamSchema';
 
 export type TeamMemberMapEntry = {
   _id: string;
@@ -62,11 +62,9 @@ export async function getTeamNameMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const teams = await MongoTeam.find({ _id: { $in: uniqueIds } }, { _id: 1, name: 1 }).lean<
-    Array<{ _id: unknown; name?: string }>
-  >();
+  const teams = await injectRepo(TeamRepoToken).listNamesByIds({ ids: uniqueIds });
 
-  return new Map(teams.map((team) => [String(team._id), team.name ?? '']));
+  return new Map(teams.map((team) => [team._id, team.name]));
 }
 
 /**
@@ -156,14 +154,14 @@ export async function getRunningUserInfoByTmbId(tmbId: string) {
   if (!tmb) return Promise.reject(TeamErrEnum.notUser);
 
   const [team, user] = await Promise.all([
-    MongoTeam.findById(tmb.teamId, 'name openaiAccount externalWorkflowVariables').lean(),
+    injectRepo(TeamRepoToken).findExternalProviderById({ id: tmb.teamId }),
     injectRepo(UserRepoToken).findRunningInfoById({ id: tmb.userId })
   ]);
   if (!team || !user) return Promise.reject(TeamErrEnum.notUser);
 
   return {
     username: user.username,
-    teamName: team.name,
+    teamName: team.name ?? '',
     memberName: tmb.name,
     contact: user.contact || '',
     teamId: tmb.teamId,
@@ -183,7 +181,7 @@ export async function getUserChatInfo(tmbId: string) {
   if (!tmb) return Promise.reject(TeamErrEnum.notUser);
 
   const [team, user] = await Promise.all([
-    MongoTeam.findById(tmb.teamId, 'openaiAccount externalWorkflowVariables').lean(),
+    injectRepo(TeamRepoToken).findExternalProviderById({ id: tmb.teamId }),
     injectRepo(UserRepoToken).findTimezoneById({ id: tmb.userId })
   ]);
   if (!team || !user) return Promise.reject(TeamErrEnum.notUser);

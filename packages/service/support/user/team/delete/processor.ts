@@ -5,8 +5,8 @@ import { MongoApp } from '../../../../core/app/schema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
-import { MongoTeam } from '../teamSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -48,9 +48,10 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
     }
 
     try {
-      // 1. 检查团队是否存在
-      const team = await MongoTeam.findById(teamId);
-      if (!team) {
+      const teamRepo = injectRepo(TeamRepoToken);
+      // 1. 检查团队是否存在（仅按主键存在性校验，避免无关脏字段阻断已发起的团队清理）
+      const teamExists = await teamRepo.existsById({ id: teamId });
+      if (!teamExists) {
         logger.warn('Team not found for deletion', { teamId });
         return;
       }
@@ -123,13 +124,9 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await teamMemberRepo.deleteByTeam({ teamId: normalizedTeamId });
 
       // 8. 清理团队敏感信息
-      team.notificationAccount = '';
-      team.openaiAccount = undefined;
-      team.externalWorkflowVariables = undefined;
-      team.meta = undefined;
-      await team.save();
+      await teamRepo.clearSensitiveFieldsById({ id: teamId });
 
-      await MongoTeam.deleteOne({ _id: teamId });
+      await teamRepo.deleteById({ id: teamId });
 
       logger.info('Team delete completed', {
         teamId,

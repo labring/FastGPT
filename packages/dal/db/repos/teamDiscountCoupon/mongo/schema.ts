@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
-import { TeamCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { DiscountCouponTypeEnum } from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 export const TeamDiscountCouponCollectionName = 'team_discount_coupons';
 
@@ -19,7 +19,7 @@ const TeamDiscountCouponMongoSchema = new Schema<TeamDiscountCouponMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     type: {

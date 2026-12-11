@@ -2,8 +2,8 @@ import { successMarkerCache, type SuccessMarkerParams } from '@fastgpt/dal/redis
 import { FastGPT_SEM_Schema } from '@fastgpt/global/support/marketing/type';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoTeam } from '../../user/team/teamSchema';
 import {
   isCRMReportingConfigured,
   reportCRMEnterpriseRechargeAmount,
@@ -82,7 +82,7 @@ const reportCRMTeamEventOnce = async ({
   }
 
   try {
-    const team = await MongoTeam.findById(teamId, 'ownerId name').lean();
+    const team = await injectRepo(TeamRepoToken).findOwnerNameById({ id: teamId });
     if (!team?.ownerId) return;
 
     const user = await injectRepo(UserRepoToken).findFastgptSemById({

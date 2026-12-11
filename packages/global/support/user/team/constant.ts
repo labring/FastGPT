@@ -1,4 +1,3 @@
-export const TeamCollectionName = 'teams';
 export const TeamMemberCollectionName = 'team_members';
 export const MAX_TEAM_OWNER_COUNT = 5;
 

@@ -33,13 +33,13 @@ import {
   buildUsageTeamFilter,
   getUsageDepartmentSubtreeIds
 } from '@fastgpt/service/support/wallet/usage/filter/utils';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   getUsageFilterOptions,
   resolveUsageScope
 } from '@fastgpt/service/support/wallet/usage/filter/service';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
@@ -63,7 +63,9 @@ const tree = [
 const fixture = async () => {
   const teamId = id(),
     otherTeamId = id();
-  await MongoTeam.create({ _id: teamId, name: 'Team', ownerId: id() });
+  await injectRepo(TeamRepoToken).create({
+    data: { _id: teamId, name: 'Team', ownerId: id() }
+  });
   const members = await injectRepo(TeamMemberRepoToken).createMany({
     items: [
       {

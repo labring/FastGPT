@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
@@ -10,6 +11,8 @@ import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
@@ -19,8 +22,9 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
-  findTeamById: vi.fn(),
-  deleteTeamOne: vi.fn(),
+  existsTeamById: vi.fn<TeamRepository['existsById']>(),
+  clearTeamSensitiveFieldsById: vi.fn<TeamRepository['clearSensitiveFieldsById']>(),
+  deleteTeamById: vi.fn<TeamRepository['deleteById']>(),
   deleteDatasets: vi.fn(),
   deleteApps: vi.fn(),
   deleteEvaluations: vi.fn(),
@@ -43,13 +47,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/service/support/user/lock', () => ({
   withTeamLock: mocks.withTeamLock
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    findById: mocks.findTeamById,
-    deleteOne: mocks.deleteTeamOne
-  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/delete/processor', () => ({
@@ -77,6 +74,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token.name === 'TeamRepository') {
+        const actualTeamRepo = actual.injectRepo(token);
+        return {
+          ...actualTeamRepo,
+          existsById: mocks.existsTeamById,
+          clearSensitiveFieldsById: mocks.clearTeamSensitiveFieldsById,
+          deleteById: mocks.deleteTeamById
+        };
+      }
       if (token.name === 'ChatSettingRepository') {
         return { deleteByTeam: mocks.deleteChatSettingByTeam };
       }
@@ -131,8 +137,9 @@ describe('teamDeleteProcessor failure logging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.withTeamLock.mockImplementation(async (_teamId, callback) => callback());
-    mocks.findTeamById.mockResolvedValue({});
-    mocks.deleteTeamOne.mockResolvedValue({ deletedCount: 1 });
+    mocks.existsTeamById.mockResolvedValue(true);
+    mocks.clearTeamSensitiveFieldsById.mockResolvedValue(true);
+    mocks.deleteTeamById.mockResolvedValue(true);
     mocks.deleteDatasets.mockResolvedValue(undefined);
     mocks.deleteApps.mockResolvedValue(undefined);
     mocks.deleteEvaluations.mockResolvedValue(undefined);
@@ -204,7 +211,7 @@ describe('teamDeleteProcessor failure logging', () => {
 
   it('logs infrastructure failures as errors without waiting for retries to exhaust', async () => {
     const error = new Error('mongo unavailable');
-    mocks.findTeamById.mockRejectedValueOnce(error);
+    mocks.existsTeamById.mockRejectedValueOnce(error);
     const job = createJob(0);
 
     await expect(teamDeleteProcessor(job)).rejects.toThrow('mongo unavailable');
@@ -266,7 +273,7 @@ describe('teamDeleteProcessor failure logging', () => {
       items: [{ teamId, orgId: org._id, tmbId: memberA }]
     });
 
-    mocks.findTeamById.mockResolvedValueOnce({ save: vi.fn().mockResolvedValue(undefined) });
+    mocks.existsTeamById.mockResolvedValueOnce(true);
     mocks.countApps.mockResolvedValueOnce(0);
     mocks.countDatasets.mockResolvedValueOnce(0);
 
@@ -284,5 +291,49 @@ describe('teamDeleteProcessor failure logging', () => {
     ).toEqual([]);
     expect(await injectRepo(OrgRepoToken).listPathIdsByTeam({ teamId })).toEqual([]);
     expect(await injectRepo(OrgMemberRepoToken).listByTeam({ teamId })).toEqual([]);
+  });
+
+  it('proceeds with deletion cleanup via real TeamRepoToken.existsById when team doc has dirty balance string and deleteTime', async () => {
+    const teamObjectId = new Types.ObjectId();
+    const teamId = teamObjectId.toHexString();
+    await connectionMongo.connection.collection('teams').insertOne({
+      _id: teamObjectId,
+      name: 'Legacy Corrupted Balance Team',
+      balance: '1200',
+      deleteTime: new Date('2026-04-01T00:00:00.000Z')
+    });
+    onTestFinished(async () => {
+      await connectionMongo.connection.collection('teams').deleteOne({ _id: teamObjectId });
+    });
+
+    const actualContainer = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const realTeamRepo = actualContainer.injectRepo(TeamRepoToken);
+
+    // 对照基线：完整 TeamReadSchema 会因脏字段 balance='1200' 抛 DbRecordCorruptedError
+    await expect(realTeamRepo.findById({ id: teamId })).rejects.toThrow(DbRecordCorruptedError);
+
+    mocks.existsTeamById.mockImplementationOnce((params) => realTeamRepo.existsById(params));
+    mocks.clearTeamSensitiveFieldsById.mockImplementationOnce((params) =>
+      realTeamRepo.clearSensitiveFieldsById(params)
+    );
+    mocks.deleteTeamById.mockImplementationOnce((params) => realTeamRepo.deleteById(params));
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+
+    await teamDeleteProcessor({
+      data: { teamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+
+    expect(mocks.existsTeamById).toHaveBeenCalledWith({ id: teamId });
+    expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId });
+    expect(mocks.clearTeamSensitiveFieldsById).toHaveBeenCalledWith({ id: teamId });
+    expect(mocks.deleteTeamById).toHaveBeenCalledWith({ id: teamId });
+    expect(
+      await connectionMongo.connection.collection('teams').findOne({ _id: teamObjectId })
+    ).toBeNull();
   });
 });

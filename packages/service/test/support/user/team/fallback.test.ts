@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import {
@@ -10,7 +11,6 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const { accountCancellationRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(
@@ -49,6 +49,7 @@ const [actualDalContainer, { getUserFallbackTeam }, { getActiveAccountCancellati
   ]);
 
 const realAccountCancellationRepo = actualDalContainer.injectRepo(AccountCancellationRepoToken);
+const realTeamRepo = actualDalContainer.injectRepo(TeamRepoToken);
 
 describe('getUserFallbackTeam', () => {
   afterEach(() => {
@@ -62,15 +63,17 @@ describe('getUserFallbackTeam', () => {
     await Promise.all([
       connectionMongo.connection.collection('account_cancellation').deleteMany({}),
       connectionMongo.connection.collection(TeamMemberCollectionName).deleteMany({}),
-      MongoTeam.deleteMany({})
+      connectionMongo.connection.collection('teams').deleteMany({})
     ]);
   });
 
   it('returns the active owner team without scanning all memberships', async () => {
-    const userId = new Types.ObjectId();
-    const [ownerTeam, joinedTeam] = await MongoTeam.create([
-      { name: 'Owner team', ownerId: userId },
-      { name: 'Joined team', ownerId: new Types.ObjectId() }
+    const userId = new Types.ObjectId().toHexString();
+    const [ownerTeam, joinedTeam] = await Promise.all([
+      realTeamRepo.create({ data: { name: 'Owner team', ownerId: userId } }),
+      realTeamRepo.create({
+        data: { name: 'Joined team', ownerId: new Types.ObjectId().toHexString() }
+      })
     ]);
     const [ownerMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
       items: [
@@ -109,10 +112,12 @@ describe('getUserFallbackTeam', () => {
   ])(
     'falls back to another active team when the owner team is %s',
     async (reason, ownerTeamData) => {
-      const userId = new Types.ObjectId();
-      const [ownerTeam, joinedTeam] = await MongoTeam.create([
-        { name: 'Owner team', ownerId: userId, ...ownerTeamData },
-        { name: 'Joined team', ownerId: new Types.ObjectId() }
+      const userId = new Types.ObjectId().toHexString();
+      const [ownerTeam, joinedTeam] = await Promise.all([
+        realTeamRepo.create({ data: { name: 'Owner team', ownerId: userId, ...ownerTeamData } }),
+        realTeamRepo.create({
+          data: { name: 'Joined team', ownerId: new Types.ObjectId().toHexString() }
+        })
       ]);
       const [, joinedMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
         items: [
@@ -146,10 +151,12 @@ describe('getUserFallbackTeam', () => {
   );
 
   it('falls back to another active team when the owner membership is inactive', async () => {
-    const userId = new Types.ObjectId();
-    const [ownerTeam, joinedTeam] = await MongoTeam.create([
-      { name: 'Owner team', ownerId: userId },
-      { name: 'Joined team', ownerId: new Types.ObjectId() }
+    const userId = new Types.ObjectId().toHexString();
+    const [ownerTeam, joinedTeam] = await Promise.all([
+      realTeamRepo.create({ data: { name: 'Owner team', ownerId: userId } }),
+      realTeamRepo.create({
+        data: { name: 'Joined team', ownerId: new Types.ObjectId().toHexString() }
+      })
     ]);
     const [, joinedMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
       items: [
@@ -191,16 +198,16 @@ describe('getActiveAccountCancellationsByTeams', () => {
     await Promise.all([
       connectionMongo.connection.collection('account_cancellation').deleteMany({}),
       connectionMongo.connection.collection(TeamMemberCollectionName).deleteMany({}),
-      MongoTeam.deleteMany({})
+      connectionMongo.connection.collection('teams').deleteMany({})
     ]);
   });
 
   it('maps active owner cancellations back to every matching team', async () => {
-    const firstOwnerId = new Types.ObjectId();
-    const secondOwnerId = new Types.ObjectId();
-    const [firstTeam, secondTeam] = await MongoTeam.create([
-      { name: 'First owner team', ownerId: firstOwnerId },
-      { name: 'Second owner team', ownerId: secondOwnerId }
+    const firstOwnerId = new Types.ObjectId().toHexString();
+    const secondOwnerId = new Types.ObjectId().toHexString();
+    const [firstTeam, secondTeam] = await Promise.all([
+      realTeamRepo.create({ data: { name: 'First owner team', ownerId: firstOwnerId } }),
+      realTeamRepo.create({ data: { name: 'Second owner team', ownerId: secondOwnerId } })
     ]);
     const [firstRecord, secondRecord] = await Promise.all([
       realAccountCancellationRepo.create({

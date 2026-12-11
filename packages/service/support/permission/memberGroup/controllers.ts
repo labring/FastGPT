@@ -16,7 +16,7 @@ import { memberGroupService } from './service';
  * 兼容未迁入 DAL 的存量 Mongoose 调用方（如非 `.lean()` 文档或测试根用户夹具）在运行时传入 `ObjectId`：
  * 仅将非空对象归一为字符串，保持 `string` 与 `null`/`undefined` 原样透传，
  * 既守住 DAL 仓储层 `EntityIdStringSchema` 严进约束，也避免读取路径 `tryOid` 将 `ObjectId` 静默判空。
- * 待上游 `MongoTeam`/`MongoTeamMember` 全量迁入 DAL 后可移除。
+ * 待上游存量非 DAL 调用方全量迁入 DAL 后可移除。
  */
 const coerceLegacyEntityId = (value: string): string =>
   value !== null && typeof value === 'object' ? String(value) : value;

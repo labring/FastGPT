@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { updateApiKeyUsedTime } from './tools';
@@ -9,7 +10,6 @@ import { isProVersion } from '../../common/system/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { resolveApiKeyScope } from './utils';
 import { MongoApp } from '../../core/app/schema';
-import { MongoTeam } from '../user/team/teamSchema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 
@@ -81,7 +81,7 @@ export async function authOpenApiKey({
     // 手动停用（含停用后转入 pendingLeave）与正式离开（leave）均拒绝。
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const [team, memberExists] = await Promise.all([
-      MongoTeam.exists({ _id: openApi.teamId, deleteTime: null }),
+      injectRepo(TeamRepoToken).existsActiveById({ id: String(openApi.teamId) }),
       scope.type === ApiKeyTypeEnum.personal
         ? teamMemberRepo.existsActiveOrPendingLeaveByIdAndTeam({
             id: String(openApi.tmbId),

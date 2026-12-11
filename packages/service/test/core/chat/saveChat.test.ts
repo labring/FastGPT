@@ -61,7 +61,7 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
@@ -158,12 +158,14 @@ describe('pushChatRecords', () => {
       }
     });
     // Create test team
-    const team = await MongoTeam.create({
-      name: 'Test Team',
-      ownerId: user._id,
-      avatar: 'test-avatar',
-      createTime: new Date(),
-      balance: 0
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team',
+        ownerId: user._id,
+        avatar: 'test-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     testTeamId = String(team._id);
 

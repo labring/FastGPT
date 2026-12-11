@@ -16,7 +16,7 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
@@ -34,11 +34,13 @@ import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 
-const { mockMongoAppFindLean, mockMcpKeyFindByKey, teamMemberRepoOverrides } = vi.hoisted(() => ({
-  mockMongoAppFindLean: vi.fn<() => Promise<AppSchemaType[]>>(),
-  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
-  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
-}));
+const { mockMongoAppFindLean, mockMcpKeyFindByKey, teamMemberRepoOverrides, teamRepoOverrides } =
+  vi.hoisted(() => ({
+    mockMongoAppFindLean: vi.fn<() => Promise<AppSchemaType[]>>(),
+    mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+    teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
+    teamRepoOverrides: {} as Partial<TeamRepository>
+  }));
 
 vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/profiling')>()),
@@ -55,18 +57,17 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     tokenName: 'McpKeyRepository',
     overrides: { findByKey: mockMcpKeyFindByKey }
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withMcpKey,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
   });
+  return createDalRepoContainerMock({
+    actual: withTeamMember,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
+  });
 });
-
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    exists: vi.fn()
-  }
-}));
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: {
@@ -130,7 +131,7 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
+  teamRepoOverrides.existsActiveById = vi.fn(async () => true);
   teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
     _id: 'tmb-id',
     userId: 'user-id'
@@ -144,6 +145,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetDalRepoOverrides(teamMemberRepoOverrides);
+  resetDalRepoOverrides(teamRepoOverrides);
 });
 
 describe('toolList', () => {

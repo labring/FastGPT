@@ -13,7 +13,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updateRootPasswordApi from '@/pages/api/support/user/account/password/updateRoot';
 import { Call } from '@test/utils/request';
@@ -75,9 +75,11 @@ describe('password/updateRoot API', () => {
         password: hashStr(OLD_PASSWORD)
       }
     });
-    testTeam = await MongoTeam.create({
-      name: 'Root Team',
-      ownerId: rootUser._id
+    testTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Root Team',
+        ownerId: rootUser._id
+      }
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
     testTmb = await injectRepo(TeamMemberRepoToken).create({

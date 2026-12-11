@@ -1,6 +1,5 @@
 import { Schema } from 'mongoose';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { TeamCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -21,7 +20,7 @@ const OrgMongoSchema = new Schema<OrgMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     pathId: {

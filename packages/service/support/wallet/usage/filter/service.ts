@@ -11,8 +11,8 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { MongoTeam } from '../../../user/team/teamSchema';
 import { getTeamMemberMap } from '../../../user/team/utils';
 import { formatSourceMember } from '../../../user/utils';
 import {
@@ -277,7 +277,10 @@ export const getUsageFilterOptions = async ({
     };
   }
 
-  const team = await MongoTeam.findById(teamId).select('name').read('primary').lean();
+  const team = await injectRepo(TeamRepoToken).findNameById({
+    id: String(teamId),
+    useReadReplica: false
+  });
   const root = departments.find((item) => item.path === '');
   const directory = directoryId ? departments.find((item) => item._id === directoryId) : root;
   const path = directory

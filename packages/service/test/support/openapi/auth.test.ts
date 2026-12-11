@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -13,7 +14,6 @@ import { Types } from 'mongoose';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   TeamMemberCollectionName,
   TeamMemberStatusEnum
@@ -105,9 +105,15 @@ describe('openapi auth', () => {
           data: { username: 'openapi-auth-default-owner', password: 'password' }
         })
       )._id;
-    await MongoTeam.findOneAndUpdate(
-      { _id: teamId },
-      { $set: { ownerId, name: 'openapi default team', deleteTime: null } },
+    await connectionMongo.connection.collection('teams').updateOne(
+      { _id: new Types.ObjectId(teamId) },
+      {
+        $set: {
+          ownerId: new Types.ObjectId(ownerId),
+          name: 'openapi default team',
+          deleteTime: null
+        }
+      },
       { upsert: true }
     );
     await connectionMongo.connection.collection(TeamMemberCollectionName).updateOne(
@@ -191,7 +197,9 @@ describe('openapi auth', () => {
     const user = await injectRepo(UserRepoToken).create({
       data: { username: 'api-key-user', password: 'password' }
     });
-    const team = await MongoTeam.create({ name: 'API Key team', ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: 'API Key team', ownerId: user._id }
+    });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {
         teamId: String(team._id),
@@ -241,9 +249,11 @@ describe('openapi auth', () => {
           password: 'password'
         }
       });
-      const team = await MongoTeam.create({
-        name: `API Key member cancellation ${status}`,
-        ownerId: owner._id
+      const team = await injectRepo(TeamRepoToken).create({
+        data: {
+          name: `API Key member cancellation ${status}`,
+          ownerId: owner._id
+        }
       });
       const member = await injectRepo(TeamMemberRepoToken).create({
         data: {
@@ -288,9 +298,11 @@ describe('openapi auth', () => {
           password: 'password'
         }
       });
-      const team = await MongoTeam.create({
-        name: `API Key owner cancellation ${status}`,
-        ownerId: owner._id
+      const team = await injectRepo(TeamRepoToken).create({
+        data: {
+          name: `API Key owner cancellation ${status}`,
+          ownerId: owner._id
+        }
       });
       const member = await injectRepo(TeamMemberRepoToken).create({
         data: {
@@ -417,7 +429,9 @@ describe('openapi auth', () => {
     const user = await injectRepo(UserRepoToken).create({
       data: { username: `api-key-${suffix}`, password: 'password' }
     });
-    const team = await MongoTeam.create({ name: `Team ${suffix}`, ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: `Team ${suffix}`, ownerId: user._id }
+    });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: { teamId: String(team._id), userId: String(user._id), status }
     });

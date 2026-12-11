@@ -1,19 +1,33 @@
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { clearWebSyncLimitByIdMock, teamRepoOverrides } = vi.hoisted(() => ({
+  clearWebSyncLimitByIdMock: vi.fn<TeamRepository['clearWebSyncLimitById']>(),
+  teamRepoOverrides: {} as Partial<TeamRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  teamRepoOverrides.clearWebSyncLimitById = clearWebSyncLimitByIdMock;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
+  });
+});
+
 import {
   addSourceMember,
   clearWebSyncLimit,
   formatSourceMember
 } from '../../../support/user/utils';
-import { MongoTeam } from '../../../support/user/team/teamSchema';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
-
-vi.mock('../../../support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    findByIdAndUpdate: vi.fn()
-  }
-}));
 
 vi.mock('../../../support/user/team/utils', () => ({
   getTeamMemberMap: vi.fn()
@@ -22,18 +36,17 @@ vi.mock('../../../support/user/team/utils', () => ({
 describe('support user utils', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(teamRepoOverrides);
+    teamRepoOverrides.clearWebSyncLimitById = clearWebSyncLimitByIdMock;
   });
 
   it('clears website sync limit timestamp', async () => {
     const teamId = 'team-id';
+    clearWebSyncLimitByIdMock.mockResolvedValue(true);
 
     await clearWebSyncLimit(teamId);
 
-    expect(MongoTeam.findByIdAndUpdate).toHaveBeenCalledWith(teamId, {
-      $unset: {
-        'limit.lastWebsiteSyncTime': 1
-      }
-    });
+    expect(clearWebSyncLimitByIdMock).toHaveBeenCalledWith({ id: teamId });
   });
 
   it.each([null, undefined, '', '   '])(

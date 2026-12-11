@@ -1,5 +1,6 @@
 import z from 'zod';
 import {
+  EntityIdSchema,
   isValidEntityId,
   normalizeEntityId,
   toUniqueEntityIds
@@ -28,6 +29,30 @@ export const PersistedBinarySchema = z
       return val;
     }
     return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
+  });
+
+/** 宽容可选展示字符串读契约：非字符串与缺失归约为 `undefined`，避免脏展示值阻断读取。 */
+export const OptionalDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
+
+/** 保留 `string` 与显式 `null` 透传（如 `contact`/`notificationAccount`），非字符串与缺失归约为 `undefined`。 */
+export const NullableDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | null | undefined => {
+    if (value === null) return null;
+    return typeof value === 'string' ? value : undefined;
+  });
+
+/** 宽容可选 EntityId 读契约：合法 24-hex/ObjectId 归一化为小写字符串，其余非法/缺失归约为 `undefined`。 */
+export const OptionalEntityIdSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => {
+    const parsed = EntityIdSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
   });
 
 /** 去除对象类型中值为 `undefined` 的可选属性形态（保留显式 `null` 与普通值）。 */
