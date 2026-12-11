@@ -4331,7 +4331,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 图片预览 URL */
         imagePreivewUrl?: string;
         /** 更新时间 */
-        updateTime: string;
+        updateTime?: string;
         /** 来源名称 */
         sourceName: string;
         /** 来源 ID */
@@ -4353,15 +4353,17 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
-        /** 评分列表 */
-        score: Array<{
-          /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-          /** 评分值 */
-          value: number;
-          /** 索引 */
-          index: number;
-        }>;
+        /** 评分列表（兼容历史数值评分） */
+        score:
+          | Array<{
+              /** 评分类型 */
+              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+              /** 评分值 */
+              value: number;
+              /** 索引 */
+              index: number;
+            }>
+          | number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4455,7 +4457,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 图片预览 URL */
         imagePreivewUrl?: string;
         /** 更新时间 */
-        updateTime: string;
+        updateTime?: string;
         /** 来源名称 */
         sourceName: string;
         /** 来源 ID */
@@ -4477,15 +4479,17 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
-        /** 评分列表 */
-        score: Array<{
-          /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-          /** 评分值 */
-          value: number;
-          /** 索引 */
-          index: number;
-        }>;
+        /** 评分列表（兼容历史数值评分） */
+        score:
+          | Array<{
+              /** 评分类型 */
+              type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+              /** 评分值 */
+              value: number;
+              /** 索引 */
+              index: number;
+            }>
+          | number;
         /** 自定义元数据 */
         metadata?: Record<string, unknown>;
         /** 检索排名 */
@@ -4836,7 +4840,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片预览 URL */
               imagePreivewUrl?: string;
               /** 更新时间 */
-              updateTime: string;
+              updateTime?: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */
@@ -4858,15 +4862,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -4951,7 +4957,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片预览 URL */
               imagePreivewUrl?: string;
               /** 更新时间 */
-              updateTime: string;
+              updateTime?: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */
@@ -4973,15 +4979,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */
@@ -5633,7 +5641,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
                 /** 更新时间 */
-                updateTime: string;
+                updateTime?: string;
                 /** 来源名称 */
                 sourceName: string;
                 /** 来源 ID */
@@ -5655,15 +5663,17 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
-                /** 评分列表 */
-                score: Array<{
-                  /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                  /** 评分值 */
-                  value: number;
-                  /** 索引 */
-                  index: number;
-                }>;
+                /** 评分列表（兼容历史数值评分） */
+                score:
+                  | Array<{
+                      /** 评分类型 */
+                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                      /** 评分值 */
+                      value: number;
+                      /** 索引 */
+                      index: number;
+                    }>
+                  | number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -5757,7 +5767,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
                 /** 更新时间 */
-                updateTime: string;
+                updateTime?: string;
                 /** 来源名称 */
                 sourceName: string;
                 /** 来源 ID */
@@ -5779,15 +5789,17 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
-                /** 评分列表 */
-                score: Array<{
-                  /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                  /** 评分值 */
-                  value: number;
-                  /** 索引 */
-                  index: number;
-                }>;
+                /** 评分列表（兼容历史数值评分） */
+                score:
+                  | Array<{
+                      /** 评分类型 */
+                      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                      /** 评分值 */
+                      value: number;
+                      /** 索引 */
+                      index: number;
+                    }>
+                  | number;
                 /** 自定义元数据 */
                 metadata?: Record<string, unknown>;
                 /** 检索排名 */
@@ -6007,7 +6019,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 图片预览 URL */
               imagePreivewUrl?: string;
               /** 更新时间 */
-              updateTime: string;
+              updateTime?: string;
               /** 来源名称 */
               sourceName: string;
               /** 来源 ID */
@@ -6029,15 +6041,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
-              /** 评分列表 */
-              score: Array<{
-                /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
-                /** 评分值 */
-                value: number;
-                /** 索引 */
-                index: number;
-              }>;
+              /** 评分列表（兼容历史数值评分） */
+              score:
+                | Array<{
+                    /** 评分类型 */
+                    type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                    /** 评分值 */
+                    value: number;
+                    /** 索引 */
+                    index: number;
+                  }>
+                | number;
               /** 自定义元数据 */
               metadata?: Record<string, unknown>;
               /** 检索排名 */

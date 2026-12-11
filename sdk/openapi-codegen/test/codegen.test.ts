@@ -241,6 +241,13 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
       'collection_ids: None = Field(default=None, validation_alias=AliasChoices("collection_ids", "collectionIds"), serialization_alias="collectionIds", exclude=True'
     );
     expect(pyModels).toContain('_builtins.list[');
+    expect(pyModels).toContain(
+      'class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem'
+    );
+    expect(pyModels).toContain('class DatasetsSearchResListItem(FastGPTResponseModel):');
+    expect(pyModels).toMatch(
+      /class DatasetsSearchResListItem[\s\S]*?score: list\[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem\] = Field/
+    );
 
     // Sync / Async / WithRawResponse / 双模态流式方法齐全，且对象与数组联合入参放宽为 Mapping/Sequence
     expect(pyResources).toContain('class ChatResource:');
@@ -362,6 +369,26 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
       'func (u ChatRecordsGetResponseDataResItemError) Object() (map[string]any, bool)'
     );
     expect(modelsGo).toContain('RawJSON json.RawMessage `json:"-"`');
+
+    // 引用评分保留 v0.1.0 公开类型与数组字段，同时为聊天引用提供 LegacyScore() 并保持普通检索数组契约
+    expect(modelsGo).toContain('type ChatQuoteItemScoreItem struct {');
+    expect(modelsGo).toMatch(
+      /type ChatQuoteItem struct \{[\s\S]*?Score\s+\[\]ChatQuoteItemScoreItem\s+`json:"score"`/
+    );
+    expect(modelsGo).toMatch(
+      /type ChatQuoteItemFull struct \{[\s\S]*?UpdateTime\s+string\s+`json:"updateTime"`[\s\S]*?Score\s+\[\]ChatQuoteItemScoreItem\s+`json:"score"`/
+    );
+    expect(modelsGo).toMatch(
+      /type ChatQuoteItemBrief struct \{[\s\S]*?Score\s+\[\]ChatQuoteItemScoreItem\s+`json:"score"`/
+    );
+    expect(modelsGo).toMatch(
+      /type DatasetsSearchResListItem struct \{[\s\S]*?Score\s+\[\]ChatQuoteItemScoreItem\s+`json:"score"`/
+    );
+    expect(modelsGo).toContain('func (v ChatQuoteItem) LegacyScore() (float64, bool)');
+    expect(modelsGo).toContain('func (v ChatQuoteItemFull) LegacyScore() (float64, bool)');
+    expect(modelsGo).toContain('func (v ChatQuoteItemBrief) LegacyScore() (float64, bool)');
+    expect(modelsGo).not.toContain('ChatQuoteItemFullScoreItem');
+    expect(modelsGo).not.toContain('ChatQuoteItemBriefScoreKVItem');
   });
 
   it('emits complete Java 17 models, OperationSpecs, and sync/async resources matching IR contracts', () => {
@@ -411,6 +438,25 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
       /asWorkflowBuilderPreviewConfirm\(\)\s*\{\s*if\s*\(!isWorkflowBuilderPreviewConfirm\(\)\)/
     );
     expect(listByAnchorJava).toMatch(/asImageUrl\(\)\s*\{\s*if\s*\(!isImageUrl\(\)\)/);
+
+    const resDataJava = javaFiles['models/ChatRecordsGetResponseDataResItem.java'] ?? '';
+    expect(resDataJava).toContain(
+      'public static final class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem'
+    );
+    expect(resDataJava).toContain(
+      'public static final class ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem'
+    );
+    expect(resDataJava).toContain(
+      'public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score()'
+    );
+    expect(resDataJava).toContain('public Optional<Double> legacyScore()');
+    expect(resDataJava).toContain('@JsonSetter("score")');
+    expect(resDataJava).toContain(
+      'return rawJson != null && rawJson.isObject() && rawJson.has("q");'
+    );
+    expect(listByAnchorJava).toContain(
+      'public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score()'
+    );
   });
 
   it('keeps committed SDK IR and generated TypeScript/Python/Go/Java sources 100% drift-free', async () => {

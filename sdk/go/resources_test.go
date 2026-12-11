@@ -370,3 +370,289 @@ func TestClientSurfaceStrictlyExcludesSystemAndRawRequest(t *testing.T) {
 		t.Fatal("*Client must NOT expose RawRequest method")
 	}
 }
+
+func TestChatQuotesAndDatasetSearchLegacyScoreCompat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/core/chat/record/getResData"):
+			_, _ = io.WriteString(w, `{
+				"code": 200,
+				"data": [
+					{
+						"id": "node-1",
+						"nodeId": "node-1",
+						"moduleType": "datasetSearchNode",
+						"moduleName": "知识库检索",
+						"quoteList": [
+							{
+								"id": "q-modern-full",
+								"q": "现代正文",
+								"a": "现代答案",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"updateTime": "2026-01-01T00:00:00.000Z",
+								"sourceName": "modern.md",
+								"chunkIndex": 0,
+								"score": [{"type": "embedding", "value": 0.91, "index": 0}]
+							},
+							{
+								"id": "q-legacy-full-with-time",
+								"q": "带时间历史正文",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"updateTime": "2025-01-01T00:00:00.000Z",
+								"sourceName": "legacy-full.md",
+								"chunkIndex": 1,
+								"score": 0.75
+							},
+							{
+								"id": "q-legacy-full-no-time",
+								"q": "无时间历史正文",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"sourceName": "legacy-no-time.md",
+								"chunkIndex": 2,
+								"score": 0.65
+							},
+							{
+								"id": "q-modern-brief",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"sourceName": "brief.md",
+								"chunkIndex": 3,
+								"score": [{"type": "reRank", "value": 0.88, "index": 0}]
+							},
+							{
+								"id": "q-legacy-brief",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"sourceName": "legacy-brief.md",
+								"chunkIndex": 4,
+								"score": 0.9
+							},
+							{
+								"id": "q-legacy-zero",
+								"datasetId": "ds-1",
+								"collectionId": "col-1",
+								"sourceName": "legacy-zero.md",
+								"chunkIndex": 5,
+								"score": 0
+							}
+						]
+					}
+				]
+			}`)
+		case strings.HasSuffix(r.URL.Path, "/core/chat/record/getRecords_v2"):
+			_, _ = io.WriteString(w, `{
+				"code": 200,
+				"data": {
+					"list": [
+						{
+							"dataId": "ai-1",
+							"obj": "AI",
+							"value": [{"text": {"content": "answer"}}],
+							"totalQuoteList": [
+								{
+									"id": "q-anchor-legacy-full",
+									"q": "锚点历史正文",
+									"datasetId": "ds-1",
+									"collectionId": "col-1",
+									"sourceName": "anchor.md",
+									"chunkIndex": 0,
+									"score": 0.75
+								},
+								{
+									"id": "q-anchor-legacy-brief",
+									"datasetId": "ds-1",
+									"collectionId": "col-1",
+									"sourceName": "anchor-brief.md",
+									"chunkIndex": 1,
+									"score": 0.9
+								}
+							],
+							"responseData": [
+								{
+									"id": "node-anchor-1",
+									"nodeId": "node-anchor-1",
+									"moduleType": "datasetSearchNode",
+									"moduleName": "检索",
+									"retrievalResults": [
+										{
+											"id": "q-ret-legacy-full",
+											"q": "检索正文",
+											"datasetId": "ds-1",
+											"collectionId": "col-1",
+											"sourceName": "ret.md",
+											"chunkIndex": 0,
+											"score": 0.75
+										}
+									]
+								}
+							]
+						}
+					],
+					"total": 1,
+					"hasMorePrev": false,
+					"hasMoreNext": false,
+					"prevCursor": null,
+					"nextCursor": null
+				}
+			}`)
+		case strings.HasSuffix(r.URL.Path, "/core/dataset/search"):
+			_, _ = io.WriteString(w, `{
+				"code": 200,
+				"data": {
+					"list": [
+						{
+							"id": "ds-item-1",
+							"q": "检索问题",
+							"datasetId": "ds-1",
+							"collectionId": "col-1",
+							"updateTime": "2026-01-01T00:00:00.000Z",
+							"sourceName": "doc.md",
+							"chunkIndex": 0,
+							"score": [{"type": "embedding", "value": 0.95, "index": 0}]
+						}
+					],
+					"meta": {
+						"durationMs": 12,
+						"usingSimilarityFilter": true,
+						"usingReRank": false
+					}
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		WithBaseURL(srv.URL),
+		WithAPIKey("fastgpt-personal-key-123456"),
+		WithDefaultAppID("68ad85a7463006c963799a05"),
+	)
+
+	// 1. GetResponseData 覆盖：数组版完整/精简引用、带 q + 数值 score（含/不含 updateTime）、无 q + 数值 score（含 0）
+	resData, err := client.Chat.Records.GetResponseData(t.Context(), ChatRecordsGetResponseDataParams{
+		ChatID: String("chat-1"),
+		DataID: "ai-1",
+	})
+	if err != nil {
+		t.Fatalf("GetResponseData() error = %v", err)
+	}
+	if len(resData) != 1 || len(resData[0].QuoteList) != 6 {
+		t.Fatalf("unexpected GetResponseData quotes: %+v", resData)
+	}
+	quotes := resData[0].QuoteList
+
+	// v0.1.0 公开符号与字段类型兼容验证
+	var topScore []ChatQuoteItemScoreItem = quotes[0].Score
+	if len(topScore) != 1 || topScore[0].Type != "embedding" || topScore[0].Value != 0.91 {
+		t.Fatalf("modern full top Score = %+v", topScore)
+	}
+	if _, hasLegacy := quotes[0].LegacyScore(); hasLegacy {
+		t.Fatal("modern full quote should not report LegacyScore")
+	}
+	fullModern, ok := quotes[0].AsFull()
+	if !ok || fullModern.Q != "现代正文" || fullModern.UpdateTime != "2026-01-01T00:00:00.000Z" || len(fullModern.Score) != 1 {
+		t.Fatalf("modern AsFull = (%+v, %v)", fullModern, ok)
+	}
+
+	for idx, want := range []struct {
+		q          string
+		updateTime string
+		score      float64
+	}{
+		{q: "带时间历史正文", updateTime: "2025-01-01T00:00:00.000Z", score: 0.75},
+		{q: "无时间历史正文", updateTime: "", score: 0.65},
+	} {
+		qItem := quotes[idx+1]
+		if len(qItem.Score) != 0 {
+			t.Fatalf("legacy full quote %d expected empty array Score, got %+v", idx, qItem.Score)
+		}
+		if s, ok := qItem.LegacyScore(); !ok || s != want.score {
+			t.Fatalf("legacy full quote %d LegacyScore = (%v, %v), want (%v, true)", idx, s, ok, want.score)
+		}
+		if _, isBrief := qItem.AsBrief(); isBrief {
+			t.Fatalf("quote %d with q must NOT match AsBrief()", idx)
+		}
+		fullLegacy, ok := qItem.AsFull()
+		if !ok || fullLegacy.Q != want.q || fullLegacy.UpdateTime != want.updateTime || len(fullLegacy.Score) != 0 {
+			t.Fatalf("legacy full %d AsFull = (%+v, %v)", idx, fullLegacy, ok)
+		}
+		if s, ok := fullLegacy.LegacyScore(); !ok || s != want.score {
+			t.Fatalf("legacy full %d full.LegacyScore = (%v, %v), want (%v, true)", idx, s, ok, want.score)
+		}
+	}
+
+	briefModern, ok := quotes[3].AsBrief()
+	if !ok || len(briefModern.Score) != 1 || briefModern.Score[0].Type != "reRank" {
+		t.Fatalf("modern brief AsBrief = (%+v, %v)", briefModern, ok)
+	}
+	var briefModernScores []ChatQuoteItemScoreItem = briefModern.Score
+	if len(briefModernScores) != 1 {
+		t.Fatalf("expected ChatQuoteItemScoreItem slice length 1")
+	}
+
+	for idx, wantScore := range []float64{0.9, 0} {
+		qItem := quotes[idx+4]
+		if _, isFull := qItem.AsFull(); isFull {
+			t.Fatalf("brief quote %d must NOT match AsFull()", idx)
+		}
+		briefLegacy, ok := qItem.AsBrief()
+		if !ok || len(briefLegacy.Score) != 0 {
+			t.Fatalf("legacy brief %d AsBrief = (%+v, %v)", idx, briefLegacy, ok)
+		}
+		if s, ok := briefLegacy.LegacyScore(); !ok || s != wantScore {
+			t.Fatalf("legacy brief %d LegacyScore = (%v, %v), want (%v, true)", idx, s, ok, wantScore)
+		}
+	}
+
+	// 2. ListByAnchor 覆盖：totalQuoteList 与嵌入式 responseData 中的带正文数值评分
+	anchorRes, err := client.Chat.Records.ListByAnchor(t.Context(), ChatRecordsListByAnchorParams{
+		ChatID: String("chat-1"),
+	})
+	if err != nil {
+		t.Fatalf("ListByAnchor() error = %v", err)
+	}
+	aiItem, ok := anchorRes.List[0].AsAI()
+	if !ok || len(aiItem.TotalQuoteList) != 2 || len(aiItem.ResponseData) != 1 {
+		t.Fatalf("unexpected ListByAnchor AI item: (%+v, %v)", aiItem, ok)
+	}
+	anchorFull, ok := aiItem.TotalQuoteList[0].AsFull()
+	if !ok || anchorFull.Q != "锚点历史正文" {
+		t.Fatalf("anchor full = (%+v, %v)", anchorFull, ok)
+	}
+	if s, ok := anchorFull.LegacyScore(); !ok || s != 0.75 {
+		t.Fatalf("anchor full LegacyScore = (%v, %v)", s, ok)
+	}
+	anchorBrief, ok := aiItem.TotalQuoteList[1].AsBrief()
+	if !ok {
+		t.Fatal("expected anchor brief to match AsBrief()")
+	}
+	if s, ok := anchorBrief.LegacyScore(); !ok || s != 0.9 {
+		t.Fatalf("anchor brief LegacyScore = (%v, %v)", s, ok)
+	}
+	retFull, ok := aiItem.ResponseData[0].RetrievalResults[0].AsFull()
+	if !ok || retFull.Q != "检索正文" {
+		t.Fatalf("retrievalResults full = (%+v, %v)", retFull, ok)
+	}
+	if s, ok := retFull.LegacyScore(); !ok || s != 0.75 {
+		t.Fatalf("retrievalResults LegacyScore = (%v, %v)", s, ok)
+	}
+
+	// 3. 普通数据集检索保持 v0.1.0 []ChatQuoteItemScoreItem 契约
+	searchRes, err := client.Datasets.Search(t.Context(), DatasetsSearchParams{
+		Scope: DatasetsSearchParamsScope{DatasetIDs: []string{"ds-1"}},
+		Query: DatasetsSearchParamsQueryByText{Text: "hello"},
+	})
+	if err != nil {
+		t.Fatalf("Datasets.Search() error = %v", err)
+	}
+	var dsScores []ChatQuoteItemScoreItem = searchRes.List[0].Score
+	if len(dsScores) != 1 || dsScores[0].Value != 0.95 {
+		t.Fatalf("Datasets.Search Score = %+v", dsScores)
+	}
+}

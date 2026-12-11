@@ -2572,6 +2572,16 @@ type ChatRecordsGetResponseDataResItemModerationRecordsItem struct {
 	ErrorMessage *string `json:"errorMessage,omitempty"`
 }
 
+type ChatQuoteItemScoreItem struct {
+	// 评分类型
+	// Allowed values: "embedding", "fullText", "reRank", "rrf".
+	Type string `json:"type"`
+	// 评分值
+	Value float64 `json:"value"`
+	// 索引
+	Index float64 `json:"index"`
+}
+
 type ChatQuoteItem struct {
 	// 数据 ID
 	ID string `json:"id"`
@@ -2585,49 +2595,79 @@ type ChatQuoteItem struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
+	// 评分列表（兼容历史数值评分）
+	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
-	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	RetrievalRank  *float64 `json:"retrievalRank,omitempty"`
+	legacyScore    float64
+	hasLegacyScore bool
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
 
-func (u *ChatQuoteItem) UnmarshalJSON(data []byte) error {
-	if u == nil {
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItem) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItem) UnmarshalJSON(data []byte) error {
+	if v == nil {
 		return errors.New("fastgpt.ChatQuoteItem: UnmarshalJSON on nil pointer")
 	}
-	u.RawJSON = bytes.Clone(data)
+	rawCopy := bytes.Clone(data)
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItem{RawJSON: rawCopy}
 		return nil
 	}
 	type rawChatQuoteItem ChatQuoteItem
-	var plain rawChatQuoteItem
-	if err := json.Unmarshal(data, &plain); err != nil {
+	var aux struct {
+		rawChatQuoteItem
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
 		if json.Valid(data) {
+			*v = ChatQuoteItem{RawJSON: rawCopy}
 			return nil
 		}
 		return err
 	}
-	plain.RawJSON = u.RawJSON
-	*u = ChatQuoteItem(plain)
+	plain := ChatQuoteItem(aux.rawChatQuoteItem)
+	plain.RawJSON = rawCopy
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
 	return nil
 }
 
-func (u ChatQuoteItem) MarshalJSON() ([]byte, error) {
-	if len(u.RawJSON) > 0 {
-		return u.RawJSON, nil
+func (v ChatQuoteItem) MarshalJSON() ([]byte, error) {
+	if len(v.RawJSON) > 0 {
+		return v.RawJSON, nil
 	}
 	type rawChatQuoteItem ChatQuoteItem
-	return json.Marshal(rawChatQuoteItem(u))
-}
-
-type ChatQuoteItemFullScoreItem struct {
-	// 评分类型
-	// Allowed values: "embedding", "fullText", "reRank", "rrf".
-	Type string `json:"type"`
-	// 评分值
-	Value float64 `json:"value"`
-	// 索引
-	Index float64 `json:"index"`
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItem
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItem: rawChatQuoteItem(v),
+			Score:            v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItem(v))
 }
 
 // 搜索数据响应项
@@ -2661,14 +2701,72 @@ type ChatQuoteItemFull struct {
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
 	// 图片描述映射
 	ImageDescMap map[string]string `json:"imageDescMap,omitempty"`
-	// 评分列表
-	Score []ChatQuoteItemFullScoreItem `json:"score"`
+	// 评分列表（兼容历史数值评分）
+	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
+	legacyScore     float64
+	hasLegacyScore  bool
+}
+
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItemFull) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItemFull) UnmarshalJSON(data []byte) error {
+	if v == nil {
+		return errors.New("fastgpt.ChatQuoteItemFull: UnmarshalJSON on nil pointer")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItemFull{}
+		return nil
+	}
+	type rawChatQuoteItemFull ChatQuoteItemFull
+	var aux struct {
+		rawChatQuoteItemFull
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	plain := ChatQuoteItemFull(aux.rawChatQuoteItemFull)
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
+	return nil
+}
+
+func (v ChatQuoteItemFull) MarshalJSON() ([]byte, error) {
+	type rawChatQuoteItemFull ChatQuoteItemFull
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItemFull
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItemFull: rawChatQuoteItemFull(v),
+			Score:                v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItemFull(v))
 }
 
 // AsFull decodes the payload as ChatQuoteItemFull when it matches that variant.
@@ -2696,82 +2794,6 @@ func (u ChatQuoteItem) AsFull() (*ChatQuoteItemFull, bool) {
 	return &out, true
 }
 
-type ChatQuoteItemBriefScoreKVItem struct {
-	// 评分类型
-	// Allowed values: "embedding", "fullText", "reRank", "rrf".
-	Type string `json:"type"`
-	// 评分值
-	Value float64 `json:"value"`
-	// 索引
-	Index float64 `json:"index"`
-}
-
-// 评分列表（兼容历史数值评分）
-type ChatQuoteItemBriefScore struct {
-	stringsVal []ChatQuoteItemBriefScoreKVItem
-	hasStrings bool
-	numberVal  float64
-	hasNumber  bool
-	RawJSON    json.RawMessage `json:"-"`
-}
-
-// Strings returns the decoded []ChatQuoteItemBriefScoreKVItem variant when present.
-func (u ChatQuoteItemBriefScore) Strings() ([]ChatQuoteItemBriefScoreKVItem, bool) {
-	if !u.hasStrings {
-		return nil, false
-	}
-	return u.stringsVal, true
-}
-
-// Number returns the decoded float64 variant when present.
-func (u ChatQuoteItemBriefScore) Number() (float64, bool) {
-	if !u.hasNumber {
-		return 0, false
-	}
-	return u.numberVal, true
-}
-
-func (u *ChatQuoteItemBriefScore) UnmarshalJSON(data []byte) error {
-	if u == nil {
-		return errors.New("fastgpt.ChatQuoteItemBriefScore: UnmarshalJSON on nil pointer")
-	}
-	u.RawJSON = bytes.Clone(data)
-	u.hasStrings = false
-	u.hasNumber = false
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		return nil
-	}
-	var decStrings []ChatQuoteItemBriefScoreKVItem
-	if err := json.Unmarshal(data, &decStrings); err == nil {
-		u.stringsVal = decStrings
-		u.hasStrings = true
-		return nil
-	}
-	var decNumber float64
-	if err := json.Unmarshal(data, &decNumber); err == nil {
-		u.numberVal = decNumber
-		u.hasNumber = true
-		return nil
-	}
-	if json.Valid(data) {
-		return nil
-	}
-	return errors.New("fastgpt.ChatQuoteItemBriefScore: invalid JSON")
-}
-
-func (u ChatQuoteItemBriefScore) MarshalJSON() ([]byte, error) {
-	if u.hasStrings {
-		return json.Marshal(u.stringsVal)
-	}
-	if u.hasNumber {
-		return json.Marshal(u.numberVal)
-	}
-	if len(u.RawJSON) > 0 {
-		return u.RawJSON, nil
-	}
-	return []byte("null"), nil
-}
-
 // 搜索数据引用响应项（精简）
 type ChatQuoteItemBrief struct {
 	// 数据 ID
@@ -2789,7 +2811,65 @@ type ChatQuoteItemBrief struct {
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 评分列表（兼容历史数值评分）
-	Score ChatQuoteItemBriefScore `json:"score"`
+	Score          []ChatQuoteItemScoreItem `json:"score"`
+	legacyScore    float64
+	hasLegacyScore bool
+}
+
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItemBrief) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItemBrief) UnmarshalJSON(data []byte) error {
+	if v == nil {
+		return errors.New("fastgpt.ChatQuoteItemBrief: UnmarshalJSON on nil pointer")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItemBrief{}
+		return nil
+	}
+	type rawChatQuoteItemBrief ChatQuoteItemBrief
+	var aux struct {
+		rawChatQuoteItemBrief
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	plain := ChatQuoteItemBrief(aux.rawChatQuoteItemBrief)
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
+	return nil
+}
+
+func (v ChatQuoteItemBrief) MarshalJSON() ([]byte, error) {
+	type rawChatQuoteItemBrief ChatQuoteItemBrief
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItemBrief
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItemBrief: rawChatQuoteItemBrief(v),
+			Score:                 v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItemBrief(v))
 }
 
 // AsBrief decodes the payload as ChatQuoteItemBrief when it matches that variant.
@@ -7067,7 +7147,7 @@ type DatasetsSearchResListItem struct {
 	// 图片描述映射
 	ImageDescMap map[string]string `json:"imageDescMap,omitempty"`
 	// 评分列表
-	Score []ChatQuoteItemFullScoreItem `json:"score"`
+	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
 	// 检索排名

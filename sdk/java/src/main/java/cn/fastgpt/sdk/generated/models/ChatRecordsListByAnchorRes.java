@@ -11,6 +11,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -653,8 +654,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -783,11 +785,36 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
     public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -828,7 +855,7 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScorePartsItem {
+  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem {
     @JsonProperty("type")
     private String type;
 
@@ -840,7 +867,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScorePartsItem() {}
+    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem() {}
 
     /**
      * 评分类型
@@ -881,54 +908,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * 评分列表（兼容历史数值评分）
-   */
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isParts() {
-      return rawJson != null && rawJson.isArray();
-    }
-
-    public Optional<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScorePartsItem>> asParts() {
-      if (!isParts()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScorePartsItem>>() {}.getType()));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScorePartsItem> parts() {
-      return asParts().orElse(null);
-    }
-
-    public boolean isNumber() {
-      return rawJson != null && rawJson.isNumber();
-    }
-
-    public Optional<Double> asNumber() {
-      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
-    }
-  }
-
-  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -954,8 +933,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
 
-    @JsonProperty("score")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score score;
+    private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -1021,8 +1001,33 @@ public final class ChatRecordsListByAnchorRes {
      * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Score score() {
+    public List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -1056,7 +1061,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1> asVariant1() {
@@ -1461,8 +1466,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -1591,11 +1597,36 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
     public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -1636,7 +1667,7 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScorePartsItem {
+  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem {
     @JsonProperty("type")
     private String type;
 
@@ -1648,7 +1679,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScorePartsItem() {}
+    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem() {}
 
     /**
      * 评分类型
@@ -1689,54 +1720,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * 评分列表（兼容历史数值评分）
-   */
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isParts() {
-      return rawJson != null && rawJson.isArray();
-    }
-
-    public Optional<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScorePartsItem>> asParts() {
-      if (!isParts()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScorePartsItem>>() {}.getType()));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScorePartsItem> parts() {
-      return asParts().orElse(null);
-    }
-
-    public boolean isNumber() {
-      return rawJson != null && rawJson.isNumber();
-    }
-
-    public Optional<Double> asNumber() {
-      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
-    }
-  }
-
-  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -1762,8 +1745,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
 
-    @JsonProperty("score")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score score;
+    private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -1829,8 +1813,33 @@ public final class ChatRecordsListByAnchorRes {
      * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Score score() {
+    public List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -1864,7 +1873,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1> asVariant1() {
@@ -6356,8 +6365,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -6486,11 +6496,36 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
     public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -6531,7 +6566,7 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScorePartsItem {
+  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem {
     @JsonProperty("type")
     private String type;
 
@@ -6543,7 +6578,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScorePartsItem() {}
+    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem() {}
 
     /**
      * 评分类型
@@ -6584,54 +6619,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * 评分列表（兼容历史数值评分）
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isParts() {
-      return rawJson != null && rawJson.isArray();
-    }
-
-    public Optional<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScorePartsItem>> asParts() {
-      if (!isParts()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScorePartsItem>>() {}.getType()));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScorePartsItem> parts() {
-      return asParts().orElse(null);
-    }
-
-    public boolean isNumber() {
-      return rawJson != null && rawJson.isNumber();
-    }
-
-    public Optional<Double> asNumber() {
-      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
-    }
-  }
-
-  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -6657,8 +6644,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
 
-    @JsonProperty("score")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score score;
+    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -6724,8 +6712,33 @@ public final class ChatRecordsListByAnchorRes {
      * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Score score() {
+    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -6759,7 +6772,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1> asVariant1() {
@@ -6927,8 +6940,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -7057,11 +7071,36 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
     public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -7102,7 +7141,7 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScorePartsItem {
+  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem {
     @JsonProperty("type")
     private String type;
 
@@ -7114,7 +7153,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScorePartsItem() {}
+    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem() {}
 
     /**
      * 评分类型
@@ -7155,54 +7194,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * 评分列表（兼容历史数值评分）
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isParts() {
-      return rawJson != null && rawJson.isArray();
-    }
-
-    public Optional<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScorePartsItem>> asParts() {
-      if (!isParts()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScorePartsItem>>() {}.getType()));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScorePartsItem> parts() {
-      return asParts().orElse(null);
-    }
-
-    public boolean isNumber() {
-      return rawJson != null && rawJson.isNumber();
-    }
-
-    public Optional<Double> asNumber() {
-      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
-    }
-  }
-
-  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -7228,8 +7219,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
 
-    @JsonProperty("score")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score score;
+    private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -7295,8 +7287,33 @@ public final class ChatRecordsListByAnchorRes {
      * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Score score() {
+    public List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -7330,7 +7347,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1> asVariant1() {
@@ -8761,8 +8778,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -8891,11 +8909,36 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
     public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -8936,7 +8979,7 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScorePartsItem {
+  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem {
     @JsonProperty("type")
     private String type;
 
@@ -8948,7 +8991,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScorePartsItem() {}
+    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem() {}
 
     /**
      * 评分类型
@@ -8989,54 +9032,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * 评分列表（兼容历史数值评分）
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isParts() {
-      return rawJson != null && rawJson.isArray();
-    }
-
-    public Optional<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScorePartsItem>> asParts() {
-      if (!isParts()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScorePartsItem>>() {}.getType()));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScorePartsItem> parts() {
-      return asParts().orElse(null);
-    }
-
-    public boolean isNumber() {
-      return rawJson != null && rawJson.isNumber();
-    }
-
-    public Optional<Double> asNumber() {
-      return isNumber() ? Optional.of(rawJson.asDouble()) : Optional.empty();
-    }
-  }
-
-  /**
    * 搜索数据引用响应项（精简）
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -9062,8 +9057,9 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
 
-    @JsonProperty("score")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score score;
+    private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -9129,8 +9125,33 @@ public final class ChatRecordsListByAnchorRes {
      * 评分列表（兼容历史数值评分）
      */
     @JsonProperty("score")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Score score() {
+    public List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score() {
       return score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -9164,7 +9185,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1> asVariant1() {

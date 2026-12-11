@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FastGPT } from '../src/index';
+import type { DatasetsSearchRes } from '../src/generated/types';
 import { parseJsonRecord } from './testUtils';
 
 describe('Generated Domain Resources End-to-End Transport Coverage', () => {
@@ -233,5 +234,92 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
       void client.datasets.collections.update({ datasetId: 'ds-1', name: 'x' });
     };
     expect(typeof _compileTimeNegativeChecks).toBe('function');
+  });
+
+  it('reads full chat quotes with legacy numeric scores while keeping DatasetsSearchRes score as array', async () => {
+    const client = new FastGPT({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'fastgpt-personal-key',
+      defaultAppId: '68ad85a7463006c963799a05',
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.includes('/core/chat/record/getResData')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              data: [
+                {
+                  id: 'node-1',
+                  nodeId: 'node-1',
+                  moduleType: 'datasetSearchNode',
+                  moduleName: '检索',
+                  quoteList: [
+                    {
+                      id: 'q1',
+                      q: '历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'legacy.md',
+                      chunkIndex: 0,
+                      score: 0.75
+                    }
+                  ]
+                }
+              ]
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              list: [
+                {
+                  dataId: 'ai-1',
+                  obj: 'AI',
+                  value: [],
+                  totalQuoteList: [
+                    {
+                      id: 'q2',
+                      q: '锚点历史正文',
+                      datasetId: 'ds-1',
+                      collectionId: 'col-1',
+                      sourceName: 'anchor.md',
+                      chunkIndex: 1,
+                      score: 0.75
+                    }
+                  ]
+                }
+              ],
+              total: 1,
+              hasMorePrev: false,
+              hasMoreNext: false,
+              prevCursor: null,
+              nextCursor: null
+            }
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    });
+
+    const resData = await client.chat.records.getResponseData({ chatId: 'c1', dataId: 'ai-1' });
+    const quote = resData[0]?.quoteList?.[0];
+    expect(quote && 'q' in quote ? quote.q : undefined).toBe('历史正文');
+    expect(quote?.score).toBe(0.75);
+
+    const anchorRes = await client.chat.records.listByAnchor({ chatId: 'c1' });
+    const aiItem = anchorRes.list[0];
+    const anchorQuote =
+      aiItem && 'totalQuoteList' in aiItem ? aiItem.totalQuoteList?.[0] : undefined;
+    expect(anchorQuote && 'q' in anchorQuote ? anchorQuote.q : undefined).toBe('锚点历史正文');
+    expect(anchorQuote?.score).toBe(0.75);
+
+    const _searchScoreTypeCheck = (item: DatasetsSearchRes['list'][number]): number => {
+      // @ts-expect-error DatasetsSearchRes score remains strict score object array
+      return item.score;
+    };
+    expect(typeof _searchScoreTypeCheck).toBe('function');
   });
 });

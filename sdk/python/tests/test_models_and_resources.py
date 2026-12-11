@@ -24,11 +24,13 @@ from fastgpt_sdk.generated.models import (
     AppsLogsGetTotalDataRes,
     AppsLogsSearchReq,
     AppsLogsSearchReqCursor,
+    ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem,
     DatasetsCollectionsCreateByLocalFileReq,
     DatasetsCollectionsCreateByLocalFileRes,
     DatasetsCollectionsDeleteReq,
     DatasetsListRes,
     DatasetsSearchReq,
+    DatasetsSearchRes,
     ModelsCatalogRes,
 )
 
@@ -458,3 +460,133 @@ async def test_file_handle_bytesio_path_bytearray_and_text_stream_rejection(
 
     assert 'filename="async-doc.txt"' in captured_bodies[-1]
     assert "real-file-bytes" in captured_bodies[-1]
+
+
+def test_chat_quote_full_and_brief_legacy_numeric_score_and_dataset_search_array() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/core/chat/record/getResData":
+            return _json_response(
+                {
+                    "code": 200,
+                    "data": [
+                        {
+                            "id": "node-1",
+                            "nodeId": "node-1",
+                            "moduleType": "datasetSearchNode",
+                            "moduleName": "检索",
+                            "quoteList": [
+                                {
+                                    "id": "q-full-legacy",
+                                    "q": "带正文历史评分",
+                                    "datasetId": "ds-1",
+                                    "collectionId": "col-1",
+                                    "sourceName": "legacy.md",
+                                    "chunkIndex": 0,
+                                    "score": 0.75,
+                                },
+                                {
+                                    "id": "q-brief-legacy",
+                                    "datasetId": "ds-1",
+                                    "collectionId": "col-1",
+                                    "sourceName": "brief.md",
+                                    "chunkIndex": 1,
+                                    "score": 0.9,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        if request.url.path == "/api/core/chat/record/getRecords_v2":
+            return _json_response(
+                {
+                    "code": 200,
+                    "data": {
+                        "list": [
+                            {
+                                "dataId": "ai-1",
+                                "obj": "AI",
+                                "value": [{"text": {"content": "ok"}}],
+                                "totalQuoteList": [
+                                    {
+                                        "id": "q-anchor-full",
+                                        "q": "锚点正文",
+                                        "datasetId": "ds-1",
+                                        "collectionId": "col-1",
+                                        "sourceName": "anchor.md",
+                                        "chunkIndex": 0,
+                                        "score": 0.75,
+                                    }
+                                ],
+                            }
+                        ],
+                        "total": 1,
+                        "hasMorePrev": False,
+                        "hasMoreNext": False,
+                        "prevCursor": None,
+                        "nextCursor": None,
+                    },
+                }
+            )
+        raise AssertionError(f"Unexpected path: {request.url.path}")
+
+    with FastGPT(
+        base_url="https://api.example.com",
+        api_key="fastgpt-key",
+        default_app_id="app-1",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as client:
+        res_data = client.chat.records.get_response_data(chat_id="c-1", data_id="ai-1")
+        assert res_data[0].quote_list is not None
+        full_quote = res_data[0].quote_list[0]
+        assert getattr(full_quote, "q", None) == "带正文历史评分"
+        assert full_quote.score == 0.75
+        brief_quote = res_data[0].quote_list[1]
+        assert brief_quote.score == 0.9
+
+        anchor_res = client.chat.records.list_by_anchor(chat_id="c-1")
+        ai_item = anchor_res.list[0]
+        assert ai_item.total_quote_list is not None
+        assert getattr(ai_item.total_quote_list[0], "q", None) == "锚点正文"
+        assert ai_item.total_quote_list[0].score == 0.75
+
+    # 普通数据集检索继续保持严格数组契约，并保留 ScoreItem 类名
+    assert ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem.__name__ == (
+        "ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem"
+    )
+    valid_search = DatasetsSearchRes.model_validate(
+        {
+            "list": [
+                {
+                    "id": "d1",
+                    "q": "Q",
+                    "datasetId": "ds-1",
+                    "collectionId": "col-1",
+                    "updateTime": "2026-01-01T00:00:00.000Z",
+                    "sourceName": "doc.md",
+                    "chunkIndex": 0,
+                    "score": [{"type": "embedding", "value": 0.95, "index": 0}],
+                }
+            ],
+            "meta": {"durationMs": 5, "usingSimilarityFilter": True, "usingReRank": False},
+        }
+    )
+    assert valid_search.list[0].score[0].value == 0.95
+    with pytest.raises(ValidationError):
+        DatasetsSearchRes.model_validate(
+            {
+                "list": [
+                    {
+                        "id": "d1",
+                        "q": "Q",
+                        "datasetId": "ds-1",
+                        "collectionId": "col-1",
+                        "updateTime": "2026-01-01T00:00:00.000Z",
+                        "sourceName": "doc.md",
+                        "chunkIndex": 0,
+                        "score": 0.75,
+                    }
+                ],
+                "meta": {"durationMs": 5, "usingSimilarityFilter": True, "usingReRank": False},
+            }
+        )

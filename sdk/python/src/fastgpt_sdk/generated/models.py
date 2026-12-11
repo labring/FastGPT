@@ -1006,14 +1006,14 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseMode
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
-    update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
+    update_time: str | None = Field(default=None, validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
     index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
-    score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] = Field(description="评分列表")
+    score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
@@ -2717,6 +2717,28 @@ class DatasetsSearchReq(FastGPTRequestModel):
     usage_scene: Literal["search", "searchTest"] | None = Field(default=None, validation_alias=AliasChoices("usage_scene", "usageScene"), serialization_alias="usageScene", description="账单用途：search 显示知识库搜索，searchTest 显示搜索测试；不影响检索和权限")
 
 
+class DatasetsSearchResListItem(FastGPTResponseModel):
+    """搜索数据响应项"""
+    q: str = Field(description="问题/主文本")
+    a: str | None = Field(default=None, description="回答/补充文本")
+    image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
+    id: str = Field(description="数据 ID")
+    dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
+    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
+    image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
+    update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
+    source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
+    source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
+    chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
+    index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
+    index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
+    image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
+    score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] = Field(description="评分列表")
+    metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
+    retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
+    synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
+
+
 class DatasetsSearchResMeta(FastGPTResponseModel):
     duration_ms: float = Field(validation_alias=AliasChoices("duration_ms", "durationMs"), serialization_alias="durationMs", description="搜索耗时，毫秒")
     using_similarity_filter: bool = Field(validation_alias=AliasChoices("using_similarity_filter", "usingSimilarityFilter"), serialization_alias="usingSimilarityFilter", description="本次是否实际启用相似度过滤")
@@ -2726,7 +2748,7 @@ class DatasetsSearchResMeta(FastGPTResponseModel):
 
 class DatasetsSearchRes(FastGPTResponseModel):
     """知识库搜索 响应数据（POST /core/dataset/search）"""
-    list: _builtins.list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1] = Field(description="合并排序后的知识库数据块")
+    list: _builtins.list[DatasetsSearchResListItem] = Field(description="合并排序后的知识库数据块")
     meta: DatasetsSearchResMeta
 
 
