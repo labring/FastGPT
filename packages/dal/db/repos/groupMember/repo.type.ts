@@ -13,7 +13,7 @@ export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleWriteSchema>;
 /**
  * 群组成员关系领域读模型契约：
  * - 将 MongoDB `ObjectId` 归一化为小写 24-hex `EntityId`
- * - 历史文档若缺省 `role` 或为 `null`，归约为默认角色 `member`（查询侧按角色筛选时保持空值对称）
+ * - 历史文档若缺省 `role` 或为 `null`，归约为默认角色 `member`（只用于读取，显式角色过滤按存储值匹配）
  */
 export const GroupMemberReadSchema = z.object({
   _id: EntityIdSchema,
@@ -54,7 +54,7 @@ export type GroupMemberRepository = {
     params: { groupId: string; tmbId: string } & DbReadOptions
   ) => Promise<GroupMemberDTO | null>;
 
-  /** 按成员查询所属群组关系列表（支持按角色集合筛选，与默认角色 `member` 保持空值对称）。 */
+  /** 按成员查询所属群组关系列表（支持按角色集合筛选，不包含缺失或为 null 的角色）。 */
   listByTmb: (
     params: {
       tmbId: string;

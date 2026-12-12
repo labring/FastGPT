@@ -169,10 +169,8 @@ export class MongoGroupMemberRepository
       if (uniqueRoles.length === 0) {
         return [];
       }
-      // 读契约将缺失或 null 的 role 归约为 member，筛选包含 member 时同步匹配 null/缺失以保证对称。
-      filter.role = uniqueRoles.includes(GroupMemberRole.member)
-        ? { $in: [...uniqueRoles, null] }
-        : buildEqOrInFilter(uniqueRoles);
+      // 展示默认值不参与显式角色匹配。
+      filter.role = buildEqOrInFilter(uniqueRoles);
     }
 
     const docs = await this.model.find(filter, GROUP_MEMBER_PROJECTION, readOpts).lean();

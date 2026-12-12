@@ -1182,9 +1182,12 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           (await repo.findLatestByAppId({ appId: nonArraySnapshotAppId }))?.referenceSnapshots
         ).toBeUndefined();
 
-        // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
+        // 列表在计数和分页之前排除 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
         const page = await repo.findPageByAppId({ appId });
-        expect(page.total).toBe(6);
+        expect(page.total).toBe(4);
+        const lastPage = await repo.findPageByAppId({ appId, offset: 3, limit: 1 });
+        expect(lastPage.total).toBe(4);
+        expect(lastPage.list).toEqual(page.list.slice(3));
         expect(page.list.map((item) => item._id).sort()).toEqual(
           [
             legacyMissingFieldsId,

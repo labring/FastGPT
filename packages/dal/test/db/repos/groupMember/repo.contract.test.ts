@@ -50,7 +50,7 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
-  it('supports create, findByGroupAndTmb, symmetric role filtering on listByTmb, malformed row skipping, and delete', async () => {
+  it('supports create, findByGroupAndTmb, explicit role filtering on listByTmb, malformed row skipping, and delete', async () => {
     const groupA = createEntityId();
     const groupB = createEntityId();
     const groupC = createEntityId();
@@ -80,7 +80,7 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
       data: { groupId: groupC, tmbId, role: GroupMemberRole.admin }
     });
 
-    // 历史缺失/null role 文档：读出归约为 member，按 role 筛选包含 member 时必须对称命中
+    // 历史缺失/null role 文档：读出归约为 member，显式 role 筛选仍按实际存储值匹配
     await ctx.insertRawRow({
       table: GroupMemberCollectionName,
       row: {
@@ -126,9 +126,7 @@ describe.each(backends)('GroupMemberRepository contract ($name)', (backend) => {
     expect(ownerOnly.map((row) => row.groupId)).toEqual([groupA]);
 
     const memberOnly = await repo.listByTmb({ tmbId, roles: [GroupMemberRole.member] });
-    expect(memberOnly.map((row) => row.groupId).sort()).toEqual(
-      [groupB, groupNullRole, groupMissingRole].sort()
-    );
+    expect(memberOnly.map((row) => row.groupId)).toEqual([groupB]);
 
     expect(await repo.listByTmb({ tmbId, roles: [] })).toEqual([]);
     expect(await repo.listByTmb({ tmbId: 'invalid' })).toEqual([]);
