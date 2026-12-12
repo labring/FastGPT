@@ -17,7 +17,12 @@ import type {
   AppLogSearchType
 } from '@fastgpt/global/core/app/logs/type';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import {
+  NullableDisplayStringSchema,
+  nullishToDefault,
+  omitUndefinedFields,
+  PersistedDateSchema
+} from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 批量删除或按 chatId 分片更新的最大批次大小。 */
@@ -290,62 +295,48 @@ export const ChatHistoryStatusItemReadSchema = z
 export type ChatHistoryStatusItemDTO = z.infer<typeof ChatHistoryStatusItemReadSchema>;
 
 /** 应用日志分页行窄读模型（对旧类型宽容兼容，防 `parseList` 丢弃历史合法行）。 */
-export const ChatAppLogRowReadSchema = z
-  .object({
-    _id: TolerantEntityIdStringSchema,
-    chatId: nullishToDefault(z.string(), ''),
-    title: z.string().nullish(),
-    customTitle: z.string().nullish(),
-    source: ChatSourceReadSchema,
-    sourceName: z.string().nullish(),
-    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
-    updateTime: TolerantRequiredDateSchema,
-    createTime: TolerantOptionalDateSchema,
-    errorCount: z.number().finite().nullish().catch(undefined),
-    outLinkUid: z.string().nullish(),
-    tmbId: NullableEntityIdStringSchema,
-    appVersionId: OptionalStringifiedIdSchema,
-    originIp: z.unknown().optional()
-  })
-  .transform(({ _id, chatId, source, updateTime, ...rest }) => ({
-    _id,
-    chatId,
-    source,
-    updateTime,
-    ...omitUndefinedFields(rest)
-  }));
+const ChatLogFields = z.object({
+  _id: TolerantEntityIdStringSchema,
+  chatId: nullishToDefault(z.string(), ''),
+  title: NullableDisplayStringSchema,
+  customTitle: NullableDisplayStringSchema,
+  source: ChatSourceReadSchema,
+  sourceName: NullableDisplayStringSchema,
+  publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
+  createTime: TolerantOptionalDateSchema,
+  errorCount: z.number().finite().nullish().catch(undefined),
+  outLinkUid: NullableDisplayStringSchema,
+  tmbId: NullableEntityIdStringSchema,
+  appVersionId: OptionalStringifiedIdSchema
+});
+export const ChatAppLogRowReadSchema = ChatLogFields.extend({
+  updateTime: TolerantRequiredDateSchema,
+  originIp: z.unknown().optional()
+}).transform(({ _id, chatId, source, updateTime, ...rest }) => ({
+  _id,
+  chatId,
+  source,
+  updateTime,
+  ...omitUndefinedFields(rest)
+}));
 export type ChatAppLogRowDTO = z.infer<typeof ChatAppLogRowReadSchema>;
 
 /** 应用日志流式导出行窄读模型（`updateTime`/`createTime` 均宽容可空，确保历史行零丢失）。 */
-export const ChatAppLogExportRowReadSchema = z
-  .object({
-    _id: TolerantEntityIdStringSchema,
-    chatId: nullishToDefault(z.string(), ''),
-    title: z.string().nullish(),
-    customTitle: z.string().nullish(),
-    source: ChatSourceReadSchema,
-    sourceName: z.string().nullish(),
-    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
-    updateTime: TolerantOptionalDateSchema,
-    createTime: TolerantOptionalDateSchema,
-    errorCount: z.number().finite().nullish().catch(undefined),
-    outLinkUid: z.string().nullish(),
-    tmbId: NullableEntityIdStringSchema,
-    appVersionId: OptionalStringifiedIdSchema,
-    variables: PlainRecordSchema.nullish().catch(undefined),
-    metadata: z
-      .object({
-        originIp: z.unknown().optional()
-      })
-      .nullish()
-      .catch(undefined)
-  })
-  .transform(({ _id, chatId, source, ...rest }) => ({
-    _id,
-    chatId,
-    source,
-    ...omitUndefinedFields(rest)
-  }));
+export const ChatAppLogExportRowReadSchema = ChatLogFields.extend({
+  updateTime: TolerantOptionalDateSchema,
+  variables: PlainRecordSchema.nullish().catch(undefined),
+  metadata: z
+    .object({
+      originIp: z.unknown().optional()
+    })
+    .nullish()
+    .catch(undefined)
+}).transform(({ _id, chatId, source, ...rest }) => ({
+  _id,
+  chatId,
+  source,
+  ...omitUndefinedFields(rest)
+}));
 export type ChatAppLogExportRowDTO = z.infer<typeof ChatAppLogExportRowReadSchema>;
 
 /** Pro Workflow Builder 任务槽与目标哈希任务窄投影读模型。 */
