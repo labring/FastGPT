@@ -3,8 +3,6 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
-import type { ClientSession } from '../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 
 /**
  * Dataset 级 collection 权限开关读写。
@@ -117,27 +115,18 @@ export const assertDatasetCollectionPermissionEnabled = async ({
 export const assertCollectionPermissionEditable = async ({
   teamId,
   datasetId,
-  tx,
-  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
   tx?: DbSession;
-  session?: ClientSession;
 }): Promise<void> => {
   const datasetRepo = injectRepo(DatasetRepoToken);
-  const activeTx = resolveBridgedDbSession({
-    session,
-    tx,
-    datasource: 'main',
-    operationName: 'assertCollectionPermissionEditable'
-  });
-  const dataset = activeTx
+  const dataset = tx
     ? await datasetRepo.bumpCollectionPermissionVersion({
         datasetId: String(datasetId),
         teamId: String(teamId),
-        tx: activeTx
+        tx
       })
     : await datasetRepo.findApiServerById({
         datasetId: String(datasetId),

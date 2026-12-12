@@ -1,14 +1,15 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import {
-  requirePermissionSession,
+  getResourcePermissionTxScope,
   resourcePermissionService,
   runWithResourcePermissionTx,
-  type RequiredPermissionSession,
+  throwMissingPermissionTx,
   type ResourceTreePermissionSource,
   type WritableResourceTreePermissionSource
 } from './resourcePermissionService';
@@ -36,35 +37,34 @@ export async function syncChildrenPermission(
     collaborators?: CollaboratorItemType[];
     oldParentCollaborators?: CollaboratorItemType[];
     newParentCollaborators?: CollaboratorItemType[];
-  } & ResourceTreePermissionSource &
-    RequiredPermissionSession
+    tx: DbSession;
+  } & ResourceTreePermissionSource
 ) {
   const {
     resource,
     resourceType,
-    session,
     tx,
     collaborators,
     oldParentCollaborators,
     newParentCollaborators
   } = props;
-  const { effectiveTx } = requirePermissionSession({
-    session,
-    tx,
-    operationName: 'syncChildrenPermission'
-  });
+  if (!tx) {
+    throwMissingPermissionTx('syncChildrenPermission');
+  }
+  unwrapNativeDbSession(tx, getResourcePermissionTxScope());
   const oldCollaborators =
     oldParentCollaborators ??
     (await injectRepo(ResourcePermissionRepoToken).findByResource({
       resourceId: resource._id ? String(resource._id) : undefined,
       teamId: String(resource.teamId),
       resourceType,
-      tx: effectiveTx
+      tx
     }));
   const newCollaborators = newParentCollaborators ?? collaborators ?? oldCollaborators;
 
   return resourcePermissionService.syncResourceTreePermissions({
     ...props,
+    tx,
     oldParentCollaborators: oldCollaborators,
     newParentCollaborators: newCollaborators
   });
@@ -80,7 +80,6 @@ export async function syncCollaborators({
   resourceId,
   collaborators,
   oldParentCollaborators,
-  session,
   tx
 }: {
   resourceType: PerResourceTypeEnum;
@@ -88,17 +87,17 @@ export async function syncCollaborators({
   resourceId: string;
   collaborators: CollaboratorItemType[];
   oldParentCollaborators: CollaboratorItemType[];
-} & RequiredPermissionSession) {
-  const { effectiveTx } = requirePermissionSession({
-    session,
-    tx,
-    operationName: 'syncCollaborators'
-  });
+  tx: DbSession;
+}) {
+  if (!tx) {
+    throwMissingPermissionTx('syncCollaborators');
+  }
+  unwrapNativeDbSession(tx, getResourcePermissionTxScope());
   const normalizedTeamId = String(teamId);
   const normalizedResourceId = String(resourceId);
   const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
   return runWithResourcePermissionTx({
-    tx: effectiveTx,
+    tx,
     fn: async (activeTx) => {
       const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
         teamId: normalizedTeamId,
