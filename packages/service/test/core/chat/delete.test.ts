@@ -616,6 +616,23 @@ describe('deleteChatResourcesBySource', () => {
     });
   });
 
+  it('skips unsafe file prefixes for legacy empty chat IDs without skipping valid chats', async () => {
+    const sourceId = '65f000000000000000000015';
+    const uId = '65f000000000000000000002';
+    await deleteChatBatchBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chats: [
+        { chatId: '', uId },
+        { chatId: 'valid', uId }
+      ]
+    });
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledExactlyOnceWith({
+      items: [{ sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'valid', uId }],
+      tx: expect.anything()
+    });
+  });
+
   it('splits large batch chat deletions (>100 chats) into bounded transactions with batch prefix scheduling', async () => {
     const sourceId = '65f000000000000000000015';
     const teamId = '65f000000000000000000001';

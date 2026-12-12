@@ -216,7 +216,7 @@ const ChatItemResponseWriteDataSchema = ChatHistoryItemResSchema.pick({
 /**
  * ChatItemResponse 读路径归一化基准 Schema（读宽写严）：
  * - 历史 App 记录可能缺失 `sourceType` 或显式存为 `null`，读出口统一归约为 `ChatSourceTypeEnum.app`，
- *   并与服务端过滤条件保持完全对称；
+ *   按来源查询、统计、重绑和清理仅认显式 App 或字段缺失，保持与主表和消息表一致；
  * - 历史记录或预览投影中缺失/`null` 的 `data` 归约为 `undefined`，保留与原读取一致语义；
  * - `time` 兼容缺失/`null` 并复用 `PersistedDateSchema` 拒绝字符串等非 Date 脏值；
  * - 领域契约统一使用语义化 `sourceId`（MongoDB 物理集合原位保留历史列名 `appId`）。

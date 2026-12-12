@@ -1,10 +1,8 @@
 import type { FilterQuery, PipelineStage, ProjectionType, Types } from 'mongoose';
 import z from 'zod';
-import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
 import {
   WorkflowBuilderVersionSchema,
@@ -12,6 +10,7 @@ import {
 } from '@fastgpt/global/core/workflow/builder/type';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -174,38 +173,13 @@ export class MongoChatItemRepository
     });
   }
 
-  /**
-   * 构造 source-aware 过滤条件并与基线 `buildChatSourceQuery` 保持 1:1 语义：
-   * - `app` 来源匹配 `'app'` 与缺失 `sourceType` 的历史记录（不匹配显式 `null`），
-   *   顶层保留 `appId` 以优先命中 `{ appId: 1, chatId: 1, ... }` 复合索引；
-   * - 非 `app` 来源精确匹配 `sourceType`，命中 `{ sourceType: 1, appId: 1, chatId: 1, ... }` 复合索引。
-   */
   private buildSourceFilter({
     sourceType,
     sourceId
   }: ChatItemSourceScope): FilterQuery<ChatItemMongoDoc> | null {
-    const validSourceType = ChatSourceTypeSchema.parse(sourceType);
-    const sourceOid = this.tryOid(sourceId);
-    if (sourceOid === null) {
-      return null;
-    }
-
-    if (validSourceType === ChatSourceTypeEnum.app) {
-      return {
-        appId: sourceOid,
-        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
-      };
-    }
-
-    if (requiresExplicitChatSourceType(validSourceType)) {
-      return {
-        sourceType: validSourceType,
-        appId: sourceOid
-      };
-    }
-
-    const exhaustiveCheck: never = validSourceType;
-    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+    const filter = buildChatSourceTypeFilter(sourceType);
+    const appId = this.tryOid(sourceId);
+    return appId === null ? null : { appId, ...filter };
   }
 
   private buildChatScopeFilter({
@@ -428,7 +402,8 @@ export class MongoChatItemRepository
     }
 
     return this.deleteManyByInChunks({
-      values: dedupeNonEmptyStrings(chatIds),
+      // 与主表一致，空数组不删除，历史空串是必须精确匹配的会话键。
+      values: Array.from(new Set(chatIds)),
       chunkSize: CHAT_ITEM_CHUNK_SIZE,
       buildFilter: (chatIdFilter) => ({
         ...sourceFilter,

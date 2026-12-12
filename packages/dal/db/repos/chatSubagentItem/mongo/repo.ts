@@ -1,7 +1,6 @@
 import type { FilterQuery } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import {
   ChatSubagentRunReadSchema,
@@ -117,7 +116,7 @@ export class MongoChatSubagentItemRepository
     }
 
     return this.deleteManyByInChunks({
-      values: dedupeNonEmptyStrings(params.chatIds),
+      values: Array.from(new Set(params.chatIds)),
       buildFilter: (chatIdFilter) => ({
         rootSourceType: params.sourceType,
         rootSourceId: rootSourceOid,

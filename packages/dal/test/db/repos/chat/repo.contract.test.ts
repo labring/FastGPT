@@ -584,6 +584,13 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
+        const candidates = await repo.listExpiredForCleanup({
+          teamId,
+          before: new Date(now.getTime() + 1000)
+        });
+        expect(candidates.map((item) => item.chatId)).toContain('legacy-app-chat');
+        expect(candidates.map((item) => item.chatId)).not.toContain('null-source-chat');
+
         expect(
           (
             await repo.findInitDetailBySourceChatId({
