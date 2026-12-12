@@ -18,6 +18,7 @@
   "MCP_tools_list_with_number": "Araç listesi: {{total}}",
   "MCP_tools_list_too_many_pages": "MCP sunucusu 100 sayfadan fazla araç listesi döndürdü",
   "MCP_tools_list_cursor_cycle": "MCP sunucusunun araç listesi sayfalaması önceki bir sayfaya geri dönüyor",
+  "MCP_tools_list_too_large": "MCP sunucusunun araç listesi çok büyük (10 MB'tan fazla)",
   "MCP_tools_parse_failed": "MCP adresi ayrıştırılamadı",
   "MCP_tools_url": "MCP adresi",
   "MCP_tools_url_is_empty": "MCP adresi boş olamaz",

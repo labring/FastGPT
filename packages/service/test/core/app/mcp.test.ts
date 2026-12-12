@@ -303,6 +303,53 @@ describe('MCPClient', () => {
       expect(client.listTools).toHaveBeenCalledTimes(3);
     });
 
+    it('should stop paging and reject when the tools exceed the size limit', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const bigTool = {
+        name: 'big',
+        description: 'x'.repeat(6 * 1024 * 1024),
+        inputSchema: { type: 'object' }
+      };
+      client.listTools
+        .mockResolvedValueOnce({ tools: [bigTool], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ tools: [bigTool], nextCursor: 'page-3' });
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      await expect(mcpClient.getTools()).rejects.toMatchObject({
+        displayMessage: 'app:MCP_tools_list_too_large'
+      });
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+    });
+
+    it('should keep tool order and cap concurrent schema dereferences', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const page = (from: number) =>
+        Array.from({ length: 20 }, (_, i) => ({
+          name: `t${from + i}`,
+          description: '',
+          inputSchema: { type: 'object', properties: {} }
+        }));
+      client.listTools
+        .mockResolvedValueOnce({ tools: page(0), nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ tools: page(20) });
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockDereference.mockImplementation(async (schema: any) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        inFlight--;
+        return schema;
+      });
+
+      const tools = await mcpClient.getTools();
+
+      expect(tools.map((t) => t.name)).toEqual(Array.from({ length: 40 }, (_, i) => `t${i}`));
+      expect(maxInFlight).toBeLessThanOrEqual(8);
+    });
+
     it('should reject when a later tools/list page is not an array', async () => {
       const mcpClient = new MCPClient(config);
       const client = stubConnection(mcpClient);

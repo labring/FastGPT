@@ -18,6 +18,7 @@
   "MCP_tools_list_with_number": "工具列表: {{total}}",
   "MCP_tools_list_too_many_pages": "MCP 服務返回的工具列表超過 100 頁",
   "MCP_tools_list_cursor_cycle": "MCP 服務的工具列表分頁出現循環",
+  "MCP_tools_list_too_large": "MCP 服務返回的工具列表過大（超過 10 MB）",
   "MCP_tools_parse_failed": "解析 MCP 地址失敗",
   "MCP_tools_url": "MCP 地址",
   "MCP_tools_url_is_empty": "MCP 地址不能為空",

@@ -18,6 +18,7 @@
   "MCP_tools_list_with_number": "Tool list: {{total}}",
   "MCP_tools_list_too_many_pages": "The MCP server returned more than 100 pages of tools",
   "MCP_tools_list_cursor_cycle": "The MCP server's tool list pagination loops back to an earlier page",
+  "MCP_tools_list_too_large": "The MCP server's tool list is too large (over 10 MB)",
   "MCP_tools_parse_failed": "Failed to parse MCP address",
   "MCP_tools_url": "MCP Address",
   "MCP_tools_url_is_empty": "The MCP address cannot be empty",

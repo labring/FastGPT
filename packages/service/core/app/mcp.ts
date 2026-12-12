@@ -23,6 +23,7 @@ import { parseSecretValue } from '@fastgpt/global/common/secret/utils';
 import { isUserConfigError, UserError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
+import pLimit from 'p-limit';
 import { getLogger, LogCategories } from '../../common/logger';
 import { Blob as NodeBlob } from 'node:buffer';
 import dns from 'dns/promises';
@@ -57,6 +58,9 @@ type McpChildToolType = McpToolConfigType & {
 const MCP_SAFE_FETCH_MAX_REDIRECTS = 5;
 // 防止服务端返回无限 nextCursor 时死循环
 const MCP_LIST_TOOLS_MAX_PAGES = 100;
+// 跨页累计的工具数据上限，防止远端返回超大工具清单占满内存
+const MCP_LIST_TOOLS_MAX_BYTES = 10 * 1024 * 1024;
+const MCP_LIST_TOOLS_DEREFERENCE_CONCURRENCY = 8;
 const MCP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MCP_SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 const MCP_NETWORK_ERROR_CODES = new Set([
@@ -934,8 +938,76 @@ export class MCPClient {
     try {
       const client = await this.getConnection();
 
-      const rawTools: Tool[] = [];
+      // 单个工具的 Schema 展开与规范化
+      const toToolConfig = async (tool: Tool): Promise<McpToolConfigType> => {
+        const processedSchema = await (async () => {
+          if (tool.inputSchema) {
+            try {
+              // Deep clone to avoid dereference() mutating the original object
+              const schemaClone = JSON.parse(JSON.stringify(tool.inputSchema));
+              return await $RefParser.dereference(schemaClone, {
+                // 递归 $ref 展开后会形成循环引用对象，接口返回时 res.json 序列化会抛
+                // "Converting circular structure to JSON"；保留为 $ref 指针即可保证结果无环。
+                dereference: {
+                  circular: 'ignore'
+                },
+                resolve: {
+                  // Disable file and HTTP $ref resolution to prevent SSRF
+                  file: false,
+                  http: false
+                }
+              });
+            } catch (error) {
+              logger.error(`Failed to dereference schema for tool "${tool.name}":`, { error });
+              return tool.inputSchema;
+            }
+          }
+        })();
+
+        const inputSchema: McpToolConfigType['inputSchema'] = (() => {
+          if (!processedSchema) {
+            return {
+              type: 'object',
+              properties: {}
+            };
+          }
+          const {
+            properties: rawProperties,
+            required: rawRequired,
+            ...restSchema
+          } = processedSchema;
+          const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
+          if (rawProperties && typeof rawProperties === 'object') {
+            for (const [key, propSchema] of Object.entries(rawProperties)) {
+              if (propSchema && typeof propSchema === 'object') {
+                properties[key] = propSchema;
+              }
+            }
+          }
+          return {
+            type: 'object',
+            ...restSchema,
+            properties,
+            ...(Array.isArray(rawRequired)
+              ? {
+                  required: rawRequired.filter((item): item is string => typeof item === 'string')
+                }
+              : {})
+          };
+        })();
+
+        return {
+          name: tool.name,
+          description: tool.description || '',
+          inputSchema
+        };
+      };
+
+      const tools: McpToolConfigType[] = [];
+      // 逐页展开并限制并发，避免远端一次返回大量工具时同时启动过多 Schema 展开
+      const limit = pLimit(MCP_LIST_TOOLS_DEREFERENCE_CONCURRENCY);
       const seenCursors = new Set<string>();
+      let totalBytes = 0;
       let cursor: string | undefined;
       for (let page = 0; ; page++) {
         if (page >= MCP_LIST_TOOLS_MAX_PAGES) {
@@ -949,7 +1021,15 @@ export class MCPClient {
         if (!Array.isArray(response.tools)) {
           throw new UserError('[MCP Client] Get tools response is not an array');
         }
-        rawTools.push(...response.tools);
+
+        // 跨页累计的工具数据量由远端决定，超限时停止取页并报错，不返回半份清单
+        totalBytes += Buffer.byteLength(JSON.stringify(response.tools));
+        if (totalBytes > MCP_LIST_TOOLS_MAX_BYTES) {
+          throw new UserConfigError(
+            `[MCP Client] tools/list returned more than ${MCP_LIST_TOOLS_MAX_BYTES} bytes of tools`,
+            i18nT('app:MCP_tools_list_too_large')
+          );
+        }
 
         // 服务端返回已经请求过的 cursor（循环）时直接报错，不必请求满 MCP_LIST_TOOLS_MAX_PAGES 页
         if (response.nextCursor !== undefined && seenCursors.has(response.nextCursor)) {
@@ -958,76 +1038,15 @@ export class MCPClient {
             i18nT('app:MCP_tools_list_cursor_cycle')
           );
         }
+
+        tools.push(
+          ...(await Promise.all(response.tools.map((tool) => limit(() => toToolConfig(tool)))))
+        );
+
         if (response.nextCursor !== undefined) seenCursors.add(response.nextCursor);
         cursor = response.nextCursor;
         if (cursor === undefined) break;
       }
-
-      const tools = await Promise.all(
-        rawTools.map(async (tool) => {
-          const processedSchema = await (async () => {
-            if (tool.inputSchema) {
-              try {
-                // Deep clone to avoid dereference() mutating the original object
-                const schemaClone = JSON.parse(JSON.stringify(tool.inputSchema));
-                return await $RefParser.dereference(schemaClone, {
-                  // 递归 $ref 展开后会形成循环引用对象，接口返回时 res.json 序列化会抛
-                  // "Converting circular structure to JSON"；保留为 $ref 指针即可保证结果无环。
-                  dereference: {
-                    circular: 'ignore'
-                  },
-                  resolve: {
-                    // Disable file and HTTP $ref resolution to prevent SSRF
-                    file: false,
-                    http: false
-                  }
-                });
-              } catch (error) {
-                logger.error(`Failed to dereference schema for tool "${tool.name}":`, { error });
-                return tool.inputSchema;
-              }
-            }
-          })();
-
-          const inputSchema: McpToolConfigType['inputSchema'] = (() => {
-            if (!processedSchema) {
-              return {
-                type: 'object',
-                properties: {}
-              };
-            }
-            const {
-              properties: rawProperties,
-              required: rawRequired,
-              ...restSchema
-            } = processedSchema;
-            const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
-            if (rawProperties && typeof rawProperties === 'object') {
-              for (const [key, propSchema] of Object.entries(rawProperties)) {
-                if (propSchema && typeof propSchema === 'object') {
-                  properties[key] = propSchema;
-                }
-              }
-            }
-            return {
-              type: 'object',
-              ...restSchema,
-              properties,
-              ...(Array.isArray(rawRequired)
-                ? {
-                    required: rawRequired.filter((item): item is string => typeof item === 'string')
-                  }
-                : {})
-            };
-          })();
-
-          return {
-            name: tool.name,
-            description: tool.description || '',
-            inputSchema
-          };
-        })
-      );
 
       return tools;
     } catch (error) {

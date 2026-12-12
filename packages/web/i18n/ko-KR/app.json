@@ -18,6 +18,7 @@
   "MCP_tools_list_with_number": "도구 목록: {{total}}",
   "MCP_tools_list_too_many_pages": "MCP 서버가 반환한 도구 목록이 100페이지를 넘습니다",
   "MCP_tools_list_cursor_cycle": "MCP 서버의 도구 목록 페이지가 이전 페이지로 되돌아갑니다",
+  "MCP_tools_list_too_large": "MCP 서버의 도구 목록이 너무 큽니다(10MB 초과)",
   "MCP_tools_parse_failed": "MCP 주소 분석 실패",
   "MCP_tools_url": "MCP 주소",
   "MCP_tools_url_is_empty": "MCP 주소는 비워둘 수 없습니다",
