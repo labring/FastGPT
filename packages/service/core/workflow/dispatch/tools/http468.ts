@@ -403,45 +403,44 @@ export const replaceJsonBodyString = (
    */
   const createQuoteChecker = (source: string) => {
     let cursor = 0;
-    let inQuotes = false;
-    let escaped = false;
+    let quote = '';
+    const lineEnd = /[\r\n\u2028\u2029]/g;
 
-    return (offset: number) => {
+    return (offset: number, matchLength: number) => {
       while (cursor < offset) {
-        const char = source[cursor];
-        if (escaped) {
-          escaped = false;
-        } else if (char === '\\') {
-          escaped = true;
-        } else if (char === '"') {
-          inQuotes = !inQuotes;
+        const char = source[cursor++];
+        if (quote) {
+          if (char === '\\') cursor++;
+          else if (char === quote) quote = '';
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '/' && source[cursor] === '/') {
+          lineEnd.lastIndex = cursor + 1;
+          cursor = lineEnd.exec(source)?.index ?? source.length;
+        } else if (char === '/' && source[cursor] === '*') {
+          const end = source.indexOf('*/', cursor + 1);
+          cursor = end === -1 ? source.length : end + 2;
         }
-        cursor++;
       }
-      return inQuotes;
+      // 占位符名称中的引号不属于模板；注释可能已经跳过这个位置。
+      cursor = Math.max(cursor, offset + matchLength);
+      return quote;
     };
   };
 
-  const valToStr = (val: any, isQuoted = false) => {
+  const valToStr = (val: any, quote: string) => {
     if (val === undefined || val === null) {
-      if (isQuoted) return '';
-      return 'null';
+      return quote ? '' : 'null';
     }
 
-    if (typeof val === 'object') {
-      const jsonStr = JSON.stringify(val);
-      if (isQuoted) {
-        // Only escape quotes for JSON strings inside quotes (backslashes are already properly escaped by JSON.stringify)
-        return jsonStr.replace(/"/g, '\\"');
-      }
-      return jsonStr;
+    if (quote) {
+      const text = typeof val === 'object' ? JSON.stringify(val) : String(val);
+      const escaped = JSON.stringify(text).slice(1, -1);
+      return quote === "'" ? escaped.replace(/'/g, "\\'") : escaped;
     }
+    if (typeof val === 'object') return JSON.stringify(val);
 
     if (typeof val === 'string') {
-      if (isQuoted) {
-        const jsonStr = JSON.stringify(val);
-        return jsonStr.slice(1, -1); // 移除首尾的双引号
-      }
       try {
         JSON.parse(val);
         return val;
@@ -466,6 +465,10 @@ export const replaceJsonBodyString = (
     return selfRefPattern.test(value);
   };
 
+  // 同一变量在引号内外的输出格式不同（转义文本 / 原始 JSON），缓存必须区分引号上下文，
+  // 否则后出现的位置会复用先出现位置的格式，拼出非法 JSON。
+  const getReplacementCacheKey = (variableKey: string, quote: string) => `${quote}:${variableKey}`;
+
   let result = text;
   let currentDepth = depth;
 
@@ -477,20 +480,19 @@ export const replaceJsonBodyString = (
 
     // 1. Replace {{$nodeId.id$}} variables
     const nodeReplacementCache = new Map<string, string | undefined>();
-    const isNodeVariableInQuotes = createQuoteChecker(result);
+    const getNodeQuote = createQuoteChecker(result);
 
     result = result.replace(
       regex1,
       (fullMatch: string, nodeId: string, id: string, offset: number) => {
         const variableKey = `${nodeId}.${id}`;
+        const quote = getNodeQuote(offset, fullMatch.length);
+        const cacheKey = getReplacementCacheKey(variableKey, quote);
 
-        if (nodeReplacementCache.has(variableKey)) {
-          const cachedReplacement = nodeReplacementCache.get(variableKey);
+        if (nodeReplacementCache.has(cacheKey)) {
+          const cachedReplacement = nodeReplacementCache.get(cacheKey);
           return cachedReplacement === undefined ? fullMatch : cachedReplacement;
         }
-
-        // 检查变量是否在引号内
-        const isInQuotes = isNodeVariableInQuotes(offset);
 
         const variableVal = (() => {
           if (nodeId === VARIABLE_NODE_ID) {
@@ -515,12 +517,12 @@ export const replaceJsonBodyString = (
 
         // Check for direct circular reference
         if (hasCircularReference(String(variableVal), variableKey)) {
-          nodeReplacementCache.set(variableKey, undefined);
+          nodeReplacementCache.set(cacheKey, undefined);
           return fullMatch;
         }
 
-        const formatVal = valToStr(variableVal, isInQuotes);
-        nodeReplacementCache.set(variableKey, formatVal);
+        const formatVal = valToStr(variableVal, quote);
+        nodeReplacementCache.set(cacheKey, formatVal);
         if (formatVal !== fullMatch) {
           hasReplacements = true;
         }
@@ -530,11 +532,14 @@ export const replaceJsonBodyString = (
 
     // 2. Replace {{key}} variables
     const variableReplacementCache = new Map<string, string | undefined>();
-    const isVariableInQuotes = createQuoteChecker(result);
+    const getVariableQuote = createQuoteChecker(result);
 
     result = result.replace(regex2, (fullMatch: string, key: string, offset: number) => {
-      if (variableReplacementCache.has(key)) {
-        const cachedReplacement = variableReplacementCache.get(key);
+      const quote = getVariableQuote(offset, fullMatch.length);
+      const cacheKey = getReplacementCacheKey(key, quote);
+
+      if (variableReplacementCache.has(cacheKey)) {
+        const cachedReplacement = variableReplacementCache.get(cacheKey);
         return cachedReplacement === undefined ? fullMatch : cachedReplacement;
       }
 
@@ -542,15 +547,13 @@ export const replaceJsonBodyString = (
 
       // Check for direct circular reference
       if (hasCircularReference(variableVal, key)) {
-        variableReplacementCache.set(key, undefined);
+        variableReplacementCache.set(cacheKey, undefined);
         return fullMatch;
       }
 
-      // 检查变量是否在引号内
-      const isInQuotes = isVariableInQuotes(offset);
-      const formatVal = valToStr(variableVal, isInQuotes);
+      const formatVal = valToStr(variableVal, quote);
 
-      variableReplacementCache.set(key, formatVal);
+      variableReplacementCache.set(cacheKey, formatVal);
       if (formatVal !== fullMatch) {
         hasReplacements = true;
       }
