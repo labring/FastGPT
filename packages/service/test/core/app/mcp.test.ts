@@ -246,6 +246,55 @@ describe('MCPClient', () => {
       await expect(mcpClient.getTools()).rejects.toThrow('Get tools response is not an array');
     });
 
+    it('should follow nextCursor and return tools from every page', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const tool = (name: string) => ({ name, description: '', inputSchema: { type: 'object' } });
+      client.listTools
+        .mockResolvedValueOnce({ tools: [tool('a'), tool('b')], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ tools: [tool('c'), tool('d')], nextCursor: 'page-3' })
+        .mockResolvedValueOnce({ tools: [tool('e')] });
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      const tools = await mcpClient.getTools();
+
+      expect(tools.map((t) => t.name)).toEqual(['a', 'b', 'c', 'd', 'e']);
+      expect(client.listTools.mock.calls.map(([params]) => params)).toEqual([
+        undefined,
+        { cursor: 'page-2' },
+        { cursor: 'page-3' }
+      ]);
+    });
+
+    it('should reject when tools/list never stops returning nextCursor', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      let page = 0;
+      client.listTools.mockImplementation(async () => ({ tools: [], nextCursor: `p${++page}` }));
+
+      await expect(mcpClient.getTools()).rejects.toThrow('tools/list returned more than 100 pages');
+      expect(client.listTools).toHaveBeenCalledTimes(100);
+    });
+
+    it('should reject when tools/list repeats the same nextCursor', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      client.listTools.mockResolvedValue({ tools: [], nextCursor: 'again' });
+
+      await expect(mcpClient.getTools()).rejects.toThrow('returned the same nextCursor twice');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+    });
+
+    it('should reject when a later tools/list page is not an array', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      client.listTools
+        .mockResolvedValueOnce({ tools: [], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ tools: 'not-array' });
+
+      await expect(mcpClient.getTools()).rejects.toThrow('Get tools response is not an array');
+    });
+
     it('preserves configuration errors for the centralized logger', async () => {
       const mcpClient = new MCPClient(config);
       const client = stubConnection(mcpClient);

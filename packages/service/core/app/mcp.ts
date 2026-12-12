@@ -4,7 +4,7 @@ import {
   StreamableHTTPClientTransport,
   StreamableHTTPError
 } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { McpError } from '@modelcontextprotocol/sdk/types.js';
+import { McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
@@ -54,6 +54,8 @@ type McpChildToolType = McpToolConfigType & {
 };
 
 const MCP_SAFE_FETCH_MAX_REDIRECTS = 5;
+// 防止服务端返回无限 nextCursor 时死循环
+const MCP_LIST_TOOLS_MAX_PAGES = 100;
 const MCP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MCP_SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 const MCP_NETWORK_ERROR_CODES = new Set([
@@ -930,14 +932,32 @@ export class MCPClient {
   public async getTools(): Promise<McpToolConfigType[]> {
     try {
       const client = await this.getConnection();
-      const response = await client.listTools();
 
-      if (!Array.isArray(response.tools)) {
-        return Promise.reject(new UserError('[MCP Client] Get tools response is not an array'));
+      const rawTools: Tool[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= MCP_LIST_TOOLS_MAX_PAGES) {
+          throw new UserConfigError(
+            `[MCP Client] tools/list returned more than ${MCP_LIST_TOOLS_MAX_PAGES} pages`
+          );
+        }
+        const response = await client.listTools(cursor ? { cursor } : undefined);
+
+        if (!Array.isArray(response.tools)) {
+          throw new UserError('[MCP Client] Get tools response is not an array');
+        }
+        rawTools.push(...response.tools);
+
+        // 服务端重复返回同一个 cursor 时直接报错，不必请求满 MCP_LIST_TOOLS_MAX_PAGES 页
+        if (response.nextCursor && response.nextCursor === cursor) {
+          throw new UserConfigError('[MCP Client] tools/list returned the same nextCursor twice');
+        }
+        cursor = response.nextCursor;
+        if (!cursor) break;
       }
 
       const tools = await Promise.all(
-        response.tools.map(async (tool) => {
+        rawTools.map(async (tool) => {
           const processedSchema = await (async () => {
             if (tool.inputSchema) {
               try {
