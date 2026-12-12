@@ -427,6 +427,9 @@ const InputTypeConfig = ({
   return (
     <Stack
       flex={1}
+      // 全断点保底 480px：窄屏（< sm）不得退化为 min-width: auto，
+      // 否则右栏被压窄、底部操作按钮不可达；横向溢出由 MyModal 内容区滚动承接。
+      minW={'480px'}
       minH={0}
       overflow={'hidden'}
       borderLeft={'1px solid #F0F1F6'}
@@ -469,8 +472,9 @@ const InputTypeConfig = ({
             h={'auto'}
             bg={'myGray.50'}
             placeholder={t('workflow:field_description_placeholder')}
-            rows={3}
-            minH={'76px'}
+            /* 英文等长描述占位符（140 字符）在 3 行内会溢出被下边框裁切，按 4 行留高。 */
+            rows={4}
+            minH={'96px'}
             {...register('description', {
               required: showDefaultToolParam && defaultToAgentGenerated
             })}
@@ -1297,8 +1301,9 @@ const InputTypeConfig = ({
         )}
       </Grid>
 
+      {/* 按钮宽度用 minW：英文/土耳其语等长文案可随内边距撑开，不再被固定 80px 对称裁切。 */}
       <Flex justify={'flex-end'} mt={4} gap={3} pb={6} pr={8}>
-        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} w={20}>
+        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} minW={20}>
           {t('common:Close')}
         </Button>
         <Button
@@ -1308,7 +1313,7 @@ const InputTypeConfig = ({
             (data) => onSubmitSuccess(filterValidField(data), 'confirm'),
             onSubmitError
           )}
-          w={20}
+          minW={20}
         >
           {t('common:Confirm')}
         </Button>
@@ -1319,7 +1324,7 @@ const InputTypeConfig = ({
               (data) => onSubmitSuccess(filterValidField(data), 'continue'),
               onSubmitError
             )}
-            w={20}
+            minW={20}
           >
             {t('common:Continue_Adding')}
           </Button>

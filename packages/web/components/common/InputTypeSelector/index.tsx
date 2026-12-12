@@ -16,13 +16,18 @@ const InputTypeSelector = ({
 }) => {
   const { t } = useTranslation();
   return (
-    <Flex flexDirection={'column'} gap={4}>
+    // 类型面板固定占用 496px（含 p={8} 共 560px），不参与横向收缩：
+    // 左栏一旦被压缩，三列选项卡片会互相重叠；宽度不足时由弹窗内容区横向滚动承接。
+    // 纵向超出部分在本面板内滚动。
+    <Flex flexDirection={'column'} gap={4} w={'496px'} minH={0} overflowY={'auto'}>
       {inputTypeList.map((group, groupIndex) => {
         return (
           <Box
             key={groupIndex}
             display={'grid'}
-            gridTemplateColumns={'repeat(3, 1fr)'}
+            // minmax(0, 1fr) 允许列宽收缩到文案最小内容宽度以下，
+            // 否则等宽 1fr 列仍按最长单词撑宽整栏。
+            gridTemplateColumns={'repeat(3, minmax(0, 1fr))'}
             gap={4}
             mt={3}
           >
@@ -57,9 +62,15 @@ const InputTypeSelector = ({
                     name={item.icon as any}
                     w={'20px'}
                     mr={1.5}
+                    flexShrink={0}
                     color={isSelected ? 'primary.600' : 'myGray.400'}
                   />
-                  <Box as="span" color={isSelected ? 'myGray.900' : 'inherit'} whiteSpace="nowrap">
+                  <Box
+                    as="span"
+                    minW={0}
+                    wordBreak={'break-word'}
+                    color={isSelected ? 'myGray.900' : 'inherit'}
+                  >
                     {t(item.label)}
                   </Box>
                   {item.description && <QuestionTip label={t(item.description)} ml={1} />}
