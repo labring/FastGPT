@@ -5,7 +5,8 @@ import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import {
   deleteDatasetDataVector,
-  insertDatasetDataVector
+  insertDatasetDataVector,
+  refreshDatasetDataVectorCreateTime
 } from '@fastgpt/service/common/vectorDB/controller';
 import { pushCollectionUpdateJob } from '@fastgpt/service/core/dataset/collection/mq';
 import type {
@@ -14,6 +15,7 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { countPromptTokens } from '@fastgpt/service/common/string/tiktoken';
 import { text2Chunks } from '@fastgpt/service/worker/function';
@@ -29,6 +31,7 @@ import { isDatasetDataSystemIndexType } from '@fastgpt/global/core/dataset/data/
 import { minChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import { serviceEnv } from '@fastgpt/service/env';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 export type DatasetDataIndexDraft = Omit<DatasetDataIndexItemType, 'dataId'> & {
   dataId?: string;
@@ -697,6 +700,20 @@ export class DatasetDataIndexOperation {
     });
   }
 
+  /** 提交结果未知时保留可能已被引用的新向量。补偿失败不覆盖原始写入错误。 */
+  async discardUncommittedVectors(
+    error: unknown,
+    target: { teamId: string; datasetId: string; idList: string[] }
+  ) {
+    if (!target.idList.length || isDbTransactionOutcomeUnknownError(error)) return;
+    await this.deleteVectors(target).catch((cleanupError) => {
+      getLogger(LogCategories.MODULE.DATASET.EMBEDDING).error(
+        'Failed to clean up uncommitted vectors',
+        { ...target, error: cleanupError }
+      );
+    });
+  }
+
   /**
    * 创建或更新一条人工维护的数据索引。
    *
@@ -775,6 +792,12 @@ export class DatasetDataIndexOperation {
         })
       : undefined;
 
+    // 与批量重建保持一致，提交应答丢失时新旧向量都可进入按实际引用检查的巡检窗口。
+    if (targetIndex)
+      await refreshDatasetDataVectorCreateTime({
+        teamId: sourceData.teamId,
+        idList: [targetIndex.dataId]
+      });
     let newIndex: DatasetDataIndexItemType | undefined;
     let tokens = 0;
     try {
@@ -826,17 +849,19 @@ export class DatasetDataIndexOperation {
                 updateTime: now,
                 tx
               });
-          if (synonymContext && modifiedCount !== 1) {
+          if (modifiedCount !== 1) {
             throw new Error('数据已变化，请重试索引更新');
           }
 
           if (targetIndex) {
-            // 先把 Mongo 索引替换成新的向量 id，再删除旧向量，避免检索指向不存在的向量记录。
-            await this.deleteVectors({
-              teamId: sourceData.teamId,
-              datasetId: sourceData.datasetId,
-              idList: [targetIndex.dataId]
-            });
+            // 回滚时 Mongo 仍引用旧向量，只有成功提交的替换才可清理它。
+            tx.afterCommit(() =>
+              this.deleteVectors({
+                teamId: sourceData.teamId,
+                datasetId: sourceData.datasetId,
+                idList: [targetIndex.dataId]
+              })
+            );
           }
         },
         {
@@ -846,11 +871,11 @@ export class DatasetDataIndexOperation {
       );
     } catch (error) {
       if (newIndex) {
-        await this.deleteVectors({
+        await this.discardUncommittedVectors(error, {
           teamId: sourceData.teamId,
           datasetId: sourceData.datasetId,
           idList: [newIndex.dataId]
-        }).catch(() => {});
+        });
       }
       throw error;
     }
@@ -887,18 +912,21 @@ export class DatasetDataIndexOperation {
 
     await runInTransaction(
       async (tx) => {
-        await injectRepo(DatasetDataRepoToken).removeCustomIndex({
+        const removed = await injectRepo(DatasetDataRepoToken).removeCustomIndex({
           id: String(data.id),
           vectorId: indexDataId,
           updateTime: new Date(),
           tx
         });
 
-        await this.deleteVectors({
-          teamId: data.teamId,
-          datasetId: data.datasetId,
-          idList: [indexDataId]
-        });
+        if (!removed) return;
+        tx.afterCommit(() =>
+          this.deleteVectors({
+            teamId: data.teamId,
+            datasetId: data.datasetId,
+            idList: [indexDataId]
+          })
+        );
       },
       { repos: [DatasetDataRepoToken], timeoutScope: 'commit' }
     );

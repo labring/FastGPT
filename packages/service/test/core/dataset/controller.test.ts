@@ -30,6 +30,7 @@ import {
 } from '@test/utils/datasetDataFixture';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
+import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 
 const { executeS3DeleteJob } = await vi.importActual<
@@ -104,6 +105,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
     indexStatus: DatasetDataIndexStageEnum.index
   });
   const datasets = [{ _id: datasetId, teamId }];
+  mockVectorDelete.mockClear();
   const failure = new Error('Dataset delete failed after cleaning its contents');
 
   await expect(
@@ -119,7 +121,13 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   expect(await datasetQaTrainingService.exists({ id: qa._id })).toBe(true);
   expect(await findDatasetDataDocById(chunk._id)).toBeTruthy();
 
+  expect(mockVectorDelete).not.toHaveBeenCalled();
   await runInTransaction((tx) => delDatasetRelevantData({ datasets, tx }));
+  expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith({
+    teamId,
+    datasetIds: [datasetId],
+    collectionIds: [collection._id]
+  });
 
   expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: collection._id })).toBe(
     false
@@ -128,13 +136,42 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   expect(await findDatasetDataDocById(chunk._id)).toBeNull();
 });
 
+it('rolls back collection images without dispatching vector deletion', async () => {
+  const { collection, scope } = await createDatasetCollectionFixture();
+  const data = await insertDatasetDataDoc({ ...scope, q: 'retain on rollback' });
+  const images = connectionMongo.connection.collection('images');
+  const image = await images.insertOne({
+    teamId: new Types.ObjectId(scope.teamId),
+    metadata: { relatedId: scope.collectionId },
+    binary: Buffer.from('image')
+  });
+  mockVectorDelete.mockClear();
+  await expect(
+    runInTransaction(async (tx) => {
+      await delCollection({
+        tx,
+        delImg: true,
+        delFile: false,
+        collections: [{ ...collection, metadata: { relatedImgId: scope.collectionId } }]
+      });
+      throw new Error('intentional collection rollback');
+    })
+  ).rejects.toThrow('intentional collection rollback');
+  expect(await images.countDocuments({ _id: image.insertedId })).toBe(1);
+  expect(await findDatasetDataDocById(data._id)).toBeTruthy();
+  expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: scope.collectionId })).toBe(
+    true
+  );
+  expect(mockVectorDelete).not.toHaveBeenCalled();
+});
+
 describe('delDatasetRelevantData synonym retention', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
   });
 
   afterAll(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: originalDatasetSynonymEnabled });
   });
 
   // 网站知识库改分块设置是「数据重建」而不是删除知识库：清理完旧分块后，

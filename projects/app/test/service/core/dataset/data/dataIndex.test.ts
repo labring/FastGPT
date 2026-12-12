@@ -207,7 +207,7 @@ const createData = async (
 
 describe('DatasetDataIndexOperation', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     getTestInstanceConfig().feature.multipleDataToBase64 = true;
     resetVectorMocks();
     mockGetVectors.mockClear();
@@ -227,7 +227,82 @@ describe('DatasetDataIndexOperation', () => {
 
   afterEach(() => {
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: originalDatasetSynonymEnabled });
+  });
+
+  it.each(['commitUnknown', 'aborted'])(
+    'keeps the referenced vector after a manual replacement %s',
+    async (kind) => {
+      const { getDbRuntime } = await import('@fastgpt/dal/db/runtime');
+      const { DbTransactionOutcomeUnknownError } = await import('@fastgpt/dal/db/errors');
+      const { data, dataItem } = await createData();
+      const runtime = getDbRuntime('mongo');
+      const inner = runtime.getTransactionRunner();
+      const failure =
+        kind === 'commitUnknown'
+          ? new DbTransactionOutcomeUnknownError()
+          : new Error('intentional rollback');
+      const intercept = vi
+        .spyOn(runtime, 'getTransactionRunner')
+        .mockReturnValueOnce(async (args) => {
+          if (kind === 'commitUnknown') {
+            await inner(args);
+            throw failure;
+          }
+          return inner({
+            ...args,
+            execute: async (handle) => {
+              await args.execute(handle);
+              throw failure;
+            }
+          });
+        });
+      try {
+        await expect(
+          updateDatasetDataIndex({
+            data: dataItem,
+            indexDataId: 'custom_old',
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'updated',
+            model: embeddingModel
+          })
+        ).rejects.toBe(failure);
+        const row = await findDatasetDataDocById(data._id);
+        const pointsTo = row?.indexes[0]?.dataId;
+        expect(pointsTo).toBe(kind === 'commitUnknown' ? 'id_1' : 'custom_old');
+        if (kind === 'commitUnknown') expect(mockVectorDelete).not.toHaveBeenCalled();
+        else {
+          expect(mockVectorDelete).toHaveBeenCalledTimes(1);
+          expect(mockVectorDelete).toHaveBeenCalledWith(
+            expect.objectContaining({ idList: ['id_1'] })
+          );
+        }
+      } finally {
+        intercept.mockRestore();
+      }
+    }
+  );
+
+  it('does not compensate a committed replacement when old vector cleanup fails', async () => {
+    const { data, dataItem } = await createData();
+    const cleanup = vi
+      .spyOn(DatasetDataIndexOperation.prototype, 'deleteVectors')
+      .mockRejectedValueOnce(new Error('cleanup unavailable'));
+    try {
+      await updateDatasetDataIndex({
+        data: dataItem,
+        indexDataId: 'custom_old',
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'updated',
+        model: embeddingModel
+      });
+      expect((await findDatasetDataDocById(data._id))?.indexes[0]?.dataId).toBe('id_1');
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ idList: ['custom_old'] })
+      );
+    } finally {
+      cleanup.mockRestore();
+    }
   });
 
   describe('getSystemIndexes', () => {
@@ -504,7 +579,8 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'manual', dataId: 'manual_1' },
           { type: DatasetDataIndexTypeEnum.custom, text: 'manual', dataId: 'manual_2' },
           { type: DatasetDataIndexTypeEnum.custom, text: 'question', dataId: 'same_as_default' },
-          { text: 123 as any }
+          // @ts-expect-error 验证旧索引的非字符串文本在运行时仍按原逻辑规范化。
+          { type: DatasetDataIndexTypeEnum.custom, text: 123 }
         ]
       });
 
