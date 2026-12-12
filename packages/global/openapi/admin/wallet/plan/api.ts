@@ -1,14 +1,23 @@
+import { strictEnum } from '../../../../common/zod/enum';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { BoolSchema, IntSchema, NumSchema, optionalEmptyToUndefined } from '../../../../common/zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
+import {
+  StandardSubLevelReadSchema,
+  SubscriptionTypeSchema
+} from '../../../../support/wallet/sub/type';
 import { SubTypeEnum, StandardSubLevelEnum } from '../../../../support/wallet/sub/constants';
+
+const StandardSubLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
+  reason: '管理端新增和编辑必须指定可签发的套餐等级'
+});
 
 export const PlanItemSchema = z.object({
   id: ObjectIdSchema.meta({ description: '订阅ID' }),
   teamId: ObjectIdSchema.meta({ description: '团队ID' }),
-  type: z.enum(SubTypeEnum).meta({ description: '套餐类型' }),
-  level: z.enum(StandardSubLevelEnum).optional().meta({ description: '套餐等级' }),
+  type: SubscriptionTypeSchema.meta({ description: '套餐类型' }),
+  level: StandardSubLevelReadSchema.optional().meta({ description: '套餐等级' }),
   totalPoints: z.number().optional().meta({ description: '总积分' }),
   surplusPoints: z.number().optional().meta({ description: '剩余积分' }),
   extraDatasetSize: z.number().meta({ description: '额外知识库容量' }),
@@ -71,7 +80,7 @@ const AddPlansBaseSchema = z.object({
 export const AddPlansBodySchema = z.discriminatedUnion('type', [
   AddPlansBaseSchema.extend({
     type: z.literal(SubTypeEnum.standard).meta({ description: '标准套餐' }),
-    level: z.enum(StandardSubLevelEnum).meta({ description: '套餐等级' }),
+    level: StandardSubLevelWriteSchema.meta({ description: '套餐等级' }),
     totalPoints: IntSchema.optional().meta({ description: '总积分，非负整数', example: 5000 }),
     surplusPoints: NumSchema.optional().meta({ description: '剩余积分' })
   }),
@@ -98,7 +107,7 @@ const UpdatePlanBaseSchema = z.object({
 export const UpdatePlanBodySchema = z.discriminatedUnion('type', [
   UpdatePlanBaseSchema.extend({
     type: z.literal(SubTypeEnum.standard).meta({ description: '标准套餐' }),
-    level: z.enum(StandardSubLevelEnum).meta({ description: '套餐等级' }),
+    level: StandardSubLevelWriteSchema.meta({ description: '套餐等级' }),
     totalPoints: IntSchema.optional().meta({ description: '总积分，非负整数', example: 5000 }),
     surplusPoints: NumSchema.optional().meta({ description: '剩余积分' }),
     maxTeamMember: optionalEmptyToUndefined(NumSchema).meta({ description: '最大团队成员数' }),

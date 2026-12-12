@@ -25,7 +25,11 @@ import { addMonths, addDays } from 'date-fns';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { getRuntimeStandardPlanConfig } from '@fastgpt/global/support/wallet/sub/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  getRuntimeStandardPlanConfig,
+  getStandardPlanConfigLevel
+} from '@fastgpt/global/support/wallet/sub/utils';
 import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 
 const logger = getLogger(LogCategories.MODULE.WALLET.SUB);
@@ -72,15 +76,19 @@ export const getStandardPlanConfig = (level: `${StandardSubLevelEnum}`) => {
   });
 };
 
+/** 未知套餐排在已知付费和免费之间，避免旧免费记录覆盖真实权益。清理任务与权益解析共用此顺序。 */
+export const getStandardPlanWeight = (level: TeamSubscriptionDTO['currentSubLevel']) => {
+  if (!level) return 0;
+  if (level === UNKNOWN_ENUM_VALUE) return standardSubLevelMap.free.weight + 0.5;
+  return standardSubLevelMap[level].weight;
+};
+
 export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLevel'>>(
   plans: T[]
-): T[] => {
-  return plans.sort(
-    (a, b) =>
-      (b.currentSubLevel ? standardSubLevelMap[b.currentSubLevel].weight : 0) -
-      (a.currentSubLevel ? standardSubLevelMap[a.currentSubLevel].weight : 0)
+): T[] =>
+  plans.sort(
+    (a, b) => getStandardPlanWeight(b.currentSubLevel) - getStandardPlanWeight(a.currentSubLevel)
   );
-};
 
 /**
  * 将标准套餐的历史数据库记录与当前静态配置合并为完整的客户端格式。
@@ -88,7 +96,7 @@ export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLe
  * 团队级品牌权益由调用方基于全部订阅统一解析，不在单条记录的格式转换中判断。
  */
 export const buildStandardPlan = (
-  standard: TeamSubPlanRecord & { currentSubLevel: StandardSubLevelEnum },
+  standard: TeamSubPlanRecord & { currentSubLevel: TeamSubSchemaType['currentSubLevel'] },
   standardConstants: TeamStandardSubPlanItemType
 ): Omit<ResolvedTeamPlanStandardType, 'canHideShareBrand'> => ({
   // 历史标准套餐记录的 startTime / expiredTime 在 Mongo 中可能为 null 或缺失；原样透传不在读路径伪造时间。
@@ -148,7 +156,7 @@ export const getPlansCanHideShareBrand = ({
     !!plan &&
     (plan.canHideShareBrandOverride ??
       (plan.currentSubLevel
-        ? standardPlans?.[plan.currentSubLevel]?.canHideShareBrand
+        ? standardPlans?.[getStandardPlanConfigLevel(plan.currentSubLevel)]?.canHideShareBrand
         : undefined)) === true
   );
 };
@@ -264,7 +272,7 @@ type TeamStandPlanReadPreference = TeamSubscriptionReadPreference;
 /**
  * 统一解析团队标准套餐记录与生效配置（供 getTeamStandPlan / getTeamPlanStatus / getTeamFileUploadLimits 共用）。
  * 按套餐等级权重取最高优先级记录；仅当标准订阅记录与对应等级配置同时存在时，标准套餐整体生效，
- * 若等级配置已被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
+ * 未知等级的缺省权益继承免费配置。已知等级配置被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
  */
 export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   plans,

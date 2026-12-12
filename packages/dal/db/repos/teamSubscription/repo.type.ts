@@ -8,6 +8,7 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelReadSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -37,7 +38,7 @@ export const TeamSubscriptionModeSchema = strictEnum(
 
 export type TeamSubscriptionStandardLevel = `${StandardSubLevelEnum}`;
 export const TeamSubscriptionStandardLevelSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '标准套餐等级直接参与权益权重排序、计费扣减与唯一约束，不可静默降级'
+  reason: '按等级精确查询、删除和更新时必须拒绝未知等级'
 });
 const TeamSubscriptionStandardLevelWriteSchema = strictEnum(
   Object.values(StandardSubLevelEnum) as [
@@ -82,8 +83,8 @@ const PersistedSubscriptionNumberSchema = z
   })
   .transform((val) => (val === 0 ? 0 : val));
 
-/** 旧套餐可存十进制字符串天数。仅在保留期读边界恢复，空串、布尔和非整数不能被强转为 0。 */
-const RetentionValueReadSchema = z.preprocess(
+/** 旧套餐的配额允许十进制整数字符串。仅在读侧转换，不将空串或布尔值强转为 0，账务字段仍严格校验。 */
+const QuotaValueReadSchema = z.preprocess(
   (value) =>
     typeof value === 'string' && /^\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value))
       ? Number(value)
@@ -106,26 +107,26 @@ const TeamSubscriptionBaseReadSchema = z.object({
 
   currentMode: optionalFallbackEnum(SubModeEnum),
   nextMode: optionalFallbackEnum(SubModeEnum),
-  currentSubLevel: optionalNullToUndefined(TeamSubscriptionStandardLevelSchema),
-  nextSubLevel: optionalFallbackEnum(StandardSubLevelEnum),
+  currentSubLevel: optionalNullToUndefined(StandardSubLevelReadSchema),
+  nextSubLevel: optionalNullToUndefined(StandardSubLevelReadSchema),
 
   // 13 个数值配额覆盖字段需保留显式清空（BSON null）与原本缺失（undefined）的区分，
   // 保证管理端直查/聚合与团队套餐列表序列化结果 1:1 一致。
-  maxTeamMember: PersistedSubscriptionNumberSchema.nullish(),
-  maxApp: PersistedSubscriptionNumberSchema.nullish(),
-  maxDataset: PersistedSubscriptionNumberSchema.nullish(),
+  maxTeamMember: QuotaValueReadSchema.nullish(),
+  maxApp: QuotaValueReadSchema.nullish(),
+  maxDataset: QuotaValueReadSchema.nullish(),
 
-  requestsPerMinute: PersistedSubscriptionNumberSchema.nullish(),
-  chatHistoryStoreDuration: RetentionValueReadSchema.nullish(),
-  maxDatasetSize: PersistedSubscriptionNumberSchema.nullish(),
-  websiteSyncPerDataset: PersistedSubscriptionNumberSchema.nullish(),
-  appRegistrationCount: PersistedSubscriptionNumberSchema.nullish(),
-  auditLogStoreDuration: RetentionValueReadSchema.nullish(),
-  ticketResponseTime: PersistedSubscriptionNumberSchema.nullish(),
-  customDomain: PersistedSubscriptionNumberSchema.nullish(),
+  requestsPerMinute: QuotaValueReadSchema.nullish(),
+  chatHistoryStoreDuration: QuotaValueReadSchema.nullish(),
+  maxDatasetSize: QuotaValueReadSchema.nullish(),
+  websiteSyncPerDataset: QuotaValueReadSchema.nullish(),
+  appRegistrationCount: QuotaValueReadSchema.nullish(),
+  auditLogStoreDuration: QuotaValueReadSchema.nullish(),
+  ticketResponseTime: QuotaValueReadSchema.nullish(),
+  customDomain: QuotaValueReadSchema.nullish(),
 
-  maxUploadFileSize: PersistedSubscriptionNumberSchema.nullish(),
-  maxUploadFileCount: PersistedSubscriptionNumberSchema.nullish(),
+  maxUploadFileSize: QuotaValueReadSchema.nullish(),
+  maxUploadFileCount: QuotaValueReadSchema.nullish(),
 
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
@@ -203,29 +204,24 @@ export const TeamSubscriptionFreeExpireReadSchema = TeamSubscriptionBaseReadSche
 });
 export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeExpireReadSchema>;
 
-const CleanupDurationSchema = RetentionValueReadSchema.pipe(z.int().nonnegative()).nullish();
+const CleanupDurationSchema = QuotaValueReadSchema.pipe(z.int().nonnegative()).nullish();
 
-/** 记录级保留期优先。只有缺省时才依赖套餐等级，无法判定的行必须显式交给清理任务隔离。 */
+// 未知等级允许继承免费版天数。仅显式损坏的时长需要隔离，防止误用较短的保留期。
 export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
-  teamId: true
+  teamId: true,
+  currentSubLevel: true
 })
-  .extend({
-    currentSubLevel: z.unknown(),
-    duration: z.unknown()
-  })
+  .extend({ duration: z.unknown() })
   .transform(({ _id, teamId, currentSubLevel, duration }) => {
-    const level = TeamSubscriptionBaseReadSchema.shape.currentSubLevel.safeParse(currentSubLevel);
     const days = CleanupDurationSchema.safeParse(duration);
-    const invalidRetention =
-      !days.success || ((days.data === undefined || days.data === null) && !level.success);
     return {
       _id,
       teamId,
       ...omitUndefinedFields({
-        currentSubLevel: level.data,
+        currentSubLevel,
         duration: days.data ?? undefined,
-        invalidRetention: invalidRetention || undefined
+        invalidRetention: days.success ? undefined : true
       })
     };
   });

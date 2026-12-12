@@ -42,6 +42,7 @@ import {
   getStandardPlansConfig,
   getStandardPlanConfig,
   sortStandPlans,
+  resolveTeamStandardPlan,
   initTeamFreePlan,
   getTeamStandPlan,
   getTeamPlanStatus,
@@ -274,6 +275,40 @@ describe('getStandardPlansConfig', () => {
     (getTestInstanceConfig().commercial as any).subPlans = {};
     const result = getStandardPlansConfig();
     expect(result).toBeUndefined();
+  });
+});
+
+describe('unknown standard subscription', () => {
+  it('inherits only missing entitlements without changing live configuration or redefining the level', () => {
+    const standardPlans = {
+      free: { ...baseConstants, name: 'Free', enableSandbox: true, canHideShareBrand: true },
+      basic: baseConstants
+    };
+    const original = structuredClone(standardPlans);
+    const plan = {
+      ...baseStandard,
+      currentSubLevel: 'unknown' as const,
+      nextSubLevel: 'unknown' as const,
+      maxTeamMember: 0,
+      maxApp: null,
+      enableSandbox: false,
+      expiredTime: new Date('2099-01-01')
+    };
+    const free = { ...baseStandard, currentSubLevel: StandardSubLevelEnum.free };
+    const { resolvedStandard } = resolveTeamStandardPlan({ plans: [free, plan], standardPlans });
+    expect(resolvedStandard).toMatchObject({
+      currentSubLevel: 'unknown',
+      nextSubLevel: 'unknown',
+      totalPoints: 1000,
+      surplusPoints: 500,
+      maxTeamMember: 0,
+      maxAppAmount: 50,
+      canHideShareBrand: true,
+      enableSandbox: false
+    });
+    expect(resolvedStandard?.name).not.toBe('Free');
+    expect(standardPlans).toEqual(original);
+    expect(sortStandPlans([plan, free, baseStandard])).toEqual([baseStandard, plan, free]);
   });
 });
 

@@ -647,7 +647,7 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       });
       expect(infinityDoc).not.toHaveProperty('currentMode');
       expect(infinityDoc).not.toHaveProperty('nextMode');
-      expect(infinityDoc).not.toHaveProperty('nextSubLevel');
+      expect(infinityDoc?.nextSubLevel).toBe('unknown');
       expect(Object.hasOwn(infinityDoc!, 'maxTeamMember')).toBe(true);
       expect(Object.hasOwn(infinityDoc!, 'maxApp')).toBe(false);
       expect(infinityDoc).not.toHaveProperty('canHideShareBrandOverride');
@@ -667,6 +667,32 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(page.list.map((r) => r._id).sort()).toEqual(
         [legacyInfinityId.toHexString(), legacyDecimalId.toHexString()].sort()
       );
+
+      const futureTeamId = createEntityId();
+      const futurePlan = {
+        teamId: futureTeamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: 'future-tier',
+        startTime,
+        expiredTime: future
+      };
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          ...futurePlan,
+          teamId: new Types.ObjectId(futureTeamId),
+          maxApp: '0',
+          maxDataset: '12'
+        }
+      });
+      expect(await repo.listByTeam({ teamId: futureTeamId })).toMatchObject([
+        { currentSubLevel: 'unknown', maxApp: 0, maxDataset: 12 }
+      ]);
+      expect(CreateTeamSubscriptionWriteSchema.safeParse(futurePlan).success).toBe(false);
+      expect(
+        CreateTeamSubscriptionWriteSchema.safeParse({ ...futurePlan, currentSubLevel: 'unknown' })
+          .success
+      ).toBe(false);
 
       // 5. 存量缺省 currentSubLevel 但携带自定义保留天数的标准订阅，保留期窄投影不得丢行
       const missingLevelTeamId = createEntityId();
