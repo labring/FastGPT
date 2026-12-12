@@ -363,12 +363,12 @@ export const getTeamStandPlan = async ({
   };
 };
 
-// 获取团队所有套餐内容
-export const getTeamPlanStatus = async ({
+/** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
+const readTeamPlanSnapshot = async ({
   teamId
 }: {
   teamId: string;
-}): Promise<TeamPlanStatusType> => {
+}): Promise<{ status: TeamPlanStatusType; cacheable: boolean }> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
@@ -379,8 +379,9 @@ export const getTeamPlanStatus = async ({
   });
 
   /* Get all standardPlans and active standardPlan */
+  const now = Date.now();
   const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =
-    resolveTeamStandardPlan({ plans, standardPlans });
+    resolveTeamStandardPlan({ plans, standardPlans, now });
 
   const extraDatasetSize = plans.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize);
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
@@ -395,7 +396,7 @@ export const getTeamPlanStatus = async ({
   ) {
     logger.info('Initializing free standard plan', { teamId });
     await initTeamFreePlan({ teamId });
-    return getTeamPlanStatus({ teamId });
+    return readTeamPlanSnapshot({ teamId });
   }
 
   const totalPoints = standardPlans
@@ -428,26 +429,36 @@ export const getTeamPlanStatus = async ({
         );
 
   // Redis 只承担积分读取加速，刷新失败或变慢都不应阻塞套餐主流程。
-  // 未知套餐没有到期清理事件，不能让旧额度跨过生效区间继续命中缓存。
-  if (
-    totalPoints === null ||
-    surplusPoints === null ||
-    standardPlan?.currentSubLevel === UNKNOWN_ENUM_VALUE
-  ) {
+  // 未知套餐开始与到期均无写事件。只要还可能生效，就不能缓存当前免费版或历史权益。
+  const cacheable = !plans.some(
+    (plan) =>
+      plan.type === SubTypeEnum.standard &&
+      plan.currentSubLevel === UNKNOWN_ENUM_VALUE &&
+      plan.expiredTime &&
+      plan.expiredTime.getTime() > now
+  );
+  if (totalPoints === null || surplusPoints === null || !cacheable) {
     void teamPointCache.clear(teamId);
   } else {
     void teamPointCache.set({ teamId, totalPoints, surplusPoints });
   }
 
   return {
-    [SubTypeEnum.standard]: resolvedStandard,
+    cacheable,
+    status: {
+      [SubTypeEnum.standard]: resolvedStandard,
+      totalPoints,
+      usedPoints:
+        totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
 
-    totalPoints,
-    usedPoints: totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
-
-    datasetMaxSize: totalDatasetSize
+      datasetMaxSize: totalDatasetSize
+    }
   };
 };
+
+/** 获取团队当前生效的套餐与合并后的资源额度。 */
+export const getTeamPlanStatus = async (params: { teamId: string }): Promise<TeamPlanStatusType> =>
+  (await readTeamPlanSnapshot(params)).status;
 
 /* ===== Buffer controller ===== */
 export const teamPoint = {
@@ -501,7 +512,7 @@ export const teamQPM = {
     }
 
     // 2. Computed
-    const teamPlanStatus = await getTeamPlanStatus({ teamId });
+    const { status: teamPlanStatus, cacheable } = await readTeamPlanSnapshot({ teamId });
     const limit = teamPlanStatus[SubTypeEnum.standard]?.requestsPerMinute;
 
     if (!limit) {
@@ -509,7 +520,7 @@ export const teamQPM = {
     }
 
     // 3. Set cache
-    if (teamPlanStatus.standard?.currentSubLevel !== UNKNOWN_ENUM_VALUE) {
+    if (cacheable) {
       await teamQPM.setCachedTeamQPMLimit(teamId, limit);
     }
 
