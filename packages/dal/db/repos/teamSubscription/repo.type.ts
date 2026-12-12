@@ -8,6 +8,7 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelReadSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -37,7 +38,7 @@ export const TeamSubscriptionModeSchema = strictEnum(
 
 export type TeamSubscriptionStandardLevel = `${StandardSubLevelEnum}`;
 export const TeamSubscriptionStandardLevelSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '标准套餐等级直接参与权益权重排序、计费扣减与唯一约束，不可静默降级'
+  reason: '按等级精确查询、删除和更新时必须拒绝未知等级'
 });
 const TeamSubscriptionStandardLevelWriteSchema = strictEnum(
   Object.values(StandardSubLevelEnum) as [
@@ -82,6 +83,15 @@ const PersistedSubscriptionNumberSchema = z
   })
   .transform((val) => (val === 0 ? 0 : val));
 
+/** 旧套餐的配额允许十进制整数字符串。仅在读侧转换，不将空串或布尔值强转为 0，账务字段仍严格校验。 */
+const QuotaValueReadSchema = z.preprocess(
+  (value) =>
+    typeof value === 'string' && /^\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value))
+      ? Number(value)
+      : value,
+  PersistedSubscriptionNumberSchema
+);
+
 /** 写路径数值契约：拒绝 `NaN` 与非有限数值（`Infinity`），允许小数（兼容历史积分余额与管理后台输入）。 */
 const FiniteWriteNumberSchema = z.number().finite();
 
@@ -97,26 +107,26 @@ const TeamSubscriptionBaseReadSchema = z.object({
 
   currentMode: optionalFallbackEnum(SubModeEnum),
   nextMode: optionalFallbackEnum(SubModeEnum),
-  currentSubLevel: optionalNullToUndefined(TeamSubscriptionStandardLevelSchema),
-  nextSubLevel: optionalFallbackEnum(StandardSubLevelEnum),
+  currentSubLevel: optionalNullToUndefined(StandardSubLevelReadSchema),
+  nextSubLevel: optionalNullToUndefined(StandardSubLevelReadSchema),
 
   // 13 个数值配额覆盖字段需保留显式清空（BSON null）与原本缺失（undefined）的区分，
   // 保证管理端直查/聚合与团队套餐列表序列化结果 1:1 一致。
-  maxTeamMember: PersistedSubscriptionNumberSchema.nullish(),
-  maxApp: PersistedSubscriptionNumberSchema.nullish(),
-  maxDataset: PersistedSubscriptionNumberSchema.nullish(),
+  maxTeamMember: QuotaValueReadSchema.nullish(),
+  maxApp: QuotaValueReadSchema.nullish(),
+  maxDataset: QuotaValueReadSchema.nullish(),
 
-  requestsPerMinute: PersistedSubscriptionNumberSchema.nullish(),
-  chatHistoryStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
-  maxDatasetSize: PersistedSubscriptionNumberSchema.nullish(),
-  websiteSyncPerDataset: PersistedSubscriptionNumberSchema.nullish(),
-  appRegistrationCount: PersistedSubscriptionNumberSchema.nullish(),
-  auditLogStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
-  ticketResponseTime: PersistedSubscriptionNumberSchema.nullish(),
-  customDomain: PersistedSubscriptionNumberSchema.nullish(),
+  requestsPerMinute: QuotaValueReadSchema.nullish(),
+  chatHistoryStoreDuration: QuotaValueReadSchema.nullish(),
+  maxDatasetSize: QuotaValueReadSchema.nullish(),
+  websiteSyncPerDataset: QuotaValueReadSchema.nullish(),
+  appRegistrationCount: QuotaValueReadSchema.nullish(),
+  auditLogStoreDuration: QuotaValueReadSchema.nullish(),
+  ticketResponseTime: QuotaValueReadSchema.nullish(),
+  customDomain: QuotaValueReadSchema.nullish(),
 
-  maxUploadFileSize: PersistedSubscriptionNumberSchema.nullish(),
-  maxUploadFileCount: PersistedSubscriptionNumberSchema.nullish(),
+  maxUploadFileSize: QuotaValueReadSchema.nullish(),
+  maxUploadFileCount: QuotaValueReadSchema.nullish(),
 
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
@@ -194,21 +204,30 @@ export const TeamSubscriptionFreeExpireReadSchema = TeamSubscriptionBaseReadSche
 });
 export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeExpireReadSchema>;
 
-/** 审计日志/对话历史保留期清理窄投影读契约（接纳缺省 `currentSubLevel`，保留记录级自定义天数）。 */
-export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionBaseReadSchema.pick({
+const CleanupDurationSchema = QuotaValueReadSchema.pipe(z.int().nonnegative()).nullish();
+
+/** 当前套餐选择只读等级和日期，其他配额损坏不能阻塞记账。 */
+export const TeamSubscriptionCandidateReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
   teamId: true,
-  currentSubLevel: true
-})
-  .extend({
-    duration: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
-  })
-  .transform(({ _id, teamId, ...optionalFields }) => ({
-    _id,
-    teamId,
-    ...omitUndefinedFields(optionalFields)
-  }));
-export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetentionReadSchema>;
+  type: true,
+  currentSubLevel: true,
+  startTime: true,
+  expiredTime: true
+});
+
+/** 清理遇到损坏的日期或天数时必须保留团队标识，不能丢行后按免费版删除，也不能中断整批。 */
+export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionCandidateReadSchema.extend({
+  duration: CleanupDurationSchema.transform((value) => value ?? undefined)
+}).or(
+  TeamSubscriptionCandidateReadSchema.pick({ _id: true, teamId: true, type: true }).transform(
+    (identity) => ({ ...identity, invalidRetention: true })
+  )
+);
+export type TeamSubscriptionCandidateDTO = z.infer<typeof TeamSubscriptionCandidateReadSchema> & {
+  duration?: number;
+  invalidRetention?: boolean;
+};
 
 /**
  * 团队订阅可写共享字段单一事实源（创建与局部更新共用）：
@@ -283,6 +302,7 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionDTO | null>;
 
+  /** 权益计算与套餐重排使用完整集合，解析失败时不得返回部分记录。 */
   listByTeam: (
     params: {
       teamId: string;
@@ -319,13 +339,13 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionDTO[]>;
 
-  listStartedStandardRetentionByTeams: (
+  /** 返回标准套餐的窄投影，保留空日期，由权益层判断是否生效。 */
+  listStandardPlanCandidates: (
     params: {
       teamIds: readonly string[];
-      startedAtOrBefore: Date;
-      durationField: TeamSubscriptionRetentionField;
+      durationField?: TeamSubscriptionRetentionField;
     } & DbReadOptions
-  ) => Promise<TeamSubscriptionRetentionDTO[]>;
+  ) => Promise<TeamSubscriptionCandidateDTO[]>;
 
   listExpiringSoon: (
     params: {
@@ -366,21 +386,23 @@ export type TeamSubscriptionRepository = {
   ) => Promise<boolean>;
 
   /**
-   * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的套餐积分（`standard` 或 `extraPoints`）。
+   * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的指定标准套餐或额外积分包。
    * 命中并完成更新返回 `true`，无满足条件套餐返回 `false`。
    */
   incrementEarliestAvailablePoints: (
     params: {
       teamId: string;
+      /** 空集合只允许命中额外积分包。 */
+      standardPlanIds: readonly string[];
       delta: number;
     } & DbWriteOptions
   ) => Promise<boolean>;
 
-  /** 按团队与标准套餐等级原子累加/扣减剩余积分（用于无可用余额时回退扣减免费版）。 */
+  /** 按团队与标准订阅 ID 原子记账，不能按等级猜测未知套餐的实际存储值。 */
   incrementStandardPlanPoints: (
     params: {
       teamId: string;
-      level: TeamSubscriptionStandardLevel;
+      id: string;
       delta: number;
     } & DbWriteOptions
   ) => Promise<boolean>;

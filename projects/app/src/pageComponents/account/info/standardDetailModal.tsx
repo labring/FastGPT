@@ -1,3 +1,7 @@
+import {
+  getStandardPlanLabel,
+  getStandardPlanConfigLevel
+} from '@fastgpt/global/support/wallet/sub/utils';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo } from 'react';
 import { ModalBody, Table, Thead, Tbody, Tr, Th, Td, HStack, Box, Flex } from '@chakra-ui/react';
@@ -6,11 +10,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useLoading } from '@fastgpt/web/hooks/useLoading';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getTeamPlans } from '@/web/support/user/team/api';
-import {
-  subTypeMap,
-  standardSubLevelMap,
-  SubTypeEnum
-} from '@fastgpt/global/support/wallet/sub/constants';
+import { subTypeMap, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -22,25 +22,34 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
   const { t } = useSafeTranslation();
   const { Loading } = useLoading();
   const { subPlans } = useSystemStore();
-  const { userInfo } = useUserStore();
+  const { userInfo, teamPlanStatus } = useUserStore();
   const isWecomTeam = !!userInfo?.team.isWecomTeam;
   const { data: teamPlans = [], loading: isLoading } = useRequest(
     () =>
       getTeamPlans().then((res) => {
+        const now = Date.now();
+        const current =
+          res.find((plan) => plan._id === teamPlanStatus?.standard?._id) ??
+          res.find(
+            (plan) =>
+              plan.type === SubTypeEnum.standard &&
+              plan.expiredTime &&
+              new Date(plan.expiredTime).getTime() > now &&
+              (!plan.startTime || new Date(plan.startTime).getTime() <= now)
+          );
         return [
           ...res.filter((plan) => plan.type === SubTypeEnum.standard),
           ...res.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize),
           ...res.filter((plan) => plan.type === SubTypeEnum.extraPoints)
-        ].map((item, index) => {
+        ].map((item): typeof item & { status?: packageStatus } => {
           return {
             ...item,
-            status:
-              new Date(item.expiredTime).getTime() < new Date().getTime()
+            status: !item.expiredTime
+              ? undefined
+              : new Date(item.expiredTime).getTime() <= now
                 ? 'expired'
-                : item.type === SubTypeEnum.standard
-                  ? index === 0
-                    ? 'active'
-                    : 'inactive'
+                : item.type === SubTypeEnum.standard && item !== current
+                  ? 'inactive'
                   : 'active'
           };
         });
@@ -78,6 +87,7 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                   type,
                   currentSubLevel,
                   currentExtraDatasetSize,
+                  maxDatasetSize,
                   surplusPoints = 0,
                   totalPoints = 0,
                   startTime,
@@ -85,9 +95,10 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                   status
                 }) => {
                   const standardPlan = currentSubLevel
-                    ? subPlans?.standard?.[currentSubLevel]
+                    ? subPlans?.standard?.[getStandardPlanConfigLevel(currentSubLevel)]
                     : undefined;
-                  const datasetSize = standardPlan?.maxDatasetSize || currentExtraDatasetSize;
+                  const datasetSize =
+                    maxDatasetSize ?? standardPlan?.maxDatasetSize ?? currentExtraDatasetSize;
 
                   return (
                     <Tr key={_id} fontWeight={500} fontSize={'mini'} color={'myGray.900'}>
@@ -106,9 +117,9 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                           <Flex align={'center'} color={'myGray.900'}>
                             {t(subTypeMap[type]?.label)}
                             {currentSubLevel &&
-                              `(${subPlans?.standard?.[currentSubLevel]?.name || t(standardSubLevelMap[currentSubLevel]?.label)})`}
+                              `(${t(getStandardPlanLabel(currentSubLevel, subPlans?.standard))})`}
                           </Flex>
-                          <StatusTag status={status as packageStatus} />
+                          {status && <StatusTag status={status} />}
                         </Flex>
                       </Td>
                       <Td>{datasetSize ? `${datasetSize + t('account_info:group')}` : '-'}</Td>
@@ -117,8 +128,10 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                           ? `${Math.round(totalPoints - surplusPoints)} / ${totalPoints} ${t('account_info:ai_points_calculation_standard')}`
                           : '-'}
                       </Td>
-                      <Td color={'myGray.600'}>{formatTime2YMDHM(startTime)}</Td>
-                      <Td color={'myGray.600'}>{formatTime2YMDHM(expiredTime)}</Td>
+                      <Td color={'myGray.600'}>{startTime ? formatTime2YMDHM(startTime) : '-'}</Td>
+                      <Td color={'myGray.600'}>
+                        {expiredTime ? formatTime2YMDHM(expiredTime) : '-'}
+                      </Td>
                     </Tr>
                   );
                 }

@@ -424,6 +424,20 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBe(false);
 
+        // 无租约的 evaluating 也可能仍在旧 Worker 中执行。首次发现只设置一次宽限期，不消耗重试。
+        const legacyFilter = { _id: new Types.ObjectId(legacyCrashId) };
+        const waiting = await Promise.all([
+          repo.claimNextRunnableItem({ evalId }),
+          repo.claimNextRunnableItem({ evalId })
+        ]);
+        expect(waiting.map((result) => result.status)).toEqual(['leased', 'leased']);
+        const legacy = await model.collection.findOne(legacyFilter);
+        expect(legacy?.claimToken).toBeUndefined();
+        expect(legacy?.claimExpiredAt).toBeInstanceOf(Date);
+        expect(legacy?.retry).toBe(2);
+        await model.collection.updateOne(legacyFilter, {
+          $set: { claimExpiredAt: new Date(0) }
+        });
         const recoveredLegacy = await repo.claimNextRunnableItem({ evalId });
         expect(recoveredLegacy.status).toBe('claimed');
         if (recoveredLegacy.status !== 'claimed') {
@@ -454,7 +468,7 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterError?.retry).toBe(1);
         expect(afterError?.errorMessage).toBe(injectionMessage);
 
-        // release 了 claimExpiredAt 与 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
+        // 本轮租约立即到期且移除 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
         expect(
           await repo.completeItem({
             id: recoveredLegacy.item._id,

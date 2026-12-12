@@ -4,6 +4,7 @@ import {
   GetTeamPlanStatusQuerySchema,
   GetTeamPlanStatusApiResponseSchema,
   GetTeamPlansResponseSchema,
+  GetTeamPlansQuerySchema,
   GetTeamListQuerySchema,
   GetTeamListResponseSchema,
   SearchMembersOrgsGroupsQuerySchema,
@@ -210,6 +211,7 @@ export const TeamPath: OpenAPIPath = {
     get: {
       summary: '获取团队套餐列表',
       description: '获取当前团队的全部订阅套餐记录，按过期时间升序返回',
+      requestParams: { query: GetTeamPlansQuerySchema },
       tags: [DevApiTagsMap.teamSubscription],
       responses: {
         200: {

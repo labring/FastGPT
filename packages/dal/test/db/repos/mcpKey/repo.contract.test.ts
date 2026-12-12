@@ -251,7 +251,7 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
           { appId: appId2, appName: undefined, toolName: 'tool_two', description: 'desc two' }
         ]);
 
-        // 核对底层 Mongo BSON 类型：ObjectId、无 __v、子文档无多余 _id
+        // 核对底层 Mongo BSON 类型：ObjectId、无 __v、保留工具子文档 _id，领域输出不暴露该字段
         const rawDoc = await model.collection.findOne({ _id: new Types.ObjectId(created1._id) });
         expect(rawDoc).not.toBeNull();
         if (rawDoc === null) {
@@ -267,7 +267,8 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
           throw new Error('Expected first raw app subdocument to exist');
         }
         expect(rawFirstApp.appId).toBeInstanceOf(Types.ObjectId);
-        expect(Object.hasOwn(rawFirstApp, '_id')).toBe(false);
+        expect(rawFirstApp).toHaveProperty('_id', expect.any(Types.ObjectId));
+        expect(created1.apps[0]).not.toHaveProperty('_id');
 
         const created2 = await repo.create({
           data: {

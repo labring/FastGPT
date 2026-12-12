@@ -629,14 +629,29 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
         chatId: 'legacy-chat',
         chatItemDataIds: ['ai-legacy']
       });
-      expect(readRows.map((row) => row.data?.id)).toEqual(['legacy-node-1', 'legacy-node-2']);
+      expect(readRows.map((row) => row.data?.id)).toEqual(['legacy-node-1']);
 
       const pointsMap = await repo.sumPointsByChatIds({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatIds: ['legacy-chat']
       });
-      expect(pointsMap.get('legacy-chat')).toBe(4);
+      expect(pointsMap.get('legacy-chat')).toBe(2.5);
+      expect(
+        await repo.rebindChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          oldChatId: 'legacy-chat',
+          newChatId: 'rebound-chat'
+        })
+      ).toBe(1);
+      expect(
+        await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['legacy-chat', 'rebound-chat']
+        })
+      ).toBe(1);
 
       // 新写旧读：校验物理 BSON 字段与类型完全零漂移（无多余顶层派生列）
       const newRowId = createEntityId();
@@ -1153,12 +1168,12 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
       const getDeleteCallOptions = (callIndex: number): unknown =>
         (deleteManySpy.mock.calls[callIndex] as unknown[] | undefined)?.[1];
       try {
-        // 1. chatIds 为空或全空串时严格 no-op，不发起底层删除
+        // 1. chatIds 为空数组时严格 no-op，不发起底层删除
         expect(
           await repo.deleteBySource({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
-            chatIds: ['', ''],
+            chatIds: [],
             timeoutMs: 15_000
           })
         ).toBe(0);
@@ -1233,7 +1248,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         await backend.teardown();
       });
 
-      it('isolates sources (including legacy app missing/null sourceType), preserves _id order, and projects preview vs full cleanly', async () => {
+      it('isolates sources (legacy app matches missing but not null sourceType), preserves _id order, and projects preview vs full cleanly', async () => {
         const repo = injectRepo(ChatItemResponseRepoToken);
         const teamId = createEntityId();
         const sharedSourceId = createEntityId();
@@ -1297,7 +1312,7 @@ describe('ChatItemResponseRepository contract suite', () => {
           ]
         });
 
-        // 历史缺失 sourceType 与显式 null 均归属 app，绝不串入 skillEdit / workflowBuilder / chatAgentHelper。
+        // 历史缺失 sourceType 归属 app，显式 null 不属于任何来源。
         await ctx.insertRawRow({
           table: ChatItemResponseCollectionName,
           row: {
@@ -1334,8 +1349,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         expect(fullAppRows.map((row) => row.data?.id)).toEqual([
           'resp-1',
           'resp-2',
-          'legacy-missing-source',
-          'legacy-null-source'
+          'legacy-missing-source'
         ]);
         expect(fullAppRows[0].data?.historyPreview).toBeDefined();
         expect(fullAppRows[0].data?.toolRes?.result).toBe('heavy tool output');
@@ -1349,8 +1363,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         });
         expect(previewAppRows.map((row) => row.data?.id)).toEqual([
           'resp-1',
-          'legacy-missing-source',
-          'legacy-null-source'
+          'legacy-missing-source'
         ]);
         expect(previewAppRows[0].data).not.toHaveProperty('nodeId');
         expect(previewAppRows[0].data).not.toHaveProperty('historyPreview');
@@ -1440,7 +1453,7 @@ describe('ChatItemResponseRepository contract suite', () => {
           row: {
             _id: new Types.ObjectId(createEntityId()),
             teamId: new Types.ObjectId(teamId),
-            sourceType: null,
+            sourceType: ChatSourceTypeEnum.app,
             appId: new Types.ObjectId(appId),
             chatId: 'chat-points',
             chatItemDataId: 'ai-legacy',

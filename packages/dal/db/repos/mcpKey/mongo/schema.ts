@@ -20,28 +20,23 @@ export type McpKeyMongoDoc = {
   apps?: McpKeyAppMongoDoc[] | null;
 };
 
-const McpKeyAppMongoSchema = new Schema(
-  {
-    appId: {
-      type: Schema.Types.ObjectId,
-      required: true
-    },
-    appName: {
-      type: String
-    },
-    toolName: {
-      type: String,
-      required: true
-    },
-    description: {
-      type: String,
-      required: true
-    }
+const McpKeyAppMongoSchema = new Schema({
+  appId: {
+    type: Schema.Types.ObjectId,
+    required: true
   },
-  {
-    _id: false
+  appName: {
+    type: String
+  },
+  toolName: {
+    type: String,
+    required: true
+  },
+  description: {
+    type: String,
+    required: true
   }
-);
+});
 
 const McpKeyMongoSchema = new Schema(
   {

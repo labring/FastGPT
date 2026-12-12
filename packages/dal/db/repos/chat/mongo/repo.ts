@@ -1,6 +1,5 @@
 import type { FilterQuery, ProjectionType } from 'mongoose';
 import z from 'zod';
-import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -11,9 +10,9 @@ import {
 } from '@fastgpt/global/core/app/logs/type';
 import { isUnselectedLogUserFilter } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import {
@@ -179,38 +178,13 @@ export class MongoChatRepository
     });
   }
 
-  /**
-   * 构造 source-aware 过滤条件并与基线 `buildChatSourceQuery` 保持 1:1 语义：
-   * - `app` 来源匹配 `'app'` 与缺失 `sourceType` 的历史记录（不匹配显式 `null`），
-   *   顶层保留 `appId` 以优先命中 `{ appId: 1, ... }` 复合索引；
-   * - 非 `app` 来源精确匹配 `sourceType`，命中 `{ sourceType: 1, appId: 1, chatId: 1 }` 唯一索引。
-   */
   private buildSourceFilter({
     sourceType,
     sourceId
   }: ChatSourceScope): FilterQuery<ChatMongoDoc> | null {
-    const validSourceType = ChatSourceTypeSchema.parse(sourceType);
-    const sourceOid = this.tryOid(sourceId);
-    if (sourceOid === null) {
-      return null;
-    }
-
-    if (validSourceType === ChatSourceTypeEnum.app) {
-      return {
-        appId: sourceOid,
-        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
-      };
-    }
-
-    if (requiresExplicitChatSourceType(validSourceType)) {
-      return {
-        sourceType: validSourceType,
-        appId: sourceOid
-      };
-    }
-
-    const exhaustiveCheck: never = validSourceType;
-    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+    const filter = buildChatSourceTypeFilter(sourceType);
+    const appId = this.tryOid(sourceId);
+    return appId === null ? null : { appId, ...filter };
   }
 
   private mergeFilterWithOr(
@@ -370,7 +344,7 @@ export class MongoChatRepository
     }
 
     const conditions: FilterQuery<ChatMongoDoc>[] = [
-      { $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }] }
+      buildChatSourceTypeFilter(ChatSourceTypeEnum.app)
     ];
 
     if (filter.sources !== undefined) {
@@ -1751,7 +1725,12 @@ export class MongoChatRepository
       .find(
         {
           teamId: teamOid,
-          updateTime: { $lt: parsedBefore }
+          updateTime: { $lt: parsedBefore },
+          // 在 limit 前排除没有可删除来源的会话，否则会反复扫描同一批，甚至误删同 ID 的 App 子表。
+          $or: [
+            { sourceType: { $exists: false } },
+            { sourceType: { $in: Object.values(ChatSourceTypeEnum) } }
+          ]
         },
         {
           _id: 0,

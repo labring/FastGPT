@@ -1279,6 +1279,7 @@
   "support.wallet.subscription.standardSubLevel.enterprise_desc": "For small and midsize organizations building production Dataset Apps",
   "support.wallet.subscription.standardSubLevel.experience": "Experience",
   "support.wallet.subscription.standardSubLevel.experience_desc": "Unlock the full functionality of {{systemName}}",
+  "support.wallet.subscription.standardSubLevel.unknown": "Unknown plan",
   "support.wallet.subscription.standardSubLevel.free": "Free",
   "support.wallet.subscription.standardSubLevel.free desc": "Try the core features for free. Dataset content is cleared after 30 days without a sign-in.",
   "support.wallet.subscription.standardSubLevel.team": "Team",

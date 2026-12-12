@@ -228,7 +228,8 @@ export async function deleteChatBatchBySource({
       uId: string;
     }> = [];
     for (const item of batchChats) {
-      if (!item.uId) continue;
+      // 历史空串只允许 Mongo 精确删除，不能构造用户级前缀或使整批 Outbox 校验失败。
+      if (!item.uId || item.chatId === '') continue;
       const dedupeKey = `${item.chatId}:${item.uId}`;
       if (seenFileKeys.has(dedupeKey)) continue;
       seenFileKeys.add(dedupeKey);

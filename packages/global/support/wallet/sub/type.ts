@@ -1,3 +1,4 @@
+import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 import { StandardSubLevelEnum, SubModeEnum, SubTypeEnum } from './constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
@@ -176,21 +177,34 @@ export const SubPlanSchema = z.object({
 });
 export type SubPlanType = z.infer<typeof SubPlanSchema>;
 
-/**
- * TeamSub Schema in DB.
- * Configs are optional
- */
+// 仅供持久化记录和响应读取。配置、购买、续期与写入仍只接受已知等级。
+export const StandardSubLevelReadSchema = fallbackEnum(StandardSubLevelEnum);
+export type StandardSubLevelReadType = z.infer<typeof StandardSubLevelReadSchema>;
+
+// v4.18.1 的账号页和购买页直接索引已知套餐映射。支持 unknown 的新页面显式声明。
+export const PlanLevelFormatSchema = z.literal('extended').optional().meta({
+  description: '传入 extended 支持显示未知等级，省略时仅在响应中以免费等级兼容旧页面'
+});
+export type PlanLevelFormat = z.infer<typeof PlanLevelFormatSchema>;
+
+export const SubscriptionTypeSchema = strictEnum(SubTypeEnum, {
+  reason: '套餐类型决定标准套餐和额外资源的权益计算分支'
+});
+const SubscriptionModeSchema = strictEnum(SubModeEnum, {
+  reason: '计费周期决定续期时长和价格，不能推断未知周期'
+});
+
 export const TeamSubSchema = z.object({
   _id: ObjectIdSchema,
   teamId: ObjectIdSchema,
-  type: z.enum(SubTypeEnum),
-  startTime: z.date(),
-  expiredTime: z.date(),
+  type: SubscriptionTypeSchema,
+  startTime: z.date().nullish(),
+  expiredTime: z.date().nullish(),
 
-  currentMode: z.enum(SubModeEnum).optional(),
-  nextMode: z.enum(SubModeEnum).optional(),
-  currentSubLevel: z.enum(StandardSubLevelEnum),
-  nextSubLevel: z.enum(StandardSubLevelEnum).optional(),
+  currentMode: SubscriptionModeSchema.optional(),
+  nextMode: SubscriptionModeSchema.optional(),
+  currentSubLevel: StandardSubLevelReadSchema,
+  nextSubLevel: StandardSubLevelReadSchema.optional(),
 
   maxTeamMember: z.int().nullish(),
   maxApp: z.int().nullish(),
@@ -235,9 +249,9 @@ export const TeamPlanStandardSchema = z.object({
     pointPrice: true,
     price: true
   }).shape,
-  currentMode: z.enum(SubModeEnum),
-  nextMode: z.enum(SubModeEnum),
-  nextSubLevel: z.enum(StandardSubLevelEnum),
+  currentMode: SubscriptionModeSchema,
+  nextMode: SubscriptionModeSchema,
+  nextSubLevel: StandardSubLevelReadSchema,
   totalPoints: z.number().nullable(),
   surplusPoints: z.number().nullable(),
   currentExtraDatasetSize: z.int(),

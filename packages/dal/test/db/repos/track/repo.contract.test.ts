@@ -406,7 +406,7 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
         expect(Object.hasOwn(rawDoc!, 'eventId')).toBe(false);
         expect(Object.hasOwn(rawDoc!, '__v')).toBe(false);
 
-        // minimize: false 保留显式写入的空对象 data: {}
+        // 历史空对象落库省略，读取仍返回 {}
         const emptyDataTrack = await repo.create({
           data: {
             event: TrackEnum.dailyUserActive,
@@ -418,7 +418,7 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
         const emptyDataRaw = await model.collection.findOne({
           _id: new Types.ObjectId(emptyDataTrack._id)
         });
-        expect(emptyDataRaw?.data).toEqual({});
+        expect(emptyDataRaw).not.toHaveProperty('data');
 
         // rootkey 场景下空串 teamId/tmbId 兼容写入
         const rootKeyTrack = await repo.create({

@@ -42,6 +42,7 @@ import {
   getStandardPlansConfig,
   getStandardPlanConfig,
   sortStandPlans,
+  resolveTeamStandardPlan,
   initTeamFreePlan,
   getTeamStandPlan,
   getTeamPlanStatus,
@@ -274,6 +275,103 @@ describe('getStandardPlansConfig', () => {
     (getTestInstanceConfig().commercial as any).subPlans = {};
     const result = getStandardPlansConfig();
     expect(result).toBeUndefined();
+  });
+});
+
+describe('unknown standard subscription', () => {
+  it('only grants unknown entitlements during their active period without removing history', async () => {
+    const now = new Date('2030-01-01').getTime();
+    const legacy = {
+      ...baseStandard,
+      currentSubLevel: 'unknown' as const,
+      startTime: new Date(now),
+      expiredTime: new Date(now + 1000),
+      maxApp: 99,
+      canHideShareBrandOverride: true
+    };
+    const free = {
+      ...baseStandard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      expiredTime: new Date('2099-01-01'),
+      maxApp: 1,
+      totalPoints: 100,
+      surplusPoints: 80
+    };
+    const standardPlans = { free: baseConstants };
+    const plans = [legacy, free];
+    const resolve = (time: number) => resolveTeamStandardPlan({ plans, standardPlans, now: time });
+    expect(resolve(now - 1).standardPlan).toBe(free);
+    expect(resolve(now).standardPlan).toBe(legacy);
+    expect(resolve(now + 1000).standardPlan).toBe(free);
+    expect(getPlansCanHideShareBrand({ plans, standardPlans, now: now - 1 })).toBe(false);
+    expect(plans).toEqual([legacy, free]);
+
+    getTestInstanceConfig().commercial.subPlans = { standard: standardPlans };
+    teamSubRepoOverrides.listByTeam = vi
+      .fn()
+      .mockResolvedValue([
+        { ...legacy, startTime: new Date('1999-01-01'), expiredTime: new Date('2000-01-01') },
+        free
+      ]);
+    expect(await getTeamPlanStatus({ teamId: mockTeamId })).toMatchObject({
+      standard: { currentSubLevel: 'free', maxAppAmount: 1 },
+      totalPoints: 100,
+      usedPoints: 20
+    });
+  });
+
+  it('does not cache an unknown plan balance or QPM beyond its expiry', async () => {
+    getTestInstanceConfig().commercial.subPlans = { standard: { free: baseConstants } };
+    teamSubRepoOverrides.listByTeam = vi.fn().mockResolvedValue([
+      {
+        ...baseStandard,
+        currentSubLevel: 'unknown',
+        requestsPerMinute: 77,
+        expiredTime: new Date('2099-01-01')
+      }
+    ]);
+    const points = vi.spyOn(redisCacheAdapter, 'setPair');
+    const qpm = vi.spyOn(teamQPM, 'setCachedTeamQPMLimit');
+    try {
+      expect(await teamQPM.getTeamQPMLimit(mockTeamId)).toBe(77);
+      expect(points).not.toHaveBeenCalled();
+      expect(qpm).not.toHaveBeenCalled();
+    } finally {
+      points.mockRestore();
+      qpm.mockRestore();
+    }
+  });
+
+  it('inherits only missing entitlements without changing live configuration or redefining the level', () => {
+    const standardPlans = {
+      free: { ...baseConstants, name: 'Free', enableSandbox: true, canHideShareBrand: true },
+      basic: baseConstants
+    };
+    const original = structuredClone(standardPlans);
+    const plan = {
+      ...baseStandard,
+      currentSubLevel: 'unknown' as const,
+      nextSubLevel: 'unknown' as const,
+      maxTeamMember: 0,
+      maxApp: null,
+      enableSandbox: false,
+      expiredTime: new Date('2099-01-01')
+    };
+    const free = { ...baseStandard, currentSubLevel: StandardSubLevelEnum.free };
+    const { resolvedStandard } = resolveTeamStandardPlan({ plans: [free, plan], standardPlans });
+    expect(resolvedStandard).toMatchObject({
+      currentSubLevel: 'unknown',
+      nextSubLevel: 'unknown',
+      totalPoints: 1000,
+      surplusPoints: 500,
+      maxTeamMember: 0,
+      maxAppAmount: 50,
+      canHideShareBrand: true,
+      enableSandbox: false
+    });
+    expect(resolvedStandard?.name).not.toBe('Free');
+    expect(standardPlans).toEqual(original);
+    expect(sortStandPlans([plan, free, baseStandard])).toEqual([baseStandard, plan, free]);
   });
 });
 

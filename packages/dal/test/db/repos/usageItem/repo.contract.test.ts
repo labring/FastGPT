@@ -782,8 +782,8 @@ describe('UsageItemRepository contract suite', () => {
             });
 
             const rawUpdated = await mongoModel.findById(originalRowId).lean();
-            expect(rawUpdated?.modelId, testCase.label).toBe(testCase.expectedModelId);
-            expect(typeof rawUpdated?.modelId, testCase.label).toBe('string');
+            // 读侧归一化与存储格式独立，累加不可重写历史模型标识。
+            expect(rawUpdated?.modelId, testCase.label).toEqual(testCase.storedModelId);
           }
 
           // Upsert 缺失行时，大写 24-hex 必须以规范小写落盘且不得漏写 modelId

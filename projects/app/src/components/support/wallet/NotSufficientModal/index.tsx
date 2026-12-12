@@ -1,3 +1,4 @@
+import { getStandardPlanLabel } from '@fastgpt/global/support/wallet/sub/utils';
 import React, { useMemo, useState } from 'react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -8,7 +9,7 @@ import StandardPlan, { BillingModeSwitch } from '@/pageComponents/price/Standard
 import PricePlanTabs from '@/pageComponents/price/PricePlanTabs';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { standardSubLevelMap, SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { useMount } from 'ahooks';
 import { useRouter } from 'next/router';
@@ -109,10 +110,8 @@ export const RechargeModal = ({
   const currentSubLevel = teamPlanStatus?.standard?.currentSubLevel;
   const planName = useMemo(() => {
     if (!currentSubLevel) return '';
-    return (
-      subPlans?.standard?.[currentSubLevel]?.name || t(standardSubLevelMap[currentSubLevel]?.label)
-    );
-  }, [currentSubLevel, subPlans?.standard, t]);
+    return getStandardPlanLabel(currentSubLevel, subPlans?.standard);
+  }, [currentSubLevel, subPlans?.standard]);
 
   const [tab, setTab] = useState<'standard' | 'extra'>('standard');
   const [shareBrandHighlightActive, setShareBrandHighlightActive] = useState(true);

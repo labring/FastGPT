@@ -32,7 +32,6 @@ const TrackMongoSchema = new Schema(
     data: { type: Object }
   },
   {
-    minimize: false,
     timestamps: false,
     versionKey: false
   }

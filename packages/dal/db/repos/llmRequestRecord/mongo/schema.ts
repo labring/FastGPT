@@ -41,7 +41,6 @@ const LLMRequestRecordMongoSchema = new Schema(
     }
   },
   {
-    minimize: false,
     timestamps: false,
     versionKey: false
   }
