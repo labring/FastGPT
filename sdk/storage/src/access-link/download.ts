@@ -159,12 +159,8 @@ const resolveRequestedExpiredAt = (
   parsed: CreateS3DownloadAccessUrlParams,
   referenceNow: Date
 ): Date => {
-  const fromTtl =
-    parsed.ttlMs !== undefined ? new Date(referenceNow.getTime() + parsed.ttlMs) : undefined;
-  if (fromTtl && parsed.expiredTime) {
-    return fromTtl.getTime() >= parsed.expiredTime.getTime() ? fromTtl : parsed.expiredTime;
-  }
-  return (fromTtl ?? parsed.expiredTime)!;
+  // 沿用绝对时间单独传入时的分桶规则，不能由附带的相对时长延长租期。
+  return parsed.expiredTime ?? new Date(referenceNow.getTime() + parsed.ttlMs!);
 };
 
 /**
