@@ -87,15 +87,20 @@ export const API_FILE_FILE_BATCH_SIZE = 200;
  */
 export const API_FILE_FILE_COMMIT_TIMEOUT_MS = 5 * 60 * 1000;
 
+type CollectionIdInput = string | { toHexString(): string };
+
+const toCollectionIdString = (id: CollectionIdInput): string =>
+  typeof id === 'string' ? id : id.toHexString();
+
 export type BulkInsertCollectionDoc = {
   /** 调用方预生成的实体 ID，以便同轮后续节点直接引用；兼容过渡期 ObjectId，WP 3.3a-3 收窄。 */
-  _id: string | { toHexString(): string };
+  _id: CollectionIdInput;
   name: string;
   metadata?: Record<string, unknown>;
   type: DatasetCollectionTypeEnum;
   apiFileId: string;
   apiFileParentId?: string | null;
-  parentId: string | { toHexString(): string } | null;
+  parentId: CollectionIdInput | null;
   /** API 目录级同步范围标记；自动补建祖先为 false，显式或自动展开目录为 true */
   syncChildren?: boolean;
   /**
@@ -145,11 +150,11 @@ export const bulkInsertFolderCollections = async ({
         await createCollections({
           collections: batch.map((doc) => ({
             ...doc,
-            _id: String(doc._id),
+            _id: toCollectionIdString(doc._id),
             teamId,
             tmbId,
             datasetId,
-            parentId: doc.parentId ? String(doc.parentId) : null,
+            parentId: doc.parentId ? toCollectionIdString(doc.parentId) : null,
             apiFileParentId: doc.apiFileParentId ?? undefined
           })),
           tx: writeTx
@@ -167,12 +172,12 @@ export const bulkInsertFolderCollections = async ({
         const landedIds = new Set(
           await injectRepo(DatasetCollectionRepoToken).findExistingIds({
             teamId: String(teamId),
-            ids: batch.map((doc) => String(doc._id))
+            ids: batch.map((doc) => toCollectionIdString(doc._id))
           })
         );
 
         for (const doc of batch) {
-          if (landedIds.has(String(doc._id))) successApiFileIds.push(doc.apiFileId);
+          if (landedIds.has(toCollectionIdString(doc._id))) successApiFileIds.push(doc.apiFileId);
           else failedApiFileIds.push(doc.apiFileId);
         }
 
@@ -202,7 +207,7 @@ export const bulkInsertFolderCollections = async ({
 
 export type BulkUpdateCollectionParentItem = {
   _id: string;
-  parentId: string | { toHexString(): string } | null;
+  parentId: CollectionIdInput | null;
   /** server 侧父节点 id；挂到知识库根时是根哨兵 id 或 null */
   apiFileParentId: string | null;
 };
@@ -235,7 +240,7 @@ export const bulkUpdateCollectionsParent = async ({
       teamId: String(teamId),
       updates: updates.map((item) => ({
         id: String(item._id),
-        parentId: item.parentId ? String(item.parentId) : null,
+        parentId: item.parentId ? toCollectionIdString(item.parentId) : null,
         apiFileParentId: item.apiFileParentId
       })),
       tx
@@ -261,7 +266,7 @@ export type BulkMoveCollectionParentItem = {
   /** 变更前的父级 collection _id；null = dataset 根 */
   oldParentId: string | null;
   /** 变更后的父级 collection _id；null = dataset 根 */
-  newParentId: string | { toHexString(): string } | null;
+  newParentId: CollectionIdInput | null;
   /** server 侧父节点 id */
   apiFileParentId: string | null;
 };
@@ -307,7 +312,7 @@ export const bulkMoveCollectionsParent = async ({
     await assertParentPlanAcyclic({
       changes: updates.map((item) => ({
         id: item._id,
-        parentId: item.newParentId ? String(item.newParentId) : null
+        parentId: item.newParentId ? toCollectionIdString(item.newParentId) : null
       })),
       loadParents: async (ids) => {
         const parents = await collectionRepo.listIdAndParentByIds({
@@ -358,7 +363,7 @@ export const bulkMoveCollectionsParent = async ({
       collectionId: item._id,
       datasetId: item.datasetId,
       oldParentId: item.oldParentId,
-      newParentId: item.newParentId ? String(item.newParentId) : null,
+      newParentId: item.newParentId ? toCollectionIdString(item.newParentId) : null,
       type: item.type,
       inheritPermission: item.inheritPermission
     })),

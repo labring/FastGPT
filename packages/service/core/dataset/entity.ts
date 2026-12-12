@@ -31,20 +31,19 @@ export const datasetModelSlots = {
 } as const;
 
 const datasetModelFields = Object.values(datasetModelSlots);
-type ObjectIdLike = { toHexString(): string; toString(): string };
+type ObjectIdLike = { toHexString(): string };
 type StoredDatasetModelId = string | ObjectIdLike | null | undefined;
-
-const isObjectIdLike = (value: unknown): value is ObjectIdLike =>
-  typeof value === 'object' &&
-  value !== null &&
-  'toHexString' in value &&
-  typeof value.toHexString === 'function';
 
 export type DatasetModelReferenceRow = DatasetModelReplacementRowDTO;
 
 /** 将原始或已归一化的模型 ID 转为供业务匹配使用的字符串。 */
-export const getDatasetStoredModelId = (value: StoredDatasetModelId) =>
-  typeof value === 'string' || isObjectIdLike(value) ? String(value) : undefined;
+export const getDatasetStoredModelId = (value: StoredDatasetModelId): string | undefined => {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && value !== null && typeof value.toHexString === 'function') {
+    return value.toHexString();
+  }
+  return undefined;
+};
 
 /** 将知识库的静态模型槽位归一为稳定模型 ID。 */
 export const getDatasetReferenceId = (value: StoredDatasetModelId): string | undefined => {
@@ -95,10 +94,10 @@ const toExpectedSlotState = (
   if (casState !== undefined) return casState;
   if (fallbackValue === undefined) return { kind: 'missing' };
   if (fallbackValue === null) return { kind: 'null' };
-  if (isObjectIdLike(fallbackValue)) {
-    return { kind: 'entityId', value: fallbackValue.toHexString() };
+  if (typeof fallbackValue === 'string') {
+    return { kind: 'string', value: fallbackValue };
   }
-  return { kind: 'string', value: fallbackValue };
+  return { kind: 'entityId', value: fallbackValue.toHexString() };
 };
 
 /** 仅在模型引用与读取的快照一致时写回已修改的文本、图片模型字段。 */
