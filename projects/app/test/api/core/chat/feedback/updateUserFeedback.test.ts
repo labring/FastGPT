@@ -189,6 +189,53 @@ describe('updateUserFeedback api test', () => {
     }
   );
 
+  it('counts only the committed vote and re-reads a concurrent downvote on retry', async () => {
+    const { getDbRuntime } = await import('@fastgpt/dal/db/runtime');
+    const { DbTransactionConflictError } = await import('@fastgpt/dal/db/errors');
+    const runtime = getDbRuntime('mongo');
+    const inner = runtime.getTransactionRunner();
+    let attempts = 0;
+    vi.spyOn(runtime, 'getTransactionRunner').mockReturnValue(async (args) =>
+      inner({
+        ...args,
+        execute: async (handle) => {
+          // 首轮冲突回滚后，另一请求完成点踩；本轮点赞必须基于最新状态撤回该点踩。
+          if (attempts === 1) {
+            await updateOneChatItemDoc(
+              { appId, chatId, dataId },
+              { $set: { userBadFeedback: 'Not helpful' } }
+            );
+            await updateOneAppChatLogDoc(
+              { teamId: testUser.teamId, appId, chatId },
+              { $inc: { badFeedbackCount: 1 } }
+            );
+          }
+          const value = await args.execute(handle);
+          if (++attempts === 1) throw new DbTransactionConflictError();
+          return value;
+        }
+      })
+    );
+    const res = await Call<
+      UpdateUserFeedbackBodyType,
+      Record<string, never>,
+      UpdateUserFeedbackResponseType
+    >(handler, {
+      auth: testUser,
+      body: { appId, chatId, dataId, userGoodFeedback: 'yes' }
+    });
+    const item = await findOneChatItemDoc({ appId, chatId, dataId });
+    const log = await findOneAppChatLogDoc({ teamId: testUser.teamId, appId, chatId });
+    expect([res.code, attempts, item?.userGoodFeedback, log?.goodFeedbackCount]).toEqual([
+      200,
+      2,
+      'yes',
+      1
+    ]);
+    expect(item?.userBadFeedback).toBeUndefined();
+    expect(log?.badFeedbackCount).toBe(0);
+  });
+
   it('should add good feedback', async () => {
     const res = await Call<
       UpdateUserFeedbackBodyType,
