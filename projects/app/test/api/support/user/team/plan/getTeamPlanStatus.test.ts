@@ -107,7 +107,6 @@ describe('getTeamPlanStatus', () => {
         teamId: owner.teamId,
         type: SubTypeEnum.standard,
         currentSubLevel: 'unknown',
-        startTime: new Date('2024-01-01'),
         expiredTime: new Date('2099-01-01'),
         maxTeamMember: 0,
         maxApp: null,
@@ -115,12 +114,19 @@ describe('getTeamPlanStatus', () => {
         surplusPoints: 900
       }
     ]);
+    const legacy = await Call(getTeamPlanStatusHandler, { auth: owner });
+    expect(legacy.data).toMatchObject({
+      standard: { currentSubLevel: 'free', nextSubLevel: 'free', maxTeamMember: 0 },
+      totalPoints: 1200,
+      usedPoints: 300
+    });
     const result = await Call<
       Record<string, never>,
-      Record<string, never>,
+      { levelFormat: 'extended' },
       GetTeamPlanStatusResponse
-    >(getTeamPlanStatusHandler, { auth: owner });
+    >(getTeamPlanStatusHandler, { auth: owner, query: { levelFormat: 'extended' } });
     expect(result.code).toBe(200);
+    expect(result.data?.standard?.startTime).toBeUndefined();
     expect(result.data).toMatchObject({
       standard: {
         currentSubLevel: 'unknown',

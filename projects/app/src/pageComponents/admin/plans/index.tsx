@@ -161,7 +161,12 @@ const PlanTable = () => {
                 <Td>
                   {item.level !== UNKNOWN_ENUM_VALUE && (
                     <PlanEditModal
-                      data={{ ...item, level: item.level }}
+                      data={{
+                        ...item,
+                        level: item.level,
+                        startTime: item.startTime ?? '',
+                        expiredTime: item.expiredTime ?? ''
+                      }}
                       subType={item.type}
                       getData={() => {
                         getData(1);

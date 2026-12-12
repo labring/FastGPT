@@ -29,6 +29,7 @@ import {
 } from '@fastgpt/global/support/wallet/sub/type';
 import type {
   GetTeamPlanStatusResponse,
+  GetTeamPlansResponseType,
   GetTeamPlanEntitlementsResponse,
   SwitchTeamResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
@@ -219,7 +220,7 @@ export const checkTeamDatasetSizeLimit = (size: number) =>
 /* plans */
 // 只转换套餐等级，保留客户端已有日期与积分的传输形态。
 const normalizeSubscriptionLevels = <
-  T extends Pick<TeamSubSchemaType, 'currentSubLevel' | 'nextSubLevel'>
+  T extends Partial<Pick<TeamSubSchemaType, 'currentSubLevel' | 'nextSubLevel'>>
 >(
   item: T
 ): T => {
@@ -240,6 +241,7 @@ export const getTeamPlanStatus = () =>
   GET<GetTeamPlanStatusResponse | null>({
     url: `/support/user/team/plan/getTeamPlanStatus`,
     params: {
+      levelFormat: 'extended',
       maxQuantity: 1
     }
   }).then((status) => {
@@ -258,9 +260,10 @@ export const getTeamPlanEntitlements = () =>
     }
   });
 export const getTeamPlans = () =>
-  GET<TeamSubSchemaType[]>({ url: `/proApi/support/user/team/plan/getTeamPlans` }).then((plans) =>
-    normalizeArrayResponse(plans, normalizeSubscriptionLevels)
-  );
+  GET<GetTeamPlansResponseType>({
+    url: `/proApi/support/user/team/plan/getTeamPlans`,
+    params: { levelFormat: 'extended' }
+  }).then((plans) => normalizeArrayResponse(plans, normalizeSubscriptionLevels));
 
 export const redeemCoupon = (couponCode: string) =>
   GET({ url: `/proApi/support/wallet/coupon/redeem`, params: { key: couponCode } });

@@ -22,25 +22,34 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
   const { t } = useSafeTranslation();
   const { Loading } = useLoading();
   const { subPlans } = useSystemStore();
-  const { userInfo } = useUserStore();
+  const { userInfo, teamPlanStatus } = useUserStore();
   const isWecomTeam = !!userInfo?.team.isWecomTeam;
   const { data: teamPlans = [], loading: isLoading } = useRequest(
     () =>
       getTeamPlans().then((res) => {
+        const now = Date.now();
+        const current =
+          res.find((plan) => plan._id === teamPlanStatus?.standard?._id) ??
+          res.find(
+            (plan) =>
+              plan.type === SubTypeEnum.standard &&
+              plan.expiredTime &&
+              new Date(plan.expiredTime).getTime() > now &&
+              (!plan.startTime || new Date(plan.startTime).getTime() <= now)
+          );
         return [
           ...res.filter((plan) => plan.type === SubTypeEnum.standard),
           ...res.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize),
           ...res.filter((plan) => plan.type === SubTypeEnum.extraPoints)
-        ].map((item, index) => {
+        ].map((item): typeof item & { status?: packageStatus } => {
           return {
             ...item,
-            status:
-              new Date(item.expiredTime).getTime() < new Date().getTime()
+            status: !item.expiredTime
+              ? undefined
+              : new Date(item.expiredTime).getTime() <= now
                 ? 'expired'
-                : item.type === SubTypeEnum.standard
-                  ? index === 0
-                    ? 'active'
-                    : 'inactive'
+                : item.type === SubTypeEnum.standard && item !== current
+                  ? 'inactive'
                   : 'active'
           };
         });
@@ -110,7 +119,7 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                             {currentSubLevel &&
                               `(${t(getStandardPlanLabel(currentSubLevel, subPlans?.standard))})`}
                           </Flex>
-                          <StatusTag status={status as packageStatus} />
+                          {status && <StatusTag status={status} />}
                         </Flex>
                       </Td>
                       <Td>{datasetSize ? `${datasetSize + t('account_info:group')}` : '-'}</Td>
@@ -119,8 +128,10 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                           ? `${Math.round(totalPoints - surplusPoints)} / ${totalPoints} ${t('account_info:ai_points_calculation_standard')}`
                           : '-'}
                       </Td>
-                      <Td color={'myGray.600'}>{formatTime2YMDHM(startTime)}</Td>
-                      <Td color={'myGray.600'}>{formatTime2YMDHM(expiredTime)}</Td>
+                      <Td color={'myGray.600'}>{startTime ? formatTime2YMDHM(startTime) : '-'}</Td>
+                      <Td color={'myGray.600'}>
+                        {expiredTime ? formatTime2YMDHM(expiredTime) : '-'}
+                      </Td>
                     </Tr>
                   );
                 }

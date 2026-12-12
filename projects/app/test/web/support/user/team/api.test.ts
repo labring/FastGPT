@@ -35,11 +35,21 @@ describe('team and enterpriseAuth client read boundaries', () => {
       ...plan,
       currentSubLevel: UNKNOWN_ENUM_VALUE
     });
+    expect(GET).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({ levelFormat: 'extended' })
+      })
+    );
     vi.mocked(GET).mockResolvedValueOnce([plan, { type: 'extraPoints' }]);
     expect(await getTeamPlans()).toEqual([
       { ...plan, currentSubLevel: UNKNOWN_ENUM_VALUE },
       { type: 'extraPoints' }
     ]);
+    expect(GET).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({ levelFormat: 'extended' })
+      })
+    );
     vi.mocked(GET).mockResolvedValueOnce(null);
     expect(await getTeamPlanStatus()).toBeNull();
   });

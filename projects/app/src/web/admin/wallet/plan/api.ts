@@ -58,10 +58,16 @@ export type AdminUpdatePlanData = Partial<AdminPlanType> & {
   price: number;
 };
 
+type AdminPlanListItem = Omit<AdminPlanType, 'level' | 'startTime' | 'expiredTime'> & {
+  level: StandardSubLevelReadType;
+  startTime?: string | null;
+  expiredTime?: string | null;
+};
+
 export const getPlans = (data: GetPlansBodyType) =>
-  POST<PaginationResponse<Omit<AdminPlanType, 'level'> & { level: StandardSubLevelReadType }>>({
+  POST<PaginationResponse<AdminPlanListItem>>({
     url: '/proApi/admin/wallet/plan/getPlans',
-    data,
+    data: { ...data, levelFormat: 'extended' },
     config: {
       maxQuantity: 1
     }

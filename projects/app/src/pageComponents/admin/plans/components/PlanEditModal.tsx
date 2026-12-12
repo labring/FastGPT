@@ -19,6 +19,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import MyDivider from '@fastgpt/web/components/common/MyDivider';
 
 function transformDate(date: string) {
+  if (!date) return '';
   const initialDate = new Date(date);
   const year = initialDate.getFullYear();
   const month = String(initialDate.getMonth() + 1).padStart(2, '0');

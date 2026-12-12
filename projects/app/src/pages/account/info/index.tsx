@@ -669,7 +669,9 @@ const PlanUsage = () => {
           {(standardPlan.currentSubLevel !== StandardSubLevelEnum.free || isWecomTeam) && (
             <Flex mt="2" color={'#485264'} fontSize="xs">
               <Box>{t('account_info:package_expiry_time')}:</Box>
-              <Box ml={2}>{formatTime2YMD(standardPlan?.expiredTime)}</Box>
+              <Box ml={2}>
+                {standardPlan.expiredTime ? formatTime2YMD(standardPlan.expiredTime) : '-'}
+              </Box>
             </Flex>
           )}
         </Box>
