@@ -33,7 +33,7 @@ const ImageMongoSchema = new Schema(
     binary: Buffer,
     metadata: Schema.Types.Mixed
   },
-  { minimize: false, versionKey: false }
+  { versionKey: false }
 );
 
 /** Image MongoDB 纯声明式集合定义（零导入副作用，原样冻结 4 条存量索引，由 MongoRepositoryBase 构造期绑定 Model）。 */

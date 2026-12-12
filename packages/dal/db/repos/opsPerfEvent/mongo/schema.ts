@@ -84,7 +84,6 @@ const OpsPerfEventMongoSchema = new Schema(
     }
   },
   {
-    minimize: false,
     timestamps: false,
     versionKey: false
   }

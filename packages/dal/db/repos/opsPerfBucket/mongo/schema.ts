@@ -78,7 +78,6 @@ const OpsPerfBucketMongoSchema = new Schema(
     }
   },
   {
-    minimize: false,
     timestamps: false,
     versionKey: false
   }
