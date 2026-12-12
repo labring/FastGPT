@@ -73,7 +73,6 @@ export type ChatSubagentItemRepository = {
       sourceType: ChatSourceTypeEnum;
       sourceId: string;
       chatIds?: readonly string[];
-      timeoutMs?: number;
     } & DbWriteOptions
   ) => Promise<number>;
   /** 原子改绑历史子 Agent 记录的 `rootChatId`。 */

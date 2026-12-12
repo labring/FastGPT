@@ -359,8 +359,6 @@ export type ChatItemResponseRepository = {
   deleteBySource: (
     params: ChatItemResponseSourceScope & {
       chatIds?: readonly string[];
-      /** 可选长耗时批量清理超时上限（毫秒，非事务场景透传底层查询超时）。 */
-      timeoutMs?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 

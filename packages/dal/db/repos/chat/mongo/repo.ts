@@ -13,7 +13,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import {
   clampQueryLimit,
@@ -1709,6 +1709,7 @@ export class MongoChatRepository
   }: Parameters<ChatRepository['confirmExpiredForCleanup']>[0]): Promise<
     ChatExpiredCleanupItemDTO[]
   > {
+    const readOpts = this.readOpts({ tx });
     const appId = this.tryOid(sourceId);
     const team = this.tryOid(teamId);
     if (!team || !appId || candidates.length === 0) return [];
@@ -1755,7 +1756,7 @@ export class MongoChatRepository
             }
           }
         ],
-        this.readOpts({ tx })
+        readOpts
       )
       .exec();
     const expected = new Map(candidates.map((item) => [item._id, item]));
@@ -1798,39 +1799,35 @@ export class MongoChatRepository
       maxLimit: MAX_EXPIRED_CHAT_CLEANUP_LIMIT
     });
 
-    const docs = await this.model
-      .find(
-        {
-          teamId: teamOid,
-          updateTime: { $lt: parsedBefore },
-          // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
-          $expr: {
-            $and: [
-              { $eq: [{ $type: '$_id' }, 'objectId'] },
-              { $in: [{ $type: '$sourceType' }, ['missing', 'string']] },
-              { $eq: [{ $type: '$appId' }, 'objectId'] },
-              { $eq: [{ $type: '$chatId' }, 'string'] },
-              { $eq: [{ $type: '$updateTime' }, 'date'] }
-            ]
-          },
-          ...(after
-            ? {
-                $and: [
-                  {
-                    $or: [
-                      { updateTime: { $lt: after.updateTime } },
-                      { updateTime: after.updateTime, _id: { $lt: this.oid(after._id) } }
-                    ]
-                  }
-                ]
-              }
-            : {}),
-          // 在 limit 前排除没有可删除来源的会话，否则会反复扫描同一批，甚至误删同 ID 的 App 子表。
-          $or: [
-            { sourceType: { $exists: false } },
-            { sourceType: { $in: Object.values(ChatSourceTypeEnum) } }
+    const filter = applyKeysetCursor({
+      filter: {
+        teamId: teamOid,
+        updateTime: { $lt: parsedBefore },
+        // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
+        $expr: {
+          $and: [
+            { $eq: [{ $type: '$_id' }, 'objectId'] },
+            { $in: [{ $type: '$sourceType' }, ['missing', 'string']] },
+            { $eq: [{ $type: '$appId' }, 'objectId'] },
+            { $eq: [{ $type: '$chatId' }, 'string'] },
+            { $eq: [{ $type: '$updateTime' }, 'date'] }
           ]
         },
+        // 在 limit 前排除没有可删除来源的会话，否则会反复扫描同一批，甚至误删同 ID 的 App 子表。
+        $or: [
+          { sourceType: { $exists: false } },
+          { sourceType: { $in: Object.values(ChatSourceTypeEnum) } }
+        ]
+      },
+      cursor: after
+        ? { id: after._id, sortField: 'updateTime', sortValue: after.updateTime }
+        : undefined,
+      direction: 'desc'
+    });
+
+    const docs = await this.model
+      .find(
+        filter,
         {
           _id: 1,
           updateTime: 1,

@@ -1289,6 +1289,16 @@ describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () =>
         );
         expect(getOceanBaseTxCalls()).toBe(0);
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.confirmExpiredForCleanup({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            teamId,
+            before: now,
+            candidates: [],
+            tx
+          })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findInitDetailBySourceChatId({
             sourceType: ChatSourceTypeEnum.app,

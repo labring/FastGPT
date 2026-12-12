@@ -375,30 +375,18 @@ export class MongoChatItemRepository
     sourceType,
     sourceId,
     chatIds,
-    timeoutMs,
     tx
   }: ChatItemSourceScope & {
     chatIds?: readonly string[];
-    timeoutMs?: number;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
-      throw new RangeError(`deleteBySource timeoutMs must be a positive integer, got ${timeoutMs}`);
-    }
-
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return 0;
     }
 
-    // 活跃事务已由外层 CSOT timeoutMS 约束，仅在非事务大批量清理路径透传单命令 maxTimeMS。
-    const deleteOpts =
-      timeoutMs !== undefined && !this.isInActiveTransaction(txOpts)
-        ? { ...txOpts, maxTimeMS: timeoutMs }
-        : txOpts;
-
     if (chatIds === undefined) {
-      return this.deleteManyCount(sourceFilter, deleteOpts);
+      return this.deleteManyCount(sourceFilter, txOpts);
     }
 
     return this.deleteManyByInChunks({
@@ -409,7 +397,7 @@ export class MongoChatItemRepository
         ...sourceFilter,
         chatId: chatIdFilter
       }),
-      txOpts: deleteOpts
+      txOpts
     });
   }
 

@@ -515,7 +515,6 @@ export type ChatItemRepository = {
   deleteBySource: (
     params: ChatItemSourceScope & {
       chatIds?: readonly string[];
-      timeoutMs?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 

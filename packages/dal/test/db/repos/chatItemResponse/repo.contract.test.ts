@@ -1125,7 +1125,7 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
     }
   });
 
-  it('delegates deleteBySource options cleanly (maxTimeMS outside tx, omitted inside tx, zero calls for empty chatIds)', async () => {
+  it('deletes selected chats or the full source, forwarding the session and skipping empty chatIds', async () => {
     const harness = await createMongoTestHarness({
       collections: [chatItemResponseMongoCollection]
     });
@@ -1173,32 +1173,28 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
           await repo.deleteBySource({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
-            chatIds: [],
-            timeoutMs: 15_000
+            chatIds: []
           })
         ).toBe(0);
         expect(deleteManySpy).not.toHaveBeenCalled();
 
-        // 2. 非事务指定 chatIds（单元素退化等值）透传 maxTimeMS
+        // 2. 非事务指定 chatIds（单元素退化等值）
         const deletedOne = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatIds: ['del-c1'],
-          timeoutMs: 15_000
+          chatIds: ['del-c1']
         });
         expect(deletedOne).toBe(1);
         expect(deleteManySpy).toHaveBeenCalledTimes(1);
         expect(deleteManySpy.mock.calls[0][0]).toMatchObject({ chatId: 'del-c1' });
-        expect(getDeleteCallOptions(0)).toMatchObject({ maxTimeMS: 15_000 });
 
-        // 3. 活跃事务内删除透传 session 且绝不附加 maxTimeMS
+        // 3. 活跃事务内删除透传 session
         await runInTransaction(
           async (tx) => {
             const deletedTx = await repo.deleteBySource({
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
               chatIds: ['del-c2'],
-              timeoutMs: 15_000,
               tx
             });
             expect(deletedTx).toBe(1);
@@ -1207,17 +1203,14 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
         );
         expect(deleteManySpy).toHaveBeenCalledTimes(2);
         expect(getDeleteCallOptions(1)).toHaveProperty('session');
-        expect(getDeleteCallOptions(1)).not.toHaveProperty('maxTimeMS');
 
-        // 4. 非事务整源删除复用 deleteManyCount 并透传 maxTimeMS
+        // 4. 非事务整源删除复用 deleteManyCount
         const deletedSource = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
-          sourceId: appId,
-          timeoutMs: 25_000
+          sourceId: appId
         });
         expect(deletedSource).toBe(1);
         expect(deleteManySpy).toHaveBeenCalledTimes(3);
-        expect(getDeleteCallOptions(2)).toMatchObject({ maxTimeMS: 25_000 });
       } finally {
         deleteManySpy.mockRestore();
       }
@@ -1557,12 +1550,11 @@ describe('ChatItemResponseRepository contract suite', () => {
           })
         ).toBe(0);
 
-        // 跨分片删除 501 个 chatIds（附带正整数 timeoutMs）
+        // 跨分片删除 501 个 chatIds
         const deletedChunk = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatIds,
-          timeoutMs: 60_000
+          chatIds
         });
         expect(deletedChunk).toBe(totalItems);
 
@@ -1580,15 +1572,6 @@ describe('ChatItemResponseRepository contract suite', () => {
           sourceId: appId
         });
         expect(deletedSource).toBe(totalItems);
-
-        // 非法 timeoutMs 立即拒绝
-        await expect(
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: appId,
-            timeoutMs: 0
-          })
-        ).rejects.toThrow(RangeError);
       });
 
       it('maps duplicate _id to DbUniqueConflictError by default, supports idempotent ignoreDuplicateIds replay, and rejects ignoreDuplicateIds inside tx', async () => {
@@ -1829,7 +1812,6 @@ describe('ChatItemResponseRepository contract suite', () => {
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
               chatIds: ['ordinary-session'],
-              timeoutMs: 30_000,
               tx: managed.session
             });
             expect(deleted).toBe(1);

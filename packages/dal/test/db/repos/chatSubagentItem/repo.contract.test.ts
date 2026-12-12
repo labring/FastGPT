@@ -288,7 +288,7 @@ describe('ChatSubagentItemRepository contract', () => {
         expect((await repo.findRunsBySubSession(scope)).map((r) => r.runSeq)).toEqual([1]);
       });
 
-      it('rebinds chatId and deletes by source (empty no-op, timeoutMs, chunked chatIds, full source)', async () => {
+      it('rebinds chatId and deletes by source (empty no-op, chunked chatIds, full source)', async () => {
         const scope = makeScope({ rootChatId: 'old-chat' });
         const otherScope = makeScope({ rootChatId: 'keep-chat' });
         const src = { sourceType: scope.rootSourceType, sourceId: scope.rootSourceId };
@@ -305,7 +305,6 @@ describe('ChatSubagentItemRepository contract', () => {
           1
         );
 
-        await expect(repo.deleteBySource({ ...src, timeoutMs: 0 })).rejects.toThrow(RangeError);
         expect(await repo.deleteBySource({ ...src, chatIds: [] })).toBe(0);
 
         const bulkTotal = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
@@ -319,11 +318,9 @@ describe('ChatSubagentItemRepository contract', () => {
             )
           );
         }
-        expect(await repo.deleteBySource({ ...src, chatIds: bulkChatIds, timeoutMs: 30_000 })).toBe(
-          bulkTotal
-        );
+        expect(await repo.deleteBySource({ ...src, chatIds: bulkChatIds })).toBe(bulkTotal);
         expect(
-          await runInTransaction((tx) => repo.deleteBySource({ ...src, timeoutMs: 30_000, tx }), {
+          await runInTransaction((tx) => repo.deleteBySource({ ...src, tx }), {
             repos: [ChatSubagentItemRepoToken]
           })
         ).toBe(1);

@@ -1387,7 +1387,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
           })
         ).toBe(0);
 
-        // deleteBySource: chatIds: [] 严格 no-op；非法 timeoutMs 抛 RangeError；分片/整源删除
+        // deleteBySource: chatIds: [] 严格 no-op；分片/整源删除
         expect(
           await repo.deleteBySource({
             sourceType: ChatSourceTypeEnum.app,
@@ -1395,19 +1395,11 @@ describe('ChatItemRepository behavioral contract suite', () => {
             chatIds: []
           })
         ).toBe(0);
-        await expect(
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: appId,
-            timeoutMs: 0
-          })
-        ).rejects.toThrow(RangeError);
 
         const deleted = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatIds: ['chunk-chat-moved'],
-          timeoutMs: 30_000
+          chatIds: ['chunk-chat-moved']
         });
         expect(deleted).toBe(total);
       });

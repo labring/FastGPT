@@ -362,10 +362,9 @@ export class MongoChatItemResponseRepository
     sourceType,
     sourceId,
     chatIds,
-    timeoutMs,
     tx
   }: Parameters<ChatItemResponseRepository['deleteBySource']>[0]): Promise<number> {
-    const deleteOpts = this.txOpts(tx, { timeoutMs, operationName: 'deleteBySource' });
+    const deleteOpts = this.txOpts(tx);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return 0;
