@@ -148,9 +148,9 @@ describe('logs list API - errorFilter', () => {
     };
   });
 
-  it('日志预读行渠道名异常时仍可按返回的游标继续翻页', async () => {
+  it('历史日志按游标翻页、列表计数与导出保留同一批有效记录', async () => {
     const { default: search } = await import('@/pages/api/core/app/logs/search');
-    const { SearchAppChatLogsResponseSchema } =
+    const { GetAppChatLogsResponseSchema, SearchAppChatLogsResponseSchema } =
       await import('@fastgpt/global/openapi/core/app/log/api');
     const time = Date.now();
     const records = Array.from({ length: 65 }, (_, i) => ({
@@ -158,15 +158,33 @@ describe('logs list API - errorFilter', () => {
       appId: new Types.ObjectId(testAppId),
       teamId: new Types.ObjectId(testTeamId),
       tmbId: new Types.ObjectId(testTmbId),
-      chatId: 'page-' + i,
-      sourceType: ChatSourceTypeEnum.app,
+      // 缺来源的旧会话与显式 App 分别覆盖缺失和 null，避免复合唯一键冲突。
+      ...(i === 63
+        ? {}
+        : { chatId: i === 64 ? null : 'page-' + i, sourceType: ChatSourceTypeEnum.app }),
       source: ChatSourceEnum.online,
-      title: 'history',
+      title: 'history-' + i,
       sourceName: i === 50 ? 23 : 'source',
       createTime: new Date(time - 70000),
       updateTime: new Date(time - i * 1000)
     }));
-    await insertRawChatDocs(records);
+    // 预读位置先混入两条不可用的物理键，随后是渠道名异常但应保留的有效会话。
+    const boundary = records[49].updateTime.getTime();
+    await insertRawChatDocs([
+      ...records,
+      {
+        ...records[49],
+        _id: new Types.ObjectId(),
+        chatId: 42,
+        updateTime: new Date(boundary - 100)
+      },
+      {
+        ...records[49],
+        _id: new Types.ObjectId(),
+        chatId: 'bad-time',
+        updateTime: [new Date(boundary - 200)]
+      }
+    ]);
     const body = { appId: testAppId, dateStart: '2020-01-01', dateEnd: '2099-01-01' };
     const res = await Call(search, { auth: authUser, headers: {}, body });
     expect(res.code, String(res.error)).toBe(200);
@@ -180,8 +198,35 @@ describe('logs list API - errorFilter', () => {
       body: { ...body, cursor: nextCursor }
     });
     const next = SearchAppChatLogsResponseSchema.parse(second.data);
-    expect(next.list.map((row) => row.chatId)).toEqual(records.slice(50).map((row) => row.chatId));
+    expect(next.list).toHaveLength(15);
     expect(next.nextCursor).toBeUndefined();
+    const expected = records.map((row) => [row.title, row.chatId ?? '']);
+    expect([...list, ...next.list].map((row) => [row.title, row.chatId])).toEqual(expected);
+
+    const page = await Call(listApi.default, {
+      auth: authUser,
+      headers: {},
+      body: { ...body, pageNum: 1, pageSize: 100 }
+    });
+    const result = GetAppChatLogsResponseSchema.parse(page.data);
+    expect(result.total).toBe(65);
+    expect(result.list.map((row) => [row.title, row.chatId])).toEqual(expected);
+
+    const exported = await StreamCall(exportLogs, {
+      auth: authUser,
+      headers: {},
+      body: {
+        ...body,
+        title: '标题,会话',
+        sourcesMap: {},
+        logKeys: [AppLogKeysEnum.TITLE, AppLogKeysEnum.SESSION_ID]
+      }
+    });
+    expect(exported.code).toBe(200);
+    const rows = readXlsxRows(exported.buffer)
+      .slice(1)
+      .map((row) => row.slice(0, 2));
+    expect(rows).toEqual(expected.map(([title, id]) => [title, id || '-']));
   });
 
   it('历史及未知来源在未筛选列表、未知筛选和 XLSX 中一致归类，且不改原记录', async () => {

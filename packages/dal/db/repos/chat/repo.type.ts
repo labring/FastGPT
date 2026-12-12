@@ -17,7 +17,12 @@ import type {
   AppLogSearchType
 } from '@fastgpt/global/core/app/logs/type';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import {
+  NullableDisplayStringSchema,
+  nullishToDefault,
+  omitUndefinedFields,
+  PersistedDateSchema
+} from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 批量删除或按 chatId 分片更新的最大批次大小。 */
@@ -293,14 +298,14 @@ export type ChatHistoryStatusItemDTO = z.infer<typeof ChatHistoryStatusItemReadS
 const ChatLogFields = z.object({
   _id: TolerantEntityIdStringSchema,
   chatId: nullishToDefault(z.string(), ''),
-  title: z.string().nullish().catch(undefined),
-  customTitle: z.string().nullish().catch(undefined),
+  title: NullableDisplayStringSchema,
+  customTitle: NullableDisplayStringSchema,
   source: ChatSourceReadSchema,
-  sourceName: z.string().nullish().catch(undefined),
+  sourceName: NullableDisplayStringSchema,
   publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
   createTime: TolerantOptionalDateSchema,
   errorCount: z.number().finite().nullish().catch(undefined),
-  outLinkUid: z.string().nullish().catch(undefined),
+  outLinkUid: NullableDisplayStringSchema,
   tmbId: NullableEntityIdStringSchema,
   appVersionId: OptionalStringifiedIdSchema
 });
