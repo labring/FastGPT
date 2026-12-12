@@ -24,6 +24,7 @@ const RESOLVED_LEGACY_COMMON_MONGO_PATH_RE =
   /(?:^|\/)packages\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
 const AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE =
   /(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$|packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/20261210_migrate_chat_interactive_checkpoints\/|packages\/service\/common\/system\/config\/schema\.ts$|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)/;
+const LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE = /\\(?:u|x|[\r\n\u2028\u2029])/;
 
 const stripQueryAndHash = (value) => value.replace(/[?#].*$/, '').replaceAll('\\', '/');
 
@@ -321,13 +322,23 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
  * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
  * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
  */
-export const findBlockedLegacyCommonMongoImportsInSource = ({ filePath, content, ts }) =>
-  findBlockedSpecifiersInSource({
+export const findBlockedLegacyCommonMongoImportsInSource = ({ filePath, content, ts }) => {
+  if (
+    filePath !== undefined &&
+    AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE.test(stripQueryAndHash(filePath))
+  ) {
+    return [];
+  }
+  if (!content.includes('mongo') && !LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE.test(content)) {
+    return [];
+  }
+  return findBlockedSpecifiersInSource({
     filePath,
     content,
     ts,
     isBlocked: isBlockedLegacyCommonMongoImport
   });
+};
 
 /**
  * `repo.type.ts` 与 `_shared/*.ts` 严禁引入的底层数据库驱动包清单（唯一事实源）。

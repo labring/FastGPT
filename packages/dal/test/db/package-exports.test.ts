@@ -671,6 +671,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'app API route dynamically importing @fastgpt/service/common/mongo/utils',
         filePath: path.join(REPO_ROOT, 'projects/app/src/pages/api/core/app/demo.ts'),
         code: "export const load = () => import('@fastgpt/service/common/mongo/utils');\n"
+      },
+      {
+        name: 'production service importing unicode-escaped @fastgpt/service/common/mongo',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/escaped.ts'),
+        code: "import { connectionMongo } from '@fastgpt/service/common/\\u006dongo';\nexport { connectionMongo };\n"
       }
     ];
 
