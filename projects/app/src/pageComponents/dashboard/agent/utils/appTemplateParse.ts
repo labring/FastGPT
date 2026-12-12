@@ -11,10 +11,12 @@ import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge'
 import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
 import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
+import { validateAgentImportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 
 export type JsonImportModalScene = 'agent' | 'tool';
 
@@ -25,12 +27,26 @@ type ImportWorkflowConfig = {
   referenceSnapshots?: WorkflowReferenceSnapshot[];
 };
 
-type ParsedImportConfig = {
-  workflow: ImportWorkflowConfig;
-  appType: AppTypeEnum.simple | AppTypeEnum.workflow | AppTypeEnum.workflowTool;
+const supportedImportAppTypes = [
+  AppTypeEnum.simple,
+  AppTypeEnum.chatAgent,
+  AppTypeEnum.workflow,
+  AppTypeEnum.workflowTool
+] as const;
+
+type SupportedImportAppType = (typeof supportedImportAppTypes)[number];
+type WorkflowImportAppType = Exclude<SupportedImportAppType, AppTypeEnum.simple>;
+
+const requiredWorkflowImportNodes: Record<WorkflowImportAppType, readonly FlowNodeTypeEnum[]> = {
+  [AppTypeEnum.chatAgent]: [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.agent],
+  [AppTypeEnum.workflow]: [FlowNodeTypeEnum.workflowStart],
+  [AppTypeEnum.workflowTool]: [FlowNodeTypeEnum.pluginInput]
 };
 
-type SupportedImportAppType = ParsedImportConfig['appType'];
+type ParsedImportConfig = {
+  workflow: ImportWorkflowConfig;
+  appType: SupportedImportAppType;
+};
 
 type ParseAppImportConfigOptions = {
   config: unknown;
@@ -46,17 +62,11 @@ type ParseAppImportConfigOptions = {
   modelReferencePolicy?: 'preserve' | 'fallback' | 'validate' | 'import';
 };
 
-const supportedImportAppTypes = [
-  AppTypeEnum.simple,
-  AppTypeEnum.workflow,
-  AppTypeEnum.workflowTool
-] as const;
-
 const dashboardImportAppTypesByScene: Record<
   JsonImportModalScene,
   readonly SupportedImportAppType[]
 > = {
-  agent: [AppTypeEnum.simple, AppTypeEnum.workflow],
+  agent: [AppTypeEnum.simple, AppTypeEnum.chatAgent, AppTypeEnum.workflow],
   tool: [AppTypeEnum.workflowTool]
 };
 
@@ -289,36 +299,38 @@ const parseWorkflowLikeImportConfig = async ({
   t
 }: {
   config: Record<string, unknown>;
-  appType: Exclude<SupportedImportAppType, AppTypeEnum.simple>;
+  appType: WorkflowImportAppType;
   migrateWorkflow: boolean;
   t: any;
 }): Promise<ImportWorkflowConfig> => {
-  if (!Array.isArray(config.nodes)) {
-    throw new Error(t('app:type_not_recognized'));
-  }
-
-  const matchedStartNodeType = appType === AppTypeEnum.workflow ? 'workflowStart' : 'pluginInput';
-  const hasMatchedStartNode = config.nodes.some(
-    (node) =>
-      !!node &&
-      typeof node === 'object' &&
-      (node as { flowNodeType?: unknown }).flowNodeType === matchedStartNodeType
-  );
-
-  if (!hasMatchedStartNode) {
+  const { nodes } = config;
+  const requiredNodeTypes = requiredWorkflowImportNodes[appType];
+  if (
+    !Array.isArray(nodes) ||
+    !requiredNodeTypes.every((type) =>
+      nodes.some((node) => isPlainRecord(node) && node.flowNodeType === type)
+    )
+  ) {
     throw new Error(t('app:type_not_recognized'));
   }
 
   const workflow = {
-    nodes: config.nodes as StoreNodeItemType[],
-    edges: Array.isArray(config.edges) ? (config.edges as StoreEdgeItemType[]) : [],
-    chatConfig: (config.chatConfig ?? {}) as AppChatConfigType,
+    nodes,
+    edges: Array.isArray(config.edges) ? config.edges : [],
+    chatConfig: config.chatConfig ?? {},
     ...(Array.isArray(config.referenceSnapshots)
-      ? { referenceSnapshots: config.referenceSnapshots as WorkflowReferenceSnapshot[] }
+      ? { referenceSnapshots: config.referenceSnapshots }
       : {})
   };
 
-  return migrateWorkflow ? migrateWorkflowToCurrent(workflow) : workflow;
+  if (migrateWorkflow || appType === AppTypeEnum.chatAgent) {
+    const migrated = migrateWorkflowToCurrent(workflow);
+    if (appType === AppTypeEnum.chatAgent) validateAgentImportWorkflow(migrated, t);
+    return migrated;
+  }
+
+  // 历史工作流和工具仍由创建接口迁移，保留原始字段。
+  return workflow as ImportWorkflowConfig;
 };
 
 /**
@@ -384,8 +396,8 @@ export const parseAppImportConfig = async ({
  * 解析工作台 JSON 导入配置。
  *
  * 顶层 `type` 存在时按导出元信息校验业务结构；无 `type` 时回退
- * 现有 `getAppType` 结构识别逻辑，以兼容老版本导出 JSON。新建应用由服务端
- * 创建接口统一迁移，导入时只清理旧工作流遗留的悬挂边。
+ * 现有 `getAppType` 结构识别逻辑，以兼容老版本导出 JSON。V2 文件在前端校验图并迁移，
+ * 历史工作流继续由创建接口统一迁移。
  */
 export const parseDashboardImportConfig = async ({
   config,

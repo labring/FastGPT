@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Box,
   Flex,
@@ -7,7 +7,11 @@ import {
   HStack,
   ModalBody,
   Checkbox,
-  ModalFooter
+  ModalFooter,
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  Portal
 } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
@@ -27,23 +31,29 @@ import { ChatSidebarPaneEnum } from '@/pageComponents/chat/constants';
 import type { Form2WorkflowFnType } from './type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
-const AppCard = ({
-  appForm,
-  setPast,
-  form2WorkflowFn,
-  configToWorkflow = true
-}: {
+type AppCardProps = {
   appForm: AppFormEditFormType;
-  setPast: (value: React.SetStateAction<SimpleAppSnapshotType[]>) => void;
-  form2WorkflowFn: Form2WorkflowFnType;
-  configToWorkflow?: boolean;
-}) => {
+} & (
+  | {
+      setPast: (value: React.SetStateAction<SimpleAppSnapshotType[]>) => void;
+      form2WorkflowFn: Form2WorkflowFnType;
+      getWorkflowData?: never;
+    }
+  | {
+      getWorkflowData: (filterSensitiveInfo: boolean) => ReturnType<Form2WorkflowFnType>;
+      form2WorkflowFn?: never;
+      setPast?: never;
+    }
+);
+
+const AppCard = ({ appForm, setPast, form2WorkflowFn, getWorkflowData }: AppCardProps) => {
   const router = useRouter();
   const { t } = useTranslation();
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const onOpenInfoEdit = useContextSelector(AppContext, (v) => v.onOpenInfoEdit);
   const onDelApp = useContextSelector(AppContext, (v) => v.onDelApp);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   const appId = appDetail._id;
   const [filterSensitiveInfo, setFilterSensitiveInfo] = useState(true);
@@ -52,6 +62,7 @@ const AppCard = ({
   const [transitionCreateNew, setTransitionCreateNew] = useState<boolean>();
   const { runAsync: onTransition, loading: transiting } = useRequest(
     async () => {
+      if (!form2WorkflowFn) return;
       const { nodes, edges } = form2WorkflowFn(appForm, t);
       const saved = await onSaveApp({
         nodes,
@@ -73,12 +84,34 @@ const AppCard = ({
             }
           });
         } else {
-          setPast([]);
+          setPast?.([]);
           router.reload();
         }
       },
       successToast: t('common:Success')
     }
+  );
+
+  const moreButton = (
+    <IconButton
+      ref={moreButtonRef}
+      variant={'whitePrimary'}
+      size={'mdSquare'}
+      icon={<MyIcon name={'more'} w={'18px'} />}
+      aria-label={t('common:More')}
+      _focusVisible={{ boxShadow: 'focus' }}
+    />
+  );
+  const exportConfig = (
+    <ExportConfigPopover
+      appType={appDetail.type}
+      appName={appDetail.name}
+      appIntro={appDetail.intro}
+      {...(getWorkflowData ? { getWorkflowData } : { appForm })}
+      trigger={getWorkflowData ? 'click' : undefined}
+      filterSensitiveInfo={filterSensitiveInfo}
+      onFilterSensitiveInfoChange={setFilterSensitiveInfo}
+    />
   );
 
   return (
@@ -127,69 +160,70 @@ const AppCard = ({
                 onClick={onOpenInfoEdit}
               />
             )}
-            {appDetail.permission.isOwner && (
-              <>
-                {configToWorkflow ? (
-                  <MyMenu
-                    size={'xs'}
-                    Button={
-                      <IconButton
-                        variant={'whitePrimary'}
-                        size={'mdSquare'}
-                        icon={<MyIcon name={'more'} w={'18px'} />}
-                        aria-label={'more'}
-                      />
+            {appDetail.permission.isOwner &&
+              (getWorkflowData ? (
+                <Popover placement={'bottom-end'} isLazy>
+                  {({ onClose }) => (
+                    <>
+                      <PopoverTrigger>{moreButton}</PopoverTrigger>
+                      <Portal>
+                        <PopoverContent
+                          w={'fit-content'}
+                          p={1.5}
+                          aria-label={t('common:More')}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') moreButtonRef.current?.focus();
+                          }}
+                        >
+                          {exportConfig}
+                          <Button
+                            variant={'ghost'}
+                            size={'sm'}
+                            px={2}
+                            justifyContent={'flex-start'}
+                            color={'red.600'}
+                            leftIcon={<MyIcon name={'delete'} w={'16px'} />}
+                            _focusVisible={{ boxShadow: 'focus' }}
+                            onClick={() => {
+                              onClose();
+                              onDelApp();
+                            }}
+                          >
+                            {t('common:Delete')}
+                          </Button>
+                        </PopoverContent>
+                      </Portal>
+                    </>
+                  )}
+                </Popover>
+              ) : (
+                <MyMenu
+                  size={'xs'}
+                  Button={moreButton}
+                  menuList={[
+                    {
+                      children: [
+                        { label: <Flex>{exportConfig}</Flex> },
+                        {
+                          icon: 'core/app/type/workflow',
+                          label: t('app:transition_to_workflow'),
+                          onClick: () => setTransitionCreateNew(true)
+                        }
+                      ]
+                    },
+                    {
+                      children: [
+                        {
+                          icon: 'delete',
+                          type: 'danger',
+                          label: t('common:Delete'),
+                          onClick: onDelApp
+                        }
+                      ]
                     }
-                    menuList={[
-                      {
-                        children: [
-                          {
-                            label: (
-                              <Flex>
-                                <ExportConfigPopover
-                                  appType={appDetail.type}
-                                  appName={appDetail.name}
-                                  appIntro={appDetail.intro}
-                                  appForm={appForm}
-                                  chatConfig={appDetail.chatConfig}
-                                  filterSensitiveInfo={filterSensitiveInfo}
-                                  onFilterSensitiveInfoChange={setFilterSensitiveInfo}
-                                />
-                              </Flex>
-                            )
-                          },
-                          {
-                            icon: 'core/app/type/workflow',
-                            label: t('app:transition_to_workflow'),
-                            onClick: () => setTransitionCreateNew(true)
-                          }
-                        ]
-                      },
-                      {
-                        children: [
-                          {
-                            icon: 'delete',
-                            type: 'danger',
-                            label: t('common:Delete'),
-                            onClick: onDelApp
-                          }
-                        ]
-                      }
-                    ]}
-                  />
-                ) : (
-                  <>
-                    <IconButton
-                      variant={'whiteDanger'}
-                      size={'mdSquare'}
-                      icon={<MyIcon name={'delete'} w={'18px'} />}
-                      aria-label={'settings'}
-                      onClick={onDelApp}
-                    />
-                  </>
-                )}
-              </>
-            )}
+                  ]}
+                />
+              ))}
           </HStack>
         </Flex>
 
