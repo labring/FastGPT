@@ -86,7 +86,7 @@ export type S3DownloadAliasSignVersion = 'v1' | 'v2';
 export type CreateS3DownloadAccessUrlParams = {
   bucketName: string;
   objectKey: string;
-  /** 显式绝对过期时间；与 `ttlMs` 二选一，同时传入时取更晚截止时间。 */
+  /** 显式绝对过期时间，优先于 `ttlMs`。签名仍按原规则向上取整至过期时间桶。 */
   expiredTime?: Date;
   /** 相对当前权威时钟的有效时长（毫秒）；推荐相对租期场景传入，避免调用方时钟偏差。 */
   ttlMs?: number;
