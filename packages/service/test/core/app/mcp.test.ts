@@ -281,8 +281,20 @@ describe('MCPClient', () => {
       const client = stubConnection(mcpClient);
       client.listTools.mockResolvedValue({ tools: [], nextCursor: 'again' });
 
-      await expect(mcpClient.getTools()).rejects.toThrow('returned the same nextCursor twice');
+      await expect(mcpClient.getTools()).rejects.toThrow('returned a nextCursor it already sent');
       expect(client.listTools).toHaveBeenCalledTimes(2);
+    });
+
+    it('should reject when tools/list cursors form a cycle', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      client.listTools
+        .mockResolvedValueOnce({ tools: [], nextCursor: 'a' })
+        .mockResolvedValueOnce({ tools: [], nextCursor: 'b' })
+        .mockResolvedValueOnce({ tools: [], nextCursor: 'a' });
+
+      await expect(mcpClient.getTools()).rejects.toThrow('returned a nextCursor it already sent');
+      expect(client.listTools).toHaveBeenCalledTimes(3);
     });
 
     it('should reject when a later tools/list page is not an array', async () => {

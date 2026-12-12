@@ -934,6 +934,7 @@ export class MCPClient {
       const client = await this.getConnection();
 
       const rawTools: Tool[] = [];
+      const seenCursors = new Set<string>();
       let cursor: string | undefined;
       for (let page = 0; ; page++) {
         if (page >= MCP_LIST_TOOLS_MAX_PAGES) {
@@ -948,10 +949,13 @@ export class MCPClient {
         }
         rawTools.push(...response.tools);
 
-        // 服务端重复返回同一个 cursor 时直接报错，不必请求满 MCP_LIST_TOOLS_MAX_PAGES 页
-        if (response.nextCursor && response.nextCursor === cursor) {
-          throw new UserConfigError('[MCP Client] tools/list returned the same nextCursor twice');
+        // 服务端返回已经请求过的 cursor（循环）时直接报错，不必请求满 MCP_LIST_TOOLS_MAX_PAGES 页
+        if (response.nextCursor && seenCursors.has(response.nextCursor)) {
+          throw new UserConfigError(
+            '[MCP Client] tools/list returned a nextCursor it already sent'
+          );
         }
+        if (response.nextCursor) seenCursors.add(response.nextCursor);
         cursor = response.nextCursor;
         if (!cursor) break;
       }
