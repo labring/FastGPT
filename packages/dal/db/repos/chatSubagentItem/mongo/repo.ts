@@ -101,10 +101,7 @@ export class MongoChatSubagentItemRepository
   async deleteBySource(
     params: Parameters<ChatSubagentItemRepository['deleteBySource']>[0]
   ): Promise<number> {
-    const deleteOpts = this.txOpts(params.tx, {
-      timeoutMs: params.timeoutMs,
-      operationName: 'deleteBySource'
-    });
+    const deleteOpts = this.txOpts(params.tx);
     const rootSourceOid = this.tryOid(params.sourceId);
     if (!rootSourceOid) return 0;
 
