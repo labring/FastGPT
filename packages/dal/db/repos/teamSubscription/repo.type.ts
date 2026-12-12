@@ -82,6 +82,15 @@ const PersistedSubscriptionNumberSchema = z
   })
   .transform((val) => (val === 0 ? 0 : val));
 
+/** 旧套餐可存十进制字符串天数。仅在保留期读边界恢复，空串、布尔和非整数不能被强转为 0。 */
+const RetentionValueReadSchema = z.preprocess(
+  (value) =>
+    typeof value === 'string' && /^\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value))
+      ? Number(value)
+      : value,
+  PersistedSubscriptionNumberSchema
+);
+
 /** 写路径数值契约：拒绝 `NaN` 与非有限数值（`Infinity`），允许小数（兼容历史积分余额与管理后台输入）。 */
 const FiniteWriteNumberSchema = z.number().finite();
 
@@ -107,11 +116,11 @@ const TeamSubscriptionBaseReadSchema = z.object({
   maxDataset: PersistedSubscriptionNumberSchema.nullish(),
 
   requestsPerMinute: PersistedSubscriptionNumberSchema.nullish(),
-  chatHistoryStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
+  chatHistoryStoreDuration: RetentionValueReadSchema.nullish(),
   maxDatasetSize: PersistedSubscriptionNumberSchema.nullish(),
   websiteSyncPerDataset: PersistedSubscriptionNumberSchema.nullish(),
   appRegistrationCount: PersistedSubscriptionNumberSchema.nullish(),
-  auditLogStoreDuration: PersistedSubscriptionNumberSchema.nullish(),
+  auditLogStoreDuration: RetentionValueReadSchema.nullish(),
   ticketResponseTime: PersistedSubscriptionNumberSchema.nullish(),
   customDomain: PersistedSubscriptionNumberSchema.nullish(),
 
@@ -194,20 +203,32 @@ export const TeamSubscriptionFreeExpireReadSchema = TeamSubscriptionBaseReadSche
 });
 export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeExpireReadSchema>;
 
-/** 审计日志/对话历史保留期清理窄投影读契约（接纳缺省 `currentSubLevel`，保留记录级自定义天数）。 */
+const CleanupDurationSchema = RetentionValueReadSchema.pipe(z.int().nonnegative()).nullish();
+
+/** 记录级保留期优先。只有缺省时才依赖套餐等级，无法判定的行必须显式交给清理任务隔离。 */
 export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
-  teamId: true,
-  currentSubLevel: true
+  teamId: true
 })
   .extend({
-    duration: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
+    currentSubLevel: z.unknown(),
+    duration: z.unknown()
   })
-  .transform(({ _id, teamId, ...optionalFields }) => ({
-    _id,
-    teamId,
-    ...omitUndefinedFields(optionalFields)
-  }));
+  .transform(({ _id, teamId, currentSubLevel, duration }) => {
+    const level = TeamSubscriptionBaseReadSchema.shape.currentSubLevel.safeParse(currentSubLevel);
+    const days = CleanupDurationSchema.safeParse(duration);
+    const invalidRetention =
+      !days.success || ((days.data === undefined || days.data === null) && !level.success);
+    return {
+      _id,
+      teamId,
+      ...omitUndefinedFields({
+        currentSubLevel: level.data,
+        duration: days.data ?? undefined,
+        invalidRetention: invalidRetention || undefined
+      })
+    };
+  });
 export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetentionReadSchema>;
 
 /**
@@ -283,6 +304,7 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionDTO | null>;
 
+  /** 权益计算与套餐重排使用完整集合，解析失败时不得返回部分记录。 */
   listByTeam: (
     params: {
       teamId: string;

@@ -1,12 +1,12 @@
 import type { FilterQuery, PipelineStage, ProjectionType, UpdateQuery } from 'mongoose';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   buildEqOrInFilter,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  extractMongoBsonNumber,
   normalizeMongoNumericFields
 } from '../../../mongo/query';
 import {
@@ -281,7 +281,8 @@ export class MongoTeamSubscriptionRepository
         ...(validSort !== undefined ? { sort: { expiredTime: validSort === 'asc' ? 1 : -1 } } : {})
       })
       .lean();
-    return this.parseList(docs.map(normalizeRawSubscriptionDoc));
+    // 该结果决定是否补建免费套餐、积分缓存和续期顺序。少一行与没有套餐的业务含义不同。
+    return docs.map((doc) => this.parseRow(normalizeRawSubscriptionDoc(doc)));
   }
 
   async hasPaidSubscription({
@@ -491,21 +492,19 @@ export class MongoTeamSubscriptionRepository
         )
         .lean();
 
-      const normalizedRows = docs.map((rawDoc) => {
-        const normalized = normalizeMongoNumericFields(rawDoc, [validField]);
-        if (!isPlainRecord(normalized)) {
-          return normalized;
-        }
-        return {
-          _id: normalized._id,
-          teamId: normalized.teamId,
-          currentSubLevel: normalized.currentSubLevel,
-          duration: normalized[validField]
-        };
-      });
-
-      for (const row of this.parseList(normalizedRows, TeamSubscriptionRetentionReadSchema)) {
-        parsedRows.push(row);
+      for (const rawDoc of docs) {
+        // 清理必须看到每一行。不能把坏订阅作为「没有套餐」回退到免费保留期。
+        parsedRows.push(
+          this.parseRow(
+            {
+              _id: rawDoc._id,
+              teamId: rawDoc.teamId,
+              currentSubLevel: rawDoc.currentSubLevel,
+              duration: extractMongoBsonNumber(rawDoc[validField])
+            },
+            TeamSubscriptionRetentionReadSchema
+          )
+        );
       }
     }
 

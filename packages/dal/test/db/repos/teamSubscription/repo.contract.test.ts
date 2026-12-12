@@ -661,9 +661,10 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
         DbRecordCorruptedError
       );
 
-      // listByTeam 走 Warn & Skip，仅保留健康行（legacyInfinity + legacyDecimal）
-      const healthyList = await repo.listByTeam({ teamId });
-      expect(healthyList.map((r) => r._id).sort()).toEqual(
+      // 权益计算不能把不完整的列表当作真实套餐集合；管理端分页仍隔离损坏记录。
+      await expect(repo.listByTeam({ teamId })).rejects.toThrow(DbRecordCorruptedError);
+      const page = await repo.findAdminPage({ teamId });
+      expect(page.list.map((r) => r._id).sort()).toEqual(
         [legacyInfinityId.toHexString(), legacyDecimalId.toHexString()].sort()
       );
 
