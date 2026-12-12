@@ -1,4 +1,6 @@
 'use client';
+import { getStandardPlanLabel } from '@fastgpt/global/support/wallet/sub/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useRef } from 'react';
 import { Table, Thead, Tbody, Tr, Th, Td, Flex, Box } from '@chakra-ui/react';
@@ -12,8 +14,7 @@ import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { getPlans } from '@/web/admin/wallet/plan/api';
 import {
   SubTypeEnum,
-  type StandardSubLevelEnum,
-  standardSubLevelMap
+  type StandardSubLevelEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
 import PlanAddModal from './components/PlanAddModal';
 import PlanEditModal from './components/PlanEditModal';
@@ -139,7 +140,7 @@ const PlanTable = () => {
                 <Td>{item.userName}</Td>
                 <Td>
                   {item.type === SubTypeEnum.standard
-                    ? t(standardSubLevelMap[item.level]?.label)
+                    ? t(getStandardPlanLabel(item.level))
                     : item.type === SubTypeEnum.extraDatasetSize
                       ? t('common:support.wallet.subscription.Extra dataset size')
                       : t('admin:ai_points_package')}
@@ -158,13 +159,15 @@ const PlanTable = () => {
                   </Box>
                 </Td>
                 <Td>
-                  <PlanEditModal
-                    data={item}
-                    subType={item.type}
-                    getData={() => {
-                      getData(1);
-                    }}
-                  />
+                  {item.level !== UNKNOWN_ENUM_VALUE && (
+                    <PlanEditModal
+                      data={{ ...item, level: item.level }}
+                      subType={item.type}
+                      getData={() => {
+                        getData(1);
+                      }}
+                    />
+                  )}
                 </Td>
               </Tr>
             ))}

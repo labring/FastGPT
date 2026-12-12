@@ -7,6 +7,8 @@ import {
   getInvitationLinkList,
   getTeamList,
   getTeamMembers,
+  getTeamPlanStatus,
+  getTeamPlans,
   getTeamPlanEntitlements
 } from '@/web/support/user/team/api';
 import {
@@ -25,6 +27,22 @@ vi.mock('@/web/common/api/request', () => ({
 
 describe('team and enterpriseAuth client read boundaries', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('normalizes unknown plan levels without dropping the record or granting a free plan', async () => {
+    const plan = { currentSubLevel: 'future-tier', nextSubLevel: 'basic', maxTeamMember: 12 };
+    vi.mocked(GET).mockResolvedValueOnce({ standard: plan });
+    expect((await getTeamPlanStatus())?.standard).toEqual({
+      ...plan,
+      currentSubLevel: UNKNOWN_ENUM_VALUE
+    });
+    vi.mocked(GET).mockResolvedValueOnce([plan, { type: 'extraPoints' }]);
+    expect(await getTeamPlans()).toEqual([
+      { ...plan, currentSubLevel: UNKNOWN_ENUM_VALUE },
+      { type: 'extraPoints' }
+    ]);
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    expect(await getTeamPlanStatus()).toBeNull();
+  });
 
   it('requests lightweight entitlements through the existing plan endpoint', () => {
     getTeamPlanEntitlements();

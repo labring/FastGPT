@@ -1,5 +1,9 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
 import { normalizeTeamTmbRead } from './readBoundary';
 import type {
   CollaboratorListType,
@@ -19,7 +23,10 @@ import {
   type TeamMemberSchema,
   type TeamInvoiceHeaderType
 } from '@fastgpt/global/support/user/team/type';
-import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
+import {
+  StandardSubLevelReadSchema,
+  type TeamSubSchemaType
+} from '@fastgpt/global/support/wallet/sub/type';
 import type {
   GetTeamPlanStatusResponse,
   GetTeamPlanEntitlementsResponse,
@@ -210,6 +217,24 @@ export const checkTeamDatasetSizeLimit = (size: number) =>
   GET({ url: `/support/user/team/limit/datasetSizeLimit`, params: { size } });
 
 /* plans */
+// 只转换套餐等级，保留客户端已有日期与积分的传输形态。
+const normalizeSubscriptionLevels = <
+  T extends Pick<TeamSubSchemaType, 'currentSubLevel' | 'nextSubLevel'>
+>(
+  item: T
+): T => {
+  const plan = assertResponseObject(item, 'subscription');
+  return {
+    ...plan,
+    ...(plan.currentSubLevel === undefined
+      ? {}
+      : { currentSubLevel: StandardSubLevelReadSchema.parse(plan.currentSubLevel) }),
+    ...(plan.nextSubLevel === undefined
+      ? {}
+      : { nextSubLevel: StandardSubLevelReadSchema.parse(plan.nextSubLevel) })
+  };
+};
+
 export const getTeamPlanStatus = () =>
   // 统一响应会将查询失败时的 undefined 转为 data: null。
   GET<GetTeamPlanStatusResponse | null>({
@@ -217,6 +242,12 @@ export const getTeamPlanStatus = () =>
     params: {
       maxQuantity: 1
     }
+  }).then((status) => {
+    if (status === null || status === undefined) return status;
+    const valid = assertResponseObject(status, 'team plan status');
+    return valid.standard
+      ? { ...valid, standard: normalizeSubscriptionLevels(valid.standard) }
+      : valid;
   });
 /** 只读取当前团队权益，不依赖套餐资源用量统计。 */
 export const getTeamPlanEntitlements = () =>
@@ -227,7 +258,9 @@ export const getTeamPlanEntitlements = () =>
     }
   });
 export const getTeamPlans = () =>
-  GET<TeamSubSchemaType[]>({ url: `/proApi/support/user/team/plan/getTeamPlans` });
+  GET<TeamSubSchemaType[]>({ url: `/proApi/support/user/team/plan/getTeamPlans` }).then((plans) =>
+    normalizeArrayResponse(plans, normalizeSubscriptionLevels)
+  );
 
 export const redeemCoupon = (couponCode: string) =>
   GET({ url: `/proApi/support/wallet/coupon/redeem`, params: { key: couponCode } });

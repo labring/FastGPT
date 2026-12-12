@@ -1279,6 +1279,7 @@
   "support.wallet.subscription.standardSubLevel.enterprise_desc": "适合中小企业在生产环境构建知识库应用",
   "support.wallet.subscription.standardSubLevel.experience": "体验版",
   "support.wallet.subscription.standardSubLevel.experience_desc": "可解锁 {{systemName}} 完整功能",
+  "support.wallet.subscription.standardSubLevel.unknown": "未知套餐",
   "support.wallet.subscription.standardSubLevel.free": "免费版",
   "support.wallet.subscription.standardSubLevel.free desc": "核心功能免费试用。30 天未登录，将会清空知识库。",
   "support.wallet.subscription.standardSubLevel.team": "团队版",

@@ -1,4 +1,8 @@
 'use client';
+import {
+  getStandardPlanLabel,
+  getStandardPlanConfigLevel
+} from '@fastgpt/global/support/wallet/sub/utils';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
@@ -22,10 +26,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
 import { getDocPath } from '@/web/common/system/doc';
-import {
-  StandardSubLevelEnum,
-  standardSubLevelMap
-} from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { formatTime2YMD } from '@fastgpt/global/common/string/time';
 import { getExtraPlanCardRoute } from '@/web/support/wallet/sub/constants';
 import StandardPlanContentList from '@/components/support/wallet/StandardPlanContentList';
@@ -486,16 +487,12 @@ const PlanUsage = () => {
     onOpen: onOpenDiscountCouponsModal
   } = useDisclosure();
 
-  const planName = useMemo(() => {
-    if (!teamPlanStatus?.standard?.currentSubLevel) return '';
-    if (isWecomTeam && teamPlanStatus.standard.currentSubLevel === StandardSubLevelEnum.free)
-      return i18nT('common:support.wallet.subscription.standardSubLevel.trial');
-
-    return (
-      subPlans?.standard?.[teamPlanStatus.standard.currentSubLevel]?.name ||
-      standardSubLevelMap[teamPlanStatus.standard.currentSubLevel].label
-    );
-  }, [teamPlanStatus?.standard?.currentSubLevel, isWecomTeam, subPlans]);
+  const standardLevel = teamPlanStatus?.standard?.currentSubLevel;
+  const planName = !standardLevel
+    ? ''
+    : isWecomTeam && standardLevel === StandardSubLevelEnum.free
+      ? i18nT('common:support.wallet.subscription.standardSubLevel.trial')
+      : getStandardPlanLabel(standardLevel, subPlans?.standard);
   const standardPlan = teamPlanStatus?.standard;
 
   const isFreeTeam = useMemo(() => {
@@ -680,7 +677,7 @@ const PlanUsage = () => {
         <Box py={3} borderTopWidth={'1px'} borderTopColor={'borderColor.base'}>
           <Box py={[0, 3]} px={[5, 7]} overflow={'auto'}>
             <StandardPlanContentList
-              level={standardPlan?.currentSubLevel}
+              level={standardPlan.currentSubLevel}
               mode={'month'}
               standplan={standardPlan}
             />
@@ -860,7 +857,7 @@ const Other = ({ onOpenContact }: { onOpenContact: () => void }) => {
   const { runAsync: onFeedback } = useRequest(
     async () => {
       const plan = teamPlanStatus?.standard?.currentSubLevel
-        ? subPlans?.standard?.[teamPlanStatus?.standard?.currentSubLevel]
+        ? subPlans?.standard?.[getStandardPlanConfigLevel(teamPlanStatus.standard.currentSubLevel)]
         : undefined;
 
       const ticketResponseTime =

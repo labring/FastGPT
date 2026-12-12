@@ -1279,6 +1279,7 @@
   "support.wallet.subscription.standardSubLevel.enterprise_desc": "للمؤسسات الصغيرة والمتوسطة التي تبني تطبيقات مجموعات بيانات للإنتاج",
   "support.wallet.subscription.standardSubLevel.experience": "تجربة",
   "support.wallet.subscription.standardSubLevel.experience_desc": "افتح الوظائف الكاملة لـ{{systemName}}",
+  "support.wallet.subscription.standardSubLevel.unknown": "خطة غير معروفة",
   "support.wallet.subscription.standardSubLevel.free": "مجانية",
   "support.wallet.subscription.standardSubLevel.free desc": "جرّب الميزات الأساسية مجانًا. تُحذف محتويات مجموعة البيانات بعد 30 يومًا بدون تسجيل دخول.",
   "support.wallet.subscription.standardSubLevel.team": "الفريق",

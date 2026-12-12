@@ -1,4 +1,5 @@
 'use client';
+import { getStandardPlanConfigLevel } from '@fastgpt/global/support/wallet/sub/utils';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import { Box, Flex } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -42,12 +43,13 @@ const Team = () => {
   const level = standardPlan?.currentSubLevel;
   const { subPlans } = useSystemStore();
   const planContent = useMemo(() => {
-    const plan = level !== undefined ? subPlans?.standard?.[level] : undefined;
+    const plan =
+      level !== undefined ? subPlans?.standard?.[getStandardPlanConfigLevel(level)] : undefined;
     if (!plan) return;
     return {
-      auditLogStoreDuration: plan?.auditLogStoreDuration
+      auditLogStoreDuration: standardPlan?.auditLogStoreDuration ?? plan.auditLogStoreDuration
     };
-  }, [subPlans?.standard, level]);
+  }, [subPlans?.standard, level, standardPlan?.auditLogStoreDuration]);
   const { toast } = useToast();
 
   const { setEditTeamData, teamSize } = useContextSelector(TeamContext, (v) => v);

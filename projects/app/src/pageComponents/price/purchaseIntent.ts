@@ -1,3 +1,4 @@
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
 import {
   standardSubLevelMap,
   StandardSubLevelEnum,
@@ -15,10 +16,10 @@ export const getStandardPackageChangeStatus = ({
   currentLevel,
   targetLevel
 }: {
-  currentLevel?: `${StandardSubLevelEnum}`;
+  currentLevel?: `${StandardSubLevelEnum}` | UnknownEnumValue;
   targetLevel: `${StandardSubLevelEnum}`;
 }): PackageChangeStatusEnum => {
-  if (!currentLevel) return PackageChangeStatusEnum.buy;
+  if (!currentLevel || currentLevel === UNKNOWN_ENUM_VALUE) return PackageChangeStatusEnum.buy;
   if (currentLevel === targetLevel) return PackageChangeStatusEnum.renewal;
 
   return standardSubLevelMap[targetLevel].weight > standardSubLevelMap[currentLevel].weight
