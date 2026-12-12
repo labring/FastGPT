@@ -635,6 +635,11 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       datasource: 'main',
       nativeTx: null
     });
+    const logDatasourceTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: null
+    });
 
     try {
       await runInTransaction(
@@ -664,11 +669,58 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
                 newTmbId: oldTmbId,
                 resourceType: PerResourceTypeEnum.collection,
                 ...opts
+              }),
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
+              resourcePermissionService.replaceTeamCollaborators({
+                teamId: localTeamId,
+                collaborators: [],
+                ...opts
+              }),
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
+              resourcePermissionService.updateTeamCollaborator({
+                teamId: localTeamId,
+                collaborator: { tmbId: newTmbId },
+                permission: WriteRoleVal,
+                ...opts
+              }),
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
+              resourcePermissionService.migrateOrgPermissions({
+                teamId: localTeamId,
+                orgIdMap: new Map(),
+                ...opts
+              }),
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
+              resourcePermissionService.createResourcePermissions({
+                resource: {
+                  _id: resourceId,
+                  teamId: localTeamId,
+                  type: 'folder'
+                },
+                resourceType: PerResourceTypeEnum.collection,
+                tmbId: oldTmbId,
+                ...opts
+              }),
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
+              resourcePermissionService.resumeResourcePermissionInheritance({
+                resource: {
+                  _id: resourceId,
+                  teamId: localTeamId,
+                  type: 'folder'
+                },
+                resourceTreeAdapter: {
+                  findDirectChildren: async () => [],
+                  setInheritPermission: async () => undefined
+                },
+                resourceType: PerResourceTypeEnum.app,
+                ...opts
               })
           ];
 
           for (const invoke of txCalls) {
             await expect(invoke({ tx: oceanbaseTx.session })).rejects.toBeInstanceOf(
+              DbConfigurationError
+            );
+            await expect(invoke({ tx: logDatasourceTx.session })).rejects.toBeInstanceOf(
               DbConfigurationError
             );
           }
@@ -724,6 +776,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       expect(await countResourcePermissionDocs({ teamId: localTeamId })).toBe(0);
     } finally {
       await oceanbaseTx.dispose('aborted');
+      await logDatasourceTx.dispose('aborted');
     }
   });
 });

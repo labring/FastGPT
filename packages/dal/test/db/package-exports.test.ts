@@ -416,9 +416,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     for (const root of scanRoots) {
       for (const filePath of collectTsFiles(root)) {
         const content = fs.readFileSync(filePath, 'utf8');
-        const blocked = findBlockedPrivateDalImportsInSource({ filePath, content, ts }).map(
-          (violation) => violation.specifier
-        );
+        const blocked = findBlockedPrivateDalImportsInSource({
+          filePath,
+          content,
+          ts,
+          repoRoot: REPO_ROOT
+        }).map((violation) => violation.specifier);
         if (blocked.length > 0) {
           offenders.push({
             file: path.relative(REPO_ROOT, filePath),
@@ -459,9 +462,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         includeModuleExtensions: true
       })) {
         const content = fs.readFileSync(filePath, 'utf8');
-        const blocked = findBlockedLegacyCommonMongoImportsInSource({ filePath, content, ts }).map(
-          (violation) => violation.specifier
-        );
+        const blocked = findBlockedLegacyCommonMongoImportsInSource({
+          filePath,
+          content,
+          ts,
+          repoRoot: REPO_ROOT
+        }).map((violation) => violation.specifier);
         if (blocked.length > 0) {
           offenders.push({
             file: path.relative(REPO_ROOT, filePath),
@@ -556,7 +562,8 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const astViolations = findBlockedPrivateDalImportsInSource({
         filePath: testCase.filePath,
         content: testCase.code,
-        ts
+        ts,
+        repoRoot: REPO_ROOT
       });
       expect(astViolations.length, `AST missed case: ${testCase.name}`).toBeGreaterThan(0);
 
@@ -626,7 +633,8 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const astViolations = findBlockedPrivateDalImportsInSource({
         filePath: testCase.filePath,
         content: testCase.code,
-        ts
+        ts,
+        repoRoot: REPO_ROOT
       });
       expect(astViolations, `AST false positive: ${testCase.name}`).toEqual([]);
 
@@ -683,7 +691,8 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const astViolations = findBlockedLegacyCommonMongoImportsInSource({
         filePath: testCase.filePath,
         content: testCase.code,
-        ts
+        ts,
+        repoRoot: REPO_ROOT
       });
       expect(astViolations.length, `AST missed case: ${testCase.name}`).toBeGreaterThan(0);
 
@@ -755,7 +764,8 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const astViolations = findBlockedLegacyCommonMongoImportsInSource({
         filePath: testCase.filePath,
         content: testCase.code,
-        ts
+        ts,
+        repoRoot: REPO_ROOT
       });
       expect(astViolations, `AST false positive: ${testCase.name}`).toEqual([]);
 
@@ -765,6 +775,158 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       );
       expect(ruleMessages, `ESLint false positive: ${testCase.name}`).toEqual([]);
     }
+  }, 30_000);
+
+  it('normalizes importer paths relative to repoRoot even when checked out under a tests/ ancestor directory', async () => {
+    const rootRequire = createRequire(path.join(REPO_ROOT, 'package.json'));
+    const { ESLint } = rootRequire('eslint') as typeof import('eslint');
+    const fakeRepoRoot = '/work/tests/FastGPT';
+    const fakeRootEslint = new ESLint({
+      cwd: fakeRepoRoot,
+      overrideConfigFile: path.join(REPO_ROOT, 'eslint.config.mjs')
+    });
+    const appSubdirEslint = new ESLint({ cwd: path.join(REPO_ROOT, 'projects/app') });
+
+    const legacyProdCases = [
+      {
+        name: 'alias import inside /work/tests/FastGPT production service',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/core/demo/service.ts'),
+        code: "import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';\nexport { mongoSessionRun };\n"
+      },
+      {
+        name: 'relative import inside /work/tests/FastGPT production service',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/core/demo/service.ts'),
+        code: "import { mongoSessionRun } from '../../common/mongo/sessionRun';\nexport { mongoSessionRun };\n"
+      }
+    ];
+
+    for (const testCase of legacyProdCases) {
+      const withRepoRoot = findBlockedLegacyCommonMongoImportsInSource({
+        filePath: testCase.filePath,
+        content: testCase.code,
+        ts,
+        repoRoot: fakeRepoRoot
+      });
+      expect(withRepoRoot, `AST missed (${testCase.name})`).toHaveLength(1);
+
+      const withoutRepoRoot = findBlockedLegacyCommonMongoImportsInSource({
+        filePath: testCase.filePath,
+        content: testCase.code,
+        ts
+      });
+      expect(withoutRepoRoot, `fail-closed AST missed (${testCase.name})`).toHaveLength(1);
+
+      const [lintResult] = await fakeRootEslint.lintText(testCase.code, {
+        filePath: testCase.filePath
+      });
+      const ruleMessages = lintResult.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-legacy-common-mongo-imports'
+      );
+      expect(ruleMessages, `ESLint missed (${testCase.name})`).toHaveLength(1);
+      expect(ruleMessages[0]?.line).toBe(withRepoRoot[0]?.loc.start.line);
+    }
+
+    const privateDalProdCases = [
+      {
+        name: 'DAL kernel import inside /work/tests/FastGPT production service',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/core/demo/service.ts'),
+        code: "import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';\nexport { unwrapMongoSession };\n"
+      },
+      {
+        name: 'DAL testing import inside /work/tests/FastGPT production service',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/core/demo/service.ts'),
+        code: "import { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport { createDalTestRuntime };\n"
+      }
+    ];
+
+    for (const testCase of privateDalProdCases) {
+      const astViolations = findBlockedPrivateDalImportsInSource({
+        filePath: testCase.filePath,
+        content: testCase.code,
+        ts,
+        repoRoot: fakeRepoRoot
+      });
+      expect(astViolations, `AST missed (${testCase.name})`).toHaveLength(1);
+
+      const [lintResult] = await fakeRootEslint.lintText(testCase.code, {
+        filePath: testCase.filePath
+      });
+      const ruleMessages = lintResult.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-private-dal-repo-imports'
+      );
+      expect(ruleMessages, `ESLint missed (${testCase.name})`).toHaveLength(1);
+      expect(ruleMessages[0]?.line).toBe(astViolations[0]?.loc.start.line);
+    }
+
+    const fakeRepoAllowedCases = [
+      {
+        name: 'package test file inside /work/tests/FastGPT',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/test/demo.ts'),
+        code: "import { connectionMongo } from '@fastgpt/service/common/mongo';\nimport { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport { connectionMongo, createDalTestRuntime };\n"
+      },
+      {
+        name: 'root test file inside /work/tests/FastGPT',
+        filePath: path.posix.join(fakeRepoRoot, 'test/demo.ts'),
+        code: "import { connectionMongo } from '@fastgpt/service/common/mongo';\nimport { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport { connectionMongo, createDalTestRuntime };\n"
+      },
+      {
+        name: 'allowlisted dalRuntime inside /work/tests/FastGPT',
+        filePath: path.posix.join(fakeRepoRoot, 'packages/service/common/db/dalRuntime.ts'),
+        code: "import { connectionMongo } from '../mongo/index';\nexport { connectionMongo };\n"
+      }
+    ];
+
+    for (const testCase of fakeRepoAllowedCases) {
+      expect(
+        findBlockedLegacyCommonMongoImportsInSource({
+          filePath: testCase.filePath,
+          content: testCase.code,
+          ts,
+          repoRoot: fakeRepoRoot
+        }),
+        `AST legacy false positive: ${testCase.name}`
+      ).toEqual([]);
+      expect(
+        findBlockedPrivateDalImportsInSource({
+          filePath: testCase.filePath,
+          content: testCase.code,
+          ts,
+          repoRoot: fakeRepoRoot
+        }),
+        `AST private DAL false positive: ${testCase.name}`
+      ).toEqual([]);
+
+      const [lintResult] = await fakeRootEslint.lintText(testCase.code, {
+        filePath: testCase.filePath
+      });
+      const boundaryMessages = lintResult.messages.filter(
+        (message) =>
+          message.ruleId === 'fastgpt/no-legacy-common-mongo-imports' ||
+          message.ruleId === 'fastgpt/no-private-dal-repo-imports'
+      );
+      expect(boundaryMessages, `ESLint false positive: ${testCase.name}`).toEqual([]);
+    }
+
+    // 子包目录作为 ESLint cwd 时仍以仓根计算相对路径：放行白名单入口并拦截同子包业务文件
+    const [appAllowResult] = await appSubdirEslint.lintText(
+      "import { initMongo } from '@fastgpt/service/common/mongo/init';\nexport { initMongo };\n",
+      { filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts') }
+    );
+    expect(
+      appAllowResult.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-legacy-common-mongo-imports'
+      )
+    ).toEqual([]);
+
+    const [appBlockResult] = await appSubdirEslint.lintText(
+      "import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';\nexport { mongoSessionRun };\n",
+      { filePath: path.join(REPO_ROOT, 'projects/app/src/pages/api/core/app/demo.ts') }
+    );
+    expect(
+      appBlockResult.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-legacy-common-mongo-imports'
+      )
+    ).toHaveLength(1);
   }, 30_000);
 
   it('enforces DAL purity, syntax redlines, and testing guardrails via root ESLint config', async () => {

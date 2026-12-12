@@ -103,20 +103,33 @@ export type WritableResourceTreePermissionSource = {
   resourceTreeAdapter: WritableResourceTreePermissionAdapter;
 };
 
-/** 返回资源权限域的事务校验作用域（延迟解析运行时方言，避免模块加载期固化）。 */
-export const getResourcePermissionTxScope = () =>
-  ({
+/**
+ * 权限域事务会话校验单一入口（同步断言，`fastgpt/no-parallel-tx-session` 已识别 `assertDbSession`）：
+ * - 传入 `operationName` 时为必填模式：缺省 `tx` 抛出 `${operationName} requires tx`，并校验方言与数据源；
+ * - 省略 `operationName` 时为可选模式：`tx === undefined` 放行，否则校验方言与数据源一致。
+ */
+export const assertDbSession = ({
+  tx,
+  operationName
+}: {
+  tx?: DbSession;
+  operationName?: string;
+}): void => {
+  if (operationName !== undefined) {
+    if (!tx) {
+      throw new DbConfigurationError(`${operationName} requires tx`);
+    }
+  } else if (tx === undefined) {
+    return;
+  }
+
+  unwrapNativeDbSession(tx, {
     dialect: resolveTransactionDialect([ResourcePermissionRepoToken]),
     datasource: 'main'
-  }) as const;
-
-/** 抛出缺失外层权限事务的配置错误。 */
-export const throwMissingPermissionTx = (operationName: string): never => {
-  throw new DbConfigurationError(`${operationName} requires tx`);
+  });
 };
 
-/** 若外层已传入有效 `tx` 则直接复用，否则按 `ResourcePermissionRepoToken` 自动推导方言开启事务。 */
-export const runWithResourcePermissionTx = <T>({
+const runWithValidatedPermissionTx = <T>({
   tx,
   fn
 }: {
@@ -127,6 +140,18 @@ export const runWithResourcePermissionTx = <T>({
     return fn(tx);
   }
   return runInTransaction(fn, { repos: [ResourcePermissionRepoToken] });
+};
+
+/** 若外层已传入有效 `tx` 则校验后直接复用，否则按 `ResourcePermissionRepoToken` 自动推导方言开启事务。 */
+export const runWithResourcePermissionTx = <T>({
+  tx,
+  fn
+}: {
+  tx?: DbSession;
+  fn: (activeTx: DbSession) => Promise<T>;
+}): Promise<T> => {
+  assertDbSession({ tx });
+  return runWithValidatedPermissionTx({ tx, fn });
 };
 
 const resolveResourceTreeAdapter = ({
@@ -424,9 +449,6 @@ export class ResourcePermissionService {
     collaborators: CollaboratorItemType[];
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
     await runWithResourcePermissionTx({
       tx,
       fn: (activeTx) =>
@@ -450,9 +472,6 @@ export class ResourcePermissionService {
     permission: number;
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
     await runWithResourcePermissionTx({
       tx,
       fn: (activeTx) =>
@@ -482,9 +501,7 @@ export class ResourcePermissionService {
     permission: number;
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
+    assertDbSession({ tx });
     if (resourceIds.length === 0 || resourceTypes.length === 0) return;
 
     const normalizedTeamId = String(teamId);
@@ -495,7 +512,7 @@ export class ResourcePermissionService {
       permission
     }));
 
-    await runWithResourcePermissionTx({
+    await runWithValidatedPermissionTx({
       tx,
       fn: async (activeTx) => {
         for (const resourceType of resourceTypes) {
@@ -526,9 +543,6 @@ export class ResourcePermissionService {
     resourceIds?: string[];
     tx?: DbSession;
   }): Promise<number> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
     return runWithResourcePermissionTx({
       tx,
       fn: (activeTx) =>
@@ -564,9 +578,7 @@ export class ResourcePermissionService {
     newTmbInheritedCollaborators?: CollaboratorIdType[];
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
+    assertDbSession({ tx });
     const normalizedTeamId = String(teamId);
     const normalizedResourceIds = resourceIds?.map(String);
     const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
@@ -580,7 +592,7 @@ export class ResourcePermissionService {
           : [resourceType]
         : undefined;
 
-    await runWithResourcePermissionTx({
+    await runWithValidatedPermissionTx({
       tx,
       fn: async (activeTx) => {
         const rows = await this.resourcePermissionRepo.listByTeamAndTmbs({
@@ -745,9 +757,6 @@ export class ResourcePermissionService {
     orgIdMap: Map<string, string | undefined>;
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
     const normalizedTeamId = String(teamId);
     const normalizedOrgIdMap = new Map<string, string | undefined>(
       Array.from(orgIdMap.entries(), ([oldOrgId, newOrgId]) => [
@@ -831,9 +840,6 @@ export class ResourcePermissionService {
     parentResourceId?: string;
     tx?: DbSession;
   }): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
     const normalizedTeamId = String(resource.teamId);
     const normalizedResourceId = String(resource._id);
     const normalizedTmbId = String(tmbId);
@@ -1098,27 +1104,63 @@ export class ResourcePermissionService {
     stopResourceIds?: ReadonlySet<string>;
     tx: DbSession;
   } & ResourceTreePermissionSource): Promise<void> {
-    if (!tx) {
-      throwMissingPermissionTx('syncResourceTreePermissions');
-    }
-    unwrapNativeDbSession(tx, getResourcePermissionTxScope());
+    assertDbSession({ tx, operationName: 'syncResourceTreePermissions' });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'syncResourceTreePermissions'
     });
 
-    await runWithResourcePermissionTx({
-      tx,
-      fn: (txInScope) =>
-        this.propagateResourceTreePermissions({
-          resource,
-          adapter,
-          resourceType,
-          oldParentCollaborators,
-          newParentCollaborators,
-          stopResourceIds,
-          activeTx: txInScope
-        })
+    await this.propagateResourceTreePermissions({
+      resource,
+      adapter,
+      resourceType,
+      oldParentCollaborators,
+      newParentCollaborators,
+      stopResourceIds,
+      activeTx: tx
+    });
+  }
+
+  /** 按完整 ACL 快照同步所有继承子资源（供 `syncChildrenPermission` 单次校验并直连树传播）。 */
+  async syncChildrenPermission({
+    resource,
+    resourceTreeAdapter,
+    resourceType,
+    collaborators,
+    oldParentCollaborators,
+    newParentCollaborators,
+    tx
+  }: {
+    resource: SyncChildrenPermissionResourceType;
+    folderTypeList?: string[];
+    resourceType: PerResourceTypeEnum;
+    collaborators?: CollaboratorItemType[];
+    oldParentCollaborators?: CollaboratorItemType[];
+    newParentCollaborators?: CollaboratorItemType[];
+    tx: DbSession;
+  } & ResourceTreePermissionSource): Promise<void> {
+    assertDbSession({ tx, operationName: 'syncChildrenPermission' });
+    const adapter = resolveResourceTreeAdapter({
+      resourceTreeAdapter,
+      operationName: 'syncChildrenPermission'
+    });
+    const oldCollaborators =
+      oldParentCollaborators ??
+      (await this.resourcePermissionRepo.findByResource({
+        resourceId: resource._id ? String(resource._id) : undefined,
+        teamId: String(resource.teamId),
+        resourceType,
+        tx
+      }));
+    const newCollaborators = newParentCollaborators ?? collaborators ?? oldCollaborators;
+
+    await this.propagateResourceTreePermissions({
+      resource,
+      adapter,
+      resourceType,
+      oldParentCollaborators: oldCollaborators,
+      newParentCollaborators: newCollaborators,
+      activeTx: tx
     });
   }
 
@@ -1143,10 +1185,7 @@ export class ResourcePermissionService {
     parentCollaborators?: CollaboratorItemType[];
     tx: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
-    if (!tx) {
-      throwMissingPermissionTx('updateResourceCollaborators');
-    }
-    unwrapNativeDbSession(tx, getResourcePermissionTxScope());
+    assertDbSession({ tx, operationName: 'updateResourceCollaborators' });
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'updateResourceCollaborators'
@@ -1158,43 +1197,38 @@ export class ResourcePermissionService {
     const normalizedNewCollaborators = newCollaborators.map(normalizeCollaboratorItem);
     const normalizedParentCollaborators = parentCollaborators?.map(normalizeCollaboratorItem);
 
-    await runWithResourcePermissionTx({
-      tx,
-      fn: async (activeTx) => {
-        // 冲突判断放宽为「有父级」：根 collection（parentId 空）传入 dataset 父级 clbs 时同样可触发
-        if (
-          normalizedParentCollaborators &&
-          shouldInheritResourcePermission(resource.inheritPermission) &&
-          (resource.parentId || normalizedParentCollaborators.length > 0) &&
-          checkRoleUpdateConflict({
-            parentClbs: normalizedParentCollaborators,
-            newChildClbs: normalizedNewCollaborators
-          })
-        ) {
-          await adapter.setInheritPermission({
-            teamId: normalizedTeamId,
-            resourceId: normalizedResourceId,
-            inheritPermission: false,
-            tx: activeTx
-          });
-        }
+    // 冲突判断放宽为「有父级」：根 collection（parentId 空）传入 dataset 父级 clbs 时同样可触发
+    if (
+      normalizedParentCollaborators &&
+      shouldInheritResourcePermission(resource.inheritPermission) &&
+      (resource.parentId || normalizedParentCollaborators.length > 0) &&
+      checkRoleUpdateConflict({
+        parentClbs: normalizedParentCollaborators,
+        newChildClbs: normalizedNewCollaborators
+      })
+    ) {
+      await adapter.setInheritPermission({
+        teamId: normalizedTeamId,
+        resourceId: normalizedResourceId,
+        inheritPermission: false,
+        tx
+      });
+    }
 
-        await this.resourcePermissionRepo.replaceResource({
-          teamId: normalizedTeamId,
-          resourceType,
-          resourceId: normalizedResourceId,
-          collaborators: normalizedNewCollaborators,
-          tx: activeTx
-        });
-        await this.propagateResourceTreePermissions({
-          resource,
-          adapter,
-          resourceType,
-          oldParentCollaborators: normalizedOldCollaborators,
-          newParentCollaborators: normalizedNewCollaborators,
-          activeTx
-        });
-      }
+    await this.resourcePermissionRepo.replaceResource({
+      teamId: normalizedTeamId,
+      resourceType,
+      resourceId: normalizedResourceId,
+      collaborators: normalizedNewCollaborators,
+      tx
+    });
+    await this.propagateResourceTreePermissions({
+      resource,
+      adapter,
+      resourceType,
+      oldParentCollaborators: normalizedOldCollaborators,
+      newParentCollaborators: normalizedNewCollaborators,
+      activeTx: tx
     });
   }
 
@@ -1219,10 +1253,7 @@ export class ResourcePermissionService {
     newParentId?: ParentIdType;
     collaborators: CollaboratorItemType[];
   }> {
-    if (!tx) {
-      throwMissingPermissionTx('moveResourcePermissions');
-    }
-    unwrapNativeDbSession(tx, getResourcePermissionTxScope());
+    assertDbSession({ tx, operationName: 'moveResourcePermissions' });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'moveResourcePermissions'
@@ -1232,52 +1263,47 @@ export class ResourcePermissionService {
     const normalizedResourceId = String(resource._id);
     const normalizedNewParentCollaborators = newParentCollaborators.map(normalizeCollaboratorItem);
 
-    return runWithResourcePermissionTx({
-      tx,
-      fn: async (txInScope) => {
-        // 同一事务会话内必须串行读取
-        const oldParentCollaborators =
-          oldParentCollaboratorsOverride?.map(normalizeCollaboratorItem) ??
-          (resource.parentId
-            ? await this.resourcePermissionRepo.findByResource({
-                teamId: normalizedTeamId,
-                resourceType,
-                resourceId: String(resource.parentId),
-                tx: txInScope
-              })
-            : []);
-        const oldResourceCollaborators = await this.resourcePermissionRepo.findByResource({
-          teamId: normalizedTeamId,
-          resourceType,
-          resourceId: normalizedResourceId,
-          tx: txInScope
-        });
-        const newResourceCollaborators = calculateInheritedResourceCollaborators({
-          oldParentCollaborators,
-          newParentCollaborators: normalizedNewParentCollaborators,
-          childCollaborators: oldResourceCollaborators
-        });
-
-        await this.resourcePermissionRepo.replaceResource({
-          teamId: normalizedTeamId,
-          resourceType,
-          resourceId: normalizedResourceId,
-          collaborators: newResourceCollaborators,
-          tx: txInScope
-        });
-
-        await this.propagateResourceTreePermissions({
-          resource,
-          adapter,
-          resourceType,
-          oldParentCollaborators: oldResourceCollaborators,
-          newParentCollaborators: newResourceCollaborators,
-          activeTx: txInScope
-        });
-
-        return { newParentId, collaborators: newResourceCollaborators };
-      }
+    // 同一事务会话内必须串行读取
+    const oldParentCollaborators =
+      oldParentCollaboratorsOverride?.map(normalizeCollaboratorItem) ??
+      (resource.parentId
+        ? await this.resourcePermissionRepo.findByResource({
+            teamId: normalizedTeamId,
+            resourceType,
+            resourceId: String(resource.parentId),
+            tx
+          })
+        : []);
+    const oldResourceCollaborators = await this.resourcePermissionRepo.findByResource({
+      teamId: normalizedTeamId,
+      resourceType,
+      resourceId: normalizedResourceId,
+      tx
     });
+    const newResourceCollaborators = calculateInheritedResourceCollaborators({
+      oldParentCollaborators,
+      newParentCollaborators: normalizedNewParentCollaborators,
+      childCollaborators: oldResourceCollaborators
+    });
+
+    await this.resourcePermissionRepo.replaceResource({
+      teamId: normalizedTeamId,
+      resourceType,
+      resourceId: normalizedResourceId,
+      collaborators: newResourceCollaborators,
+      tx
+    });
+
+    await this.propagateResourceTreePermissions({
+      resource,
+      adapter,
+      resourceType,
+      oldParentCollaborators: oldResourceCollaborators,
+      newParentCollaborators: newResourceCollaborators,
+      activeTx: tx
+    });
+
+    return { newParentId, collaborators: newResourceCollaborators };
   }
 
   /** 恢复继承时保留相对当前父级独有的权限位，并同步整个子树。 */
@@ -1296,9 +1322,7 @@ export class ResourcePermissionService {
     parentResourceId?: string;
     tx?: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
-    if (tx !== undefined) {
-      unwrapNativeDbSession(tx, getResourcePermissionTxScope());
-    }
+    assertDbSession({ tx });
     // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1309,7 +1333,7 @@ export class ResourcePermissionService {
     const normalizedResourceId = String(resource._id);
     const effectiveParentId = parentResourceId ?? resource.parentId;
 
-    await runWithResourcePermissionTx({
+    await runWithValidatedPermissionTx({
       tx,
       fn: async (activeTx) => {
         const parentCollaborators = effectiveParentId

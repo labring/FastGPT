@@ -1215,6 +1215,11 @@ describe.sequential('resource permission inheritance', () => {
       datasource: 'main',
       nativeTx: null
     });
+    const logDatasourceTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: null
+    });
     try {
       await runInTransaction(
         async (tx: DbSession) => {
@@ -1286,6 +1291,16 @@ describe.sequential('resource permission inheritance', () => {
               }
             ])
           ).rejects.toThrow('requires resourceTreeAdapter');
+
+          // 错配可选事务在 adapter 校验前 fail-closed
+          await expect(
+            resourcePermissionService.resumeResourcePermissionInheritance({
+              resource,
+              resourceTreeAdapter: readOnlyAdapter as WritableResourceTreePermissionAdapter,
+              resourceType: PerResourceTypeEnum.app,
+              tx: logDatasourceTx.session
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
 
           // 表驱动校验 5 个多步写入入口：缺省双会话、双会话错配、跨方言 tx 均在读写前 fail-closed
           const { adapter: writableAdapter } = createAppTreeAdapter();
@@ -1382,12 +1397,16 @@ describe.sequential('resource permission inheritance', () => {
             await expect(entry.invoke({ tx: oceanbaseTx.session })).rejects.toBeInstanceOf(
               DbConfigurationError
             );
+            await expect(entry.invoke({ tx: logDatasourceTx.session })).rejects.toBeInstanceOf(
+              DbConfigurationError
+            );
           }
         },
         { dialect: 'mongo' }
       );
     } finally {
       oceanbaseTx.dispose('aborted');
+      logDatasourceTx.dispose('aborted');
     }
 
     // 真实副本集事务语义：子树传播失败时父级 ACL 与继承开关整笔回滚

@@ -968,7 +968,7 @@ describe.sequential(
                 type: movingChild.type,
                 inheritPermission: movingChild.inheritPermission,
                 oldParentId: String(oldParent._id),
-                newParentId: new Types.ObjectId(String(newParent._id)),
+                newParentId: String(newParent._id),
                 apiFileParentId: 'new-parent'
               },
               {
@@ -977,7 +977,7 @@ describe.sequential(
                 type: movingParent.type,
                 inheritPermission: movingParent.inheritPermission,
                 oldParentId: String(oldParent._id),
-                newParentId: new Types.ObjectId(String(target._id)),
+                newParentId: String(target._id),
                 apiFileParentId: 'target'
               }
             ],
@@ -1122,15 +1122,13 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
       type: file.type,
       inheritPermission: file.inheritPermission,
       oldParentId: String(folders[0]._id),
-      newParentId: new Types.ObjectId(String(folders[2]._id)),
+      newParentId: String(folders[2]._id),
       apiFileParentId: 'C'
     };
     await runInTransaction((tx) =>
       bulkMoveCollectionsParent({
         teamId,
-        items: [
-          { ...item, newParentId: new Types.ObjectId(String(folders[1]._id)), apiFileParentId: 'B' }
-        ],
+        items: [{ ...item, newParentId: String(folders[1]._id), apiFileParentId: 'B' }],
         tx
       })
     );
@@ -1200,7 +1198,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
                 type: file.type,
                 inheritPermission: file.inheritPermission,
                 oldParentId: null,
-                newParentId: new Types.ObjectId(String(target._id)),
+                newParentId: String(target._id),
                 apiFileParentId: 'target'
               }
             ],
@@ -1274,7 +1272,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
           type: row!.type,
           inheritPermission: row!.inheritPermission,
           oldParentId: oldParent ? String(oldParent._id) : null,
-          newParentId: parent ? new Types.ObjectId(String(parent._id)) : null,
+          newParentId: parent ? String(parent._id) : null,
           apiFileParentId: parent?.name ?? null
         })),
         tx
@@ -1344,7 +1342,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
           type: collection.type,
           inheritPermission: collection.inheritPermission,
           oldParentId: null,
-          newParentId: new Types.ObjectId(String(parent._id)),
+          newParentId: String(parent._id),
           apiFileParentId: parent.name
         })),
         tx
@@ -1424,7 +1422,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
           datasetId,
           type: collection.type,
           oldParentId: String(emptyParent._id),
-          newParentId: new Types.ObjectId(String(parent._id)),
+          newParentId: String(parent._id),
           apiFileParentId: parent.name
         })),
         tx
@@ -1449,7 +1447,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
             datasetId,
             type: movingChild.type,
             oldParentId: String(intermediate._id),
-            newParentId: new Types.ObjectId(String(emptyParent._id)),
+            newParentId: String(emptyParent._id),
             apiFileParentId: emptyParent.name
           }
         ],
@@ -1491,7 +1489,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
               type: parent.type,
               inheritPermission: parent.inheritPermission,
               oldParentId: null,
-              newParentId: new Types.ObjectId(String(child._id)),
+              newParentId: String(child._id),
               apiFileParentId: 'child'
             }
           ]
@@ -1567,7 +1565,7 @@ describe.sequential('moveCollectionPermissionsBatch', () => {
               datasetId,
               type: collection.type,
               oldParentId: null,
-              newParentId: new Types.ObjectId(String(parent._id)),
+              newParentId: String(parent._id),
               apiFileParentId: parent.name
             })),
             tx

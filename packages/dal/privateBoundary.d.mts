@@ -7,11 +7,13 @@ export declare const DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS: readonly stri
 export declare const isBlockedPrivateDalRepoImport: (params: {
   source: string;
   importer?: string;
+  repoRoot?: string;
 }) => boolean;
 
 export declare const isBlockedLegacyCommonMongoImport: (params: {
   source: string;
   importer?: string;
+  repoRoot?: string;
 }) => boolean;
 
 export type BlockedPrivateDalImportLocation = {
@@ -33,10 +35,12 @@ export declare const findBlockedPrivateDalImportsInSource: (params: {
   filePath: string;
   content: string;
   ts: typeof import('typescript');
+  repoRoot?: string;
 }) => BlockedPrivateDalImportViolation[];
 
 export declare const findBlockedLegacyCommonMongoImportsInSource: (params: {
   filePath: string;
   content: string;
   ts: typeof import('typescript');
+  repoRoot?: string;
 }) => BlockedPrivateDalImportViolation[];

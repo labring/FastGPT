@@ -117,7 +117,12 @@ const getStaticPropertyName = (prop) => {
  * @param {{
  *   description: string;
  *   message: string;
- *   findViolations: (params: { filePath: string; content: string; ts: typeof ts }) => Array<{ loc: any }>;
+ *   findViolations: (params: {
+ *     filePath: string;
+ *     content: string;
+ *     ts: typeof ts;
+ *     repoRoot?: string;
+ *   }) => Array<{ loc: any }>;
  * }} options
  * @returns {import('eslint').Rule.RuleModule}
  */
@@ -133,7 +138,8 @@ const createStaticImportBoundaryRule = ({ description, message, findViolations }
       const violations = findViolations({
         filePath: context.filename,
         content,
-        ts
+        ts,
+        repoRoot: context.cwd
       });
       for (const violation of violations) {
         context.report({
