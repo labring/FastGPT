@@ -229,9 +229,6 @@ export class DatasetDataOperation {
     const assertSynonymContextCurrent = async () => {
       if (!synonymContext) return;
       if (await synonymContext.isCurrent()) return;
-      await this.indexOperation
-        .deleteVectors({ teamId, datasetId, idList: results.map((index) => index.dataId) })
-        .catch(() => {});
       throw new Error('同义词配置已变化，请重试数据写入');
     };
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
@@ -282,9 +279,11 @@ export class DatasetDataOperation {
         }
       });
     } catch (error) {
-      await this.indexOperation
-        .deleteVectors({ teamId, datasetId, idList: results.map((index) => index.dataId) })
-        .catch(() => {});
+      await this.indexOperation.discardUncommittedVectors(error, {
+        teamId,
+        datasetId,
+        idList: results.map((index) => index.dataId)
+      });
       throw error;
     }
 
@@ -462,15 +461,11 @@ export class DatasetDataOperation {
         }
       });
     } catch (error) {
-      if (newVectorIdList.length > 0) {
-        await this.indexOperation
-          .deleteVectors({
-            teamId,
-            datasetId,
-            idList: newVectorIdList
-          })
-          .catch(() => {});
-      }
+      await this.indexOperation.discardUncommittedVectors(error, {
+        teamId,
+        datasetId,
+        idList: newVectorIdList
+      });
       throw error;
     }
 
@@ -617,13 +612,11 @@ export class DatasetDataOperation {
         }
       });
     } catch (error) {
-      await this.indexOperation
-        .deleteVectors({
-          teamId,
-          datasetId,
-          idList: newVectorIds
-        })
-        .catch(() => {});
+      await this.indexOperation.discardUncommittedVectors(error, {
+        teamId,
+        datasetId,
+        idList: newVectorIds
+      });
       throw error;
     }
 
@@ -822,15 +815,11 @@ export class DatasetDataOperation {
         { dialect: 'mongo', timeoutScope: 'commit' }
       );
     } catch (error) {
-      if (newVectorIdList.length > 0) {
-        await this.indexOperation
-          .deleteVectors({
-            teamId,
-            datasetId,
-            idList: newVectorIdList
-          })
-          .catch(() => {});
-      }
+      await this.indexOperation.discardUncommittedVectors(error, {
+        teamId,
+        datasetId,
+        idList: newVectorIdList
+      });
       throw error;
     }
 
@@ -880,11 +869,13 @@ export class DatasetDataOperation {
         }
 
         // data.indexes 中的 dataId 即向量 id，删除数据时需要全部清理。
-        await this.indexOperation.deleteVectors({
-          teamId: data.teamId,
-          datasetId: data.datasetId,
-          idList: data.indexes.map((item) => item.dataId)
-        });
+        activeTx.afterCommit(() =>
+          this.indexOperation.deleteVectors({
+            teamId: data.teamId,
+            datasetId: data.datasetId,
+            idList: data.indexes.map((item) => item.dataId)
+          })
+        );
         if (inTraining) await settleDatasetTrainingRoundAfterWrite(data, activeTx);
       }
     });

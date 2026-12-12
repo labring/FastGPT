@@ -262,12 +262,18 @@ export async function delDatasetRelevantData(
   }
 
   await delCollectionRelatedSource({ collections, tx });
-  // Delete vector data
-  await deleteDatasetDataVector({ teamId, datasetIds });
 
   // Delete collection permission snapshots in the same transaction.
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, tx });
+  // 仅整库删除可以按 datasetId 回收。分块重建保留库 ID，不能删除提交后新导入的数据。
+  tx.afterCommit(async () => {
+    if (deleteDataset) {
+      await deleteDatasetDataVector({ teamId, datasetIds });
+    } else if (collectionIds.length) {
+      await deleteDatasetDataVector({ teamId, datasetIds, collectionIds });
+    }
+  });
 
   // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
   if (cleanupTargets.prefixes.length > 0) {
