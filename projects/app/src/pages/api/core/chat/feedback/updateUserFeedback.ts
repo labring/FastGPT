@@ -44,18 +44,20 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
   const resolvedSourceId = authRes.sourceId;
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  const chatItem = await chatItemRepo.findAiUserFeedbackByDataId({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    dataId
-  });
-  if (!chatItem) {
-    return Promise.reject('Chat item not found');
-  }
-
   await runInTransaction(
     async (tx) => {
+      // 发生写冲突时必须从新事务重新读取，不能重复使用请求开始时的点赞状态。
+      const chatItem = await chatItemRepo.findAiUserFeedbackByDataId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        dataId,
+        tx
+      });
+      if (!chatItem) {
+        return Promise.reject('Chat item not found');
+      }
+
       // Update ChatItem feedback
       await chatItemRepo.updateUserFeedback({
         sourceType,
@@ -75,27 +77,12 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
         tx
       });
 
-      // Update ChatLog table statistics (data analytics table)
+      // 日志是独立数据源。只有成功提交的那一轮才派发一次实际变化量。
       if (sourceType === ChatSourceTypeEnum.app && chatItem.obj === ChatRoleEnum.AI) {
-        const goodFeedbackDelta = (() => {
-          if (!userGoodFeedback && chatItem.userGoodFeedback) {
-            return -1;
-          } else if (userGoodFeedback && !chatItem.userGoodFeedback) {
-            return 1;
-          }
-          return 0;
-        })();
-
-        const badFeedbackDelta = (() => {
-          if (!userBadFeedback && chatItem.userBadFeedback) {
-            return -1;
-          } else if (userBadFeedback && !chatItem.userBadFeedback) {
-            return 1;
-          }
-          return 0;
-        })();
-
-        if (goodFeedbackDelta !== 0 || badFeedbackDelta !== 0) {
+        const goodFeedbackDelta = Number(!!userGoodFeedback) - Number(!!chatItem.userGoodFeedback);
+        const badFeedbackDelta = Number(!!userBadFeedback) - Number(!!chatItem.userBadFeedback);
+        if (goodFeedbackDelta === 0 && badFeedbackDelta === 0) return;
+        tx.afterCommit(async () => {
           await injectRepo(AppChatLogRepoToken).incrementLatestFeedback({
             data: {
               teamId: String(authRes.teamId),
@@ -105,7 +92,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
               badFeedbackDelta
             }
           });
-        }
+        });
       }
     },
     { dialect: 'mongo', timeoutScope: 'commit' }
