@@ -320,6 +320,41 @@ describe('unknown standard subscription', () => {
     });
   });
 
+  it('does not reuse a free balance or QPM across an unknown subscription start', async () => {
+    const teamId = '507f1f77bcf86cd799439099';
+    const now = Date.now();
+    getTestInstanceConfig().commercial.subPlans = { standard: { free: baseConstants } };
+    const free = {
+      ...baseStandard,
+      teamId,
+      currentSubLevel: StandardSubLevelEnum.free,
+      expiredTime: new Date(now + 86400000),
+      surplusPoints: 0,
+      requestsPerMinute: 3
+    };
+    teamSubRepoOverrides.listByTeam = vi.fn().mockResolvedValue([
+      free,
+      {
+        ...free,
+        _id: teamId,
+        currentSubLevel: 'unknown',
+        startTime: new Date(now + 10000),
+        surplusPoints: 800,
+        requestsPerMinute: 77
+      }
+    ]);
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(3);
+      expect((await teamPoint.getTeamPoints({ teamId })).surplusPoints).toBe(0);
+      vi.setSystemTime(now + 10000);
+      expect((await teamPoint.getTeamPoints({ teamId })).surplusPoints).toBe(800);
+      expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(77);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not cache an unknown plan balance or QPM beyond its expiry', async () => {
     getTestInstanceConfig().commercial.subPlans = { standard: { free: baseConstants } };
     teamSubRepoOverrides.listByTeam = vi.fn().mockResolvedValue([
