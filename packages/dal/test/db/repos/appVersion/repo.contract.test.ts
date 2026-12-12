@@ -1509,7 +1509,12 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         collection: appVersionMongoCollection,
         legacyIndexes: [{ key: { appId: 1, time: -1 } }]
       });
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created).toHaveLength(1);
+      expect(liveIndexes.find((idx) => idx.name === 'fg_app_versions_latest')?.key).toEqual({
+        appId: 1,
+        time: -1,
+        _id: -1
+      });
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'appId_1_time_-1'
       ]);
@@ -1624,7 +1629,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       expect(pagePlan.explain.hasCollscan).toBe(false);
       expect(pagePlan.explain.hasSort).toBe(false);
-      expect(pagePlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+      expect(
+        pagePlan.explain.usesIndex('appId_1_time_-1') ||
+          pagePlan.explain.usesIndex('fg_app_versions_latest')
+      ).toBe(true);
 
       const latestPlan = await captureAndExplainMongoQuery({
         model,
@@ -1632,7 +1640,8 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         run: () => repo.findLatestPublishedByAppId({ appId: legacyAppId })
       });
       expect(latestPlan.explain.hasCollscan).toBe(false);
-      expect(latestPlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+      expect(latestPlan.explain.hasSort).toBe(false);
+      expect(latestPlan.explain.usesIndex('fg_app_versions_latest')).toBe(true);
 
       const byIdPlan = await captureAndExplainMongoQuery({
         model,
@@ -1654,7 +1663,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(modelResPlan.explain.hasCollscan).toBe(false);
       expect(modelResPlan.explain.usesIndex('_id_')).toBe(true);
 
-      // 聚合 explain 验证 findLatestPublishedWorkflowsByAppIds 命中 appId_1_time_-1
+      // 聚合 explain 验证 findLatestPublishedWorkflowsByAppIds 复用版本排序索引
       const aggregateExplain = inspectMongoExplainResult(
         await model
           .aggregate([
@@ -1666,7 +1675,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
           .explain('executionStats')
       );
       expect(aggregateExplain.hasCollscan).toBe(false);
-      expect(aggregateExplain.usesIndex('appId_1_time_-1')).toBe(true);
+      expect(aggregateExplain.usesIndex('fg_app_versions_latest')).toBe(true);
 
       const deletePlan = await captureAndExplainMongoQuery({
         model,
@@ -1674,7 +1683,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         run: () => repo.deleteByAppId({ appId: legacyAppId })
       });
       expect(deletePlan.explain.hasCollscan).toBe(false);
-      expect(deletePlan.explain.usesIndex('appId_1_time_-1')).toBe(true);
+      expect(
+        deletePlan.explain.usesIndex('appId_1_time_-1') ||
+          deletePlan.explain.usesIndex('fg_app_versions_latest')
+      ).toBe(true);
     } finally {
       await harness.close();
     }

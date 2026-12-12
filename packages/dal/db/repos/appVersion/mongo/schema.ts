@@ -94,5 +94,9 @@ export const appVersionMongoCollection = defineMongoCollection<AppVersionMongoDo
   name: AppVersionCollectionName,
   datasource: 'main',
   schema: AppVersionMongoSchema,
-  indexes: [{ key: { appId: 1, time: -1 } }]
+  indexes: [
+    { key: { appId: 1, time: -1 } },
+    // 最新版本以 _id 打破同一毫秒的平局，按索引顺序读取到首个命中即可停止。
+    { key: { appId: 1, time: -1, _id: -1 }, options: { name: 'fg_app_versions_latest' } }
+  ]
 });
