@@ -21,10 +21,6 @@ const mocks = vi.hoisted(() => ({
   loggerWarn: vi.fn<(...args: unknown[]) => void>()
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  bridgeDbSessionToClientSession: vi.fn(() => undefined)
-}));
-
 vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
   getS3AvatarSource: () => ({
     refreshAvatar: mocks.refreshAvatar,

@@ -457,7 +457,8 @@ export default defineConfig([
       'test/**/*.{ts,tsx,mts,cts}'
     ],
     rules: {
-      'fastgpt/no-private-dal-repo-imports': 'error'
+      'fastgpt/no-private-dal-repo-imports': 'error',
+      'fastgpt/no-legacy-common-mongo-imports': 'error'
     }
   },
   {

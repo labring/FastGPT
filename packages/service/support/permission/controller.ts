@@ -1,8 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ClientSession } from '../../common/mongo';
-import { resolveBridgedDbSession } from '../../common/mongo/sessionRun';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getGroupsByTmbId } from './memberGroup/controllers';
@@ -182,15 +180,12 @@ export async function getResourceOwnedClbsByResourceIds({
   resourceType,
   teamId,
   resourceIds,
-  tx,
-  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
-  session
+  tx
 }: {
   teamId: string;
   resourceIds: string[];
   resourceType: Omit<PerResourceTypeEnum, 'team'>;
   tx?: DbSession;
-  session?: ClientSession;
 }) {
   if (resourceIds.length === 0) return [];
 
@@ -198,12 +193,7 @@ export async function getResourceOwnedClbsByResourceIds({
     resourceType: resourceType as PerResourceTypeEnum,
     teamId: String(teamId),
     resourceIds: resourceIds.map(String),
-    tx: resolveBridgedDbSession({
-      session,
-      tx,
-      datasource: 'main',
-      operationName: 'getResourceOwnedClbsByResourceIds'
-    })
+    tx
   });
 }
 
@@ -284,8 +274,6 @@ export const createResourceDefaultCollaborators = async ({
   resource,
   resourceType,
   tx,
-  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
-  session,
   tmbId
 }: {
   resource: SyncChildrenPermissionResourceType;
@@ -293,18 +281,12 @@ export const createResourceDefaultCollaborators = async ({
 
   // should be provided when inheritPermission is true
   tx?: DbSession;
-  session?: ClientSession;
   tmbId: string;
 }) => {
   await resourcePermissionService.createResourcePermissions({
     resource,
     resourceType,
-    tx: resolveBridgedDbSession({
-      session,
-      tx,
-      datasource: 'main',
-      operationName: 'createResourceDefaultCollaborators'
-    }),
+    tx,
     tmbId
   });
 };

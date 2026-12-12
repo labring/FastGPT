@@ -1,11 +1,5 @@
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
-import type { ClientSession } from '../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../../common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getTmpData, setTmpData } from '../../tmpData/controller';
@@ -14,40 +8,20 @@ import { getTmpData, setTmpData } from '../../tmpData/controller';
 const getMemberModelsCachePrefix = (teamId?: string) =>
   `${TmpDataEnum.MemberModels}--${teamId ? `${teamId}--` : ''}`;
 
-/** 统一解析并强校验同时传入的 `session` 与 `tx`，防止双会话指向不同事务或半边脱出事务。 */
-const resolveCacheTx = ({
-  session,
-  tx
-}: {
-  session?: ClientSession;
-  tx?: DbSession;
-}): DbSession | undefined => {
-  if (session !== undefined && tx !== undefined) {
-    const unwrapped = bridgeDbSessionToClientSession(tx, 'main');
-    if (unwrapped !== session) {
-      throw new DbConfigurationError('Conflicting session and tx passed to member models cache');
-    }
-    return tx;
-  }
-  return tx ?? bridgeClientSessionToDbSession(session, 'main');
-};
-
 /**
  * 删除团队下所有成员的模型使用权缓存，下一次鉴权惰性重建。
  * 模型 ACL、用户组、组织、成员变更时调用；模型目录变化由 catalogVersion 自动失效，无需调用。
  */
 export const clearMemberModelsCache = async ({
   teamId,
-  session,
   tx
 }: {
   teamId: string;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<{ deletedCount: number }> => {
   const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
     prefix: getMemberModelsCachePrefix(teamId),
-    tx: resolveCacheTx({ session, tx })
+    tx
   });
   return { deletedCount };
 };

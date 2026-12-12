@@ -12,15 +12,10 @@ import {
 } from '@fastgpt/service/support/tmpData/verification';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
-import { connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { describe, expect, it, vi } from 'vitest';
-
-const createMockSession = (): ClientSession =>
-  ({
-    inTransaction: () => false
-  }) as ClientSession;
 
 const createMockTx = () =>
   createManagedDbSession({
@@ -50,7 +45,6 @@ const createDependencies = (
   consumeInTransaction: vi.fn(async (_params, handler) =>
     handler({
       material: { preLoginCode: 'ABC123' },
-      session: createMockSession(),
       tx: createMockTx()
     })
   ),
@@ -142,7 +136,6 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         calls.push('consume');
         return handler({
           material: { preLoginCode: 'ABC123' },
-          session: createMockSession(),
           tx: createMockTx()
         });
       }),
@@ -181,7 +174,6 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         calls.push('consume');
         return handler({
           material: { preLoginCode: 'ABC123' },
-          session: createMockSession(),
           tx: createMockTx()
         });
       }),
@@ -231,10 +223,9 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
 
   it('passes the matched user and transaction session to the business callback', async () => {
     const user = createMockUser();
-    const session = createMockSession();
     const tx = createMockTx();
     const consumeInTransaction = vi.fn(async (_params, handler) =>
-      handler({ material: { preLoginCode: 'ABC123' }, session, tx })
+      handler({ material: { preLoginCode: 'ABC123' }, tx })
     );
     const dependencies = createDependencies({
       findUserByCredentials: vi.fn(async (params) => {

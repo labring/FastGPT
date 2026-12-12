@@ -37,7 +37,6 @@ const DAL_TX_FACTORY_METHODS = new Set(['txOpts', 'readOpts', 'db', 'readDb']);
 const SESSION_BRIDGE_HELPERS = new Set([
   'bridgeClientSessionToDbSession',
   'bridgeDbSessionToClientSession',
-  'resolveBridgedDbSession',
   'unwrapNativeDbSession',
   'unwrapMongoSession',
   'toMongoSessionOptions',

@@ -13,12 +13,8 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { Types } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { findAppDocs, getAppCollection } from '@test/utils/appFixture';
 import {
@@ -74,6 +70,11 @@ describe.sequential('resource permission inheritance', () => {
           patchResources
         })
       });
+      const managedTx = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      });
       try {
         await service.syncResourceTreePermissions({
           resource: {
@@ -89,7 +90,7 @@ describe.sequential('resource permission inheritance', () => {
           resourceType: PerResourceTypeEnum.collection,
           oldParentCollaborators: [],
           newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
-          session: {} as any
+          tx: managedTx.session
         });
         expect(
           findDirectChildren.mock.calls.map(([params]) => ({
@@ -103,6 +104,7 @@ describe.sequential('resource permission inheritance', () => {
         ]);
         expect(findCollectionDatasetId).toHaveBeenCalledTimes(hasDataset ? 0 : 1);
       } finally {
+        managedTx.dispose('aborted');
         vi.restoreAllMocks();
       }
     }
@@ -111,20 +113,29 @@ describe.sequential('resource permission inheritance', () => {
   it('does not traverse the team when the collection root cannot resolve a dataset', async () => {
     const findDirectChildren = vi.fn();
     const findCollectionDatasetId = vi.fn().mockResolvedValue(undefined);
-    await expect(
-      resourcePermissionService.syncResourceTreePermissions({
-        resource: { _id: 'missing-root', teamId: 'team-id', type: 'folder' },
-        resourceTreeAdapter: {
-          findDirectChildren,
-          findCollectionDatasetId
-        },
-        resourceType: PerResourceTypeEnum.collection,
-        oldParentCollaborators: [],
-        newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
-        session: {} as any
-      })
-    ).rejects.toThrow('Collection dataset not found');
-    expect(findDirectChildren).not.toHaveBeenCalled();
+    const managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        resourcePermissionService.syncResourceTreePermissions({
+          resource: { _id: 'missing-root', teamId: 'team-id', type: 'folder' },
+          resourceTreeAdapter: {
+            findDirectChildren,
+            findCollectionDatasetId
+          },
+          resourceType: PerResourceTypeEnum.collection,
+          oldParentCollaborators: [],
+          newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
+          tx: managedTx.session
+        })
+      ).rejects.toThrow('Collection dataset not found');
+      expect(findDirectChildren).not.toHaveBeenCalled();
+    } finally {
+      managedTx.dispose('aborted');
+    }
   });
 
   const createApp = async ({
@@ -140,7 +151,7 @@ describe.sequential('resource permission inheritance', () => {
     parentId?: string;
     inheritPermission?: boolean;
   }) =>
-    mongoSessionRun(async (session) => {
+    runInTransaction(async (tx) => {
       const app = await injectRepo(AppRepoToken).create({
         data: {
           teamId: String(user.teamId),
@@ -150,12 +161,12 @@ describe.sequential('resource permission inheritance', () => {
           type,
           inheritPermission
         },
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
       await createResourceDefaultCollaborators({
         resource: app,
         resourceType: PerResourceTypeEnum.app,
-        session,
+        tx,
         tmbId: String(user.tmbId)
       });
       return app;
@@ -229,6 +240,11 @@ describe.sequential('resource permission inheritance', () => {
       })
     });
 
+    const managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
     try {
       await service.syncResourceTreePermissions({
         resource: {
@@ -240,9 +256,10 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         oldParentCollaborators: [],
         newParentCollaborators: [{ tmbId: 'owner-id', permission: OwnerRoleVal }],
-        session: {} as any
+        tx: managedTx.session
       });
     } finally {
+      managedTx.dispose('aborted');
       vi.restoreAllMocks();
     }
 
@@ -281,6 +298,11 @@ describe.sequential('resource permission inheritance', () => {
       })
     });
 
+    const managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
     try {
       await service.syncResourceTreePermissions({
         resource: {
@@ -298,9 +320,10 @@ describe.sequential('resource permission inheritance', () => {
           { tmbId: 'owner-id', permission: WriteRoleVal },
           { tmbId: 'added-id', permission: ReadRoleVal }
         ],
-        session: {} as any
+        tx: managedTx.session
       });
     } finally {
+      managedTx.dispose('aborted');
       vi.restoreAllMocks();
     }
 
@@ -1141,11 +1164,11 @@ describe.sequential('resource permission inheritance', () => {
       type: AppTypeEnum.folder
     };
 
-    // 编译期契约验证：5 个多步写入入口均禁止同时省略 session 与 tx
-    const assertCompileTimeRequiredSession = (
+    // 编译期契约验证：5 个多步写入入口均禁止省略 tx
+    const assertCompileTimeRequiredTx = (
       writableAdapter: WritableResourceTreePermissionAdapter
     ) => {
-      // @ts-expect-error syncResourceTreePermissions requires session or tx
+      // @ts-expect-error syncResourceTreePermissions requires tx
       void resourcePermissionService.syncResourceTreePermissions({
         resource,
         resourceTreeAdapter: readOnlyAdapter,
@@ -1153,7 +1176,7 @@ describe.sequential('resource permission inheritance', () => {
         oldParentCollaborators: [],
         newParentCollaborators: []
       });
-      // @ts-expect-error updateResourceCollaborators requires session or tx
+      // @ts-expect-error updateResourceCollaborators requires tx
       void resourcePermissionService.updateResourceCollaborators({
         resource,
         resourceTreeAdapter: writableAdapter,
@@ -1161,14 +1184,14 @@ describe.sequential('resource permission inheritance', () => {
         oldCollaborators: [],
         newCollaborators: []
       });
-      // @ts-expect-error moveResourcePermissions requires session or tx
+      // @ts-expect-error moveResourcePermissions requires tx
       void resourcePermissionService.moveResourcePermissions({
         resource,
         resourceTreeAdapter: readOnlyAdapter,
         resourceType: PerResourceTypeEnum.app,
         newParentCollaborators: []
       });
-      // @ts-expect-error syncChildrenPermission requires session or tx
+      // @ts-expect-error syncChildrenPermission requires tx
       void syncChildrenPermission({
         resource,
         resourceTreeAdapter: readOnlyAdapter,
@@ -1176,7 +1199,7 @@ describe.sequential('resource permission inheritance', () => {
         oldParentCollaborators: [],
         newParentCollaborators: []
       });
-      // @ts-expect-error syncCollaborators requires session or tx
+      // @ts-expect-error syncCollaborators requires tx
       void syncCollaborators({
         teamId: resource.teamId,
         resourceId: resource._id,
@@ -1185,9 +1208,8 @@ describe.sequential('resource permission inheritance', () => {
         oldParentCollaborators: []
       });
     };
-    expect(typeof assertCompileTimeRequiredSession).toBe('function');
+    expect(typeof assertCompileTimeRequiredTx).toBe('function');
 
-    const otherSession = await connectionMongo.startSession();
     const oceanbaseTx = createManagedDbSession({
       dialect: 'oceanbase',
       datasource: 'main',
@@ -1355,11 +1377,8 @@ describe.sequential('resource permission inheritance', () => {
           ];
 
           for (const entry of requiredSessionEntries) {
-            await expect(entry.invoke({})).rejects.toThrow(`${entry.name} requires session or tx`);
+            await expect(entry.invoke({})).rejects.toThrow(`${entry.name} requires tx`);
             await expect(entry.invoke({})).rejects.toBeInstanceOf(DbConfigurationError);
-            await expect(entry.invoke({ session: otherSession, tx })).rejects.toBeInstanceOf(
-              DbConfigurationError
-            );
             await expect(entry.invoke({ tx: oceanbaseTx.session })).rejects.toBeInstanceOf(
               DbConfigurationError
             );
@@ -1369,10 +1388,9 @@ describe.sequential('resource permission inheritance', () => {
       );
     } finally {
       oceanbaseTx.dispose('aborted');
-      await otherSession.endSession();
     }
 
-    // 真实副本集事务语义：一致的 (session, tx) 组合正常执行；子树传播失败时父级 ACL 与继承开关整笔回滚
+    // 真实副本集事务语义：子树传播失败时父级 ACL 与继承开关整笔回滚
     const users = await getFakeUsers(3);
     const teamId = String(users.owner.teamId);
     const ownerId = String(users.owner.tmbId);
@@ -1397,7 +1415,6 @@ describe.sequential('resource permission inheritance', () => {
     ];
     await runInTransaction(
       async (tx) => {
-        const bridgedSession = bridgeDbSessionToClientSession(tx, 'main')!;
         const oldCollaborators = await injectRepo(ResourcePermissionRepoToken).findByResource({
           teamId,
           resourceType: PerResourceTypeEnum.app,
@@ -1415,7 +1432,6 @@ describe.sequential('resource permission inheritance', () => {
           resourceType: PerResourceTypeEnum.app,
           oldCollaborators,
           newCollaborators: parentCollaborators,
-          session: bridgedSession,
           tx
         });
         await syncCollaborators({
@@ -1424,7 +1440,6 @@ describe.sequential('resource permission inheritance', () => {
           resourceId: String(child._id),
           oldParentCollaborators: parentCollaborators,
           collaborators: [...parentCollaborators, { tmbId: writerId, permission: WriteRoleVal }],
-          session: bridgedSession,
           tx
         });
       },
