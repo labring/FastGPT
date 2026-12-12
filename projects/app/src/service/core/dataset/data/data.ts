@@ -10,11 +10,8 @@ import type {
   CreateDatasetDataPropsType
 } from '@fastgpt/global/core/dataset/type';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
-import { type ClientSession } from '@fastgpt/service/common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
@@ -51,12 +48,12 @@ type DeleteDatasetDataProps = Pick<
 >;
 
 /** 提交边界由上层注入；数据写入回调无需接收租约对象。 */
-type CommitDatasetData = (write: (session: ClientSession) => Promise<void>) => Promise<void>;
+type CommitDatasetData = (write: (tx: DbSession) => Promise<void>) => Promise<void>;
 
-/** 复用现有 session 与自定义提交边界互斥；均未传入时自行开启事务。 */
+/** 复用现有 tx 与自定义提交边界互斥；均未传入时自行开启事务。 */
 type DatasetDataWriteOptions =
-  | { session?: ClientSession; commit?: never }
-  | { session?: never; commit: CommitDatasetData };
+  | { tx?: DbSession; commit?: never }
+  | { tx?: never; commit: CommitDatasetData };
 
 type UpdateDatasetDataByIndexesProps = Omit<UpdateDatasetDataPropsType, 'indexes' | 'q'> & {
   /** 仅 API 转存阶段传入，业务数据与取消临时清理共享实际提交事务。 */
@@ -126,18 +123,18 @@ export class DatasetDataOperation {
 
   /** 向量生成后才进入提交边界；互斥校验也保护未经过 TypeScript 的调用方。 */
   private commitDataWrite({
-    session,
+    tx,
     commit,
     fn
   }: {
-    session?: ClientSession;
+    tx?: DbSession;
     commit?: CommitDatasetData;
-    fn: (session: ClientSession) => Promise<void>;
+    fn: (tx: DbSession) => Promise<void>;
   }) {
-    if (session && commit) throw new Error('session and commit are mutually exclusive');
+    if (tx && commit) throw new Error('tx and commit are mutually exclusive');
     if (commit) return commit(fn);
-    if (session) return fn(session);
-    return mongoSessionRun(fn);
+    if (tx) return fn(tx);
+    return runInTransaction(fn, { dialect: 'mongo', timeoutScope: 'commit' });
   }
 
   /** 已提交的新索引不能因旧向量清理失败被补偿删除；清理失败记录原始 ID 以便排查。 */
@@ -184,7 +181,7 @@ export class DatasetDataOperation {
     imageDescMap,
     metadata,
     imageUploadKeys,
-    session,
+    tx,
     commit
   }: CreateDatasetDataPropsType &
     DatasetDataWriteOptions & {
@@ -242,10 +239,9 @@ export class DatasetDataOperation {
     let insertId = '';
     try {
       await this.commitDataWrite({
-        session,
+        tx,
         commit,
-        fn: async (mongoSession) => {
-          const tx = bridgeClientSessionToDbSession(mongoSession);
+        fn: async (activeTx) => {
           const [created] = await datasetDataRepo.createMany({
             items: [
               {
@@ -263,7 +259,7 @@ export class DatasetDataOperation {
                 ...(synonymContext && { synonymVersion: synonymContext.version })
               }
             ],
-            tx
+            tx: activeTx
           });
           insertId = created._id;
 
@@ -274,14 +270,14 @@ export class DatasetDataOperation {
             collectionId: String(collectionId),
             data: [{ q: dataQ, a, imageId, indexes: results }],
             imageUploadKeys,
-            tx
+            tx: activeTx
           });
 
           if (
             isS3ObjectKey(imageId, 'dataset') &&
             isAuthorizedDatasetFileS3Key({ key: imageId, datasetId })
           ) {
-            await removeS3TTL({ key: imageId, bucketName: 'private', session: mongoSession });
+            await removeS3TTL({ key: imageId, bucketName: 'private', tx: activeTx });
           }
         }
       });
@@ -408,11 +404,10 @@ export class DatasetDataOperation {
         .filter(Boolean) as string[];
       await this.commitDataWrite({
         commit,
-        fn: async (mongoSession) => {
+        fn: async (tx) => {
           if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
             throw new Error('同义词配置已变化，请重试索引更新');
           }
-          const tx = bridgeClientSessionToDbSession(mongoSession);
           const documentTraining =
             !commit && isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
           // 重试只改变状态、不更新 updateTime；失败修复还需校验状态，不能覆盖已恢复的任务。
@@ -600,7 +595,7 @@ export class DatasetDataOperation {
     try {
       await this.commitDataWrite({
         commit,
-        fn: async (session) => {
+        fn: async (tx) => {
           if (synonymContext && !(await synonymContext.isCurrent())) {
             throw new Error('同义词配置已变化，请重试索引更新');
           }
@@ -616,7 +611,7 @@ export class DatasetDataOperation {
                   clearSynonymRebuildingVersion: true
                 }
               : {}),
-            tx: bridgeClientSessionToDbSession(session)
+            tx
           });
           if (matchedCount !== 1) throw new Error('数据已变化，请重试索引更新');
         }
@@ -758,72 +753,74 @@ export class DatasetDataOperation {
         .filter((item) => !item.skipped)
         .map((item) => item.index.dataId)
         .filter(Boolean) as string[];
-      await mongoSessionRun(async (session) => {
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
-          throw new Error('同义词配置已变化，请重试索引更新');
-        }
-        const tx = bridgeClientSessionToDbSession(session);
-        const documentTraining =
-          isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
-        const modifiedCount = await datasetDataRepo.updateSystemIndexesAndContent({
-          id: mongoData._id,
-          q: nextQ,
-          a: nextA,
-          ...(isDataChanged
-            ? {
-                history: [
-                  {
-                    q: mongoData.q,
-                    a: mongoData.a,
-                    updateTime
-                  },
-                  ...(mongoData.history?.slice(0, 9) || [])
-                ]
-              }
-            : {}),
-          replaceAllIndexes: isFailed,
-          nextIndexes,
-          ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
-          ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
-          ...(isDocumentTraining ? { requireIndexError: true } : {}),
-          ...(synonymContext || isFailed
-            ? {
-                synonymVersion: synonymContext?.version ?? 0,
-                clearSynonymRebuildingVersion: true
-              }
-            : {}),
-          updateTime: new Date(),
-          tx
-        });
-        if ((synonymContext || isFailed || imageUploadKeys?.length) && modifiedCount !== 1) {
-          throw new Error('数据已变化，请重试索引更新');
-        }
-
-        await persistChunkImageReferences({
-          teamId,
-          datasetId,
-          collectionId,
-          data: [
-            {
-              q: nextQ,
-              a: nextA,
-              imageId: nextImageId,
-              indexes: isFailed
-                ? nextIndexes
-                : [
-                    ...mongoData.indexes.filter(
-                      (index) => !isDatasetDataSystemIndexType(index.type)
-                    ),
-                    ...nextIndexes
+      await runInTransaction(
+        async (tx) => {
+          if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+            throw new Error('同义词配置已变化，请重试索引更新');
+          }
+          const documentTraining =
+            isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
+          const modifiedCount = await datasetDataRepo.updateSystemIndexesAndContent({
+            id: mongoData._id,
+            q: nextQ,
+            a: nextA,
+            ...(isDataChanged
+              ? {
+                  history: [
+                    {
+                      q: mongoData.q,
+                      a: mongoData.a,
+                      updateTime
+                    },
+                    ...(mongoData.history?.slice(0, 9) || [])
                   ]
-            }
-          ],
-          imageUploadKeys,
-          tx
-        });
+                }
+              : {}),
+            replaceAllIndexes: isFailed,
+            nextIndexes,
+            ...(synonymContext || isFailed ? { expectedUpdateTime: updateTime } : {}),
+            ...(isFailed ? { expectedIndexStatus: mongoData.indexStatus } : {}),
+            ...(isDocumentTraining ? { requireIndexError: true } : {}),
+            ...(synonymContext || isFailed
+              ? {
+                  synonymVersion: synonymContext?.version ?? 0,
+                  clearSynonymRebuildingVersion: true
+                }
+              : {}),
+            updateTime: new Date(),
+            tx
+          });
+          if ((synonymContext || isFailed || imageUploadKeys?.length) && modifiedCount !== 1) {
+            throw new Error('数据已变化，请重试索引更新');
+          }
 
-        if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
-      });
+          await persistChunkImageReferences({
+            teamId,
+            datasetId,
+            collectionId,
+            data: [
+              {
+                q: nextQ,
+                a: nextA,
+                imageId: nextImageId,
+                indexes: isFailed
+                  ? nextIndexes
+                  : [
+                      ...mongoData.indexes.filter(
+                        (index) => !isDatasetDataSystemIndexType(index.type)
+                      ),
+                      ...nextIndexes
+                    ]
+              }
+            ],
+            imageUploadKeys,
+            tx
+          });
+
+          if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
     } catch (error) {
       if (newVectorIdList.length > 0) {
         await this.indexOperation
@@ -860,13 +857,12 @@ export class DatasetDataOperation {
    * 删除范围包含主数据、图片文件和向量记录（含同行全文索引）。图片 key 需要先校验，
    * 防止误删非 dataset 来源的 S3 对象。
    */
-  async delete(data: DeleteDatasetDataProps, session?: ClientSession) {
+  async delete(data: DeleteDatasetDataProps, tx?: DbSession) {
     await this.commitDataWrite({
-      session,
-      fn: async (session) => {
-        const tx = bridgeClientSessionToDbSession(session);
-        const inTraining = await touchDatasetTrainingRound(data, tx);
-        await injectRepo(DatasetDataRepoToken).deleteById({ id: String(data.id), tx });
+      tx,
+      fn: async (activeTx) => {
+        const inTraining = await touchDatasetTrainingRound(data, activeTx);
+        await injectRepo(DatasetDataRepoToken).deleteById({ id: String(data.id), tx: activeTx });
 
         // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。
@@ -879,7 +875,7 @@ export class DatasetDataOperation {
           await scheduleS3Deletion({
             key: data.imageId,
             bucketName: 'private',
-            tx
+            tx: activeTx
           });
         }
 
@@ -889,7 +885,7 @@ export class DatasetDataOperation {
           datasetId: data.datasetId,
           idList: data.indexes.map((item) => item.dataId)
         });
-        if (inTraining) await settleDatasetTrainingRoundAfterWrite(data, tx);
+        if (inTraining) await settleDatasetTrainingRoundAfterWrite(data, activeTx);
       }
     });
 
@@ -944,6 +940,6 @@ export const updateDatasetDataSystemIndexes = async (
 /**
  * 删除 dataset data 及其全文索引、图片和向量等派生资源。
  */
-export const deleteDatasetData = async (data: DeleteDatasetDataProps, session?: ClientSession) => {
-  return new DatasetDataOperation().delete(data, session);
+export const deleteDatasetData = async (data: DeleteDatasetDataProps, tx?: DbSession) => {
+  return new DatasetDataOperation().delete(data, tx);
 };

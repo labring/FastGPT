@@ -9,10 +9,9 @@ import type {
   DatasetSubtreeNodeView
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
-import { type ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { datasetQaTrainingService } from './training/qaService';
 import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -145,11 +144,11 @@ export async function getCollectionWithDataset(collectionId: string) {
 export async function delDatasetRelevantData(
   {
     datasets,
-    session,
+    tx,
     deleteDataset = false
   }: {
     datasets: { _id: string; teamId: string }[];
-    session: ClientSession;
+    tx: DbSession;
     /** 仅实际删除知识库时允许回收总目录；清空保留库时必须按旧资源范围回收。 */
     deleteDataset?: boolean;
   },
@@ -167,7 +166,6 @@ export async function delDatasetRelevantData(
 
   const normalizedTeamId = String(teamId);
   const normalizedDatasetIds = datasetIds.map(String);
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
 
@@ -263,13 +261,13 @@ export async function delDatasetRelevantData(
     });
   }
 
-  await delCollectionRelatedSource({ collections, session });
+  await delCollectionRelatedSource({ collections, tx });
   // Delete vector data
   await deleteDatasetDataVector({ teamId, datasetIds });
 
   // Delete collection permission snapshots in the same transaction.
   const collectionIds = collections.map((item) => String(item._id));
-  await deleteCollectionPermissions({ teamId, collectionIds, session });
+  await deleteCollectionPermissions({ teamId, collectionIds, tx });
 
   // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
   if (cleanupTargets.prefixes.length > 0) {

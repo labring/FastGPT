@@ -1,5 +1,7 @@
+import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
@@ -23,9 +25,8 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { type TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { type ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { getAIApi } from '../../../core/ai/config';
 import { createTeamDefaultGroup } from '../../permission/memberGroup/teamDefaultGroup';
@@ -51,34 +52,39 @@ export const getUserDefaultTeamName = (username: string) => {
 
 async function buildTeamTmbItem(
   tmb: TeamMemberSessionInfoDTO | null,
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<TeamTmbItemType> {
   if (!tmb) {
     throw TeamErrEnum.unAuthTeam;
   }
   const team = await injectRepo(TeamRepoToken).findById({
     id: tmb.teamId,
-    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    tx
   });
   if (!team || team.deleteTime) {
     throw TeamErrEnum.unAuthTeam;
   }
 
-  const [[cancellation], roleResult, memberUser] = await runMongoSessionTasks(session, [
-    () => getActiveAccountCancellationsByTeamIds([tmb.teamId]),
-    () =>
-      getTmbPermission({
-        resourceType: PerResourceTypeEnum.team,
-        teamId: tmb.teamId,
-        tmbId: tmb._id,
-        session
+  const [[[cancellation], roleResult], memberUser] = await runTransactionalReadPair({
+    tx,
+    runFirst: () =>
+      runTransactionalReadPair({
+        tx,
+        runFirst: async () => getActiveAccountCancellationsByTeamIds([tmb.teamId]),
+        runSecond: async () =>
+          getTmbPermission({
+            resourceType: PerResourceTypeEnum.team,
+            teamId: tmb.teamId,
+            tmbId: tmb._id,
+            tx
+          })
       }),
-    () =>
+    runSecond: async () =>
       injectRepo(UserRepoToken).findUsernameById({
         id: tmb.userId,
-        tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+        tx
       })
-  ]);
+  });
 
   const role = roleResult ?? TeamDefaultRoleVal;
   // root 代管租户团队时不写入持久化 role='owner' 以免污染团队真实 owner 查询，但在运行时权限中始终具备团队最高所有权。
@@ -122,42 +128,34 @@ export const getTeamOwner = async (teamId: string): Promise<TeamMemberDisplayDTO
 
 export async function getTmbInfoByTmbId({
   tmbId,
-  session,
+  tx,
   allowPendingLeave = false
 }: {
   tmbId: string;
-  session?: ClientSession;
+  tx?: DbSession;
   /** 仅限个人 API Key / MCP 运行时调用链放行暂存态成员，Web 登录态保持默认 false。 */
   allowPendingLeave?: boolean;
 }) {
   if (!tmbId) {
     return Promise.reject('tmbId or userId is required');
   }
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const tmb = await injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveSessionById({
     id: String(tmbId),
     allowPendingLeave,
     tx
   });
-  return buildTeamTmbItem(tmb, session);
+  return buildTeamTmbItem(tmb, tx);
 }
 
-export async function getUserDefaultTeam({
-  userId,
-  session
-}: {
-  userId: string;
-  session?: ClientSession;
-}) {
+export async function getUserDefaultTeam({ userId, tx }: { userId: string; tx?: DbSession }) {
   if (!userId) {
     return Promise.reject('tmbId or userId is required');
   }
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const tmb = await injectRepo(TeamMemberRepoToken).findFirstActiveSessionByUser({
     userId: String(userId),
     tx
   });
-  return buildTeamTmbItem(tmb, session);
+  return buildTeamTmbItem(tmb, tx);
 }
 
 /**
@@ -170,20 +168,19 @@ export async function createUserLoginTeam({
   username,
   memberName,
   memberAvatar,
-  session
+  tx
 }: {
   userId: string;
   username: string;
   memberName?: string;
   memberAvatar?: string;
-  session: ClientSession;
+  tx: DbSession;
 }) {
   await assertAccountCancellationUserCanOwnTeam(userId);
 
-  const fallback = await getUserFallbackTeam({ userId, session });
+  const fallback = await getUserFallbackTeam({ userId, tx });
   if (fallback) return fallback.tmbId;
 
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const team = await injectRepo(TeamRepoToken).create({
     data: {
       ownerId: String(userId),
@@ -209,9 +206,9 @@ export async function createUserLoginTeam({
   });
 
   // 兜底建队也按环境配置初始化全员组权限，并与登录事务一起提交或回滚。
-  await createTeamDefaultGroup({ teamId: String(team._id), avatar: LOGO_ICON, session });
-  await initTeamFreePlan({ teamId: String(team._id), session });
-  await createRootOrg({ teamId: String(team._id), session });
+  await createTeamDefaultGroup({ teamId: String(team._id), avatar: LOGO_ICON, tx });
+  await initTeamFreePlan({ teamId: String(team._id), tx });
+  await createRootOrg({ teamId: String(team._id), tx });
 
   logger.info('Login fallback team created', {
     userId,
@@ -226,14 +223,13 @@ export async function createDefaultTeam({
   userId,
   teamName = 'My Team',
   avatar = '/icon/logo.svg',
-  session
+  tx
 }: {
   userId: string;
   teamName?: string;
   avatar?: string;
-  session: ClientSession;
+  tx: DbSession;
 }): Promise<TeamMemberDTO> {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   const normalizedUserId = String(userId);
 
@@ -270,8 +266,8 @@ export async function createDefaultTeam({
       },
       tx
     });
-    await createTeamDefaultGroup({ teamId: newMember.teamId, avatar, session });
-    await createRootOrg({ teamId: newMember.teamId, session });
+    await createTeamDefaultGroup({ teamId: newMember.teamId, avatar, tx });
+    await createRootOrg({ teamId: newMember.teamId, tx });
     logger.info('Default team created', { userId, teamId: newMember.teamId, tmbId: newMember._id });
     return newMember;
   } else {
@@ -305,30 +301,32 @@ export async function updateTeam({
     }
   }
 
-  return mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const updated = await injectRepo(TeamRepoToken).updateSettingsAndReturnPreviousAvatarById({
-      id: teamId,
-      data: {
-        ...(name ? { name } : {}),
-        ...(avatar ? { avatar } : {}),
-        ...(openaiAccount !== undefined ? { openaiAccount } : {}),
-        ...(externalWorkflowVariable ? { externalWorkflowVariable } : {})
-      },
-      tx
-    });
-
-    // Update member group avatar
-    if (avatar) {
-      await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
-        teamId: String(teamId),
-        avatar,
+  return runInTransaction(
+    async (tx) => {
+      const updated = await injectRepo(TeamRepoToken).updateSettingsAndReturnPreviousAvatarById({
+        id: teamId,
+        data: {
+          ...(name ? { name } : {}),
+          ...(avatar ? { avatar } : {}),
+          ...(openaiAccount !== undefined ? { openaiAccount } : {}),
+          ...(externalWorkflowVariable ? { externalWorkflowVariable } : {})
+        },
         tx
       });
 
-      await getS3AvatarSource().refreshAvatar(avatar, updated?.previousAvatar, session);
-    }
-  });
+      // Update member group avatar
+      if (avatar) {
+        await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
+          teamId: String(teamId),
+          avatar,
+          tx
+        });
+
+        await getS3AvatarSource().refreshAvatar(avatar, updated?.previousAvatar, tx);
+      }
+    },
+    { repos: [TeamRepoToken, MemberGroupRepoToken, S3TtlRepoToken], timeoutScope: 'commit' }
+  );
 }
 
 /**
@@ -343,13 +341,12 @@ export async function updateTeam({
 export async function ensureRootTeamMember({
   targetTeamId,
   rootUserId,
-  session
+  tx
 }: {
   targetTeamId: string;
   rootUserId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }) {
-  const tx = session ? bridgeClientSessionToDbSession(session, 'main') : undefined;
   // 1. 校验目标团队存在且未被软删除。
   const targetTeam = await injectRepo(TeamRepoToken).findActiveBasicDisplayById({
     id: String(targetTeamId),

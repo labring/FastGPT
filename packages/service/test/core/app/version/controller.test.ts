@@ -73,15 +73,8 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
-  return importOriginal();
-});
-
-import type { ClientSession } from '@fastgpt/service/common/mongo';
-import {
-  bridgeDbSessionToClientSession,
-  MongoTransactionConflictError
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
   getAppDraftVersion,
   getAppDraftWorkflow,
@@ -91,6 +84,13 @@ import {
   normalizeAppWorkflow,
   updateAppPublishedVersion
 } from '@fastgpt/service/core/app/version/controller';
+
+const createMockTx = () =>
+  createManagedDbSession({
+    dialect: 'mongo',
+    datasource: 'main',
+    nativeTx: {}
+  }).session;
 
 const bindAppVersionRepoMocks = () => {
   appRepoOverrides.findById = findAppByIdMock;
@@ -571,14 +571,14 @@ describe('getAppDraftVersion', () => {
 
   it('uses the provided transaction session when reading the latest Version', async () => {
     const version = createAgentVersion([]);
-    const session = {} as ClientSession;
+    const tx = createMockTx();
     findLatestByAppIdMock.mockResolvedValue(version);
 
-    const result = await getAppDraftVersion('app-id', session);
+    const result = await getAppDraftVersion('app-id', tx);
 
     const callArg = findLatestByAppIdMock.mock.calls[0]?.[0];
     expect(callArg?.appId).toBe('app-id');
-    expect(bridgeDbSessionToClientSession(callArg?.tx, 'main')).toBe(session);
+    expect(callArg?.tx).toBe(tx);
     expect(result).toBe(version);
   });
 });
@@ -801,7 +801,7 @@ describe('updateAppPublishedVersion', () => {
   });
 
   it('updates the pointed version and guards the App pointer with CAS', async () => {
-    const session = {} as ClientSession;
+    const tx = createMockTx();
     findPublishedPointerByIdMock.mockResolvedValue({
       _id: 'app-id',
       publishedVersionId: '507f1f77bcf86cd799439011'
@@ -814,31 +814,31 @@ describe('updateAppPublishedVersion', () => {
       appId: 'app-id',
       nodes: [],
       resources: [],
-      session
+      tx
     });
 
     const pointerCall = findPublishedPointerByIdMock.mock.calls[0]?.[0];
     expect(pointerCall?.id).toBe('app-id');
-    expect(bridgeDbSessionToClientSession(pointerCall?.tx, 'main')).toBe(session);
+    expect(pointerCall?.tx).toBe(tx);
     const lookupCall = findIdByIdAndAppIdMock.mock.calls[0]?.[0];
     expect(lookupCall?.id).toBe('507f1f77bcf86cd799439011');
     expect(lookupCall?.appId).toBe('app-id');
-    expect(bridgeDbSessionToClientSession(lookupCall?.tx, 'main')).toBe(session);
+    expect(lookupCall?.tx).toBe(tx);
     const updateCall = updateNodesAndResourcesByIdAndAppIdMock.mock.calls[0]?.[0];
     expect(updateCall?.id).toBe('507f1f77bcf86cd799439011');
     expect(updateCall?.appId).toBe('app-id');
     expect(updateCall?.data).toEqual({ nodes: [], resources: [] });
-    expect(bridgeDbSessionToClientSession(updateCall?.tx, 'main')).toBe(session);
+    expect(updateCall?.tx).toBe(tx);
     const repairCall = repairOrTouchPublishedVersionMock.mock.calls[0]?.[0];
     expect(repairCall?.appId).toBe('app-id');
     expect(repairCall?.expectedPublishedVersionId).toBe('507f1f77bcf86cd799439011');
     expect(repairCall?.repairPublishedVersionId).toBeUndefined();
     expect(repairCall?.updateTime).toBeInstanceOf(Date);
-    expect(bridgeDbSessionToClientSession(repairCall?.tx, 'main')).toBe(session);
+    expect(repairCall?.tx).toBe(tx);
   });
 
   it('falls back to the latest published version and repairs a missing pointer', async () => {
-    const session = {} as ClientSession;
+    const tx = createMockTx();
     findPublishedPointerByIdMock.mockResolvedValue({
       _id: 'app-id',
       publishedVersionId: undefined
@@ -851,22 +851,22 @@ describe('updateAppPublishedVersion', () => {
       appId: 'app-id',
       nodes: [],
       resources: [],
-      session
+      tx
     });
 
     const fallbackCall = findLatestPublishedIdByAppIdMock.mock.calls[0]?.[0];
     expect(fallbackCall?.appId).toBe('app-id');
-    expect(bridgeDbSessionToClientSession(fallbackCall?.tx, 'main')).toBe(session);
+    expect(fallbackCall?.tx).toBe(tx);
     const repairCall = repairOrTouchPublishedVersionMock.mock.calls[0]?.[0];
     expect(repairCall?.appId).toBe('app-id');
     expect(repairCall?.expectedPublishedVersionId).toBeUndefined();
     expect(repairCall?.repairPublishedVersionId).toBe('published-version');
     expect(repairCall?.updateTime).toBeInstanceOf(Date);
-    expect(bridgeDbSessionToClientSession(repairCall?.tx, 'main')).toBe(session);
+    expect(repairCall?.tx).toBe(tx);
   });
 
   it('repairs a pointer whose version no longer belongs to the App', async () => {
-    const session = {} as ClientSession;
+    const tx = createMockTx();
     findPublishedPointerByIdMock.mockResolvedValue({
       _id: 'app-id',
       publishedVersionId: '507f1f77bcf86cd799439011'
@@ -880,7 +880,7 @@ describe('updateAppPublishedVersion', () => {
       appId: 'app-id',
       nodes: [],
       resources: [],
-      session
+      tx
     });
 
     const repairCall = repairOrTouchPublishedVersionMock.mock.calls[0]?.[0];
@@ -888,11 +888,11 @@ describe('updateAppPublishedVersion', () => {
     expect(repairCall?.expectedPublishedVersionId).toBe('507f1f77bcf86cd799439011');
     expect(repairCall?.repairPublishedVersionId).toBe('published-version');
     expect(repairCall?.updateTime).toBeInstanceOf(Date);
-    expect(bridgeDbSessionToClientSession(repairCall?.tx, 'main')).toBe(session);
+    expect(repairCall?.tx).toBe(tx);
   });
 
   it('raises a transaction conflict when the App pointer changed', async () => {
-    const session = {} as ClientSession;
+    const tx = createMockTx();
     findPublishedPointerByIdMock.mockResolvedValue({
       _id: 'app-id',
       publishedVersionId: '507f1f77bcf86cd799439011'
@@ -906,8 +906,8 @@ describe('updateAppPublishedVersion', () => {
         appId: 'app-id',
         nodes: [],
         resources: [],
-        session
+        tx
       })
-    ).rejects.toBeInstanceOf(MongoTransactionConflictError);
+    ).rejects.toBeInstanceOf(DbTransactionConflictError);
   });
 });

@@ -3,7 +3,7 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -32,7 +32,6 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 
-vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 const { executeS3DeleteJob } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/queue/delete')
 >('@fastgpt/service/common/s3/queue/delete');
@@ -108,8 +107,8 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   const failure = new Error('Dataset delete failed after cleaning its contents');
 
   await expect(
-    mongoSessionRun(async (session) => {
-      await delDatasetRelevantData({ datasets, session });
+    runInTransaction(async (tx) => {
+      await delDatasetRelevantData({ datasets, tx });
       throw failure;
     })
   ).rejects.toBe(failure);
@@ -120,7 +119,7 @@ it('rolls back collection, QA source and pending chunk deletion together', async
   expect(await datasetQaTrainingService.exists({ id: qa._id })).toBe(true);
   expect(await findDatasetDataDocById(chunk._id)).toBeTruthy();
 
-  await mongoSessionRun((session) => delDatasetRelevantData({ datasets, session }));
+  await runInTransaction((tx) => delDatasetRelevantData({ datasets, tx }));
 
   expect(await injectRepo(DatasetCollectionRepoToken).existsById({ id: collection._id })).toBe(
     false
@@ -145,11 +144,8 @@ describe('delDatasetRelevantData synonym retention', () => {
     const datasetId = new Types.ObjectId().toString();
     const config = await seedSynonymConfig({ teamId, datasetId, version: 2 });
 
-    await mongoSessionRun((session) =>
-      delDatasetRelevantData(
-        { datasets: [{ _id: datasetId, teamId }], session },
-        { keepSynonyms: true }
-      )
+    await runInTransaction((tx) =>
+      delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], tx }, { keepSynonyms: true })
     );
 
     // 配置仍可读取，且版本未变化（重建后的分块写入仍以该版本为准）。
@@ -186,8 +182,8 @@ describe('delDatasetRelevantData synonym retention', () => {
 
     const getMappingsSpy = vi.spyOn(datasetSynonymService, 'getMappings');
     await expect(
-      mongoSessionRun(async (session) => {
-        await delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session });
+      runInTransaction(async (tx) => {
+        await delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], tx });
         throw new Error('rollback delete');
       })
     ).rejects.toThrow('rollback delete');
@@ -201,8 +197,8 @@ describe('delDatasetRelevantData synonym retention', () => {
     expect(getMappingsSpy).not.toHaveBeenCalled();
     getMappingsSpy.mockRestore();
 
-    await mongoSessionRun((session) =>
-      delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session })
+    await runInTransaction((tx) =>
+      delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], tx })
     );
 
     expect(await datasetSynonymService.getConfig({ teamId, datasetId })).toBeNull();
@@ -223,10 +219,10 @@ describe('delDatasetRelevantData', () => {
       imageId: `dataset/${scope.datasetId}/file/${'2'.repeat(32)}.png`
     });
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
         await delDatasetRelevantData({
           datasets: [{ _id: scope.datasetId, teamId: scope.teamId }],
-          session
+          tx
         });
         throw new Error('rollback');
       })
@@ -270,10 +266,10 @@ describe('delDatasetRelevantData', () => {
       expect((await findOneDatasetDataDoc({ collectionId: scope.collectionId }))?.imageId).toBe(
         oldKeys[3]
       );
-      await mongoSessionRun((session) =>
+      await runInTransaction((tx) =>
         delDatasetRelevantData({
           datasets: [{ _id: scope.datasetId, teamId: scope.teamId }],
-          session
+          tx
         })
       );
       // 事务提交后即时冲刷遇队列离线：业务提交成功，两条 Outbox 记录（oldImagePrefix + old keys）保留在 s3_ttls 等待 Cron 重试。

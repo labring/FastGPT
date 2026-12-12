@@ -2,7 +2,9 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
@@ -43,14 +45,17 @@ async function handler(
   });
   const storageNodes = encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]);
 
-  await mongoSessionRun(async (session) => {
-    await updateAppPublishedVersion({
-      appId,
-      nodes: storageNodes,
-      resources: [],
-      session
-    });
-  });
+  await runInTransaction(
+    async (tx) => {
+      await updateAppPublishedVersion({
+        appId,
+        nodes: storageNodes,
+        resources: [],
+        tx
+      });
+    },
+    { repos: [AppRepoToken, AppVersionRepoToken], timeoutScope: 'commit' }
+  );
   updateParentFoldersUpdateTime({
     parentId: app.parentId
   });

@@ -13,7 +13,6 @@ import {
   type AppChatLogExportDoc,
   type ExportChatItemBatchStats
 } from '@fastgpt/service/core/app/logs/entity';
-import { iterateCursor } from '@fastgpt/service/common/mongo/utils';
 import type { NextApiResponse } from 'next';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { formatDateWithOffset } from '@fastgpt/global/common/time/fixedOffset';
@@ -276,6 +275,25 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     ]);
     for (const row of rows) {
       yield renderRow(row, itemStatsMap.get(row.chatId), responsePointsMap.get(row.chatId) ?? 0);
+    }
+  }
+
+  async function* iterateCursor<T>(
+    cursor: AsyncIterable<T> & { close: () => Promise<void> },
+    signal: AbortSignal
+  ): AsyncGenerator<T> {
+    const close = () => cursor.close().catch(() => undefined);
+    const onAbort = () => void close();
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal.throwIfAborted();
+      for await (const doc of cursor) {
+        signal.throwIfAborted();
+        yield doc;
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      await close();
     }
   }
 

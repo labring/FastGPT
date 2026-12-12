@@ -7,7 +7,6 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -77,7 +76,6 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
       const appRepo = injectRepo(AppRepoToken);
       const previousApp = await appRepo.updateMetadataAndReturnPreviousAvatar({
         id: appId,
@@ -105,7 +103,7 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
       }
 
       if (nextAvatar) {
-        await getS3AvatarSource().refreshAvatar(nextAvatar, previousApp.previousAvatar, session);
+        await getS3AvatarSource().refreshAvatar(nextAvatar, previousApp.previousAvatar, tx);
       }
     },
     { dialect: 'mongo' }

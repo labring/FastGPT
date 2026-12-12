@@ -8,10 +8,7 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { type ClientSession } from '../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../common/mongo/sessionRun';
+import { resolveBridgedDbSession } from '../../common/mongo/sessionRun';
 import { addAuditLog } from '../user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -33,6 +30,7 @@ export const transferAppApiKeys = async ({
   teamId,
   fromTmbIds,
   appIds,
+  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
   session,
   tx
 }: {
@@ -42,10 +40,12 @@ export const transferAppApiKeys = async ({
   session?: ClientSession;
   tx?: DbSession;
 }): Promise<ApiKeyAuditParams[]> => {
-  if (tx !== undefined && session !== undefined && bridgeDbSessionToClientSession(tx) !== session) {
-    throw new Error('Conflicting transaction session and tx passed to transferAppApiKeys');
-  }
-  const activeTx = tx ?? (session ? bridgeClientSessionToDbSession(session, 'main') : undefined);
+  const activeTx = resolveBridgedDbSession({
+    session,
+    tx,
+    datasource: 'main',
+    operationName: 'transferAppApiKeys'
+  });
   if (!fromTmbIds.length || appIds?.length === 0) return [];
   const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));
   const openApiRepo = injectRepo(OpenApiRepoToken);

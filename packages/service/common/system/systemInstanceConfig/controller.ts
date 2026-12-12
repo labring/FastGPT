@@ -42,12 +42,10 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { SubPlanInputSchema, type SubPlanType } from '@fastgpt/global/support/wallet/sub/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
 import { ZodError } from 'zod';
 import { ApiRequestInputParseError } from '../../zod/requestParseError';
 import { serviceEnv } from '../../../env';
 import { ApiHttpError } from '../../http/apiError';
-import type { ClientSession } from '../../mongo';
 import { decryptDomainSecrets, encryptDomainSecrets } from './secrets';
 import { validateSystemInstanceConfigOverrides } from './validation';
 
@@ -431,7 +429,7 @@ export const batchUpdateDomainConfigs = async (
       tx: DbSession;
     }) => Promise<void>;
   },
-  session?: ClientSession
+  externalTx?: DbSession
 ): Promise<GetDomainConfigResult<SystemInstanceConfigDomainKey>[]> => {
   if (subPlans !== undefined && subPlansExpectedRevision === undefined) {
     throw new ApiHttpError(400, 'subPlansExpectedRevision is required when subPlans is provided');
@@ -516,7 +514,6 @@ export const batchUpdateDomainConfigs = async (
   };
 
   const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
-  const externalTx = bridgeClientSessionToDbSession(session, 'main');
 
   // 套餐输入在进入事务前完成归一化：非法形状直接拒绝，避免半写状态与脏数据落库。
   // subPlans 来自 API body 透传（z.record 不校验内容），ZodError 包装为请求入参

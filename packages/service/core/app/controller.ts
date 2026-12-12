@@ -42,8 +42,8 @@ import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from './record/service';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
-import { type ClientSession } from '../../common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
@@ -358,15 +358,12 @@ export async function getAppNameAndDeletedMap(
   );
 }
 
-const cleanupWorkflowToolSystemToolAssociation = async (
-  appIds: string[],
-  session?: ClientSession
-) => {
+const cleanupWorkflowToolSystemToolAssociation = async (appIds: string[], tx?: DbSession) => {
   if (appIds.length === 0) return;
 
   await injectRepo(SystemPluginToolRepoToken).clearAssociatedPluginIds({
     associatedPluginIds: appIds,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 };
 
@@ -427,17 +424,16 @@ export const deleteAppDataProcessor = async ({
 export const cleanupAppDirectRefs = async ({
   teamId,
   appIds,
-  session
+  tx
 }: {
   teamId: string;
   appIds: string[];
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   if (appIds.length === 0) return;
 
   const normalizedTeamId = String(teamId);
   const normalizedAppIds = appIds.map((id) => String(id));
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   // 应用凭证随绑定应用删除，不能解除绑定后提升为个人凭证。
   await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
     teamId: normalizedTeamId,
@@ -482,60 +478,62 @@ export const cleanupAppDirectRefs = async ({
 export const deleteAppsImmediate = async ({
   teamId,
   appIds,
-  session
+  tx
 }: {
   teamId: string;
   appIds: string[];
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   // 解除工作流插件与系统工具的关联
   const workflowToolAppIds = await injectRepo(AppRepoToken).listWorkflowToolIdsByTeamAndIds({
     teamId: String(teamId),
     ids: appIds.map(String),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
-  await cleanupWorkflowToolSystemToolAssociation(workflowToolAppIds, session);
+  await cleanupWorkflowToolSystemToolAssociation(workflowToolAppIds, tx);
 
   // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({
     teamId: String(teamId),
     appIds: appIds.map((id) => String(id)),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
-  await cleanupAppDirectRefs({ teamId, appIds, session });
+  await cleanupAppDirectRefs({ teamId, appIds, tx });
 
   // 终止运行中的评测任务
   const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
     teamId: String(teamId),
     appIds: appIds.map((id) => String(id)),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {
-  mongoSessionRun(async (session) => {
-    const appRepo = injectRepo(AppRepoToken);
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const existsId = new Set<string>();
-    while (true) {
-      if (!parentId || existsId.has(parentId)) return;
+  runInTransaction(
+    async (tx) => {
+      const appRepo = injectRepo(AppRepoToken);
+      const existsId = new Set<string>();
+      while (true) {
+        if (!parentId || existsId.has(parentId)) return;
 
-      existsId.add(parentId);
+        existsId.add(parentId);
 
-      const parentApp = await appRepo.touchUpdateTimeById({
-        id: String(parentId),
-        tx
-      });
-      if (!parentApp) return;
+        const parentApp = await appRepo.touchUpdateTimeById({
+          id: String(parentId),
+          tx
+        });
+        if (!parentApp) return;
 
-      // 递归更新上层
-      parentId = parentApp.parentId;
-    }
-  }).catch((err) => {
+        // 递归更新上层
+        parentId = parentApp.parentId;
+      }
+    },
+    { repos: [AppRepoToken], timeoutScope: 'commit' }
+  ).catch((err) => {
     logger.error('Failed to update parent folder updateTime', { error: err });
   });
 };
@@ -554,19 +552,19 @@ export const updateAppPin = async ({
   teamId,
   appId,
   isPinned,
-  session
+  tx
 }: {
   teamId: string;
   appId: string;
   isPinned: boolean;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   await injectRepo(AppRepoToken).updatePin({
     teamId: String(teamId),
     appId: String(appId),
     isPinned,
     pinnedAt: isPinned ? new Date() : undefined,
-    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    tx
   });
 };
 

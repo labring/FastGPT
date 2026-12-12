@@ -75,12 +75,10 @@ import {
   rebuildDatasetDataIndexes,
   updateDatasetDataSystemIndexes
 } from '@/service/core/dataset/data/data';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
@@ -451,7 +449,7 @@ describe('Dataset data service', () => {
       const { root, dataset, collection } = await createDatasetContext();
       const findSynonymSpy = vi.spyOn(datasetSynonymService, 'getConfig');
 
-      const { insertId } = await mongoSessionRun((session) =>
+      const { insertId } = await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -459,7 +457,7 @@ describe('Dataset data service', () => {
           collectionId: String(collection._id),
           q: 'plain text',
           embeddingModel,
-          session
+          tx
         })
       );
 
@@ -498,7 +496,7 @@ describe('Dataset data service', () => {
         ]
       });
 
-      const { insertId } = await mongoSessionRun((session) =>
+      const { insertId } = await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -506,7 +504,7 @@ describe('Dataset data service', () => {
           collectionId: String(collection._id),
           q: '我要退钱',
           embeddingModel,
-          session
+          tx
         })
       );
 
@@ -520,7 +518,7 @@ describe('Dataset data service', () => {
       const findSynonymSpy = vi.spyOn(datasetSynonymService, 'getConfig');
 
       for (const q of ['first chunk', 'second chunk']) {
-        await mongoSessionRun((session) =>
+        await runInTransaction((tx) =>
           createDatasetData({
             teamId: String(root.teamId),
             tmbId: String(root.tmbId),
@@ -528,7 +526,7 @@ describe('Dataset data service', () => {
             collectionId: String(collection._id),
             q,
             embeddingModel,
-            session
+            tx
           })
         );
       }
@@ -565,7 +563,7 @@ describe('Dataset data service', () => {
         ]
       });
 
-      await mongoSessionRun((session) =>
+      await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -573,7 +571,7 @@ describe('Dataset data service', () => {
           collectionId: String(collection._id),
           q: '我要退钱',
           embeddingModel,
-          session
+          tx
         })
       );
 
@@ -612,7 +610,7 @@ describe('Dataset data service', () => {
       });
 
       await expect(
-        mongoSessionRun((session) =>
+        runInTransaction((tx) =>
           createDatasetData({
             teamId: String(root.teamId),
             tmbId: String(root.tmbId),
@@ -620,7 +618,7 @@ describe('Dataset data service', () => {
             collectionId: String(collection._id),
             q: '退钱',
             embeddingModel,
-            session
+            tx
           })
         )
       ).rejects.toThrow('同义词配置已变化');
@@ -641,7 +639,7 @@ describe('Dataset data service', () => {
         expiredTime: new Date(Date.now() + 60_000)
       });
 
-      const result = await mongoSessionRun((session) =>
+      const result = await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -661,7 +659,7 @@ describe('Dataset data service', () => {
           embeddingModel,
           indexSize: 50,
           indexPrefix: 'prefix',
-          session
+          tx
         })
       );
 
@@ -710,7 +708,7 @@ describe('Dataset data service', () => {
         expiredTime: new Date(Date.now() + 60_000)
       });
 
-      await mongoSessionRun((session) =>
+      await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -719,7 +717,7 @@ describe('Dataset data service', () => {
           q: 'question',
           imageId: foreignImageId,
           embeddingModel,
-          session
+          tx
         })
       );
 
@@ -735,7 +733,7 @@ describe('Dataset data service', () => {
       const { root, dataset, collection } = await createDatasetContext();
 
       await expect(
-        mongoSessionRun((session) =>
+        runInTransaction((tx) =>
           createDatasetData({
             teamId: String(root.teamId),
             tmbId: String(root.tmbId),
@@ -743,7 +741,7 @@ describe('Dataset data service', () => {
             collectionId: String(collection._id),
             q: '',
             embeddingModel,
-            session
+            tx
           } as any)
         )
       ).rejects.toBe('q, datasetId, collectionId, embeddingModel is required');
@@ -752,7 +750,7 @@ describe('Dataset data service', () => {
     it('should allow empty question text for image data without creating default text index', async () => {
       const { root, dataset, collection } = await createDatasetContext();
       const imageId = `dataset/${dataset._id}/黄芪.png`;
-      const result = await mongoSessionRun((session) =>
+      const result = await runInTransaction((tx) =>
         createDatasetData({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
@@ -762,7 +760,7 @@ describe('Dataset data service', () => {
           imageId,
           embeddingModel: visionEmbeddingModel,
           indexSize: 50,
-          session
+          tx
         })
       );
 
@@ -1597,8 +1595,8 @@ describe('Dataset data service', () => {
           model: visionEmbeddingModel,
           diffSynonym: true,
           commit: (write) =>
-            mongoSessionRun(async (session) => {
-              await write(session);
+            runInTransaction(async (tx) => {
+              await write(tx);
               throw new Error('abort commit');
             })
         })
@@ -1650,8 +1648,8 @@ describe('Dataset data service', () => {
           model: visionEmbeddingModel,
           diffSynonym: true,
           commit: (write) =>
-            mongoSessionRun(async (session) => {
-              await write(session);
+            runInTransaction(async (tx) => {
+              await write(tx);
               throw new Error('lease lost');
             })
         })
@@ -2554,8 +2552,8 @@ describe('Dataset data service', () => {
       await updateOneDatasetDataDoc({ _id: data._id }, { $set: { imageId: data.imageId } });
 
       await expect(
-        mongoSessionRun(async (session) => {
-          await deleteDatasetData(toDataItem(data), session);
+        runInTransaction(async (tx) => {
+          await deleteDatasetData(toDataItem(data), tx);
           throw new Error('tx abort after delete');
         })
       ).rejects.toThrow('tx abort after delete');

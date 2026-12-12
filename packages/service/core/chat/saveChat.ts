@@ -11,7 +11,6 @@ import {
   ChatSourceTypeEnum,
   isSkipSaveChatId
 } from '@fastgpt/global/core/chat/constants';
-import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
@@ -493,7 +492,6 @@ export const finalizeChatRound = async (props: Props) => {
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
       const chat = await chatRepo.findMetadataBySourceChatId({
         ...chatSource,
         chatId,
@@ -577,7 +575,7 @@ export const finalizeChatRound = async (props: Props) => {
         contents: processedContent,
         variables,
         variableList,
-        session: session!
+        tx
       });
 
       await syncChatCheckpointInTx({
@@ -734,7 +732,6 @@ export const pushChatRecords = async (props: Props) => {
 
     await runInTransaction(
       async (tx) => {
-        const session = bridgeDbSessionToClientSession(tx, 'main');
         await sealLegacyTailInteractiveInTx({
           ...chatSource,
           chatId,
@@ -802,7 +799,7 @@ export const pushChatRecords = async (props: Props) => {
           contents: processedContent,
           variables,
           variableList,
-          session: session!
+          tx
         });
 
         await syncChatCheckpointInTx({
@@ -1057,7 +1054,6 @@ export const updateInteractiveChat = async ({
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
       const updated = await chatItemRepo.updateInteractiveAiItem({
         id: chatItem._id,
         expectedVersion: chatItem.version,
@@ -1102,7 +1098,7 @@ export const updateInteractiveChat = async ({
         contents: [userContent, aiContent],
         variables,
         variableList,
-        session: session!
+        tx
       });
 
       await syncChatCheckpointInTx({

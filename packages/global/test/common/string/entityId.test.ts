@@ -3,6 +3,7 @@ import {
   createEntityId,
   EntityIdSchema,
   EntityIdStringSchema,
+  getEntityIdTimestamp,
   isValidEntityId,
   normalizeEntityId,
   toUniqueEntityIds
@@ -32,6 +33,12 @@ describe('entityId utilities', () => {
     it('encodes unix timestamp seconds in the leading 8 hex chars', () => {
       const id = createEntityId(0x68ee0bd2 * 1000);
       expect(id.slice(0, 8)).toBe('68ee0bd2');
+      expect(getEntityIdTimestamp(id).getTime()).toBe(0x68ee0bd2 * 1000);
+    });
+
+    it('getEntityIdTimestamp throws on malformed IDs', () => {
+      expect(() => getEntityIdTimestamp('not-an-entity-id')).toThrow('Invalid EntityId');
+      expect(() => getEntityIdTimestamp('')).toThrow('Invalid EntityId');
     });
   });
 

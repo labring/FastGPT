@@ -2,10 +2,9 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 
 /**
  * App 目录树。普通应用与工具各自维护一棵独立的文件夹树，互不作为对方的父级。
@@ -53,11 +52,11 @@ const getFolderTypeOfTree = (tree: AppFolderTreeType) =>
 export const validateParentFolderType = async ({
   parentId,
   childType,
-  session
+  tx
 }: {
   parentId: ParentIdType;
   childType: AppTypeEnum | string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<void> => {
   if (!parentId) return;
 
@@ -66,7 +65,7 @@ export const validateParentFolderType = async ({
 
   const parentType = await injectRepo(AppRepoToken).findTypeById({
     id: String(parentId),
-    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    tx
   });
   if (!parentType) throw CommonErrEnum.invalidParams;
 

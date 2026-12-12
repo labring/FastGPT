@@ -18,15 +18,14 @@ import {
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import type { ClientSession } from '@fastgpt/service/common/mongo';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   beforeUpdateAppFormat,
@@ -126,8 +125,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     });
 
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
-  const resolveSaveMetadata = async (session: ClientSession) => {
-    const draftVersion = await getAppDraftVersion(appId, session);
+  const resolveSaveMetadata = async (tx: DbSession) => {
+    const draftVersion = await getAppDraftVersion(appId, tx);
     const compactedSnapshots = compactWorkflowReferenceSnapshots({
       ...normalizedWorkflow,
       referenceSnapshots:
@@ -144,7 +143,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       isRoot,
       blockOnUnauthorized: !autoSave && !!isPublish,
       modelHandle,
-      session,
+      tx,
       draftVersion
     });
     return { referenceSnapshots: compactedSnapshots, resources };
@@ -170,30 +169,36 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   };
 
   if (autoSave) {
-    const savedVersion = await mongoSessionRun(async (session) => {
-      const metadata = await resolveSaveMetadata(session);
-      const version = await injectRepo(AppVersionRepoToken).upsertAutoSave({
-        data: {
-          tmbId,
-          appId,
-          nodes: normalizedWorkflow.nodes,
-          edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
-          versionName: i18nT('app:auto_save'),
-          time: new Date(),
-          ...metadata
-        },
-        tx: bridgeClientSessionToDbSession(session, 'main')
-      });
+    const savedVersion = await runInTransaction(
+      async (tx) => {
+        const metadata = await resolveSaveMetadata(tx);
+        const version = await injectRepo(AppVersionRepoToken).upsertAutoSave({
+          data: {
+            tmbId,
+            appId,
+            nodes: normalizedWorkflow.nodes,
+            edges: normalizedWorkflow.edges,
+            chatConfig: normalizedWorkflow.chatConfig,
+            versionName: i18nT('app:auto_save'),
+            time: new Date(),
+            ...metadata
+          },
+          tx
+        });
 
-      const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
-        id: appId,
-        updateTime: new Date(),
-        tx: bridgeClientSessionToDbSession(session, 'main')
-      });
-      if (!updated) throw AppErrEnum.unExist;
-      return returnWorkflow ? version : undefined;
-    });
+        const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
+          id: appId,
+          updateTime: new Date(),
+          tx
+        });
+        if (!updated) throw AppErrEnum.unExist;
+        return returnWorkflow ? version : undefined;
+      },
+      {
+        repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+        timeoutScope: 'commit'
+      }
+    );
 
     updateParentFoldersUpdateTime({
       parentId: app.parentId
@@ -214,54 +219,60 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     return createSaveResponse(savedVersion);
   }
 
-  const savedVersion = await mongoSessionRun(async (session) => {
-    const metadata = await resolveSaveMetadata(session);
-    if (isPublish) {
-      await assertAppDatasetIndexModelsAvailable({
-        resources: metadata.resources,
-        teamId,
-        modelHandle,
-        authorizedIds,
-        session
+  const savedVersion = await runInTransaction(
+    async (tx) => {
+      const metadata = await resolveSaveMetadata(tx);
+      if (isPublish) {
+        await assertAppDatasetIndexModelsAvailable({
+          resources: metadata.resources,
+          teamId,
+          modelHandle,
+          authorizedIds,
+          tx
+        });
+      }
+
+      // create version histories
+      const version = await injectRepo(AppVersionRepoToken).create({
+        data: {
+          appId,
+          nodes: normalizedWorkflow.nodes,
+          edges: normalizedWorkflow.edges,
+          chatConfig: normalizedWorkflow.chatConfig,
+          isPublish,
+          versionName,
+          tmbId,
+          ...metadata
+        },
+        tx
       });
+
+      // update app
+      const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
+      const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
+      const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
+        id: appId,
+        updateTime: new Date(),
+        version: 'v2',
+        ...(isPublish ? { publishedVersionId: version._id } : {}),
+        ...(hasScheduledTrigger && scheduledConfig
+          ? {
+              scheduledTriggerConfig: scheduledConfig,
+              scheduledTriggerNextTime: getNextTimeByCronStringAndTimezone(scheduledConfig)
+            }
+          : {}),
+        ...(isPublish && !scheduledConfig?.cronString ? { clearScheduledTrigger: true } : {}),
+        nodeVersionId: version._id,
+        tx
+      });
+      if (!updated) throw AppErrEnum.unExist;
+      return returnWorkflow ? version : undefined;
+    },
+    {
+      repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+      timeoutScope: 'commit'
     }
-
-    // create version histories
-    const version = await injectRepo(AppVersionRepoToken).create({
-      data: {
-        appId,
-        nodes: normalizedWorkflow.nodes,
-        edges: normalizedWorkflow.edges,
-        chatConfig: normalizedWorkflow.chatConfig,
-        isPublish,
-        versionName,
-        tmbId,
-        ...metadata
-      },
-      tx: bridgeClientSessionToDbSession(session, 'main')
-    });
-
-    // update app
-    const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
-    const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
-    const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
-      id: appId,
-      updateTime: new Date(),
-      version: 'v2',
-      ...(isPublish ? { publishedVersionId: version._id } : {}),
-      ...(hasScheduledTrigger && scheduledConfig
-        ? {
-            scheduledTriggerConfig: scheduledConfig,
-            scheduledTriggerNextTime: getNextTimeByCronStringAndTimezone(scheduledConfig)
-          }
-        : {}),
-      ...(isPublish && !scheduledConfig?.cronString ? { clearScheduledTrigger: true } : {}),
-      nodeVersionId: version._id,
-      tx: bridgeClientSessionToDbSession(session, 'main')
-    });
-    if (!updated) throw AppErrEnum.unExist;
-    return returnWorkflow ? version : undefined;
-  });
+  );
 
   updateParentFoldersUpdateTime({
     parentId: app.parentId

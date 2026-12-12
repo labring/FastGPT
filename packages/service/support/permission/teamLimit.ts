@@ -16,7 +16,6 @@ import {
 } from '@fastgpt/global/core/app/constants';
 import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
-import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 
 /** 将应用类型映射为配额锁对应的资源域，确保普通应用、工具与文件夹互不阻塞。 */
@@ -78,7 +77,7 @@ export const checkTeamMemberLimit = async (teamId: string, newCount: number) => 
     getTeamStandPlan({
       teamId,
       // 成员上限属于强一致的权限校验，不能接受从库复制延迟导致放行超额成员。
-      readPreference: ReadPreference.PRIMARY
+      readPreference: 'primary'
     }),
     countEffectiveTeamMembers(teamId)
   ]);
@@ -118,7 +117,7 @@ export const checkTeamAppTypeLimit = async ({
   const appRepo = injectRepo(AppRepoToken);
   if (appCheckType === 'app') {
     const [{ standard }, appCount] = await Promise.all([
-      getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
+      getTeamStandPlan({ teamId, readPreference: 'primary' }),
       appRepo.count({
         teamId,
         types: AppTypeList
@@ -187,7 +186,7 @@ export const checkDatasetIndexLimit = async ({
 export const checkTeamDatasetLimit = async (teamId: string) => {
   const datasetRepo = injectRepo(DatasetRepoToken);
   const [{ standard }, datasetCount] = await Promise.all([
-    getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
+    getTeamStandPlan({ teamId, readPreference: 'primary' }),
     datasetRepo.count({
       teamId: String(teamId),
       excludeFolder: true

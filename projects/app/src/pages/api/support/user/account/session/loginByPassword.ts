@@ -58,7 +58,7 @@ async function handler(
         // 登录频率限制和验证码门槛，同时不会通过密码正确性暴露账号分类。
         beforeFindUserByCredentials: ({ username }) => assertUserPasswordAvailable(username)
       },
-      async ({ user, session }) => {
+      async ({ user, tx }) => {
         if (loginVerification?.status === 'supported') {
           await assertPasswordLoginUser({ user });
           return createLoginChallenge({
@@ -68,7 +68,7 @@ async function handler(
             target: loginVerification.target,
             language,
             fastgpt_sem,
-            session
+            tx
           });
         }
 
@@ -77,7 +77,7 @@ async function handler(
           username,
           language,
           fastgpt_sem,
-          session
+          tx
         });
       }
     );

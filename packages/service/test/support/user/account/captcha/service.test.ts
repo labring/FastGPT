@@ -1,14 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { expireTmpDataByFilter, getTmpDataCollection } from '@test/utils/tmpDataFixture';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const createStubPersistedMaterial = () => ({
   _id: '507f1f77bcf86cd799439011',
@@ -69,15 +67,15 @@ describe('PuzzleCaptchaService', () => {
     const { service, advance } = makeService();
     let challengeId = '';
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
         const challenge = await service.create(
           { username: 'a@example.com', purpose: 'register' },
-          session
+          tx
         );
         challengeId = challenge.challengeId;
         advance(700);
         expect(
-          await service.verify({ challengeId, purpose: 'register', angle: 140, track }, session)
+          await service.verify({ challengeId, purpose: 'register', angle: 140, track }, tx)
         ).toHaveProperty('captcha');
         throw new Error('business rollback');
       })

@@ -51,7 +51,7 @@ import {
   appData2FlowNodeIO
 } from '@fastgpt/global/common/app/workflow';
 import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
-import { Types } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { getHTTPToolList } from '../../http';
@@ -391,7 +391,7 @@ export async function getClientToolPreviewNode({
         });
 
         const isLatest =
-          !isToolSetApp && version.versionId && Types.ObjectId.isValid(version.versionId)
+          !isToolSetApp && version.versionId && isValidEntityId(version.versionId)
             ? await checkIsLatestVersion({
                 appId: pluginId,
                 versionId: version.versionId

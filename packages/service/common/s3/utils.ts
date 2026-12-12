@@ -135,6 +135,7 @@ export type S3TtlDeleteResult = {
   deletedCount: number;
 };
 
+// 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
 export const resolveS3TtlTx = ({
   session,
   tx
@@ -290,6 +291,7 @@ export function removeS3TTL({
 }: {
   key: string[] | string;
   bucketName: keyof typeof S3Buckets;
+  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
   session?: ClientSession;
   tx?: DbSession;
 }): Promise<S3TtlDeleteResult> | undefined {

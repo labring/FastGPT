@@ -23,7 +23,6 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import {
@@ -39,8 +38,6 @@ import {
   insertResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const originalDefaultPermissionsEnabled = serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED;
 const defaultBasicRole =
@@ -80,13 +77,13 @@ describe('createTeamDefaultGroup', () => {
     setDefaultPermissionsEnabled(true);
     const teamId = String(new Types.ObjectId());
 
-    const group = await mongoSessionRun(async (session) => {
-      const group = await createTeamDefaultGroup({ teamId, session });
+    const group = await runInTransaction(async (tx) => {
+      const group = await createTeamDefaultGroup({ teamId, tx });
       const role = await getTmbPermission({
         resourceType: PerResourceTypeEnum.team,
         teamId,
         tmbId: String(new Types.ObjectId()),
-        session
+        tx
       });
 
       // 权限读取必须能看到事务内新建的默认组和 ACL，且不会在事务外补建默认组。
@@ -144,8 +141,8 @@ describe('createTeamDefaultGroup', () => {
     const teamId = String(new Types.ObjectId());
 
     await expect(
-      mongoSessionRun(async (session) => {
-        await createTeamDefaultGroup({ teamId, session });
+      runInTransaction(async (tx) => {
+        await createTeamDefaultGroup({ teamId, tx });
         throw new Error('caller transaction failed');
       })
     ).rejects.toThrow('caller transaction failed');
@@ -196,9 +193,9 @@ describe('createTeamDefaultGroup', () => {
       }
     });
 
-    const txGroups = await mongoSessionRun(async (session) => {
-      await createTeamDefaultGroup({ teamId, session });
-      return getGroupsByTmbId({ tmbId: String(member._id), teamId, session });
+    const txGroups = await runInTransaction(async (tx) => {
+      await createTeamDefaultGroup({ teamId, tx });
+      return getGroupsByTmbId({ tmbId: String(member._id), teamId, tx });
     });
     expect(txGroups.map((g) => g.name).sort()).toEqual([DefaultGroupName, 'Engineering'].sort());
 

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { unwrapNativeDbSession, createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
 
@@ -175,5 +177,55 @@ describe('S3AvatarSource', () => {
 
     expectDeletionScheduled({ extendTtl, minioKey: 'avatar/site/logo.png', before, after });
     expect(removeObject).not.toHaveBeenCalled();
+  });
+
+  it('forwards DbSession directly and bridges legacy ClientSession in refreshAvatar/removeAvatarTTL/deleteAvatar', async () => {
+    const { source } = createAvatarSource();
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
+
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const legacySession = await connectionMongo.startSession();
+    try {
+      await source.refreshAvatar(
+        '/api/system/img/avatar/team-1/tx-new.png',
+        '/api/system/img/avatar/team-1/tx-old.png',
+        managed.session
+      );
+      expect(deleteTtl).toHaveBeenNthCalledWith(1, {
+        minioKey: 'avatar/team-1/tx-new.png',
+        bucketName: 'fastgpt-public',
+        tx: managed.session
+      });
+      expect(extendTtl).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          minioKey: 'avatar/team-1/tx-old.png',
+          bucketName: 'fastgpt-public',
+          tx: managed.session
+        })
+      );
+
+      await source.removeAvatarTTL('/api/system/img/avatar/team-1/legacy-new.png', legacySession);
+      await source.deleteAvatar('/api/system/img/avatar/team-1/legacy-old.png', legacySession);
+
+      const bridgedDeleteTx = deleteTtl.mock.calls[1]?.[0]?.tx;
+      const bridgedExtendTx = extendTtl.mock.calls[1]?.[0]?.tx;
+      expect(bridgedDeleteTx).toBeDefined();
+      expect(bridgedExtendTx).toBeDefined();
+      expect(unwrapNativeDbSession(bridgedDeleteTx, { dialect: 'mongo' })).toBe(legacySession);
+      expect(unwrapNativeDbSession(bridgedExtendTx, { dialect: 'mongo' })).toBe(legacySession);
+    } finally {
+      managed.dispose('aborted');
+      await legacySession.endSession();
+    }
   });
 });

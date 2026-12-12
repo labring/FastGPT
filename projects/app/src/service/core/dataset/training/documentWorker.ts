@@ -31,11 +31,7 @@ import type {
 import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import type { ClientSession } from '@fastgpt/service/common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   getSystemInstanceConfig,
   onSystemInstanceConfigSnapshot
@@ -143,26 +139,29 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const shouldEnqueue =
     collection.training.parse?.status === 'active' ||
     (await hasRunnableWork()) ||
-    (await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session);
-      // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
-      const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
-        collectionId: String(collectionId),
-        tx
-      });
-      if (!locked?.training) return false;
+    (await runInTransaction(
+      async (tx) => {
+        // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
+        const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
+          collectionId: String(collectionId),
+          tx
+        });
+        if (!locked?.training) return false;
 
-      if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
-        return true;
-      }
-      await settleDatasetTrainingRoundAfterWrite(scope, tx);
-      // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-      await cleanupUnusedDatasetSynonymMappings(
-        { teamId: String(scope.teamId), datasetId: String(scope.datasetId) },
-        session
-      );
-      return false;
-    }));
+        if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
+          return true;
+        }
+        await settleDatasetTrainingRoundAfterWrite(scope, tx);
+        // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
+        await cleanupUnusedDatasetSynonymMappings({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          tx
+        });
+        return false;
+      },
+      { dialect: 'mongo', timeoutScope: 'commit' }
+    ));
 
   if (shouldEnqueue) {
     await enqueueDatasetTrainingBatch({
@@ -285,12 +284,12 @@ async function processParse(context: DocumentTrainingContext) {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
     run: () => prepareDatasetCollectionParse({ collection, dataset, teamId, tmbId, usageId }),
-    markFailed: async (errorMsg, session) =>
+    markFailed: async (errorMsg, tx) =>
       datasetCollectionRepo.failTrainingParse({
         collectionId: String(ownership.collectionId),
         runId: ownership.runId,
         errorMsg,
-        tx: bridgeClientSessionToDbSession(session)
+        tx
       })
   });
   if (prepared !== undefined) {
@@ -298,8 +297,7 @@ async function processParse(context: DocumentTrainingContext) {
       prepared && prepared.trainingMode !== TrainingModeEnum.qa
         ? await getSynonymVersion(context)
         : undefined;
-    const committed = await writeWhileOwned(ownership, async (session) => {
-      const tx = bridgeClientSessionToDbSession(session);
+    const committed = await writeWhileOwned(ownership, async (tx) => {
       const parseUpdate = prepared?.collectionUpdate;
       const parseCollectionUpdate = parseUpdate
         ? parseUpdate.name !== undefined
@@ -401,22 +399,21 @@ async function processQa(context: DocumentTrainingContext) {
         if (!chunks.length) throw new Error('QA 未生成有效结果');
         return { chunks, model, usage: result.usage };
       },
-      markFailed: async (errorMsg, session) => {
+      markFailed: async (errorMsg, tx) => {
         return datasetQaTrainingService.markFailed({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
           collectionId: String(scope.collectionId),
           id: String(item._id),
           errorMsg,
-          tx: bridgeClientSessionToDbSession(session)
+          tx
         });
       }
     });
     if (!generated) return;
 
     const synonymVersion = await getSynonymVersion(context);
-    const committed = await writeWhileOwned(ownership, async (session) => {
-      const tx = bridgeClientSessionToDbSession(session);
+    const committed = await writeWhileOwned(ownership, async (tx) => {
       const deletedCount = await datasetQaTrainingService.deleteOne({
         id: String(item._id),
         teamId: String(scope.teamId),
@@ -489,11 +486,8 @@ async function processIndexes(context: DocumentTrainingContext) {
     });
     if (!claims.length) return batch;
 
-    const claimed = await writeWhileOwned(ownership, (session) =>
-      markDatasetTrainingRebuildBatchRunning(
-        { scope, claims },
-        bridgeClientSessionToDbSession(session)
-      )
+    const claimed = await writeWhileOwned(ownership, (tx) =>
+      markDatasetTrainingRebuildBatchRunning({ scope, claims }, tx)
     );
     if (!claimed) return [];
 
@@ -508,7 +502,7 @@ async function processIndexes(context: DocumentTrainingContext) {
   };
 
   const processIndexItem = async (item: (typeof indexItems)[number]) => {
-    const markFailed = (errorMsg: string, session: ClientSession) =>
+    const markFailed = (errorMsg: string, tx: DbSession) =>
       datasetDataRepo.markRunnableWorkItemFailed({
         teamId: String(scope.teamId),
         datasetId: String(scope.datasetId),
@@ -517,7 +511,7 @@ async function processIndexes(context: DocumentTrainingContext) {
         expectedStatus: item.indexStatus,
         synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
         errorMsg,
-        tx: bridgeClientSessionToDbSession(session)
+        tx
       });
 
     // 同一分块可连续完成图片、自动增强后再写索引，只占本轮一个分块名额。
@@ -606,7 +600,7 @@ async function processIndexes(context: DocumentTrainingContext) {
             : DatasetDataIndexStageEnum.index
       };
 
-      const transitioned = await writeWhileOwned(ownership, (session) =>
+      const transitioned = await writeWhileOwned(ownership, (tx) =>
         datasetDataRepo.advanceRunnableWorkItemStage({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
@@ -615,7 +609,7 @@ async function processIndexes(context: DocumentTrainingContext) {
           expectedStatus: stage,
           nextStatus: patch.indexStatus,
           synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
-          tx: bridgeClientSessionToDbSession(session)
+          tx
         })
       );
       if (!transitioned) return;
@@ -638,8 +632,8 @@ async function processIndexes(context: DocumentTrainingContext) {
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
         });
-        const commit = async (write: (session: ClientSession) => Promise<void>) => {
-          const committed = await writeWhileOwned(ownership, async (session) => {
+        const commit = async (write: (tx: DbSession) => Promise<void>) => {
+          const committed = await writeWhileOwned(ownership, async (tx) => {
             if (
               !(await datasetDataRepo.existsRunnableWorkItem({
                 teamId: String(scope.teamId),
@@ -648,11 +642,11 @@ async function processIndexes(context: DocumentTrainingContext) {
                 id: String(item._id),
                 indexStatus: status,
                 synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
-                tx: bridgeClientSessionToDbSession(session)
+                tx
               }))
             )
               return false;
-            await write(session);
+            await write(tx);
             return true;
           }).catch((cause) => {
             throw new DocumentTrainingCommitError('Dataset index commit failed', { cause });
@@ -774,7 +768,7 @@ async function runItem<T>(
     run: () => Promise<T>;
   } & (
     | {
-        markFailed: (errorMsg: string, session: ClientSession) => Promise<boolean>;
+        markFailed: (errorMsg: string, tx: DbSession) => Promise<boolean>;
         skipOnFailure?: never;
       }
     | { markFailed?: never; skipOnFailure: T }
@@ -838,7 +832,7 @@ async function runItem<T>(
         }
         logger.error('Document training item failed', { collectionId, stage, itemId, error });
         const errorMsg = getErrText(error, `Dataset ${stage} training failed`);
-        await writeWhileOwned(ownership, (session) => markFailed(errorMsg, session));
+        await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx));
         return;
       }
     }
@@ -898,17 +892,14 @@ function stillOwnsRun(ownership: DatasetTrainingRun) {
   });
 }
 
-function writeWhileOwned<T>(
-  ownership: DatasetTrainingRun,
-  write: (session: ClientSession) => Promise<T>
-) {
-  return mongoSessionRun(async (session) => {
-    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
-    return (
-      (await lockDatasetTrainingRun(ownership, bridgeClientSessionToDbSession(session))) &&
-      (await write(session))
-    );
-  });
+function writeWhileOwned<T>(ownership: DatasetTrainingRun, write: (tx: DbSession) => Promise<T>) {
+  return runInTransaction(
+    async (tx) => {
+      // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
+      return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
+    },
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

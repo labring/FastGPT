@@ -26,7 +26,7 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import {
@@ -55,7 +55,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -240,7 +240,7 @@ describe('Copy', () => {
     expect(res3.error).toBe(AppErrEnum.unAuthApp);
     expect(res3.code).toBe(500);
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       const folder = await findAppById(folderId);
       if (!folder) throw new Error('Test folder was not created');
 
@@ -248,7 +248,7 @@ describe('Copy', () => {
         resourceType: 'app',
         teamId: String(folder.teamId),
         resourceId: folderId,
-        session
+        tx
       });
 
       await resourcePermissionService.updateResourceCollaborators({
@@ -264,7 +264,7 @@ describe('Copy', () => {
           ...oldCollaborators,
           { tmbId: String(users.members[1].tmbId), permission: WritePermissionVal }
         ],
-        session
+        tx
       });
     });
 
@@ -535,12 +535,10 @@ describe('Copy', () => {
     });
 
     // 1. 事务提交前失租回滚：使用真实 Mongo 事务验证旧版 Mongo 图片副本随事务一起回滚，不留孤儿记录。
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
-      .mockImplementation(actualSessionRun.mongoSessionRun);
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation((fn, options) => origRunInTransaction(fn, options));
     let leaseAssertCalled = false;
     const leaseLostSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
@@ -564,7 +562,7 @@ describe('Copy', () => {
       expect((txFailRes.error as Error).message).toBe('lease lost during legacy avatar copy');
       expect(await countAppDocs({ teamId: owner.teamId })).toBe(1);
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       leaseLostSpy.mockRestore();
     }
 

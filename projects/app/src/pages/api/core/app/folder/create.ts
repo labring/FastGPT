@@ -9,10 +9,7 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -76,45 +73,47 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
     async (lease) => {
       await checkTeamAppTypeLimit({ teamId, appCheckType: 'folder' });
 
-      return mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session, 'main');
-        // parentId 是权威来源，兼容尚未完成回填的历史目录。
-        const ancestorIds = await getFolderAncestorIdsFromParentId({
-          parentId: parentId ? String(parentId) : null,
-          findFolder: (id) =>
-            appRepo.findFolderParentLink({
-              id: String(id),
+      return runInTransaction(
+        async (tx) => {
+          // parentId 是权威来源，兼容尚未完成回填的历史目录。
+          const ancestorIds = await getFolderAncestorIdsFromParentId({
+            parentId: parentId ? String(parentId) : null,
+            findFolder: (id) =>
+              appRepo.findFolderParentLink({
+                id: String(id),
+                teamId,
+                type,
+                tx
+              })
+          });
+
+          const app = await appRepo.create({
+            data: {
+              parentId: resolveOptionalAppParentId(parentId),
+              ancestorIds,
+              avatar: FolderImgUrl,
+              name,
+              intro,
               teamId,
+              tmbId,
               type,
-              tx
-            })
-        });
+              // 独立态只写创建者 ACL，不合并父文件夹权限；未传时保持历史默认继承。
+              inheritPermission
+            },
+            tx
+          });
 
-        const app = await appRepo.create({
-          data: {
-            parentId: resolveOptionalAppParentId(parentId),
-            ancestorIds,
-            avatar: FolderImgUrl,
-            name,
-            intro,
-            teamId,
+          await createResourceDefaultCollaborators({
             tmbId,
-            type,
-            // 独立态只写创建者 ACL，不合并父文件夹权限；未传时保持历史默认继承。
-            inheritPermission
-          },
-          tx
-        });
-
-        await createResourceDefaultCollaborators({
-          tmbId,
-          session,
-          resource: app,
-          resourceType: PerResourceTypeEnum.app
-        });
-        lease.assertValid();
-        return app;
-      });
+            tx,
+            resource: app,
+            resourceType: PerResourceTypeEnum.app
+          });
+          lease.assertValid();
+          return app;
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
     }
   );
   (async () => {

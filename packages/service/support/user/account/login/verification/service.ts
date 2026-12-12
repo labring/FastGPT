@@ -28,7 +28,7 @@ import {
   VerificationMaterialError
 } from '../../../../tmpData/verification';
 import { maskAccount } from '../../utils';
-import type { ClientSession } from '../../../../../common/mongo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { withUserLock } from '../../../lock';
 
 export type LoginChallengeMaterial = VerificationMaterial<'loginChallenge'>;
@@ -40,12 +40,12 @@ type CreateLoginChallengeParams = {
   target: string;
   language: LoginChallengeMaterial['language'];
   fastgpt_sem?: FastGPTSemType;
-  session?: ClientSession;
+  tx?: DbSession;
 };
 
 type LoginVerificationHandler<T> = (params: {
   challenge: LoginChallengeMaterial;
-  session: ClientSession;
+  tx: DbSession;
 }) => Promise<T>;
 
 const LOGIN_CHALLENGE_TTL_PRESET = 'medium' as const;
@@ -105,7 +105,7 @@ export const createLoginChallenge = async ({
   target,
   language,
   fastgpt_sem,
-  session
+  tx
 }: CreateLoginChallengeParams): Promise<LoginVerificationRequiredResponseType> => {
   for (let attempt = 0; attempt < MAX_CHALLENGE_CREATION_ATTEMPTS; attempt += 1) {
     const challenge = randomBytes(32).toString('base64url');
@@ -124,7 +124,7 @@ export const createLoginChallenge = async ({
         fastgpt_sem
       },
       ttlPreset: LOGIN_CHALLENGE_TTL_PRESET,
-      session
+      tx
     });
 
     if (created) {
@@ -146,17 +146,17 @@ export const createLoginChallenge = async ({
 /** 读取有效登录 Challenge，并统一把过期、串用和重复消费映射为验证码错误。 */
 export const getLoginChallenge = async ({
   challenge,
-  session
+  tx
 }: {
   challenge: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   const challengeHash = hashStr(challenge);
   const material = await verification.get({
     scene: 'login',
     type: 'loginChallenge',
     key: challengeHash,
-    session
+    tx
   });
 
   if (!material) {
@@ -237,11 +237,15 @@ export const consumeLoginVerification = async <T>(
             match: { code: code.toLowerCase() }
           }
         ],
-        async ({ materials, session }) =>
-          handler({
+        async ({ materials, tx }) => {
+          if (!tx) {
+            throw new Error('Login verification transaction missing DbSession');
+          }
+          return handler({
             challenge: materials[0],
-            session
-          })
+            tx
+          });
+        }
       )
     );
   } catch (error) {

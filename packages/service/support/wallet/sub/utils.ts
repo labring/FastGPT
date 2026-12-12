@@ -19,8 +19,9 @@ import {
   type StandSubPlanLevelMapType
 } from '@fastgpt/global/support/wallet/sub/type';
 import dayjs from 'dayjs';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { type ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 import { addMonths, addDays } from 'date-fns';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -178,14 +179,21 @@ export const getPlansCanHideShareBrand = ({
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
+  tx: rawTx,
   session
 }: {
   teamId: string;
   isWecomTeam?: boolean;
+  tx?: DbSession;
+  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
   session?: ClientSession;
 }) => {
   const normalizedTeamId = String(teamId);
-  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const tx = resolveBridgedDbSession({
+    tx: rawTx,
+    session,
+    operationName: 'initTeamFreePlan'
+  });
   const teamSubRepo = getTeamSubscriptionRepo();
 
   const freePoints = SubscriptionGrantPointsSchema.parse(

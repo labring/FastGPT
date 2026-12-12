@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { type SourceMemberType } from '@fastgpt/global/support/user/type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getTeamMemberMap } from './team/utils';
-import { type ClientSession } from '../../common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import {
   TeamMemberStatusReadSchema,
@@ -82,10 +82,10 @@ export const checkWebSyncLimit = async ({
  */
 export async function addSourceMember<T extends { tmbId?: string }>({
   list,
-  session
+  tx
 }: {
   list: T[];
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<Array<T & { sourceMember: SourceMemberType }>> {
   if (!Array.isArray(list)) return [];
 
@@ -95,7 +95,7 @@ export async function addSourceMember<T extends { tmbId?: string }>({
   const tmbMap = await getTeamMemberMap({
     memberIds: tmbIdList,
     fields: '_id name avatar status',
-    session
+    tx
   });
 
   const hasToObject = <R>(doc: unknown): doc is { toObject: () => R } =>

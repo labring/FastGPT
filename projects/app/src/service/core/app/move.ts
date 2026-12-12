@@ -17,11 +17,8 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { shouldInheritResourcePermission } from '@fastgpt/service/support/permission/resourcePermissionPolicy';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import {
   getFolderAncestorIdsFromParentId,
@@ -126,109 +123,111 @@ export const moveApp = async ({
     isFolderType
   });
 
-  await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const isPathFolder = app.type === AppTypeEnum.folder || app.type === AppTypeEnum.toolFolder;
-    const ancestorIds = isPathFolder
-      ? await getFolderAncestorIdsFromParentId({
-          parentId: parentId ? String(parentId) : null,
-          findFolder: (id) =>
-            appRepo.findFolderParentLink({
-              id: String(id),
+  await runInTransaction(
+    async (tx) => {
+      const isPathFolder = app.type === AppTypeEnum.folder || app.type === AppTypeEnum.toolFolder;
+      const ancestorIds = isPathFolder
+        ? await getFolderAncestorIdsFromParentId({
+            parentId: parentId ? String(parentId) : null,
+            findFolder: (id) =>
+              appRepo.findFolderParentLink({
+                id: String(id),
+                teamId: String(app.teamId),
+                type: app.type,
+                tx
+              })
+          })
+        : undefined;
+      const rewriteDescendantPaths = async () => {
+        if (!isPathFolder || !ancestorIds) return;
+        await rewriteFolderSubtreeAncestorIds({
+          rootId: appId,
+          rootAncestorIds: ancestorIds,
+          // 不显式传 maxDepth：路径重写要用实例配置的绝对层级上限，
+          // 不能沿用只读遍历的 defaultSubtreeMaxDepth。
+          findChildFolders: (parentIds) =>
+            appRepo.listFolderLinksByParentIds({
               teamId: String(app.teamId),
+              parentIds: parentIds.map(String),
               type: app.type,
               tx
+            }),
+          writeAncestorIds: (updates) =>
+            appRepo.bulkUpdateFolderAncestorIds({
+              teamId: String(app.teamId),
+              type: app.type,
+              updates,
+              tx
             })
-        })
-      : undefined;
-    const rewriteDescendantPaths = async () => {
-      if (!isPathFolder || !ancestorIds) return;
-      await rewriteFolderSubtreeAncestorIds({
-        rootId: appId,
-        rootAncestorIds: ancestorIds,
-        // 不显式传 maxDepth：路径重写要用实例配置的绝对层级上限，
-        // 不能沿用只读遍历的 defaultSubtreeMaxDepth。
-        findChildFolders: (parentIds) =>
-          appRepo.listFolderLinksByParentIds({
-            teamId: String(app.teamId),
-            parentIds: parentIds.map(String),
-            type: app.type,
-            tx
-          }),
-        writeAncestorIds: (updates) =>
-          appRepo.bulkUpdateFolderAncestorIds({
-            teamId: String(app.teamId),
-            type: app.type,
-            updates,
+        });
+      };
+
+      // 路径和 parentId 在同一事务写入；权限非继承分支也必须更新后代路径。
+      if (!shouldInheritResourcePermission(app.inheritPermission)) {
+        await appRepo.moveById({
+          id: appId,
+          parentId: parentId ? String(parentId) : null,
+          ...(ancestorIds ? { ancestorIds } : {}),
+          updateTime: new Date(),
+          tx
+        });
+        await rewriteDescendantPaths();
+        return;
+      }
+
+      // 继承态，需要改内容，同时更新协作者（同一事务内必须串行读取）
+      const parentClbs = await getResourceOwnedClbs({
+        teamId: app.teamId,
+        resourceId: parentId,
+        resourceType: PerResourceTypeEnum.app,
+        tx
+      });
+      const oldParentClbs = app.parentId
+        ? await getResourceOwnedClbs({
+            teamId: app.teamId,
+            resourceId: app.parentId,
+            resourceType: PerResourceTypeEnum.app,
             tx
           })
+        : [];
+      const oldResourceClbs = await getResourceOwnedClbs({
+        teamId: app.teamId,
+        resourceId: app._id,
+        resourceType: PerResourceTypeEnum.app,
+        tx
       });
-    };
 
-    // 路径和 parentId 在同一事务写入；权限非继承分支也必须更新后代路径。
-    if (!shouldInheritResourcePermission(app.inheritPermission)) {
+      const newResourceClbs = await syncCollaborators({
+        resourceId: app._id,
+        resourceType: PerResourceTypeEnum.app,
+        collaborators: parentClbs,
+        oldParentCollaborators: oldParentClbs,
+        tx,
+        teamId: app.teamId
+      });
+
+      await syncChildrenPermission({
+        resource: app,
+        resourceType: PerResourceTypeEnum.app,
+        resourceTreeAdapter: appResourceTreePermissionAdapter,
+        folderTypeList: AppFolderTypeList,
+        oldParentCollaborators: oldResourceClbs,
+        newParentCollaborators: newResourceClbs,
+        tx
+      });
+
       await appRepo.moveById({
         id: appId,
         parentId: parentId ? String(parentId) : null,
         ...(ancestorIds ? { ancestorIds } : {}),
+        inheritPermission: true,
         updateTime: new Date(),
         tx
       });
       await rewriteDescendantPaths();
-      return;
-    }
-
-    // 继承态，需要改内容，同时更新协作者（同一事务 session 内必须串行读取）
-    const parentClbs = await getResourceOwnedClbs({
-      teamId: app.teamId,
-      resourceId: parentId,
-      resourceType: PerResourceTypeEnum.app,
-      session
-    });
-    const oldParentClbs = app.parentId
-      ? await getResourceOwnedClbs({
-          teamId: app.teamId,
-          resourceId: app.parentId,
-          resourceType: PerResourceTypeEnum.app,
-          session
-        })
-      : [];
-    const oldResourceClbs = await getResourceOwnedClbs({
-      teamId: app.teamId,
-      resourceId: app._id,
-      resourceType: PerResourceTypeEnum.app,
-      session
-    });
-
-    const newResourceClbs = await syncCollaborators({
-      resourceId: app._id,
-      resourceType: PerResourceTypeEnum.app,
-      collaborators: parentClbs,
-      oldParentCollaborators: oldParentClbs,
-      session,
-      teamId: app.teamId
-    });
-
-    await syncChildrenPermission({
-      resource: app,
-      resourceType: PerResourceTypeEnum.app,
-      resourceTreeAdapter: appResourceTreePermissionAdapter,
-      folderTypeList: AppFolderTypeList,
-      oldParentCollaborators: oldResourceClbs,
-      newParentCollaborators: newResourceClbs,
-      session
-    });
-
-    await appRepo.moveById({
-      id: appId,
-      parentId: parentId ? String(parentId) : null,
-      ...(ancestorIds ? { ancestorIds } : {}),
-      inheritPermission: true,
-      updateTime: new Date(),
-      tx
-    });
-    await rewriteDescendantPaths();
-  });
+    },
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 
   updateParentFoldersUpdateTime({ parentId: app.parentId });
   updateParentFoldersUpdateTime({ parentId });

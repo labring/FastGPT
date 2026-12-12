@@ -30,18 +30,13 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   cleanupAppDirectRefs,
   deleteAppDataProcessor,
   deleteAppsImmediate,
   getAppNameAndDeletedMap
 } from '@fastgpt/service/core/app/controller';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn<() => Promise<void>>(),
@@ -321,11 +316,11 @@ describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
     });
 
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
         await cleanupAppDirectRefs({
           teamId: localTeamId,
           appIds: [targetAppId],
-          session
+          tx
         });
         throw new Error('force rollback');
       })
@@ -336,11 +331,11 @@ describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
       retainedAppId
     ]);
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await cleanupAppDirectRefs({
         teamId: localTeamId,
         appIds: [targetAppId],
-        session
+        tx
       });
     });
 
@@ -375,8 +370,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       name: 'Retained Eval'
     });
 
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
+    await runInTransaction(async (tx) => {
       const inTxEval = await evaluationRepo.create({
         teamId: localTeamId,
         tmbId: localTmbId,
@@ -389,7 +383,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       await deleteAppsImmediate({
         teamId: localTeamId,
         appIds: [targetAppId],
-        session
+        tx
       });
 
       expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);

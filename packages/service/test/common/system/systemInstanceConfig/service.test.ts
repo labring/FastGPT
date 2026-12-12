@@ -6,7 +6,8 @@ import {
   getSystemInstanceConfig
 } from '../../../../common/system/systemInstanceConfig/runtime';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import {
   countSystemInstanceConfigDocs,
   findOneSystemInstanceConfigDoc,
@@ -129,13 +130,14 @@ describe('SystemInstanceConfigManager', () => {
   it('joins an outer write transaction without publishing uncommitted state', async () => {
     const previous = systemInstanceConfig.get();
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
         await systemInstanceConfig.update(
           {
             items: [{ domain: 'site', expectedRevision: 0, overrides: { name: 'uncommitted' } }],
             actor: { actor: 'admin' }
           },
-          session
+          tx
         );
         expect(systemInstanceConfig.get()).toBe(previous);
         expect(
@@ -149,13 +151,13 @@ describe('SystemInstanceConfigManager', () => {
   });
   it('merges consecutive updates from the same outer transaction before publishing', async () => {
     const previous = systemInstanceConfig.get();
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await systemInstanceConfig.update(
         {
           items: [{ domain: 'site', expectedRevision: 0, overrides: { name: 'first' } }],
           actor: { actor: 'admin' }
         },
-        session
+        tx
       );
       await systemInstanceConfig.update(
         {
@@ -165,7 +167,7 @@ describe('SystemInstanceConfigManager', () => {
           ],
           actor: { actor: 'admin' }
         },
-        session
+        tx
       );
       expect(systemInstanceConfig.get()).toBe(previous);
     });

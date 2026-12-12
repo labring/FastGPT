@@ -39,7 +39,7 @@ import {
   insertResourcePermissionDocs,
   updateOneResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
@@ -612,16 +612,14 @@ describe('generic app creation folder depth', () => {
       name: 'parent-folder',
       type: AppTypeEnum.folder
     });
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
     const events: string[] = [];
     let inQuotaLock = false;
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
       .mockImplementation(async (fn, options) => {
         const startedInLock = inQuotaLock;
-        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        const result = await origRunInTransaction(fn, options);
         if (startedInLock) {
           events.push('committed');
         }
@@ -696,7 +694,7 @@ describe('generic app creation folder depth', () => {
       expect(await countAppDocs({ name: 'aborted-on-lease-loss' })).toBe(0);
       expect(events).toEqual([]);
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       lockSpy.mockRestore();
       updateParentSpy.mockRestore();
       auditSpy.mockRestore();
@@ -792,9 +790,7 @@ describe('commercial template app creation avatar lifecycle', () => {
       copyAvatar: copyAvatarSpy,
       refreshAvatar: refreshAvatarSpy
     }));
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
     let inQuotaLock = false;
     const lockSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
@@ -809,12 +805,12 @@ describe('commercial template app creation avatar lifecycle', () => {
           inQuotaLock = false;
         }
       });
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
       .mockImplementation(async (fn, options) => {
         const startedInLock = inQuotaLock;
         if (startedInLock) order.push('tx:start');
-        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        const result = await origRunInTransaction(fn, options);
         if (startedInLock) order.push('tx:end');
         return result;
       });
@@ -841,7 +837,7 @@ describe('commercial template app creation avatar lifecycle', () => {
       );
       expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedAvatar, undefined, expect.anything());
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       lockSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }

@@ -13,7 +13,7 @@ import {
 } from '../../../../common/s3/sources/skill';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import type { ClientSession } from '../../../../common/mongo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getSkillPackageMaxBytes } from '../../sandbox/config';
 import { createSizeLimitedStream } from '../../../../common/file/stream';
 import { createTarZstStream } from '../../../../common/file/tarZst';
@@ -128,11 +128,8 @@ export async function uploadSkillPackageStream(
  * uploadSkillPackage / uploadSkillPackageStream 默认写入一条 TTL 记录；只有当版本记录和
  * currentVersionId 在 Mongo 事务内绑定成功后，才移除 TTL；事务失败时由 TTL cron 清理孤儿包。
  */
-export async function removeSkillPackageTTL(
-  storageKey: string,
-  session?: ClientSession
-): Promise<void> {
-  await getS3SkillSource().removePackageTTL(storageKey, session);
+export async function removeSkillPackageTTL(storageKey: string, tx?: DbSession): Promise<void> {
+  await getS3SkillSource().removePackageTTL(storageKey, tx);
 }
 
 /**

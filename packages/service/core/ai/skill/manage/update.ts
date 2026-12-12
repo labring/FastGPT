@@ -2,8 +2,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
-import type { ClientSession } from '../../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import type { UpdateSkillData } from './types';
 
 type UpdateCurrentVersionParams = {
@@ -11,7 +9,6 @@ type UpdateCurrentVersionParams = {
   currentVersionId: string;
   runtimeSkills: RuntimeSkillMetadataType[];
   updateTime?: Date;
-  session?: ClientSession;
   tx?: DbSession;
 };
 
@@ -25,26 +22,19 @@ type UpdateCurrentVersionParams = {
 export async function updateSkill({
   skillId,
   data,
-  session,
   tx
 }: {
   skillId: string;
   data: UpdateSkillData;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<{ _id: string; avatar?: string } | null> {
-  const effectiveTx = resolveBridgedDbSession({
-    session,
-    tx,
-    operationName: 'updateSkill'
-  });
   return injectRepo(AgentSkillRepoToken).updateMetadataById({
     id: skillId,
     data: {
       ...data,
       updateTime: new Date()
     },
-    tx: effectiveTx
+    tx
   });
 }
 
@@ -59,14 +49,8 @@ export async function updateCurrentVersion({
   currentVersionId,
   runtimeSkills,
   updateTime = new Date(),
-  session,
   tx
 }: UpdateCurrentVersionParams): Promise<boolean> {
-  const effectiveTx = resolveBridgedDbSession({
-    session,
-    tx,
-    operationName: 'updateCurrentVersion'
-  });
   return injectRepo(AgentSkillRepoToken).bindCurrentVersion({
     id: skillId,
     data: {
@@ -75,7 +59,7 @@ export async function updateCurrentVersion({
       markReady: true,
       updateTime
     },
-    tx: effectiveTx
+    tx
   });
 }
 
@@ -88,22 +72,15 @@ export async function updateCurrentVersion({
 export async function updateSkillCreationFailed({
   skillId,
   error,
-  session,
   tx
 }: {
   skillId: string;
   error: string;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<void> {
-  const effectiveTx = resolveBridgedDbSession({
-    session,
-    tx,
-    operationName: 'updateSkillCreationFailed'
-  });
   await injectRepo(AgentSkillRepoToken).markCreationFailed({
     id: skillId,
     error,
-    tx: effectiveTx
+    tx
   });
 }

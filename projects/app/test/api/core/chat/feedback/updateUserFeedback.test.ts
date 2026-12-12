@@ -179,7 +179,7 @@ describe('updateUserFeedback api test', () => {
         dataId,
         userGoodFeedback: feedback.userGoodFeedback,
         userBadFeedback: feedback.userBadFeedback,
-        tx: undefined
+        tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
       });
       const item = await findOneChatItemDoc({ appId, chatId, dataId });
       expect(Object.hasOwn(item!, 'userGoodFeedback')).toBe(expectedHasGood);

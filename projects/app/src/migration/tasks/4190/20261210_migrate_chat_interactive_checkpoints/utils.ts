@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
+import {
+  isAuxiliaryGenerationSourceType,
+  requiresExplicitChatSourceType
+} from '@fastgpt/global/common/chat/source';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
@@ -31,7 +34,8 @@ import {
   type PersistedInteractiveCard
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
-import type { Types } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
+import type { ChatSourceParams } from '@fastgpt/service/core/chat/source';
 import {
   buildPersistedInteractiveCardFromInterrupt,
   normalizeChatItemsInteractive,
@@ -900,4 +904,31 @@ export const buildChatItemCompactUpdate = ({
     },
     hasCardMutation
   };
+};
+
+/** 迁移批扫描使用原生 Mongo 集合查询，显式兼容 ObjectId 存量 `appId` 字段。 */
+export const buildChatSourceAggregateMatch = ({
+  sourceType,
+  sourceId
+}: ChatSourceParams): Record<string, unknown> => {
+  const physicalSourceId = Types.ObjectId.isValid(sourceId)
+    ? new Types.ObjectId(sourceId)
+    : sourceId;
+
+  if (sourceType === ChatSourceTypeEnum.app) {
+    return {
+      appId: physicalSourceId,
+      $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
+    };
+  }
+
+  if (requiresExplicitChatSourceType(sourceType)) {
+    return {
+      appId: physicalSourceId,
+      sourceType
+    };
+  }
+
+  const exhaustiveCheck: never = sourceType;
+  throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
 };

@@ -10,6 +10,7 @@ import {
   getDataId,
   VerificationMaterialError
 } from '@fastgpt/service/support/tmpData/verification';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
 import { getTmpDataCollection } from '@test/utils/tmpDataFixture';
@@ -20,6 +21,13 @@ const createMockSession = (): ClientSession =>
   ({
     inTransaction: () => false
   }) as ClientSession;
+
+const createMockTx = () =>
+  createManagedDbSession({
+    dialect: 'mongo',
+    datasource: 'main',
+    nativeTx: {}
+  }).session;
 
 const createMockUser = (): PasswordVerificationUser => ({
   _id: '507f1f77bcf86cd799439011',
@@ -42,7 +50,8 @@ const createDependencies = (
   consumeInTransaction: vi.fn(async (_params, handler) =>
     handler({
       material: { preLoginCode: 'ABC123' },
-      session: createMockSession()
+      session: createMockSession(),
+      tx: createMockTx()
     })
   ),
   ...overrides
@@ -133,7 +142,8 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         calls.push('consume');
         return handler({
           material: { preLoginCode: 'ABC123' },
-          session: createMockSession()
+          session: createMockSession(),
+          tx: createMockTx()
         });
       }),
       findUserByCredentials: vi.fn(async () => {
@@ -171,7 +181,8 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         calls.push('consume');
         return handler({
           material: { preLoginCode: 'ABC123' },
-          session: createMockSession()
+          session: createMockSession(),
+          tx: createMockTx()
         });
       }),
       findUserByCredentials: vi.fn(async () => {
@@ -221,20 +232,21 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
   it('passes the matched user and transaction session to the business callback', async () => {
     const user = createMockUser();
     const session = createMockSession();
+    const tx = createMockTx();
     const consumeInTransaction = vi.fn(async (_params, handler) =>
-      handler({ material: { preLoginCode: 'ABC123' }, session })
+      handler({ material: { preLoginCode: 'ABC123' }, session, tx })
     );
     const dependencies = createDependencies({
       findUserByCredentials: vi.fn(async (params) => {
-        expect(params.session).toBe(session);
+        expect(params.tx).toBe(tx);
         return user;
       }),
       consumeInTransaction
     });
     const service = new PasswordVerificationService(dependencies);
-    const handler = vi.fn(async ({ user: matchedUser, session: callbackSession }) => {
+    const handler = vi.fn(async ({ user: matchedUser, tx: callbackTx }) => {
       expect(matchedUser).toBe(user);
-      expect(callbackSession).toBe(session);
+      expect(callbackTx).toBe(tx);
       return 'completed';
     });
 

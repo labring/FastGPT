@@ -6,6 +6,7 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -21,19 +22,23 @@ import {
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
-
 const teamRepoOverrides = vi.hoisted<Partial<TeamRepository>>(() => ({}));
+const userRepoOverrides = vi.hoisted<Partial<UserRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withTeamMock = createDalRepoContainerMock({
     actual,
     tokenName: 'TeamRepository',
     overrides: teamRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMock,
+    tokenName: 'UserRepository',
+    overrides: userRepoOverrides
   });
 });
 
@@ -47,7 +52,7 @@ const [
   { TeamRepoToken },
   { TeamMemberRepoToken },
   { UserRepoToken },
-  { mongoSessionRun },
+  { runInTransaction },
   { resourcePermissionService },
   {
     assertTargetMemberNotRoot,
@@ -70,7 +75,7 @@ const [
   import('@fastgpt/dal/db/repos/team/repo'),
   import('@fastgpt/dal/db/repos/teamMember/repo'),
   import('@fastgpt/dal/db/repos/user/repo'),
-  import('@fastgpt/service/common/mongo/sessionRun'),
+  import('@fastgpt/dal/db/transaction'),
   import('@fastgpt/service/support/permission/resourcePermissionService'),
   import('@fastgpt/service/support/user/team/controller'),
   import('@fastgpt/service/support/permission/teamLimit'),
@@ -104,12 +109,12 @@ describe('createDefaultTeam', () => {
       }
     });
 
-    const member = await mongoSessionRun((session) =>
+    const member = await runInTransaction((tx) =>
       createDefaultTeam({
         userId: String(owner._id),
         teamName: 'Root team',
         avatar: '/root-team.svg',
-        session
+        tx
       })
     );
     const teamId = String(member?.teamId);
@@ -148,11 +153,11 @@ describe('createDefaultTeam', () => {
     );
 
     await expect(
-      mongoSessionRun((session) =>
+      runInTransaction((tx) =>
         createDefaultTeam({
           userId: String(owner._id),
           teamName: 'Rollback root team',
-          session
+          tx
         })
       )
     ).rejects.toThrow('permission write failed');
@@ -188,8 +193,8 @@ describe('createUserLoginTeam', () => {
         data: { username: 'fallback-member', password: 'password' }
       });
 
-      const ownerTmbId = await mongoSessionRun((session) =>
-        createUserLoginTeam({ userId: String(owner._id), username: owner.username, session })
+      const ownerTmbId = await runInTransaction((tx) =>
+        createUserLoginTeam({ userId: String(owner._id), username: owner.username, tx })
       );
       const ownerTmb = await injectRepo(TeamMemberRepoToken).findTeamIdById({ id: ownerTmbId });
       expect(ownerTmb).not.toBeNull();
@@ -234,8 +239,8 @@ describe('createUserLoginTeam', () => {
     });
 
     await expect(
-      mongoSessionRun(async (session) => {
-        await createUserLoginTeam({ userId: String(owner._id), username: owner.username, session });
+      runInTransaction(async (tx) => {
+        await createUserLoginTeam({ userId: String(owner._id), username: owner.username, tx });
         throw new Error('caller transaction failed');
       })
     ).rejects.toThrow('caller transaction failed');
@@ -256,6 +261,7 @@ describe('createUserLoginTeam', () => {
 describe('updateTeam', () => {
   afterEach(() => {
     resetDalRepoOverrides(teamRepoOverrides);
+    resetDalRepoOverrides(userRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -413,9 +419,9 @@ describe('root cross-team member helpers', () => {
     expect(rootTmbInfo.permission.isOwner).toBe(true);
     expect(rootTmbInfo.permission.hasManagePer).toBe(true);
 
-    // 真实事务内传入 session 读取 tmb 信息（经 runMongoSessionTasks 串行执行）结果一致
-    const txRootTmbInfo = await mongoSessionRun((session) =>
-      getTmbInfoByTmbId({ tmbId: String(tmb._id), session })
+    // 真实事务内传入 tx 读取 tmb 信息（串行执行）结果一致
+    const txRootTmbInfo = await runInTransaction((tx) =>
+      getTmbInfoByTmbId({ tmbId: String(tmb._id), tx })
     );
     expect(txRootTmbInfo.permission.isOwner).toBe(true);
     expect(txRootTmbInfo.permission.hasManagePer).toBe(true);
@@ -619,5 +625,69 @@ describe('root cross-team member helpers', () => {
     await expect(assertTargetMemberNotRoot({ userIds: [String(rootUser._id)] })).rejects.toBe(
       TeamErrEnum.unPermission
     );
+  });
+});
+
+describe('getTmbInfoByTmbId concurrent and transactional reads', () => {
+  afterEach(() => {
+    resetDalRepoOverrides(teamRepoOverrides);
+    resetDalRepoOverrides(userRepoOverrides);
+    vi.restoreAllMocks();
+  });
+
+  it('prevents unhandledRejection when a concurrent read throws synchronously without tx and serializes reads inside runInTransaction', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: 'tmb-info-owner', password: 'password' }
+    });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { ownerId: user._id, name: 'Tmb Info Team' }
+    });
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Tmb Owner',
+        nameSortKey: buildTeamMemberNameSortKey('Tmb Owner'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    // 1. 实库事务内串行读取未提交修改，无单会话并发竞态
+    const inTxInfo = await runInTransaction(async (tx) => {
+      await injectRepo(TeamRepoToken).updateProfileById({
+        id: String(team._id),
+        data: { name: 'Tmb Info Team Updated In Tx' },
+        tx
+      });
+      return getTmbInfoByTmbId({ tmbId: String(member._id), tx });
+    });
+    expect(inTxInfo.teamName).toBe('Tmb Info Team Updated In Tx');
+
+    // 2. 无 tx 并发读时：先发查询异步 reject、后发查询同步 throw，不得遗留 unhandledRejection
+    teamRepoOverrides.listOwnersByIds = vi.fn<TeamRepository['listOwnersByIds']>(
+      () =>
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('async-cancellation-read-failed')), 5);
+        })
+    );
+    userRepoOverrides.findUsernameById = vi.fn<UserRepository['findUsernameById']>(() => {
+      throw new Error('sync-user-read-failed');
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(getTmbInfoByTmbId({ tmbId: String(member._id) })).rejects.toThrow(
+        'sync-user-read-failed'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
