@@ -1698,15 +1698,92 @@ export class MongoChatRepository
     );
   }
 
+  /** 仅把和扫描快照一致且逻辑键唯一的记录交给同一事务的删除流程。 */
+  async confirmExpiredForCleanup({
+    sourceType,
+    sourceId,
+    teamId,
+    before,
+    candidates,
+    tx
+  }: Parameters<ChatRepository['confirmExpiredForCleanup']>[0]): Promise<
+    ChatExpiredCleanupItemDTO[]
+  > {
+    const appId = this.tryOid(sourceId);
+    const team = this.tryOid(teamId);
+    if (!team || !appId || candidates.length === 0) return [];
+
+    // 先按子表共享的逻辑键判重，再校验团队和过期时间。提前过滤近期行或其他团队会漏掉冲突。
+    // aggregate 不会将字符串 appId 自动转成 ObjectId，能识别同值异型的历史记录。
+    const rows = await this.model
+      .aggregate(
+        [
+          {
+            $match: {
+              chatId: { $in: candidates.map((row) => row.chatId) },
+              sourceType:
+                sourceType === ChatSourceTypeEnum.app ? { $in: [null, sourceType] } : sourceType,
+              $expr: {
+                $eq: [
+                  { $convert: { input: '$appId', to: 'objectId', onError: null, onNull: null } },
+                  appId
+                ]
+              }
+            }
+          },
+          {
+            $project: {
+              _id: 1,
+              teamId: 1,
+              appId: 1,
+              sourceType: 1,
+              chatId: 1,
+              updateTime: 1,
+              tmbId: 1,
+              outLinkUid: 1
+            }
+          },
+          { $group: { _id: '$chatId', count: { $sum: 1 }, row: { $first: '$$ROOT' } } },
+          { $match: { count: 1 } },
+          { $replaceRoot: { newRoot: '$row' } },
+          {
+            $match: {
+              teamId: team,
+              appId,
+              ...buildChatSourceTypeFilter(sourceType),
+              updateTime: { $lt: before }
+            }
+          }
+        ],
+        this.readOpts({ tx })
+      )
+      .exec();
+    const expected = new Map(candidates.map((item) => [item._id, item]));
+    return this.parseList(
+      rows.map((row) => ({ ...row, sourceId: row.appId })),
+      ChatExpiredCleanupItemReadSchema
+    ).filter((row) => {
+      const candidate = expected.get(row._id);
+      return (
+        candidate?.chatId === row.chatId &&
+        candidate.sourceId === row.sourceId &&
+        candidate.sourceType === row.sourceType &&
+        candidate.updateTime.getTime() === row.updateTime.getTime()
+      );
+    });
+  }
+
   async listExpiredForCleanup({
     teamId,
     before,
+    after,
     limit = DEFAULT_EXPIRED_CHAT_CLEANUP_LIMIT,
     tx,
     useReadReplica
   }: {
     teamId: string;
     before: Date;
+    after?: Pick<ChatExpiredCleanupItemDTO, '_id' | 'updateTime'>;
     limit?: number;
   } & DbReadOptions): Promise<ChatExpiredCleanupItemDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
@@ -1726,6 +1803,28 @@ export class MongoChatRepository
         {
           teamId: teamOid,
           updateTime: { $lt: parsedBefore },
+          // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
+          $expr: {
+            $and: [
+              { $eq: [{ $type: '$_id' }, 'objectId'] },
+              { $in: [{ $type: '$sourceType' }, ['missing', 'string']] },
+              { $eq: [{ $type: '$appId' }, 'objectId'] },
+              { $eq: [{ $type: '$chatId' }, 'string'] },
+              { $eq: [{ $type: '$updateTime' }, 'date'] }
+            ]
+          },
+          ...(after
+            ? {
+                $and: [
+                  {
+                    $or: [
+                      { updateTime: { $lt: after.updateTime } },
+                      { updateTime: after.updateTime, _id: { $lt: this.oid(after._id) } }
+                    ]
+                  }
+                ]
+              }
+            : {}),
           // 在 limit 前排除没有可删除来源的会话，否则会反复扫描同一批，甚至误删同 ID 的 App 子表。
           $or: [
             { sourceType: { $exists: false } },
@@ -1733,15 +1832,15 @@ export class MongoChatRepository
           ]
         },
         {
-          _id: 0,
+          _id: 1,
+          updateTime: 1,
           appId: 1,
           sourceType: 1,
-          chatId: 1,
-          tmbId: 1,
-          outLinkUid: 1
+          chatId: 1
         },
         readOpts
       )
+      .sort({ updateTime: -1, _id: -1 })
       .limit(safeLimit)
       .lean();
 

@@ -663,6 +663,39 @@ describe('deleteChatResourcesBySource', () => {
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[1]?.[0]?.items).toHaveLength(5);
   });
 
+  it('retries retention and keeps the entire chat when it becomes active after validation', async () => {
+    const sourceType = ChatSourceTypeEnum.app,
+      sourceId = createEntityId();
+    const { teamId, chatId } = await createChatTree({ sourceType, sourceId });
+    const before = new Date('2025-01-01T00:00:00.000Z');
+    const scope = { appId: sourceId, chatId };
+    await updateOneChatDoc(scope, { $set: { updateTime: new Date('2024-01-01T00:00:00.000Z') } });
+    const actual = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const real = actual.injectRepo(ChatRepoToken);
+    const chats = (await real.listExpiredForCleanup({ teamId, before })).filter(
+      (row) => row.chatId === chatId
+    );
+    expect(chats.length).toEqual(1);
+    let attempts = 0;
+    chatRepoOverrides.confirmExpiredForCleanup = async (args) => {
+      const rows = await real.confirmExpiredForCleanup(args);
+      // 独立会话在复核后更新主记录，让真实事务与清理写入发生冲突。
+      if (++attempts === 1) {
+        expect(rows).toHaveLength(1);
+        await updateOneChatDoc(scope, { $set: { updateTime: new Date() } });
+      }
+      return rows;
+    };
+    await deleteChatBatchBySource({ sourceType, sourceId, chats, retention: { teamId, before } });
+    expect(attempts).toBeGreaterThan(1);
+    expect(await countChatDocs(scope)).toBe(1);
+    expect(await countChatItemDocs(scope)).toBe(1);
+    expect(await countChatItemResponseDocs(scope)).toBe(1);
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
+  });
+
   it('rolls back all chat DB deletions when scheduling S3 prefix outbox fails inside transaction', async () => {
     const sourceId = '65f000000000000000000012';
     const { chatId, teamId, tmbId } = await createChatTree({
@@ -994,7 +1027,7 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemResponseDocs({ appId: sourceId, chatId: newChatId })).toBe(1);
     expect(await readRuns(newChatId)).toHaveLength(2);
 
-    // 3. deleteChatResourcesBySource（事务内 5 表）与 deleteChatBatchBySource（事务外子表 + 事务内主表/断点/S3）均完整清理
+    // 3. deleteChatResourcesBySource（事务内 5 表）与 deleteChatBatchBySource（同事务清理并登记附件）均完整清理
     await deleteChatResourcesBySource({
       sourceType: ChatSourceTypeEnum.app,
       sourceId,
@@ -1007,8 +1040,7 @@ describe('deleteChatResourcesBySource', () => {
     await deleteChatBatchBySource({
       sourceType: ChatSourceTypeEnum.app,
       sourceId,
-      chats: [{ chatId: batchTree.chatId, uId: tmbId }],
-      deleteChildrenInTx: false
+      chats: [{ chatId: batchTree.chatId, uId: tmbId }]
     });
     expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);

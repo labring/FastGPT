@@ -183,11 +183,13 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     await expect(new DalProbeModel(payload).validate()).resolves.toBeUndefined();
 
     expect(
-      chatMongoCollection.indexes.map(({ key, options }) => ({
-        key,
-        unique: options?.unique,
-        partialFilterExpression: options?.partialFilterExpression
-      }))
+      chatMongoCollection.indexes
+        .filter((index) => index.options?.name !== 'fg_chats_retention_cursor')
+        .map(({ key, options }) => ({
+          key,
+          unique: options?.unique,
+          partialFilterExpression: options?.partialFilterExpression
+        }))
     ).toEqual(
       LEGACY_CHAT_INDEXES.map(({ key, options }) => ({
         key,
@@ -470,8 +472,13 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         collection: chatMongoCollection,
         legacyIndexes: LEGACY_CHAT_INDEXES
       });
-      expect(report.created).toEqual([]);
-      expect(liveIndexes).toHaveLength(17);
+      expect(report.created).toHaveLength(1);
+      expect(liveIndexes).toHaveLength(18);
+      expect(liveIndexes.find((index) => index.name === 'fg_chats_retention_cursor')?.key).toEqual({
+        teamId: 1,
+        updateTime: -1,
+        _id: -1
+      });
 
       const inspect = await inspectMongoIndexes({
         client: harness.client,
@@ -1017,6 +1024,8 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.listExpiredForCleanup({ teamId: emptyIdTeam, before: now })).toEqual([
           {
             sourceType: ChatSourceTypeEnum.app,
+            _id: expect.any(String),
+            updateTime: pastTime,
             sourceId: emptyIdApp,
             chatId: ''
           }
@@ -1234,7 +1243,8 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           run: () => repo.listExpiredForCleanup({ teamId, before: now })
         });
         expect(expiredPlan.explain.hasCollscan).toBe(false);
-        expect(expiredPlan.explain.usesIndex('teamId_1_updateTime_-1')).toBe(true);
+        expect(expiredPlan.explain.hasSort).toBe(false);
+        expect(expiredPlan.explain.usesIndex('fg_chats_retention_cursor')).toBe(true);
       });
     });
   }

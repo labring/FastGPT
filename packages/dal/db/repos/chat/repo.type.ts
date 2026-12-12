@@ -18,7 +18,7 @@ import type {
 } from '@fastgpt/global/core/app/logs/type';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 批量删除或按 chatId 分片更新的最大批次大小。 */
 export const CHAT_CHUNK_SIZE = 500;
@@ -357,16 +357,20 @@ export const ChatWorkflowBuilderTaskSlotReadSchema = z
   .transform(omitUndefinedFields);
 export type ChatWorkflowBuilderTaskSlotDTO = z.infer<typeof ChatWorkflowBuilderTaskSlotReadSchema>;
 
-/** Pro 团队过期会话清理扫描窄读模型（仅读取源与用户删除所需的 5 个标量字段）。 */
+/** Pro 团队过期会话清理扫描窄读模型，保留物理身份和扫描版本供事务内比对。 */
 export const ChatExpiredCleanupItemReadSchema = z
   .object({
+    _id: EntityIdSchema,
+    updateTime: PersistedDateSchema,
     sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
     sourceId: EntityIdSchema,
     chatId: z.string(),
     tmbId: OptionalStringifiedIdSchema,
     outLinkUid: optionalNullToUndefined(z.string())
   })
-  .transform(({ sourceType, sourceId, chatId, ...rest }) => ({
+  .transform(({ _id, updateTime, sourceType, sourceId, chatId, ...rest }) => ({
+    _id,
+    updateTime,
     sourceType,
     sourceId,
     chatId,
@@ -779,10 +783,21 @@ export type ChatRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
+  /** 在删除事务内确认候选仍过期，且关联表的逻辑键只有唯一物理归属。 */
+  confirmExpiredForCleanup: (
+    params: ChatSourceScope & {
+      teamId: string;
+      before: Date;
+      candidates: readonly ChatExpiredCleanupItemDTO[];
+      tx: DbSession;
+    }
+  ) => Promise<ChatExpiredCleanupItemDTO[]>;
+
   listExpiredForCleanup: (
     params: {
       teamId: string;
       before: Date;
+      after?: Pick<ChatExpiredCleanupItemDTO, '_id' | 'updateTime'>;
       limit?: number;
     } & DbReadOptions
   ) => Promise<ChatExpiredCleanupItemDTO[]>;
