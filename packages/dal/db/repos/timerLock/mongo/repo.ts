@@ -97,7 +97,16 @@ export class MongoTimerLockRepository
     const expiredLockFilter = {
       timerId: parsed.timerId,
       $expr: {
-        $or: [{ $ne: [{ $type: '$expiredTime' }, 'date'] }, { $lte: ['$expiredTime', '$$NOW'] }]
+        $or: [
+          { $ne: [{ $type: '$expiredTime' }, 'date'] },
+          {
+            // 旧持有者仅凭 timerId 解锁。无令牌的旧锁仍等其主动释放或 TTL 回收。
+            $and: [
+              { $eq: [{ $type: '$ownerToken' }, 'string'] },
+              { $lte: ['$expiredTime', '$$NOW'] }
+            ]
+          }
+        ]
       }
     };
 

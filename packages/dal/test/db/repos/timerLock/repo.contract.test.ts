@@ -133,7 +133,7 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.deleteByTimerId({ timerId: 'cron--modelStatusProbe' })).toBe(1);
         expect(await repo.findById({ id: lockId })).toBeNull();
 
-        // 兼容滚动升级前的存量文档（无 ownerToken 或 ownerToken: null），并支持到期后原地接管补齐 ownerToken
+        // 兼容滚动升级前的存量文档（无 ownerToken 或 ownerToken: null），等待旧版本释放或 TTL 回收，避免旧回调误删新锁
         const legacyId = createEntityId();
         const legacyExpiry = new Date(Date.now() - 1_500);
         await ctx.insertRawRow({
@@ -175,8 +175,13 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: 120_000
           }
         });
-        expect(preemptedLegacy?._id).toBe(legacyId);
-        expect(preemptedLegacy?.ownerToken.length).toBeGreaterThan(0);
+        expect(preemptedLegacy).toBeNull();
+        expect(await repo.deleteByTimerId({ timerId: 'legacy-no-token-lock' })).toBe(1);
+        const acquiredAfterRelease = await repo.tryAcquire({
+          data: { timerId: 'legacy-no-token-lock', ttlMs: 120_000 }
+        });
+        expect(acquiredAfterRelease?._id).not.toBe(legacyId);
+        expect(acquiredAfterRelease?.ownerToken.length).toBeGreaterThan(0);
 
         // 写路径校验拒绝空 timerId、非正整数 ttlMs 或空 ownerToken
         await expect(
