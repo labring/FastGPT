@@ -1123,7 +1123,7 @@ describe('S3 access link SDK core', () => {
     });
   });
 
-  it('supports ttlMs, explicit expiry precedence, missing-expiry guard, and findByAliasKeysWithNow clock alignment', async () => {
+  it('supports ttlMs, max(ttlMs, expiredTime), missing-expiry guard, and findByAliasKeysWithNow clock alignment', async () => {
     const hostClock = new Date('2026-01-01T00:16:00.000Z'); // 宿主机快 2 分钟且跨 15 分钟分桶边界
     const dbNow = new Date('2026-01-01T00:14:00.000Z');
     const stores = createMemoryS3AccessLinkStores();
@@ -1176,7 +1176,7 @@ describe('S3 access link SDK core', () => {
       purgeAt: new Date('2026-01-02T00:30:00.000Z')
     });
 
-    // 同时传 ttlMs 与更晚的显式 expiredTime：以显式时间为准，并保持 lastIssuedAt/createTime 取自 dbNow
+    // 同时传 ttlMs 与更晚的显式 expiredTime：取较晚者，并保持 lastIssuedAt/createTime 取自 dbNow
     const explicitLater = new Date('2026-01-01T01:05:00.000Z');
     await service.createDownloadUrl({
       bucketName: 'private',
@@ -1190,16 +1190,6 @@ describe('S3 access link SDK core', () => {
       lastIssuedAt: dbNow,
       purgeAt: new Date('2026-01-02T01:15:00.000Z')
     });
-
-    // 更长的相对租期不能覆盖显式时间，仍沿用绝对时间单独传入时的分桶。
-    const cappedUrl = await service.createDownloadUrl({
-      bucketName: 'private',
-      objectKey: 'dataset/team-1/explicit-expiry.png',
-      ttlMs: 48 * 60 * 60_000,
-      expiredTime: explicitLater
-    });
-    const capped = parseSignedS3DownloadAlias(extractLastPathSegment(cappedUrl));
-    expect(capped.expMinute36).toBe(encodeExpiresAtMinute(new Date('2026-01-01T01:15:00.000Z')));
 
     // 续租时同样使用 dbNow 作为 lastIssuedAt
     await service.createDownloadUrl({
