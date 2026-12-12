@@ -15,7 +15,11 @@ import {
   TeamMemberStatusWriteSchema,
   TeamTmbItemSchema
 } from '../../../../support/user/team/type';
-import { ClientTeamPlanStatusSchema, TeamSubSchema } from '../../../../support/wallet/sub/type';
+import {
+  ClientTeamPlanStatusSchema,
+  PlanLevelFormatSchema,
+  TeamSubSchema
+} from '../../../../support/wallet/sub/type';
 
 /** 聚合搜索成员状态读契约：历史缺失值回落为 active，显式未知状态降级为 `'unknown'`（绝不误判为活跃）。 */
 export const SearchMemberStatusReadSchema = z
@@ -449,6 +453,7 @@ export type UpdateTeamResponseType = z.infer<typeof UpdateTeamResponseSchema>;
  * ============================================================================ */
 
 export const GetTeamPlanStatusQuerySchema = z.object({
+  levelFormat: PlanLevelFormatSchema,
   scope: z.literal('entitlements').optional().meta({
     description: '传入 entitlements 时仅查询当前团队权益，不统计资源用量',
     example: 'entitlements'
@@ -483,6 +488,9 @@ export type GetTeamPlanStatusApiResponse = z.infer<typeof GetTeamPlanStatusApiRe
  * Description: 获取当前团队的全部订阅套餐记录，按过期时间升序返回。
  * Tags: ['订阅管理', 'Read']
  * ============================================================================ */
+
+export const GetTeamPlansQuerySchema = z.object({ levelFormat: PlanLevelFormatSchema });
+export type GetTeamPlansQueryType = z.infer<typeof GetTeamPlansQuerySchema>;
 
 export const TeamSubscriptionItemSchema = TeamSubSchema.extend({
   currentSubLevel: TeamSubSchema.shape.currentSubLevel.optional(),

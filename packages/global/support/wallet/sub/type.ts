@@ -181,6 +181,12 @@ export type SubPlanType = z.infer<typeof SubPlanSchema>;
 export const StandardSubLevelReadSchema = fallbackEnum(StandardSubLevelEnum);
 export type StandardSubLevelReadType = z.infer<typeof StandardSubLevelReadSchema>;
 
+// v4.18.1 的账号页和购买页直接索引已知套餐映射。支持 unknown 的新页面显式声明。
+export const PlanLevelFormatSchema = z.literal('extended').optional().meta({
+  description: '传入 extended 支持显示未知等级，省略时仅在响应中以免费等级兼容旧页面'
+});
+export type PlanLevelFormat = z.infer<typeof PlanLevelFormatSchema>;
+
 export const SubscriptionTypeSchema = strictEnum(SubTypeEnum, {
   reason: '套餐类型决定标准套餐和额外资源的权益计算分支'
 });
@@ -192,8 +198,8 @@ export const TeamSubSchema = z.object({
   _id: ObjectIdSchema,
   teamId: ObjectIdSchema,
   type: SubscriptionTypeSchema,
-  startTime: z.date(),
-  expiredTime: z.date(),
+  startTime: z.date().nullish(),
+  expiredTime: z.date().nullish(),
 
   currentMode: SubscriptionModeSchema.optional(),
   nextMode: SubscriptionModeSchema.optional(),

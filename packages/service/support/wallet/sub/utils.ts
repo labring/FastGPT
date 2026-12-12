@@ -39,27 +39,11 @@ const getTeamSubscriptionRepo = () => injectRepo(TeamSubscriptionRepoToken);
 /** 兼容历史 `TeamSubSchemaType` 与 DAL `TeamSubscriptionDTO` 的只读订阅记录形态。 */
 type TeamSubPlanRecord = Omit<
   TeamSubSchemaType,
-  'startTime' | 'expiredTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
+  'currentSubLevel' | 'totalPoints' | 'surplusPoints'
 > & {
-  startTime?: TeamSubSchemaType['startTime'] | null;
-  expiredTime?: TeamSubSchemaType['expiredTime'] | null;
   currentSubLevel?: TeamSubSchemaType['currentSubLevel'];
   totalPoints?: TeamSubSchemaType['totalPoints'] | null;
   surplusPoints?: TeamSubSchemaType['surplusPoints'] | null;
-};
-
-/** 内部标准套餐读模型：如实保留 `startTime` / `expiredTime` 的可空或缺失形态，公开 API 仍由既有响应 Schema 校验。 */
-export type ResolvedTeamPlanStandardType = Omit<
-  TeamPlanStandardType,
-  'startTime' | 'expiredTime'
-> & {
-  startTime?: TeamPlanStandardType['startTime'] | null;
-  expiredTime?: TeamPlanStandardType['expiredTime'] | null;
-};
-
-/** 内部团队套餐状态读模型：与 `TeamPlanStatusType` 字段对齐，仅如实放宽标准套餐日期字段的可空/缺失类型。 */
-export type ResolvedTeamPlanStatusType = Omit<TeamPlanStatusType, `${SubTypeEnum.standard}`> & {
-  [SubTypeEnum.standard]?: ResolvedTeamPlanStandardType;
 };
 
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
@@ -91,6 +75,18 @@ export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLe
   );
 
 /**
+ * 未知套餐不会被已知付费等级的清理任务回收。仅在有效期内参与权益与支付判断，
+ * 缺少开始时间沿用历史读取语义，不补写时间；到期时间缺失时不能推断永久有效。
+ * 已知套餐保留原有重排、续期和免费重置时机。
+ */
+const isCurrentStandardPlan = (plan: TeamSubPlanRecord, now: number) =>
+  plan.type === SubTypeEnum.standard &&
+  (plan.currentSubLevel !== UNKNOWN_ENUM_VALUE ||
+    (!!plan.expiredTime &&
+      plan.expiredTime.getTime() > now &&
+      (!plan.startTime || plan.startTime.getTime() <= now)));
+
+/**
  * 将标准套餐的历史数据库记录与当前静态配置合并为完整的客户端格式。
  * 缺失的续订字段仅在读取结果中按当前套餐补齐，不回写原始订阅记录。
  * 团队级品牌权益由调用方基于全部订阅统一解析，不在单条记录的格式转换中判断。
@@ -98,7 +94,7 @@ export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLe
 export const buildStandardPlan = (
   standard: TeamSubPlanRecord & { currentSubLevel: TeamSubSchemaType['currentSubLevel'] },
   standardConstants: TeamStandardSubPlanItemType
-): Omit<ResolvedTeamPlanStandardType, 'canHideShareBrand'> => ({
+): Omit<TeamPlanStandardType, 'canHideShareBrand'> => ({
   // 历史标准套餐记录的 startTime / expiredTime 在 Mongo 中可能为 null 或缺失；原样透传不在读路径伪造时间。
   ...standard,
   currentMode: standard.currentMode ?? SubModeEnum.month,
@@ -146,7 +142,7 @@ export const getPlansCanHideShareBrand = ({
 }): boolean => {
   const activePlans = plans.filter(
     (plan) =>
-      plan.type === SubTypeEnum.standard &&
+      isCurrentStandardPlan(plan, now) &&
       plan.expiredTime !== null &&
       plan.expiredTime !== undefined &&
       new Date(plan.expiredTime).getTime() > now
@@ -286,10 +282,10 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   teamStandardPlans: T[];
   standardPlan?: T;
   standardConstants?: TeamStandardSubPlanItemType;
-  resolvedStandard?: ResolvedTeamPlanStandardType;
+  resolvedStandard?: TeamPlanStandardType;
 } => {
   const teamStandardPlans = sortStandPlans(
-    plans.filter((plan) => plan.type === SubTypeEnum.standard)
+    plans.filter((plan) => isCurrentStandardPlan(plan, now))
   );
   const standardPlan = teamStandardPlans[0];
   const standardLevel = standardPlan?.currentSubLevel;
@@ -348,7 +344,7 @@ export const getTeamPlanStatus = async ({
   teamId
 }: {
   teamId: string;
-}): Promise<ResolvedTeamPlanStatusType> => {
+}): Promise<TeamPlanStatusType> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
@@ -408,7 +404,12 @@ export const getTeamPlanStatus = async ({
         );
 
   // Redis 只承担积分读取加速，刷新失败或变慢都不应阻塞套餐主流程。
-  if (totalPoints === null || surplusPoints === null) {
+  // 未知套餐没有到期清理事件，不能让旧额度跨过生效区间继续命中缓存。
+  if (
+    totalPoints === null ||
+    surplusPoints === null ||
+    standardPlan?.currentSubLevel === UNKNOWN_ENUM_VALUE
+  ) {
     void teamPointCache.clear(teamId);
   } else {
     void teamPointCache.set({ teamId, totalPoints, surplusPoints });
@@ -484,7 +485,9 @@ export const teamQPM = {
     }
 
     // 3. Set cache
-    await teamQPM.setCachedTeamQPMLimit(teamId, limit);
+    if (teamPlanStatus.standard?.currentSubLevel !== UNKNOWN_ENUM_VALUE) {
+      await teamQPM.setCachedTeamQPMLimit(teamId, limit);
+    }
 
     return limit;
   },

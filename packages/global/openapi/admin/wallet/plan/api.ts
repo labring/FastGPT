@@ -5,6 +5,7 @@ import { BoolSchema, IntSchema, NumSchema, optionalEmptyToUndefined } from '../.
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import {
   StandardSubLevelReadSchema,
+  PlanLevelFormatSchema,
   SubscriptionTypeSchema
 } from '../../../../support/wallet/sub/type';
 import { SubTypeEnum, StandardSubLevelEnum } from '../../../../support/wallet/sub/constants';
@@ -21,8 +22,8 @@ export const PlanItemSchema = z.object({
   totalPoints: z.number().optional().meta({ description: '总积分' }),
   surplusPoints: z.number().optional().meta({ description: '剩余积分' }),
   extraDatasetSize: z.number().meta({ description: '额外知识库容量' }),
-  startTime: z.date().meta({ description: '生效时间' }),
-  expiredTime: z.date().meta({ description: '过期时间' }),
+  startTime: z.date().nullish().meta({ description: '生效时间' }),
+  expiredTime: z.date().nullish().meta({ description: '过期时间' }),
   teamName: z.string().optional().meta({ description: '团队名称' }),
   userName: z.string().optional().meta({ description: '所有者用户名' }),
   maxTeamMember: z.number().nullish().meta({ description: '最大团队成员数' }),
@@ -55,6 +56,7 @@ export type PlanItemType = z.infer<typeof PlanItemSchema>;
  * ============================================================================ */
 
 export const GetPlansBodySchema = createPaginationSchema({
+  levelFormat: PlanLevelFormatSchema,
   username: z
     .string()
     .trim()
