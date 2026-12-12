@@ -16,9 +16,10 @@ const InputTypeSelector = ({
 }) => {
   const { t } = useTranslation();
   return (
-    // 类型面板宽度上限：右侧表单区需要稳定的控件宽度（标签 + 输入框），
-    // 因此面板只占用固定份额，超出部分纵向滚动，避免三列文案把右栏挤压到无法输入。
-    <Flex flexDirection={'column'} gap={4} w={'100%'} maxW={'496px'} minH={0} overflowY={'auto'}>
+    // 类型面板固定占用 496px（含 p={8} 共 560px），不参与横向收缩：
+    // 左栏一旦被压缩，三列选项卡片会互相重叠；宽度不足时由弹窗内容区横向滚动承接。
+    // 纵向超出部分在本面板内滚动。
+    <Flex flexDirection={'column'} gap={4} w={'496px'} minH={0} overflowY={'auto'}>
       {inputTypeList.map((group, groupIndex) => {
         return (
           <Box

@@ -427,7 +427,9 @@ const InputTypeConfig = ({
   return (
     <Stack
       flex={1}
-      minW={['auto', '480px']}
+      // 全断点保底 480px：窄屏（< sm）不得退化为 min-width: auto，
+      // 否则右栏被压窄、底部操作按钮不可达；横向溢出由 MyModal 内容区滚动承接。
+      minW={'480px'}
       minH={0}
       overflow={'hidden'}
       borderLeft={'1px solid #F0F1F6'}
