@@ -19,7 +19,8 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
 import { parseSecretValue } from '@fastgpt/global/common/secret/utils';
-import { isUserConfigError, UserError, UserConfigError } from '@fastgpt/global/common/error/utils';
+import type { UserError } from '@fastgpt/global/common/error/utils';
+import { isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { getLogger, LogCategories } from '../../common/logger';
@@ -54,6 +55,7 @@ type McpChildToolType = McpToolConfigType & {
 };
 
 const MCP_SAFE_FETCH_MAX_REDIRECTS = 5;
+const MCP_LIST_TOOLS_MAX_PAGES = 100;
 const MCP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MCP_SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 const MCP_NETWORK_ERROR_CODES = new Set([
@@ -924,20 +926,55 @@ export class MCPClient {
   }
 
   /**
-   * Get available tools list
+   * Get available tools list across all MCP `tools/list` pages.
    * @returns List of tools
    */
   public async getTools(): Promise<McpToolConfigType[]> {
     try {
       const client = await this.getConnection();
-      const response = await client.listTools();
 
-      if (!Array.isArray(response.tools)) {
-        return Promise.reject(new UserError('[MCP Client] Get tools response is not an array'));
+      // 1. 按 MCP 游标分页拉取全部工具，并拦截循环游标和超限翻页。
+      const rawTools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+
+      for (let page = 0; page < MCP_LIST_TOOLS_MAX_PAGES; page++) {
+        const response =
+          cursor !== undefined ? await client.listTools({ cursor }) : await client.listTools();
+
+        if (!Array.isArray(response?.tools)) {
+          throw new UserConfigError('[MCP Client] Get tools response is not an array');
+        }
+
+        for (const tool of response.tools) {
+          rawTools.push(tool);
+        }
+
+        const nextCursor: unknown = response.nextCursor;
+        if (nextCursor === undefined || nextCursor === null || nextCursor === '') {
+          break;
+        }
+        if (typeof nextCursor !== 'string') {
+          throw new UserConfigError('[MCP Client] Invalid tools pagination cursor');
+        }
+        if (seenCursors.has(nextCursor)) {
+          throw new UserConfigError(
+            '[MCP Client] Duplicate pagination cursor detected while listing tools'
+          );
+        }
+        if (page + 1 >= MCP_LIST_TOOLS_MAX_PAGES) {
+          throw new UserConfigError(
+            `[MCP Client] Maximum tools/list pages exceeded: ${MCP_LIST_TOOLS_MAX_PAGES}`
+          );
+        }
+
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
       }
 
+      // 2. 展开工具入参 JSON Schema 的内部 $ref 并规范化字段结构。
       const tools = await Promise.all(
-        response.tools.map(async (tool) => {
+        rawTools.map(async (tool) => {
           const processedSchema = await (async () => {
             if (tool.inputSchema) {
               try {
