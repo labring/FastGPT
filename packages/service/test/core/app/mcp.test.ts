@@ -680,19 +680,25 @@ describe('MCPClient', () => {
       expect(closeSpy).toHaveBeenCalledOnce();
     });
 
-    it('should reject with UserConfigError when nextCursor is not a string', async () => {
+    it.each([
+      { label: 'number cursor', nextCursor: 123 },
+      { label: 'explicit null cursor', nextCursor: null }
+    ])('should reject with UserConfigError when nextCursor is $label', async ({ nextCursor }) => {
       const mcpClient = new MCPClient(config);
       const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
 
       client.listTools.mockResolvedValueOnce({
         tools: [{ name: 'tool_1' }],
-        nextCursor: 123
+        nextCursor
       });
 
       const request = mcpClient.getTools();
       await expect(request).rejects.toBeInstanceOf(UserConfigError);
       await expect(request).rejects.toThrow('Invalid tools pagination cursor');
       expect(client.listTools).toHaveBeenCalledTimes(1);
+      expect(mockDereference).not.toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalledOnce();
     });
 
     it('should allow up to 100 pages and reject with UserConfigError when page cap is exceeded', async () => {
@@ -732,6 +738,148 @@ describe('MCPClient', () => {
       await expect(request).rejects.toBeInstanceOf(UserConfigError);
       await expect(request).rejects.toThrow('Maximum tools/list pages exceeded: 100');
       expect(cappedSdkClient.listTools).toHaveBeenCalledTimes(100);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should stop pagination and close connection when cumulative raw tools size exceeds budget', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      const twoMiBText = 'a'.repeat(2 * 1024 * 1024);
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_page_1',
+              description: twoMiBText,
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_page_2',
+              description: twoMiBText,
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [{ name: 'tool_page_3', description: 'should not be fetched' }]
+        });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Maximum tools/list payload size exceeded');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+      // Page 2 failed the raw size budget before dereferencing its schemas
+      expect(mockDereference).toHaveBeenCalledTimes(1);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should stop pagination and close connection when dereferenced tools size exceeds budget', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      const expandedPayload = 'x'.repeat(2.5 * 1024 * 1024);
+      mockDereference.mockImplementation(async () => ({
+        type: 'object',
+        properties: {
+          blob: { type: 'string', description: expandedPayload }
+        }
+      }));
+
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'expanded_page_1',
+              description: 'small raw',
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'expanded_page_2',
+              description: 'small raw',
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [{ name: 'expanded_page_3', description: 'should not be fetched' }]
+        });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Maximum tools/list payload size exceeded');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should bound schema dereference concurrency across pages while preserving tool order', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      const totalPages = 20;
+      const toolsPerPage = 50;
+      const expectedNames: string[] = [];
+
+      for (let page = 0; page < totalPages; page++) {
+        const pageTools = Array.from({ length: toolsPerPage }, (_, offset) => {
+          const index = page * toolsPerPage + offset;
+          const name = `tool_${index}`;
+          expectedNames.push(name);
+          return {
+            name,
+            description: `Tool ${index}`,
+            inputSchema: {
+              type: 'object',
+              properties: {
+                seq: { type: 'number', default: index }
+              }
+            }
+          };
+        });
+        client.listTools.mockResolvedValueOnce({
+          tools: pageTools,
+          ...(page + 1 < totalPages ? { nextCursor: `cursor_${page + 1}` } : {})
+        });
+      }
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockDereference.mockImplementation(async (schema: any) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // 故意让靠前工具比靠后工具晚完成，验证并发受限时仍严格保持服务端工具顺序
+        const seq = schema?.properties?.seq?.default ?? 0;
+        const delayTicks = 3 - (seq % 4);
+        for (let tick = 0; tick <= delayTicks; tick++) {
+          await Promise.resolve();
+        }
+        inFlight -= 1;
+        return schema;
+      });
+
+      const tools = await mcpClient.getTools();
+
+      expect(client.listTools).toHaveBeenCalledTimes(totalPages);
+      expect(mockDereference).toHaveBeenCalledTimes(totalPages * toolsPerPage);
+      expect(maxInFlight).toBe(8);
+      expect(inFlight).toBe(0);
+      expect(tools.map((tool) => tool.name)).toEqual(expectedNames);
       expect(closeSpy).toHaveBeenCalledOnce();
     });
 

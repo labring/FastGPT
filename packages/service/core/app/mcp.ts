@@ -23,6 +23,7 @@ import type { UserError } from '@fastgpt/global/common/error/utils';
 import { isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
+import pLimit from 'p-limit';
 import { getLogger, LogCategories } from '../../common/logger';
 import { Blob as NodeBlob } from 'node:buffer';
 import dns from 'dns/promises';
@@ -56,6 +57,9 @@ type McpChildToolType = McpToolConfigType & {
 
 const MCP_SAFE_FETCH_MAX_REDIRECTS = 5;
 const MCP_LIST_TOOLS_MAX_PAGES = 100;
+// 对齐接口响应与应用发布体量限制，防止恶意或超大 MCP 工具目录跨页累积耗尽内存。
+const MCP_LIST_TOOLS_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+const MCP_LIST_TOOLS_DEREFERENCE_CONCURRENCY = 8;
 const MCP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MCP_SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 const MCP_NETWORK_ERROR_CODES = new Set([
@@ -930,14 +934,88 @@ export class MCPClient {
    * @returns List of tools
    */
   public async getTools(): Promise<McpToolConfigType[]> {
+    type RawMcpTool = Awaited<ReturnType<Client['listTools']>>['tools'][number];
+
+    const measureJsonBytes = (value: unknown): number => {
+      const serialized = JSON.stringify(value);
+      return serialized ? Buffer.byteLength(serialized, 'utf8') : 0;
+    };
+
+    const createToolsSizeLimitError = () =>
+      new UserConfigError(
+        `[MCP Client] Maximum tools/list payload size exceeded: ${MCP_LIST_TOOLS_MAX_TOTAL_BYTES} bytes`
+      );
+
+    const normalizeMcpTool = async (tool: RawMcpTool): Promise<McpToolConfigType> => {
+      const processedSchema = await (async () => {
+        if (tool.inputSchema) {
+          try {
+            // Deep clone to avoid dereference() mutating the original object
+            const schemaClone = JSON.parse(JSON.stringify(tool.inputSchema));
+            return await $RefParser.dereference(schemaClone, {
+              // 递归 $ref 展开后会形成循环引用对象，接口返回时 res.json 序列化会抛
+              // "Converting circular structure to JSON"；保留为 $ref 指针即可保证结果无环。
+              dereference: {
+                circular: 'ignore'
+              },
+              resolve: {
+                // Disable file and HTTP $ref resolution to prevent SSRF
+                file: false,
+                http: false
+              }
+            });
+          } catch (error) {
+            logger.error(`Failed to dereference schema for tool "${tool.name}":`, { error });
+            return tool.inputSchema;
+          }
+        }
+      })();
+
+      const inputSchema: McpToolConfigType['inputSchema'] = (() => {
+        if (!processedSchema) {
+          return {
+            type: 'object',
+            properties: {}
+          };
+        }
+        const { properties: rawProperties, required: rawRequired, ...restSchema } = processedSchema;
+        const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
+        if (rawProperties && typeof rawProperties === 'object') {
+          for (const [key, propSchema] of Object.entries(rawProperties)) {
+            if (propSchema && typeof propSchema === 'object') {
+              properties[key] = propSchema;
+            }
+          }
+        }
+        return {
+          type: 'object',
+          ...restSchema,
+          properties,
+          ...(Array.isArray(rawRequired)
+            ? {
+                required: rawRequired.filter((item): item is string => typeof item === 'string')
+              }
+            : {})
+        };
+      })();
+
+      return {
+        name: tool.name,
+        description: tool.description || '',
+        inputSchema
+      };
+    };
+
     try {
       const client = await this.getConnection();
-
-      // 1. 按 MCP 游标分页拉取全部工具，并拦截循环游标和超限翻页。
-      const rawTools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
+      const tools: McpToolConfigType[] = [];
       const seenCursors = new Set<string>();
+      const limit = pLimit(MCP_LIST_TOOLS_DEREFERENCE_CONCURRENCY);
       let cursor: string | undefined;
+      let rawTotalBytes = 0;
+      let normalizedTotalBytes = 0;
 
+      // 逐页拉取、校验大小预算并按受控并发展开 Schema，只按序保留归一化结果。
       for (let page = 0; page < MCP_LIST_TOOLS_MAX_PAGES; page++) {
         const response =
           cursor !== undefined ? await client.listTools({ cursor }) : await client.listTools();
@@ -946,98 +1024,68 @@ export class MCPClient {
           throw new UserConfigError('[MCP Client] Get tools response is not an array');
         }
 
+        // 1. 先校验分页游标和页数上限，避免在异常分页响应上浪费 Schema 展开开销。
+        const rawNextCursor: unknown = response.nextCursor;
+        const nextCursor = (() => {
+          if (rawNextCursor === undefined || rawNextCursor === '') {
+            return undefined;
+          }
+          if (typeof rawNextCursor !== 'string') {
+            throw new UserConfigError('[MCP Client] Invalid tools pagination cursor');
+          }
+          if (seenCursors.has(rawNextCursor)) {
+            throw new UserConfigError(
+              '[MCP Client] Duplicate pagination cursor detected while listing tools'
+            );
+          }
+          if (page + 1 >= MCP_LIST_TOOLS_MAX_PAGES) {
+            throw new UserConfigError(
+              `[MCP Client] Maximum tools/list pages exceeded: ${MCP_LIST_TOOLS_MAX_PAGES}`
+            );
+          }
+          return rawNextCursor;
+        })();
+
+        // 2. 展开前先校验跨页累计原始定义大小，超限立即终止并拒绝后续翻页。
         for (const tool of response.tools) {
-          rawTools.push(tool);
+          rawTotalBytes += measureJsonBytes(tool);
+          if (rawTotalBytes > MCP_LIST_TOOLS_MAX_TOTAL_BYTES) {
+            throw createToolsSizeLimitError();
+          }
         }
 
-        const nextCursor: unknown = response.nextCursor;
-        if (nextCursor === undefined || nextCursor === null || nextCursor === '') {
+        // 3. 逐页受控并发展开 $ref 并计入归一化后体积预算，防止 $ref 展开放大内存。
+        if (response.tools.length > 0) {
+          let pageBudgetExceeded = false;
+          const pageTools = await Promise.all(
+            response.tools.map((tool) =>
+              limit(async () => {
+                if (pageBudgetExceeded) return undefined;
+                const normalizedTool = await normalizeMcpTool(tool);
+                if (pageBudgetExceeded) return undefined;
+                normalizedTotalBytes += measureJsonBytes(normalizedTool);
+                if (normalizedTotalBytes > MCP_LIST_TOOLS_MAX_TOTAL_BYTES) {
+                  pageBudgetExceeded = true;
+                  throw createToolsSizeLimitError();
+                }
+                return normalizedTool;
+              })
+            )
+          );
+          for (const tool of pageTools) {
+            if (tool) {
+              tools.push(tool);
+            }
+          }
+        }
+
+        if (nextCursor === undefined) {
           break;
-        }
-        if (typeof nextCursor !== 'string') {
-          throw new UserConfigError('[MCP Client] Invalid tools pagination cursor');
-        }
-        if (seenCursors.has(nextCursor)) {
-          throw new UserConfigError(
-            '[MCP Client] Duplicate pagination cursor detected while listing tools'
-          );
-        }
-        if (page + 1 >= MCP_LIST_TOOLS_MAX_PAGES) {
-          throw new UserConfigError(
-            `[MCP Client] Maximum tools/list pages exceeded: ${MCP_LIST_TOOLS_MAX_PAGES}`
-          );
         }
 
         seenCursors.add(nextCursor);
         cursor = nextCursor;
       }
-
-      // 2. 展开工具入参 JSON Schema 的内部 $ref 并规范化字段结构。
-      const tools = await Promise.all(
-        rawTools.map(async (tool) => {
-          const processedSchema = await (async () => {
-            if (tool.inputSchema) {
-              try {
-                // Deep clone to avoid dereference() mutating the original object
-                const schemaClone = JSON.parse(JSON.stringify(tool.inputSchema));
-                return await $RefParser.dereference(schemaClone, {
-                  // 递归 $ref 展开后会形成循环引用对象，接口返回时 res.json 序列化会抛
-                  // "Converting circular structure to JSON"；保留为 $ref 指针即可保证结果无环。
-                  dereference: {
-                    circular: 'ignore'
-                  },
-                  resolve: {
-                    // Disable file and HTTP $ref resolution to prevent SSRF
-                    file: false,
-                    http: false
-                  }
-                });
-              } catch (error) {
-                logger.error(`Failed to dereference schema for tool "${tool.name}":`, { error });
-                return tool.inputSchema;
-              }
-            }
-          })();
-
-          const inputSchema: McpToolConfigType['inputSchema'] = (() => {
-            if (!processedSchema) {
-              return {
-                type: 'object',
-                properties: {}
-              };
-            }
-            const {
-              properties: rawProperties,
-              required: rawRequired,
-              ...restSchema
-            } = processedSchema;
-            const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
-            if (rawProperties && typeof rawProperties === 'object') {
-              for (const [key, propSchema] of Object.entries(rawProperties)) {
-                if (propSchema && typeof propSchema === 'object') {
-                  properties[key] = propSchema;
-                }
-              }
-            }
-            return {
-              type: 'object',
-              ...restSchema,
-              properties,
-              ...(Array.isArray(rawRequired)
-                ? {
-                    required: rawRequired.filter((item): item is string => typeof item === 'string')
-                  }
-                : {})
-            };
-          })();
-
-          return {
-            name: tool.name,
-            description: tool.description || '',
-            inputSchema
-          };
-        })
-      );
 
       return tools;
     } catch (error) {
