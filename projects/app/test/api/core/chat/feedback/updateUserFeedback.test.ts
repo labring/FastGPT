@@ -189,7 +189,7 @@ describe('updateUserFeedback api test', () => {
     }
   );
 
-  it('counts a vote once when a write conflict replays the transaction', async () => {
+  it('counts only the committed vote and re-reads a concurrent downvote on retry', async () => {
     const { getDbRuntime } = await import('@fastgpt/dal/db/runtime');
     const { DbTransactionConflictError } = await import('@fastgpt/dal/db/errors');
     const runtime = getDbRuntime('mongo');
@@ -199,6 +199,17 @@ describe('updateUserFeedback api test', () => {
       inner({
         ...args,
         execute: async (handle) => {
+          // 首轮冲突回滚后，另一请求完成点踩；本轮点赞必须基于最新状态撤回该点踩。
+          if (attempts === 1) {
+            await updateOneChatItemDoc(
+              { appId, chatId, dataId },
+              { $set: { userBadFeedback: 'Not helpful' } }
+            );
+            await updateOneAppChatLogDoc(
+              { teamId: testUser.teamId, appId, chatId },
+              { $inc: { badFeedbackCount: 1 } }
+            );
+          }
           const value = await args.execute(handle);
           if (++attempts === 1) throw new DbTransactionConflictError();
           return value;
@@ -221,6 +232,8 @@ describe('updateUserFeedback api test', () => {
       'yes',
       1
     ]);
+    expect(item?.userBadFeedback).toBeUndefined();
+    expect(log?.badFeedbackCount).toBe(0);
   });
 
   it('should add good feedback', async () => {
