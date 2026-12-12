@@ -133,7 +133,8 @@ export async function importSkill({
         AgentSkillsVersionRepoToken,
         ResourcePermissionRepoToken,
         S3TtlRepoToken
-      ]
+      ],
+      timeoutScope: 'commit'
     }
   );
 }

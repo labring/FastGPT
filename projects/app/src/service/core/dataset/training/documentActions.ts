@@ -233,7 +233,7 @@ const retryDocumentTrainingItems = async ({
       });
       return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 };
 

@@ -134,7 +134,7 @@ export class DatasetDataOperation {
     if (tx && commit) throw new Error('tx and commit are mutually exclusive');
     if (commit) return commit(fn);
     if (tx) return fn(tx);
-    return runInTransaction(fn, { dialect: 'mongo' });
+    return runInTransaction(fn, { dialect: 'mongo', timeoutScope: 'commit' });
   }
 
   /** 已提交的新索引不能因旧向量清理失败被补偿删除；清理失败记录原始 ID 以便排查。 */
@@ -819,7 +819,7 @@ export class DatasetDataOperation {
 
           if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     } catch (error) {
       if (newVectorIdList.length > 0) {

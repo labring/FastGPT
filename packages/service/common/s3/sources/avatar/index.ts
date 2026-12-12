@@ -3,12 +3,19 @@ import type { ClientSession } from 'mongoose';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   getFileS3Key,
-  isDbSession,
   isS3ObjectKey,
   removeS3TTL,
   resolveS3TtlTx,
   scheduleS3Deletion
 } from '../../utils';
+
+// 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
+const splitAvatarSessionOrTx = (
+  sessionOrTx?: DbSession | ClientSession
+): { tx?: DbSession; session?: ClientSession } =>
+  sessionOrTx !== undefined && 'afterCommit' in sessionOrTx
+    ? { tx: sessionOrTx }
+    : { session: sessionOrTx };
 import { S3PublicBucket } from '../../buckets/public';
 import { S3_OBJECT_DELETE_DELAY_MS } from '../../config/constants';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
@@ -78,7 +85,7 @@ export class S3AvatarSource extends S3PublicBucket {
     await removeS3TTL({
       key,
       bucketName: 'public',
-      ...(isDbSession(sessionOrTx) ? { tx: sessionOrTx } : { session: sessionOrTx })
+      ...splitAvatarSessionOrTx(sessionOrTx)
     });
   }
 
@@ -149,7 +156,7 @@ export class S3AvatarSource extends S3PublicBucket {
     await this.scheduleAvatarDeletion({
       avatar,
       delayMs: S3_OBJECT_DELETE_DELAY_MS,
-      ...(isDbSession(sessionOrTx) ? { tx: sessionOrTx } : { session: sessionOrTx })
+      ...splitAvatarSessionOrTx(sessionOrTx)
     });
   }
 

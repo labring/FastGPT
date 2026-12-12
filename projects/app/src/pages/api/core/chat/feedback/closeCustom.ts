@@ -53,7 +53,7 @@ async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackRespons
         tx
       });
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   return CloseCustomFeedbackResponseSchema.parse(undefined);

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { UpdateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 import type { UpdateMcpToolsBodyType } from '@fastgpt/global/openapi/core/app/mcpTools/api';
@@ -53,8 +55,17 @@ const appId = '65f000000000000000000071';
 const versionId = '65f000000000000000000072';
 
 describe('tool set update handlers', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
     mocks.authApp.mockResolvedValue({
       app: {
         _id: appId,
@@ -67,10 +78,15 @@ describe('tool set update handlers', () => {
     });
     mocks.beforeUpdateAppFormat.mockResolvedValue(undefined);
     mocks.assertMCPUrlNotInternal.mockResolvedValue(undefined);
-    mocks.runInTransaction.mockImplementation(async (fn: (tx: string) => Promise<unknown>) =>
-      fn('tx')
+    mocks.runInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
     );
     mocks.updateAppPublishedVersion.mockRejectedValue(AppErrEnum.unExist);
+  });
+
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
   });
 
   it.each([
@@ -91,7 +107,7 @@ describe('tool set update handlers', () => {
       expect.objectContaining({
         appId,
         resources: [],
-        tx: 'tx'
+        tx: activeTx
       })
     );
     expect(mocks.updateParentFoldersUpdateTime).not.toHaveBeenCalled();

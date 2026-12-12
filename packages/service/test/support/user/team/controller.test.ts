@@ -6,6 +6,7 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -22,16 +23,22 @@ import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/s
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const teamRepoOverrides = vi.hoisted<Partial<TeamRepository>>(() => ({}));
+const userRepoOverrides = vi.hoisted<Partial<UserRepository>>(() => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withTeamMock = createDalRepoContainerMock({
     actual,
     tokenName: 'TeamRepository',
     overrides: teamRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMock,
+    tokenName: 'UserRepository',
+    overrides: userRepoOverrides
   });
 });
 
@@ -254,6 +261,7 @@ describe('createUserLoginTeam', () => {
 describe('updateTeam', () => {
   afterEach(() => {
     resetDalRepoOverrides(teamRepoOverrides);
+    resetDalRepoOverrides(userRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -617,5 +625,69 @@ describe('root cross-team member helpers', () => {
     await expect(assertTargetMemberNotRoot({ userIds: [String(rootUser._id)] })).rejects.toBe(
       TeamErrEnum.unPermission
     );
+  });
+});
+
+describe('getTmbInfoByTmbId concurrent and transactional reads', () => {
+  afterEach(() => {
+    resetDalRepoOverrides(teamRepoOverrides);
+    resetDalRepoOverrides(userRepoOverrides);
+    vi.restoreAllMocks();
+  });
+
+  it('prevents unhandledRejection when a concurrent read throws synchronously without tx and serializes reads inside runInTransaction', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: 'tmb-info-owner', password: 'password' }
+    });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { ownerId: user._id, name: 'Tmb Info Team' }
+    });
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Tmb Owner',
+        nameSortKey: buildTeamMemberNameSortKey('Tmb Owner'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    // 1. 实库事务内串行读取未提交修改，无单会话并发竞态
+    const inTxInfo = await runInTransaction(async (tx) => {
+      await injectRepo(TeamRepoToken).updateProfileById({
+        id: String(team._id),
+        data: { name: 'Tmb Info Team Updated In Tx' },
+        tx
+      });
+      return getTmbInfoByTmbId({ tmbId: String(member._id), tx });
+    });
+    expect(inTxInfo.teamName).toBe('Tmb Info Team Updated In Tx');
+
+    // 2. 无 tx 并发读时：先发查询异步 reject、后发查询同步 throw，不得遗留 unhandledRejection
+    teamRepoOverrides.listOwnersByIds = vi.fn<TeamRepository['listOwnersByIds']>(
+      () =>
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('async-cancellation-read-failed')), 5);
+        })
+    );
+    userRepoOverrides.findUsernameById = vi.fn<UserRepository['findUsernameById']>(() => {
+      throw new Error('sync-user-read-failed');
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(getTmbInfoByTmbId({ tmbId: String(member._id) })).rejects.toThrow(
+        'sync-user-read-failed'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

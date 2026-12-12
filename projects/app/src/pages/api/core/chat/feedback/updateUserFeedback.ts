@@ -108,7 +108,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
         }
       }
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   return UpdateUserFeedbackResponseSchema.parse(undefined);

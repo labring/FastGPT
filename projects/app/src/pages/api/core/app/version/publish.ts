@@ -194,7 +194,10 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         if (!updated) throw AppErrEnum.unExist;
         return returnWorkflow ? version : undefined;
       },
-      { repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken] }
+      {
+        repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+        timeoutScope: 'commit'
+      }
     );
 
     updateParentFoldersUpdateTime({
@@ -265,7 +268,10 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       if (!updated) throw AppErrEnum.unExist;
       return returnWorkflow ? version : undefined;
     },
-    { repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken] }
+    {
+      repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   updateParentFoldersUpdateTime({

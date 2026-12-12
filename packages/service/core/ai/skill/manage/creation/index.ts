@@ -133,7 +133,10 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
         });
         await removeSkillPackageTTL(storageInfo.key, tx);
       },
-      { repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken] }
+      {
+        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
+        timeoutScope: 'commit'
+      }
     );
   } catch (error) {
     // 已上传的包已自带 1h TTL：事务回滚时由 TTL 回收，不在此处物理删 S3，避免模糊提交超时时误删已绑定对象。

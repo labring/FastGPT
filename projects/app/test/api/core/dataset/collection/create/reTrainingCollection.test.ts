@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const {
@@ -18,7 +20,7 @@ const {
   mockAuthDatasetCollection: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockDelCollection: vi.fn(),
-  mockRunInTransaction: vi.fn((fn: (tx: string) => unknown) => fn('tx')),
+  mockRunInTransaction: vi.fn(),
   mockCollectionTagsToTagLabel: vi.fn(),
   mockAddAuditLog: vi.fn(),
   mockGetCollectionCollaborators: vi.fn(),
@@ -101,8 +103,20 @@ const sourceCollection = {
 };
 
 describe('reTrainingCollection', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
+    mockRunInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
+    );
     mockReadChunkImagePrefixId.mockResolvedValue(sourceCollectionId);
     mockCollectionTagsToTagLabel.mockResolvedValue(['tag-label']);
     mockGetCollectionCollaborators.mockResolvedValue([]);
@@ -120,6 +134,11 @@ describe('reTrainingCollection', () => {
     });
   });
 
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
+  });
+
   it('uses server-owned collection ownership fields when recreating a collection', async () => {
     await handler(
       {
@@ -132,9 +151,17 @@ describe('reTrainingCollection', () => {
       {} as Parameters<typeof handler>[1]
     );
 
+    expect(mockReadChunkImagePrefixId).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(mockGetCollectionCollaborators).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(mockDelCollection).toHaveBeenCalledWith(expect.objectContaining({ tx: activeTx }));
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
       expect.objectContaining({
         dataset: sourceCollection.dataset,
+        tx: activeTx,
         modelAuthContext,
         createCollectionParams: expect.objectContaining({
           datasetId: sourceDatasetId,
@@ -144,6 +171,13 @@ describe('reTrainingCollection', () => {
           chunkImagePrefixId: sourceCollectionId,
           tags: ['tag-label']
         })
+      })
+    );
+    expect(mockCarryOverCollectionPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'team-b',
+        collectionId: newCollectionId,
+        tx: activeTx
       })
     );
     expect(mockAddAuditLog).toHaveBeenCalledWith(
@@ -180,7 +214,7 @@ describe('reTrainingCollection', () => {
       teamId: 'team-b',
       datasetId: sourceDatasetId,
       collectionId: sourceCollectionId,
-      tx: 'tx'
+      tx: activeTx
     });
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -226,7 +226,7 @@ export const moveApp = async ({
       });
       await rewriteDescendantPaths();
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   updateParentFoldersUpdateTime({ parentId: app.parentId });

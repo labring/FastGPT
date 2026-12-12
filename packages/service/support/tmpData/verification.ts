@@ -237,7 +237,7 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
       return result;
     },
     // 回调可能操作 User/Team 等外域仓储或读取 pro/admin 兼容的 session 桥接，过渡期固定为 Mongo 事务。
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
 /**

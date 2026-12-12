@@ -261,7 +261,8 @@ export async function resumeCollectionInheritPermission({
   return tx
     ? fn(tx)
     : runInTransaction(fn, {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken]
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
       });
 }
 

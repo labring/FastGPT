@@ -394,7 +394,7 @@ export const onCreateApp = async ({
 
           return { app: createdApp, resolvedAvatar: finalAvatar };
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     }
   );

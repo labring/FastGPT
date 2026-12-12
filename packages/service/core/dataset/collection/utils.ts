@@ -495,7 +495,7 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
         });
         return created;
       },
-      { dialect: 'mongo' }
+      { dialect: 'mongo', timeoutScope: 'commit' }
     );
 
     if (result.results.insertLen > 0) {

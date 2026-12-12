@@ -122,7 +122,10 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
       return newSkillId;
     },
-    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken] }
+    {
+      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   updateParentFoldersUpdateTime({ parentId });

@@ -137,7 +137,8 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
           ResourcePermissionRepoToken,
           S3TtlRepoToken,
           ImageRepoToken
-        ]
+        ],
+        timeoutScope: 'commit'
       }
     );
 

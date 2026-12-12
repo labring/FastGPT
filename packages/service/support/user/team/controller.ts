@@ -1,3 +1,4 @@
+import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -49,22 +50,6 @@ export const getUserDefaultTeamName = (username: string) => {
   return `${formatUsername.slice(0, 10)} Team`;
 };
 
-async function runTasksInOptionalTx<T extends readonly (() => Promise<unknown>)[]>(
-  tx: DbSession | undefined,
-  tasks: T
-): Promise<{ [K in keyof T]: Awaited<ReturnType<T[K]>> }> {
-  if (!tx) {
-    return Promise.all(tasks.map((task) => task())) as Promise<{
-      [K in keyof T]: Awaited<ReturnType<T[K]>>;
-    }>;
-  }
-  const results: unknown[] = [];
-  for (const task of tasks) {
-    results.push(await task());
-  }
-  return results as { [K in keyof T]: Awaited<ReturnType<T[K]>> };
-}
-
 async function buildTeamTmbItem(
   tmb: TeamMemberSessionInfoDTO | null,
   tx?: DbSession
@@ -80,21 +65,26 @@ async function buildTeamTmbItem(
     throw TeamErrEnum.unAuthTeam;
   }
 
-  const [[cancellation], roleResult, memberUser] = await runTasksInOptionalTx(tx, [
-    () => getActiveAccountCancellationsByTeamIds([tmb.teamId]),
-    () =>
-      getTmbPermission({
-        resourceType: PerResourceTypeEnum.team,
-        teamId: tmb.teamId,
-        tmbId: tmb._id,
-        tx
+  const [[[cancellation], roleResult], memberUser] = await runTransactionalReadPair({
+    tx,
+    runFirst: () =>
+      runTransactionalReadPair({
+        tx,
+        runFirst: async () => getActiveAccountCancellationsByTeamIds([tmb.teamId]),
+        runSecond: async () =>
+          getTmbPermission({
+            resourceType: PerResourceTypeEnum.team,
+            teamId: tmb.teamId,
+            tmbId: tmb._id,
+            tx
+          })
       }),
-    () =>
+    runSecond: async () =>
       injectRepo(UserRepoToken).findUsernameById({
         id: tmb.userId,
         tx
       })
-  ] as const);
+  });
 
   const role = roleResult ?? TeamDefaultRoleVal;
   // root 代管租户团队时不写入持久化 role='owner' 以免污染团队真实 owner 查询，但在运行时权限中始终具备团队最高所有权。
@@ -335,7 +325,7 @@ export async function updateTeam({
         await getS3AvatarSource().refreshAvatar(avatar, updated?.previousAvatar, tx);
       }
     },
-    { repos: [TeamRepoToken, MemberGroupRepoToken, S3TtlRepoToken] }
+    { repos: [TeamRepoToken, MemberGroupRepoToken, S3TtlRepoToken], timeoutScope: 'commit' }
   );
 }
 

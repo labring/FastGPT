@@ -179,7 +179,7 @@ export const moveSkill = async ({
         tx
       });
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

@@ -115,7 +115,7 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
         }),
         tx
       }),
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   pushGenerateVectorUsage({

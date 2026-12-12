@@ -48,7 +48,7 @@ export const deleteTeamAllDatasets = async (teamId: string) => {
         })
       );
     },
-    { repos: [DatasetRepoToken, DatasetCollectionRepoToken] }
+    { repos: [DatasetRepoToken, DatasetCollectionRepoToken], timeoutScope: 'commit' }
   );
 };
 
@@ -78,7 +78,8 @@ const deleteDatasets = async ({
   });
 
   await runInTransaction((tx) => delDatasetRelevantData({ datasets, tx, deleteDataset: true }), {
-    dialect: 'mongo'
+    dialect: 'mongo',
+    timeoutScope: 'commit'
   });
 
   await runInTransaction(
@@ -99,7 +100,10 @@ const deleteDatasets = async ({
         tx
       });
     },
-    { repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken] }
+    {
+      repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 };
 

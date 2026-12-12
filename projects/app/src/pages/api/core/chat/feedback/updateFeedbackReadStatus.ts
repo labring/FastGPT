@@ -51,7 +51,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusRe
         tx
       });
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   return UpdateFeedbackReadStatusResponseSchema.parse({ success: true });

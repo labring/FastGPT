@@ -175,7 +175,8 @@ const executeSystemUserCreation = async (): Promise<void> => {
         MemberGroupRepoToken,
         ResourcePermissionRepoToken,
         OrgRepoToken
-      ]
+      ],
+      timeoutScope: 'commit'
     }
   );
 

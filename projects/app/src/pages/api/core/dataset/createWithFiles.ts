@@ -232,7 +232,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
             createdCollections: collections
           };
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     }
   );

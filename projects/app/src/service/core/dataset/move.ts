@@ -230,7 +230,7 @@ export const moveDataset = async ({
       });
       await rewriteDescendantPaths();
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   logDatasetMove({ tmbId, teamId, dataset, targetName });

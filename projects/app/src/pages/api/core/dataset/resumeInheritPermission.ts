@@ -79,7 +79,7 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
           tx
         });
       },
-      { dialect: 'mongo' }
+      { dialect: 'mongo', timeoutScope: 'commit' }
     );
   } else {
     await datasetRepo.setInheritPermission({

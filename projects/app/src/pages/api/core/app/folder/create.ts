@@ -112,7 +112,7 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
           lease.assertValid();
           return app;
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     }
   );

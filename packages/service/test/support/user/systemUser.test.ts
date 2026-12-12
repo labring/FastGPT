@@ -2,18 +2,26 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 
-const { userRepoOverrides, teamMemberRepoOverrides, mockCreateDefaultTeam, mockWithLease } =
-  vi.hoisted(() => ({
-    userRepoOverrides: {} as Partial<UserRepository>,
-    teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
-    mockCreateDefaultTeam: vi.fn(),
-    mockWithLease: vi.fn()
-  }));
+const {
+  userRepoOverrides,
+  teamMemberRepoOverrides,
+  mockCreateDefaultTeam,
+  mockWithLease,
+  mockRunInTransaction
+} = vi.hoisted(() => ({
+  userRepoOverrides: {} as Partial<UserRepository>,
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
+  mockCreateDefaultTeam: vi.fn(),
+  mockWithLease: vi.fn(),
+  mockRunInTransaction: vi.fn()
+}));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -52,7 +60,7 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
   return {
     ...actual,
-    runInTransaction: (fn: (tx: any) => Promise<any>) => fn({} as any)
+    runInTransaction: mockRunInTransaction
   };
 });
 
@@ -70,10 +78,22 @@ const originalAgentUsers = serviceEnv.AGENT_USERS;
 const originalAgentPsw = serviceEnv.DEFAULT_AGENT_PSW;
 
 describe('system user initialization and agent user check', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
     global.agentUserTmbIds = undefined;
 
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
+    mockRunInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
+    );
     mockWithLease.mockImplementation(async ({ fn }: any) => fn({} as any));
 
     userRepoOverrides.findIdByUsername = vi.fn(async () => null);
@@ -91,6 +111,8 @@ describe('system user initialization and agent user check', () => {
   });
 
   afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
     resetDalRepoOverrides(userRepoOverrides);
     resetDalRepoOverrides(teamMemberRepoOverrides);
     mutableServiceEnv.AGENT_USERS = originalAgentUsers;
@@ -147,6 +169,27 @@ describe('system user initialization and agent user check', () => {
     expect(checkIsAgentUser('tmb-b')).toBe(true);
     expect(checkIsAgentUser('tmb-c')).toBe(false);
     expect(checkIsAgentUser(undefined)).toBe(false);
+    expect(mockCreateDefaultTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'root-id', tx: activeTx })
+    );
+    expect(userRepoOverrides.create).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(userRepoOverrides.listUsernamesByUsernames).toHaveBeenCalledWith({
+      usernames: ['agent-a', 'agent-b'],
+      tx: activeTx
+    });
+    expect(userRepoOverrides.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(teamMemberRepoOverrides.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(teamMemberRepoOverrides.listIdsByTeamAndUserIds).toHaveBeenCalledWith({
+      teamId: 'root-team-id',
+      userIds: ['user-a', 'user-b'],
+      tx: activeTx
+    });
   });
 
   it('waits for lease release and retries if another node holds the lease', async () => {
@@ -181,8 +224,11 @@ describe('system user initialization and agent user check', () => {
     expect(userRepoOverrides.create).not.toHaveBeenCalled();
     expect(userRepoOverrides.markInactiveIfStatusMissing).toHaveBeenCalledWith({
       id: 'root-id',
-      tx: expect.anything()
+      tx: activeTx
     });
+    expect(mockCreateDefaultTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'root-id', tx: activeTx })
+    );
   });
 
   it('guards root status backfill through repository contract when root already exists', async () => {
@@ -193,7 +239,7 @@ describe('system user initialization and agent user check', () => {
 
     expect(userRepoOverrides.markInactiveIfStatusMissing).toHaveBeenCalledWith({
       id: 'root-id',
-      tx: expect.anything()
+      tx: activeTx
     });
   });
 
@@ -214,7 +260,10 @@ describe('system user initialization and agent user check', () => {
         password: hashStr('123456'),
         status: UserStatusEnum.inactive
       },
-      tx: expect.anything()
+      tx: activeTx
     });
+    expect(mockCreateDefaultTeam).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'root-id', tx: activeTx })
+    );
   });
 });

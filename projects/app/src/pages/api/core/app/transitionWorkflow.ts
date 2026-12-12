@@ -69,7 +69,7 @@ async function handler(
         tx
       });
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   return TransitionWorkflowResponseSchema.parse(undefined);

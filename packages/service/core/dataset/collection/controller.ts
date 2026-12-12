@@ -159,7 +159,7 @@ export const bulkInsertFolderCollections = async ({
       if (resolvedExternalTx) {
         await insertBatch(resolvedExternalTx);
       } else {
-        await runInTransaction(insertBatch, { dialect: 'mongo' });
+        await runInTransaction(insertBatch, { dialect: 'mongo', timeoutScope: 'commit' });
       }
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
@@ -651,7 +651,7 @@ export const createCollectionAndInsertData = async ({
   // 外层事务还能写 ACL 或其他集合，只能由拥有事务的调用方投递。
   if (tx) return create(tx);
 
-  const result = await runInTransaction(create, { dialect: 'mongo' });
+  const result = await runInTransaction(create, { dialect: 'mongo', timeoutScope: 'commit' });
   if (needsParse || result.results.insertLen > 0) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   }
@@ -873,7 +873,7 @@ export async function createCollections({
     return created;
   };
 
-  return tx ? fn(tx) : runInTransaction(fn, { dialect: 'mongo' });
+  return tx ? fn(tx) : runInTransaction(fn, { dialect: 'mongo', timeoutScope: 'commit' });
 }
 
 /** 单条创建复用批量持久化，返回原有集合文档；外部传入的 _id 不得用于普通创建。 */
@@ -1004,7 +1004,7 @@ export const createApiFileCollectionsBatch = async ({
   };
   if (activeTx) return create(activeTx);
 
-  const result = await runInTransaction(create, { dialect: 'mongo' });
+  const result = await runInTransaction(create, { dialect: 'mongo', timeoutScope: 'commit' });
   await enqueueDatasetTrainingBatch({
     teamId,
     collectionIds: result.collectionIds

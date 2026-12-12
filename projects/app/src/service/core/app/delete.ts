@@ -47,7 +47,7 @@ export const deleteApp = async ({
       await deleteAppsImmediate({ teamId, appIds: deleteIds, tx });
       await addAppDeleteJob({ teamId, appId });
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   addAuditLog({

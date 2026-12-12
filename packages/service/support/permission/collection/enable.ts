@@ -271,7 +271,8 @@ export const enableDatasetCollectionPermissions = async ({
   const collectionCount = tx
     ? await run(tx)
     : await runInTransaction(run, {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken]
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
       });
 
   return { collectionCount };
@@ -339,7 +340,10 @@ export const disableDatasetCollectionPermissions = async ({
       await setDatasetCollectionPermissionEnabled({ datasetId, enabled: false, tx });
       return collectionIds.length;
     },
-    { repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken] }
+    {
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   return { collectionCount };

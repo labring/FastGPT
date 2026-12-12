@@ -135,15 +135,6 @@ export type S3TtlDeleteResult = {
   deletedCount: number;
 };
 
-export const isDbSession = (value: unknown): value is DbSession =>
-  typeof value === 'object' &&
-  value !== null &&
-  'id' in value &&
-  'dialect' in value &&
-  'datasource' in value &&
-  'afterCommit' in value &&
-  typeof value.afterCommit === 'function';
-
 // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
 export const resolveS3TtlTx = ({
   session,

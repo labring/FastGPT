@@ -182,7 +182,10 @@ export const applyLegacyApiFileFolders = async ({
   };
   return tx
     ? apply(tx)
-    : runInTransaction(apply, { repos: [DatasetRepoToken, DatasetCollectionRepoToken] });
+    : runInTransaction(apply, {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken],
+        timeoutScope: 'commit'
+      });
 };
 
 /**
@@ -591,7 +594,7 @@ export const createApiDatasetCollection = async ({
     // ACL 迁移必须先于 parentId 写入（要读变更前的父级），两者同一事务
     const correctionResult = await runInTransaction(
       (tx) => bulkMoveCollectionsParent({ teamId, items: corrections, tx }),
-      { dialect: 'mongo' }
+      { dialect: 'mongo', timeoutScope: 'commit' }
     );
 
     if (correctionResult.failedIds.length) {
@@ -662,7 +665,7 @@ export const createApiDatasetCollection = async ({
             tx
           }),
         // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        { dialect: 'mongo', timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS }
+        { dialect: 'mongo', timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
       );
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;

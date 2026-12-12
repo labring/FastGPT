@@ -116,7 +116,7 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
 
       return { collectionId };
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });

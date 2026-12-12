@@ -160,7 +160,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         });
         return false;
       },
-      { dialect: 'mongo' }
+      { dialect: 'mongo', timeoutScope: 'commit' }
     ));
 
   if (shouldEnqueue) {
@@ -898,7 +898,7 @@ function writeWhileOwned<T>(ownership: DatasetTrainingRun, write: (tx: DbSession
       // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
       return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 }
 

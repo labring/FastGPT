@@ -839,7 +839,10 @@ export class DatasetDataIndexOperation {
             });
           }
         },
-        { repos: [DatasetDataRepoToken, DatasetCollectionRepoToken, S3TtlRepoToken] }
+        {
+          repos: [DatasetDataRepoToken, DatasetCollectionRepoToken, S3TtlRepoToken],
+          timeoutScope: 'commit'
+        }
       );
     } catch (error) {
       if (newIndex) {
@@ -897,7 +900,7 @@ export class DatasetDataIndexOperation {
           idList: [indexDataId]
         });
       },
-      { repos: [DatasetDataRepoToken] }
+      { repos: [DatasetDataRepoToken], timeoutScope: 'commit' }
     );
 
     notifyDatasetCollectionUpdate({

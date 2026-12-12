@@ -85,7 +85,10 @@ export async function updateCollectionCollaboratorsWithAuth({
 
       return { changedClbs, collaborators, updated: true };
     },
-    { repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken] }
+    {
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 }
 

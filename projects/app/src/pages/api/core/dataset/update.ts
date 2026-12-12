@@ -367,7 +367,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
   };
 
-  await runInTransaction((tx) => onUpdate(tx), { dialect: 'mongo' });
+  await runInTransaction((tx) => onUpdate(tx), { dialect: 'mongo', timeoutScope: 'commit' });
 
   // 刚开启同步时补一轮全量：存量 collection 还没有任何外部快照。
   // 入队在提交后执行，避免事务回滚却把任务发出去。

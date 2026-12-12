@@ -182,7 +182,8 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
         ResourcePermissionRepoToken,
         S3TtlRepoToken,
         ImageRepoToken
-      ]
+      ],
+      timeoutScope: 'commit'
     }
   );
 

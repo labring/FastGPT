@@ -101,7 +101,7 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
           lease.assertValid();
           return dataset;
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     }
   );

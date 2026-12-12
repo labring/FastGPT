@@ -170,7 +170,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
 
           return dataset._id;
         },
-        { dialect: 'mongo' }
+        { dialect: 'mongo', timeoutScope: 'commit' }
       );
     }
   );

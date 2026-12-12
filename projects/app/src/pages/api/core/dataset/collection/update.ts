@@ -313,7 +313,7 @@ async function handler(req: ApiRequestProps) {
         })
       };
     },
-    { dialect: 'mongo' }
+    { dialect: 'mongo', timeoutScope: 'commit' }
   );
 
   const updatedCollectionSnapshot = {

@@ -120,7 +120,10 @@ export async function saveDeploySkillFromSandbox({
             createdAt: createdAt.toISOString()
           };
         },
-        { repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken] }
+        {
+          repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
+          timeoutScope: 'commit'
+        }
       );
 
       // 发布新版本成功后，更新运行中沙盒实例的 versionId，保证后续版本切换时能够正确执行版本比对和容器重建

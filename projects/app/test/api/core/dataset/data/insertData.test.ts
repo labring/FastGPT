@@ -8,7 +8,9 @@ vi.mock('@fastgpt/service/core/dataset/entity', () => ({
   ])
 }));
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
@@ -86,15 +88,23 @@ import handler from '@/pages/api/core/dataset/data/insertData';
 const collectionId = '68ad85a7463006c963799a06';
 const datasetId = '68ad85a7463006c963799a07';
 const insertId = '68ad85a7463006c963799a08';
-const tx = { id: 'tx' };
 const embeddingModelData = {
   modelId: '68ad85a7463006c963799a09',
   model: 'embedding-model'
 };
 
 describe('POST /api/core/dataset/data/insertData', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
     mocks.parseApiInput.mockReturnValue({
       body: {
         collectionId,
@@ -125,9 +135,16 @@ describe('POST /api/core/dataset/data/insertData', () => {
       name: 'Collection'
     });
     mocks.getEmbeddingModelData.mockReturnValue(embeddingModelData);
-    mocks.runInTransaction.mockImplementation((fn) => fn(tx));
+    mocks.runInTransaction.mockImplementation((fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
+    );
     mocks.createDatasetData.mockResolvedValue({ insertId, tokens: 10 });
     mocks.getI18nDatasetType.mockReturnValue('Dataset');
+  });
+
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
   });
 
   const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
@@ -162,7 +179,7 @@ describe('POST /api/core/dataset/data/insertData', () => {
         embeddingModel: embeddingModelData,
         imageIndex: true,
         metadata: { source: 'manual' },
-        tx
+        tx: activeTx
       })
     );
     expect(mocks.pushGenerateVectorUsage).toHaveBeenCalledWith({

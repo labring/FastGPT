@@ -232,7 +232,12 @@ export class PuzzleCaptchaService {
       });
       return { status: 'passed', captcha };
     };
-    return tx ? issueProof(tx) : runInTransaction(issueProof, { repos: [TmpDataRepoToken] });
+    return tx
+      ? issueProof(tx)
+      : runInTransaction(issueProof, {
+          repos: [TmpDataRepoToken],
+          timeoutScope: 'commit'
+        });
   }
 }
 

@@ -532,7 +532,7 @@ export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string 
         parentId = parentApp.parentId;
       }
     },
-    { repos: [AppRepoToken] }
+    { repos: [AppRepoToken], timeoutScope: 'commit' }
   ).catch((err) => {
     logger.error('Failed to update parent folder updateTime', { error: err });
   });
