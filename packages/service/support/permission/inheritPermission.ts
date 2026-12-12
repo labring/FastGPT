@@ -7,7 +7,6 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import {
   assertDbSession,
   resourcePermissionService,
-  type ResourceTreePermissionSource,
   type WritableResourceTreePermissionSource
 } from './resourcePermissionService';
 import { calculateInheritedResourceCollaborators } from './resourcePermissionPolicy';
@@ -21,24 +20,6 @@ export type SyncChildrenPermissionResourceType = {
   parentId?: ParentIdType;
   inheritPermission?: boolean;
 };
-
-/**
- * 兼容原有调用入口，按完整 ACL 快照同步所有继承子资源。
- * 新的父级权限更新必须传入 old/new 快照，避免父级删除后无法推导旧继承位。
- */
-export async function syncChildrenPermission(
-  props: {
-    resource: SyncChildrenPermissionResourceType;
-    folderTypeList?: string[];
-    resourceType: PerResourceTypeEnum;
-    collaborators?: CollaboratorItemType[];
-    oldParentCollaborators?: CollaboratorItemType[];
-    newParentCollaborators?: CollaboratorItemType[];
-    tx: DbSession;
-  } & ResourceTreePermissionSource
-) {
-  return resourcePermissionService.syncChildrenPermission(props);
-}
 
 /**
  * 移动资源时重算资源自身 ACL。

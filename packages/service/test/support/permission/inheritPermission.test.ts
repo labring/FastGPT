@@ -23,7 +23,6 @@ import {
 } from '@fastgpt/service/support/permission/controller';
 import {
   resumeInheritPermission,
-  syncChildrenPermission,
   syncCollaborators
 } from '@fastgpt/service/support/permission/inheritPermission';
 import {
@@ -1113,10 +1112,10 @@ describe.sequential('resource permission inheritance', () => {
       ])
     );
 
-    // 5. 通过 syncChildrenPermission + adapter + DbSession 同步子资源变更
+    // 5. 通过 syncResourceTreePermissions + adapter + DbSession 同步子资源变更
     await runInTransaction(
       async (tx) => {
-        await syncChildrenPermission({
+        await resourcePermissionService.syncResourceTreePermissions({
           resource: {
             _id: String(childFolder._id),
             teamId,
@@ -1164,7 +1163,7 @@ describe.sequential('resource permission inheritance', () => {
       type: AppTypeEnum.folder
     };
 
-    // 编译期契约验证：5 个多步写入入口均禁止省略 tx
+    // 编译期契约验证：4 个多步写入入口均禁止省略 tx
     const assertCompileTimeRequiredTx = (
       writableAdapter: WritableResourceTreePermissionAdapter
     ) => {
@@ -1189,14 +1188,6 @@ describe.sequential('resource permission inheritance', () => {
         resource,
         resourceTreeAdapter: readOnlyAdapter,
         resourceType: PerResourceTypeEnum.app,
-        newParentCollaborators: []
-      });
-      // @ts-expect-error syncChildrenPermission requires tx
-      void syncChildrenPermission({
-        resource,
-        resourceTreeAdapter: readOnlyAdapter,
-        resourceType: PerResourceTypeEnum.app,
-        oldParentCollaborators: [],
         newParentCollaborators: []
       });
       // @ts-expect-error syncCollaborators requires tx
@@ -1238,18 +1229,6 @@ describe.sequential('resource permission inheritance', () => {
                 }
               ]
             )
-          ).rejects.toThrow('requires resourceTreeAdapter');
-
-          await expect(
-            Reflect.apply(syncChildrenPermission, undefined, [
-              {
-                resource,
-                resourceType: PerResourceTypeEnum.app,
-                oldParentCollaborators: [],
-                newParentCollaborators: [],
-                tx
-              }
-            ])
           ).rejects.toThrow('requires resourceTreeAdapter');
 
           await expect(
@@ -1302,7 +1281,52 @@ describe.sequential('resource permission inheritance', () => {
             })
           ).rejects.toBeInstanceOf(DbConfigurationError);
 
-          // 表驱动校验 5 个多步写入入口：缺省双会话、双会话错配、跨方言 tx 均在读写前 fail-closed
+          // 必填事务方法在缺省 resourceTreeAdapter 时同样先校验 tx，避免先抛 adapter 错误
+          await expect(
+            Reflect.apply(
+              resourcePermissionService.syncResourceTreePermissions,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldParentCollaborators: [],
+                  newParentCollaborators: []
+                }
+              ]
+            )
+          ).rejects.toThrow('syncResourceTreePermissions requires tx');
+          await expect(
+            Reflect.apply(
+              resourcePermissionService.syncResourceTreePermissions,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldParentCollaborators: [],
+                  newParentCollaborators: []
+                }
+              ]
+            )
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            Reflect.apply(
+              resourcePermissionService.syncResourceTreePermissions,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldParentCollaborators: [],
+                  newParentCollaborators: [],
+                  tx: logDatasourceTx.session
+                }
+              ]
+            )
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          // 表驱动校验 4 个多步写入入口：缺省 tx、跨方言或错配数据源 tx 均在读写前 fail-closed
           const { adapter: writableAdapter } = createAppTreeAdapter();
           const requiredSessionEntries: Array<{
             name: string;
@@ -1360,20 +1384,6 @@ describe.sequential('resource permission inheritance', () => {
                     }
                   ]
                 )
-            },
-            {
-              name: 'syncChildrenPermission',
-              invoke: (sessionOpts) =>
-                Reflect.apply(syncChildrenPermission, undefined, [
-                  {
-                    resource,
-                    resourceTreeAdapter: readOnlyAdapter,
-                    resourceType: PerResourceTypeEnum.app,
-                    oldParentCollaborators: [],
-                    newParentCollaborators: [],
-                    ...sessionOpts
-                  }
-                ])
             },
             {
               name: 'syncCollaborators',

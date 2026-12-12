@@ -19,10 +19,8 @@ import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/ma
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
-import {
-  syncChildrenPermission,
-  syncCollaborators
-} from '@fastgpt/service/support/permission/inheritPermission';
+import { syncCollaborators } from '@fastgpt/service/support/permission/inheritPermission';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import { shouldInheritResourcePermission } from '@fastgpt/service/support/permission/resourcePermissionPolicy';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
@@ -162,11 +160,10 @@ export const moveSkill = async ({
         tx,
         teamId
       });
-      await syncChildrenPermission({
+      await resourcePermissionService.syncResourceTreePermissions({
         resource: { ...skill, teamId: skill.teamId! },
         resourceType: PerResourceTypeEnum.agentSkill,
         resourceTreeAdapter: agentSkillTreePermissionAdapter,
-        folderTypeList: [AgentSkillTypeEnum.folder],
         oldParentCollaborators: oldResourceClbs,
         newParentCollaborators: newResourceClbs,
         tx

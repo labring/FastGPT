@@ -1121,49 +1121,6 @@ export class ResourcePermissionService {
     });
   }
 
-  /** 按完整 ACL 快照同步所有继承子资源（供 `syncChildrenPermission` 单次校验并直连树传播）。 */
-  async syncChildrenPermission({
-    resource,
-    resourceTreeAdapter,
-    resourceType,
-    collaborators,
-    oldParentCollaborators,
-    newParentCollaborators,
-    tx
-  }: {
-    resource: SyncChildrenPermissionResourceType;
-    folderTypeList?: string[];
-    resourceType: PerResourceTypeEnum;
-    collaborators?: CollaboratorItemType[];
-    oldParentCollaborators?: CollaboratorItemType[];
-    newParentCollaborators?: CollaboratorItemType[];
-    tx: DbSession;
-  } & ResourceTreePermissionSource): Promise<void> {
-    assertDbSession({ tx, operationName: 'syncChildrenPermission' });
-    const adapter = resolveResourceTreeAdapter({
-      resourceTreeAdapter,
-      operationName: 'syncChildrenPermission'
-    });
-    const oldCollaborators =
-      oldParentCollaborators ??
-      (await this.resourcePermissionRepo.findByResource({
-        resourceId: resource._id ? String(resource._id) : undefined,
-        teamId: String(resource.teamId),
-        resourceType,
-        tx
-      }));
-    const newCollaborators = newParentCollaborators ?? collaborators ?? oldCollaborators;
-
-    await this.propagateResourceTreePermissions({
-      resource,
-      adapter,
-      resourceType,
-      oldParentCollaborators: oldCollaborators,
-      newParentCollaborators: newCollaborators,
-      activeTx: tx
-    });
-  }
-
   /**
    * 更新一个资源自身 ACL，并以 old/new 快照传播到所有继承子资源。
    * 调用方必须在写入父级 ACL 前取得 oldCollaborators。
