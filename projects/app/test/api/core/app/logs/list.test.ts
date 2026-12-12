@@ -148,6 +148,42 @@ describe('logs list API - errorFilter', () => {
     };
   });
 
+  it('日志预读行渠道名异常时仍可按返回的游标继续翻页', async () => {
+    const { default: search } = await import('@/pages/api/core/app/logs/search');
+    const { SearchAppChatLogsResponseSchema } =
+      await import('@fastgpt/global/openapi/core/app/log/api');
+    const time = Date.now();
+    const records = Array.from({ length: 65 }, (_, i) => ({
+      _id: new Types.ObjectId(),
+      appId: new Types.ObjectId(testAppId),
+      teamId: new Types.ObjectId(testTeamId),
+      tmbId: new Types.ObjectId(testTmbId),
+      chatId: 'page-' + i,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online,
+      title: 'history',
+      sourceName: i === 50 ? 23 : 'source',
+      createTime: new Date(time - 70000),
+      updateTime: new Date(time - i * 1000)
+    }));
+    await insertRawChatDocs(records);
+    const body = { appId: testAppId, dateStart: '2020-01-01', dateEnd: '2099-01-01' };
+    const res = await Call(search, { auth: authUser, headers: {}, body });
+    expect(res.code, String(res.error)).toBe(200);
+    const { list, nextCursor } = SearchAppChatLogsResponseSchema.parse(res.data);
+    const cursor = { timestamp: records[49].updateTime.getTime(), id: String(records[49]._id) };
+    expect(list).toHaveLength(50);
+    expect(nextCursor).toEqual(cursor);
+    const second = await Call(search, {
+      auth: authUser,
+      headers: {},
+      body: { ...body, cursor: nextCursor }
+    });
+    const next = SearchAppChatLogsResponseSchema.parse(second.data);
+    expect(next.list.map((row) => row.chatId)).toEqual(records.slice(50).map((row) => row.chatId));
+    expect(next.nextCursor).toBeUndefined();
+  });
+
   it('历史及未知来源在未筛选列表、未知筛选和 XLSX 中一致归类，且不改原记录', async () => {
     const now = new Date();
     const records = [
