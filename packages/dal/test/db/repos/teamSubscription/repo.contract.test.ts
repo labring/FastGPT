@@ -298,35 +298,54 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
         }
       });
 
+      const standardPlanIds = [paidStandard._id, freeStandard._id];
       // 1. 先扣最早到期的 extraPoints（忽略更早的 extraDatasetSize）
-      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -150 })).toBe(true);
+      expect(
+        await repo.incrementEarliestAvailablePoints({ teamId, standardPlanIds, delta: -150 })
+      ).toBe(true);
       expect((await repo.findById({ id: earliestExtra._id }))?.surplusPoints).toBe(-50);
       expect((await repo.findById({ id: paidStandard._id }))?.surplusPoints).toBe(50);
       expect((await repo.findById({ id: extraDataset._id }))?.surplusPoints).toBeUndefined();
 
       // 2. earliestExtra 已为负，自动命中下一个最早到期的 paidStandard（surplusPoints >= 0）
-      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -60 })).toBe(true);
+      expect(
+        await repo.incrementEarliestAvailablePoints({ teamId, standardPlanIds, delta: -60 })
+      ).toBe(true);
       expect((await repo.findById({ id: paidStandard._id }))?.surplusPoints).toBe(-10);
 
       // 3. 所有可用套餐均已为负，返回 false，调用方回退扣免费套餐
-      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -20 })).toBe(false);
+      expect(
+        await repo.incrementEarliestAvailablePoints({ teamId, standardPlanIds, delta: -20 })
+      ).toBe(false);
       expect(
         await repo.incrementStandardPlanPoints({
           teamId,
-          level: StandardSubLevelEnum.free,
+          id: freeStandard._id,
           delta: -20
         })
       ).toBe(true);
       expect((await repo.findById({ id: freeStandard._id }))?.surplusPoints).toBe(-30);
 
-      // 4. 非法 teamId 返回 false
-      expect(await repo.incrementEarliestAvailablePoints({ teamId: 'bad-id', delta: -10 })).toBe(
-        false
-      );
+      // 4. 即使订阅 ID 有效，其他团队也不能用它兜底记账。
+      expect(
+        await repo.incrementStandardPlanPoints({
+          teamId: createEntityId(),
+          id: freeStandard._id,
+          delta: -20
+        })
+      ).toBe(false);
+      // 5. 非法 teamId 返回 false
+      expect(
+        await repo.incrementEarliestAvailablePoints({
+          teamId: 'bad-id',
+          standardPlanIds,
+          delta: -10
+        })
+      ).toBe(false);
       expect(
         await repo.incrementStandardPlanPoints({
           teamId: 'bad-id',
-          level: StandardSubLevelEnum.free,
+          id: freeStandard._id,
           delta: -10
         })
       ).toBe(false);
@@ -460,13 +479,12 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(freeExpiring).toHaveLength(1);
       expect(freeExpiring[0].teamId).toBe(team1);
 
-      // 5. listStartedStandardRetentionByTeams（验证 sort({ _id: -1 }) 与跨分片 CHUNK_SIZE + 1）
+      // 5. listStandardPlanCandidates（验证 sort({ _id: -1 }) 与跨分片 CHUNK_SIZE + 1）
       const fillerTeamIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE }, () =>
         createEntityId()
       );
-      const auditRetention = await repo.listStartedStandardRetentionByTeams({
+      const auditRetention = await repo.listStandardPlanCandidates({
         teamIds: [team1, ...fillerTeamIds, team2, 'invalid-id'],
-        startedAtOrBefore: new Date(now),
         durationField: 'auditLogStoreDuration'
       });
       const team1RetentionRows = auditRetention.filter((r) => r.teamId === team1);
@@ -476,16 +494,14 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(team1RetentionRows[1].currentSubLevel).toBe(StandardSubLevelEnum.basic);
       expect(team1RetentionRows[1].duration).toBe(180);
 
-      const chatRetention = await repo.listStartedStandardRetentionByTeams({
+      const chatRetention = await repo.listStandardPlanCandidates({
         teamIds: [team1],
-        startedAtOrBefore: new Date(now),
         durationField: 'chatHistoryStoreDuration'
       });
       expect(chatRetention.find((r) => r._id === t1ExpiredBasic._id)?.duration).toBe(90);
       expect(
-        await repo.listStartedStandardRetentionByTeams({
+        await repo.listStandardPlanCandidates({
           teamIds: ['bad-id'],
-          startedAtOrBefore: new Date(now),
           durationField: 'auditLogStoreDuration'
         })
       ).toEqual([]);
@@ -710,37 +726,40 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
         }
       });
 
-      const missingLevelChatRows = await repo.listStartedStandardRetentionByTeams({
+      const missingLevelChatRows = await repo.listStandardPlanCandidates({
         teamIds: [missingLevelTeamId],
-        startedAtOrBefore: new Date(now),
         durationField: 'chatHistoryStoreDuration'
       });
       expect(missingLevelChatRows).toEqual([
         {
           _id: missingLevelSubId.toHexString(),
           teamId: missingLevelTeamId,
+          type: SubTypeEnum.standard,
+          startTime,
+          expiredTime: future,
           duration: 365
         }
       ]);
       expect(Object.hasOwn(missingLevelChatRows[0]!, 'currentSubLevel')).toBe(false);
 
-      const missingLevelAuditRows = await repo.listStartedStandardRetentionByTeams({
+      const missingLevelAuditRows = await repo.listStandardPlanCandidates({
         teamIds: [missingLevelTeamId],
-        startedAtOrBefore: new Date(now),
         durationField: 'auditLogStoreDuration'
       });
       expect(missingLevelAuditRows).toEqual([
         {
           _id: missingLevelSubId.toHexString(),
           teamId: missingLevelTeamId,
+          type: SubTypeEnum.standard,
+          startTime,
+          expiredTime: future,
           duration: 180
         }
       ]);
 
       // 窄投影查询与写后窄视图扣费不受无关损坏字段 chatHistoryStoreDuration 影响
-      const auditRows = await repo.listStartedStandardRetentionByTeams({
+      const auditRows = await repo.listStandardPlanCandidates({
         teamIds: [teamId],
-        startedAtOrBefore: new Date(now),
         durationField: 'auditLogStoreDuration'
       });
       expect(auditRows.find((r) => r._id === dirtyUnrelatedFieldId.toHexString())?.duration).toBe(
@@ -754,7 +773,13 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(trackRows.map((r) => r._id)).toEqual([dirtyUnrelatedFieldId.toHexString()]);
 
       // 原子扣减最早到期（dirtyUnrelatedFieldId 的 expiredTime 最早且 surplusPoints = 100 >= 0）成功且不被坏字段阻断
-      expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -25 })).toBe(true);
+      expect(
+        await repo.incrementEarliestAvailablePoints({
+          teamId,
+          standardPlanIds: [dirtyUnrelatedFieldId.toHexString()],
+          delta: -25
+        })
+      ).toBe(true);
 
       // 6. 存量可空 startTime（null 与缺失）及积分三态（null / 缺失 undefined / 0）在全量与窄投影中均 1:1 保留且不丢行
       const nullableCompatTeamId = createEntityId();
@@ -1005,9 +1030,14 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       await expect(
         runInTransaction(
           async (tx) => {
-            expect(await repo.incrementEarliestAvailablePoints({ teamId, delta: -40, tx })).toBe(
-              true
-            );
+            expect(
+              await repo.incrementEarliestAvailablePoints({
+                teamId,
+                standardPlanIds: [created._id],
+                delta: -40,
+                tx
+              })
+            ).toBe(true);
             throw new Error('simulated rollback');
           },
           { repos: [TeamSubscriptionRepoToken] }
@@ -1057,9 +1087,8 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
             repo.listExpiredNonFreeStandardPlans({ before: now, tx: badTx })
           ).rejects.toThrow(DbConfigurationError);
           await expect(
-            repo.listStartedStandardRetentionByTeams({
+            repo.listStandardPlanCandidates({
               teamIds: [],
-              startedAtOrBefore: now,
               durationField: 'auditLogStoreDuration',
               tx: badTx
             })
@@ -1090,12 +1119,17 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
             repo.updateFirstStandardPlanByTeam({ teamId: 'bad', data: {}, tx: badTx })
           ).rejects.toThrow(DbConfigurationError);
           await expect(
-            repo.incrementEarliestAvailablePoints({ teamId: 'bad', delta: -1, tx: badTx })
+            repo.incrementEarliestAvailablePoints({
+              teamId: 'bad',
+              standardPlanIds: [],
+              delta: -1,
+              tx: badTx
+            })
           ).rejects.toThrow(DbConfigurationError);
           await expect(
             repo.incrementStandardPlanPoints({
               teamId: 'bad',
-              level: StandardSubLevelEnum.free,
+              id: 'bad',
               delta: -1,
               tx: badTx
             })
@@ -1184,7 +1218,7 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       const now = Date.now();
       const future = new Date(now + 7 * 24 * 3600 * 1000);
 
-      await repo.create({
+      const standard = await repo.create({
         data: {
           teamId,
           type: SubTypeEnum.standard,
@@ -1247,7 +1281,12 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       const deductExplain = await captureAndExplainMongoQuery({
         model,
         method: 'findOneAndUpdate',
-        run: () => repo.incrementEarliestAvailablePoints({ teamId, delta: -10 })
+        run: () =>
+          repo.incrementEarliestAvailablePoints({
+            teamId,
+            standardPlanIds: [standard._id],
+            delta: -10
+          })
       });
       expect(deductExplain.explain.usesIndex('teamId_1_type_1_expiredTime_-1')).toBe(true);
       expect(deductExplain.explain.hasCollscan).toBe(false);
@@ -1431,7 +1470,12 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
 
         await assertRejectsOceanBaseTx((obTx) => repo.listByTeam({ teamId, tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
-          repo.incrementEarliestAvailablePoints({ teamId, delta: -10, tx: obTx })
+          repo.incrementEarliestAvailablePoints({
+            teamId,
+            standardPlanIds: [],
+            delta: -10,
+            tx: obTx
+          })
         );
 
         // 验证桥接原生 ClientSession 与存量 teams 集合共享事务并原子回滚
@@ -1500,9 +1544,8 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         () => repo.listExpiredForTrack({ before: now, standardLevels: [] }),
         () => repo.listExpiredNonFreeStandardPlans({ before: now }),
         () =>
-          repo.listStartedStandardRetentionByTeams({
+          repo.listStandardPlanCandidates({
             teamIds: [id],
-            startedAtOrBefore: now,
             durationField: 'auditLogStoreDuration'
           }),
         () => repo.listExpiringSoon({ startTime: now, endTime: future }),
@@ -1514,11 +1557,12 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
           }),
         () => repo.updateById({ id, data: { surplusPoints: 10 } }),
         () => repo.updateFirstStandardPlanByTeam({ teamId: id, data: { surplusPoints: 10 } }),
-        () => repo.incrementEarliestAvailablePoints({ teamId: id, delta: -10 }),
+        () =>
+          repo.incrementEarliestAvailablePoints({ teamId: id, standardPlanIds: [], delta: -10 }),
         () =>
           repo.incrementStandardPlanPoints({
             teamId: id,
-            level: StandardSubLevelEnum.free,
+            id: id,
             delta: -10
           }),
         () => repo.deleteByTeam({ teamId: id }),

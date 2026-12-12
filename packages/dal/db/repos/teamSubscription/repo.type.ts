@@ -206,26 +206,28 @@ export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeE
 
 const CleanupDurationSchema = QuotaValueReadSchema.pipe(z.int().nonnegative()).nullish();
 
-// 未知等级允许继承免费版天数。仅显式损坏的时长需要隔离，防止误用较短的保留期。
-export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionBaseReadSchema.pick({
+/** 当前套餐选择只读等级和日期，其他配额损坏不能阻塞记账。 */
+export const TeamSubscriptionCandidateReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
   teamId: true,
-  currentSubLevel: true
-})
-  .extend({ duration: z.unknown() })
-  .transform(({ _id, teamId, currentSubLevel, duration }) => {
-    const days = CleanupDurationSchema.safeParse(duration);
-    return {
-      _id,
-      teamId,
-      ...omitUndefinedFields({
-        currentSubLevel,
-        duration: days.data ?? undefined,
-        invalidRetention: days.success ? undefined : true
-      })
-    };
-  });
-export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetentionReadSchema>;
+  type: true,
+  currentSubLevel: true,
+  startTime: true,
+  expiredTime: true
+});
+
+/** 清理遇到损坏的日期或天数时必须保留团队标识，不能丢行后按免费版删除，也不能中断整批。 */
+export const TeamSubscriptionRetentionReadSchema = TeamSubscriptionCandidateReadSchema.extend({
+  duration: CleanupDurationSchema.transform((value) => value ?? undefined)
+}).or(
+  TeamSubscriptionCandidateReadSchema.pick({ _id: true, teamId: true, type: true }).transform(
+    (identity) => ({ ...identity, invalidRetention: true })
+  )
+);
+export type TeamSubscriptionCandidateDTO = z.infer<typeof TeamSubscriptionCandidateReadSchema> & {
+  duration?: number;
+  invalidRetention?: boolean;
+};
 
 /**
  * 团队订阅可写共享字段单一事实源（创建与局部更新共用）：
@@ -337,13 +339,13 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionDTO[]>;
 
-  listStartedStandardRetentionByTeams: (
+  /** 返回标准套餐的窄投影，保留空日期，由权益层判断是否生效。 */
+  listStandardPlanCandidates: (
     params: {
       teamIds: readonly string[];
-      startedAtOrBefore: Date;
-      durationField: TeamSubscriptionRetentionField;
+      durationField?: TeamSubscriptionRetentionField;
     } & DbReadOptions
-  ) => Promise<TeamSubscriptionRetentionDTO[]>;
+  ) => Promise<TeamSubscriptionCandidateDTO[]>;
 
   listExpiringSoon: (
     params: {
@@ -384,21 +386,23 @@ export type TeamSubscriptionRepository = {
   ) => Promise<boolean>;
 
   /**
-   * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的套餐积分（`standard` 或 `extraPoints`）。
+   * 原子扣减/增加最早到期且有可用余额（`surplusPoints >= 0`）的指定标准套餐或额外积分包。
    * 命中并完成更新返回 `true`，无满足条件套餐返回 `false`。
    */
   incrementEarliestAvailablePoints: (
     params: {
       teamId: string;
+      /** 空集合只允许命中额外积分包。 */
+      standardPlanIds: readonly string[];
       delta: number;
     } & DbWriteOptions
   ) => Promise<boolean>;
 
-  /** 按团队与标准套餐等级原子累加/扣减剩余积分（用于无可用余额时回退扣减免费版）。 */
+  /** 按团队与标准订阅 ID 原子记账，不能按等级猜测未知套餐的实际存储值。 */
   incrementStandardPlanPoints: (
     params: {
       teamId: string;
-      level: TeamSubscriptionStandardLevel;
+      id: string;
       delta: number;
     } & DbWriteOptions
   ) => Promise<boolean>;

@@ -61,30 +61,48 @@ export const getStandardPlanConfig = (level: `${StandardSubLevelEnum}`) => {
 };
 
 /** 未知套餐排在已知付费和免费之间，避免旧免费记录覆盖真实权益。清理任务与权益解析共用此顺序。 */
-export const getStandardPlanWeight = (level: TeamSubscriptionDTO['currentSubLevel']) => {
+const getStandardPlanWeight = (level: TeamSubscriptionDTO['currentSubLevel']) => {
   if (!level) return 0;
   if (level === UNKNOWN_ENUM_VALUE) return standardSubLevelMap.free.weight + 0.5;
   return standardSubLevelMap[level].weight;
 };
 
-export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLevel'>>(
+/** 同一团队的多个历史等级都可能映射为 unknown，以最早的 ID 打破平局，避免依赖查询顺序。 */
+export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, '_id' | 'currentSubLevel'>>(
   plans: T[]
 ): T[] =>
-  plans.sort(
-    (a, b) => getStandardPlanWeight(b.currentSubLevel) - getStandardPlanWeight(a.currentSubLevel)
-  );
+  plans.sort((a, b) => {
+    if (a.currentSubLevel === UNKNOWN_ENUM_VALUE && b.currentSubLevel === UNKNOWN_ENUM_VALUE) {
+      return a._id.localeCompare(b._id);
+    }
+    return getStandardPlanWeight(b.currentSubLevel) - getStandardPlanWeight(a.currentSubLevel);
+  });
 
 /**
  * 未知套餐不会被已知付费等级的清理任务回收。仅在有效期内参与权益与支付判断，
  * 缺少开始时间沿用历史读取语义，不补写时间；到期时间缺失时不能推断永久有效。
  * 已知套餐保留原有重排、续期和免费重置时机。
  */
-const isCurrentStandardPlan = (plan: TeamSubPlanRecord, now: number) =>
+const isCurrentStandardPlan = (
+  plan: Pick<TeamSubscriptionDTO, 'type' | 'currentSubLevel' | 'startTime' | 'expiredTime'>,
+  now: number
+) =>
   plan.type === SubTypeEnum.standard &&
   (plan.currentSubLevel !== UNKNOWN_ENUM_VALUE ||
     (!!plan.expiredTime &&
       plan.expiredTime.getTime() > now &&
       (!plan.startTime || plan.startTime.getTime() <= now)));
+
+/** 状态、清理与扣费使用同一套有效期判定和排序，返回新数组以保留原查询顺序。 */
+export const getCurrentStandardPlans = <
+  T extends Pick<
+    TeamSubscriptionDTO,
+    '_id' | 'type' | 'currentSubLevel' | 'startTime' | 'expiredTime'
+  >
+>(
+  plans: T[],
+  now = Date.now()
+) => sortStandPlans(plans.filter((plan) => isCurrentStandardPlan(plan, now)));
 
 /**
  * 将标准套餐的历史数据库记录与当前静态配置合并为完整的客户端格式。
@@ -284,9 +302,7 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   standardConstants?: TeamStandardSubPlanItemType;
   resolvedStandard?: TeamPlanStandardType;
 } => {
-  const teamStandardPlans = sortStandPlans(
-    plans.filter((plan) => isCurrentStandardPlan(plan, now))
-  );
+  const teamStandardPlans = getCurrentStandardPlans(plans, now);
   const standardPlan = teamStandardPlans[0];
   const standardLevel = standardPlan?.currentSubLevel;
   const standardConstants = standardLevel
