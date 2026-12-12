@@ -15,6 +15,7 @@ import {
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
 import { isPlainRecord, retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
@@ -939,10 +940,11 @@ export class MCPClient {
       for (let page = 0; ; page++) {
         if (page >= MCP_LIST_TOOLS_MAX_PAGES) {
           throw new UserConfigError(
-            `[MCP Client] tools/list returned more than ${MCP_LIST_TOOLS_MAX_PAGES} pages`
+            `[MCP Client] tools/list returned more than ${MCP_LIST_TOOLS_MAX_PAGES} pages`,
+            i18nT('app:MCP_tools_list_too_many_pages')
           );
         }
-        const response = await client.listTools(cursor ? { cursor } : undefined);
+        const response = await client.listTools(cursor === undefined ? undefined : { cursor });
 
         if (!Array.isArray(response.tools)) {
           throw new UserError('[MCP Client] Get tools response is not an array');
@@ -950,14 +952,15 @@ export class MCPClient {
         rawTools.push(...response.tools);
 
         // 服务端返回已经请求过的 cursor（循环）时直接报错，不必请求满 MCP_LIST_TOOLS_MAX_PAGES 页
-        if (response.nextCursor && seenCursors.has(response.nextCursor)) {
+        if (response.nextCursor !== undefined && seenCursors.has(response.nextCursor)) {
           throw new UserConfigError(
-            '[MCP Client] tools/list returned a nextCursor it already sent'
+            '[MCP Client] tools/list returned a nextCursor it already sent',
+            i18nT('app:MCP_tools_list_cursor_cycle')
           );
         }
-        if (response.nextCursor) seenCursors.add(response.nextCursor);
+        if (response.nextCursor !== undefined) seenCursors.add(response.nextCursor);
         cursor = response.nextCursor;
-        if (!cursor) break;
+        if (cursor === undefined) break;
       }
 
       const tools = await Promise.all(

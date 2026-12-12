@@ -16,6 +16,8 @@
   "MCP_tools_detail": "اطلع على التفاصيل",
   "MCP_tools_list": "قائمة الأدوات",
   "MCP_tools_list_with_number": "قائمة الأدوات: {{total}}",
+  "MCP_tools_list_too_many_pages": "أعاد خادم MCP أكثر من 100 صفحة من الأدوات",
+  "MCP_tools_list_cursor_cycle": "ترقيم صفحات قائمة أدوات خادم MCP يعود إلى صفحة سابقة",
   "MCP_tools_parse_failed": "تعذّر تحليل عنوان MCP",
   "MCP_tools_url": "عنوان MCP",
   "MCP_tools_url_is_empty": "لا يمكن أن يكون عنوان MCP فارغًا",

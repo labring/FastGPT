@@ -251,7 +251,7 @@ describe('MCPClient', () => {
       const client = stubConnection(mcpClient);
       const tool = (name: string) => ({ name, description: '', inputSchema: { type: 'object' } });
       client.listTools
-        .mockResolvedValueOnce({ tools: [tool('a'), tool('b')], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ tools: [tool('a'), tool('b')], nextCursor: '' })
         .mockResolvedValueOnce({ tools: [tool('c'), tool('d')], nextCursor: 'page-3' })
         .mockResolvedValueOnce({ tools: [tool('e')] });
       mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
@@ -261,7 +261,7 @@ describe('MCPClient', () => {
       expect(tools.map((t) => t.name)).toEqual(['a', 'b', 'c', 'd', 'e']);
       expect(client.listTools.mock.calls.map(([params]) => params)).toEqual([
         undefined,
-        { cursor: 'page-2' },
+        { cursor: '' },
         { cursor: 'page-3' }
       ]);
     });
@@ -272,7 +272,10 @@ describe('MCPClient', () => {
       let page = 0;
       client.listTools.mockImplementation(async () => ({ tools: [], nextCursor: `p${++page}` }));
 
-      await expect(mcpClient.getTools()).rejects.toThrow('tools/list returned more than 100 pages');
+      await expect(mcpClient.getTools()).rejects.toMatchObject({
+        message: expect.stringContaining('tools/list returned more than 100 pages'),
+        displayMessage: 'app:MCP_tools_list_too_many_pages'
+      });
       expect(client.listTools).toHaveBeenCalledTimes(100);
     });
 
@@ -293,7 +296,10 @@ describe('MCPClient', () => {
         .mockResolvedValueOnce({ tools: [], nextCursor: 'b' })
         .mockResolvedValueOnce({ tools: [], nextCursor: 'a' });
 
-      await expect(mcpClient.getTools()).rejects.toThrow('returned a nextCursor it already sent');
+      await expect(mcpClient.getTools()).rejects.toMatchObject({
+        message: expect.stringContaining('returned a nextCursor it already sent'),
+        displayMessage: 'app:MCP_tools_list_cursor_cycle'
+      });
       expect(client.listTools).toHaveBeenCalledTimes(3);
     });
 
