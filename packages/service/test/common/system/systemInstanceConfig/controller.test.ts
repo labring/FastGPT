@@ -24,7 +24,8 @@ import {
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
-import { connectionMongo } from '../../../../common/mongo';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { MongoSystemConfigs } from '../../../../common/system/config/schema';
 import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/schema';
 import { GetSystemInitDataResponseSchema } from '@fastgpt/global/openapi/common/system/api';
@@ -877,11 +878,10 @@ describe('systemInstanceConfig controller', () => {
         actor: { actor: 'admin' }
       });
       const before = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
-      const session = await connectionMongo.startSession();
-      try {
-        // 两次 site 都以 revision 1 预检；第二次写入时第一个 site 更新已使 revision 变为 2。
-        await expect(
-          session.withTransaction(() =>
+      // 两次 site 都以 revision 1 预检；第二次写入时第一个 site 更新已使 revision 变为 2。
+      await expect(
+        runInTransaction(
+          (tx) =>
             batchUpdateDomainConfigs(
               {
                 items: [
@@ -895,13 +895,11 @@ describe('systemInstanceConfig controller', () => {
                 ],
                 actor: { actor: 'admin' }
               },
-              session
-            )
-          )
-        ).rejects.toThrow(/Revision conflict/);
-      } finally {
-        await session.endSession();
-      }
+              tx
+            ),
+          { repos: [SystemInstanceConfigRepoToken] }
+        )
+      ).rejects.toThrow(/Revision conflict/);
 
       expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
         revision: 1,
