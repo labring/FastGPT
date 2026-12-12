@@ -42,7 +42,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 vi.resetModules();
 
 const { connectionMongo } = await import('../../../../common/mongo');
-const { DbConfigurationError } = await import('@fastgpt/dal/db/errors');
 const { createManagedDbSession } = await import('@fastgpt/dal/db/transaction');
 const { findPendingS3TTLKeys, registerS3TTL, removeS3TTL, scheduleS3Deletion } =
   await import('../../../../common/s3/utils');
@@ -54,7 +53,7 @@ describe('s3 TTL utils wrappers', () => {
     vi.restoreAllMocks();
   });
 
-  it('delegates registerS3TTL, findPendingS3TTLKeys, and removeS3TTL and rejects conflicting session and tx', async () => {
+  it('delegates registerS3TTL, findPendingS3TTLKeys, and removeS3TTL', async () => {
     const expiredTime = new Date('2026-01-01T00:00:00.000Z');
     const createSpy = vi.fn<S3TtlRepository['create']>().mockResolvedValue({
       _id: '65f000000000000000000001',
@@ -71,7 +70,6 @@ describe('s3 TTL utils wrappers', () => {
     s3TtlRepoOverrides.deleteByKeys = deleteKeysSpy;
 
     const nativeA = await connectionMongo.startSession();
-    const nativeB = await connectionMongo.startSession();
     const managedA = createManagedDbSession({
       dialect: 'mongo',
       datasource: 'main',
@@ -99,9 +97,9 @@ describe('s3 TTL utils wrappers', () => {
 
       expect(removeS3TTL({ key: '', bucketName: 'private' })).toBeUndefined();
 
-      await expect(
-        removeS3TTL({ key: 'k1', bucketName: 'private', session: nativeA, tx: txA })
-      ).resolves.toEqual({ deletedCount: 1 });
+      await expect(removeS3TTL({ key: 'k1', bucketName: 'private', tx: txA })).resolves.toEqual({
+        deletedCount: 1
+      });
       expect(deleteKeySpy).toHaveBeenCalledWith({
         bucketName: S3Buckets.private,
         minioKey: 'k1',
@@ -109,20 +107,16 @@ describe('s3 TTL utils wrappers', () => {
       });
 
       await expect(
-        removeS3TTL({ key: ['k1', 'k2'], bucketName: 'private', session: nativeA })
+        removeS3TTL({ key: ['k1', 'k2'], bucketName: 'private', tx: txA })
       ).resolves.toEqual({ deletedCount: 2 });
-      expect(deleteKeysSpy).toHaveBeenCalledTimes(1);
-
-      expect(() =>
-        removeS3TTL({ key: 'k1', bucketName: 'private', session: nativeB, tx: txA })
-      ).toThrow(DbConfigurationError);
-      expect(() =>
-        removeS3TTL({ key: '', bucketName: 'private', session: nativeB, tx: txA })
-      ).toThrow(DbConfigurationError);
+      expect(deleteKeysSpy).toHaveBeenCalledWith({
+        bucketName: S3Buckets.private,
+        minioKeys: ['k1', 'k2'],
+        tx: txA
+      });
     } finally {
       managedA.dispose();
       await nativeA.endSession();
-      await nativeB.endSession();
     }
   });
 

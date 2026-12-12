@@ -3,7 +3,10 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
-import { findBlockedPrivateDalImportsInSource } from '../../packages/dal/privateBoundary.mjs';
+import {
+  findBlockedLegacyCommonMongoImportsInSource,
+  findBlockedPrivateDalImportsInSource
+} from '../../packages/dal/privateBoundary.mjs';
 import { findDalContractPurityViolationsInSource } from '../../packages/dal/contractPurity.mjs';
 import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
 import { noDirectS3DeleteRule } from './noDirectS3Delete.mjs';
@@ -31,6 +34,8 @@ const getTsParser = () => {
 
 const DAL_PRIVATE_BOUNDARY_MESSAGE =
   '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog|_shared、业务层直连 db/mongo|oceanbase 或生产代码导入 testing/*），请改用公开的 .../repo 或 .../repo.type。';
+const LEGACY_COMMON_MONGO_BOUNDARY_MESSAGE =
+  '生产代码禁止新增或回流导入存量 @fastgpt/service/common/mongo，请改用 @fastgpt/dal（runInTransaction / DbSession / Repository）或 @fastgpt/global/common/string/entityId。';
 
 const NATIVE_TITLE_BLOCKED_ELEMENTS = new Set([
   'Box',
@@ -109,20 +114,23 @@ const getStaticPropertyName = (prop) => {
  * 复用 `privateBoundary.mjs` 的 TypeScript AST 提取器精确校验静态/类型/动态导入与重导出，
  * 确保 ESLint 规则与 CI 静态扫描保持完全一致的语法覆盖与作用域边界。
  *
- * @type {import('eslint').Rule.RuleModule}
+ * @param {{
+ *   description: string;
+ *   message: string;
+ *   findViolations: (params: { filePath: string; content: string; ts: typeof ts }) => Array<{ loc: any }>;
+ * }} options
+ * @returns {import('eslint').Rule.RuleModule}
  */
-const noPrivateDalRepoImportsRule = {
+const createStaticImportBoundaryRule = ({ description, message, findViolations }) => ({
   meta: {
     type: 'problem',
-    docs: {
-      description: 'Disallow importing private DAL repository mongo/oceanbase implementations'
-    },
+    docs: { description },
     schema: []
   },
   create: (context) => ({
     Program: () => {
       const content = context.sourceCode?.text ?? context.getSourceCode().text;
-      const violations = findBlockedPrivateDalImportsInSource({
+      const violations = findViolations({
         filePath: context.filename,
         content,
         ts
@@ -130,12 +138,24 @@ const noPrivateDalRepoImportsRule = {
       for (const violation of violations) {
         context.report({
           loc: violation.loc,
-          message: DAL_PRIVATE_BOUNDARY_MESSAGE
+          message
         });
       }
     }
   })
-};
+});
+
+const noPrivateDalRepoImportsRule = createStaticImportBoundaryRule({
+  description: 'Disallow importing private DAL repository mongo/oceanbase implementations',
+  message: DAL_PRIVATE_BOUNDARY_MESSAGE,
+  findViolations: findBlockedPrivateDalImportsInSource
+});
+
+const noLegacyCommonMongoImportsRule = createStaticImportBoundaryRule({
+  description: 'Disallow importing legacy @fastgpt/service/common/mongo from production modules',
+  message: LEGACY_COMMON_MONGO_BOUNDARY_MESSAGE,
+  findViolations: findBlockedLegacyCommonMongoImportsInSource
+});
 
 /**
  * 复用 `contractPurity.mjs` 的单一 TypeScript AST 校验器，在 ESLint / IDE 实时拦截
@@ -1713,6 +1733,7 @@ export const fastgptEslintPlugin = {
   },
   rules: {
     'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
+    'no-legacy-common-mongo-imports': noLegacyCommonMongoImportsRule,
     'dal-contract-purity': dalContractPurityRule,
     'no-parallel-tx-session': createNoParallelTxSessionRule(ts),
     'no-direct-s3-delete': noDirectS3DeleteRule,

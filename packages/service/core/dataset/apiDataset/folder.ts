@@ -1,6 +1,5 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-// 过渡期兼容 pro/admin sync.ts 及 sync.test.ts 对 Types.ObjectId 的断言，WP 3.3a-3 迁净 Pro 后切回 EntityId。
-import { Types } from '../../../common/mongo';
+import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import type {
   BulkInsertCollectionDoc,
   bulkInsertFolderCollections
@@ -18,7 +17,7 @@ export const planApiFileFolders = ({
 }) =>
   records
     .filter((record) => record.type === 'folder' && !idMap.has(record.apiFileId))
-    .map((record) => ({ record, id: new Types.ObjectId() }));
+    .map((record) => ({ record, id: createEntityId() }));
 
 /**
  * 导入和同步共用目录补建：只用已提交的父级按层写入，成功后再更新 idMap。
@@ -80,7 +79,7 @@ export const createApiFileFolders = async ({
         apiFileId: record.apiFileId,
         metadata: { apiFileSourceId: record.sourceId },
         apiFileParentId: apiFileParentId ?? undefined,
-        parentId: parentId ? new Types.ObjectId(parentId) : null,
+        parentId: parentId ? EntityIdSchema.parse(parentId) : null,
         syncChildren: record.syncChildren ?? true,
         inheritPermission: inheritPermissionOf?.(record)
       });

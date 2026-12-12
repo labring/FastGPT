@@ -1,5 +1,4 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -8,7 +7,6 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -35,7 +33,7 @@ import {
   getTmpDataCollection,
   withTmpDataRepoOverride
 } from '@test/utils/tmpDataFixture';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const { createTmpDataContainerMock } = await import('@test/utils/tmpDataFixture');
@@ -44,12 +42,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   );
 });
 
-beforeAll(async () => {
-  const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-    '@fastgpt/service/common/mongo/sessionRun'
-  );
-  vi.mocked(mongoSessionRun).mockImplementation(actual.mongoSessionRun);
-});
 const teamId = new Types.ObjectId().toString();
 const tmbId = new Types.ObjectId().toString();
 const otherTmbId = new Types.ObjectId().toString();
@@ -320,7 +312,7 @@ describe('authModels', () => {
     });
   });
 
-  it('supports tx and session consistency checks when clearing member model caches', async () => {
+  it('supports transaction rollback when clearing member model caches', async () => {
     await createModel({ ...owner, modelData: draft });
     const modelIds = await getModelIds();
     await authModels({ actor, modelIds, action: 'use' });
@@ -332,13 +324,6 @@ describe('authModels', () => {
         throw new Error('rollback cache delete');
       })
     ).rejects.toThrow('rollback cache delete');
-    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
-
-    await expect(
-      mongoSessionRun((session) =>
-        runInTransaction((tx) => clearMemberModelsCache({ teamId, session, tx }))
-      )
-    ).rejects.toThrow(DbConfigurationError);
     expect(await getTmpDataCollection().countDocuments({})).toBe(1);
 
     await runInTransaction((tx) => clearAllMemberModelsCache({ tx }));

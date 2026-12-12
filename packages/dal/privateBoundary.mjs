@@ -19,8 +19,32 @@ const CORE_CONTRACT_TEST_RE = /(?:^|\/)packages\/dal\/test\/db\/repos\//;
 const PRO_CONTRACT_TEST_RE = /(?:^|\/)pro\/admin\/test\/dal\/db\/repos\//;
 const SUBPATH_IN_BACKEND_DIR_RE = /^(.+?)\/(?:mongo|oceanbase)(?:\/|$)/;
 const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:\//;
+const LEGACY_COMMON_MONGO_ALIAS_RE = /^@fastgpt\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
+const RESOLVED_LEGACY_COMMON_MONGO_PATH_RE =
+  /(?:^|\/)packages\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
+const AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE =
+  /(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$|packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/20261210_migrate_chat_interactive_checkpoints\/|packages\/service\/common\/system\/config\/schema\.ts$|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)/;
 
 const stripQueryAndHash = (value) => value.replace(/[?#].*$/, '').replaceAll('\\', '/');
+
+/**
+ * 将相对路径或绝对路径说明符按调用方路径归一化，用于跨边界路径判定。
+ *
+ * @param {{ cleanSource: string; cleanImporter: string | undefined }} params
+ * @returns {string | undefined}
+ */
+const resolveSourceTargetPath = ({ cleanSource, cleanImporter }) => {
+  if (cleanSource.startsWith('./') || cleanSource.startsWith('../')) {
+    if (cleanImporter === undefined) {
+      return undefined;
+    }
+    return path.posix.normalize(path.posix.join(path.posix.dirname(cleanImporter), cleanSource));
+  }
+  if (cleanSource.startsWith('/') || WINDOWS_ABS_PATH_RE.test(cleanSource)) {
+    return path.posix.normalize(cleanSource);
+  }
+  return undefined;
+};
 
 /**
  * 从 `db/repos/<domain>/...` 子路径中提取精确的仓储根路径（如 `app` 或 `app/version`）。
@@ -123,18 +147,7 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   }
 
   // 2. 相对路径与绝对路径按调用方文件归一化到真实路径后再校验同域根与作用域隔离。
-  const resolvedTarget = (() => {
-    if (cleanSource.startsWith('./') || cleanSource.startsWith('../')) {
-      if (cleanImporter === undefined) {
-        return undefined;
-      }
-      return path.posix.normalize(path.posix.join(path.posix.dirname(cleanImporter), cleanSource));
-    }
-    if (cleanSource.startsWith('/') || WINDOWS_ABS_PATH_RE.test(cleanSource)) {
-      return path.posix.normalize(cleanSource);
-    }
-    return undefined;
-  })();
+  const resolvedTarget = resolveSourceTargetPath({ cleanSource, cleanImporter });
 
   if (resolvedTarget === undefined) {
     return false;
@@ -160,6 +173,42 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
     targetScope,
     targetDomain
   });
+};
+
+/**
+ * 判定模块说明符是否属于生产源码违规回流导入存量 `@fastgpt/service/common/mongo` 兼容层。
+ * 仅允许测试文件、`common/mongo` 内部、DAL runtime/instrumentation 启动入口、
+ * 历史冻结迁移任务及冻结未迁出模块导入。
+ *
+ * @param {{ source: string; importer?: string }} params
+ * @returns {boolean}
+ */
+export const isBlockedLegacyCommonMongoImport = ({ source, importer }) => {
+  const cleanSource = stripQueryAndHash(source);
+  const cleanImporter = importer !== undefined ? stripQueryAndHash(importer) : undefined;
+
+  const targetsLegacyCommonMongo = (() => {
+    if (cleanSource.startsWith('@fastgpt/') || cleanSource.startsWith('@/')) {
+      const normalizedAlias = path.posix.normalize(cleanSource);
+      return (
+        LEGACY_COMMON_MONGO_ALIAS_RE.test(normalizedAlias) ||
+        RESOLVED_LEGACY_COMMON_MONGO_PATH_RE.test(normalizedAlias)
+      );
+    }
+
+    const resolvedTarget = resolveSourceTargetPath({ cleanSource, cleanImporter });
+    return (
+      resolvedTarget !== undefined && RESOLVED_LEGACY_COMMON_MONGO_PATH_RE.test(resolvedTarget)
+    );
+  })();
+
+  if (!targetsLegacyCommonMongo) {
+    return false;
+  }
+
+  return (
+    cleanImporter === undefined || !AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE.test(cleanImporter)
+  );
 };
 
 /**
@@ -220,14 +269,7 @@ export const extractStaticModuleSpecifierNodes = ({ sourceFile, ts }) => {
   return literalNodes;
 };
 
-/**
- * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
- * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
- *
- * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
- * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
- */
-export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) => {
+const findBlockedSpecifiersInSource = ({ filePath, content, ts, isBlocked }) => {
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(
     filePath,
@@ -240,7 +282,7 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
 
   const violations = [];
   for (const literalNode of literalNodes) {
-    if (!isBlockedPrivateDalRepoImport({ source: literalNode.text, importer: filePath })) {
+    if (!isBlocked({ source: literalNode.text, importer: filePath })) {
       continue;
     }
     const startPos = sourceFile.getLineAndCharacterOfPosition(literalNode.getStart(sourceFile));
@@ -256,6 +298,36 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
 
   return violations;
 };
+
+/**
+ * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
+ * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
+ *
+ * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
+ * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ */
+export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) =>
+  findBlockedSpecifiersInSource({
+    filePath,
+    content,
+    ts,
+    isBlocked: isBlockedPrivateDalRepoImport
+  });
+
+/**
+ * 使用 TypeScript AST 扫描单份源码中违规回流导入存量 `@fastgpt/service/common/mongo` 的语句，
+ * 返回违规说明符及 1-based 行列范围，供根 `eslint.config.mjs` 与 CI 门禁共享。
+ *
+ * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
+ * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ */
+export const findBlockedLegacyCommonMongoImportsInSource = ({ filePath, content, ts }) =>
+  findBlockedSpecifiersInSource({
+    filePath,
+    content,
+    ts,
+    isBlocked: isBlockedLegacyCommonMongoImport
+  });
 
 /**
  * `repo.type.ts` 与 `_shared/*.ts` 严禁引入的底层数据库驱动包清单（唯一事实源）。

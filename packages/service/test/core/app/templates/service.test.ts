@@ -1,23 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type {
   AppTemplateRecord,
   AppTemplateRepository
 } from '@fastgpt/dal/db/repos/appTemplate/repo.type';
 import { AppTemplateReadSchema } from '@fastgpt/dal/db/repos/appTemplate/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-
-// `test/mocks/common/mongo.ts` 默认将 mongoSessionRun 降级为无事务执行；此处解除 mock 以实测真实副本集活跃事务桥接。
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const TEST_OBJECT_ID = '000000000000000000000001';
 const toAppTemplateRecord = (raw: Record<string, unknown>): AppTemplateRecord =>
@@ -357,29 +349,9 @@ describe('appTemplateData avatar lifecycle', () => {
   const oldAvatar = '/api/system/img/avatar/team-1/old.png';
   const commercialId = `${AppToolSourceEnum.commercial}-tpl-1`;
 
-  const withRealSession = async (run: (session: ClientSession, tx: DbSession) => Promise<void>) => {
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      if (!tx) {
-        throw new Error('Expected bridged DbSession from mongoSessionRun');
-      }
-      await run(session, tx);
-    });
+  const withRealTx = async (run: (tx: DbSession) => Promise<void>) => {
+    await runInTransaction((tx) => run(tx), { dialect: 'mongo' });
   };
-
-  it('rejects a bridged non-transactional ClientSession before writing', async () => {
-    const plainSession = await connectionMongo.startSession();
-    try {
-      const tx = bridgeClientSessionToDbSession(plainSession, 'main');
-      await expect(
-        getAppTemplateData().update({ templateId: commercialId, name: 'Should fail' }, tx)
-      ).rejects.toThrow(DbConfigurationError);
-      expect(mocks.upsertByTemplateId).not.toHaveBeenCalled();
-      expect(mocks.refreshAvatar).not.toHaveBeenCalled();
-    } finally {
-      await plainSession.endSession();
-    }
-  });
 
   it.each([
     {
@@ -409,7 +381,7 @@ describe('appTemplateData avatar lifecycle', () => {
     });
     mocks.refreshAvatar.mockResolvedValue(undefined);
 
-    await withRealSession(async (session, tx) => {
+    await withRealTx(async (tx) => {
       const result = await getAppTemplateData().update({ templateId: commercialId, ...patch }, tx);
 
       expect(result).toEqual({ name });
@@ -442,7 +414,7 @@ describe('appTemplateData avatar lifecycle', () => {
       });
       mocks.deleteAvatar.mockResolvedValue(undefined);
 
-      await withRealSession(async (session, tx) => {
+      await withRealTx(async (tx) => {
         await getAppTemplateData().delete(templateId, tx);
 
         expect(mocks.deleteByTemplateId).toHaveBeenCalledWith({ templateId, tx });

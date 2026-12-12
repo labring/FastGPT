@@ -19,8 +19,7 @@ import {
   WritePermissionVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
+import { Types } from '@fastgpt/service/common/mongo';
 import {
   ResourcePermissionService,
   resourcePermissionService
@@ -617,7 +616,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     expect(rows[0].permission).toBe(ReadPermissionVal | ManagePermissionVal);
   });
 
-  it('validates dual session/tx consistency before early returns and executes consistently when matched', async () => {
+  it('validates tx dialect consistency before early returns and executes consistently with DbSession', async () => {
     const localTeamId = String(objectId());
     const resourceId = String(objectId());
     const oldTmbId = String(objectId());
@@ -631,7 +630,6 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       permission: ReadRoleVal
     });
 
-    const otherSession = await connectionMongo.startSession();
     const oceanbaseTx = createManagedDbSession({
       dialect: 'oceanbase',
       datasource: 'main',
@@ -640,9 +638,9 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
 
     try {
       await runInTransaction(
-        async (tx) => {
-          const dualCalls = [
-            (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
+        async (_tx) => {
+          const txCalls = [
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
               resourcePermissionService.grantCollaboratorOnResources({
                 teamId: localTeamId,
                 resourceTypes: [PerResourceTypeEnum.collection],
@@ -651,7 +649,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
                 permission: WriteRoleVal,
                 ...opts
               }),
-            (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
               resourcePermissionService.deleteCollaboratorPermissions({
                 teamId: localTeamId,
                 collaborator: { tmbId: oldTmbId },
@@ -659,7 +657,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
                 resourceIds: [],
                 ...opts
               }),
-            (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
+            (opts: { tx?: typeof oceanbaseTx.session }) =>
               resourcePermissionService.transferTmbPermissions({
                 teamId: localTeamId,
                 oldTmbId,
@@ -669,10 +667,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
               })
           ];
 
-          for (const invoke of dualCalls) {
-            await expect(invoke({ session: otherSession, tx })).rejects.toBeInstanceOf(
-              DbConfigurationError
-            );
+          for (const invoke of txCalls) {
             await expect(invoke({ tx: oceanbaseTx.session })).rejects.toBeInstanceOf(
               DbConfigurationError
             );
@@ -686,19 +681,15 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       expect(unchangedRows).toHaveLength(1);
       expect(String(unchangedRows[0].tmbId)).toBe(oldTmbId);
 
-      // 一致的 (session, tx) 组合正常读写
+      // 有效的 Mongo tx 正常读写
       await runInTransaction(
         async (tx) => {
-          const matchedSession = bridgeDbSessionToClientSession(tx, 'main');
-          expect(matchedSession).toBeDefined();
-
           await resourcePermissionService.grantCollaboratorOnResources({
             teamId: localTeamId,
             resourceTypes: [PerResourceTypeEnum.collection],
             resourceIds: [resourceId],
             collaborator: { tmbId: newTmbId },
             permission: WriteRoleVal,
-            session: matchedSession,
             tx
           });
 
@@ -716,7 +707,6 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
             oldTmbId,
             newTmbId,
             resourceType: PerResourceTypeEnum.collection,
-            session: matchedSession,
             tx
           });
 
@@ -725,7 +715,6 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
             collaborator: { tmbId: newTmbId },
             resourceType: PerResourceTypeEnum.collection,
             resourceIds: [resourceId],
-            session: matchedSession,
             tx
           });
         },
@@ -735,7 +724,6 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       expect(await countResourcePermissionDocs({ teamId: localTeamId })).toBe(0);
     } finally {
       await oceanbaseTx.dispose('aborted');
-      await otherSession.endSession();
     }
   });
 });

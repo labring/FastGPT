@@ -9,6 +9,11 @@ export declare const isBlockedPrivateDalRepoImport: (params: {
   importer?: string;
 }) => boolean;
 
+export declare const isBlockedLegacyCommonMongoImport: (params: {
+  source: string;
+  importer?: string;
+}) => boolean;
+
 export type BlockedPrivateDalImportLocation = {
   start: { line: number; column: number };
   end: { line: number; column: number };
@@ -25,6 +30,12 @@ export declare const extractStaticModuleSpecifierNodes: (params: {
 }) => Array<import('typescript').StringLiteral | import('typescript').NoSubstitutionTemplateLiteral>;
 
 export declare const findBlockedPrivateDalImportsInSource: (params: {
+  filePath: string;
+  content: string;
+  ts: typeof import('typescript');
+}) => BlockedPrivateDalImportViolation[];
+
+export declare const findBlockedLegacyCommonMongoImportsInSource: (params: {
   filePath: string;
   content: string;
   ts: typeof import('typescript');
