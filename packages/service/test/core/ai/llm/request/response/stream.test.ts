@@ -1107,14 +1107,15 @@ describe('createStreamResponse', () => {
       ] as const;
       const run = async (
         body: StreamParams['body'],
-        first: Chunk,
-        ending: (typeof endings)[number]['ending']
+        first: Chunk | Chunk[],
+        ending: (typeof endings)[number]['ending'],
+        bodyOverrides: Partial<StreamParams['body']> = {}
       ) => {
         const callbacks = createCallbacks();
         const abortController = new AbortController();
         let stopping = false;
         async function* generate(): AsyncGenerator<LLMStreamChunk, void, unknown> {
-          yield first;
+          for (const part of [first].flat()) yield part;
           if (ending === 'finish_reason') yield chunk({}, 'stop');
           if (ending === 'isAborted stop') {
             stopping = true;
@@ -1126,7 +1127,7 @@ describe('createStreamResponse', () => {
           }
         }
         const result = await createStreamResponse({
-          body: withReasoning(body),
+          body: withReasoning({ ...body, ...bodyOverrides }),
           response: generate(),
           isAborted: () => stopping,
           signal: abortController.signal,
@@ -1165,6 +1166,64 @@ describe('createStreamResponse', () => {
           expect(textOf(callbacks.onStreaming)).toBe('OK');
         }
       );
+
+      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
+        'should deliver a plain Markdown link left in the cite buffer in $mode on $ending',
+        async ({ body, prefix, ending, finishReason }) => {
+          const { result, callbacks } = await run(
+            body,
+            [
+              chunk({ content: `${prefix}Read the ` }),
+              chunk({ content: '[docs](https://example.com)' })
+            ],
+            ending,
+            { retainDatasetCite: false }
+          );
+
+          expect(result).toMatchObject({
+            answerText: 'Read the [docs](https://example.com)',
+            finish_reason: finishReason,
+            error: undefined
+          });
+          expect(textOf(callbacks.onStreaming)).toBe('Read the [docs](https://example.com)');
+        }
+      );
+
+      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
+        'should still filter a dataset cite left in the cite buffer in $mode on $ending',
+        async ({ body, prefix, ending, finishReason }) => {
+          const { result, callbacks } = await run(
+            body,
+            [
+              chunk({ content: `${prefix}Read the ` }),
+              chunk({ content: '[0123456789abcdef01234567](CITE)' })
+            ],
+            ending,
+            { retainDatasetCite: false }
+          );
+
+          expect(result).toMatchObject({ finish_reason: finishReason, error: undefined });
+          expect(textOf(callbacks.onStreaming)).toBe('Read the ');
+        }
+      );
+
+      it('should report close when the stop signal flips inside the end-of-stream callback', async () => {
+        const callbacks = createCallbacks();
+        let stopping = false;
+        callbacks.onReasoning.mockImplementation(({ text }) => {
+          if (text === '<') stopping = true;
+        });
+        const { response } = createStream([chunk({ content: '<think>a<' })]);
+        const result = await createStreamResponse({
+          body: withReasoning(createBody()),
+          response,
+          isAborted: () => stopping,
+          ...callbacks
+        });
+
+        expect(result).toMatchObject({ reasoningText: 'a<', finish_reason: 'close' });
+        expect(textOf(callbacks.onReasoning)).toBe('a<');
+      });
 
       it('should keep the settled tail in the result without more callbacks after an error', async () => {
         const callbacks = createCallbacks();

@@ -166,6 +166,10 @@ export const createStreamResponse = async ({
     } catch (error: unknown) {
       if (!aborted && !hasError()) updateError(unwrapStreamError(error));
     }
+    // 结算回调内同样可能触发停止，与流内一致判定 close。
+    if (isUserAborted() && !aborted) {
+      markAborted();
+    }
   };
 
   if (tools?.length) {
@@ -284,17 +288,16 @@ export const createStreamResponse = async ({
           await onReasoning?.({ text: reasoningContent });
         }
 
-        if (content) {
-          if (startResponseWrite) {
-            if (responseContent) {
-              await onStreaming?.({ text: responseContent });
-            }
-          } else {
-            const matched = matchPromptToolStreamPrefix(answer);
-            if (matched.type === 'answer' || matched.type === 'plain') {
-              startResponseWrite = true;
-              await onStreaming?.({ text: matched.text });
-            }
+        // 确认答复协议后直接转发 responseContent：结束时结算的引用缓冲只有 responseContent，原始 content 为空。
+        if (startResponseWrite) {
+          if (responseContent) {
+            await onStreaming?.({ text: responseContent });
+          }
+        } else if (content) {
+          const matched = matchPromptToolStreamPrefix(answer);
+          if (matched.type === 'answer' || matched.type === 'plain') {
+            startResponseWrite = true;
+            await onStreaming?.({ text: matched.text });
           }
         }
       });
