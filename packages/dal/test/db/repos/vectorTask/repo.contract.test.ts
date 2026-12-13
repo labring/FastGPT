@@ -5,11 +5,11 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   runPhase1AHybridVerification,
   createContractBackends,
+  getCurrentMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { runInTransaction } from '../../../../db/transaction';
-import { readMongoServerTime } from '../../../../db/mongo/session';
 import { getDbRuntime } from '../../../../db/runtime';
 import { injectRepo } from '../../../../db/container';
 import { VectorTaskRepoToken } from '../../../../db/repos/vectorTask/repo';
@@ -78,7 +78,8 @@ describe.each(createContractBackends({ mongoCollections: [vectorTaskMongoCollect
       await model().updateMany({}, { $set: { expiredTime: new Date(0) } });
     };
     it('allows publication for 30 minutes and rechecks unknown writes after two hours', async () => {
-      const serverTime = async () => (await readMongoServerTime(model().db)).getTime();
+      const serverTime = async () =>
+        (await getCurrentMongoServerTime(vectorTaskMongoCollection)).getTime();
       const start = await serverTime();
       const id = await repo.register(scope);
       const deadline = async () =>

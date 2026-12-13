@@ -4,14 +4,17 @@ import { startCron } from '@/service/common/system/cron';
 
 const mocks = vi.hoisted(() => ({
   setCron: vi.fn<(params: { time: string; cb: () => void }) => void>(),
-  checkTimerLock: vi.fn<() => Promise<boolean>>(),
+  s3Lock: vi.fn<(minutes: number) => Promise<boolean>>(),
   s3: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   vector: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
 }));
 
 vi.mock('@fastgpt/service/common/system/cron', () => ({ setCron: mocks.setCron }));
-vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
-  checkTimerLock: mocks.checkTimerLock
+vi.mock(import('@fastgpt/service/common/system/timerLock/utils'), () => ({
+  checkTimerLock: ({ timerId, lockMinuted }) =>
+    timerId === TimerIdEnum.clearExpiredMinioFiles
+      ? mocks.s3Lock(lockMinuted)
+      : Promise.resolve(false)
 }));
 vi.mock(import('@fastgpt/service/common/s3/lifecycle/cleanup'), async (original) => ({
   ...(await original()),
@@ -42,30 +45,27 @@ it('shares the ten-minute cleanup tick without sharing the S3 lock or failures',
 
   // S3 抢锁未结束时，同一个回调也必须已开始处理向量。
   const lock = Promise.withResolvers<boolean>();
-  mocks.checkTimerLock.mockReturnValueOnce(lock.promise);
+  mocks.s3Lock.mockReturnValueOnce(lock.promise);
   const tenMinute = ticks.filter(({ time }) => time === '*/10 * * * *');
   const pending = tenMinute.map(({ cb }) => {
-    const before = mocks.checkTimerLock.mock.calls.length;
+    const locksBefore = mocks.s3Lock.mock.calls.length;
+    const vectorsBefore = mocks.vector.mock.calls.length;
     const result = cb();
-    if (mocks.checkTimerLock.mock.calls.length > before) {
-      expect(mocks.vector).toHaveBeenCalledTimes(1);
-    }
+    const s3Calls = mocks.s3Lock.mock.calls.length - locksBefore;
+    expect(mocks.vector.mock.calls.length - vectorsBefore).toBe(s3Calls);
     return result;
   });
   lock.resolve(false);
   await Promise.all(pending);
-  expect(mocks.checkTimerLock).toHaveBeenCalledExactlyOnceWith({
-    timerId: TimerIdEnum.clearExpiredMinioFiles,
-    lockMinuted: 9
-  });
+  expect(mocks.s3Lock).toHaveBeenCalledExactlyOnceWith(9);
   expect(mocks.vector).toHaveBeenCalledTimes(1);
   expect(mocks.s3).toHaveBeenCalledTimes(1);
 
-  mocks.checkTimerLock.mockResolvedValueOnce(true);
+  mocks.s3Lock.mockResolvedValueOnce(true);
   mocks.vector.mockRejectedValueOnce(new Error('vector unavailable'));
   await Promise.all(tenMinute.map(({ cb }) => cb()));
   expect(mocks.s3).toHaveBeenCalledTimes(2);
-  mocks.checkTimerLock.mockRejectedValueOnce(new Error('lock unavailable'));
+  mocks.s3Lock.mockRejectedValueOnce(new Error('lock unavailable'));
   await Promise.all(tenMinute.map(({ cb }) => cb()));
   expect(mocks.vector).toHaveBeenCalledTimes(3);
 });
