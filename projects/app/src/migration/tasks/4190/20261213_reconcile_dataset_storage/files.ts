@@ -216,20 +216,24 @@ async function chatCandidates(keys: string[]) {
   const files = keys.flatMap((key) => {
     const file = parseChatFileS3Key(key);
     if (!file || !/^[a-f0-9]{24}$/i.test(file.sourceId) || key.endsWith('/')) return [];
-    // 旧路径可能直接拼接 chatId。若原值为 a/file，则 a/file/x 与新版 a 会话
-    // 下的 file/x 不可区分，任一解释对应现存会话就保留。
+    // 旧版先拼 UID、chatId、文件名再编码，两种身份都可能跨段。新版按段编码。
+    // 保留原始及解码一次的解释，仍按同一来源核验。受管布局最多有三段文件名，
+    // 更深的未知路径只报告，不枚举任意长路径的所有后缀。
     const parts = key.split('/');
     const start = file.legacyAppKey ? 3 : 4;
-    const joined = parts.slice(start, -1).join('/');
-    const possibleIds = new Set([file.chatId, parts[start], joined]);
-    // 旧版先拼路径再编码，sales team/file 会落成 sales%20team/file。
-    // 只解码一次，保留原值以兼容直接含百分号的历史 ID。
-    if (joined.includes('%')) {
+    const possibleIds = new Set([file.chatId, parts[start]]);
+    const addId = (id: string) => {
+      possibleIds.add(id);
+      if (!id.includes('%')) return;
       try {
-        possibleIds.add(decodeURIComponent(joined));
+        possibleIds.add(decodeURIComponent(id));
       } catch {
-        // 不是有效的 URL 编码，仍按原始路径核验。
+        // 旧 ID 中可能含原始百分号。
       }
+    };
+    addId(parts.slice(start, -1).join('/'));
+    for (let i = Math.max(start + 1, parts.length - 3); i < parts.length - 1; i++) {
+      addId(parts.slice(i, -1).join('/'));
     }
     return [
       {

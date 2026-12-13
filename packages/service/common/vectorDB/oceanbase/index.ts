@@ -224,7 +224,12 @@ export class ObVectorCtrl implements VectorControllerType {
     results: await getOceanBaseFullTextAdapter(this.controllerType).search(props)
   });
   listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
-    if ('ids' in query) assertNumericVectorIds(query.ids);
+    if ('ids' in query) {
+      const owners = await getOceanBaseFullTextAdapter(this.controllerType).findVectorOwners(
+        query.ids
+      );
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
     const [rows] = await this.obClient.query<
       (RowDataPacket & {
         vector_id: string;
@@ -234,8 +239,8 @@ export class ObVectorCtrl implements VectorControllerType {
       })[]
     >(
       `SELECT CAST(id AS CHAR) AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
-       WHERE ${'ids' in query ? `id IN (${query.ids.map(() => 'CAST(? AS SIGNED)').join(',')})` : 'id > CAST(? AS SIGNED) AND createtime <= FROM_UNIXTIME(? / 1000) ORDER BY id LIMIT ?'}`,
-      'ids' in query ? query.ids : [query.after ?? '0', query.before.getTime(), query.limit]
+       WHERE id > CAST(? AS SIGNED) AND createtime <= FROM_UNIXTIME(? / 1000) ORDER BY id LIMIT ?`,
+      [query.after ?? '0', query.before.getTime(), query.limit]
     );
     return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
       id: vector_id,

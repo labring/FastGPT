@@ -23,14 +23,18 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
     const ctrl = new ObVectorCtrl({ type });
     const id = '9007199254740993';
     const before = new Date();
-    query.mockResolvedValue([
-      [{ vector_id: id, team_id: 't', dataset_id: 'd', collection_id: 'c' }]
+    query.mockResolvedValueOnce([[{ id, teamId: 't', datasetId: 'd', collectionId: 'c' }]]);
+    const nextId = '9007199254740994';
+    query.mockResolvedValueOnce([
+      [{ vector_id: nextId, team_id: 't', dataset_id: 'd', collection_id: 'c' }]
     ]);
     expect(await ctrl.listVectorRows({ ids: [id] })).toEqual([
       { id, teamId: 't', datasetId: 'd', collectionId: 'c' }
     ]);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('CAST(? AS SIGNED)'), [id]);
-    await ctrl.listVectorRows({ after: id, before, limit: 4 });
+    expect(await ctrl.listVectorRows({ after: id, before, limit: 4 })).toEqual([
+      { id: nextId, teamId: 't', datasetId: 'd', collectionId: 'c' }
+    ]);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY id LIMIT ?'), [
       id,
       before.getTime(),

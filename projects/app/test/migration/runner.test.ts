@@ -118,6 +118,10 @@ describe('system migration runner', () => {
         { repos: [SystemMigrationStateRepoToken] }
       );
       expect(await context.getCheckpoint(cursor)).toEqual({ cursor: 1 });
+      // 模拟 Mongo 提交成功但提交回调未执行，缓存仍是旧值。
+      await stateRepo.saveCheckpoint({ migrationId, runId, checkpoint: { cursor: 2 } });
+      expect(await context.getCheckpoint(cursor)).toEqual({ cursor: 1 });
+      expect(await context.getCheckpoint(cursor, { refresh: true })).toEqual({ cursor: 2 });
     });
     const runner = createSystemMigrationRunner({ migrations: [migration], logger });
     try {
@@ -126,7 +130,7 @@ describe('system migration runner', () => {
       expect(attempts).toBe(2);
       expect(await findState(migration.id)).toMatchObject({
         status: SystemMigrationStatusEnum.succeeded,
-        checkpoint: { cursor: 1 }
+        checkpoint: { cursor: 2 }
       });
     } finally {
       runner.stop();

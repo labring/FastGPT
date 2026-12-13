@@ -40,7 +40,7 @@ export type SystemMigrationContext = {
   /** lease 丢失或 runner 停止时触发，长任务应主动响应。 */
   signal: AbortSignal;
   /** 使用调用方提供的 Zod schema 校验持久化 checkpoint。 */
-  getCheckpoint: <T>(schema: ZodType<T>) => Promise<T | undefined>;
+  getCheckpoint: <T>(schema: ZodType<T>, options?: { refresh?: boolean }) => Promise<T | undefined>;
   /** 读取上次失败留下的坏数据，重试时优先处理。 */
   getFailedRecords: () => Promise<SystemMigrationFailedRecord[]>;
   /** 按批替换完整错误快照；必须在推进对应 checkpoint 前调用。 */

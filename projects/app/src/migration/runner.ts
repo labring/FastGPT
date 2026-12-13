@@ -295,8 +295,21 @@ export const createSystemMigrationRunner = ({
       migrationId: migration.id,
       runId,
       signal: abortController.signal,
-      getCheckpoint: async (schema) =>
-        currentCheckpoint === undefined ? undefined : schema.parse(currentCheckpoint),
+      getCheckpoint: async (schema, options) => {
+        // 提交结果未知时 afterCommit 未必执行，仅在调用方要求核实时从主库重读。
+        if (options?.refresh) {
+          const [persisted] = await store.getStates([migration.id]);
+          if (
+            persisted?.runId !== runId ||
+            persisted.status !== SystemMigrationStatusEnum.running
+          ) {
+            loseLease('System migration checkpoint belongs to another run');
+            throw new SystemMigrationLeaseLostError();
+          }
+          currentCheckpoint = persisted.checkpoint;
+        }
+        return currentCheckpoint === undefined ? undefined : schema.parse(currentCheckpoint);
+      },
       getFailedRecords: () => store.getFailedRecords(migration.id),
       reportFailedRecords: async (input) => {
         const failedRecords = parseFailedRecordSnapshot(input);

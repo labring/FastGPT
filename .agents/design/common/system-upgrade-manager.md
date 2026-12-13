@@ -415,7 +415,7 @@ type SystemMigrationContext = {
   runId: string;
   signal: AbortSignal;
 
-  getCheckpoint: <T>(schema: ZodType<T>) => Promise<T | undefined>;
+  getCheckpoint: <T>(schema: ZodType<T>, options?: { refresh?: boolean }) => Promise<T | undefined>;
   getFailedRecords: () => Promise<MigrationFailedRecord[]>;
   reportFailedRecords: (failedRecords: MigrationFailedRecord[]) => Promise<void>;
   saveCheckpoint: (checkpoint: Record<string, unknown>, tx?: DbSession) => Promise<void>;
@@ -436,7 +436,7 @@ type SystemMigrationContext = {
 - `reportProgress` 使用 `{ key, status, params?, current?, total? }` 按阶段 key 更新，只允许脚本上报 `running` 或 `succeeded`；失败状态由 Runner 统一写入；
 - 注册表必须先声明全部 `progressSteps`。列表接口据此补齐尚未上报的 `pending` 阶段，并把 Mongo 中的阶段状态、错误和异常数据数量合并返回；
 - `progress.params` 只允许有限数量的标量，限制 key/value 长度和整体 BSON 大小；
-- `getCheckpoint` 要求调用方提供 Zod schema，数据库中的异常 checkpoint 作为内部错误处理；
+- `getCheckpoint` 要求调用方提供 Zod schema，数据库中的异常 checkpoint 作为内部错误处理。事务提交回执丢失时可用 `refresh: true` 从主库核对当前 runId 的已提交断点，避免依赖未执行的提交回调；
 - `getFailedRecords` 供任务按需读取上次明确失败留下的坏数据；脚本在继续 checkpoint 后的新数据前，应先重试这些已被跳过的记录；
 - `reportFailedRecords` 供任务使用，按批替换当前完整未解决错误快照。状态更新时间和错误明细在同一事务中完成，并受 runId fencing 保护；
 - `saveCheckpoint` 在每个幂等批次完成且对应错误快照成功上报后调用。错误快照先于 checkpoint，保证两次调用之间退出时只会重放该批，不会永久跳过坏数据；

@@ -4,7 +4,7 @@ import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 
 const count = z.number().int().nonnegative();
-const checkpointSchema = z.object({
+export const checkpointSchema = z.object({
   storeKey: z.string().min(1),
   before: count,
   endId: ObjectIdSchema.nullable(),
@@ -68,15 +68,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   await context.reportProgress({ key: 'vectors', status: running, current: state.vectors });
   while (!state.vectorsDone) {
     await context.assertActive();
-    const batch = await service.scanVectors(context, state);
-    if (batch) {
-      state.vectors += batch.scanned;
-      state.after = batch.after;
-      state.retired += batch.retired;
-      state.protectedCount += batch.protectedCount;
-    } else state.vectorsDone = true;
-    await context.assertActive();
-    await context.saveCheckpoint({ ...state });
+    state = await service.scanVectors(context, state);
     await context.reportProgress({ key: 'vectors', status: running, current: state.vectors });
   }
   await context.reportProgress({ key: 'vectors', status: succeeded, current: state.vectors });

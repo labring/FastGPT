@@ -1,3 +1,4 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
@@ -16,7 +17,11 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { listVectorRows } from '@fastgpt/service/common/vectorDB/controller';
 import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
-import { assertNumericVectorIds, type VectorRow } from '@fastgpt/service/common/vectorDB/type';
+import {
+  assertNumericVectorIds,
+  VectorInsertOutcomeUnknownError,
+  type VectorRow
+} from '@fastgpt/service/common/vectorDB/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
@@ -27,7 +32,7 @@ import {
 import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
-import type { DatasetStorageCheckpoint } from './index';
+import { checkpointSchema, type DatasetStorageCheckpoint } from './index';
 
 const chunks = () => connectionMongo.connection.collection('dataset_datas');
 const datasets = () => connectionMongo.connection.collection('datasets');
@@ -71,12 +76,17 @@ const validVectorId = (id: string) => {
  * 不进入训练轮次，不写用量，也不改变现有索引、编辑时间、训练状态或词表版本。
  * 外部调用在事务外执行。提交时索引快照必须仍然一致，未发布的新向量由写入登记兜底回收。
  */
-async function repairMissingVectors(
-  context: SystemMigrationContext,
-  chunk: Chunk,
-  missing: string[],
-  checkpoint: DatasetStorageCheckpoint
-) {
+async function repairMissingVectors({
+  context,
+  chunk,
+  missing,
+  checkpoint
+}: {
+  context: SystemMigrationContext;
+  chunk: Chunk;
+  missing: string[];
+  checkpoint: DatasetStorageCheckpoint;
+}) {
   const { teamId, datasetId, collectionId } = scopeOf(chunk, getVectorStoreKey());
   const scope = { teamId, datasetId, collectionId };
   const owner = {
@@ -186,7 +196,22 @@ async function repairMissingVectors(
       return true;
     },
     { dialect: 'mongo' }
-  );
+  ).catch(async (error) => {
+    if (!isDbTransactionOutcomeUnknownError(error)) throw error;
+    // 事务已经提交但回执丢失时，必须同时命中本次写入的新 ID 和同一断点。
+    const persisted = await context
+      .getCheckpoint(checkpointSchema, { refresh: true })
+      .catch(() => undefined);
+    if (
+      persisted?.lastId === checkpoint.lastId &&
+      persisted?.repaired === checkpoint.repaired &&
+      (await chunks()
+        .findOne({ _id: chunk._id, ...owner, ...updates }, { ...primary, projection: { _id: 1 } })
+        .catch(() => null))
+    )
+      return true;
+    throw error;
+  });
 }
 
 export async function scanChunks(context: SystemMigrationContext, state: DatasetStorageCheckpoint) {
@@ -283,19 +308,30 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     // 只计入已处理范围的匹配证据，避免中途接管时依赖尚未扫描的分块。
     next.matched = state.matched + matched.size;
     if (!missing.length) continue;
-    const done = await repairMissingVectors(context, row, missing, {
-      ...next,
-      repaired: next.repaired + 1
-    }).catch(() => {
+    const done = await repairMissingVectors({
+      context,
+      chunk: row,
+      missing,
+      checkpoint: { ...next, repaired: next.repaired + 1 }
+    }).catch((error) => {
       context.signal.throwIfAborted();
+      const uncertain =
+        error instanceof VectorInsertOutcomeUnknownError ||
+        isDbTransactionOutcomeUnknownError(error);
       // 模型错误可能包含索引正文或凭证，管理端只暴露定位所需的分块 ID。
       return context.fail({
-        message: 'Failed to restore missing vectors',
+        message: uncertain
+          ? 'Vector repair outcome unknown. Verify the stored references before retrying.'
+          : 'Failed to restore missing vectors',
         failedRecords: [
           {
             stageKey: 'chunks',
             data: { chunkId: String(row._id) },
-            reason: { message: 'Check embedding model and vector storage before retrying' }
+            reason: {
+              message: uncertain
+                ? 'Write outcome unknown. Check vector registration and chunk references.'
+                : 'Check embedding model and vector storage before retrying'
+            }
           }
         ]
       });
@@ -309,15 +345,20 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
   return next;
 }
 
-type VectorState = { storeKey: string; before: number; after: string | null; matched: number };
-
-export async function scanVectors(context: SystemMigrationContext, state: VectorState) {
+export async function scanVectors(
+  context: SystemMigrationContext,
+  state: DatasetStorageCheckpoint
+) {
   const rows = await listVectorRows({
     before: new Date(state.before),
     after: state.after ?? undefined,
     limit
   });
-  if (!rows.length) return;
+  if (!rows.length) {
+    const done = { ...state, vectorsDone: true };
+    await context.saveCheckpoint(done);
+    return done;
+  }
   const groups = new Map<string, { scope: VectorScope; ids: string[] }>();
   let after = state.after;
   for (const row of rows) {
@@ -351,6 +392,7 @@ export async function scanVectors(context: SystemMigrationContext, state: Vector
 
   const tasks = injectRepo(VectorTaskRepoToken);
   const data = injectRepo(DatasetDataRepoToken);
+  const registrations: { scope: VectorScope; vectorIds: string[] }[] = [];
   let retired = 0;
   let protectedCount = 0;
   for (const { scope, ids: pageIds } of groups.values()) {
@@ -365,7 +407,7 @@ export async function scanVectors(context: SystemMigrationContext, state: Vector
     const live = new Set(await data.listReferencedVectorIds({ ...scope, vectorIds: ids }));
     const orphans = ids.filter((id) => !live.has(id));
     if (!orphans.length) continue;
-    // 上次事务提交后可能尚未来得及保存断点，已登记的行由原任务消费。
+    // 已有删除登记由原任务消费，避免重复投递。
     const pending = await connectionMongo.connection
       .collection('vector_tasks')
       .find(
@@ -375,17 +417,42 @@ export async function scanVectors(context: SystemMigrationContext, state: Vector
       .toArray();
     const registered = new Set(pending.flatMap((task) => task.vectorIds));
     const vectorIds = orphans.filter((id) => !registered.has(id));
-    if (vectorIds.length) {
-      await context.assertActive();
-      await runInTransaction(
-        async (tx) => {
-          const created = await tasks.publish({ scope, vectorIds, tx });
-          if (created.length !== 1) throw new Error('Vector deletion was not registered');
-        },
-        { dialect: 'mongo' }
-      );
-    }
+    if (vectorIds.length) registrations.push({ scope, vectorIds });
     retired += orphans.length;
   }
-  return { after, scanned: rows.length, retired, protectedCount };
+  const next = {
+    ...state,
+    after,
+    vectors: state.vectors + rows.length,
+    retired: state.retired + retired,
+    protectedCount: state.protectedCount + protectedCount
+  };
+  await context.assertActive();
+  if (!registrations.length) {
+    await context.saveCheckpoint(next);
+    return next;
+  }
+  // 物理读取与归属复核均在事务外。单页最多 500 条，任务对消费者可见时游标和计数必须已提交。
+  await runInTransaction(
+    async (tx) => {
+      for (const registration of registrations) {
+        context.signal.throwIfAborted();
+        const created = await tasks.publish({ ...registration, tx });
+        if (created.length !== 1) throw new Error('Vector deletion was not registered');
+      }
+      await context.saveCheckpoint(next, tx);
+    },
+    { dialect: 'mongo' }
+  ).catch(async (error) => {
+    if (!isDbTransactionOutcomeUnknownError(error)) throw error;
+    const persisted = await context
+      .getCheckpoint(checkpointSchema, { refresh: true })
+      .catch(() => undefined);
+    context.signal.throwIfAborted();
+    if (persisted?.after !== next.after || persisted?.retired !== next.retired)
+      throw new Error(
+        'Vector deletion registration outcome unknown. Verify the checkpoint before retrying.'
+      );
+  });
+  return next;
 }

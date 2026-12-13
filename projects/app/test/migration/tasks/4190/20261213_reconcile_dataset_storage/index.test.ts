@@ -5,6 +5,8 @@ import {
   SystemMigrationResultDataSchema,
   type SystemMigrationFailedRecord
 } from '@fastgpt/global/migration/schema';
+import * as transaction from '@fastgpt/dal/db/transaction';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as vectors from '@fastgpt/service/common/vectorDB/controller';
@@ -64,9 +66,14 @@ function createContext() {
     reportFailedRecords: async (records) => {
       failed = structuredClone(records);
     },
-    saveCheckpoint: vi.fn(async (value) => {
-      checkpoint = structuredClone(value);
-    }),
+    saveCheckpoint: async (value, tx) => {
+      const snapshot = structuredClone(value);
+      const commit = () => {
+        checkpoint = snapshot;
+      };
+      if (tx) tx.afterCommit(commit);
+      else commit();
+    },
     reportProgress: vi.fn(async (value) => {
       SystemMigrationProgressInputSchema.parse(value);
     }),
@@ -414,6 +421,58 @@ describe('dataset storage migration', () => {
     }
   });
 
+  it('reports lost vector receipts as uncertain without exposing inputs or replaying the insert', async () => {
+    const { context } = createContext();
+    const doc = { _id: oid(), ...scope, indexes: [index('2')] };
+    await chunks().insertOne(doc);
+    mockVectorInsert.mockRejectedValueOnce(new Error('private index text'));
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow('outcome unknown');
+    expect(await chunks().findOne({ _id: doc._id })).toMatchObject(doc);
+    expect(mockVectorInsert).toHaveBeenCalledOnce();
+    expect(await tasks().countDocuments({ type: 'writing' })).toBe(1);
+    const failed = await context.getFailedRecords();
+    expect(failed[0]?.reason.message).toContain('unknown');
+    expect(JSON.stringify(failed)).not.toContain('private');
+  });
+
+  it.each([true, false])(
+    'verifies the persisted checkpoint and new references on an ambiguous Mongo commit (committed=%s)',
+    async (committed) => {
+      const { context } = createContext();
+      const doc = { _id: oid(), ...scope, indexes: [index('2')] };
+      await chunks().insertOne(doc);
+      const original = transaction.runInTransaction;
+      vi.spyOn(transaction, 'runInTransaction').mockImplementationOnce(async (action, options) => {
+        if (committed) await original(action, options);
+        throw new DbTransactionOutcomeUnknownError(new Error('private index text'));
+      });
+      if (committed) {
+        expect(await reconcileDatasetStorage(context)).toMatchObject({ repaired: 1 });
+        expect(await context.getFailedRecords()).toEqual([]);
+      } else {
+        await expect(reconcileDatasetStorage(context)).rejects.toThrow('outcome unknown');
+        expect(await tasks().countDocuments({ type: 'writing' })).toBe(1);
+      }
+      expect((await chunks().findOne({ _id: doc._id }))?.indexes).toEqual([
+        index(committed ? '100' : '2')
+      ]);
+      expect(mockVectorInsert).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('recovers an acknowledged deletion page after losing the commit response', async () => {
+    const { context } = createContext();
+    await chunks().insertOne({ ...scope, indexes: [index('1')] });
+    rows.push(physical('9'));
+    const original = transaction.runInTransaction;
+    vi.spyOn(transaction, 'runInTransaction').mockImplementationOnce(async (action, options) => {
+      await original(action, options);
+      throw new DbTransactionOutcomeUnknownError();
+    });
+    expect(await reconcileDatasetStorage(context)).toMatchObject({ retired: 1, vectors: 2 });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(1);
+  });
+
   it('does not advance or register deletes after lease loss and does not duplicate committed work on resume', async () => {
     const { context, controller, state } = createContext();
     await chunks().insertOne({ ...scope, indexes: [index('1')] });
@@ -440,8 +499,23 @@ describe('dataset storage migration', () => {
         }
       })
     ).rejects.toThrow('crash');
-    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(1);
-    expect(await reconcileDatasetStorage(resume)).toMatchObject({ retired: 1 });
-    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(1);
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+    expect(state()?.after).toBeNull();
+    await expect(
+      reconcileDatasetStorage({
+        ...resume,
+        reportProgress: async (step) => {
+          if (step.key === 'vectors' && step.current === 2) {
+            await processVectorTasks();
+            rows = rows.filter((row) => row.id !== '9');
+            throw new Error('stopped after consumption');
+          }
+        }
+      })
+    ).rejects.toThrow('stopped after consumption');
+    expect(mockVectorDelete).toHaveBeenCalledOnce();
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+    expect(await reconcileDatasetStorage(resume)).toMatchObject({ vectors: 2, retired: 1 });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
   });
 });
