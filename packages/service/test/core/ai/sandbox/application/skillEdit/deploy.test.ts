@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SandboxApiException } from '@alibaba-group/opensandbox';
 import type {
   AgentSkillsVersionDTO,
   AgentSkillsVersionRepository
@@ -18,6 +19,7 @@ const sandboxRepoOverrides = vi.hoisted(
 
 const mocks = vi.hoisted(() => ({
   getRunningSkillEditSandbox: vi.fn(),
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   runInTransaction: vi.fn(),
   packageAndUploadSkillTarZstInSandbox: vi.fn(),
   removeSkillPackageTTL: vi.fn(),
@@ -25,6 +27,14 @@ const mocks = vi.hoisted(() => ({
   updateCurrentVersion: vi.fn(),
   withSandboxLease: vi.fn()
 }));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
@@ -89,6 +99,8 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { ConnectionError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { markSandboxErrorRecorded } from '@fastgpt/service/core/ai/sandbox/observability/events';
 import { saveDeploySkillFromSandbox } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/deploy';
 
 const createMockVersionResult = (
@@ -275,5 +287,47 @@ describe('saveDeploySkillFromSandbox', () => {
     expect(packageErr).toBeInstanceOf(Error);
     expect(packageErr).not.toBeInstanceOf(UserError);
     expect(packageErr.message).toBe(SkillErrEnum.deployFailed);
+  });
+
+  it('skips duplicate error logs when already recorded and sanitizes SandboxApiException rawBody otherwise', async () => {
+    const recordedErr = new ConnectionError('package failed', {
+      cause: new SandboxApiException({
+        message: 'upstream failed',
+        statusCode: 504,
+        rawBody: 'RECORDED_RAW_BODY_SECRET',
+        error: { code: 'KUBERNETES::POD_READY_TIMEOUT', message: 'Pod ready timeout' }
+      })
+    });
+    markSandboxErrorRecorded(recordedErr);
+    mocks.packageAndUploadSkillTarZstInSandbox.mockRejectedValueOnce(recordedErr);
+
+    await expect(
+      saveDeploySkillFromSandbox({ skillId: 'skill-1', teamId: 'team-1', tmbId: 'tmb-1' })
+    ).rejects.toThrow(SkillErrEnum.deployFailed);
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+
+    const unrecordedErr = new ConnectionError('package failed', {
+      cause: new SandboxApiException({
+        message: 'upstream failed',
+        statusCode: 502,
+        rawBody: 'UNRECORDED_RAW_BODY_SECRET',
+        error: { code: 'UPSTREAM::BAD_GATEWAY', message: 'Bad Gateway' }
+      })
+    });
+    mocks.packageAndUploadSkillTarZstInSandbox.mockRejectedValueOnce(unrecordedErr);
+
+    await expect(
+      saveDeploySkillFromSandbox({ skillId: 'skill-1', teamId: 'team-1', tmbId: 'tmb-1' })
+    ).rejects.toThrow(SkillErrEnum.deployFailed);
+
+    expect(mocks.logger.error).toHaveBeenCalledTimes(1);
+    const [message, payload] = mocks.logger.error.mock.calls[0] as [
+      string,
+      Record<string, unknown>
+    ];
+    expect(message).toBe('[Sandbox] Failed to package skill for deploy');
+    expect(typeof payload.error).toBe('string');
+    expect(payload.error).toContain('[502 UPSTREAM::BAD_GATEWAY] Bad Gateway');
+    expect(JSON.stringify(payload)).not.toContain('UNRECORDED_RAW_BODY_SECRET');
   });
 });

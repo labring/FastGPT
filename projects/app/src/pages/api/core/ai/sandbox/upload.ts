@@ -68,9 +68,9 @@ async function handler(
 
   const providerPath = sandbox.resolveRuntimePath(path, { allowAbsolutePath: true });
   await sandbox.runWithRecovery(async () => {
-    await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox);
-    await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]).catch(
-      rethrowSandboxDiskQuotaExceededError
+    await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox, sandbox.getEventContext());
+    await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]).catch((error) =>
+      rethrowSandboxDiskQuotaExceededError(error, sandbox.getEventContext())
     );
   });
 
@@ -88,7 +88,8 @@ async function handler(
     ]);
     if (!writeResult || writeResult.error) {
       rethrowSandboxDiskQuotaExceededError(
-        writeResult?.error ?? new Error('Sandbox did not return a file write result')
+        writeResult?.error ?? new Error('Sandbox did not return a file write result'),
+        sandbox.getEventContext()
       );
     }
 

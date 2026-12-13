@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
+import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   CommandExecutionError,
@@ -148,7 +150,7 @@ describe('SandboxClient', () => {
       mocks.ensure.mockResolvedValueOnce(runtime).mockResolvedValueOnce(recovered);
       return { client, recovered };
     };
-    const warnMsg = 'Sandbox command execution outcome is unknown after transient error';
+    const warnMsg = 'Sandbox runtime failed';
     for (const [cmd, started, stage, reason] of [
       ['echo side-effect >> log.txt', false, 'pre_init', '5s'],
       ['rm -rf secret-dir', true, 'post_init', 'fetch failed']
@@ -160,12 +162,16 @@ describe('SandboxClient', () => {
       const res = await client.exec(cmd, { timeout: 20 });
       expect(res).toMatchObject({ exitCode: -1, stderr: expect.stringContaining(`(${reason})`) });
       expect(res.stderr).not.toContain(cmd);
-      expect(mocks.log.warn).toHaveBeenCalledWith(warnMsg, {
-        sandboxId: query.sandboxId,
-        code: 'OUTCOME_UNKNOWN',
-        stage,
-        reason
-      });
+      expect(mocks.log.warn).toHaveBeenCalledWith(
+        warnMsg,
+        expect.objectContaining({
+          operation: 'runtime',
+          sandboxId: query.sandboxId,
+          code: 'OUTCOME_UNKNOWN',
+          stage,
+          reason
+        })
+      );
       expect(JSON.stringify(mocks.log.warn.mock.calls)).not.toContain(cmd);
       expect(mocks.disconnectSandbox.mock.calls.length > 0).toBe(!started);
       expect(recovered.opensandbox.execute).not.toHaveBeenCalled();
@@ -229,14 +235,24 @@ describe('SandboxClient', () => {
       exitCode: -1,
       stderr: 'Failed to execute sandbox: fetch failed'
     });
-    expect(mocks.log.error).toHaveBeenCalledWith('Failed to execute sandbox', {
-      sandboxId: query.sandboxId,
-      code: 'COMMAND_FAILED',
-      stage: 'post_init',
-      reason: 'fetch failed'
-    });
+    expect(mocks.log.error).toHaveBeenCalledWith(
+      'Sandbox runtime failed',
+      expect.objectContaining({
+        operation: 'runtime',
+        sandboxId: query.sandboxId,
+        code: 'COMMAND_FAILED',
+        stage: 'post_init',
+        reason: 'fetch failed'
+      })
+    );
     expect(JSON.stringify(mocks.log.error.mock.calls)).not.toContain('rm -rf build');
     expect(mocks.disconnectSandbox).not.toHaveBeenCalled();
+
+    mocks.log.error.mockClear();
+    mocks.ensure.mockRejectedValueOnce(new UserError(SandboxErrEnum.agentSandboxInitializing));
+    const userErrRes = await startedClient.exec('echo blocked');
+    expect(userErrRes.exitCode).toBe(-1);
+    expect(mocks.log.error).not.toHaveBeenCalled();
   });
 
   it('retries failed directory creation on the next command', async () => {
@@ -268,14 +284,14 @@ describe('SandboxClient', () => {
   });
   it('skips opensandbox.execute when signal aborts while prepareWorkDirectory is pending', async () => {
     const client = await getSandboxClient(query);
-    const dirDeferred = Promise.withResolvers<void>();
+    const dirDeferred = Promise.withResolvers<undefined>();
     runtime.opensandbox.createDirectories.mockReturnValueOnce(dirDeferred.promise);
     const controller = new AbortController();
 
     const execPromise = client.exec('echo late', { signal: controller.signal });
     await vi.waitFor(() => expect(runtime.opensandbox.createDirectories).toHaveBeenCalledTimes(1));
     controller.abort();
-    dirDeferred.resolve();
+    dirDeferred.resolve(undefined);
 
     await expect(execPromise).resolves.toEqual({
       stdout: '',
@@ -303,7 +319,7 @@ describe('SandboxClient', () => {
     mocks.ensure.mockResolvedValueOnce(runtime).mockResolvedValueOnce(recovered);
 
     const retried = await client.runWithRecovery(async () => {
-      if (client.opensandbox === runtime.opensandbox) {
+      if (Object.is(client.opensandbox, runtime.opensandbox)) {
         throw new Error('Workflow Builder document is missing', {
           cause: new SandboxNotFoundError('gone')
         });
@@ -321,7 +337,7 @@ describe('SandboxClient', () => {
     const recovered2 = makeRuntime();
     mocks.ensure.mockResolvedValueOnce(runtime).mockResolvedValueOnce(recovered2);
     const container404Retried = await container404Client.runWithRecovery(async () => {
-      if (container404Client.opensandbox === runtime.opensandbox) {
+      if (Object.is(container404Client.opensandbox, runtime.opensandbox)) {
         throw new SandboxApiException({
           message: 'sandbox missing',
           statusCode: 404,

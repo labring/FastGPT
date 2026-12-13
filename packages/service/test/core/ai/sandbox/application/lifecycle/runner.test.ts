@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SandboxApiException } from '@alibaba-group/opensandbox';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
@@ -385,6 +386,38 @@ describe('runSandboxLifecycleOperation', () => {
         })
       })
     ).rejects.toThrow('original failure');
+  });
+
+  it('persists sanitized cause chain diagnostics into operation.error without leaking rawBody', async () => {
+    const resource = await create();
+    const apiErr = new SandboxApiException({
+      message: 'Gateway Timeout',
+      statusCode: 504,
+      rawBody: '{"secret":"raw-body-must-not-persist"}',
+      error: {
+        code: 'KUBERNETES::POD_READY_TIMEOUT',
+        message: 'Pod did not become ready within 120s'
+      }
+    });
+    const wrapped = new ConnectionError('Failed to create sandbox', { cause: apiErr });
+
+    await expect(
+      runSandboxLifecycleOperation({
+        resource,
+        lease,
+        definition: definition(async ({ observeStage }) => {
+          await observeStage('provider_ensure', async () => {
+            throw wrapped;
+          });
+        })
+      })
+    ).rejects.toBe(wrapped);
+
+    const persisted = await read();
+    expect(persisted?.operation?.error).toContain('Failed to create sandbox');
+    expect(persisted?.operation?.error).toContain('[504 KUBERNETES::POD_READY_TIMEOUT]');
+    expect(persisted?.operation?.error).toContain('Pod did not become ready within 120s');
+    expect(persisted?.operation?.error).not.toContain('raw-body-must-not-persist');
   });
 });
 

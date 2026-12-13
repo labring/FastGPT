@@ -11,19 +11,31 @@ import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { SimpleLRUCache } from '../../../../../common/cache/simpleLru';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { getAgentSandboxStorageSizeGi, isAgentSandboxDynamicPvcResizeEnabled } from '../../config';
+import {
+  getAgentSandboxOpenSandboxConfig,
+  getAgentSandboxStorageSizeGi,
+  isAgentSandboxDynamicPvcResizeEnabled
+} from '../../config';
 import { SANDBOX_PVC_RESIZE_INITIAL_GI } from '../../constants';
 import {
   isConfirmedSandboxUnavailableError,
   isSandboxDiskFullError
 } from '../../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
-import { inspectSessionVolume, resizeSessionVolume } from '../../infrastructure/volume/service';
+import {
+  inspectSessionVolume,
+  parseSandboxIdFromVolumeClaimName,
+  resizeSessionVolume
+} from '../../infrastructure/volume/service';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import { recordSandboxPvcResizeFailed } from '../../observability/events';
 import { withTimeoutSignal } from '../../utils';
 import { getSandboxFilesystemUsage, type IdeAgentEndpointClient } from '../ideAgent';
 
 /** 动态 PVC 扩容与管理后台探针共用的最小沙盒探测客户端契约。 */
 export type SandboxDiskProbeClient = IdeAgentEndpointClient & {
+  /** 逻辑沙盒 ID（优先取 `OpenSandboxClient.sandboxId`，缺省时从 `claimName` 反解）。 */
+  sandboxId?: string;
   workspaceClaimName?: string;
   sourceType?: ChatSourceTypeEnum;
   patchMetadata?: OpenSandboxClient['patchMetadata'];
@@ -61,6 +73,19 @@ const claimSkipCache = new SimpleLRUCache<string, ClaimSkipEntry>(512, CLAIM_SKI
 const inFlightNudges = new Set<string>();
 
 const posBytes = (v?: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+const resolveLogicalSandboxId = (
+  sandbox: Pick<SandboxDiskProbeClient, 'sandboxId'>,
+  claimName: string
+): string | undefined => {
+  const direct = sandbox.sandboxId?.trim();
+  if (direct) return direct;
+  try {
+    const { volumeNamePrefix } = getAgentSandboxOpenSandboxConfig();
+    return parseSandboxIdFromVolumeClaimName({ claimName, volumeNamePrefix });
+  } catch {
+    return undefined;
+  }
+};
 const calcDeficitBytes = (incoming: number, avail: number) =>
   Math.ceil(Math.max(0, incoming + MIN_AVAILABLE_BYTES - avail) * FS_OVERHEAD_MULTIPLIER);
 const hasExpanded = (params: {
@@ -179,11 +204,12 @@ export async function waitForFilesystemExpansion(params: {
   });
 
   const launchPodNudge = (): boolean => {
-    const sandboxId = sandbox.id;
-    if (!sandbox.patchMetadata || (sandboxId && inFlightNudges.has(sandboxId))) return false;
+    const logicalSandboxId = resolveLogicalSandboxId(sandbox, claimName);
+    const nudgeKey = logicalSandboxId ?? sandbox.id;
+    if (!sandbox.patchMetadata || (nudgeKey && inFlightNudges.has(nudgeKey))) return false;
     // 每次写入不同的合法 K8s 标签值，确保触发 apiserver watch UPDATE 与 kubelet podsDifferSemantically。
     const labelValue = `${targetGi}gi-${Date.now()}-${randomBytes(2).toString('hex')}`;
-    if (sandboxId) inFlightNudges.add(sandboxId);
+    if (nudgeKey) inFlightNudges.add(nudgeKey);
     // SDK `patchMetadata` 不支持 `AbortSignal`，脱离主轮询链异步执行，避免阻塞 `statvfs` 或调用方取消。
     void Promise.resolve()
       .then(() => sandbox.patchMetadata?.({ [POD_NUDGE_LABEL_KEY]: labelValue }))
@@ -195,15 +221,16 @@ export async function waitForFilesystemExpansion(params: {
         (error: unknown) => {
           lastNudgeError = error;
           logger.warn('[Sandbox PvcResize] Best-effort Pod metadata nudge failed', {
-            sandboxId,
+            sandboxId: logicalSandboxId,
+            instanceId: sandbox.id,
             claimName,
             targetStorageSize: `${targetGi}Gi`,
-            error
+            error: extractSandboxErrorDiagnostic(error, { stage: 'pvc_resize' }).message
           });
         }
       )
       .finally(() => {
-        if (sandboxId) inFlightNudges.delete(sandboxId);
+        if (nudgeKey) inFlightNudges.delete(nudgeKey);
       });
     return true;
   };
@@ -274,6 +301,8 @@ export async function probeAndExpandSandboxPvc(params: {
   claimName: string;
   sourceType?: ChatSourceTypeEnum;
   context: ResizeContext;
+  /** 后台 `worker` 路径下标识当前是否为 BullMQ 最终尝试；仅在最终尝试仍失败时上报 `pvc_resize` 硬错误。 */
+  isFinalAttempt?: boolean;
   incomingBytes?: number;
   mode?: 'threshold' | 'auto' | 'max';
   signal?: AbortSignal;
@@ -287,6 +316,8 @@ export async function probeAndExpandSandboxPvc(params: {
   const maxGi = getAgentSandboxStorageSizeGi(sourceType);
   const waitTimeoutMs =
     context === 'worker' ? BACKGROUND_WAIT_TIMEOUT_MS : BLOCKING_WAIT_TIMEOUT_MS;
+  const logicalSandboxId = resolveLogicalSandboxId(sandbox, claimName);
+  const startedAt = Date.now();
 
   let targetGi: number | undefined;
   try {
@@ -319,14 +350,20 @@ export async function probeAndExpandSandboxPvc(params: {
     const budgetSignal = withTimeoutSignal(signal, waitTimeoutMs);
     const isBudgetTimedOut = () => !signal?.aborted && budgetSignal.aborted;
     const logTimeout = (wait?: FilesystemExpansionWaitResult): false => {
-      logger.warn('[Sandbox PvcResize] Timed out waiting for PVC expansion', {
-        context,
-        sandboxId: sandbox.id,
+      recordSandboxPvcResizeFailed({
+        sandboxId: logicalSandboxId,
+        instanceId: sandbox.id,
         claimName,
-        targetStorageSize: `${targetGi}Gi`,
-        waitTimeoutMs,
-        sawFileSystemResizePending: wait?.sawFileSystemResizePending ?? false,
-        nudgeSucceeded: wait?.nudgeSucceeded ?? false
+        sourceType,
+        durationMs: Date.now() - startedAt,
+        message: `Timed out waiting for PVC expansion to ${targetGi}Gi after ${waitTimeoutMs}ms`,
+        extraLogFields: {
+          context,
+          targetStorageSize: `${targetGi}Gi`,
+          waitTimeoutMs,
+          sawFileSystemResizePending: wait?.sawFileSystemResizePending ?? false,
+          nudgeSucceeded: wait?.nudgeSucceeded ?? false
+        }
       });
       return false;
     };
@@ -380,7 +417,8 @@ export async function probeAndExpandSandboxPvc(params: {
     claimSkipCache.delete(claimName);
     logger.info('[Sandbox PvcResize] PVC online expansion became visible in container', {
       context,
-      sandboxId: sandbox.id,
+      sandboxId: logicalSandboxId,
+      instanceId: sandbox.id,
       claimName,
       beforeTotalBytes: before.totalBytes,
       afterTotalBytes: wait.totalBytes,
@@ -393,33 +431,49 @@ export async function probeAndExpandSandboxPvc(params: {
     if (signal?.aborted) {
       throw error;
     }
-    if (context === 'worker') {
-      if (isConfirmedSandboxUnavailableError(error)) {
-        logger.debug(
-          '[Sandbox PvcResize] Skipping resize check for unavailable sandbox container',
-          {
-            sandboxId: sandbox.id,
-            claimName
-          }
-        );
-        return false;
+    if (context === 'worker' && isConfirmedSandboxUnavailableError(error)) {
+      logger.debug('[Sandbox PvcResize] Skipping resize check for unavailable sandbox container', {
+        sandboxId: logicalSandboxId,
+        instanceId: sandbox.id,
+        claimName
+      });
+      return false;
+    }
+    // 仅前置 statvfs 探盘失败（尚未发起任何扩容请求）时不误报 `pvc_resize` 硬故障：
+    // worker 路径直接抛回 diskCheck 打 warn 并走 BullMQ 重试，enospc 路径打 warn 返回 false。
+    if (targetGi === undefined) {
+      if (context === 'worker') {
+        throw error;
       }
-      // 可重试的探盘/PATCH 瞬时错误交回 BullMQ 执行 fastRetryJobOptions 退避重试。
+      logger.warn('[Sandbox PvcResize] Failed to probe sandbox filesystem', {
+        context,
+        sandboxId: logicalSandboxId,
+        instanceId: sandbox.id,
+        claimName,
+        ...(incomingBytes > 0 ? { incomingBytes } : {}),
+        error: extractSandboxErrorDiagnostic(error).message
+      });
+      return false;
+    }
+    // 真正发起扩容后的失败：enospc 立即上报；worker 仅在 BullMQ 最终尝试仍失败时上报，避免中间重试击穿 P1 告警。
+    if (context === 'enospc' || (params.isFinalAttempt ?? true)) {
+      recordSandboxPvcResizeFailed({
+        error,
+        sandboxId: logicalSandboxId,
+        instanceId: sandbox.id,
+        claimName,
+        sourceType,
+        durationMs: Date.now() - startedAt,
+        extraLogFields: {
+          context,
+          targetStorageSize: `${targetGi}Gi`
+        }
+      });
+    }
+    if (context === 'worker') {
+      // 可重试的 PATCH 瞬时错误交回 BullMQ 执行 fastRetryJobOptions 退避重试。
       throw error;
     }
-    logger.warn(
-      targetGi === undefined
-        ? '[Sandbox PvcResize] Failed to probe sandbox filesystem'
-        : '[Sandbox PvcResize] Failed to expand PVC',
-      {
-        context,
-        sandboxId: sandbox.id,
-        claimName,
-        ...(targetGi !== undefined ? { targetStorageSize: `${targetGi}Gi` } : {}),
-        ...(targetGi === undefined && incomingBytes > 0 ? { incomingBytes } : {}),
-        error
-      }
-    );
     return false;
   }
 }

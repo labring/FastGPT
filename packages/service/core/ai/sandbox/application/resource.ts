@@ -46,6 +46,13 @@ import {
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../constants';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxLifecycleOperationFailed,
+  recordSandboxLifecycleRecoveryFailed,
+  recordSandboxOrphanReconciledEvent,
+  recordSandboxOrphanReconciliationFailed
+} from '../observability/events';
 import { withSandboxLease } from './lease';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from './lifecycle/error';
 import {
@@ -175,6 +182,7 @@ export async function stopSandboxResourceWithinLease(params: {
       {
         fromPhase: 'claimed',
         toPhase: 'providerStopped',
+        metricStage: 'provider_delete',
         run: async ({ resource: claimed, lease: stepLease }) => {
           const client = createOpenSandboxResourceClient({
             sandboxId: claimed.sandboxId,
@@ -230,27 +238,29 @@ export async function deleteSandboxResourceWithinLease({
     {
       fromPhase: 'claimed',
       toPhase: 'providerDeleted',
-      run: async ({ resource: claimed, lease: stepLease }) => {
+      run: async ({ resource: claimed, lease: stepLease, observeStage }) => {
         const hasPossibleContainer =
           Boolean(claimed.instanceId) ||
           claimed.operation?.previousStatus !== SandboxInstanceStatusEnum.archived;
         if (!hasPossibleContainer && !isAgentSandboxOpenSandboxConfigured()) {
           return;
         }
-        await deleteOpenSandboxContainer({
-          sandboxId: claimed.sandboxId,
-          instanceId: claimed.instanceId,
-          signal: stepLease.signal
-        });
+        await observeStage('provider_delete', () =>
+          deleteOpenSandboxContainer({
+            sandboxId: claimed.sandboxId,
+            instanceId: claimed.instanceId,
+            signal: stepLease.signal
+          })
+        );
       }
     },
     {
       fromPhase: 'providerDeleted',
       toPhase: 'volumeDeleted',
-      run: async ({ resource: claimed }) => {
+      run: async ({ resource: claimed, observeStage }) => {
         const claimName = getSessionVolumeClaimName(claimed.storage);
         if (claimName) {
-          await deleteSessionVolume(claimName);
+          await observeStage('volume_delete', () => deleteSessionVolume(claimName));
         }
       }
     }
@@ -372,10 +382,16 @@ export async function stopSandboxResources(resources: SandboxResourceRef[]): Pro
           });
           return;
         }
-        logger.error('Failed to stop sandbox', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleOperationFailed({
+            operation: 'stop',
+            error,
+            context: {
+              sandboxId: resource.sandboxId,
+              sourceId: resource.sourceId
+            }
+          });
+        }
       });
     },
     batchSize: getAgentSandboxLifecycleConcurrency()
@@ -414,10 +430,15 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
           });
           return;
         }
-        logger.error('Failed to retry stale deleting sandbox', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleRecoveryFailed({
+            error,
+            context: {
+              sandboxId: resource.sandboxId,
+              sourceId: resource.sourceId
+            }
+          });
+        }
       });
     },
     batchSize: getAgentSandboxLifecycleConcurrency()
@@ -527,9 +548,15 @@ async function reconcileOrphanSandboxContainers({
             },
             clientConfig
           );
+          recordSandboxOrphanReconciledEvent({
+            resource: 'container',
+            instanceId: item.id,
+            message: `Reconciled sessionless orphan OpenSandbox container ${item.id}`
+          });
         } catch (error) {
-          logger.warn('Failed to reconcile sessionless orphan OpenSandbox container', {
-            remoteSandboxId: item.id,
+          recordSandboxOrphanReconciliationFailed({
+            resource: 'container',
+            instanceId: item.id,
             error
           });
         }
@@ -555,18 +582,20 @@ async function reconcileOrphanSandboxContainers({
               },
               clientConfig
             );
-            logger.info('Reconciled orphan OpenSandbox container', {
+            recordSandboxOrphanReconciledEvent({
+              resource: 'container',
               sandboxId: targetSessionId,
-              remoteSandboxId: item.id,
-              status: latest?.status ?? 'missing'
+              instanceId: item.id,
+              message: `Reconciled orphan OpenSandbox container ${item.id} (status: ${latest?.status ?? 'missing'})`
             });
           }
         });
       } catch (error) {
         if (error instanceof RedisLeaseUnavailableError) return;
-        logger.warn('Failed to reconcile orphan OpenSandbox container', {
+        recordSandboxOrphanReconciliationFailed({
+          resource: 'container',
           sandboxId: targetSessionId,
-          remoteSandboxId: item.id,
+          instanceId: item.id,
           error
         });
       }
@@ -710,17 +739,21 @@ export async function reconcileOrphanSandboxVolumes({
               return;
             }
             await deleteSessionVolume(claimName);
-            logger.info('Reconciled orphan OpenSandbox volume', {
+            recordSandboxOrphanReconciledEvent({
+              resource: 'volume',
+              sandboxId: candidateSandboxId,
               claimName,
-              sandboxId: candidateSandboxId
+              message: `Reconciled orphan OpenSandbox volume ${claimName}`
             });
           }
         });
       } catch (error) {
         if (error instanceof RedisLeaseUnavailableError) return;
-        logger.warn('Failed to reconcile orphan OpenSandbox volume', {
-          claimName,
+        recordSandboxOrphanReconciliationFailed({
+          resource: 'volume',
+          stage: 'volume_delete',
           sandboxId: candidateSandboxId,
+          claimName,
           error
         });
       }
@@ -745,12 +778,15 @@ export async function reconcileOrphanSandboxResources(
     reconcileOrphanSandboxVolumes({ now, scope, getManagedContainers })
   ]);
   if (containerResult.status === 'rejected') {
-    logger.error('Orphan OpenSandbox container reconciliation failed', {
+    recordSandboxOrphanReconciliationFailed({
+      resource: 'container',
       error: containerResult.reason
     });
   }
   if (volumeResult.status === 'rejected') {
-    logger.error('Orphan OpenSandbox volume reconciliation failed', {
+    recordSandboxOrphanReconciliationFailed({
+      resource: 'volume',
+      stage: 'volume_delete',
       error: volumeResult.reason
     });
   }

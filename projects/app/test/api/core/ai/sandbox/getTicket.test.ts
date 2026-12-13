@@ -7,6 +7,7 @@ import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/p
 import jwt from 'jsonwebtoken';
 import type { SandboxGetTicketResponse } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 
 const mocks = vi.hoisted(() => ({
   authSandboxRuntimeSession: vi.fn(),
@@ -57,7 +58,20 @@ describe('sandbox getTicket API', () => {
     });
     mocks.createDirectories.mockResolvedValue(undefined);
     mocks.getSandboxClient.mockResolvedValue({
-      opensandbox: { createDirectories: mocks.createDirectories },
+      opensandbox: {
+        sandboxId: 'user-sandbox-1',
+        workspaceClaimName: 'claim-1',
+        createDirectories: mocks.createDirectories
+      },
+      getEventContext: () => ({
+        sandboxId: 'user-sandbox-1',
+        instanceId: 'remote-1',
+        claimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        teamId: 'team-1',
+        userId: 'user-1'
+      }),
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
       getRuntimePaths: () => ({
         workspaceRoot: '/workspace',
@@ -189,13 +203,30 @@ describe('sandbox getTicket API', () => {
     );
   });
 
-  it('maps ENOSPC from session directory creation to agentSandboxDiskQuotaExceeded', async () => {
+  it('maps ENOSPC from session directory creation to agentSandboxDiskQuotaExceeded with full attribution context', async () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
     mocks.createDirectories.mockRejectedValueOnce(
       new Error('error accessing file: mkdir /workspace/sessions/chat-1: no space left on device')
     );
 
-    await expect(invoke({ appId, chatId: 'chat-1', channel: 'fs' })).rejects.toThrowError(
-      new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
-    );
+    try {
+      await expect(invoke({ appId, chatId: 'chat-1', channel: 'fs' })).rejects.toThrowError(
+        new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+      );
+      expect(recordSpy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sandboxId: 'user-sandbox-1',
+          claimName: 'claim-1',
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          teamId: 'team-1',
+          userId: 'user-1'
+        })
+      );
+    } finally {
+      recordSpy.mockRestore();
+    }
   });
 });

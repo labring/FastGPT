@@ -18,6 +18,7 @@ const sandboxRepoOverrides = vi.hoisted(
 
 const mocks = vi.hoisted(() => ({
   addJob: vi.fn<(data: unknown) => Promise<{ id: string }>>(),
+  getWorker: vi.fn(),
   findBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
   connectToOpenSandbox: vi.fn<() => Promise<{ id: string }>>(),
   disconnectSandbox: vi.fn<() => Promise<void>>(),
@@ -27,7 +28,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@fastgpt/dal/redis/bullmq/services/sandboxDiskCheck', () => ({
-  sandboxDiskCheckMQService: { addJob: mocks.addJob, getWorker: vi.fn() }
+  sandboxDiskCheckMQService: { addJob: mocks.addJob, getWorker: mocks.getWorker }
 }));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -55,6 +56,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/pvcResize/service', () => 
 
 import {
   enqueueSandboxDiskCheck,
+  initSandboxDiskCheckWorker,
   processSandboxDiskCheckJob
 } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 
@@ -222,5 +224,50 @@ describe('sandbox unified async diskCheck', () => {
       processSandboxDiskCheckJob({ sandboxId: 'sbx-1', claimName: 'claim-1' })
     ).rejects.toThrow('k8s api 503');
     expect(mocks.disconnectSandbox).toHaveBeenLastCalledWith(k8sClient);
+  });
+
+  it('passes isFinalAttempt from BullMQ worker attemptsMade to probeAndExpandSandboxPvc', async () => {
+    Object.assign(cfg(), { runtime: 'kubernetes', enableDynamicPvcResize: true });
+    const k8sClient = { id: 'inst-k8s' };
+
+    initSandboxDiskCheckWorker();
+    expect(mocks.getWorker).toHaveBeenCalledTimes(1);
+    const handler = mocks.getWorker.mock.calls[0][0] as (job: {
+      data: { sandboxId: string; claimName: string };
+      attemptsMade: number;
+      opts: { attempts?: number };
+    }) => Promise<void>;
+
+    // 第 1 次（attemptsMade=0, attempts=3）→ isFinalAttempt: false
+    mocks.findBySandboxId.mockResolvedValueOnce(makeDoc({ instanceId: 'inst-k8s' }));
+    mocks.connectToOpenSandbox.mockResolvedValueOnce(k8sClient);
+    await handler({
+      data: { sandboxId: 'sbx-1', claimName: 'claim-1' },
+      attemptsMade: 0,
+      opts: { attempts: 3 }
+    });
+    expect(mocks.probeAndExpandSandboxPvc).toHaveBeenLastCalledWith({
+      sandbox: k8sClient,
+      claimName: 'claim-1',
+      sourceType: ChatSourceTypeEnum.app,
+      context: 'worker',
+      isFinalAttempt: false
+    });
+
+    // 第 3 次（attemptsMade=2, attempts=3）→ isFinalAttempt: true
+    mocks.findBySandboxId.mockResolvedValueOnce(makeDoc({ instanceId: 'inst-k8s' }));
+    mocks.connectToOpenSandbox.mockResolvedValueOnce(k8sClient);
+    await handler({
+      data: { sandboxId: 'sbx-1', claimName: 'claim-1' },
+      attemptsMade: 2,
+      opts: { attempts: 3 }
+    });
+    expect(mocks.probeAndExpandSandboxPvc).toHaveBeenLastCalledWith({
+      sandbox: k8sClient,
+      claimName: 'claim-1',
+      sourceType: ChatSourceTypeEnum.app,
+      context: 'worker',
+      isFinalAttempt: true
+    });
   });
 });

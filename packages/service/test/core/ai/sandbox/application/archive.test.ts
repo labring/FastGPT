@@ -121,13 +121,19 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/config', ()
   getOpenSandboxRuntimeConfig: mocks.getOpenSandboxRuntimeConfig
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service', () => ({
-  buildVolumeConfig: mocks.buildVolumeConfig,
-  createSessionVolumeClaimName: mocks.createSessionVolumeClaimName,
-  deleteSessionVolume: mocks.deleteSessionVolume,
-  getSessionVolumeClaimName: mocks.getSessionVolumeClaimName,
-  getSessionVolumeConfig: mocks.getSessionVolumeConfig
-}));
+vi.mock(
+  '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service')
+    >()),
+    buildVolumeConfig: mocks.buildVolumeConfig,
+    createSessionVolumeClaimName: mocks.createSessionVolumeClaimName,
+    deleteSessionVolume: mocks.deleteSessionVolume,
+    getSessionVolumeClaimName: mocks.getSessionVolumeClaimName,
+    getSessionVolumeConfig: mocks.getSessionVolumeConfig
+  })
+);
 
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS: 2,
@@ -767,7 +773,11 @@ describe('sandbox archive lifecycle', () => {
 
     const result = await archiveSandboxResource(createResource());
 
-    expect(result).toEqual({ status: 'failed', error: 'upload failed' });
+    expect(result).toEqual({
+      status: 'failed',
+      error: 'upload failed',
+      cause: expect.any(Error)
+    });
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
     expect(mocks.completeSandboxOperation).not.toHaveBeenCalled();
     expect(mocks.markSandboxOperationFailed).toHaveBeenCalledWith(
@@ -999,11 +1009,11 @@ describe('sandbox archive lifecycle', () => {
     mocks.completeSandboxOperation.mockResolvedValueOnce(createResource('running'));
 
     fetchSpy
-      .mockImplementationOnce(async (_url, init) => {
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
         await drainWebStream(init?.body);
         return new Response('Unauthorized', { status: 401 });
       })
-      .mockImplementationOnce(async (_url, init) => {
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
         await drainWebStream(init?.body);
         return new Response(null, { status: 204 });
       });
@@ -1092,7 +1102,7 @@ describe('sandbox archive lifecycle', () => {
     mocks.findSandboxInstanceBySandboxId.mockResolvedValue(
       createResource('archived', { storage: { archive: defaultArchive } })
     );
-    fetchSpy.mockImplementationOnce(async (_url, init) => {
+    fetchSpy.mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
       await drainWebStream(init?.body);
       return new Response('No space left on device (os error 28)', { status: 500 });
     });
@@ -1129,7 +1139,7 @@ describe('sandbox archive lifecycle', () => {
       });
 
     let extractAttempts = 0;
-    fetchSpy.mockImplementation(async (url, init) => {
+    fetchSpy.mockImplementation(async (url: unknown, init?: RequestInit) => {
       if (String(url).endsWith('/archive/extract')) {
         await drainWebStream(init?.body);
         extractAttempts += 1;

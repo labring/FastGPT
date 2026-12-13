@@ -15,6 +15,8 @@ import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getEditDebugSandboxId } from '../../../skill/edit/config';
 import { updateCurrentVersion } from '../../../skill/manage';
 import { removeSkillPackageTTL, type SkillStorageInfo } from '../../../skill/package/storage';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import { isSandboxErrorRecorded } from '../../observability/events';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { getRunningSkillEditSandbox, packageAndUploadSkillTarZstInSandbox } from './runtime';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
@@ -75,11 +77,13 @@ export async function saveDeploySkillFromSandbox({
         if (error instanceof UserError) {
           throw error;
         }
-        logger.error('[Sandbox] Failed to package skill for deploy', {
-          skillId,
-          sandboxId: sandboxInfo.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          logger.error('[Sandbox] Failed to package skill for deploy', {
+            skillId,
+            sandboxId: sandboxInfo.sandboxId,
+            error: extractSandboxErrorDiagnostic(error).message
+          });
+        }
         throw new Error(SkillErrEnum.deployFailed, { cause: error });
       }
 

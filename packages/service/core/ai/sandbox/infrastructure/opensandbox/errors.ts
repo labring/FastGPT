@@ -101,7 +101,7 @@ export class CommandExecutionError extends SandboxException {
 const MAX_ERROR_CAUSE_DEPTH = 8;
 
 /** 剥离 `CommandExecutionError` 包装并提取安全原因文本，避免原始命令或 Base64 脚本渗入日志与外层错误。 */
-const getSafeReason = (error: unknown, fallback: string): string => {
+export const getSafeReason = (error: unknown, fallback: string): string => {
   let source = error;
   for (let d = 0; d < MAX_ERROR_CAUSE_DEPTH && source instanceof CommandExecutionError; d += 1) {
     source = source.cause;
@@ -167,7 +167,10 @@ const DISK_FULL_PATTERN = /\b(?:ENOSPC|EDQUOT)\b|no space left on device|disk qu
 const FSIZE_LIMIT_PATTERN = /\bSIGXFSZ\b|file size limit exceeded/i;
 
 /** 沿 `cause` 链（含循环引用防护与最大深度限制）迭代错误对象节点。 */
-function* iterCauseChain(error: unknown, maxDepth = MAX_ERROR_CAUSE_DEPTH): Generator<object> {
+export function* iterCauseChain(
+  error: unknown,
+  maxDepth = MAX_ERROR_CAUSE_DEPTH
+): Generator<object> {
   let current: unknown = error;
   const visited = new Set<object>();
   for (let depth = 0; depth < maxDepth && current && typeof current === 'object'; depth += 1) {
@@ -287,7 +290,7 @@ export function isSandboxContainerNotFoundApiError(error: unknown): boolean {
   return code && code !== 'UNEXPECTED_RESPONSE' ? SANDBOX_NOT_FOUND_ERROR_CODES.has(code) : true;
 }
 
-const isTransientTransportError = (current: object): boolean => {
+export const isTransientTransportError = (current: object): boolean => {
   const name = 'name' in current && typeof current.name === 'string' ? current.name : '';
   const code = 'code' in current && typeof current.code === 'string' ? current.code : '';
   const message = 'message' in current ? String(current.message) : '';

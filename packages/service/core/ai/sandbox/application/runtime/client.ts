@@ -1,7 +1,7 @@
 /** 运行态 client 只管理连接复用、工作目录、自愈重连和命令执行；生命周期交由 runtime/service。 */
 import type { ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { raceWithAbortSignal } from '../../../../../common/system/abort';
@@ -14,6 +14,12 @@ import { disconnectSandbox } from '../../infrastructure/opensandbox/opensandbox'
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import { deleteSandboxResource, stopSandboxResource } from '../resource';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxRuntimeFailed,
+  type SandboxEventIdentityContext
+} from '../../observability/events';
 import { getSandboxRuntimePaths, resolveSandboxRuntimePath } from '../../utils';
 import type { SandboxClientQuery, SandboxRuntimeOptions, PreparedSandboxRuntime } from './type';
 import { ensureSandboxRuntime } from './service';
@@ -117,7 +123,7 @@ export class SandboxClient {
                 if (options?.signal?.aborted) throw recoverError;
                 logger.warn('Failed to recover sandbox after uncertain transient error', {
                   sandboxId: this.query.sandboxId,
-                  error: recoverError
+                  error: extractSandboxErrorDiagnostic(recoverError).message
                 });
               }
             );
@@ -176,6 +182,19 @@ export class SandboxClient {
     };
   }
 
+  /** 返回统一的观测事件归属上下文，供运行态异常与满盘事件复用。 */
+  getEventContext(): SandboxEventIdentityContext {
+    return {
+      sandboxId: this.query.sandboxId,
+      instanceId: this.runtime.opensandbox.id,
+      claimName: this.runtime.opensandbox.workspaceClaimName,
+      sourceType: this.query.sourceType,
+      sourceId: this.query.sourceId,
+      teamId: this.runtime.resource.teamId,
+      userId: this.query.userId
+    };
+  }
+
   getRuntimePaths() {
     return this.runtimePaths;
   }
@@ -199,16 +218,20 @@ export class SandboxClient {
       return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
     }
 
+    const runtimeContext = this.getEventContext();
+
     try {
       await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     } catch (err) {
       if (options?.signal?.aborted) {
         return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
       }
-      logger.error('Failed to ensure sandbox available', {
-        sandboxId: this.query.sandboxId,
-        error: err
-      });
+      if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
+        recordSandboxRuntimeFailed({
+          error: err,
+          context: runtimeContext
+        });
+      }
       return {
         stdout: '',
         stderr: `Sandbox service is not available: ${getErrText(err)}`,
@@ -243,9 +266,11 @@ export class SandboxClient {
       }
       if (err instanceof SandboxOutcomeUnknownError) {
         // 仅记录脱敏后的结构化诊断字段，避免经 err.cause(CommandExecutionError) 把原始命令或堆栈写入日志/OTel。
-        logger.warn('Sandbox command execution outcome is unknown after transient error', {
-          sandboxId: this.query.sandboxId,
-          ...toSafeSandboxErrorLog(err)
+        recordSandboxRuntimeFailed({
+          level: 'warn',
+          error: err,
+          context: runtimeContext,
+          extraLogFields: toSafeSandboxErrorLog(err)
         });
         return {
           stdout: '',
@@ -256,10 +281,14 @@ export class SandboxClient {
         };
       }
       const safeError = toSafeSandboxErrorLog(err);
-      logger.error('Failed to execute sandbox', {
-        sandboxId: this.query.sandboxId,
-        ...safeError
-      });
+      if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
+        recordSandboxRuntimeFailed({
+          level: 'error',
+          error: err,
+          context: runtimeContext,
+          extraLogFields: safeError
+        });
+      }
       return {
         stdout: '',
         stderr: `Failed to execute sandbox: ${safeError.reason}`,

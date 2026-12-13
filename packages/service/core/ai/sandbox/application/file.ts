@@ -12,6 +12,7 @@ import { readExternalFileBuffer } from '../../../../common/file/read/external';
 import { isSandboxDiskFullError } from '../infrastructure/opensandbox/errors';
 import { enqueueSandboxDiskCheck } from './diskCheck';
 import { expandSandboxPvcOnDiskFull } from './pvcResize/service';
+import type { SandboxEventIdentityContext } from '../observability/events';
 import {
   assertDockerSandboxWorkspaceWritable,
   rethrowSandboxDiskQuotaExceededError
@@ -65,18 +66,27 @@ export async function writeUrlFilesToSandbox({
   sandbox,
   files,
   readInputFile = readSandboxUrlFile,
-  errorPrefix = 'Failed to write file'
+  errorPrefix = 'Failed to write file',
+  eventContext
 }: {
   sandbox: OpenSandboxClient;
   files: SandboxUrlFile[];
   readInputFile?: SandboxInputFileReader;
   errorPrefix?: string;
+  eventContext?: SandboxEventIdentityContext;
 }) {
   const validFiles = files.filter(({ path }) => Boolean(path));
   if (validFiles.length === 0) return;
 
+  const resolvedEventContext: SandboxEventIdentityContext = eventContext ?? {
+    sandboxId: sandbox.sandboxId,
+    instanceId: sandbox.id,
+    claimName: sandbox.workspaceClaimName,
+    sourceType: sandbox.sourceType
+  };
+
   // Docker 软限制在下载远程文件前提前拦截超限（非 Docker 零开销跳过）；K8s 遇 ENOSPC 自动扩容重试 1 次。
-  await assertDockerSandboxWorkspaceWritable(sandbox);
+  await assertDockerSandboxWorkspaceWritable(sandbox, resolvedEventContext);
   const writeEntries = await Promise.all(
     validFiles.map(({ path, url }) => readInputFile(url).then((data) => ({ path, data })))
   );
@@ -113,7 +123,7 @@ export async function writeUrlFilesToSandbox({
       await writePending();
     });
   } catch (error) {
-    rethrowSandboxDiskQuotaExceededError(error);
+    rethrowSandboxDiskQuotaExceededError(error, resolvedEventContext);
   } finally {
     enqueueSandboxDiskCheck(sandbox);
   }

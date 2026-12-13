@@ -10,11 +10,18 @@ import { SandboxNotFoundError } from '@fastgpt/service/core/ai/sandbox/infrastru
 const mocks = vi.hoisted(() => ({
   fs: vi.fn(),
   resize: vi.fn(),
-  inspect: vi.fn()
+  inspect: vi.fn(),
+  recordPvcResizeFailed: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/ideAgent', () => ({
   getSandboxFilesystemUsage: mocks.fs
+}));
+vi.mock('@fastgpt/service/core/ai/sandbox/observability/events', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@fastgpt/service/core/ai/sandbox/observability/events')
+  >()),
+  recordSandboxPvcResizeFailed: mocks.recordPvcResizeFailed
 }));
 vi.mock(
   '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service',
@@ -309,17 +316,118 @@ describe('pvcResize service', () => {
     expect(await expandSandboxPvcOnDiskFull({ sandbox: legacySbx })).toBe(false);
     expect(mocks.fs).toHaveBeenCalledTimes(callsAt404);
 
-    // 5. worker 瞬时探盘错误抛出交回 BullMQ 重试，确认失效返回 false；enospc 同步兜底保持 fail-open
+    // 5. worker 瞬时探盘错误抛出交回 BullMQ 重试且不误记 pvc_resize 失败；确认失效返回 false；enospc 同步兜底保持 fail-open 且不误记 pvc_resize 失败
     const errSbx = sbx('c-err');
+    mocks.recordPvcResizeFailed.mockClear();
     mocks.fs.mockRejectedValueOnce(new Error('probe timeout'));
     await expect(
-      probeAndExpandSandboxPvc({ sandbox: errSbx, claimName: 'c-err', context: 'worker' })
+      probeAndExpandSandboxPvc({
+        sandbox: errSbx,
+        claimName: 'c-err',
+        context: 'worker',
+        isFinalAttempt: true
+      })
     ).rejects.toThrow('probe timeout');
+    expect(mocks.recordPvcResizeFailed).not.toHaveBeenCalled();
+
     mocks.fs.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
     expect(
       await probeAndExpandSandboxPvc({ sandbox: errSbx, claimName: 'c-err', context: 'worker' })
     ).toBe(false);
+    expect(mocks.recordPvcResizeFailed).not.toHaveBeenCalled();
+
     mocks.fs.mockRejectedValueOnce(new Error('probe timeout'));
     expect(await expandSandboxPvcOnDiskFull({ sandbox: errSbx })).toBe(false);
+    expect(mocks.recordPvcResizeFailed).not.toHaveBeenCalled();
+  });
+
+  it('records worker PVC resize failure only on final attempt and suppresses pre-resize probe errors', async () => {
+    const claimName = 'fastgpt-session-app-worker-retry-0';
+    const workerSandbox: SandboxDiskProbeClient = {
+      ...sbx(claimName),
+      sandboxId: 'app-worker-retry'
+    };
+
+    // 非最终尝试的 resize 失败：抛出给 BullMQ 重试，不记录失败事件避免刷屏
+    mocks.fs.mockResolvedValueOnce(fs({ usedMiB: 900, availableMiB: 40 }));
+    mocks.resize.mockRejectedValueOnce(new Error('volume-manager resize error: 503 busy'));
+    await expect(
+      probeAndExpandSandboxPvc({
+        sandbox: workerSandbox,
+        claimName,
+        context: 'worker',
+        isFinalAttempt: false
+      })
+    ).rejects.toThrow('volume-manager resize error: 503 busy');
+    expect(mocks.recordPvcResizeFailed).not.toHaveBeenCalled();
+
+    // 最终尝试的 resize 失败：记录 pvc_resize 失败事件并继续抛出
+    mocks.fs.mockResolvedValueOnce(fs({ usedMiB: 900, availableMiB: 40 }));
+    mocks.resize.mockRejectedValueOnce(new Error('volume-manager resize error: 503 busy'));
+    await expect(
+      probeAndExpandSandboxPvc({
+        sandbox: workerSandbox,
+        claimName,
+        context: 'worker',
+        isFinalAttempt: true
+      })
+    ).rejects.toThrow('volume-manager resize error: 503 busy');
+    expect(mocks.recordPvcResizeFailed).toHaveBeenCalledTimes(1);
+    expect(mocks.recordPvcResizeFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'app-worker-retry',
+        instanceId: `sbx-${claimName}`,
+        claimName
+      })
+    );
+  });
+
+  it('resolves logical sandboxId from claimName fallback and records PVC resize failure on timeout and error', async () => {
+    const claimName = 'fastgpt-session-app-logical123-0';
+    const sandboxWithoutLogicalId = sbx(claimName);
+    mocks.fs.mockResolvedValueOnce(fs({ usedMiB: 900, availableMiB: 40 }));
+    mocks.resize.mockRejectedValueOnce(new Error('volume-manager resize error: 503 busy'));
+
+    expect(
+      await probeAndExpandSandboxPvc({
+        sandbox: sandboxWithoutLogicalId,
+        claimName,
+        context: 'enospc',
+        mode: 'auto'
+      })
+    ).toBe(false);
+    expect(mocks.recordPvcResizeFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'app-logical123',
+        instanceId: `sbx-${claimName}`,
+        claimName
+      })
+    );
+
+    mocks.recordPvcResizeFailed.mockClear();
+    const explicitSandbox: SandboxDiskProbeClient = {
+      ...sbx('custom-claim'),
+      sandboxId: 'explicit-logical-sbx'
+    };
+    mocks.fs.mockResolvedValue(fs({ usedMiB: 900, availableMiB: 40 }));
+    mocks.resize.mockResolvedValueOnce(patch('custom-claim', true));
+    expect(
+      await flush(
+        probeAndExpandSandboxPvc({
+          sandbox: explicitSandbox,
+          claimName: 'custom-claim',
+          context: 'enospc',
+          mode: 'auto'
+        })
+      )
+    ).toBe(false);
+    expect(mocks.recordPvcResizeFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxId: 'explicit-logical-sbx',
+        instanceId: 'sbx-custom-claim',
+        claimName: 'custom-claim',
+        message: expect.stringContaining('Timed out waiting for PVC expansion')
+      })
+    );
   });
 });
