@@ -1,17 +1,30 @@
 import dayjs from 'dayjs';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  SANDBOX_EVENT_TIME_RANGE_MS_MAP,
+  SandboxErrorCategoryValues
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { shadowLight } from '@fastgpt/web/styles/theme';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
 import type {
   SandboxArchiveRun,
+  SandboxErrorCategory,
+  SandboxEventLevel,
+  SandboxEventLevelRead,
+  SandboxEventOperation,
+  SandboxEventOperationRead,
+  SandboxEventTimeRange,
   SandboxInstanceStatusType,
   SandboxRemoteState,
   SandboxSourceType
 } from '@fastgpt/global/core/ai/sandbox/type';
 import type {
   AgentSandboxOpsActionType,
+  AgentSandboxOpsEventCategoryCount,
+  AgentSandboxOpsEventItem,
   AgentSandboxOpsTopTeamItem
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 
@@ -59,6 +72,63 @@ export const SANDBOX_SOURCE_LABEL_KEY_MAP = {
   [ChatSourceTypeEnum.workflowBuilder]: i18nT('admin:ops_sandbox_source_workflow_builder'),
   [ChatSourceTypeEnum.skillEdit]: i18nT('admin:ops_sandbox_source_skill_edit')
 } as const satisfies Record<SandboxSourceType, string>;
+
+export const SANDBOX_EVENT_LEVEL_LABEL_KEY_MAP = {
+  error: i18nT('admin:ops_sandbox_event_level_error'),
+  warn: i18nT('admin:ops_sandbox_event_level_warn')
+} as const satisfies Record<SandboxEventLevel, string>;
+
+export const SANDBOX_EVENT_OPERATION_LABEL_KEY_MAP = {
+  provision: i18nT('admin:ops_sandbox_event_op_provision'),
+  restore: i18nT('admin:ops_sandbox_event_op_restore'),
+  archive: i18nT('admin:ops_sandbox_event_op_archive'),
+  stop: i18nT('admin:ops_sandbox_event_op_stop'),
+  delete: i18nT('admin:ops_sandbox_event_op_delete'),
+  recover: i18nT('admin:ops_sandbox_event_op_recover'),
+  reconcile: i18nT('admin:ops_sandbox_event_op_reconcile'),
+  runtime: i18nT('admin:ops_sandbox_event_op_runtime'),
+  self_heal: i18nT('admin:ops_sandbox_event_op_self_heal'),
+  pvc_resize: i18nT('admin:ops_sandbox_event_op_pvc_resize'),
+  admission: i18nT('admin:ops_sandbox_event_op_admission')
+} as const satisfies Record<SandboxEventOperation, string>;
+
+export const SANDBOX_ERROR_CATEGORY_LABEL_KEY_MAP = {
+  pod_ready_timeout: i18nT('admin:ops_sandbox_event_cat_pod_ready_timeout'),
+  volume_error: i18nT('admin:ops_sandbox_event_cat_volume_error'),
+  provider_5xx: i18nT('admin:ops_sandbox_event_cat_provider_5xx'),
+  provider_4xx: i18nT('admin:ops_sandbox_event_cat_provider_4xx'),
+  provider_transport: i18nT('admin:ops_sandbox_event_cat_provider_transport'),
+  container_unavailable: i18nT('admin:ops_sandbox_event_cat_container_unavailable'),
+  archive_error: i18nT('admin:ops_sandbox_event_cat_archive_error'),
+  quota_exceeded: i18nT('admin:ops_sandbox_event_cat_quota_exceeded'),
+  lease_conflict: i18nT('admin:ops_sandbox_event_cat_lease_conflict'),
+  disk_full: i18nT('admin:ops_sandbox_event_cat_disk_full'),
+  orphan_reconciled: i18nT('admin:ops_sandbox_event_cat_orphan_reconciled'),
+  unknown: i18nT('admin:ops_sandbox_event_cat_unknown')
+} as const satisfies Record<SandboxErrorCategory, string>;
+
+export const SANDBOX_EVENT_RANGE_LABEL_KEY_MAP = {
+  '1h': i18nT('admin:ops_sandbox_event_range_1h'),
+  '24h': i18nT('admin:ops_sandbox_event_range_24h'),
+  '7d': i18nT('admin:ops_sandbox_event_range_7d'),
+  '14d': i18nT('admin:ops_sandbox_event_range_14d')
+} as const satisfies Record<SandboxEventTimeRange, string>;
+
+/** 单处收敛异常事件级别文案键，跨版本未知级别安全兜底为「未知」。 */
+export const getSandboxEventLevelLabelKey = (level: SandboxEventLevelRead): string =>
+  level === UNKNOWN_ENUM_VALUE
+    ? i18nT('common:UnKnow')
+    : (SANDBOX_EVENT_LEVEL_LABEL_KEY_MAP[level] ?? i18nT('common:UnKnow'));
+
+/** 单处收敛异常事件操作类型文案键，跨版本未知操作安全兜底为「未知」。 */
+export const getSandboxEventOperationLabelKey = (operation: SandboxEventOperationRead): string =>
+  operation === UNKNOWN_ENUM_VALUE
+    ? i18nT('common:UnKnow')
+    : (SANDBOX_EVENT_OPERATION_LABEL_KEY_MAP[operation] ?? i18nT('common:UnKnow'));
+
+/** 单处收敛错误分类文案键，跨版本未知分类安全兜底为「其他异常」。 */
+export const getSandboxErrorCategoryLabelKey = (category: SandboxErrorCategory): string =>
+  SANDBOX_ERROR_CATEGORY_LABEL_KEY_MAP[category] ?? SANDBOX_ERROR_CATEGORY_LABEL_KEY_MAP.unknown;
 
 const SANDBOX_STATUS_COLOR_MAP: Record<SandboxInstanceStatusType, ColorSchemaType> = {
   running: 'green',
@@ -132,12 +202,10 @@ export function formatDateTime(iso?: string | null): string {
   return parsed.isValid() ? formatTime2YMDHMS(parsed.toDate()) : '-';
 }
 
-/** 格式化 ISO 时间为紧凑日期（同年 MM-DD，跨年 YYYY-MM-DD）。 */
-export function formatShortDate(iso?: string | null, nowMs = Date.now()): string {
-  if (!iso) return '-';
-  const parsed = dayjs(iso);
-  if (!parsed.isValid()) return '-';
-  return parsed.format(parsed.year() === dayjs(nowMs).year() ? 'MM-DD' : 'YYYY-MM-DD');
+/** 格式化 ISO 时间为紧凑无年份秒级时间（MM-DD HH:mm:ss，非法值返回 `-`）。 */
+export function formatShortDateTime(iso?: string | null): string {
+  const full = formatDateTime(iso);
+  return full.length > 5 ? full.slice(5) : full;
 }
 
 /** 将 ISO 时间格式化为简洁相对时长文案。 */
@@ -169,6 +237,33 @@ export function getElapsedMinutes(iso?: string | null, nowMs = Date.now()): numb
   return Number.isNaN(ts) ? null : Math.max(1, Math.floor((nowMs - ts) / 60_000));
 }
 
+/** 将毫秒耗时格式化为易读紧凑文本（ms / s / m s），处理非法值与满 60s 进位。 */
+export function formatDurationMs(durationMs?: number | null): string {
+  if (
+    durationMs === undefined ||
+    durationMs === null ||
+    !Number.isFinite(durationMs) ||
+    durationMs < 0
+  ) {
+    return '-';
+  }
+  if (durationMs < 1_000) {
+    return `${Math.round(durationMs)} ms`;
+  }
+  if (durationMs < 59_950) {
+    const seconds = durationMs / 1_000;
+    const formatted = seconds
+      .toFixed(seconds >= 10 ? 1 : 2)
+      .replace(/(\.\d*?)0+$/, '$1')
+      .replace(/\.$/, '');
+    return `${formatted} s`;
+  }
+  const totalSeconds = Math.round(durationMs / 1_000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const remainSeconds = totalSeconds % 60;
+  return remainSeconds > 0 ? `${minutes}m ${remainSeconds}s` : `${minutes}m`;
+}
+
 export const getUsageColorScheme = (ratio: number): 'red' | 'orange' | 'blue' =>
   ratio >= 1 ? 'red' : ratio >= 0.8 ? 'orange' : 'blue';
 
@@ -177,6 +272,72 @@ export const getSandboxStatusColor = (status: SandboxInstanceStatusType): ColorS
 
 export const getRemoteStateColor = (state: SandboxRemoteState): ColorSchemaType =>
   REMOTE_STATE_COLOR_MAP[state];
+
+/** 仅在必要时放宽事件时间范围以覆盖目标事件时间，不收窄用户当前选择。 */
+export function resolveEventsRangeForTimestamp({
+  iso,
+  currentRange,
+  nowMs = Date.now()
+}: {
+  iso?: string | null;
+  currentRange: SandboxEventTimeRange;
+  nowMs?: number;
+}): SandboxEventTimeRange {
+  const ts = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(ts)) return currentRange;
+  const ageMs = Math.max(0, nowMs - ts);
+  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP[currentRange]) return currentRange;
+  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP['24h']) return '24h';
+  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP['7d']) return '7d';
+  return '14d';
+}
+
+/** 判断实例 operation.error 是否已被最新异常事件 message 覆盖，避免抽屉同屏重复渲染同一报错。 */
+export function isOperationErrorCoveredByEvent(
+  opError?: string | null,
+  latestEventMessage?: string | null
+): boolean {
+  const normalizedOpError = opError?.trim();
+  const normalizedEventMessage = latestEventMessage?.trim();
+  if (!normalizedOpError || !normalizedEventMessage) return false;
+  return (
+    normalizedEventMessage.includes(normalizedOpError) ||
+    normalizedOpError.includes(normalizedEventMessage)
+  );
+}
+
+/** 判断事件详情是否需要额外渲染上游状态/错误码行（message 已包含 upstreamCode 时隐藏去重）。 */
+export function shouldShowEventUpstream(
+  event: Pick<AgentSandboxOpsEventItem, 'message' | 'upstreamStatus' | 'upstreamCode'>
+): boolean {
+  const hasUpstream = event.upstreamStatus !== undefined || Boolean(event.upstreamCode?.trim());
+  if (!hasUpstream) return false;
+  const normalizedCode = event.upstreamCode?.trim();
+  if (normalizedCode && event.message?.includes(normalizedCode)) return false;
+  return true;
+}
+
+/**
+ * 将全部错误分类按当前汇总计数降序排列：有计数的排在前面（同计数按枚举顺序稳定排序），计数为 0 的排在后面。
+ */
+export function orderSandboxErrorCategoriesByCount(
+  summaryByCategory: readonly AgentSandboxOpsEventCategoryCount[]
+): Array<{ category: SandboxErrorCategory; count: number }> {
+  const countMap = new Map<SandboxErrorCategory, number>();
+  for (const item of summaryByCategory) {
+    countMap.set(item.category, item.count);
+  }
+  const ordered = SandboxErrorCategoryValues.map((category, index) => ({
+    category,
+    count: countMap.get(category) ?? 0,
+    index
+  }));
+  ordered.sort((a, b) => {
+    if (a.count !== b.count) return b.count - a.count;
+    return a.index - b.index;
+  });
+  return ordered.map(({ category, count }) => ({ category, count }));
+}
 
 export const isNotFoundError = (error: unknown): boolean =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === 404;

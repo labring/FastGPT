@@ -5,13 +5,18 @@
  * - 单实例管控动作严格复用既有 `withSandboxLease` 与生命周期状态机，冷归档统一走异步运行记录模型。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
+import type { SandboxEventDTO } from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type {
   SandboxInstanceDTO,
   SandboxOpsStaleErrorPolicy
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
-import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  SANDBOX_EVENT_TIME_RANGE_MS_MAP,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getSandboxImageStoredForms,
   resolveSandboxImage
@@ -20,6 +25,10 @@ import type {
   OpenSandboxRuntime,
   SandboxArchiveRun,
   SandboxDiskUsageSnapshot,
+  SandboxErrorCategory,
+  SandboxEventLevel,
+  SandboxEventOperation,
+  SandboxEventTimeRange,
   SandboxInstanceStatusType,
   SandboxMetrics,
   SandboxSourceType
@@ -29,6 +38,8 @@ import type {
   AgentSandboxOpsActionType,
   AgentSandboxOpsArchiveBody,
   AgentSandboxOpsArchiveResponse,
+  AgentSandboxOpsEventCategoryCount,
+  AgentSandboxOpsEventItem,
   AgentSandboxOpsInstanceItem,
   AgentSandboxOpsStatusFilter,
   AgentSandboxProbeStatus,
@@ -71,6 +82,8 @@ import { deleteSandboxResource, stopSandboxResource } from './resource';
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 const OPS_DETAIL_PROBE_TIMEOUT_MS = 5_000;
+const OPS_DETAIL_RECENT_EVENTS_LIMIT = 20;
+const OPS_EVENT_MESSAGE_MAX_LENGTH = 1_000;
 
 const OPS_STALE_ERROR_POLICY: SandboxOpsStaleErrorPolicy = {
   staleOperationTimeoutMs: SANDBOX_STALE_OPERATION_TIMEOUT_MS,
@@ -107,9 +120,51 @@ export type RawSandboxOpsInstanceItem = Omit<
   'sourceName' | 'sourceDeleted' | 'teamName' | 'userName'
 >;
 
+export type RawSandboxOpsEventItem = Omit<
+  AgentSandboxOpsEventItem,
+  'sourceName' | 'sourceDeleted' | 'teamName' | 'userName'
+>;
+
 export type RawSandboxOpsOverviewData = Omit<GetAgentSandboxOpsOverviewResponse, 'topTeams'> & {
   topTeams: Array<Omit<GetAgentSandboxOpsOverviewResponse['topTeams'][number], 'teamName'>>;
 };
+
+/** 将异常事件文档归一化为运维视图 DTO（不含跨集合反查名称），并对消息二次脱敏归一化。 */
+function formatRawSandboxOpsEvent(params: {
+  doc: SandboxEventDTO;
+  secrets: ReadonlyArray<string | undefined>;
+}): RawSandboxOpsEventItem {
+  const { doc, secrets } = params;
+  const sanitizedMessage = sanitizeSandboxError({
+    error: doc.message,
+    secrets,
+    fallback: '',
+    maxLength: OPS_EVENT_MESSAGE_MAX_LENGTH
+  });
+
+  return {
+    id: doc._id,
+    createdAt: doc.createdAt.toISOString(),
+    level: doc.level,
+    operation: doc.operation,
+    ...(doc.phase ? { phase: doc.phase } : {}),
+    ...(doc.previousStatus ? { previousStatus: doc.previousStatus } : {}),
+    errorCategory: doc.errorCategory,
+    ...(doc.upstreamStatus !== undefined ? { upstreamStatus: doc.upstreamStatus } : {}),
+    ...(doc.upstreamCode ? { upstreamCode: doc.upstreamCode } : {}),
+    message: sanitizedMessage,
+    ...(doc.sandboxId ? { sandboxId: doc.sandboxId } : {}),
+    ...(doc.instanceId ? { instanceId: doc.instanceId } : {}),
+    ...(doc.claimName ? { claimName: doc.claimName } : {}),
+    ...(doc.sourceType ? { sourceType: doc.sourceType } : {}),
+    ...(doc.sourceId ? { sourceId: doc.sourceId } : {}),
+    ...(doc.teamId ? { teamId: doc.teamId } : {}),
+    ...(doc.userId ? { userId: doc.userId } : {}),
+    ...(doc.durationMs !== undefined ? { durationMs: doc.durationMs } : {}),
+    ...(doc.stages && Object.keys(doc.stages).length > 0 ? { stages: doc.stages } : {}),
+    ...(doc.traceId ? { traceId: doc.traceId } : {})
+  };
+}
 
 /** 将 Mongo 实例文档归一化为运维视图 DTO（不含跨集合反查名称）。 */
 function formatRawSandboxOpsInstance(params: {
@@ -197,7 +252,7 @@ function formatRawSandboxOpsInstance(params: {
   };
 }
 
-/** 聚合获取 Agent 沙盒运维总览数据（团队名称由上层应用编排层批量补齐）。 */
+/** 聚合获取 Agent 沙盒运维总览数据（团队名称由上层应用编排层批量补齐；日志库异常时近 24h 事件汇总 fail-open）。 */
 export async function getAgentSandboxOpsOverviewData(
   now = new Date()
 ): Promise<RawSandboxOpsOverviewData> {
@@ -207,14 +262,30 @@ export async function getAgentSandboxOpsOverviewData(
   const currentImage = opensandbox.image.trim();
   const currentImageForms = getSandboxImageStoredForms(currentImage);
   const maxPerTeam = common.maxPerTeam ?? null;
+  const since24h = new Date(now.getTime() - SANDBOX_EVENT_TIME_RANGE_MS_MAP['24h']);
 
-  const stats = await injectRepo(SandboxInstanceRepoToken).getOpsOverviewStats({
-    now,
-    staleErrorPolicy: OPS_STALE_ERROR_POLICY,
-    currentImageForms,
-    maxPerTeam,
-    topTeamsLimit: 10
-  });
+  const [stats, recentEvents24hCount] = await Promise.all([
+    injectRepo(SandboxInstanceRepoToken).getOpsOverviewStats({
+      now,
+      staleErrorPolicy: OPS_STALE_ERROR_POLICY,
+      currentImageForms,
+      maxPerTeam,
+      topTeamsLimit: 10
+    }),
+    // 日志库波动或纯 OceanBase 无伴生 Mongo 时 fail-open 降级为 0，避免拖挂主概览接口。
+    (async (): Promise<number> => {
+      try {
+        return await injectRepo(SandboxEventRepoToken).countRecent({
+          since: since24h
+        });
+      } catch (error) {
+        logger.warn('Failed to load recent sandbox ops events count, falling back to 0', {
+          error: sanitizeOpsError(error)
+        });
+        return 0;
+      }
+    })()
+  ]);
 
   return {
     config: {
@@ -241,7 +312,48 @@ export async function getAgentSandboxOpsOverviewData(
       warmVolumeCount: stats.warmVolumeCount
     },
     outdatedImageCount: stats.outdatedImageCount,
-    topTeams: stats.topTeams
+    topTeams: stats.topTeams,
+    recentEvents24hCount
+  };
+}
+
+/** 按有界时间范围分页查询 Agent 沙盒异常事件及错误分类计数汇总（业务名称由上层应用编排层批量补齐）。 */
+export async function listAgentSandboxOpsEventsData(params: {
+  range: SandboxEventTimeRange;
+  level?: SandboxEventLevel;
+  operation?: SandboxEventOperation;
+  errorCategory?: SandboxErrorCategory;
+  teamId?: string;
+  sandboxId?: string;
+  keyword?: string;
+  offset: number;
+  pageSize: number;
+  now?: Date;
+}): Promise<{
+  total: number;
+  list: RawSandboxOpsEventItem[];
+  summaryByCategory: AgentSandboxOpsEventCategoryCount[];
+}> {
+  const now = params.now ?? new Date();
+  const since = new Date(now.getTime() - SANDBOX_EVENT_TIME_RANGE_MS_MAP[params.range]);
+  const secrets = getAgentSandboxSecrets();
+
+  const page = await injectRepo(SandboxEventRepoToken).findOpsEventsPage({
+    since,
+    level: params.level,
+    operation: params.operation,
+    errorCategory: params.errorCategory,
+    teamId: params.teamId,
+    sandboxId: params.sandboxId,
+    keyword: params.keyword,
+    offset: params.offset,
+    pageSize: params.pageSize
+  });
+
+  return {
+    total: page.total,
+    list: page.list.map((doc) => formatRawSandboxOpsEvent({ doc, secrets })),
+    summaryByCategory: page.summaryByCategory
   };
 }
 
@@ -478,27 +590,65 @@ async function probeSessionVolume(
   }
 }
 
-export type RawSandboxOpsInstanceDetailData = Omit<GetAgentSandboxOpsDetailResponse, 'instance'> & {
-  instance: RawSandboxOpsInstanceItem;
+export type RawSandboxOpsInstanceDetailData = Omit<
+  GetAgentSandboxOpsDetailResponse,
+  'instance' | 'recentEvents'
+> & {
+  instance: RawSandboxOpsInstanceItem | null;
+  recentEvents: RawSandboxOpsEventItem[];
 };
 
-/** 获取单个 Agent 沙盒详情并按需并发执行 4 路实时探测（单路超时或失败互不影响）。 */
+/**
+ * 获取单个 Agent 沙盒详情、按需并发执行 4 路实时探测，并读取该实例近期异常事件（单路探针与事件查询均独立降级）。
+ * 若主实例已物理删除或回滚清除，但仍存在历史异常事件，返回 `instance: null, probes: null` 而非 404。
+ */
 export async function getAgentSandboxOpsInstanceDetailData(params: {
   sandboxId: string;
   now?: Date;
 }): Promise<RawSandboxOpsInstanceDetailData> {
   const now = params.now ?? new Date();
-  const doc = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
-    sandboxId: params.sandboxId
-  });
+  const secrets = getAgentSandboxSecrets();
+
+  const [doc, recentEventDocs] = await Promise.all([
+    injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+      sandboxId: params.sandboxId
+    }),
+    // 异常事件查询 fail-open，日志库波动或无伴生 Mongo 时不阻断存量实例探针与管控。
+    (async (): Promise<SandboxEventDTO[]> => {
+      try {
+        return await injectRepo(SandboxEventRepoToken).findRecentBySandboxId({
+          sandboxId: params.sandboxId,
+          limit: OPS_DETAIL_RECENT_EVENTS_LIMIT
+        });
+      } catch (error) {
+        logger.warn('Failed to load recent sandbox ops events for detail, falling back to empty', {
+          sandboxId: params.sandboxId,
+          error: sanitizeOpsError(error, secrets)
+        });
+        return [];
+      }
+    })()
+  ]);
+
+  const recentEvents = recentEventDocs.map((eventDoc) =>
+    formatRawSandboxOpsEvent({ doc: eventDoc, secrets })
+  );
+
+  // 首次建盒失败回滚或实例被彻底删除后，仍允许通过历史异常记录打开详情抽屉排障，仅两者皆空时返回 404。
   if (!doc) {
+    if (recentEvents.length > 0) {
+      return {
+        instance: null,
+        probes: null,
+        recentEvents
+      };
+    }
     throw new ApiHttpError(404, `Sandbox instance not found: ${params.sandboxId}`);
   }
 
   const opensandbox = getAgentSandboxOpenSandboxConfig();
   const currentImage = opensandbox.image.trim() || undefined;
   const runtime = opensandbox.runtime;
-  const secrets = getAgentSandboxSecrets();
 
   const [remote, runningProbes, volume] = await Promise.all([
     probeRemoteContainer(doc, secrets),
@@ -519,7 +669,8 @@ export async function getAgentSandboxOpsInstanceDetailData(params: {
       metrics: runningProbes.metrics,
       diskUsage: runningProbes.diskUsage,
       volume
-    }
+    },
+    recentEvents
   };
 }
 

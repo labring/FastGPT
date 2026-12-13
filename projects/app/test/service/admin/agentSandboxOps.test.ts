@@ -3,7 +3,10 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
+import type {
+  RawSandboxOpsEventItem,
+  RawSandboxOpsInstanceItem
+} from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { deleteAppDocs, insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -12,7 +15,7 @@ import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/cons
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
-import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
+import { enrichSandboxOpsEvents, enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
 
 const createdIds = {
   teams: [] as Types.ObjectId[],
@@ -144,6 +147,58 @@ describe('admin agentSandboxOps enrichment service', () => {
       teamName: null,
       sourceName: null,
       sourceDeleted: true,
+      userName: null
+    });
+
+    // enrichSandboxOpsEvents: 空数组、完整归属与缺失归属（全局/孤儿事件）安全判空
+    expect(await enrichSandboxOpsEvents([])).toEqual([]);
+    const makeEvent = (
+      overrides: Partial<RawSandboxOpsEventItem> = {}
+    ): RawSandboxOpsEventItem => ({
+      id: new Types.ObjectId().toString(),
+      createdAt: '2026-06-01T00:00:00.000Z',
+      level: 'error',
+      operation: 'provision',
+      errorCategory: 'pod_ready_timeout',
+      message: 'Failed to create sandbox',
+      ...overrides
+    });
+    const enrichedEvents = await enrichSandboxOpsEvents([
+      makeEvent({
+        sandboxId: 'sb-event-full',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: activeApp._id.toString(),
+        teamId: team._id.toString(),
+        userId: member._id.toString()
+      }),
+      makeEvent({
+        operation: 'reconcile',
+        errorCategory: 'orphan_reconciled',
+        level: 'warn',
+        message: 'Removed orphan PVC'
+      }),
+      makeEvent({
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: team._id.toString()
+      })
+    ]);
+
+    expect(enrichedEvents[0]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: 'Research Agent',
+      sourceDeleted: false,
+      userName: 'Alice Member'
+    });
+    expect(enrichedEvents[1]).toMatchObject({
+      teamName: null,
+      sourceName: null,
+      sourceDeleted: false,
+      userName: null
+    });
+    expect(enrichedEvents[2]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: null,
+      sourceDeleted: false,
       userName: null
     });
   });

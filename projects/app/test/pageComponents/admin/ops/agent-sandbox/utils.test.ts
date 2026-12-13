@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   buildArchiveRunTerminalToast,
   formatBytes,
-  isNotFoundError
+  formatDurationMs,
+  formatShortDateTime,
+  getSandboxErrorCategoryLabelKey,
+  getSandboxEventLevelLabelKey,
+  getSandboxEventOperationLabelKey,
+  isNotFoundError,
+  isOperationErrorCoveredByEvent,
+  orderSandboxErrorCategoriesByCount,
+  resolveEventsRangeForTimestamp,
+  shouldShowEventUpstream
 } from '@/pageComponents/admin/ops/agent-sandbox/utils';
 
 const mockT = (key: string, options?: Record<string, unknown>) =>
@@ -36,11 +46,163 @@ describe('agent-sandbox ops utils', () => {
     expect(formatBytes(input)).toBe(expected);
   });
 
+  it.each([
+    [undefined, '-'],
+    [null, '-'],
+    [Number.NaN, '-'],
+    [-5, '-'],
+    [0, '0 ms'],
+    [180.4, '180 ms'],
+    [1000, '1 s'],
+    [1200, '1.2 s'],
+    [1250, '1.25 s'],
+    [10_000, '10 s'],
+    [12_340, '12.3 s'],
+    [59_999, '1m'],
+    [60_000, '1m'],
+    [120_450, '2m'],
+    [125_000, '2m 5s']
+  ])('formatDurationMs(%s) => %s', (input, expected) => {
+    expect(formatDurationMs(input)).toBe(expected);
+  });
+
   it('isNotFoundError matches only envelope 404 errors', () => {
     expect(isNotFoundError({ code: 404, message: 'Not found' })).toBe(true);
     expect(isNotFoundError({ code: 500 })).toBe(false);
     expect(isNotFoundError(new Error('network'))).toBe(false);
     expect(isNotFoundError(null)).toBe(false);
+  });
+
+  it('orderSandboxErrorCategoriesByCount places non-zero categories first sorted by count desc', () => {
+    const ordered = orderSandboxErrorCategoriesByCount([
+      { category: 'volume_error', count: 1 },
+      { category: 'pod_ready_timeout', count: 4 },
+      { category: 'quota_exceeded', count: 1 }
+    ]);
+
+    expect(ordered.slice(0, 3)).toEqual([
+      { category: 'pod_ready_timeout', count: 4 },
+      { category: 'volume_error', count: 1 },
+      { category: 'quota_exceeded', count: 1 }
+    ]);
+    expect(ordered.slice(3).every((item) => item.count === 0)).toBe(true);
+    expect(ordered).toHaveLength(12);
+  });
+
+  it('formatShortDateTime formats valid timestamps as MM-DD HH:mm:ss and guards invalid values', () => {
+    expect(formatShortDateTime(undefined)).toBe('-');
+    expect(formatShortDateTime(null)).toBe('-');
+    expect(formatShortDateTime('not-a-date')).toBe('-');
+    expect(formatShortDateTime('2026-12-12T00:45:58.000Z')).toMatch(
+      /^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
+    );
+  });
+
+  it('resolveEventsRangeForTimestamp widens range only when needed to include timestamp', () => {
+    const nowMs = Date.parse('2026-12-13T12:00:00.000Z');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: '2026-12-13T11:30:00.000Z',
+        currentRange: '1h',
+        nowMs
+      })
+    ).toBe('1h');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: '2026-12-13T06:00:00.000Z',
+        currentRange: '1h',
+        nowMs
+      })
+    ).toBe('24h');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: '2026-12-10T12:00:00.000Z',
+        currentRange: '24h',
+        nowMs
+      })
+    ).toBe('7d');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: '2026-12-03T12:00:00.000Z',
+        currentRange: '24h',
+        nowMs
+      })
+    ).toBe('14d');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: '2026-12-13T11:30:00.000Z',
+        currentRange: '7d',
+        nowMs
+      })
+    ).toBe('7d');
+    expect(
+      resolveEventsRangeForTimestamp({
+        iso: 'invalid',
+        currentRange: '24h',
+        nowMs
+      })
+    ).toBe('24h');
+  });
+
+  it('isOperationErrorCoveredByEvent matches identical or contained diagnostic messages', () => {
+    expect(isOperationErrorCoveredByEvent(undefined, 'some error')).toBe(false);
+    expect(isOperationErrorCoveredByEvent('some error', undefined)).toBe(false);
+    expect(isOperationErrorCoveredByEvent('  ', 'some error')).toBe(false);
+    expect(
+      isOperationErrorCoveredByEvent(
+        'Failed to delete sandbox: 500 Internal Server Error',
+        'Failed to delete sandbox: 500 Internal Server Error'
+      )
+    ).toBe(true);
+    expect(
+      isOperationErrorCoveredByEvent(
+        'IDE Agent /archive/pack failed (502)',
+        '[502 UPSTREAM_ERROR] IDE Agent /archive/pack failed (502)'
+      )
+    ).toBe(true);
+    expect(
+      isOperationErrorCoveredByEvent('Volume resize failed', 'Container start timed out after 120s')
+    ).toBe(false);
+  });
+
+  it('resolves sandbox event enum labels and degrades UNKNOWN_ENUM_VALUE safely', () => {
+    expect(getSandboxEventLevelLabelKey('error')).toBe('admin:ops_sandbox_event_level_error');
+    expect(getSandboxEventLevelLabelKey('warn')).toBe('admin:ops_sandbox_event_level_warn');
+    expect(getSandboxEventLevelLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+
+    expect(getSandboxEventOperationLabelKey('provision')).toBe(
+      'admin:ops_sandbox_event_op_provision'
+    );
+    expect(getSandboxEventOperationLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+
+    expect(getSandboxErrorCategoryLabelKey('pod_ready_timeout')).toBe(
+      'admin:ops_sandbox_event_cat_pod_ready_timeout'
+    );
+    expect(getSandboxErrorCategoryLabelKey('unknown')).toBe('admin:ops_sandbox_event_cat_unknown');
+  });
+
+  it('shouldShowEventUpstream hides redundant upstream info already embedded in message', () => {
+    expect(shouldShowEventUpstream({ message: 'No upstream info' })).toBe(false);
+    expect(
+      shouldShowEventUpstream({
+        message: 'Failed to start [504 KUBERNETES::POD_READY_TIMEOUT]',
+        upstreamStatus: 504,
+        upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT'
+      })
+    ).toBe(false);
+    expect(
+      shouldShowEventUpstream({
+        message: 'Sandbox container exited unexpectedly',
+        upstreamStatus: 502,
+        upstreamCode: 'SANDBOX::EXITED'
+      })
+    ).toBe(true);
+    expect(
+      shouldShowEventUpstream({
+        message: 'Upstream gateway error',
+        upstreamStatus: 502
+      })
+    ).toBe(true);
   });
 
   it.each([
