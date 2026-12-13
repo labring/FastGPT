@@ -704,7 +704,7 @@ export class AwsS3StorageAdapter implements IStorage {
     let continuationToken: string | undefined = undefined;
 
     do {
-      const result = await this.client.send(
+      const result: AWS.ListObjectsV2CommandOutput = await this.client.send(
         new AWS.ListObjectsV2Command({
           Bucket: this.options.bucket,
           Prefix: prefix,
@@ -713,17 +713,14 @@ export class AwsS3StorageAdapter implements IStorage {
         })
       );
 
-      if (!result.Contents || result.Contents.length === 0) {
-        return {
-          bucket: this.options.bucket,
-          keys
-        };
-      }
-
-      keys = keys.concat(result.Contents.map((content) => content.Key).filter(isNotNil));
-
+      const page = result.Contents?.map((content) => content.Key).filter(isNotNil) ?? [];
       isTruncated = result.IsTruncated ?? false;
-      continuationToken = result.NextContinuationToken as string | undefined;
+      const next: string | undefined = result.NextContinuationToken;
+      if (isTruncated && (!next || next === continuationToken))
+        throw new Error('Object list cursor did not advance');
+      if (params.onPage) await params.onPage(page);
+      else keys = keys.concat(page);
+      continuationToken = next;
     } while (isTruncated);
 
     return {

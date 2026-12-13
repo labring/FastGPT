@@ -733,14 +733,19 @@ export class CosStorageAdapter implements IStorage {
               return reject(this.handleCosError(err));
             }
 
-            keys = keys.concat(data.Contents?.map((content) => content.Key).filter(isNotNil) ?? []);
-
-            if (data.IsTruncated === 'true') {
-              marker = data.NextMarker;
-              return handler();
+            const page = data.Contents?.map((content) => content.Key).filter(isNotNil) ?? [];
+            const next = data.IsTruncated === 'true' ? data.NextMarker : undefined;
+            if (data.IsTruncated === 'true' && (!next || next === marker)) {
+              return reject(new Error('COS list cursor did not advance'));
             }
-
-            resolve();
+            const consume = async () => {
+              if (params.onPage) await params.onPage(page);
+              else keys = keys.concat(page);
+              if (!next) return resolve();
+              marker = next;
+              handler();
+            };
+            void consume().catch(reject);
           }
         );
       };

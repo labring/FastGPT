@@ -319,6 +319,10 @@ export function createVitestStorageMock(params: CreateVitestStorageMockParams): 
         p.prefix ? k.startsWith(p.prefix) : true
       );
       keys.sort();
+      if (p.onPage) {
+        for (let i = 0; i < keys.length; i += 1000) await p.onPage(keys.slice(i, i + 1000));
+        return { bucket: bucketName, keys: [] };
+      }
       return { bucket: bucketName, keys };
     }
   );

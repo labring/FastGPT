@@ -27,7 +27,7 @@ import type { VectorCollectionScope } from '../../../common/vectorDB/type';
 const logger = getLogger(LogCategories.INFRA.VECTOR);
 
 /** 任务只能交给创建时的物理存储，地址指纹不落明文。 */
-const getStoreKey = () => {
+export const getVectorStoreKey = () => {
   const type = getVectorType();
   const address = (() => {
     switch (type) {
@@ -55,7 +55,7 @@ const getStoreKey = () => {
 };
 
 const scoped = ({ teamId, datasetId, collectionId }: VectorCollectionScope): VectorScope => ({
-  storeKey: getStoreKey(),
+  storeKey: getVectorStoreKey(),
   teamId: String(teamId),
   datasetId: String(datasetId),
   collectionId: String(collectionId)
@@ -181,7 +181,7 @@ async function reconcileCollection(task: VectorTask, scope: VectorScope) {
 async function processVectorTask(id?: string): Promise<boolean> {
   const repo = injectRepo(VectorTaskRepoToken);
   try {
-    const task = await repo.claim({ storeKey: getStoreKey(), id });
+    const task = await repo.claim({ storeKey: getVectorStoreKey(), id });
     if (!task) return false;
     id = task._id;
     const scope = scoped(task);

@@ -192,6 +192,9 @@ export const insertDatasetDataVector = async ({
   };
 };
 
+export const listVectorRows: VectorControllerType['listVectorRows'] = (props) =>
+  Vector.listVectorRows(props);
+
 export const listVectorIds: VectorControllerType['listVectorIds'] = (props) =>
   Vector.listVectorIds(props);
 

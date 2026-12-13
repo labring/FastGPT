@@ -138,6 +138,26 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
     results: await searchOpenGaussFullText(props)
   });
 
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) assertNumericVectorIds(query.ids);
+    const { rows } = await OgClient.query<{
+      vector_id: string;
+      team_id: string;
+      dataset_id: string;
+      collection_id: string;
+    }>(
+      `SELECT id::text AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE ${'ids' in query ? 'id = ANY($1::bigint[])' : 'id > $1::bigint AND createtime <= $2::timestamptz ORDER BY id LIMIT $3'}`,
+      'ids' in query ? [query.ids] : [query.after ?? '0', query.before, query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
+    }));
+  };
+
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,
     datasetId,

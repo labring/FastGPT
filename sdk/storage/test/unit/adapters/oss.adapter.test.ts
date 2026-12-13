@@ -398,3 +398,16 @@ describe('OssStorageAdapter.uploadObject', () => {
     expect(put).toHaveBeenCalledTimes(1);
   });
 });
+
+it('advances the OSS marker past empty truncated pages without losing previous results', async () => {
+  const adapter = createAdapter();
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({ objects: [], isTruncated: true, nextMarker: 'second' })
+    .mockResolvedValueOnce({ objects: [{ name: 'dataset/a' }] });
+  Object.assign(adapter, { client: { list } });
+  const onPage = vi.fn();
+  expect((await adapter.listObjects({ prefix: 'dataset/', onPage })).keys).toEqual([]);
+  expect(list.mock.calls[1][0].marker).toBe('second');
+  expect(onPage).toHaveBeenLastCalledWith(['dataset/a']);
+});

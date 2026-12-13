@@ -399,8 +399,7 @@ export type IStorage = {
    * 列出对象 key（可按前缀过滤）。
    *
    * 注意：
-   * - 当前返回结构只包含 key 列表，未包含分页/marker/continuationToken 等信息；
-   *   若业务需要大规模遍历，应扩展 `ListObjectsParams/Result` 支持分页与更多元数据。
+   * - 大规模遍历使用 onPage 逐页消费，返回的 keys 为空。
    * - `prefix` 为可选；不传则表示列出整个 bucket 内对象（注意对象很多时可能会很慢/很贵）。
    * - 不要用 listObjects + deleteObjectsByMultiKeys 来实现“按前缀删除”：批量删除单次最多 1000 个对象，且 list 结果量可能很大；
    *   请使用 `deleteObjectsByPrefix`（adapter 会在内部分页与分批删除）。

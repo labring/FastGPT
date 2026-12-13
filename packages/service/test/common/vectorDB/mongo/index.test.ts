@@ -46,6 +46,13 @@ describe('MongoVectorCtrl CRUD', () => {
     expect(await controller.listVectorIds({ ...scope, after: first, limit: 1 })).toEqual([
       insertIds[1]
     ]);
+    expect(await controller.listVectorRows({ ids: [first, 'missing'] })).toEqual([
+      { ...scope, id: first }
+    ]);
+    expect(await controller.listVectorRows({ after: first, limit: 1, before: new Date() })).toEqual(
+      [{ ...scope, id: insertIds[1] }]
+    );
+    expect(await controller.listVectorRows({ limit: 10, before: new Date(0) })).toEqual([]);
     await controller.delete({ ...scope, collectionId: 'another', idList: [first] });
     expect(await model.countDocuments()).toBe(2);
     await controller.delete({ ...scope, idList: [first] });

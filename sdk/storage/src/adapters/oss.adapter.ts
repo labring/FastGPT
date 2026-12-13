@@ -602,16 +602,14 @@ export class OssStorageAdapter implements IStorage {
         }
       );
 
-      if (!listResponse.objects || listResponse.objects.length === 0) {
-        return {
-          bucket: this.options.bucket,
-          keys: []
-        };
-      }
-
-      keys = keys.concat(listResponse.objects.map((object) => object.name));
+      const page = listResponse.objects?.map((object) => object.name) ?? [];
       isTruncated = listResponse.isTruncated ?? false;
-      marker = listResponse.nextMarker;
+      const next = listResponse.nextMarker;
+      if (isTruncated && (!next || next === marker))
+        throw new Error('Object list cursor did not advance');
+      if (params.onPage) await params.onPage(page);
+      else keys = keys.concat(page);
+      marker = next;
     } while (isTruncated);
 
     return {

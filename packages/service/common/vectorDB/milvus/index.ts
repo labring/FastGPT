@@ -387,17 +387,64 @@ export class MilvusCtrl implements VectorControllerType {
     limit
   }) => {
     if (after !== undefined) assertNumericVectorIds([after]);
-    const client = await this.getClient();
     const filter = `teamId == ${JSON.stringify(teamId)} and datasetId == ${JSON.stringify(datasetId)} and collectionId == ${JSON.stringify(collectionId)} and id > ${after ?? '0'}`;
+    const rows = await this.readPage({ filter, after, limit, fields: ['id'] });
+    return rows.map((row) => String(row.id));
+  };
+
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    const fields = ['id', 'teamId', 'datasetId', 'collectionId'];
+    if ('ids' in query) assertNumericVectorIds(query.ids);
+    else if (query.after) assertNumericVectorIds([query.after]);
+    const rows = await this.readPage(
+      'ids' in query
+        ? {
+            fields,
+            filter: `id in [${query.ids.join(',')}]`,
+            limit: query.ids.length,
+            lookup: true
+          }
+        : {
+            fields,
+            filter: `createTime <= ${query.before.getTime()} and id > ${query.after ?? '0'}`,
+            limit: query.limit,
+            after: query.after
+          }
+    );
+    return rows.map(({ id, teamId, datasetId, collectionId }) => ({
+      id: String(id),
+      teamId,
+      datasetId,
+      collectionId
+    }));
+  };
+
+  private async readPage({
+    filter,
+    after,
+    limit,
+    fields,
+    lookup
+  }: {
+    filter: string;
+    after?: string;
+    limit: number;
+    fields: string[];
+    lookup?: boolean;
+  }) {
+    const client = await this.getClient();
     const result = await client.query({
       collection_name: getDatasetVectorTableName(),
-      output_fields: ['id'],
+      output_fields: fields,
       filter,
       consistency_level: ConsistencyLevelEnum.Strong,
       limit
     });
     if (result.status?.error_code !== ErrorCode.SUCCESS)
       throw new Error('Milvus vector scan failed: ' + result.status?.reason);
+    if (result.data.some(({ id }) => typeof id === 'number' && !Number.isSafeInteger(id)))
+      throw new Error('Unsafe Milvus primary key');
+    if (lookup) return result.data;
     const ids = result.data.map((row) => String(row.id));
     if (ids.some((id, i) => BigInt(id) <= BigInt(ids[i - 1] ?? after ?? '0')))
       throw new Error('Unordered Milvus primary key page');
@@ -416,6 +463,6 @@ export class MilvusCtrl implements VectorControllerType {
       )
         throw new Error('Incomplete Milvus primary key page');
     }
-    return ids;
-  };
+    return result.data;
+  }
 }

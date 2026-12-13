@@ -73,6 +73,10 @@ export type DeleteVectorControllerPropsType = z.infer<typeof DeleteVectorControl
 
 export type VectorCollectionScope = { teamId: string; datasetId: string; collectionId: string };
 
+/** 仅投影物理主键和归属。按 ID 核验引用，或按主键遍历指定时间之前的存量。 */
+export type VectorRow = VectorCollectionScope & { id: string };
+export type VectorRowQuery = { ids: string[] } | { after?: string; limit: number; before: Date };
+
 // Embedding recall props schema
 export const EmbeddingRecallCtrlPropsSchema = z.object({
   teamId: z.string(),
@@ -125,6 +129,8 @@ export type VectorControllerType = {
    * Delete vectors from the database
    */
   delete(props: DeleteVectorControllerPropsType): Promise<void>;
+
+  listVectorRows(props: VectorRowQuery): Promise<VectorRow[]>;
 
   /** 按物理主键续查单个集合，仅用于超时写入恢复。 */
   listVectorIds(

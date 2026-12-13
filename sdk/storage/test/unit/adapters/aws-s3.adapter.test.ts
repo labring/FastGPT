@@ -589,3 +589,32 @@ describe('AwsS3StorageAdapter.uploadObject', () => {
     await expect(uploadPromise).rejects.toBe(abortReason);
   });
 });
+
+describe('AwsS3StorageAdapter.listObjects', () => {
+  it('awaits each page without retaining keys and preserves the default aggregate result', async () => {
+    const adapter = createAdapter();
+    const send = vi.fn(async ({ input }: { input: { ContinuationToken?: string } }) =>
+      input.ContinuationToken === 'next'
+        ? { Contents: [{ Key: 'dataset/b' }] }
+        : { Contents: [{ Key: 'dataset/a' }], IsTruncated: true, NextContinuationToken: 'next' }
+    );
+    Object.assign(adapter, { client: { send } });
+    const seen: string[][] = [];
+    const result = await adapter.listObjects({
+      prefix: 'dataset/',
+      onPage: async (page) => {
+        await Promise.resolve();
+        expect(send).toHaveBeenCalledTimes(seen.length + 1);
+        seen.push(page);
+      }
+    });
+    expect(result.keys).toEqual([]);
+    expect(seen).toEqual([['dataset/a'], ['dataset/b']]);
+    expect((await adapter.listObjects({ prefix: 'dataset/' })).keys).toEqual(seen.flat());
+  });
+  it('rejects truncated responses without a usable continuation token', async () => {
+    const adapter = createAdapter();
+    Object.assign(adapter, { client: { send: vi.fn().mockResolvedValue({ IsTruncated: true }) } });
+    await expect(adapter.listObjects({})).rejects.toThrow('cursor did not advance');
+  });
+});

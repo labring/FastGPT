@@ -148,6 +148,30 @@ export class MongoVectorCtrl implements VectorControllerType {
     results: await mongoFullTextAdapter.search(props)
   });
 
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    await this.init();
+    const rows = await this.model
+      .find(
+        'ids' in query
+          ? { _id: { $in: query.ids } }
+          : {
+              _id: { $gt: query.after ?? '' },
+              createTime: { $lte: query.before }
+            }
+      )
+      .select('_id teamId datasetId collectionId')
+      .sort({ _id: 1 })
+      .limit('ids' in query ? query.ids.length : query.limit)
+      .read('primary')
+      .lean();
+    return rows.map(({ _id, teamId, datasetId, collectionId }) => ({
+      id: _id,
+      teamId,
+      datasetId,
+      collectionId
+    }));
+  };
+
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,
     datasetId,

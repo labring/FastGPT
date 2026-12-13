@@ -464,3 +464,15 @@ describe('CosStorageAdapter.uploadObject', () => {
     );
   });
 });
+
+it('stops COS pagination when the consumer fails', async () => {
+  const adapter = createAdapter();
+  const getBucket = vi.fn((_: unknown, callback: (error: null, data: unknown) => void) =>
+    callback(null, { Contents: [{ Key: 'dataset/a' }], IsTruncated: 'true', NextMarker: 'next' })
+  );
+  Object.assign(adapter, { client: { getBucket } });
+  const onPage = vi.fn().mockRejectedValue(new Error('lease lost'));
+  await expect(adapter.listObjects({ prefix: 'dataset/', onPage })).rejects.toThrow('lease lost');
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(['dataset/a']);
+  expect(getBucket).toHaveBeenCalledOnce();
+});
