@@ -160,6 +160,8 @@
     "./db/repos/s3Ttl/repo.type": "./db/repos/s3Ttl/repo.type.ts",
     "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",
     "./db/repos/s3UploadSession/repo.type": "./db/repos/s3UploadSession/repo.type.ts",
+    "./db/repos/sandboxEvent/repo": "./db/repos/sandboxEvent/repo.ts",
+    "./db/repos/sandboxEvent/repo.type": "./db/repos/sandboxEvent/repo.type.ts",
     "./db/repos/sandboxInstance/repo": "./db/repos/sandboxInstance/repo.ts",
     "./db/repos/sandboxInstance/repo.type": "./db/repos/sandboxInstance/repo.type.ts",
     "./db/repos/systemInstanceConfig/repo": "./db/repos/systemInstanceConfig/repo.ts",

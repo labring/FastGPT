@@ -6,11 +6,19 @@ import {
   OpenSandboxRuntimeSchema,
   SandboxArchiveRunSchema,
   SandboxDiskUsageSnapshotSchema,
+  SandboxErrorCategoryReadSchema,
+  SandboxErrorCategoryWriteSchema,
+  SandboxEventLevelReadSchema,
+  SandboxEventLevelWriteSchema,
+  SandboxEventOperationReadSchema,
+  SandboxEventOperationWriteSchema,
+  SandboxEventTimeRangeSchema,
   SandboxInstanceStatusSchema,
   SandboxLimitSchema,
   SandboxMetricsSchema,
   SandboxOperationTypeSchema,
   SandboxRemoteStateSchema,
+  SandboxSourceTypeOptionalReadSchema,
   SandboxSourceTypeSchema,
   SandboxStableStatusSchema
 } from '../../../core/ai/sandbox/type';
@@ -43,6 +51,14 @@ export const AgentSandboxOpsTopTeamItemSchema = z.object({
   totalCount: nonNegInt('该团队全部沙盒实例数', 24)
 });
 export type AgentSandboxOpsTopTeamItem = z.infer<typeof AgentSandboxOpsTopTeamItemSchema>;
+
+export const AgentSandboxOpsEventCategoryCountSchema = z.object({
+  category: SandboxErrorCategoryReadSchema,
+  count: nonNegInt('该错误分类出现次数', 12)
+});
+export type AgentSandboxOpsEventCategoryCount = z.infer<
+  typeof AgentSandboxOpsEventCategoryCountSchema
+>;
 
 export const GetAgentSandboxOpsOverviewResponseSchema = z.object({
   config: z
@@ -85,7 +101,8 @@ export const GetAgentSandboxOpsOverviewResponseSchema = z.object({
     })
     .meta({ description: '持久卷与 S3 归档占用' }),
   outdatedImageCount: nonNegInt('旧镜像 running/stopped 实例数', 4),
-  topTeams: z.array(AgentSandboxOpsTopTeamItemSchema).meta({ description: 'Top 活跃占用团队' })
+  topTeams: z.array(AgentSandboxOpsTopTeamItemSchema).meta({ description: 'Top 活跃占用团队' }),
+  recentEvents24hCount: nonNegInt('近 24 小时沙盒异常事件总数（日志库异常时降级返回 0）', 18)
 });
 export type GetAgentSandboxOpsOverviewResponse = z.infer<
   typeof GetAgentSandboxOpsOverviewResponseSchema
@@ -216,6 +233,149 @@ export const GetAgentSandboxOpsListResponseSchema = PaginationResponseSchema(
 export type GetAgentSandboxOpsListResponse = z.infer<typeof GetAgentSandboxOpsListResponseSchema>;
 
 /* ============================================================================
+ * API: 分页查询 Agent 沙盒异常事件列表
+ * Route: GET /api/admin/ops/agentSandbox/events
+ * Method: GET
+ * Description: 按有界时间范围与级别、操作类型、错误分类、团队、沙盒 ID 及关键词分页检索沙盒异常事件，并返回分类计数汇总
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
+ * ============================================================================ */
+
+export const AgentSandboxOpsEventItemSchema = z.object({
+  id: z.string().meta({ description: '事件记录 ID', example: '68ad85a7463006c963799a10' }),
+  createdAt: z.string().meta({
+    description: '事件发生时间 ISO',
+    example: '2026-11-30T01:30:00.000Z'
+  }),
+  level: SandboxEventLevelReadSchema,
+  operation: SandboxEventOperationReadSchema,
+  phase: z.string().optional().meta({
+    description: '发生异常时的生命周期阶段',
+    example: 'volumeAssigned'
+  }),
+  previousStatus: z.string().optional().meta({
+    description: '操作前的实例状态',
+    example: 'stopped'
+  }),
+  errorCategory: SandboxErrorCategoryReadSchema,
+  upstreamStatus: z.number().int().nonnegative().optional().meta({
+    description: '上游服务 HTTP 状态码',
+    example: 504
+  }),
+  upstreamCode: z.string().optional().meta({
+    description: '上游错误码',
+    example: 'KUBERNETES::POD_READY_TIMEOUT'
+  }),
+  message: z.string().meta({
+    description: '脱敏后的诊断错误说明',
+    example: 'Failed to create sandbox: KUBERNETES::POD_READY_TIMEOUT'
+  }),
+  sandboxId: z.string().optional().meta({
+    description: '逻辑沙盒 ID（孤儿或全局事件可能缺失）',
+    example: 'app-0123456789abcdef'
+  }),
+  instanceId: z.string().optional().meta({
+    description: '远端物理容器 ID',
+    example: 'sbx-9f8e7d6c'
+  }),
+  claimName: z.string().optional().meta({
+    description: '持久卷 claimName',
+    example: 'fastgpt-session-app-0123456789abcdef-0'
+  }),
+  sourceType: SandboxSourceTypeOptionalReadSchema.meta({
+    description: '业务来源类型（全局、孤儿或跨版本未知来源可能缺失）',
+    example: 'app'
+  }),
+  sourceId: z.string().optional().meta({
+    description: '应用或技能 ID',
+    example: '68ad85a7463006c963799a05'
+  }),
+  sourceName: z.string().nullable().meta({
+    description: '应用或技能名称（缺失或已删除时为 null）',
+    example: '数据分析助手'
+  }),
+  sourceDeleted: z.boolean().meta({
+    description: '源应用或技能是否已删除（无 sourceId 时为 false）',
+    example: false
+  }),
+  teamId: z.string().optional().meta({
+    description: '团队 ID',
+    example: '68ad85a7463006c963799a01'
+  }),
+  teamName: z.string().nullable().meta({
+    description: '团队名称（缺失为 null）',
+    example: '核心研发团队'
+  }),
+  userId: z.string().optional().meta({
+    description: '逻辑用户标识',
+    example: '68ad85a7463006c963799a02'
+  }),
+  userName: z.string().nullable().meta({
+    description: '系统用户名（缺失为 null）',
+    example: 'alice'
+  }),
+  durationMs: z.number().nonnegative().optional().meta({
+    description: '本次操作总耗时（ms）',
+    example: 120450
+  }),
+  stages: z
+    .record(z.string(), z.number().nonnegative())
+    .optional()
+    .meta({
+      description: '关键阶段耗时拆解（ms）',
+      example: { ensure_volume: 180, provider_ensure: 120120 }
+    }),
+  traceId: z.string().optional().meta({
+    description: '关联 OpenTelemetry Trace ID',
+    example: '4bf92f3577b34da6a3ce929d0e0e4736'
+  })
+});
+export type AgentSandboxOpsEventItem = z.infer<typeof AgentSandboxOpsEventItemSchema>;
+
+export const GetAgentSandboxOpsEventsQuerySchema = createPaginationSchema({
+  range: SandboxEventTimeRangeSchema.default('24h').meta({
+    description: '查询时间范围，默认 24h',
+    example: '24h'
+  }),
+  level: SandboxEventLevelWriteSchema.optional().meta({
+    description: '事件级别筛选',
+    example: 'error'
+  }),
+  operation: SandboxEventOperationWriteSchema.optional().meta({
+    description: '触发异常的操作类型筛选',
+    example: 'provision'
+  }),
+  errorCategory: SandboxErrorCategoryWriteSchema.optional().meta({
+    description: '错误分类筛选',
+    example: 'pod_ready_timeout'
+  }),
+  teamId: z.string().trim().min(1).max(64).optional().meta({
+    description: '团队 ID 精确筛选',
+    example: '68ad85a7463006c963799a01'
+  }),
+  sandboxId: SandboxIdInputSchema.optional(),
+  keyword: z.string().trim().min(1).max(128).optional().meta({
+    description:
+      '关键词（sandboxId/instanceId/sourceId/claimName/teamId/userId/upstreamCode/message）',
+    example: 'POD_READY_TIMEOUT'
+  })
+});
+export type GetAgentSandboxOpsEventsQueryInput = z.input<
+  typeof GetAgentSandboxOpsEventsQuerySchema
+>;
+export type GetAgentSandboxOpsEventsQuery = z.infer<typeof GetAgentSandboxOpsEventsQuerySchema>;
+
+export const GetAgentSandboxOpsEventsResponseSchema = PaginationResponseSchema(
+  AgentSandboxOpsEventItemSchema
+).extend({
+  summaryByCategory: z.array(AgentSandboxOpsEventCategoryCountSchema).meta({
+    description: '当前筛选条件下（忽略 errorCategory 自身筛选）各错误分类计数汇总'
+  })
+});
+export type GetAgentSandboxOpsEventsResponse = z.infer<
+  typeof GetAgentSandboxOpsEventsResponseSchema
+>;
+
+/* ============================================================================
  * API: 获取单个 Agent 沙盒实例详情与实时探针
  * Route: GET /api/admin/ops/agentSandbox/detail
  * Method: GET
@@ -263,16 +423,26 @@ export const AgentSandboxVolumeProbeDataSchema = z.object({
 });
 export type AgentSandboxVolumeProbeData = z.infer<typeof AgentSandboxVolumeProbeDataSchema>;
 
+export const AgentSandboxOpsDetailProbesSchema = z
+  .object({
+    remote: createProbeResultSchema(AgentSandboxRemoteInfoProbeDataSchema, '远端容器探针'),
+    metrics: createProbeResultSchema(SandboxMetricsSchema, 'execd CPU/内存指标探针'),
+    diskUsage: createProbeResultSchema(SandboxDiskUsageSnapshotSchema, '磁盘用量探针'),
+    volume: createProbeResultSchema(AgentSandboxVolumeProbeDataSchema, '持久卷存在性探针')
+  })
+  .meta({ description: '四路独立实时探针结果' });
+export type AgentSandboxOpsDetailProbes = z.infer<typeof AgentSandboxOpsDetailProbesSchema>;
+
 export const GetAgentSandboxOpsDetailResponseSchema = z.object({
-  instance: AgentSandboxOpsInstanceItemSchema.meta({ description: '实例元数据' }),
-  probes: z
-    .object({
-      remote: createProbeResultSchema(AgentSandboxRemoteInfoProbeDataSchema, '远端容器探针'),
-      metrics: createProbeResultSchema(SandboxMetricsSchema, 'execd CPU/内存指标探针'),
-      diskUsage: createProbeResultSchema(SandboxDiskUsageSnapshotSchema, '磁盘用量探针'),
-      volume: createProbeResultSchema(AgentSandboxVolumeProbeDataSchema, '持久卷存在性探针')
-    })
-    .meta({ description: '四路独立实时探针结果' })
+  instance: AgentSandboxOpsInstanceItemSchema.nullable().meta({
+    description: '实例元数据（未激活或已回收时为 null）'
+  }),
+  probes: AgentSandboxOpsDetailProbesSchema.nullable().meta({
+    description: '四路独立实时探针结果（实例不存在时为 null）'
+  }),
+  recentEvents: z.array(AgentSandboxOpsEventItemSchema).meta({
+    description: '该沙盒近期异常事件列表（按时间倒序）'
+  })
 });
 export type GetAgentSandboxOpsDetailResponse = z.infer<
   typeof GetAgentSandboxOpsDetailResponseSchema

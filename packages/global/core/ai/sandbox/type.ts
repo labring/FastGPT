@@ -1,5 +1,9 @@
 import {
   SANDBOX_PROVIDER,
+  SandboxErrorCategoryValues,
+  SandboxEventLevelValues,
+  SandboxEventOperationValues,
+  SandboxEventTimeRangeValues,
   SandboxUnavailableReasonEnum,
   sandboxInstanceStatusList,
   sandboxOperationTypeList,
@@ -8,6 +12,7 @@ import {
   sandboxStableStatusList,
   sandboxTransitionalStatusList
 } from './constants';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
 export const SandboxProviderSchema = z.literal(SANDBOX_PROVIDER);
@@ -30,9 +35,63 @@ export type SandboxOperationType = z.infer<typeof SandboxOperationTypeSchema>;
 
 export const SandboxSourceTypeSchema = z.enum(sandboxSourceTypeList);
 export type SandboxSourceType = z.infer<typeof SandboxSourceTypeSchema>;
+/** 可选来源类型读契约（用于异常事件等读边界，缺失或跨版本未知来源统一降级为 `undefined`）。 */
+export const SandboxSourceTypeOptionalReadSchema = optionalFallbackEnum(sandboxSourceTypeList);
 
 export const SandboxRemoteStateSchema = z.enum(sandboxRemoteStateList);
 export type SandboxRemoteState = z.infer<typeof SandboxRemoteStateSchema>;
+
+/** 异常事件级别严格写/筛选契约。 */
+export const SandboxEventLevelWriteSchema = strictEnum(SandboxEventLevelValues, {
+  reason: '沙盒异常事件写路径与运维查询筛选的严格级别契约，读边界由 ReadSchema 显式降级'
+}).meta({
+  description: '异常事件级别',
+  example: 'error'
+});
+export type SandboxEventLevel = z.infer<typeof SandboxEventLevelWriteSchema>;
+/** 异常事件级别读契约（DAL、响应与前端读边界共用，未识别的跨版本级别降级为 `'unknown'`）。 */
+export const SandboxEventLevelReadSchema = fallbackEnum(SandboxEventLevelValues).meta({
+  description: '异常事件级别（未知跨版本级别降级为 unknown）',
+  example: 'error'
+});
+export type SandboxEventLevelRead = z.infer<typeof SandboxEventLevelReadSchema>;
+
+/** 触发异常的沙盒操作类型严格写/筛选契约。 */
+export const SandboxEventOperationWriteSchema = strictEnum(SandboxEventOperationValues, {
+  reason: '沙盒异常事件写路径与运维查询筛选的严格操作类型契约，读边界由 ReadSchema 显式降级'
+}).meta({
+  description: '触发异常的沙盒操作类型',
+  example: 'provision'
+});
+export type SandboxEventOperation = z.infer<typeof SandboxEventOperationWriteSchema>;
+/** 触发异常的沙盒操作类型读契约（未识别的跨版本新操作降级为 `'unknown'`，不伪造为既有操作）。 */
+export const SandboxEventOperationReadSchema = fallbackEnum(SandboxEventOperationValues).meta({
+  description: '触发异常的沙盒操作类型（未知跨版本操作降级为 unknown）',
+  example: 'provision'
+});
+export type SandboxEventOperationRead = z.infer<typeof SandboxEventOperationReadSchema>;
+
+/** 低基数错误分类严格写/筛选契约。 */
+export const SandboxErrorCategoryWriteSchema = strictEnum(SandboxErrorCategoryValues, {
+  reason: '沙盒异常事件写路径与运维查询筛选的严格错误分类契约，读边界由 ReadSchema 显式降级'
+}).meta({
+  description: '低基数错误分类',
+  example: 'pod_ready_timeout'
+});
+export type SandboxErrorCategory = z.infer<typeof SandboxErrorCategoryWriteSchema>;
+/** 低基数错误分类读契约（未识别的跨版本分类统一降级为 `'unknown'`）。 */
+export const SandboxErrorCategoryReadSchema = fallbackEnum(SandboxErrorCategoryValues).meta({
+  description: '低基数错误分类（未知跨版本分类降级为 unknown）',
+  example: 'pod_ready_timeout'
+});
+
+export const SandboxEventTimeRangeSchema = strictEnum(SandboxEventTimeRangeValues, {
+  reason: '运维异常事件查询接口的有界时间范围入参强校验，拒绝越界范围触发全表扫描'
+}).meta({
+  description: '异常事件查询时间范围',
+  example: '24h'
+});
+export type SandboxEventTimeRange = z.infer<typeof SandboxEventTimeRangeSchema>;
 
 export const SandboxVolumeSchema = z.object({
   name: z.string(),
