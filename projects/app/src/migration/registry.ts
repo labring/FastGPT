@@ -10,6 +10,10 @@ import {
   CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
   migrateChatInteractiveCheckpoints
 } from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
+import {
+  DATASET_STORAGE_MIGRATION_ID,
+  reconcileDatasetStorage
+} from './tasks/4190/20261213_reconcile_dataset_storage';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -128,6 +132,32 @@ export const systemMigrations = [
       }
     ],
     run: migrateChatInteractiveCheckpoints
+  },
+  {
+    id: DATASET_STORAGE_MIGRATION_ID,
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    manual: true,
+    nameKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261213_reconcile_dataset_storage.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.result'),
+    progressSteps: [
+      {
+        key: 'chunks',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.chunks')
+      },
+      {
+        key: 'vectors',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.vectors')
+      },
+      {
+        key: 'files',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.files')
+      }
+    ],
+    run: reconcileDatasetStorage
   }
 ] as const satisfies readonly SystemMigration[];
 

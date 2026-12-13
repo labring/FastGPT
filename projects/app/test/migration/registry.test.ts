@@ -14,9 +14,12 @@ const createMigration = (id: string): SystemMigration => ({
 });
 
 describe('validateSystemMigrationRegistry', () => {
-  it('registers the v4.19.0 chat interactive checkpoints delayed background migration', () => {
+  it('keeps storage reconciliation manual and outside the startup chain', () => {
     const tasks: readonly SystemMigration[] = systemMigrations;
-    expect(tasks.map(({ id }) => id)).toEqual(['20261210_migrate_chat_interactive_checkpoints']);
+    expect(tasks.map(({ id }) => id)).toEqual([
+      '20261210_migrate_chat_interactive_checkpoints',
+      '20261213_reconcile_dataset_storage'
+    ]);
     expect(tasks[0]).toMatchObject({
       version: '4.19.0',
       requiresLegacyMongo: true,
@@ -24,11 +27,19 @@ describe('validateSystemMigrationRegistry', () => {
       progressSteps: [{ key: 'scan' }, { key: 'validation' }]
     });
     expect(tasks.filter((task) => task.blockStartup)).toEqual([]);
-    expect(tasks.filter((task) => task.manual)).toEqual([]);
+    expect(tasks.filter((task) => task.manual)).toMatchObject([
+      {
+        id: '20261213_reconcile_dataset_storage',
+        version: '4.19.0',
+        requiresLegacyMongo: true,
+        progressSteps: [{ key: 'chunks' }, { key: 'vectors' }, { key: 'files' }]
+      }
+    ]);
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.startupMigrations).toEqual([]);
     expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([
-      '20261210_migrate_chat_interactive_checkpoints'
+      '20261210_migrate_chat_interactive_checkpoints',
+      '20261213_reconcile_dataset_storage'
     ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });

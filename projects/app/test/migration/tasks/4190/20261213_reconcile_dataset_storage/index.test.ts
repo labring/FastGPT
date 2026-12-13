@@ -1,0 +1,322 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import {
+  SystemMigrationProgressInputSchema,
+  SystemMigrationResultDataSchema,
+  type SystemMigrationFailedRecord
+} from '@fastgpt/global/migration/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import * as vectors from '@fastgpt/service/common/vectorDB/controller';
+import type { VectorRow } from '@fastgpt/service/common/vectorDB/type';
+import {
+  registerVectorWrite,
+  processVectorTasks
+} from '@fastgpt/service/core/dataset/vectorTask/service';
+import * as training from '@fastgpt/service/core/dataset/training/orchestration';
+import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
+import { mockVectorDelete } from '@test/mocks/common/vector';
+import type { SystemMigrationContext } from '@/migration/registry';
+import {
+  DATASET_STORAGE_MIGRATION_ID,
+  reconcileDatasetStorage
+} from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
+
+vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
+vi.mock('@fastgpt/service/core/dataset/training/runtime', async (original) => ({
+  ...(await original<object>()),
+  enqueueDatasetTrainingBatch: vi.fn()
+}));
+
+const oid = () => new Types.ObjectId();
+const teamId = oid();
+const datasetId = oid();
+const collectionId = oid();
+const tmbId = oid();
+const scope = { teamId, datasetId, collectionId };
+const vectorScope = {
+  teamId: String(teamId),
+  datasetId: String(datasetId),
+  collectionId: String(collectionId)
+};
+const db = (name: string) => connectionMongo.connection.collection(name);
+const chunks = () => db('dataset_datas');
+const tasks = () => db('vector_tasks');
+const index = (dataId: string) => ({ dataId, type: 'custom', text: 'private index text' });
+const physical = (id: string): VectorRow => ({ id, ...vectorScope });
+let rows: VectorRow[] = [];
+let files: string[] = [];
+function createContext() {
+  let checkpoint: Record<string, unknown> | undefined;
+  let failed: SystemMigrationFailedRecord[] = [];
+  const controller = new AbortController();
+  const context: SystemMigrationContext = {
+    migrationId: DATASET_STORAGE_MIGRATION_ID,
+    runId: 'run',
+    signal: controller.signal,
+    getCheckpoint: async (schema) => (checkpoint ? schema.parse(checkpoint) : undefined),
+    getFailedRecords: async () => structuredClone(failed),
+    reportFailedRecords: async (records) => {
+      failed = structuredClone(records);
+    },
+    saveCheckpoint: vi.fn(async (value) => {
+      checkpoint = structuredClone(value);
+    }),
+    reportProgress: vi.fn(async (value) => {
+      SystemMigrationProgressInputSchema.parse(value);
+    }),
+    assertActive: vi.fn(async () => controller.signal.throwIfAborted()),
+    fail: async (error) => {
+      if (error.failedRecords) failed = error.failedRecords;
+      throw new Error(error.message);
+    },
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  };
+  return { context, controller, state: () => checkpoint };
+}
+
+beforeEach(async () => {
+  // 预热测试库按需建索引的屏障，避免首次 DAL 访问在已持有写锁的事务内触发 DDL。
+  await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    id: String(collectionId)
+  });
+  rows = [physical('1')];
+  files = [];
+  mockVectorDelete.mockClear();
+  vi.mocked(enqueueDatasetTrainingBatch).mockClear();
+  vi.spyOn(vectors, 'listVectorRows').mockImplementation(async (query) =>
+    'ids' in query
+      ? rows.filter(({ id }) => query.ids.includes(id))
+      : rows.filter(({ id }) => BigInt(id) > BigInt(query.after ?? '0')).slice(0, query.limit)
+  );
+  vi.spyOn(global.s3BucketMap[S3Buckets.private].client, 'listObjects').mockImplementation(
+    async ({ prefix, onPage }) => {
+      expect(prefix).toBe('dataset/');
+      await onPage?.(files.slice(0, 2));
+      await onPage?.(files.slice(2));
+      return { bucket: S3Buckets.private, keys: [] };
+    }
+  );
+  await db('datasets').insertOne({
+    _id: datasetId,
+    teamId,
+    tmbId,
+    vectorModel: 'text-embedding-ada-002'
+  });
+  await db('dataset_collections').insertOne({
+    _id: collectionId,
+    datasetId,
+    teamId,
+    tmbId,
+    name: 'document'
+  });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const name of ['dataset_datas', 'datasets', 'dataset_collections', 'vector_tasks']) {
+    await db(name).deleteMany({ teamId: name === 'vector_tasks' ? String(teamId) : teamId });
+  }
+});
+
+describe('dataset storage migration', () => {
+  it('registers only missing text chunks, queues orphans from deleted collections and only reports file candidates', async () => {
+    const { context, state } = createContext();
+    const missing = { _id: oid(), ...scope, indexes: [index('1'), index('2')] };
+    await chunks().insertMany([
+      missing,
+      { ...scope, indexes: [index('3')], indexStatus: 'index' },
+      { ...scope, indexes: [{ ...index('4'), type: 'imageEmbedding' }] }
+    ]);
+    const orphan = {
+      ...physical('9007199254740993'),
+      datasetId: String(oid()),
+      collectionId: String(oid())
+    };
+    rows.push(physical('5'), orphan);
+    files = [
+      `dataset/${datasetId}/ok`,
+      `dataset/${orphan.datasetId}/private-file-name`,
+      'dataset/bad/ignored',
+      `dataset/${orphan.datasetId}/duplicate`
+    ];
+    const result = await reconcileDatasetStorage(context);
+    expect(SystemMigrationResultDataSchema.parse(result)).toEqual({
+      chunks: 3,
+      scheduled: 1,
+      skipped: 2,
+      skippedIds: expect.stringMatching(/^[a-f0-9]{24}, [a-f0-9]{24}$/),
+      vectors: 3,
+      retired: 2,
+      protectedCount: 0,
+      files: 3,
+      candidates: 2,
+      examples: orphan.datasetId
+    });
+    expect(await chunks().findOne({ _id: missing._id })).toMatchObject({
+      ...missing,
+      indexStatus: 'rebuildIndexPending'
+    });
+    expect(await db('dataset_collections').findOne({ _id: collectionId })).toHaveProperty(
+      'training.usageId'
+    );
+    expect(enqueueDatasetTrainingBatch).toHaveBeenCalledExactlyOnceWith({
+      teamId: String(teamId),
+      collectionIds: [String(collectionId)]
+    });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(2);
+    expect(mockVectorDelete).not.toHaveBeenCalled();
+    expect(JSON.stringify({ state: state(), result })).not.toContain('private');
+    for (const key of ['chunks', 'vectors', 'files']) {
+      const steps = vi
+        .mocked(context.reportProgress)
+        .mock.calls.map(([step]) => step)
+        .filter((step) => step.key === key);
+      expect(steps[0].status).toBe(SystemMigrationStatusEnum.running);
+      expect(steps.at(-1)?.status).toBe(SystemMigrationStatusEnum.succeeded);
+    }
+    await reconcileDatasetStorage(createContext().context);
+    expect(enqueueDatasetTrainingBatch).toHaveBeenCalledTimes(1);
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(2);
+    await chunks().insertOne({ ...scope, indexes: [index('5')] });
+    await processVectorTasks();
+    expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith({
+      ...vectorScope,
+      datasetId: orphan.datasetId,
+      collectionId: orphan.collectionId,
+      idList: [orphan.id]
+    });
+  });
+
+  it('protects the entire store without a common reference, and unpublished writes even with a match', async () => {
+    rows.push(physical('8'));
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      protectedCount: 2,
+      retired: 0
+    });
+    await chunks().insertOne({ ...scope, indexes: [index('1')] });
+    await registerVectorWrite(vectorScope);
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      protectedCount: 1,
+      retired: 0
+    });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+  });
+
+  it('stops the bad batch before changing its chunks, then resumes at its starting cursor', async () => {
+    const { context, state } = createContext();
+    const good = { _id: oid(), ...scope, indexes: [index('1')] };
+    const empty = { _id: oid(), ...scope, indexes: [] };
+    const missing = { _id: oid(), ...scope, indexes: [index('2')] };
+    const bad = { _id: oid(), ...scope, indexes: [index('3')] };
+    await chunks().insertMany([good, empty, missing, bad]);
+    rows.push({ ...physical('3'), teamId: String(oid()) });
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow('Vector ownership mismatch');
+    expect(state()?.chunks).toBe(2);
+    expect(await context.getFailedRecords()).toMatchObject([
+      { stageKey: 'chunks', data: { chunkId: String(bad._id) } }
+    ]);
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+    rows[1] = physical('3');
+    vi.mocked(vectors.listVectorRows).mockClear();
+    expect(await reconcileDatasetStorage(context)).toMatchObject({ chunks: 4, scheduled: 1 });
+    expect(vectors.listVectorRows).not.toHaveBeenCalledWith({ ids: ['1'] });
+    expect(await context.getFailedRecords()).toEqual([]);
+  });
+
+  it('does not schedule a rebuild when an edit has replaced the missing reference during lookup', async () => {
+    await chunks().insertOne({ ...scope, indexes: [index('2')] });
+    vi.mocked(vectors.listVectorRows).mockImplementationOnce(async () => {
+      await chunks().updateOne(scope, { $set: { indexes: [index('1')] } });
+      return [];
+    });
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({ scheduled: 0 });
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to a different embedding model for an unknown stable ID', async () => {
+    const id = oid();
+    await db('datasets').updateOne({ _id: datasetId }, { $set: { vectorModelId: String(oid()) } });
+    await chunks().insertOne({ _id: id, ...scope, indexes: [index('2')] });
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      scheduled: 0,
+      skipped: 1,
+      skippedIds: String(id)
+    });
+    expect(await chunks().findOne({ _id: id })).not.toHaveProperty('indexStatus');
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+  });
+
+  it('resumes the file stage without exposing keys or redoing vector work', async () => {
+    const { context, state } = createContext();
+    await chunks().insertOne({ ...scope, indexes: [index('1')] });
+    const storage = global.s3BucketMap[S3Buckets.private].client;
+    vi.mocked(storage.listObjects).mockRejectedValueOnce(new Error('token and private filename'));
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow(
+      /^Unable to inspect private dataset files. Check storage access and retry.$/
+    );
+    expect(state()?.vectorsDone).toBe(true);
+    vi.mocked(vectors.listVectorRows).mockClear();
+    files = Array.from({ length: 12 }, () => `dataset/${oid()}/secret`);
+    const result = await reconcileDatasetStorage(context);
+    expect(result.candidates).toBe(12);
+    expect(result.examples.split(', ')).toHaveLength(10);
+    expect(vectors.listVectorRows).not.toHaveBeenCalled();
+  });
+
+  it('rolls back a missing chunk registration when training admission fails', async () => {
+    const id = oid();
+    await chunks().insertOne({ _id: id, ...scope, indexes: [index('2')] });
+    const admit = training.ensureDatasetCollectionTraining;
+    vi.spyOn(training, 'ensureDatasetCollectionTraining').mockImplementationOnce(
+      async (input, tx) => {
+        await admit(input, tx);
+        throw new Error('admission failed');
+      }
+    );
+    const { context, state } = createContext();
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow('admission failed');
+    expect(state()?.lastId).toBeNull();
+    expect(await chunks().findOne({ _id: id })).not.toHaveProperty('indexStatus');
+    expect(await db('dataset_collections').findOne({ _id: collectionId })).not.toHaveProperty(
+      'training'
+    );
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+    expect(await reconcileDatasetStorage(context)).toMatchObject({ scheduled: 1 });
+  });
+
+  it('does not advance or register deletes after lease loss and does not duplicate committed work on resume', async () => {
+    const { context, controller, state } = createContext();
+    await chunks().insertOne({ ...scope, indexes: [index('1')] });
+    vi.mocked(vectors.listVectorRows)
+      .mockResolvedValueOnce([physical('1')])
+      .mockImplementationOnce(async () => {
+        controller.abort(new Error('lost lease'));
+        return [physical('1'), physical('9')];
+      });
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow('lost lease');
+    expect(state()?.after).toBeNull();
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+    const resume = {
+      ...context,
+      signal: new AbortController().signal,
+      assertActive: async () => {}
+    };
+    rows.push(physical('9'));
+    await expect(
+      reconcileDatasetStorage({
+        ...resume,
+        saveCheckpoint: async () => {
+          throw new Error('crash');
+        }
+      })
+    ).rejects.toThrow('crash');
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(1);
+    expect(await reconcileDatasetStorage(resume)).toMatchObject({ retired: 1 });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(1);
+  });
+});

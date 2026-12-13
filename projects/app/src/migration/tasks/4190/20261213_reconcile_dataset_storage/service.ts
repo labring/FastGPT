@@ -1,0 +1,384 @@
+import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
+import {
+  VECTOR_TASK_BATCH_SIZE,
+  VectorScopeSchema,
+  type VectorScope
+} from '@fastgpt/dal/db/repos/vectorTask/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexStatusEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { listVectorRows } from '@fastgpt/service/common/vectorDB/controller';
+import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
+import { assertNumericVectorIds, type VectorRow } from '@fastgpt/service/common/vectorDB/type';
+import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import { ensureDatasetCollectionTraining } from '@fastgpt/service/core/dataset/training/orchestration';
+import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
+import { getVectorStoreKey } from '@fastgpt/service/core/dataset/vectorTask/service';
+import { systemMigrationBatchSize } from '@/migration/constants';
+import type { SystemMigrationContext } from '@/migration/registry';
+
+const chunks = () => connectionMongo.connection.collection('dataset_datas');
+const datasets = () => connectionMongo.connection.collection('datasets');
+const primary = { readPreference: 'primary' } as const;
+const limit = Math.min(systemMigrationBatchSize, VECTOR_TASK_BATCH_SIZE);
+
+export const readBounds = async () => {
+  const end = await chunks().findOne({}, { ...primary, projection: { _id: 1 }, sort: { _id: -1 } });
+  return { storeKey: getVectorStoreKey(), endId: end ? String(end._id) : null, before: Date.now() };
+};
+
+export const assertSameStore = (storeKey: string) => {
+  if (storeKey !== getVectorStoreKey())
+    throw new Error('Vector store changed during reconciliation');
+};
+
+type Chunk = {
+  _id: Types.ObjectId;
+  teamId: Types.ObjectId;
+  datasetId: Types.ObjectId;
+  collectionId: Types.ObjectId;
+  indexes?: { dataId: string }[];
+};
+
+const scopeOf = (row: Chunk | VectorRow, storeKey: string) =>
+  VectorScopeSchema.parse({
+    storeKey,
+    teamId: String(row.teamId),
+    datasetId: String(row.datasetId),
+    collectionId: String(row.collectionId)
+  });
+
+const validVectorId = (id: string) => {
+  if (typeof id !== 'string' || !/^\S{1,128}$/.test(id)) throw new Error('Invalid vector ID');
+  if (getVectorType() !== 'mongo') assertNumericVectorIds([id]);
+  return id;
+};
+
+/**
+ * 将缺向量的已完成分块交给文档 Worker。与训练轮次、账单同事务，重放时原 ID 已替换或已进入工作阶段。
+ * 整块重建可能跳过无法再读取的图片，含图片向量的分块仅计入待核查，避免丢掉仍有效的索引。
+ */
+async function scheduleRebuild(context: SystemMigrationContext, chunk: Chunk, missing: string[]) {
+  const { teamId, datasetId, collectionId } = scopeOf(chunk, getVectorStoreKey());
+  // 目录按团队解析。历史名称只在没有稳定 ID 时使用，模型缺失时禁止借默认模型生成。
+  const models = await getTeamModelHandle({ teamId });
+  const scope = {
+    teamId: chunk.teamId,
+    datasetId: chunk.datasetId,
+    collectionId: chunk.collectionId
+  };
+  await context.assertActive();
+  return runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx);
+      if (!session) throw new Error('Missing reconciliation transaction');
+      const filter = {
+        _id: chunk._id,
+        ...scope,
+        'indexes.dataId': { $in: missing },
+        $or: [
+          { indexStatus: { $exists: false } },
+          { indexStatus: DatasetDataIndexStatusEnum.indexed }
+        ],
+        indexError: { $ne: true },
+        draftIndexes: null
+      };
+      const current = await chunks().findOne(filter, { session, projection: { indexes: 1 } });
+      if (!current) return false;
+      const dataset = await datasets().findOne(
+        { _id: chunk.datasetId, teamId: chunk.teamId, deleteTime: null },
+        { session, projection: { vectorModelId: 1, vectorModel: 1 } }
+      );
+      if (!dataset) return false;
+      const model = models.findModelData(
+        getDatasetModelReference(
+          { vectorModel: dataset.vectorModel, vectorModelId: dataset.vectorModelId },
+          'embedding'
+        ),
+        { type: 'embedding' }
+      );
+      if (!model?.isActive) return false;
+      const collection = await connectionMongo.connection
+        .collection('dataset_collections')
+        .findOne(
+          { _id: chunk.collectionId, teamId: chunk.teamId, datasetId: chunk.datasetId },
+          { session, projection: { tmbId: 1 } }
+        );
+      if (
+        !collection?.tmbId ||
+        !Array.isArray(current.indexes) ||
+        !current.indexes.every(
+          (index) =>
+            typeof index?.text === 'string' &&
+            index.text.trim() &&
+            typeof index.dataId === 'string' &&
+            index.dataId &&
+            index.type !== DatasetDataIndexTypeEnum.imageEmbedding &&
+            (!index.type || Object.values(DatasetDataIndexTypeEnum).includes(index.type))
+        )
+      )
+        return false;
+
+      context.signal.throwIfAborted();
+      const updated = await chunks().updateOne(
+        filter,
+        {
+          $set: { indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending }
+        },
+        { session }
+      );
+      if (updated.modifiedCount !== 1) throw new Error('Chunk changed while scheduling rebuild');
+      await ensureDatasetCollectionTraining(
+        {
+          teamId,
+          datasetId,
+          collectionId,
+          tmbId: String(collection.tmbId),
+          vectorModelId: model.modelId
+        },
+        tx
+      );
+      tx.afterCommit(() => enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] }));
+      return true;
+    },
+    { dialect: 'mongo' }
+  );
+}
+
+type ScanState = {
+  storeKey: string;
+  endId: string | null;
+  lastId: string | null;
+};
+
+export async function scanChunks(context: SystemMigrationContext, state: ScanState) {
+  if (!state.endId) return;
+  const rows = (await chunks()
+    .find(
+      {
+        _id: {
+          $lte: new Types.ObjectId(state.endId),
+          ...(state.lastId && { $gt: new Types.ObjectId(state.lastId) })
+        }
+      },
+      { ...primary, projection: { teamId: 1, datasetId: 1, collectionId: 1, 'indexes.dataId': 1 } }
+    )
+    .sort({ _id: 1 })
+    .limit(limit)
+    .toArray()) as Chunk[];
+  if (!rows.length) return;
+
+  const ids = new Set<string>();
+  for (const row of rows) {
+    try {
+      for (const index of row.indexes ?? []) ids.add(validVectorId(index.dataId));
+      if (row.indexes?.length) {
+        if (
+          [row.teamId, row.datasetId, row.collectionId].some(
+            (id) => !(id instanceof Types.ObjectId)
+          )
+        )
+          throw new Error('Invalid chunk ownership');
+        scopeOf(row, state.storeKey);
+      }
+    } catch {
+      return context.fail({
+        message: 'Invalid chunk reference',
+        failedRecords: [
+          {
+            stageKey: 'chunks',
+            data: { chunkId: String(row._id) },
+            reason: { message: 'Invalid vector ID or scope' }
+          }
+        ]
+      });
+    }
+  }
+  const found = new Map<string, VectorRow>();
+  const keys = [...ids];
+  for (let i = 0; i < keys.length; i += VECTOR_TASK_BATCH_SIZE) {
+    context.signal.throwIfAborted();
+    const batch = keys.slice(i, i + VECTOR_TASK_BATCH_SIZE);
+    const expected = new Set(batch);
+    const physical = await listVectorRows({ ids: batch });
+    for (const item of physical) {
+      if (!expected.has(item.id) || found.has(item.id))
+        throw new Error('Invalid vector lookup result');
+      found.set(item.id, item);
+    }
+  }
+
+  // 同一 ID 指向其他归属可能是接错库。整批先核验，再决定是否允许任何写入。
+  for (const row of rows) {
+    for (const { dataId } of row.indexes ?? []) {
+      const item = found.get(dataId);
+      if (
+        item &&
+        (item.teamId !== String(row.teamId) ||
+          item.datasetId !== String(row.datasetId) ||
+          item.collectionId !== String(row.collectionId))
+      ) {
+        return context.fail({
+          message: 'Vector ownership mismatch',
+          failedRecords: [
+            {
+              stageKey: 'chunks',
+              data: { chunkId: String(row._id) },
+              reason: { message: 'Verify vector store and ownership' }
+            }
+          ]
+        });
+      }
+    }
+  }
+
+  let scheduled = 0;
+  let skipped = 0;
+  const skippedIds: string[] = [];
+  for (const row of rows) {
+    const missing = (row.indexes ?? []).map(({ dataId }) => dataId).filter((id) => !found.has(id));
+    if (!missing.length) continue;
+    if (await scheduleRebuild(context, row, missing)) scheduled++;
+    else {
+      skipped++;
+      if (skippedIds.length < 10) skippedIds.push(String(row._id));
+    }
+  }
+  return {
+    lastId: String(rows[rows.length - 1]._id),
+    scanned: rows.length,
+    matched: found.size,
+    scheduled,
+    skippedIds,
+    skipped
+  };
+}
+
+type VectorState = { storeKey: string; before: number; after: string | null; matched: number };
+
+export async function scanVectors(context: SystemMigrationContext, state: VectorState) {
+  const rows = await listVectorRows({
+    before: new Date(state.before),
+    after: state.after ?? undefined,
+    limit
+  });
+  if (!rows.length) return;
+  const groups = new Map<string, { scope: VectorScope; ids: string[] }>();
+  let after = state.after;
+  for (const row of rows) {
+    const id = validVectorId(row.id);
+    if (after && (getVectorType() === 'mongo' ? id <= after : BigInt(id) <= BigInt(after)))
+      throw new Error('Unordered physical vector page');
+    after = id;
+    const scope = scopeOf(row, state.storeKey);
+    const key = [scope.teamId, scope.datasetId, scope.collectionId].join(':');
+    const group = groups.get(key) ?? { scope, ids: [] };
+    group.ids.push(id);
+    groups.set(key, group);
+  }
+
+  // 绝大部分向量有引用，按现有复合索引一次查整页，避免每个集合两次往返。
+  // 此处只排除确定活跃的行；候选仍须在检查发布权后再次从主库确认。
+  const livePage = new Set<string>();
+  const filters = [...groups.values()].map(({ scope, ids }) => ({
+    teamId: new Types.ObjectId(scope.teamId),
+    datasetId: new Types.ObjectId(scope.datasetId),
+    collectionId: new Types.ObjectId(scope.collectionId),
+    'indexes.dataId': { $in: ids }
+  }));
+  const liveRows = chunks().find(
+    { $or: filters },
+    { ...primary, projection: { _id: 0, 'indexes.dataId': 1 } }
+  );
+  for await (const row of liveRows) {
+    for (const index of row.indexes ?? []) livePage.add(index.dataId);
+  }
+
+  const tasks = injectRepo(VectorTaskRepoToken);
+  const data = injectRepo(DatasetDataRepoToken);
+  let retired = 0;
+  let protectedCount = 0;
+  for (const { scope, ids: pageIds } of groups.values()) {
+    const ids = pageIds.filter((id) => !livePage.has(id));
+    if (!ids.length) continue;
+    context.signal.throwIfAborted();
+    // 没有任何两端匹配证据时禁止按空库清理。顺序与超时写入恢复一致：物理页 → 发布权 → 主库引用。
+    if (!state.matched || (await tasks.hasPublisher(scope))) {
+      protectedCount += ids.length;
+      continue;
+    }
+    const live = new Set(await data.listReferencedVectorIds({ ...scope, vectorIds: ids }));
+    const orphans = ids.filter((id) => !live.has(id));
+    if (!orphans.length) continue;
+    // 上次事务提交后可能尚未来得及保存断点，已登记的行由原任务消费。
+    const pending = await connectionMongo.connection
+      .collection('vector_tasks')
+      .find(
+        { ...scope, type: 'deleting', vectorIds: { $in: orphans } },
+        { ...primary, projection: { vectorIds: 1 } }
+      )
+      .toArray();
+    const registered = new Set(pending.flatMap((task) => task.vectorIds));
+    const vectorIds = orphans.filter((id) => !registered.has(id));
+    if (vectorIds.length) {
+      await context.assertActive();
+      await runInTransaction(
+        async (tx) => {
+          const created = await tasks.publish({ scope, vectorIds, tx });
+          if (created.length !== 1) throw new Error('Vector deletion was not registered');
+        },
+        { dialect: 'mongo' }
+      );
+    }
+    retired += orphans.length;
+  }
+  return { after, scanned: rows.length, retired, protectedCount };
+}
+
+/** 只读粗查私有知识库前缀。分页标记可能是原始文件名，不写入断点，中断后仅此阶段重新读取。 */
+export async function inspectFiles(context: SystemMigrationContext) {
+  const bucket = global.s3BucketMap?.[S3Buckets.private];
+  if (!bucket) throw new Error('Private storage unavailable');
+  let files = 0;
+  let candidates = 0;
+  const examples = new Set<string>();
+  await bucket.client.listObjects({
+    prefix: 'dataset/',
+    onPage: async (keys) => {
+      await context.assertActive();
+      const ids = keys.flatMap((key) => {
+        const match = /^dataset\/([0-9a-f]{24})\/.+/.exec(key);
+        return match ? [match[1]] : [];
+      });
+      const existing = await datasets()
+        .find(
+          { _id: { $in: [...new Set(ids)].map((id) => new Types.ObjectId(id)) } },
+          { ...primary, projection: { _id: 1 } }
+        )
+        .toArray();
+      const known = new Set(existing.map(({ _id }) => String(_id)));
+      for (const id of ids) {
+        if (known.has(id)) continue;
+        candidates++;
+        if (examples.size < 10) examples.add(id);
+      }
+      files += ids.length;
+      await context.reportProgress({
+        key: 'files',
+        status: SystemMigrationStatusEnum.running,
+        current: files
+      });
+    }
+  });
+  return { files, candidates, examples: [...examples].join(', ') || '-' };
+}

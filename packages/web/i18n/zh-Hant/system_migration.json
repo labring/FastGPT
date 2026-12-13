@@ -58,5 +58,11 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "背景自動分批掃描歷史對話訊息，將可恢復的活躍末尾互動中斷點遷入 chat_checkpoints 資料表，無法恢復的舊巢狀互動標記為已過期，並清理歷史訊息中的舊互動執行階段欄位與舊中斷點記憶以釋放儲存空間。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "已掃描 {{scannedItems}} 則訊息：遷移活躍中斷點 {{migratedCheckpoints}} 則，過期封存末尾互動 {{expiredTails}} 則，精簡互動卡片訊息 {{shrunkItems}} 則，清理舊中斷點記憶 {{prunedMemoryItems}} 則。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "遷移活躍互動中斷點並清理歷史執行階段資料",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "驗證會話中斷點與訊息精簡結果"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "驗證會話中斷點與訊息精簡結果",
+  "migrations.20261213_reconcile_dataset_storage.name": "知識庫向量與檔案全量對帳",
+  "migrations.20261213_reconcile_dataset_storage.description": "請先確認舊節點已退出，Mongo 與向量表對應且未共用。缺向量的文字分塊將整塊重建，可能產生模型費用。無引用向量登記刪除，檔案僅列出待核查項。",
+  "migrations.20261213_reconcile_dataset_storage.result": "掃描 {{chunks}} 個分塊，重建排隊 {{scheduled}} 個，待核查 {{skipped}} 個（範例分塊 ID 為 {{skippedIds}}）。掃描 {{vectors}} 筆向量，登記刪除 {{retired}} 筆，保護 {{protectedCount}} 筆。檢查 {{files}} 個檔案，疑似無主 {{candidates}} 個，範例知識庫 ID 為 {{examples}}。",
+  "migrations.20261213_reconcile_dataset_storage.chunks": "核對分塊引用並安排重建",
+  "migrations.20261213_reconcile_dataset_storage.vectors": "檢查向量歸屬並登記刪除",
+  "migrations.20261213_reconcile_dataset_storage.files": "檢查私有檔案所屬知識庫"
 }
