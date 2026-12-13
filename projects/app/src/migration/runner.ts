@@ -15,6 +15,8 @@ import {
   SystemMigrationResultDataSchema,
   type SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
+import { isDbTransientConflictError } from '@fastgpt/dal/db/errors';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type {
@@ -255,7 +257,7 @@ export const createSystemMigrationRunner = ({
       migrationLogger.warn(message, error ? { error } : undefined);
     };
 
-    const runFencedMutation = async (mutation: () => Promise<boolean>) => {
+    const runFencedMutation = async (mutation: () => Promise<boolean>, tx?: DbSession) => {
       // 停止后 lease 可能尚未到期，但本地执行者不能再开始新的批次或状态写入。
       if (abortController.signal.aborted) throw new SystemMigrationLeaseLostError();
       try {
@@ -266,6 +268,8 @@ export const createSystemMigrationRunner = ({
         }
       } catch (error) {
         if (error instanceof SystemMigrationLeaseLostError) throw error;
+        // 心跳续租与事务内的断点可能写同一行。由外层事务重试冲突，每次仍校验 runId。
+        if (tx && isDbTransientConflictError(error)) throw error;
         loseLease('Unable to verify system migration lease', error);
         throw new SystemMigrationLeaseLostError('Unable to verify system migration lease', {
           cause: error
@@ -300,12 +304,17 @@ export const createSystemMigrationRunner = ({
           store.saveFailedRecords({ migrationId: migration.id, runId, failedRecords })
         );
       },
-      saveCheckpoint: async (checkpoint) => {
+      saveCheckpoint: async (checkpoint, tx) => {
         assertMigrationCheckpointSize(checkpoint);
-        await runFencedMutation(() =>
-          store.saveCheckpoint({ migrationId: migration.id, runId, checkpoint })
+        await runFencedMutation(
+          () => store.saveCheckpoint({ migrationId: migration.id, runId, checkpoint, tx }),
+          tx
         );
-        currentCheckpoint = checkpoint;
+        const committed = () => {
+          currentCheckpoint = checkpoint;
+        };
+        if (tx) tx.afterCommit(committed);
+        else committed();
       },
       reportProgress: async (input) => {
         const progress = SystemMigrationProgressInputSchema.parse(input);

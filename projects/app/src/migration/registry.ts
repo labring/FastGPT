@@ -4,6 +4,7 @@ import type {
   SystemMigrationProgressInput,
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ZodType } from 'zod';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -44,8 +45,8 @@ export type SystemMigrationContext = {
   getFailedRecords: () => Promise<SystemMigrationFailedRecord[]>;
   /** 按批替换完整错误快照；必须在推进对应 checkpoint 前调用。 */
   reportFailedRecords: (failedRecords: SystemMigrationFailedRecord[]) => Promise<void>;
-  /** 仅在一个幂等批次完整提交后保存恢复位置。 */
-  saveCheckpoint: (checkpoint: Record<string, unknown>) => Promise<void>;
+  /** 在幂等批次提交后保存恢复位置，或传入同库事务与本次业务变更一起提交。 */
+  saveCheckpoint: (checkpoint: Record<string, unknown>, tx?: DbSession) => Promise<void>;
   /** 覆盖式保存面向管理员的最新进度，不记录历史。 */
   reportProgress: (progress: SystemMigrationProgressInput) => Promise<void>;
   /** 在下一批业务写入前确认本次 runId 仍拥有 lease。 */

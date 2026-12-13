@@ -22,9 +22,11 @@ const checkpointSchema = z.object({
   vectorsDone: z.boolean()
 });
 
+export type DatasetStorageCheckpoint = z.infer<typeof checkpointSchema>;
+
 /**
  * 管理员在旧节点退出、确认库对应关系后手动启动。存量规模未知，正反向按主键分批续跑。
- * 失败保留当前批次起点，按原引用和任务登记幂等重放。完成表示扫描、投递和孤儿文件补删完成，
+ * 补建与分块游标同步提交，其余只读范围按批保存断点。完成表示扫描、投递和孤儿文件补删完成，
  * 向量补建随迁移完成，孤儿向量由 vector_tasks 复核后异步删除。
  */
 export async function reconcileDatasetStorage(context: SystemMigrationContext) {
@@ -33,7 +35,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   const previous = await context.getCheckpoint(checkpointSchema);
   await context.reportProgress({ key: 'chunks', status: running, current: previous?.chunks ?? 0 });
   await context.assertActive();
-  const state = previous ?? {
+  let state: DatasetStorageCheckpoint = previous ?? {
     ...(await service.readBounds()),
     lastId: null,
     after: null,
@@ -41,7 +43,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
     matched: 0,
     repaired: 0,
     skipped: 0,
-    skippedIds: [] as string[],
+    skippedIds: [],
     vectors: 0,
     protectedCount: 0,
     retired: 0,
@@ -53,15 +55,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   let retrying = (await context.getFailedRecords()).length > 0;
   while (!state.chunksDone) {
     await context.assertActive();
-    const batch = await service.scanChunks(context, state);
-    if (batch) {
-      state.chunks += batch.scanned;
-      state.lastId = batch.lastId;
-      state.matched += batch.matched;
-      state.repaired += batch.repaired;
-      state.skipped += batch.skipped;
-      state.skippedIds = [...state.skippedIds, ...batch.skippedIds].slice(0, 10);
-    } else state.chunksDone = true;
+    state = await service.scanChunks(context, state);
     await context.assertActive();
     if (retrying) {
       await context.reportFailedRecords([]);

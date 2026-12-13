@@ -3,6 +3,7 @@ import { createVitestStorageMock } from '@fastgpt-sdk/storage';
 import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { encodeS3ObjectKey } from '@fastgpt/service/common/s3/keySanitizer';
 import { createOpaqueS3FileKey } from '@fastgpt/service/common/s3/opaqueKey';
 import { createChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { reconcileFiles } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/files';
@@ -178,6 +179,24 @@ describe('file reconciliation', () => {
     expect(publicStorage.__objects.has(`chat/app/${app}/user1/kept/parsed/old/png`)).toBe(true);
     expect(storage.__objects.has(`chat/app/${app}/user3/a%2Fb/file/2`)).toBe(true);
     expect(await inspect()).toMatchObject({ candidates: 0, deletedFiles: 0 });
+  });
+
+  it('preserves chat IDs encoded after joining legacy path segments without protecting other sources', async () => {
+    const appId = oid();
+    const chatId = 'sales team/file';
+    const key = encodeS3ObjectKey(`chat/app/${appId}/user/${chatId}/report.pdf`);
+    const legacy = encodeS3ObjectKey(`chat/${appId}/user/${chatId}/report.pdf`);
+    const orphan = key.replace('/app/', '/workflowBuilder/');
+    await db('chats').insertMany([
+      { teamId, appId, chatId },
+      { teamId, appId, chatId: 'anchor' }
+    ]);
+    put([key, legacy, orphan, `chat/app/${appId}/user/anchor/live.pdf`]);
+
+    expect(await inspect()).toMatchObject({ files: 4, missingChat: 1, deletedFiles: 1 });
+    expect(storage.__objects.has(key)).toBe(true);
+    expect(storage.__objects.has(legacy)).toBe(true);
+    expect(storage.__objects.has(orphan)).toBe(false);
   });
 
   it('excludes uploads and exact deletion scopes without crossing buckets or matching similar prefixes', async () => {

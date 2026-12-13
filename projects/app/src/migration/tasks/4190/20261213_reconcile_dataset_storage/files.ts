@@ -220,14 +220,24 @@ async function chatCandidates(keys: string[]) {
     // 下的 file/x 不可区分，任一解释对应现存会话就保留。
     const parts = key.split('/');
     const start = file.legacyAppKey ? 3 : 4;
-    const ids = [...new Set([file.chatId, parts[start], parts.slice(start, -1).join('/')])];
+    const joined = parts.slice(start, -1).join('/');
+    const possibleIds = new Set([file.chatId, parts[start], joined]);
+    // 旧版先拼路径再编码，sales team/file 会落成 sales%20team/file。
+    // 只解码一次，保留原值以兼容直接含百分号的历史 ID。
+    if (joined.includes('%')) {
+      try {
+        possibleIds.add(decodeURIComponent(joined));
+      } catch {
+        // 不是有效的 URL 编码，仍按原始路径核验。
+      }
+    }
     return [
       {
         key,
         sourceId: file.sourceId.toLowerCase(),
         sourceType: file.sourceType,
         chatId: file.chatId,
-        ids
+        ids: [...possibleIds]
       }
     ];
   });

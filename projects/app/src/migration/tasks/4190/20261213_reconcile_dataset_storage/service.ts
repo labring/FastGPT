@@ -27,6 +27,7 @@ import {
 import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
+import type { DatasetStorageCheckpoint } from './index';
 
 const chunks = () => connectionMongo.connection.collection('dataset_datas');
 const datasets = () => connectionMongo.connection.collection('datasets');
@@ -73,7 +74,8 @@ const validVectorId = (id: string) => {
 async function repairMissingVectors(
   context: SystemMigrationContext,
   chunk: Chunk,
-  missing: string[]
+  missing: string[],
+  checkpoint: DatasetStorageCheckpoint
 ) {
   const { teamId, datasetId, collectionId } = scopeOf(chunk, getVectorStoreKey());
   const scope = { teamId, datasetId, collectionId };
@@ -178,20 +180,17 @@ async function repairMissingVectors(
       if (!updated.matchedCount) return false;
       // 被替换的 ID 已确认缺失，不为这些 ID 投递删除，防止误删后续复用的物理行。
       await publishVectorChange({ scope, writingId, tx });
+      // 引用一旦替换，重扫时就无法区分原本存在与本次补建的向量。
+      // 将已处理到当前分块的游标和计数一起提交，事务重试时复用同一个快照。
+      await context.saveCheckpoint(checkpoint, tx);
       return true;
     },
     { dialect: 'mongo' }
   );
 }
 
-type ScanState = {
-  storeKey: string;
-  endId: string | null;
-  lastId: string | null;
-};
-
-export async function scanChunks(context: SystemMigrationContext, state: ScanState) {
-  if (!state.endId) return;
+export async function scanChunks(context: SystemMigrationContext, state: DatasetStorageCheckpoint) {
+  if (!state.endId) return { ...state, chunksDone: true };
   const rows = (await chunks()
     .find(
       {
@@ -205,7 +204,7 @@ export async function scanChunks(context: SystemMigrationContext, state: ScanSta
     .sort({ _id: 1 })
     .limit(limit)
     .toArray()) as Chunk[];
-  if (!rows.length) return;
+  if (!rows.length) return { ...state, chunksDone: true };
 
   const ids = new Set<string>();
   for (const row of rows) {
@@ -271,13 +270,23 @@ export async function scanChunks(context: SystemMigrationContext, state: ScanSta
     }
   }
 
-  let repaired = 0;
-  let skipped = 0;
-  const skippedIds: string[] = [];
+  const next = { ...state };
+  const matched = new Set<string>();
   for (const row of rows) {
-    const missing = (row.indexes ?? []).map(({ dataId }) => dataId).filter((id) => !found.has(id));
+    next.chunks++;
+    next.lastId = String(row._id);
+    const missing: string[] = [];
+    for (const { dataId } of row.indexes ?? []) {
+      if (found.has(dataId)) matched.add(dataId);
+      else missing.push(dataId);
+    }
+    // 只计入已处理范围的匹配证据，避免中途接管时依赖尚未扫描的分块。
+    next.matched = state.matched + matched.size;
     if (!missing.length) continue;
-    const done = await repairMissingVectors(context, row, missing).catch(() => {
+    const done = await repairMissingVectors(context, row, missing, {
+      ...next,
+      repaired: next.repaired + 1
+    }).catch(() => {
       context.signal.throwIfAborted();
       // 模型错误可能包含索引正文或凭证，管理端只暴露定位所需的分块 ID。
       return context.fail({
@@ -291,20 +300,13 @@ export async function scanChunks(context: SystemMigrationContext, state: ScanSta
         ]
       });
     });
-    if (done) repaired++;
+    if (done) next.repaired++;
     else {
-      skipped++;
-      if (skippedIds.length < 10) skippedIds.push(String(row._id));
+      next.skipped++;
+      if (next.skippedIds.length < 10) next.skippedIds = [...next.skippedIds, next.lastId];
     }
   }
-  return {
-    lastId: String(rows[rows.length - 1]._id),
-    scanned: rows.length,
-    matched: found.size,
-    repaired,
-    skippedIds,
-    skipped
-  };
+  return next;
 }
 
 type VectorState = { storeKey: string; before: number; after: string | null; matched: number };

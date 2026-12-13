@@ -5,6 +5,7 @@ import {
   systemMigrationLimits
 } from '@fastgpt/global/migration/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
@@ -95,6 +96,42 @@ describe('system migration runner', () => {
         return Number(concurrencyTokens.delete(token));
       }
     );
+  });
+
+  it('retries a checkpoint conflicting with a heartbeat and only exposes committed progress', async () => {
+    const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+    const cursor = z.object({ cursor: z.number() });
+    let attempts = 0;
+    const migration = createMigration('20261213_runner_checkpoint_tx', async (context) => {
+      const { migrationId, runId } = context;
+      await runInTransaction(
+        async (tx) => {
+          attempts++;
+          // 先固定事务快照，再从事务外续租一次，强制第一次保存断点发生写冲突。
+          await stateRepo.isLeaseActive({ migrationId, runId, tx });
+          if (attempts === 1) {
+            await stateRepo.renewLease({ migrationId, runId, leaseDurationMs: 120_000 });
+          }
+          await context.saveCheckpoint({ cursor: 1 }, tx);
+          expect(await context.getCheckpoint(cursor)).toBeUndefined();
+        },
+        { repos: [SystemMigrationStateRepoToken] }
+      );
+      expect(await context.getCheckpoint(cursor)).toEqual({ cursor: 1 });
+    });
+    const runner = createSystemMigrationRunner({ migrations: [migration], logger });
+    try {
+      await runner.start();
+      await runner.tick();
+      expect(attempts).toBe(2);
+      expect(await findState(migration.id)).toMatchObject({
+        status: SystemMigrationStatusEnum.succeeded,
+        checkpoint: { cursor: 1 }
+      });
+    } finally {
+      runner.stop();
+      await runner.tick();
+    }
   });
 
   it('prioritizes startup dependencies across nodes before enabling any background queue', async () => {

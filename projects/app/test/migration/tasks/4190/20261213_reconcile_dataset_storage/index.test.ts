@@ -16,12 +16,18 @@ import {
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
-import type { SystemMigrationContext } from '@/migration/registry';
+import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
+import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
+import { createSystemMigrationRunner } from '@/migration/runner';
+import { retrySystemMigration, startManualSystemMigration } from '@/migration/service';
 import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { reconcileDatasetStorage } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
-vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
+vi.mock('@/migration/constants', async (original) => ({
+  ...(await original<object>()),
+  systemMigrationBatchSize: 2
+}));
 vi.mock('@fastgpt/service/core/dataset/training/runtime', async (original) => ({
   ...(await original<object>()),
   enqueueDatasetTrainingBatch: vi.fn()
@@ -352,6 +358,60 @@ describe('dataset storage migration', () => {
     expect(await context.getFailedRecords()).toEqual([]);
     expect(await db('usages').countDocuments({ teamId })).toBe(0);
     expect(await db('usage_items').countDocuments({ teamId })).toBe(0);
+  });
+
+  it('commits each repaired reference and its count together across a mid-batch interruption', async () => {
+    const first = { _id: oid(), ...scope, indexes: [index('2')] };
+    const second = { _id: oid(), ...scope, indexes: [index('3')] };
+    await chunks().insertMany([first, second]);
+    const id = DATASET_STORAGE_MIGRATION_ID;
+    let interrupt = true;
+    const migrations = systemMigrations
+      .filter((item) => item.id === id)
+      .map((item) => ({
+        ...item,
+        run: (context: SystemMigrationContext) =>
+          reconcileDatasetStorage({
+            ...context,
+            saveCheckpoint: async (...args) => {
+              await context.saveCheckpoint(...args);
+              if (interrupt && args[0].repaired === 2) {
+                interrupt = false;
+                throw new Error('Interrupted before commit');
+              }
+            }
+          })
+      }));
+    const runner = createSystemMigrationRunner({
+      migrations,
+      logger: createContext().context.logger
+    });
+    try {
+      await runner.start();
+      await runner.tick();
+      await startManualSystemMigration(id, migrations);
+      await runner.wake();
+      expect(await findSystemMigrationState(id)).toMatchObject({
+        status: SystemMigrationStatusEnum.failed,
+        checkpoint: { lastId: String(first._id), chunks: 1, repaired: 1, matched: 0 }
+      });
+      expect(await chunks().findOne({ _id: first._id })).toMatchObject({ indexes: [index('100')] });
+      expect(await chunks().findOne({ _id: second._id })).toMatchObject(second);
+
+      await retrySystemMigration(id, migrations);
+      await runner.wake();
+      expect(await findSystemMigrationState(id)).toMatchObject({
+        status: SystemMigrationStatusEnum.succeeded,
+        result: { chunks: 2, repaired: 2, skipped: 0, protectedCount: 1 }
+      });
+      expect(await chunks().findOne({ _id: second._id })).toMatchObject({
+        indexes: [index('102')]
+      });
+      expect(mockVectorInsert).toHaveBeenCalledTimes(3);
+    } finally {
+      runner.stop();
+      await runner.tick();
+    }
   });
 
   it('does not advance or register deletes after lease loss and does not duplicate committed work on resume', async () => {
