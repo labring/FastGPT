@@ -12,7 +12,7 @@ const checkpointSchema = z.object({
   after: z.string().min(1).max(128).nullable(),
   chunks: count,
   matched: count,
-  scheduled: count,
+  repaired: count,
   skipped: count,
   skippedIds: z.array(ObjectIdSchema).max(10),
   vectors: count,
@@ -25,7 +25,7 @@ const checkpointSchema = z.object({
 /**
  * 管理员在旧节点退出、确认库对应关系后手动启动。存量规模未知，正反向按主键分批续跑。
  * 失败保留当前批次起点，按原引用和任务登记幂等重放。完成表示扫描、投递和孤儿文件补删完成，
- * 向量补写与删除由现有训练队列和 vector_tasks 分别负责。
+ * 向量补建随迁移完成，孤儿向量由 vector_tasks 复核后异步删除。
  */
 export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   const service = await import('./service');
@@ -39,7 +39,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
     after: null,
     chunks: 0,
     matched: 0,
-    scheduled: 0,
+    repaired: 0,
     skipped: 0,
     skippedIds: [] as string[],
     vectors: 0,
@@ -58,7 +58,7 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
       state.chunks += batch.scanned;
       state.lastId = batch.lastId;
       state.matched += batch.matched;
-      state.scheduled += batch.scheduled;
+      state.repaired += batch.repaired;
       state.skipped += batch.skipped;
       state.skippedIds = [...state.skippedIds, ...batch.skippedIds].slice(0, 10);
     } else state.chunksDone = true;
@@ -97,10 +97,10 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   });
   await context.assertActive();
   await context.reportProgress({ key: 'files', status: succeeded, current: files.files });
-  const { chunks, scheduled, skipped, vectors, retired, protectedCount } = state;
+  const { chunks, repaired, skipped, vectors, retired, protectedCount } = state;
   return {
     chunks,
-    scheduled,
+    repaired,
     skipped,
     skippedIds: state.skippedIds.join(', ') || '-',
     vectors,

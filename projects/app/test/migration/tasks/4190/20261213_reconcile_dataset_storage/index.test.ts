@@ -1,5 +1,3 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import {
@@ -15,9 +13,9 @@ import {
   registerVectorWrite,
   processVectorTasks
 } from '@fastgpt/service/core/dataset/vectorTask/service';
-import * as training from '@fastgpt/service/core/dataset/training/orchestration';
+import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
-import { mockVectorDelete } from '@test/mocks/common/vector';
+import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { reconcileDatasetStorage } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
@@ -77,20 +75,25 @@ function createContext() {
 }
 
 beforeEach(async () => {
-  // 预热测试库按需建索引的屏障，避免首次 DAL 访问在已持有写锁的事务内触发 DDL。
-  await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
-    teamId: String(teamId),
-    datasetId: String(datasetId),
-    id: String(collectionId)
-  });
   rows = [physical('1')];
+  mockGetVectors.mockClear();
+  mockVectorInsert.mockClear();
+  const inserted = new Set<string>();
+  mockVectorInsert.mockImplementation(async ({ vectors }) => {
+    const insertIds = vectors.map((_, i) => String(100 + inserted.size + i));
+    for (const id of insertIds) inserted.add(id);
+    rows.push(...insertIds.map(physical));
+    return { insertIds };
+  });
   files = [];
   mockVectorDelete.mockClear();
   vi.mocked(enqueueDatasetTrainingBatch).mockClear();
   vi.spyOn(vectors, 'listVectorRows').mockImplementation(async (query) =>
     'ids' in query
       ? rows.filter(({ id }) => query.ids.includes(id))
-      : rows.filter(({ id }) => BigInt(id) > BigInt(query.after ?? '0')).slice(0, query.limit)
+      : rows
+          .filter(({ id }) => !inserted.has(id) && BigInt(id) > BigInt(query.after ?? '0'))
+          .slice(0, query.limit)
   );
   vi.spyOn(global.s3BucketMap[S3Buckets.private].client, 'listObjects').mockImplementation(
     async ({ prefix, onPage }) => {
@@ -118,15 +121,28 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const name of ['dataset_datas', 'datasets', 'dataset_collections', 'vector_tasks']) {
+  for (const name of [
+    'dataset_datas',
+    'datasets',
+    'dataset_collections',
+    'vector_tasks',
+    'usages',
+    'usage_items'
+  ]) {
     await db(name).deleteMany({ teamId: name === 'vector_tasks' ? String(teamId) : teamId });
   }
 });
 
 describe('dataset storage migration', () => {
-  it('registers only missing text chunks, queues orphans from deleted collections and keeps objects without a modification time', async () => {
+  it('repairs only missing text vectors without training usage and rechecks references before deletion', async () => {
     const { context, state } = createContext();
-    const missing = { _id: oid(), ...scope, indexes: [index('1'), index('2')] };
+    const missing = {
+      _id: oid(),
+      ...scope,
+      q: 'original',
+      updateTime: new Date(),
+      indexes: [index('1'), { ...index('2'), text: 'missing input', customField: 'preserve' }]
+    };
     await chunks().insertMany([
       missing,
       { ...scope, indexes: [index('3')], indexStatus: 'index' },
@@ -147,7 +163,7 @@ describe('dataset storage migration', () => {
     const result = await reconcileDatasetStorage(context);
     expect(SystemMigrationResultDataSchema.parse(result)).toEqual({
       chunks: 3,
-      scheduled: 1,
+      repaired: 1,
       skipped: 2,
       skippedIds: expect.stringMatching(/^[a-f0-9]{24}, [a-f0-9]{24}$/),
       vectors: 3,
@@ -164,17 +180,22 @@ describe('dataset storage migration', () => {
       chatExamples: '-',
       examples: orphan.datasetId
     });
-    expect(await chunks().findOne({ _id: missing._id })).toMatchObject({
+    expect(await chunks().findOne({ _id: missing._id })).toEqual({
       ...missing,
-      indexStatus: 'rebuildIndexPending'
+      indexes: [missing.indexes[0], { ...missing.indexes[1], dataId: '100' }]
     });
-    expect(await db('dataset_collections').findOne({ _id: collectionId })).toHaveProperty(
-      'training.usageId'
+    expect(mockGetVectors).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        inputs: [{ type: 'text', input: 'missing input' }]
+      })
     );
-    expect(enqueueDatasetTrainingBatch).toHaveBeenCalledExactlyOnceWith({
-      teamId: String(teamId),
-      collectionIds: [String(collectionId)]
-    });
+    expect(await tasks().countDocuments({ type: 'writing' })).toBe(0);
+    expect(await db('dataset_collections').findOne({ _id: collectionId })).not.toHaveProperty(
+      'training'
+    );
+    expect(await db('usages').countDocuments({ teamId })).toBe(0);
+    expect(await db('usage_items').countDocuments({ teamId })).toBe(0);
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(2);
     expect(mockVectorDelete).not.toHaveBeenCalled();
     expect(JSON.stringify({ state: state(), result })).not.toContain('private');
@@ -187,7 +208,7 @@ describe('dataset storage migration', () => {
       expect(steps.at(-1)?.status).toBe(SystemMigrationStatusEnum.succeeded);
     }
     await reconcileDatasetStorage(createContext().context);
-    expect(enqueueDatasetTrainingBatch).toHaveBeenCalledTimes(1);
+    expect(mockVectorInsert).toHaveBeenCalledTimes(1);
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(2);
     await chunks().insertOne({ ...scope, indexes: [index('5')] });
     await processVectorTasks();
@@ -227,22 +248,22 @@ describe('dataset storage migration', () => {
     expect(await context.getFailedRecords()).toMatchObject([
       { stageKey: 'chunks', data: { chunkId: String(bad._id) } }
     ]);
-    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+    expect(mockVectorInsert).not.toHaveBeenCalled();
     rows[1] = physical('3');
     vi.mocked(vectors.listVectorRows).mockClear();
-    expect(await reconcileDatasetStorage(context)).toMatchObject({ chunks: 4, scheduled: 1 });
+    expect(await reconcileDatasetStorage(context)).toMatchObject({ chunks: 4, repaired: 1 });
     expect(vectors.listVectorRows).not.toHaveBeenCalledWith({ ids: ['1'] });
     expect(await context.getFailedRecords()).toEqual([]);
   });
 
-  it('does not schedule a rebuild when an edit has replaced the missing reference during lookup', async () => {
+  it('skips embedding when an edit has replaced the reference during lookup', async () => {
     await chunks().insertOne({ ...scope, indexes: [index('2')] });
     vi.mocked(vectors.listVectorRows).mockImplementationOnce(async () => {
       await chunks().updateOne(scope, { $set: { indexes: [index('1')] } });
       return [];
     });
-    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({ scheduled: 0 });
-    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({ repaired: 0 });
+    expect(mockVectorInsert).not.toHaveBeenCalled();
   });
 
   it('does not fall back to a different embedding model for an unknown stable ID', async () => {
@@ -250,12 +271,12 @@ describe('dataset storage migration', () => {
     await db('datasets').updateOne({ _id: datasetId }, { $set: { vectorModelId: String(oid()) } });
     await chunks().insertOne({ _id: id, ...scope, indexes: [index('2')] });
     expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
-      scheduled: 0,
+      repaired: 0,
       skipped: 1,
       skippedIds: String(id)
     });
     expect(await chunks().findOne({ _id: id })).not.toHaveProperty('indexStatus');
-    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+    expect(mockVectorInsert).not.toHaveBeenCalled();
   });
 
   it('resumes the file stage without exposing keys or redoing vector work', async () => {
@@ -275,25 +296,62 @@ describe('dataset storage migration', () => {
     expect(vectors.listVectorRows).not.toHaveBeenCalled();
   });
 
-  it('rolls back a missing chunk registration when training admission fails', async () => {
+  it('preserves an existing training bill and does not overwrite a concurrent edit', async () => {
+    const id = oid();
+    const training = { usageId: oid(), status: 'running' };
+    await db('dataset_collections').updateOne({ _id: collectionId }, { $set: { training } });
+    await db('usages').insertOne({ _id: training.usageId, teamId, totalPoints: 73 });
+    await chunks().insertOne({ _id: id, ...scope, indexes: [index('2')] });
+    mockVectorInsert.mockImplementationOnce(async () => {
+      await chunks().updateOne({ _id: id }, { $set: { 'indexes.0.text': 'edited' } });
+      return { insertIds: ['99'] };
+    });
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      repaired: 0,
+      skipped: 1
+    });
+    expect(await chunks().findOne({ _id: id })).toMatchObject({
+      indexes: [{ ...index('2'), text: 'edited' }]
+    });
+    expect(await tasks().countDocuments({ type: 'writing', writeCompleted: true })).toBe(1);
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({ repaired: 1 });
+    expect(await db('dataset_collections').findOne({ _id: collectionId })).toMatchObject({
+      training
+    });
+    expect(await db('usages').find({ teamId }).toArray()).toEqual([
+      { _id: training.usageId, teamId, totalPoints: 73 }
+    ]);
+    expect(await db('usage_items').countDocuments({ teamId })).toBe(0);
+    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
+  });
+
+  it('rolls back reference updates on publish failure, retains the write receipt and retries without charging', async () => {
     const id = oid();
     await chunks().insertOne({ _id: id, ...scope, indexes: [index('2')] });
-    const admit = training.ensureDatasetCollectionTraining;
-    vi.spyOn(training, 'ensureDatasetCollectionTraining').mockImplementationOnce(
-      async (input, tx) => {
-        await admit(input, tx);
-        throw new Error('admission failed');
-      }
-    );
+    // 写入期间登记过期，事务内关闭发布权必须失败，已写的 Mongo 引用也应回滚。
+    mockVectorInsert.mockImplementationOnce(async () => {
+      const expired = await tasks().updateOne(
+        { type: 'writing', teamId: String(teamId) },
+        { $set: { expiredTime: new Date(0) } }
+      );
+      expect(expired.modifiedCount).toBe(1);
+      return { insertIds: ['99'] };
+    });
     const { context, state } = createContext();
-    await expect(reconcileDatasetStorage(context)).rejects.toThrow('admission failed');
-    expect(state()?.lastId).toBeNull();
-    expect(await chunks().findOne({ _id: id })).not.toHaveProperty('indexStatus');
-    expect(await db('dataset_collections').findOne({ _id: collectionId })).not.toHaveProperty(
-      'training'
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow(
+      'Failed to restore missing vectors'
     );
-    expect(enqueueDatasetTrainingBatch).not.toHaveBeenCalled();
-    expect(await reconcileDatasetStorage(context)).toMatchObject({ scheduled: 1 });
+    expect(state()?.lastId).toBeNull();
+    expect(await chunks().findOne({ _id: id })).toMatchObject({ indexes: [index('2')] });
+    expect(await tasks().countDocuments({ type: 'writing', writeCompleted: true })).toBe(1);
+    expect(await context.getFailedRecords()).toMatchObject([
+      { stageKey: 'chunks', data: { chunkId: String(id) } }
+    ]);
+    expect(JSON.stringify(await context.getFailedRecords())).not.toContain('private');
+    expect(await reconcileDatasetStorage(context)).toMatchObject({ repaired: 1 });
+    expect(await context.getFailedRecords()).toEqual([]);
+    expect(await db('usages').countDocuments({ teamId })).toBe(0);
+    expect(await db('usage_items').countDocuments({ teamId })).toBe(0);
   });
 
   it('does not advance or register deletes after lease loss and does not duplicate committed work on resume', async () => {

@@ -8,10 +8,10 @@ import {
 } from '@fastgpt/dal/db/repos/vectorTask/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import { DatasetDataIndexItemSchema } from '@fastgpt/global/core/dataset/type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { listVectorRows } from '@fastgpt/service/common/vectorDB/controller';
@@ -19,9 +19,12 @@ import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
 import { assertNumericVectorIds, type VectorRow } from '@fastgpt/service/common/vectorDB/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { ensureDatasetCollectionTraining } from '@fastgpt/service/core/dataset/training/orchestration';
-import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
-import { getVectorStoreKey } from '@fastgpt/service/core/dataset/vectorTask/service';
+import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
+import {
+  getVectorStoreKey,
+  publishVectorChange
+} from '@fastgpt/service/core/dataset/vectorTask/service';
+import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 
@@ -63,90 +66,118 @@ const validVectorId = (id: string) => {
 };
 
 /**
- * 将缺向量的已完成分块交给文档 Worker。与训练轮次、账单同事务，重放时原 ID 已替换或已进入工作阶段。
- * 整块重建可能跳过无法再读取的图片，含图片向量的分块仅计入待核查，避免丢掉仍有效的索引。
+ * 普通文档训练会创建或复用团队账单。存量修复只用索引层补齐缺失的文本向量，
+ * 不进入训练轮次，不写用量，也不改变现有索引、编辑时间、训练状态或词表版本。
+ * 外部调用在事务外执行。提交时索引快照必须仍然一致，未发布的新向量由写入登记兜底回收。
  */
-async function scheduleRebuild(context: SystemMigrationContext, chunk: Chunk, missing: string[]) {
+async function repairMissingVectors(
+  context: SystemMigrationContext,
+  chunk: Chunk,
+  missing: string[]
+) {
   const { teamId, datasetId, collectionId } = scopeOf(chunk, getVectorStoreKey());
-  // 目录按团队解析。历史名称只在没有稳定 ID 时使用，模型缺失时禁止借默认模型生成。
-  const models = await getTeamModelHandle({ teamId });
-  const scope = {
+  const scope = { teamId, datasetId, collectionId };
+  const owner = {
     teamId: chunk.teamId,
     datasetId: chunk.datasetId,
     collectionId: chunk.collectionId
   };
+  const filter = {
+    _id: chunk._id,
+    ...owner,
+    $or: [{ indexStatus: { $exists: false } }, { indexStatus: DatasetDataIndexStatusEnum.indexed }],
+    indexError: { $ne: true },
+    draftIndexes: null,
+    synonymRebuildingVersion: null
+  };
+  const current = await chunks().findOne(filter, {
+    ...primary,
+    projection: { indexes: 1, synonymVersion: 1 }
+  });
+  if (!current) return false;
+  const parsed = DatasetDataIndexItemSchema.array().safeParse(current.indexes);
+  if (!parsed.success || parsed.data.length !== chunk.indexes?.length) return false;
+  const ids = new Set(missing);
+  const positions: number[] = [];
+  for (const [i, index] of parsed.data.entries()) {
+    if (
+      index.dataId !== chunk.indexes[i].dataId ||
+      !index.text.trim() ||
+      index.type === DatasetDataIndexTypeEnum.imageEmbedding
+    )
+      return false;
+    if (ids.has(index.dataId)) positions.push(i);
+  }
+  if (!positions.length) return false;
+
+  const datasetFilter = { _id: owner.datasetId, teamId: owner.teamId, deleteTime: null };
+  const collectionFilter = {
+    _id: owner.collectionId,
+    teamId: owner.teamId,
+    datasetId: owner.datasetId
+  };
+  const collections = connectionMongo.connection.collection('dataset_collections');
+  const dataset = await datasets().findOne(datasetFilter, {
+    ...primary,
+    projection: { vectorModelId: 1, vectorModel: 1 }
+  });
+  if (
+    !dataset ||
+    !(await collections.findOne(collectionFilter, { ...primary, projection: { _id: 1 } }))
+  )
+    return false;
+
+  // 稳定 ID 无法解析时不能改用默认模型。只修复同一词表版本，避免同一分块混用不同转换规则。
+  const models = await getTeamModelHandle({ teamId });
+  const model = models.findModelData(
+    getDatasetModelReference(
+      { vectorModel: dataset.vectorModel, vectorModelId: dataset.vectorModelId },
+      'embedding'
+    ),
+    { type: 'embedding' }
+  );
+  if (!model?.isActive) return false;
+  const synonym = await getDatasetSynonymTransformContext({ teamId, datasetId });
+  if ((current.synonymVersion ?? 0) !== synonym.version) return false;
+
   await context.assertActive();
+  const { writingId, indexes } = await new DatasetDataIndexOperation(model).insertVectors({
+    ...scope,
+    indexes: positions.map((i) => parsed.data[i]),
+    transformText: synonym.transformText
+  });
+  if (!writingId || indexes.length !== positions.length)
+    throw new Error('Incomplete repair receipt');
+  const updates = Object.fromEntries(
+    positions.map((i, n) => [`indexes.${i}.dataId`, validVectorId(indexes[n].dataId)])
+  );
+
+  await context.assertActive();
+  if (!(await synonym.isCurrent())) return false;
   return runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx);
       if (!session) throw new Error('Missing reconciliation transaction');
-      const filter = {
-        _id: chunk._id,
-        ...scope,
-        'indexes.dataId': { $in: missing },
-        $or: [
-          { indexStatus: { $exists: false } },
-          { indexStatus: DatasetDataIndexStatusEnum.indexed }
-        ],
-        indexError: { $ne: true },
-        draftIndexes: null
-      };
-      const current = await chunks().findOne(filter, { session, projection: { indexes: 1 } });
-      if (!current) return false;
-      const dataset = await datasets().findOne(
-        { _id: chunk.datasetId, teamId: chunk.teamId, deleteTime: null },
-        { session, projection: { vectorModelId: 1, vectorModel: 1 } }
+      const options = { session, projection: { _id: 1 } };
+      const sameModel = await datasets().findOne(
+        {
+          ...datasetFilter,
+          vectorModelId: dataset.vectorModelId ?? null,
+          vectorModel: dataset.vectorModel ?? null
+        },
+        options
       );
-      if (!dataset) return false;
-      const model = models.findModelData(
-        getDatasetModelReference(
-          { vectorModel: dataset.vectorModel, vectorModelId: dataset.vectorModelId },
-          'embedding'
-        ),
-        { type: 'embedding' }
-      );
-      if (!model?.isActive) return false;
-      const collection = await connectionMongo.connection
-        .collection('dataset_collections')
-        .findOne(
-          { _id: chunk.collectionId, teamId: chunk.teamId, datasetId: chunk.datasetId },
-          { session, projection: { tmbId: 1 } }
-        );
-      if (
-        !collection?.tmbId ||
-        !Array.isArray(current.indexes) ||
-        !current.indexes.every(
-          (index) =>
-            typeof index?.text === 'string' &&
-            index.text.trim() &&
-            typeof index.dataId === 'string' &&
-            index.dataId &&
-            index.type !== DatasetDataIndexTypeEnum.imageEmbedding &&
-            (!index.type || Object.values(DatasetDataIndexTypeEnum).includes(index.type))
-        )
-      )
-        return false;
+      if (!sameModel || !(await collections.findOne(collectionFilter, options))) return false;
 
       context.signal.throwIfAborted();
       const updated = await chunks().updateOne(
-        filter,
-        {
-          $set: { indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending }
-        },
+        { ...filter, indexes: current.indexes, synonymVersion: current.synonymVersion ?? null },
+        { $set: updates },
         { session }
       );
-      if (updated.modifiedCount !== 1) throw new Error('Chunk changed while scheduling rebuild');
-      await ensureDatasetCollectionTraining(
-        {
-          teamId,
-          datasetId,
-          collectionId,
-          tmbId: String(collection.tmbId),
-          vectorModelId: model.modelId
-        },
-        tx
-      );
-      tx.afterCommit(() => enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] }));
+      if (!updated.matchedCount) return false;
+      // 被替换的 ID 已确认缺失，不为这些 ID 投递删除，防止误删后续复用的物理行。
+      await publishVectorChange({ scope, writingId, tx });
       return true;
     },
     { dialect: 'mongo' }
@@ -240,13 +271,27 @@ export async function scanChunks(context: SystemMigrationContext, state: ScanSta
     }
   }
 
-  let scheduled = 0;
+  let repaired = 0;
   let skipped = 0;
   const skippedIds: string[] = [];
   for (const row of rows) {
     const missing = (row.indexes ?? []).map(({ dataId }) => dataId).filter((id) => !found.has(id));
     if (!missing.length) continue;
-    if (await scheduleRebuild(context, row, missing)) scheduled++;
+    const done = await repairMissingVectors(context, row, missing).catch(() => {
+      context.signal.throwIfAborted();
+      // 模型错误可能包含索引正文或凭证，管理端只暴露定位所需的分块 ID。
+      return context.fail({
+        message: 'Failed to restore missing vectors',
+        failedRecords: [
+          {
+            stageKey: 'chunks',
+            data: { chunkId: String(row._id) },
+            reason: { message: 'Check embedding model and vector storage before retrying' }
+          }
+        ]
+      });
+    });
+    if (done) repaired++;
     else {
       skipped++;
       if (skippedIds.length < 10) skippedIds.push(String(row._id));
@@ -256,7 +301,7 @@ export async function scanChunks(context: SystemMigrationContext, state: ScanSta
     lastId: String(rows[rows.length - 1]._id),
     scanned: rows.length,
     matched: found.size,
-    scheduled,
+    repaired,
     skippedIds,
     skipped
   };
