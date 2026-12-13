@@ -1,4 +1,3 @@
-import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
@@ -15,7 +14,6 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { listVectorRows } from '@fastgpt/service/common/vectorDB/controller';
 import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
 import { assertNumericVectorIds, type VectorRow } from '@fastgpt/service/common/vectorDB/type';
@@ -343,42 +341,4 @@ export async function scanVectors(context: SystemMigrationContext, state: Vector
     retired += orphans.length;
   }
   return { after, scanned: rows.length, retired, protectedCount };
-}
-
-/** 只读粗查私有知识库前缀。分页标记可能是原始文件名，不写入断点，中断后仅此阶段重新读取。 */
-export async function inspectFiles(context: SystemMigrationContext) {
-  const bucket = global.s3BucketMap?.[S3Buckets.private];
-  if (!bucket) throw new Error('Private storage unavailable');
-  let files = 0;
-  let candidates = 0;
-  const examples = new Set<string>();
-  await bucket.client.listObjects({
-    prefix: 'dataset/',
-    onPage: async (keys) => {
-      await context.assertActive();
-      const ids = keys.flatMap((key) => {
-        const match = /^dataset\/([0-9a-f]{24})\/.+/.exec(key);
-        return match ? [match[1]] : [];
-      });
-      const existing = await datasets()
-        .find(
-          { _id: { $in: [...new Set(ids)].map((id) => new Types.ObjectId(id)) } },
-          { ...primary, projection: { _id: 1 } }
-        )
-        .toArray();
-      const known = new Set(existing.map(({ _id }) => String(_id)));
-      for (const id of ids) {
-        if (known.has(id)) continue;
-        candidates++;
-        if (examples.size < 10) examples.add(id);
-      }
-      files += ids.length;
-      await context.reportProgress({
-        key: 'files',
-        status: SystemMigrationStatusEnum.running,
-        current: files
-      });
-    }
-  });
-  return { files, candidates, examples: [...examples].join(', ') || '-' };
 }

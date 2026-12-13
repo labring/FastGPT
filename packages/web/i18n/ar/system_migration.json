@@ -59,10 +59,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "تم فحص {{scannedItems}} رسالة: ترحيل {{migratedCheckpoints}} نقطة توقف نشطة، وإنهاء صلاحية {{expiredTails}} مطالبة أخيرة، وضغط {{shrunkItems}} رسالة تفاعلية، وتنظيف الذواكر القديمة في {{prunedMemoryItems}} رسالة.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "ترحيل نقاط التوقف النشطة وتنظيف بيانات وقت التشغيل القديمة",
   "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "التحقق من نقاط توقف المحادثات ونتائج ضغط الرسائل",
-  "migrations.20261213_reconcile_dataset_storage.name": "مطابقة جميع متجهات قواعد المعرفة وملفاتها",
-  "migrations.20261213_reconcile_dataset_storage.description": "تأكد من توقف العقد القديمة وأن جدول المتجهات مخصص لنسخة Mongo هذه وحدها. قد تترتب رسوم على إعادة بناء المقاطع النصية ذات المتجهات المفقودة. تُجدول المتجهات غير المرتبطة للحذف وتُعرض الملفات للمراجعة فقط.",
-  "migrations.20261213_reconcile_dataset_storage.result": "تم فحص {{chunks}} مقطعًا وجدولة {{scheduled}} لإعادة البناء وترك {{skipped}} للمراجعة (أمثلة المعرّفات {{skippedIds}}). تم فحص {{vectors}} متجهًا وجدولة {{retired}} للحذف وحماية {{protectedCount}}. من أصل {{files}} ملفًا هناك {{candidates}} ملفات قد تكون بلا مالك. من أمثلة معرّفات قواعد المعرفة {{examples}}.",
+  "migrations.20261213_reconcile_dataset_storage.name": "مطابقة متجهات قواعد المعرفة والملفات المخزنة",
+  "migrations.20261213_reconcile_dataset_storage.description": "تأكد من توقف العقد القديمة وأن جدول المتجهات مخصص لنسخة Mongo هذه وحدها. قد تترتب رسوم على إعادة بناء المقاطع النصية ذات المتجهات المفقودة. تُجدول المتجهات غير المرتبطة للحذف وتُعرض الملفات والصور ومرفقات المحادثات للمراجعة فقط.",
+  "migrations.20261213_reconcile_dataset_storage.result": "تم فحص {{chunks}} مقطعًا وجدولة {{scheduled}} لإعادة البناء وترك {{skipped}} للمراجعة (أمثلة المعرّفات {{skippedIds}}). تم فحص {{vectors}} متجهًا وجدولة {{retired}} للحذف وحماية {{protectedCount}}. من أصل {{files}} ملفًا، يحتاج {{candidates}} إلى المراجعة، منها {{missingDataset}} بلا قاعدة معرفة، و{{missingSource}} من الملفات المصدرية غير المرتبطة، و{{missingImage}} من صور المقاطع أو الصور المستخرجة غير المرتبطة، و{{missingChat}} من المرفقات بلا محادثة. أمثلة لمعرّفات قواعد المعرفة {{examples}}. أمثلة للمحادثات (نوع المصدر/معرّف المصدر/chatId) {{chatExamples}}.",
   "migrations.20261213_reconcile_dataset_storage.chunks": "فحص مراجع المقاطع وجدولة إعادة البناء",
   "migrations.20261213_reconcile_dataset_storage.vectors": "فحص ملكية المتجهات وجدولة الحذف",
-  "migrations.20261213_reconcile_dataset_storage.files": "فحص قواعد المعرفة المرتبطة بالملفات الخاصة"
+  "migrations.20261213_reconcile_dataset_storage.files": "فحص ملفات المصدر وصور المقاطع ومرفقات المحادثات"
 }

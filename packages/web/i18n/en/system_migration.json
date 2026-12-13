@@ -59,10 +59,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "Scanned {{scannedItems}} chat items: migrated {{migratedCheckpoints}} active checkpoints, expired {{expiredTails}} tail prompts, compacted {{shrunkItems}} interactive items, and pruned legacy memories on {{prunedMemoryItems}} items.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "Migrate active checkpoints and compact legacy chat items",
   "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "Validate chat checkpoints and compacted items",
-  "migrations.20261213_reconcile_dataset_storage.name": "Reconcile all dataset vectors and files",
-  "migrations.20261213_reconcile_dataset_storage.description": "Confirm that old nodes have stopped and the vector table belongs exclusively to this Mongo instance. Rebuilding text chunks with missing vectors may incur model fees. Unreferenced vectors are queued for deletion. Files are only flagged for review.",
-  "migrations.20261213_reconcile_dataset_storage.result": "Checked {{chunks}} chunks, queued {{scheduled}} for rebuild and flagged {{skipped}} for review (sample chunk IDs {{skippedIds}}). Checked {{vectors}} vectors, queued {{retired}} for deletion and protected {{protectedCount}}. Checked {{files}} files and flagged {{candidates}} possible orphans. Sample dataset IDs include {{examples}}.",
+  "migrations.20261213_reconcile_dataset_storage.name": "Reconcile dataset vectors and stored files",
+  "migrations.20261213_reconcile_dataset_storage.description": "Confirm that old nodes have stopped and the vector table belongs exclusively to this Mongo instance. Rebuilding text chunks with missing vectors may incur model fees. Unreferenced vectors are queued for deletion. Dataset files, images and chat attachments are only flagged for review.",
+  "migrations.20261213_reconcile_dataset_storage.result": "Checked {{chunks}} chunks, queued {{scheduled}} for rebuild and flagged {{skipped}} for review (sample chunk IDs {{skippedIds}}). Checked {{vectors}} vectors, queued {{retired}} for deletion and protected {{protectedCount}}. Checked {{files}} files and flagged {{candidates}} for review. These include {{missingDataset}} files with no dataset, {{missingSource}} unreferenced source files, {{missingImage}} unreferenced chunk or parsed images and {{missingChat}} attachments with no chat. Sample dataset IDs include {{examples}}. Sample chats (source type/source ID/chatId) include {{chatExamples}}.",
   "migrations.20261213_reconcile_dataset_storage.chunks": "Check chunk references and queue rebuilds",
   "migrations.20261213_reconcile_dataset_storage.vectors": "Check vector ownership and queue deletions",
-  "migrations.20261213_reconcile_dataset_storage.files": "Check private files against datasets"
+  "migrations.20261213_reconcile_dataset_storage.files": "Check source files, chunk images and chat attachments"
 }

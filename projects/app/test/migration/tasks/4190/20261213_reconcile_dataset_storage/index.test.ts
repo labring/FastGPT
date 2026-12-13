@@ -96,6 +96,7 @@ beforeEach(async () => {
   );
   vi.spyOn(global.s3BucketMap[S3Buckets.private].client, 'listObjects').mockImplementation(
     async ({ prefix, onPage }) => {
+      if (prefix === 'chat/') return { bucket: S3Buckets.private, keys: [] };
       expect(prefix).toBe('dataset/');
       await onPage?.(files.slice(0, 2));
       await onPage?.(files.slice(2));
@@ -113,6 +114,7 @@ beforeEach(async () => {
     datasetId,
     teamId,
     tmbId,
+    fileId: `dataset/${datasetId}/ok`,
     name: 'document'
   });
 });
@@ -155,6 +157,11 @@ describe('dataset storage migration', () => {
       protectedCount: 0,
       files: 3,
       candidates: 2,
+      missingDataset: 2,
+      missingSource: 0,
+      missingImage: 0,
+      missingChat: 0,
+      chatExamples: '-',
       examples: orphan.datasetId
     });
     expect(await chunks().findOne({ _id: missing._id })).toMatchObject({
@@ -257,7 +264,7 @@ describe('dataset storage migration', () => {
     const storage = global.s3BucketMap[S3Buckets.private].client;
     vi.mocked(storage.listObjects).mockRejectedValueOnce(new Error('token and private filename'));
     await expect(reconcileDatasetStorage(context)).rejects.toThrow(
-      /^Unable to inspect private dataset files. Check storage access and retry.$/
+      /^Unable to inspect dataset and chat files. Check storage access and retry.$/
     );
     expect(state()?.vectorsDone).toBe(true);
     vi.mocked(vectors.listVectorRows).mockClear();

@@ -90,9 +90,10 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   await context.reportProgress({ key: 'vectors', status: succeeded, current: state.vectors });
   await context.reportProgress({ key: 'files', status: running, current: 0 });
   await context.assertActive();
-  const files = await service.inspectFiles(context).catch(() => {
+  const { inspectFiles } = await import('./files');
+  const files = await inspectFiles(context).catch(() => {
     context.signal.throwIfAborted();
-    throw new Error('Unable to inspect private dataset files. Check storage access and retry.');
+    throw new Error('Unable to inspect dataset and chat files. Check storage access and retry.');
   });
   await context.assertActive();
   await context.reportProgress({ key: 'files', status: succeeded, current: files.files });

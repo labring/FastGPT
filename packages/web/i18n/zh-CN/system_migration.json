@@ -59,10 +59,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "已扫描 {{scannedItems}} 条消息：迁移活跃断点 {{migratedCheckpoints}} 条，过期归档末尾交互 {{expiredTails}} 条，瘦身交互卡片消息 {{shrunkItems}} 条，清理旧断点记忆 {{prunedMemoryItems}} 条。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "迁移活跃交互断点并清理历史运行态数据",
   "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "校验会话断点与消息瘦身结果",
-  "migrations.20261213_reconcile_dataset_storage.name": "知识库向量和文件全量对账",
-  "migrations.20261213_reconcile_dataset_storage.description": "请先确认旧节点已退出，Mongo 与向量表对应且未共用。缺向量的文本分块将整块重建，可能产生模型费用。无引用向量登记删除，文件仅列出待核查项。",
-  "migrations.20261213_reconcile_dataset_storage.result": "扫描 {{chunks}} 个分块，重建排队 {{scheduled}} 个，待核查 {{skipped}} 个（示例分块 ID 为 {{skippedIds}}）。扫描 {{vectors}} 条向量，登记删除 {{retired}} 条，保护 {{protectedCount}} 条。检查 {{files}} 个文件，疑似无主 {{candidates}} 个，示例知识库 ID 为 {{examples}}。",
+  "migrations.20261213_reconcile_dataset_storage.name": "知识库向量与存储文件全量对账",
+  "migrations.20261213_reconcile_dataset_storage.description": "请先确认旧节点已退出，Mongo 与向量表对应且未共用。缺向量的文本分块将整块重建，可能产生模型费用。无引用向量登记删除，知识库文件、分块图片和会话附件仅报告疑似孤儿。",
+  "migrations.20261213_reconcile_dataset_storage.result": "扫描 {{chunks}} 个分块，重建排队 {{scheduled}} 个，待核查 {{skipped}} 个（示例分块 ID 为 {{skippedIds}}）。扫描 {{vectors}} 条向量，登记删除 {{retired}} 条，保护 {{protectedCount}} 条。检查 {{files}} 个文件，待核查 {{candidates}} 个，其中知识库不存在 {{missingDataset}} 个、源文件无引用 {{missingSource}} 个、分块或解析图片无引用 {{missingImage}} 个、会话不存在的附件 {{missingChat}} 个。示例知识库 ID 为 {{examples}}，会话示例（来源类型/来源 ID/chatId）为 {{chatExamples}}。",
   "migrations.20261213_reconcile_dataset_storage.chunks": "核对分块引用并安排重建",
   "migrations.20261213_reconcile_dataset_storage.vectors": "检查向量归属并登记删除",
-  "migrations.20261213_reconcile_dataset_storage.files": "检查私有文件所属知识库"
+  "migrations.20261213_reconcile_dataset_storage.files": "核对知识库源文件、分块图片与会话附件"
 }
