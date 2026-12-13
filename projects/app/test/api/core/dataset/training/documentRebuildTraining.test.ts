@@ -40,7 +40,8 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
-import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
+import { processVectorTasks } from '@fastgpt/service/core/dataset/vectorTask/service';
+import { mockVectorDelete, mockVectorInsert, mockListVectorIds } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -170,6 +171,66 @@ beforeEach(() => {
   mockGetVectors.mockReset();
   mockVectorInsert.mockReset();
   mockVectorDelete.mockReset();
+  mockListVectorIds.mockReset().mockResolvedValue([]);
+});
+
+// 旧 Worker 失去执行权后，先核对登记及生效引用，再让过期任务精确回收迟到的行。
+async function recoverLateVector(
+  scope: { teamId: string; datasetId: string; collectionId: string },
+  late: string,
+  retained: string
+) {
+  const tasks = connectionMongo.connection.collection('vector_tasks');
+  const { teamId, datasetId, collectionId } = scope;
+  const target = { teamId, datasetId, collectionId };
+  const registration = await vi.waitFor(
+    async () => {
+      const row = await tasks.findOne({ ...target, type: 'writing', writeCompleted: true });
+      expect(row).toBeTruthy();
+      return row!;
+    },
+    { timeout: 5000 }
+  );
+  expect(registration).not.toHaveProperty('vectorIds');
+  expect(mockVectorDelete).not.toHaveBeenCalledWith({ ...target, idList: [late] });
+  await tasks.updateOne({ _id: registration._id }, { $set: { expiredTime: new Date(0) } });
+  mockListVectorIds.mockResolvedValueOnce([retained, late]).mockResolvedValueOnce([]);
+  await processVectorTasks();
+  expect(mockVectorDelete).toHaveBeenCalledWith({ ...target, idList: [late] });
+  expect(mockVectorDelete.mock.calls.flatMap(([call]) => call.idList)).not.toContain(retained);
+  expect(await tasks.countDocuments(target)).toBe(0);
+}
+
+it.skipIf(!redisUrl)('does not replay an ambiguous vector insert during training', async () => {
+  const redis = await openTrainingQueue(redisUrl);
+  try {
+    const { indexed, rebuild, scope } = await createRebuildContext();
+    mockGetVectors.mockImplementation(async ({ inputs }) =>
+      createMockVectorsResponse(inputs.map(({ input }) => input))
+    );
+    mockVectorInsert.mockRejectedValueOnce(new Error('lost insert response'));
+    expect(await rebuild()).toMatchObject({ code: 200 });
+    await initDatasetTrainingWorker();
+    await vi.waitFor(
+      async () => {
+        const data = await findDatasetDataDocById(indexed._id);
+        expect(data).toMatchObject({ indexError: true, indexes: [{ dataId: 'old-vector' }] });
+      },
+      { timeout: 6000 }
+    );
+    expect(mockGetVectors).toHaveBeenCalledTimes(1);
+    expect(mockVectorInsert).toHaveBeenCalledTimes(1);
+    expect(mockVectorDelete).not.toHaveBeenCalled();
+    const tasks = await connectionMongo.connection
+      .collection('vector_tasks')
+      .find({ collectionId: scope.collectionId })
+      .toArray();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].type).toBe('writing');
+    expect(tasks[0]).not.toHaveProperty('writeCompleted');
+  } finally {
+    await redis.close();
+  }
 });
 
 it.skipIf(!redisUrl)(
@@ -283,12 +344,7 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
       releaseStalled.resolve();
-      await vi.waitFor(() =>
-        expect(mockVectorDelete).toHaveBeenCalledWith({
-          teamId: scope.teamId,
-          idList: ['late-vector']
-        })
-      );
+      await recoverLateVector(scope, 'late-vector', 'recovered-vector');
       expect(mockGetVectors).toHaveBeenCalledTimes(3);
       expect(await countCommitted()).toBe(1);
       expect(await findDatasetDataDocById(pending._id)).toMatchObject({
@@ -333,12 +389,7 @@ it.skipIf(!redisUrl)(
       });
       release.resolve();
 
-      await vi.waitFor(() =>
-        expect(mockVectorDelete).toHaveBeenCalledWith({
-          teamId: scope.teamId,
-          idList: ['late-vector']
-        })
-      );
+      await recoverLateVector(scope, 'late-vector', 'old-vector');
       expect(await findDatasetDataDocById(indexed._id)).toMatchObject({
         indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning,
         indexes: [{ dataId: 'old-vector' }]
@@ -390,10 +441,6 @@ it.skipIf(!redisUrl)(
           const data = await findDatasetDataDocById(indexed._id);
           expect(data).not.toHaveProperty('indexStatus');
           expect(data?.indexes?.[0].dataId).toBe('recovered-vector');
-          expect(mockVectorDelete).toHaveBeenCalledWith({
-            teamId: scope.teamId,
-            idList: ['stale-vector']
-          });
           expect(
             (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined
           ).toBeUndefined();
@@ -404,6 +451,7 @@ it.skipIf(!redisUrl)(
         },
         { timeout: 10_000 }
       );
+      await recoverLateVector(scope, 'stale-vector', 'recovered-vector');
     } finally {
       release.resolve();
       await redis.close();
@@ -430,7 +478,13 @@ it.skipIf(!redisUrl)(
         ['Second index', 'Third index'].map((text) => ({
           ...scope,
           q: text,
-          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text, dataId: `old-${text}` }],
+          indexes: [
+            {
+              type: DatasetDataIndexTypeEnum.custom,
+              text,
+              dataId: 'old-' + text.replace(/\s+/g, '-')
+            }
+          ],
           indexStatus: DatasetDataIndexStatusEnum.indexed
         }))
       );

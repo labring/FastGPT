@@ -43,6 +43,16 @@ export class MongoVectorCtrl implements VectorControllerType {
   };
 
   delete: VectorControllerType['delete'] = async (props) => {
+    if ('collectionId' in props) {
+      await this.init();
+      await this.model.deleteMany({
+        teamId: props.teamId,
+        datasetId: props.datasetId,
+        collectionId: props.collectionId,
+        _id: { $in: props.idList }
+      });
+      return;
+    }
     const { teamId } = props;
     const filter = (() => {
       if ('id' in props) return { teamId, _id: props.id };
@@ -55,15 +65,6 @@ export class MongoVectorCtrl implements VectorControllerType {
     })();
     await this.init();
     await this.model.deleteMany(filter);
-  };
-
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    await this.init();
-    await this.model.updateMany(
-      { teamId, _id: { $in: idList } },
-      { $set: { createTime: new Date() } }
-    );
   };
 
   /** 共用全局 HNSW，按完整过滤后的规模自动选择 ENN / ANN，再统一返回原始内积分数。 */
@@ -147,13 +148,22 @@ export class MongoVectorCtrl implements VectorControllerType {
     results: await mongoFullTextAdapter.search(props)
   });
 
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
     await this.init();
     const rows = await this.model
-      .find({ createTime: { $gte: start, $lte: end } })
-      .select('_id teamId datasetId')
+      .find({ teamId, datasetId, collectionId, ...(after ? { _id: { $gt: after } } : {}) })
+      .select('_id')
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
       .lean();
-    return rows.map(({ _id, teamId, datasetId }) => ({ id: _id, teamId, datasetId }));
+    return rows.map((row) => row._id);
   };
 
   getVectorCount: VectorControllerType['getVectorCount'] = async (props) => {

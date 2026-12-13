@@ -6,6 +6,28 @@ import {
 } from '@fastgpt/global/core/dataset/vectorData/constants';
 import { IntSchema } from '@fastgpt/global/common/zod';
 
+/** 已向存储发出不可幂等的请求，无法确认完整回执时只允许显式恢复。 */
+export class VectorInsertOutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    super('Vector insert outcome unknown', { cause });
+    this.name = 'VectorInsertOutcomeUnknownError';
+  }
+}
+
+/** SQL 与 Milvus 主键必须是正整数的规范十进制表示，避免隐式转换命中别的行。 */
+export const assertNumericVectorIds = (ids: readonly string[]) => {
+  if (
+    !ids.length ||
+    ids.some(
+      (id) =>
+        typeof id !== 'string' ||
+        !/^[1-9]\d{0,18}$/.test(id) ||
+        BigInt(id) > BigInt('9223372036854775807')
+    )
+  )
+    throw new Error('Invalid numeric vector ID');
+};
+
 // Embedding recall item schema
 export const EmbeddingRecallItemSchema = z.object({
   id: z.string(),
@@ -31,44 +53,25 @@ export const InsertVectorResponseSchema = z.object({
 });
 export type InsertVectorResponseType = z.infer<typeof InsertVectorResponseSchema>;
 
-/** 业务删除入参：按 id 或 idList 删除时，必须提供知识库上下文以失效计数缓存。 */
-export const DelDatasetVectorCtrlPropsSchema = z.union([
-  z.object({
-    teamId: z.string(),
-    id: z.string(),
-    // 仅用于删除后的知识库缓存失效，不参与删除范围。
-    datasetId: z.string(),
-    retry: z.number().optional()
+/* 清理任务的完整归属不能被宽松的联合分支剥离。其余分支供存储工具直接调用。 */
+export const DeleteVectorControllerPropsSchema = z.union([
+  z.strictObject({
+    teamId: z.string().min(1),
+    datasetId: z.string().min(1),
+    collectionId: z.string().min(1),
+    idList: z.array(z.string().min(1)).min(1)
   }),
-  z.object({
+  z.strictObject({ teamId: z.string(), id: z.string() }),
+  z.strictObject({
     teamId: z.string(),
     datasetIds: z.array(z.string()),
-    collectionIds: z.array(z.string()).optional(),
-    retry: z.number().optional()
+    collectionIds: z.array(z.string()).optional()
   }),
-  z.object({
-    teamId: z.string(),
-    idList: z.array(z.string()),
-    datasetId: z.string(),
-    retry: z.number().optional()
-  })
-]);
-export type DelDatasetVectorCtrlPropsType = z.infer<typeof DelDatasetVectorCtrlPropsSchema>;
-
-/** 向量适配器只接收物理删除参数，缓存失效用的单库上下文由控制层剥离。 */
-export const DeleteVectorControllerPropsSchema = z.union([
-  DelDatasetVectorCtrlPropsSchema.options[0].omit({ datasetId: true }),
-  DelDatasetVectorCtrlPropsSchema.options[1],
-  DelDatasetVectorCtrlPropsSchema.options[2].omit({ datasetId: true })
+  z.strictObject({ teamId: z.string(), idList: z.array(z.string()) })
 ]);
 export type DeleteVectorControllerPropsType = z.infer<typeof DeleteVectorControllerPropsSchema>;
 
-/** 刷新待替换向量的清理扫描时间；已不存在的向量无需补建。 */
-export const RefreshVectorCreateTimePropsSchema = z.object({
-  teamId: z.string(),
-  idList: z.array(z.string())
-});
-export type RefreshVectorCreateTimeProps = z.infer<typeof RefreshVectorCreateTimePropsSchema>;
+export type VectorCollectionScope = { teamId: string; datasetId: string; collectionId: string };
 
 // Embedding recall props schema
 export const EmbeddingRecallCtrlPropsSchema = z.object({
@@ -91,16 +94,6 @@ export const EmbeddingRecallResponseSchema = z.object({
   results: z.array(EmbeddingRecallItemSchema)
 });
 export type EmbeddingRecallResponseType = z.infer<typeof EmbeddingRecallResponseSchema>;
-
-// Get vector data by time response schema
-export const GetVectorDataByTimeResponseSchema = z.array(
-  z.object({
-    id: z.string(),
-    teamId: z.string(),
-    datasetId: z.string()
-  })
-);
-export type GetVectorDataByTimeResponseType = z.infer<typeof GetVectorDataByTimeResponseSchema>;
 
 // Get vector count props schema
 export const GetVectorCountPropsSchema = z.object({
@@ -133,8 +126,10 @@ export type VectorControllerType = {
    */
   delete(props: DeleteVectorControllerPropsType): Promise<void>;
 
-  /** 保留原向量内容，只刷新 createTime，使替换后的孤儿向量能重新进入 cron 扫描窗口。 */
-  refreshCreateTime(props: RefreshVectorCreateTimeProps): Promise<void>;
+  /** 按物理主键续查单个集合，仅用于超时写入恢复。 */
+  listVectorIds(
+    props: VectorCollectionScope & { after?: string; limit: number }
+  ): Promise<string[]>;
 
   /**
    * Embedding recall/search vectors
@@ -146,11 +141,6 @@ export type VectorControllerType = {
    * Ownership verification and chunk deduplication are handled uniformly by the business recall layer.
    */
   fullTextRecall(props: FullTextSearchProps): Promise<FullTextRecallResponseType>;
-
-  /**
-   * Get vector data by time range
-   */
-  getVectorDataByTime(start: Date, end: Date): Promise<GetVectorDataByTimeResponseType>;
 
   /**
    * Get vector count by filters

@@ -22,7 +22,7 @@ import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { deleteDatasetDataVector } from '../../../common/vectorDB/controller';
+import { scheduleScopeVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
 import { createTrainingUsages } from '../../../support/wallet/usage/controller';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
@@ -1017,16 +1017,15 @@ export const createApiFileCollectionsBatch = async ({
   return result;
 };
 
-/* delete collection related images/files */
+/** 旧图片仅按实际字符串关联，避免将非字符串元数据强转成其他图片的删除键。 */
 export const delCollectionRelatedSource = async ({
   collections,
   tx
 }: {
   collections: {
     teamId: string;
-    fileId?: string;
     metadata?: {
-      relatedImgId?: string;
+      relatedImgId?: unknown;
     };
   }[];
   tx?: DbSession;
@@ -1037,10 +1036,9 @@ export const delCollectionRelatedSource = async ({
 
   if (!teamId) return Promise.reject('teamId is not exist');
 
-  // FIXME: 兼容旧解析图像删除
   const relatedImageIds = collections
-    .map((item) => item?.metadata?.relatedImgId || '')
-    .filter(Boolean);
+    .map((item) => item.metadata?.relatedImgId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
   // 删除关联旧解析图像（同一 tx 串行执行）
   await delImgByRelatedId({
@@ -1052,7 +1050,7 @@ export const delCollectionRelatedSource = async ({
 /**
  * 删除集合及关联数据：分块、任务、全文和 ACL 必须随调用方事务一起提交或回滚。
  * 同一事务的数据库操作顺序执行；事务内失败交给外层重试整段回调，不能在已中止事务中局部重试。
- * S3 删除意图（prefix / keys）在同一事务内写入 0s Outbox 并在提交后经 `afterCommit` 冲刷；向量删除沿用既有行为。
+ * S3 删除意图（prefix / keys）在同一事务内写入 0s Outbox 并在提交后经 `afterCommit` 冲刷；在移除分块前按实际引用登记向量回收。
  */
 export async function delCollection({
   collections,
@@ -1142,6 +1140,7 @@ export async function delCollection({
       collectionIds: collectionIds.map(String),
       tx
     });
+    await scheduleScopeVectorDeletion({ teamId: String(teamId), datasetIds, collectionIds, tx });
     await datasetDataRepo.deleteByScope({
       scope: {
         teamId: String(teamId),
@@ -1151,21 +1150,7 @@ export async function delCollection({
       tx
     });
 
-    await Promise.all([
-      // Delete images if needed
-      ...(delImg // 兼容旧图像删除
-        ? [
-            delImgByRelatedId({
-              teamId,
-              relateIds: collections
-                .map((item) => item?.metadata?.relatedImgId || '')
-                .filter(Boolean)
-            })
-          ]
-        : []),
-      // Delete vector data
-      deleteDatasetDataVector({ teamId, datasetIds, collectionIds })
-    ]);
+    if (delImg) await delCollectionRelatedSource({ collections, tx });
 
     // delete collection permission snapshots (same transaction)
     await deleteCollectionPermissions({ teamId, collectionIds, tx });

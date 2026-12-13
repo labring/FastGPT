@@ -222,28 +222,31 @@ describe('PgVectorCtrl.embRecall indexed transactions', () => {
   });
 });
 
-describe('PgVectorCtrl.refreshCreateTime', () => {
+describe('PgVectorCtrl.collection scope', () => {
   beforeEach(() => {
     vi.mocked(PgClient.query)
       .mockReset()
       .mockResolvedValue({ rows: [], rowCount: 0, command: 'UPDATE', oid: 0, fields: [] });
   });
 
-  it('updates only the selected team and IDs through bound parameters', async () => {
-    await new PgVectorCtrl().refreshCreateTime({ teamId: "team'", idList: ['1', '2'] });
-    expect(PgClient.query).toHaveBeenCalledWith(
-      'UPDATE modeldata SET createtime = CURRENT_TIMESTAMP WHERE team_id = $1 AND id = ANY($2::bigint[])',
-      ["team'", ['1', '2']]
-    );
-  });
-
-  it('skips empty lists and propagates database errors', async () => {
+  it('pages and deletes with all ownership predicates', async () => {
     const ctrl = new PgVectorCtrl();
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(PgClient.query).not.toHaveBeenCalled();
-    vi.mocked(PgClient.query).mockRejectedValue(new Error('offline'));
-    await expect(ctrl.refreshCreateTime({ teamId: 'team', idList: ['1'] })).rejects.toThrow(
-      'offline'
-    );
+    const scope = { teamId: "team'", datasetId: 'dataset', collectionId: 'one' };
+
+    await ctrl.listVectorIds({ ...scope, after: '123', limit: 50 });
+    expect(PgClient.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '123',
+      50
+    ]);
+    await ctrl.delete({ ...scope, idList: ['456'] });
+    expect(PgClient.query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      ['456']
+    ]);
   });
 });

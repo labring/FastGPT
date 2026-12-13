@@ -121,22 +121,25 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
     }
   );
 
-  it('updates only the selected team and IDs through bound parameters', async () => {
-    await new ObVectorCtrl({ type }).refreshCreateTime({ teamId: "team'", idList: ['1', '2'] });
-    expect(query).toHaveBeenCalledWith(
-      'UPDATE modeldata SET createtime = CURRENT_TIMESTAMP WHERE team_id = ? AND id IN (?,?)',
-      ["team'", '1', '2']
-    );
-  });
-
-  it('skips empty lists and propagates database errors', async () => {
+  it('pages and deletes with all ownership predicates', async () => {
     const ctrl = new ObVectorCtrl({ type });
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(query).not.toHaveBeenCalled();
-    query.mockRejectedValue(new Error('offline'));
-    await expect(ctrl.refreshCreateTime({ teamId: 'team', idList: ['1'] })).rejects.toThrow(
-      'offline'
-    );
+    const scope = { teamId: "team'", datasetId: 'dataset', collectionId: 'one' };
+    query.mockResolvedValueOnce([[]]);
+    await ctrl.listVectorIds({ ...scope, after: '123', limit: 50 });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '123',
+      50
+    ]);
+    await ctrl.delete({ ...scope, idList: ['456'] });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '456'
+    ]);
   });
 
   it('writes vector-aligned analyzed tokens through the bound ID-preserving path', async () => {

@@ -4,8 +4,9 @@ import type {
   FullTextSearchItem
 } from '@fastgpt/service/common/vectorDB/type';
 import {
-  InsertVectorControllerPropsSchema,
-  GetVectorDataByTimeResponseSchema
+  assertNumericVectorIds,
+  DeleteVectorControllerPropsSchema,
+  InsertVectorControllerPropsSchema
 } from '@fastgpt/service/common/vectorDB/type';
 
 describe('vectorDB type schemas', () => {
@@ -16,6 +17,20 @@ describe('vectorDB type schemas', () => {
     vectors: [[0.1, 0.2]]
   };
 
+  it('cannot widen an invalid scoped delete or coerce ambiguous numeric IDs', () => {
+    const scope = { teamId: 't', datasetId: 'd', collectionId: 'c' };
+    expect(DeleteVectorControllerPropsSchema.safeParse({ ...scope, idList: [] }).success).toBe(
+      false
+    );
+    expect(
+      DeleteVectorControllerPropsSchema.safeParse({ teamId: 't', datasetId: 'd', idList: ['12'] })
+        .success
+    ).toBe(false);
+    for (const id of ['0', '012', '1.0', '12x', '9223372036854775808']) {
+      expect(() => assertNumericVectorIds([id])).toThrow('Invalid numeric');
+    }
+    expect(() => assertNumericVectorIds(['1', '9223372036854775807'])).not.toThrow();
+  });
   it('TC-5.1 accepts optional texts on insert', () => {
     // 被测: InsertVectorControllerPropsSchema  等级: 3-High
     // (正常场景) texts 为可选字段:缺省时解析成功;提供时字段须被保留在结果中
@@ -30,19 +45,6 @@ describe('vectorDB type schemas', () => {
     expect(res.success).toBe(true);
     if (res.success) {
       expect(res.data.texts).toEqual(['hello']);
-    }
-  });
-
-  it('TC-5.2 accepts getVectorDataByTime rows without dataId', () => {
-    // 被测: GetVectorDataByTimeResponseSchema  等级: 3-High
-    // (正常场景) 行对象仅含 id/teamId/datasetId,不含冗余 dataId 字段
-    const res = GetVectorDataByTimeResponseSchema.safeParse([
-      { id: '1', teamId: 't', datasetId: 'd' }
-    ]);
-    expect(res.success).toBe(true);
-    if (res.success) {
-      expect(res.data[0].id).toBe('1');
-      expect(res.data[0].teamId).toBe('t');
     }
   });
 

@@ -21,7 +21,6 @@ import {
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
@@ -94,29 +93,25 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     a: formatA
   });
 
-  const { insertId, tokens } = await runInTransaction(
-    (tx) =>
-      createDatasetData({
-        teamId,
-        tmbId,
-        datasetId,
-        collectionId,
-        q: formatQ,
-        a: formatA,
-        chunkIndex: 0,
-        indexSize,
-        indexPrefix: indexPrefixTitle ? `# ${name}` : undefined,
-        embeddingModel: vectorModelData,
-        imageIndex: !!imageIndex,
-        indexes: formatIndexes,
-        metadata,
-        ...(normalized.imageUploadKeys.length > 0 && {
-          imageUploadKeys: normalized.imageUploadKeys
-        }),
-        tx
-      }),
-    { dialect: 'mongo', timeoutScope: 'commit' }
-  );
+  // 向量写入在重试范围外，由创建服务在同一事务内保存引用并关闭写入登记。
+  const { insertId, tokens } = await createDatasetData({
+    teamId,
+    tmbId,
+    datasetId,
+    collectionId,
+    q: formatQ,
+    a: formatA,
+    chunkIndex: 0,
+    indexSize,
+    indexPrefix: indexPrefixTitle ? `# ${name}` : undefined,
+    embeddingModel: vectorModelData,
+    imageIndex: !!imageIndex,
+    indexes: formatIndexes,
+    metadata,
+    ...(normalized.imageUploadKeys.length > 0 && {
+      imageUploadKeys: normalized.imageUploadKeys
+    })
+  });
 
   pushGenerateVectorUsage({
     teamId,

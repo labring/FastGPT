@@ -167,9 +167,9 @@ describe.skipIf(!isEnabled)('Mongo Vector Integration', () => {
       await vectorCtrl.init();
     });
 
-    test('inserts, counts, recalls with collection filters, scans by time and deletes', async () => {
+    test('inserts, counts, recalls with collection filters, lists by collection and deletes', async () => {
       const { teamId, datasetId } = createTestIds();
-      const start = new Date();
+
       try {
         const insertIds = await insertTestVectors(teamId, datasetId);
         expect(insertIds).toHaveLength(UNIT_TEST_VECTORS.length);
@@ -215,12 +215,14 @@ describe.skipIf(!isEnabled)('Mongo Vector Integration', () => {
           true
         );
 
-        const byTime = await vectorCtrl.getVectorDataByTime(start, new Date(Date.now() + 60_000));
-        const matchedIds = byTime
-          .filter((item) => item.teamId === teamId && item.datasetId === datasetId)
-          .map((item) => item.id);
-        expect(matchedIds).toEqual(expect.arrayContaining(insertIds));
-
+        expect(
+          await vectorCtrl.listVectorIds({
+            teamId,
+            datasetId,
+            collectionId: TEST_COLLECTION_IDS[0],
+            limit: 10
+          })
+        ).toEqual([insertIds[0]]);
         await vectorCtrl.delete({ teamId, idList: insertIds.slice(0, 2) });
         expect(await vectorCtrl.getVectorCount({ teamId, datasetId })).toBe(1);
       } finally {

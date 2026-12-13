@@ -2,9 +2,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { S3TtlExpiredCursor } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { getLogger, LogCategories } from '../../logger';
-import { setCron } from '../../system/cron';
-import { checkTimerLock } from '../../system/timerLock/utils';
-import { TimerIdEnum } from '../../system/timerLock/constants';
 import { createLazySiteAvatarKeysLoader, dispatchS3TtlRecord } from './dispatcher';
 
 const logger = getLogger(LogCategories.INFRA.S3);
@@ -77,22 +74,4 @@ export async function clearExpiredMinioFiles() {
       error
     });
   }
-}
-
-export function clearExpiredS3FilesCron() {
-  setTimeout(clearExpiredMinioFiles, 3000);
-
-  setCron({
-    time: '*/10 * * * *',
-    cb: async () => {
-      if (
-        await checkTimerLock({
-          timerId: TimerIdEnum.clearExpiredMinioFiles,
-          lockMinuted: 9
-        })
-      ) {
-        await clearExpiredMinioFiles();
-      }
-    }
-  });
 }

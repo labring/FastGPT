@@ -1,3 +1,4 @@
+import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { randomUUID } from 'node:crypto';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -813,6 +814,8 @@ async function runItem<T>(
         if (await pauseOnQuotaError({ ownership, teamId, error })) return;
         if (
           attempt < 2 &&
+          // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
+          !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
           !isModelConfigError(error) &&
           (!isEmbeddingRequestError(error) || error.retryable)

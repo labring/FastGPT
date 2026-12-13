@@ -8,9 +8,7 @@ vi.mock('@fastgpt/service/core/dataset/entity', () => ({
   ])
 }));
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
@@ -23,7 +21,6 @@ const mocks = vi.hoisted(() => ({
   getEmbeddingModelData: vi.fn(),
   hasSameValue: vi.fn(),
   createDatasetData: vi.fn(),
-  runInTransaction: vi.fn(),
   pushGenerateVectorUsage: vi.fn(),
   addAuditLog: vi.fn(),
   getI18nDatasetType: vi.fn()
@@ -66,14 +63,6 @@ vi.mock('@/service/core/dataset/data/data', () => ({
   createDatasetData: mocks.createDatasetData
 }));
 
-vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
-  return {
-    ...actual,
-    runInTransaction: mocks.runInTransaction
-  };
-});
-
 vi.mock('@/service/support/wallet/usage/push', () => ({
   pushGenerateVectorUsage: mocks.pushGenerateVectorUsage
 }));
@@ -94,17 +83,8 @@ const embeddingModelData = {
 };
 
 describe('POST /api/core/dataset/data/insertData', () => {
-  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
-  let activeTx: DbSession;
-
   beforeEach(() => {
     vi.clearAllMocks();
-    managedTx = createManagedDbSession({
-      dialect: 'mongo',
-      datasource: 'main',
-      nativeTx: {}
-    });
-    activeTx = managedTx.session;
     mocks.parseApiInput.mockReturnValue({
       body: {
         collectionId,
@@ -135,21 +115,13 @@ describe('POST /api/core/dataset/data/insertData', () => {
       name: 'Collection'
     });
     mocks.getEmbeddingModelData.mockReturnValue(embeddingModelData);
-    mocks.runInTransaction.mockImplementation((fn: (tx: DbSession) => Promise<unknown>) =>
-      fn(activeTx)
-    );
     mocks.createDatasetData.mockResolvedValue({ insertId, tokens: 10 });
     mocks.getI18nDatasetType.mockReturnValue('Dataset');
   });
 
-  afterEach(() => {
-    managedTx?.dispose('aborted');
-    managedTx = undefined;
-  });
-
   const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
 
-  it('creates the data in a Mongo transaction and forwards the same session', async () => {
+  it('delegates the commit boundary to the data service before recording usage', async () => {
     const result = await invokeHandler();
 
     expect(result).toEqual({ dataIds: [insertId] });
@@ -166,7 +138,6 @@ describe('POST /api/core/dataset/data/insertData', () => {
         ]
       })
     );
-    expect(mocks.runInTransaction).toHaveBeenCalledTimes(1);
     expect(mocks.createDatasetData).toHaveBeenCalledWith(
       expect.objectContaining({
         teamId: 'team-id',
@@ -178,10 +149,10 @@ describe('POST /api/core/dataset/data/insertData', () => {
         indexPrefix: '# Collection',
         embeddingModel: embeddingModelData,
         imageIndex: true,
-        metadata: { source: 'manual' },
-        tx: activeTx
+        metadata: { source: 'manual' }
       })
     );
+    expect(mocks.createDatasetData.mock.calls[0][0]).not.toHaveProperty('tx');
     expect(mocks.pushGenerateVectorUsage).toHaveBeenCalledWith({
       teamId: 'team-id',
       tmbId: 'tmb-id',
@@ -215,7 +186,6 @@ describe('POST /api/core/dataset/data/insertData', () => {
 
     await expect(invokeHandler()).rejects.toBe(error);
 
-    expect(mocks.runInTransaction).toHaveBeenCalledTimes(1);
     expect(mocks.pushGenerateVectorUsage).not.toHaveBeenCalled();
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });

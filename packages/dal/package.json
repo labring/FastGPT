@@ -152,6 +152,8 @@
     "./db/repos/resourcePermission/repo.type": "./db/repos/resourcePermission/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",
     "./db/repos/s3DownloadAlias/repo.type": "./db/repos/s3DownloadAlias/repo.type.ts",
+    "./db/repos/vectorTask/repo": "./db/repos/vectorTask/repo.ts",
+    "./db/repos/vectorTask/repo.type": "./db/repos/vectorTask/repo.type.ts",
     "./db/repos/s3Ttl/repo": "./db/repos/s3Ttl/repo.ts",
     "./db/repos/s3Ttl/repo.type": "./db/repos/s3Ttl/repo.type.ts",
     "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",

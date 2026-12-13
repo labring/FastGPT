@@ -78,7 +78,10 @@ import {
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
+import {
+  createDatasetDataIndex,
+  DatasetDataIndexOperation
+} from '@/service/core/dataset/data/dataIndex';
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
@@ -169,7 +172,7 @@ const createMongoData = async ({
   a?: string;
   imageId?: string;
   indexes?: DatasetDataIndexItemType[];
-  history?: DatasetDataItemType['history'];
+  history?: DatasetDataStoredDoc['history'];
 } = {}) => {
   const { root, dataset, collection } = await createDatasetContext();
   const data = await insertDatasetDataDoc({
@@ -226,7 +229,7 @@ const toDataItem = (data: DatasetDataStoredDoc): DatasetDataItemType =>
 
 describe('Dataset data service', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     resetVectorMocks();
     mockGetVectors.mockClear();
     mockGetDatasetBase64Image.mockClear();
@@ -235,14 +238,14 @@ describe('Dataset data service', () => {
     mockGetVectors.mockImplementation(async ({ inputs }) =>
       createMockVectorsResponse(inputs.map((input) => input.input))
     );
-    mockVectorInsert.mockResolvedValue({
-      insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5', 'id_6']
-    });
+    mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+      insertIds: vectors.map((_, i) => 'id_' + (i + 1))
+    }));
     mockVectorDelete.mockResolvedValue(undefined);
   });
 
   afterAll(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: originalDatasetSynonymEnabled });
   });
 
   describe('manual repair of failed data', () => {
@@ -372,6 +375,8 @@ describe('Dataset data service', () => {
       );
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
+        datasetId: String(data.datasetId),
+        collectionId: String(data.collectionId),
         idList: ['custom_old', 'default_old']
       });
       expect(
@@ -436,16 +441,13 @@ describe('Dataset data service', () => {
         indexStatus: item.stage,
         q: 'old question'
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(data.teamId),
-        idList: kind === 'full' ? ['id_1'] : ['id_1', 'id_2']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
   });
 
   describe('createDatasetData', () => {
     it('does not persist synonym state when the feature is disabled', async () => {
-      serviceEnv.DATASET_SYNONYM_ENABLED = false;
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const { root, dataset, collection } = await createDatasetContext();
       const findSynonymSpy = vi.spyOn(datasetSynonymService, 'getConfig');
 
@@ -585,7 +587,7 @@ describe('Dataset data service', () => {
       );
     });
 
-    it('should abort and clean new vectors when the synonym snapshot changes during embedding', async () => {
+    it('should abort and defer vector cleanup when the synonym snapshot changes during embedding', async () => {
       const { root, dataset, collection } = await createDatasetContext();
       const synonym = await datasetSynonymService.createConfig({
         data: {
@@ -624,10 +626,7 @@ describe('Dataset data service', () => {
       ).rejects.toThrow('同义词配置已变化');
 
       await expect(countDatasetDataDocs({ datasetId: dataset._id })).resolves.toBe(0);
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(root.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it('should create data, full-text tokens, indexes and remove dataset image ttl', async () => {
@@ -794,8 +793,8 @@ describe('Dataset data service', () => {
       getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
     });
 
-    it('updates data only after vector generation when the feature is disabled', async () => {
-      serviceEnv.DATASET_SYNONYM_ENABLED = false;
+    it('rejects stale edits even when synonym processing is disabled', async () => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const { data } = await createMongoData();
       const saveSpy = vi.spyOn(getDatasetDataMongoModel().prototype, 'save');
       const concurrentUpdateTime = new Date(Date.now() + 60_000);
@@ -815,13 +814,75 @@ describe('Dataset data service', () => {
           model: embeddingModel,
           forceRebuild: true
         })
-      ).resolves.toEqual(expect.objectContaining({ tokens: expect.any(Number) }));
+      ).rejects.toThrow('数据已变化');
 
       const updatedData = await findDatasetDataDocById(data._id);
-      expect(updatedData?.q).toBe('requested question');
-      expect(updatedData?.updateTime?.getTime()).toBeLessThan(concurrentUpdateTime.getTime());
+      expect(updatedData?.q).toBe('concurrent question');
+      expect(updatedData?.updateTime?.getTime()).toBe(concurrentUpdateTime.getTime());
       expect(saveSpy).not.toHaveBeenCalled();
       saveSpy.mockRestore();
+    });
+
+    it.each(['edit', 'delete'])(
+      'uses real references when a legacy row lacks text or dataId on %s',
+      async (mode) => {
+        const { data } = await createMongoData({
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, dataId: 'old-1', text: 'ok' }]
+        });
+        await connectionMongo.connection.collection('dataset_datas').updateOne(
+          { _id: data._id },
+          {
+            $set: {
+              indexes: [
+                { text: 'ok', dataId: 'old-1', type: DatasetDataIndexTypeEnum.custom },
+                { dataId: 'old-2' },
+                { text: 'missing id' }
+              ]
+            }
+          }
+        );
+        if (mode === 'delete') await deleteDatasetData(toDataItem(data));
+        else
+          await updateDatasetDataByIndexes({
+            dataId: String(data._id),
+            q: 'edited',
+            indexes: [],
+            model: embeddingModel
+          });
+        expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ idList: ['old-1', 'old-2'] })
+        );
+      }
+    );
+
+    it('rejects a replaced vector snapshot even when both edits have the same timestamp', async () => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+      const previous = { type: DatasetDataIndexTypeEnum.custom, text: 'old', dataId: 'original' };
+      const { data } = await createMongoData({ indexes: [previous] });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc(
+          { _id: data._id },
+          { $set: { indexes: [{ ...previous, dataId: 'concurrent' }] } }
+        );
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'stale',
+          indexes: [{ ...previous, text: 'edited' }],
+          model: embeddingModel,
+          forceRebuild: true
+        })
+      ).rejects.toThrow('数据已变化');
+      expect((await findDatasetDataDocById(data._id))?.indexes[0].dataId).toBe('concurrent');
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      expect(
+        await connectionMongo.connection.collection('vector_tasks').countDocuments({
+          type: 'writing',
+          collectionId: String(data.collectionId)
+        })
+      ).toBe(1);
     });
 
     it('should update q/a, replace full indexes, record history and delete stale vectors', async () => {
@@ -998,9 +1059,7 @@ describe('Dataset data service', () => {
       await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         q: 'user edited question'
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith(
-        expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
-      );
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it('commits failed manual repair and synonym CAS with explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
@@ -1119,7 +1178,7 @@ describe('Dataset data service', () => {
           })
         ).rejects.toThrow('数据已变化，请重试索引更新');
         expect((await findDatasetDataDocById(synonymRaceData._id))?.q).toBe('concurrent edit');
-        expect(mockVectorDelete).toHaveBeenCalledWith(
+        expect(mockVectorDelete).not.toHaveBeenCalledWith(
           expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
         );
       } finally {
@@ -1139,7 +1198,7 @@ describe('Dataset data service', () => {
           updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
       }
     ])(
-      'rejects updateDatasetDataByIndexes CAS and rolls back vectors on $name (failed repair & synonym)',
+      'rejects updateDatasetDataByIndexes CAS and defers vector cleanup on $name (failed repair & synonym)',
       async ({ mutateRaw }) => {
         const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
         try {
@@ -1175,15 +1234,13 @@ describe('Dataset data service', () => {
             indexStatus: DatasetDataIndexStageEnum.index,
             indexError: true
           });
-          expect(mockVectorDelete).toHaveBeenCalledWith(
-            expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
-          );
+          expect(mockVectorDelete).not.toHaveBeenCalled();
 
           resetVectorMocks();
           mockVectorDelete.mockClear();
-          mockVectorInsert.mockResolvedValue({
-            insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5', 'id_6']
-          });
+          mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+            insertIds: vectors.map((_, i) => 'id_' + (i + 1))
+          }));
 
           Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
           const { root, dataset, data: synonymData } = await createMongoData({ q: 'synonym q' });
@@ -1207,9 +1264,7 @@ describe('Dataset data service', () => {
             })
           ).rejects.toThrow('数据已变化，请重试索引更新');
           expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('synonym q');
-          expect(mockVectorDelete).toHaveBeenCalledWith(
-            expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
-          );
+          expect(mockVectorDelete).not.toHaveBeenCalled();
         } finally {
           Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
         }
@@ -1611,7 +1666,7 @@ describe('Dataset data service', () => {
           previousVersion: 1,
           currentTerm: '返款'
         });
-        serviceEnv.DATASET_SYNONYM_ENABLED = enabled;
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: enabled });
         const buildPatch = vi.spyOn(DatasetDataIndexOperation.prototype, 'buildPatch');
         const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
         const findMappings = vi.spyOn(datasetSynonymService, 'getMappings');
@@ -1640,7 +1695,7 @@ describe('Dataset data service', () => {
       }
     );
 
-    it('rolls back only newly generated vectors when a differential rebuild cannot commit', async () => {
+    it('defers cleanup of newly generated vectors when a differential rebuild cannot commit', async () => {
       const { data } = await createSynonymRebuildData({ previousVersion: 1 });
       await expect(
         rebuildDatasetDataIndexes({
@@ -1654,9 +1709,7 @@ describe('Dataset data service', () => {
             })
         })
       ).rejects.toThrow('lease lost');
-      expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ idList: ['id_1'] })
-      );
+      expect(mockVectorDelete).not.toHaveBeenCalled();
       const updated = await findDatasetDataDocById(data._id);
       expect(updated).toMatchObject({
         synonymVersion: 1,
@@ -1747,7 +1800,7 @@ describe('Dataset data service', () => {
       });
     });
 
-    it('preserves concurrent edits and cleans new vectors when the index snapshot changes', async () => {
+    it('preserves concurrent edits and defers vector cleanup when the index snapshot changes', async () => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const { data } = await createMongoData();
       const replacement = [
@@ -1767,9 +1820,7 @@ describe('Dataset data service', () => {
       ).rejects.toThrow('数据已变化');
       const updated = await findDatasetDataDocById(data._id);
       expect(updated?.indexes).toMatchObject(replacement);
-      expect(mockVectorDelete).toHaveBeenCalledWith(
-        expect.objectContaining({ idList: ['id_1', 'id_2'] })
-      );
+      expect(mockVectorDelete).not.toHaveBeenCalled();
       expect(mockVectorDelete).not.toHaveBeenCalledWith(
         expect.objectContaining({ idList: ['custom_old', 'default_old'] })
       );
@@ -1847,9 +1898,7 @@ describe('Dataset data service', () => {
       expect((await findDatasetDataDocById(data._id))?.indexes).toMatchObject(
         data.indexes!.map(({ type, text, dataId }) => ({ type, text, dataId }))
       );
-      expect(mockVectorDelete).toHaveBeenCalledWith(
-        expect.objectContaining({ idList: ['id_1', 'id_2'] })
-      );
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1883,7 +1932,7 @@ describe('Dataset data service', () => {
           expect.objectContaining({ idList: ['custom_old', 'default_old'] })
         );
 
-        // 并发修改写入 BSON Date 后，未带新快照的空时间戳 CAS 应拒绝并回滚新向量
+        // 并发修改写入 BSON Date 后，未带新快照的空时间戳 CAS 应拒绝发布，保留登记
         resetVectorMocks();
         mockVectorInsert.mockResolvedValue({ insertIds: ['id_3', 'id_4'] });
         const { data: racedData } = await createMongoData();
@@ -1899,8 +1948,8 @@ describe('Dataset data service', () => {
           rebuildDatasetDataIndexes({ dataId: String(racedData._id), model: embeddingModel })
         ).rejects.toThrow('数据已变化');
         expect((await findDatasetDataDocById(racedData._id))?.q).toBe('concurrent update');
-        expect(mockVectorDelete).toHaveBeenCalledWith(
-          expect.objectContaining({ idList: ['id_3', 'id_4'] })
+        expect(mockVectorDelete).not.toHaveBeenCalledWith(
+          expect.objectContaining({ idList: expect.arrayContaining(['id_3']) })
         );
       }
     );
@@ -1916,80 +1965,114 @@ describe('Dataset data service', () => {
       await expect(
         rebuildDatasetDataIndexes({ dataId: String(data._id), model: embeddingModel })
       ).rejects.toThrow('数据已变化');
-      expect(mockVectorDelete).toHaveBeenCalledWith(
-        expect.objectContaining({ idList: ['id_1', 'id_2'] })
-      );
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
   });
 
   describe('updateDatasetDataSystemIndexes', () => {
-    it('should replace only default indexes and keep concurrently added custom indexes', async () => {
-      const { data } = await createMongoData({
-        q: 'old question',
-        a: '',
-        indexes: [
-          {
-            type: DatasetDataIndexTypeEnum.custom,
-            text: 'old custom index',
-            dataId: 'custom_old'
-          },
-          {
-            type: DatasetDataIndexTypeEnum.default,
-            text: 'old question',
-            dataId: 'default_old'
-          }
-        ]
-      });
-      const updatePromise = updateDatasetDataSystemIndexes({
-        dataId: String(data._id),
-        q: 'new question',
-        a: '',
-        model: embeddingModel,
-        indexSize: 512
-      });
-
-      await updateOneDatasetDataDoc(
-        { _id: data._id },
-        {
-          $push: {
-            indexes: {
-              $each: [
-                {
-                  type: DatasetDataIndexTypeEnum.custom,
-                  text: 'concurrent custom index',
-                  dataId: 'custom_concurrent'
-                }
-              ],
-              $position: 0
+    it.each([false, true])(
+      'merges manual additions committed during a system update (synonym %s)',
+      async (enabled) => {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: enabled });
+        const { data } = await createMongoData({
+          q: 'old question',
+          a: '',
+          indexes: [
+            {
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'old custom index',
+              dataId: 'custom_old'
+            },
+            {
+              type: DatasetDataIndexTypeEnum.default,
+              text: 'old question',
+              dataId: 'default_old'
             }
-          }
-        }
-      );
-      await updatePromise;
-
-      const updatedData = await findDatasetDataDocById(data._id);
-      expect(updatedData?.q).toBe('new question');
-      expect(updatedData?.indexes).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            type: DatasetDataIndexTypeEnum.custom,
-            text: 'old custom index',
-            dataId: 'custom_old'
-          }),
-          expect.objectContaining({
+          ]
+        });
+        // 在正文向量尚未生成时，通过真实入口先保存手工索引，连同修改时间一起提交。
+        mockVectorInsert.mockResolvedValueOnce({ insertIds: ['custom_concurrent'] });
+        mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+          await createDatasetDataIndex({
+            data: toDataItem(data),
             type: DatasetDataIndexTypeEnum.custom,
             text: 'concurrent custom index',
-            dataId: 'custom_concurrent'
-          }),
-          expect.objectContaining({
-            type: DatasetDataIndexTypeEnum.default,
-            text: 'new question'
-          })
-        ])
-      );
-      expect(
-        updatedData?.indexes.filter((index) => index.type === DatasetDataIndexTypeEnum.default)
-      ).toHaveLength(1);
+            model: embeddingModel
+          });
+          return createMockVectorsResponse(inputs.map((input) => input.input));
+        });
+        await updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'new question',
+          a: '',
+          model: embeddingModel,
+          indexSize: 512
+        });
+
+        const updatedData = await findDatasetDataDocById(data._id);
+        expect(updatedData?.q).toBe('new question');
+        expect(updatedData?.indexes).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'old custom index',
+              dataId: 'custom_old'
+            }),
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'concurrent custom index',
+              dataId: 'custom_concurrent'
+            }),
+            expect.objectContaining({
+              type: DatasetDataIndexTypeEnum.default,
+              text: 'new question'
+            })
+          ])
+        );
+        expect(
+          updatedData?.indexes.filter((index) => index.type === DatasetDataIndexTypeEnum.default)
+        ).toHaveLength(1);
+        expect(mockVectorInsert).toHaveBeenCalledTimes(2);
+        expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ idList: ['default_old'] })
+        );
+        expect(
+          await connectionMongo.connection
+            .collection('vector_tasks')
+            .countDocuments({ collectionId: String(data.collectionId) })
+        ).toBe(0);
+      }
+    );
+
+    it.each([
+      { name: 'content', change: { q: 'a newer question' } },
+      { name: 'system vector', change: { 'indexes.0.dataId': 'new-system-id' } },
+      {
+        name: 'training state',
+        change: { indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending }
+      }
+    ])('rejects a concurrent $name change even with the same timestamp', async ({ change }) => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+      const { data } = await createMongoData({
+        indexes: [
+          { type: DatasetDataIndexTypeEnum.default, text: 'old question', dataId: 'default_old' }
+        ]
+      });
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await updateOneDatasetDataDoc({ _id: data._id }, { $set: change });
+        return createMockVectorsResponse(inputs.map((input) => input.input));
+      });
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'edited',
+          a: '',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化');
+      expect(mockVectorInsert).toHaveBeenCalledTimes(1);
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      expect((await findDatasetDataDocById(data._id))?.q).not.toBe('edited');
     });
 
     it('should keep history unchanged when q and a do not change', async () => {
@@ -2038,7 +2121,7 @@ describe('Dataset data service', () => {
       expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
-    it('should preserve concurrent data edits and clean newly generated system vectors', async () => {
+    it('should preserve concurrent data edits and defer vector cleanup', async () => {
       const { root, dataset, data } = await createMongoData({ q: 'old question', a: '' });
       await datasetSynonymService.createConfig({
         data: {
@@ -2072,10 +2155,7 @@ describe('Dataset data service', () => {
           expect.objectContaining({ dataId: 'default_old', text: 'old question' })
         ])
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(data.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it('should reject stale system vectors when the synonym matcher changes', async () => {
@@ -2115,10 +2195,7 @@ describe('Dataset data service', () => {
         q: '退钱',
         indexes: expect.arrayContaining([expect.objectContaining({ dataId: 'default_old' })])
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(data.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it('should reject when data does not exist', async () => {
@@ -2279,8 +2356,8 @@ describe('Dataset data service', () => {
           })
         ).rejects.toThrow('数据已变化，请重试索引更新');
         expect((await findDatasetDataDocById(synonymRaceData._id))?.q).toBe('concurrent sys edit');
-        expect(mockVectorDelete).toHaveBeenCalledWith(
-          expect.objectContaining({ idList: ['id_1'] })
+        expect(mockVectorDelete).not.toHaveBeenCalledWith(
+          expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
         );
       } finally {
         Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
@@ -2299,7 +2376,7 @@ describe('Dataset data service', () => {
           updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
       }
     ])(
-      'rejects updateDatasetDataSystemIndexes CAS and rolls back vectors on $name (failed repair & synonym)',
+      'rejects updateDatasetDataSystemIndexes CAS and defers vector cleanup on $name (failed repair & synonym)',
       async ({ mutateRaw }) => {
         const prevSynonym = serviceEnv.DATASET_SYNONYM_ENABLED;
         try {
@@ -2334,15 +2411,13 @@ describe('Dataset data service', () => {
             indexStatus: DatasetDataIndexStageEnum.index,
             indexError: true
           });
-          expect(mockVectorDelete).toHaveBeenCalledWith(
-            expect.objectContaining({ idList: ['id_1', 'id_2'] })
-          );
+          expect(mockVectorDelete).not.toHaveBeenCalled();
 
           resetVectorMocks();
           mockVectorDelete.mockClear();
-          mockVectorInsert.mockResolvedValue({
-            insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5', 'id_6']
-          });
+          mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+            insertIds: vectors.map((_, i) => 'id_' + (i + 1))
+          }));
 
           Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
           const {
@@ -2373,9 +2448,7 @@ describe('Dataset data service', () => {
             })
           ).rejects.toThrow('数据已变化，请重试索引更新');
           expect((await findDatasetDataDocById(synonymData._id))?.q).toBe('sys synonym q');
-          expect(mockVectorDelete).toHaveBeenCalledWith(
-            expect.objectContaining({ idList: ['id_1'] })
-          );
+          expect(mockVectorDelete).not.toHaveBeenCalled();
         } finally {
           Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevSynonym });
         }
@@ -2534,6 +2607,8 @@ describe('Dataset data service', () => {
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
+        datasetId: String(data.datasetId),
+        collectionId: String(data.collectionId),
         idList: ['custom_id', 'default_id']
       });
     });

@@ -48,6 +48,7 @@ import { orgMemberMongoCollection } from './orgMember/mongo/schema';
 import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
@@ -123,6 +124,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   resourcePermissionMongoCollection,
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
+  vectorTaskMongoCollection,
   s3UploadSessionMongoCollection,
   sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,

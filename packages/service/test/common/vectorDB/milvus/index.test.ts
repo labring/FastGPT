@@ -12,7 +12,6 @@ const mockDescribeCollection = vi.fn();
 const mockDescribeIndex = vi.fn();
 const mockGetVersion = vi.fn();
 const mockInsert = vi.fn();
-const mockUpsert = vi.fn();
 const mockDelete = vi.fn();
 const mockSearch = vi.fn();
 const mockQuery = vi.fn();
@@ -41,7 +40,6 @@ vi.mock('@zilliz/milvus2-sdk-node', () => ({
     describeIndex = mockDescribeIndex;
     getVersion = mockGetVersion;
     insert = mockInsert;
-    upsert = mockUpsert;
     delete = mockDelete;
     search = mockSearch;
     query = mockQuery;
@@ -96,76 +94,8 @@ beforeEach(() => {
     IDs: { str_id: { data: ['1'] } }
   });
   mockDelete.mockReset().mockResolvedValue({ status: { error_code: 'Success' } });
-  mockUpsert.mockReset().mockResolvedValue({ status: { error_code: 'Success' } });
   mockSearch.mockReset().mockResolvedValue({ results: [] });
   mockQuery.mockReset().mockResolvedValue({ data: [] });
-});
-
-describe('MilvusCtrl.refreshCreateTime', () => {
-  const row = {
-    id: '123',
-    vector: [0.1, 0.2],
-    text: '原文',
-    teamId: 'team',
-    datasetId: 'dataset',
-    collectionId: 'collection'
-  };
-  beforeEach(() => {
-    mockQuery.mockResolvedValue({ status: { error_code: 'Success' }, data: [row] });
-  });
-
-  it('preserves vectors and BM25 input text while refreshing time', async () => {
-    const started = Date.now();
-    await new MilvusCtrl().refreshCreateTime({ teamId: 'team', idList: ['123', '456'] });
-    expect(mockQuery).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filter: 'teamId == "team" and id in [123,456]',
-        consistency_level: 'Strong',
-        limit: 2
-      })
-    );
-    const { data } = mockUpsert.mock.calls[0][0];
-    expect(data).toHaveLength(1);
-    expect(data[0]).toEqual({ ...row, createTime: expect.any(Number) });
-    expect(data[0].createTime).toBeGreaterThanOrEqual(started);
-  });
-
-  it('does not query an empty list or recreate missing vectors', async () => {
-    const ctrl = new MilvusCtrl();
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(mockQuery).not.toHaveBeenCalled();
-    mockQuery.mockResolvedValue({ status: { error_code: 'Success' }, data: [] });
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: ['123'] });
-    expect(mockUpsert).not.toHaveBeenCalled();
-  });
-
-  it('rejects malformed vector IDs before constructing a filter', async () => {
-    await expect(
-      new MilvusCtrl().refreshCreateTime({ teamId: 'team', idList: ['1] or true'] })
-    ).rejects.toThrow('Invalid Milvus vector ID');
-    expect(mockQuery).not.toHaveBeenCalled();
-  });
-
-  it('propagates query status failures even when the SDK resolves', async () => {
-    mockQuery.mockResolvedValue({
-      status: { error_code: 'UnexpectedError', reason: 'offline' },
-      data: []
-    });
-    await expect(
-      new MilvusCtrl().refreshCreateTime({ teamId: 'team', idList: ['123'] })
-    ).rejects.toThrow('query failed');
-    expect(mockUpsert).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { status: { error_code: 'UnexpectedError', reason: 'offline' } },
-    { status: { error_code: 'Success' }, err_index: [0] }
-  ])('rejects failed or partially failed upserts', async (result) => {
-    mockUpsert.mockResolvedValue(result);
-    await expect(
-      new MilvusCtrl().refreshCreateTime({ teamId: 'team', idList: ['123'] })
-    ).rejects.toThrow('rejected 1/1');
-  });
 });
 
 describe('MilvusCtrl', () => {
@@ -420,18 +350,26 @@ describe('MilvusCtrl', () => {
     expect(mockSearch).toHaveBeenCalledOnce();
   });
 
-  // 被测函数: MilvusCtrl.getVectorDataByTime  等级: 3-High
-  // (正常场景) 期望: client.query 的 output_fields 不含 dataId, 返回行不含 dataId, 目标集合 modeldata_v2
-  it('TC-8.7 getVectorDataByTime reads v2 rows without dataId', async () => {
-    mockQuery.mockResolvedValue({
-      data: [{ id: '1', teamId: 't', datasetId: 'd' }]
-    });
+  it('reconciles only a scoped primary key page and rejects ambiguous responses', async () => {
+    mockQuery.mockResolvedValueOnce({ status: { error_code: 'Success' }, data: [{ id: '10' }] });
     const ctrl = new MilvusCtrl();
-    const rows = await ctrl.getVectorDataByTime(new Date(0), new Date());
-    expect(rows[0].id).toBe('1');
-    expect('dataId' in rows[0]).toBe(false);
-    const arg = mockQuery.mock.calls[0][0];
-    expect(arg.collection_name).toBe('modeldata_v2');
-    expect(arg.output_fields).not.toContain('dataId');
+    const scope = { teamId: 't', datasetId: 'd', collectionId: 'c' };
+    mockQuery.mockResolvedValueOnce({
+      status: { error_code: 'Success' },
+      data: [{ 'count(*)': '1' }]
+    });
+    expect(await ctrl.listVectorIds({ ...scope, after: '9', limit: 10 })).toEqual(['10']);
+    mockQuery
+      .mockResolvedValueOnce({ status: { error_code: 'Success' }, data: [{ id: '99' }] })
+      .mockResolvedValueOnce({ status: { error_code: 'Success' }, data: [{ 'count(*)': '2' }] });
+    await expect(ctrl.listVectorIds({ ...scope, limit: 1 })).rejects.toThrow('Incomplete Milvus');
+    expect(mockQuery.mock.calls[0][0].filter).toContain('collectionId == "c" and id > 9');
+    await expect(ctrl.listVectorIds({ ...scope, limit: 10 })).rejects.toThrow(
+      'Milvus vector scan failed'
+    );
+    await ctrl.delete({ ...scope, idList: ['10'] });
+    expect(mockDelete.mock.calls[0][0].filter).toContain(
+      'datasetId == "d" and collectionId == "c" and id in [10]'
+    );
   });
 });

@@ -92,29 +92,32 @@ describe('OpenGaussVectorCtrl.embRecall', () => {
   });
 });
 
-describe('OpenGaussVectorCtrl.refreshCreateTime', () => {
+describe('OpenGaussVectorCtrl.collection scope', () => {
   beforeEach(() => {
     vi.mocked(OgClient.query)
       .mockReset()
       .mockResolvedValue({ rows: [], rowCount: 0, command: 'UPDATE', oid: 0, fields: [] });
   });
 
-  it('updates only the selected team and IDs through bound parameters', async () => {
-    await new OpenGaussVectorCtrl().refreshCreateTime({ teamId: "team'", idList: ['1', '2'] });
-    expect(OgClient.query).toHaveBeenCalledWith(
-      'UPDATE modeldata SET createtime = CURRENT_TIMESTAMP WHERE team_id = $1 AND id = ANY($2::bigint[])',
-      ["team'", ['1', '2']]
-    );
-  });
-
-  it('skips empty lists and propagates database errors', async () => {
+  it('pages and deletes with all ownership predicates', async () => {
     const ctrl = new OpenGaussVectorCtrl();
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(OgClient.query).not.toHaveBeenCalled();
-    vi.mocked(OgClient.query).mockRejectedValue(new Error('offline'));
-    await expect(ctrl.refreshCreateTime({ teamId: 'team', idList: ['1'] })).rejects.toThrow(
-      'offline'
-    );
+    const scope = { teamId: "team'", datasetId: 'dataset', collectionId: 'one' };
+
+    await ctrl.listVectorIds({ ...scope, after: '123', limit: 50 });
+    expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '123',
+      50
+    ]);
+    await ctrl.delete({ ...scope, idList: ['456'] });
+    expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      ['456']
+    ]);
   });
 });
 

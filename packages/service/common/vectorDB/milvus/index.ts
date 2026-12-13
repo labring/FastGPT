@@ -1,3 +1,4 @@
+import { assertNumericVectorIds } from '../type';
 import { ConsistencyLevelEnum, ErrorCode, LoadState, MilvusClient } from '@zilliz/milvus2-sdk-node';
 import type {
   FieldType,
@@ -178,7 +179,7 @@ export class MilvusCtrl implements VectorControllerType {
     });
 
     // SDK 的 insert 不校验 status.error_code:服务端失败可能 resolve 而非 reject。
-    // 部分失败时抛错而非返回子集——实时写入经 retryFn 包装,返回子集会与原输入错位映射 dataId。
+    // 部分失败时抛错并保留写入登记，返回子集会与原输入错位映射 dataId。
     const errIndex = resolveMutationErrIndex(result, vectors.length);
     if (errIndex.length > 0) {
       throw new Error(
@@ -199,44 +200,16 @@ export class MilvusCtrl implements VectorControllerType {
       insertIds
     };
   };
-  /**
-   * 兼容 Milvus 2.5：读取旧记录后完整 upsert，只改变 createTime。
-   * 保留 dense vector 和 text，由 BM25 函数重算 sparse；不为已经删除的 ID 补建空记录。
-   */
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    if (idList.some((id) => !/^\d+$/.test(id))) throw new Error('Invalid Milvus vector ID');
-    const client = await this.getClient();
-    const collectionName = getDatasetVectorTableName();
-    const result = await client.query({
-      collection_name: collectionName,
-      filter: `teamId == ${JSON.stringify(String(teamId))} and id in [${idList.join(',')}]`,
-      output_fields: ['id', 'vector', 'text', 'teamId', 'datasetId', 'collectionId'],
-      consistency_level: ConsistencyLevelEnum.Strong,
-      limit: idList.length
-    });
-    if (result.status?.error_code !== ErrorCode.SUCCESS) {
-      throw new Error(`Milvus refresh createTime query failed: ${result.status?.reason}`);
-    }
-    if (result.data.length === 0) return;
-    const createTime = Date.now();
-    const updated = await client.upsert({
-      collection_name: collectionName,
-      data: result.data.map((row) => ({ ...row, createTime }))
-    });
-    const errors = resolveMutationErrIndex(updated, result.data.length);
-    if (errors.length > 0) {
-      throw new Error(
-        `Milvus refresh createTime rejected ${errors.length}/${result.data.length} rows: ${updated.status?.reason ?? 'see err_index'}`
-      );
-    }
-  };
   delete: VectorControllerType['delete'] = async (props) => {
     const { teamId } = props;
     const client = await this.getClient();
 
     const teamIdWhere = `(teamId=="${String(teamId)}")`;
     const where = await (() => {
+      if ('collectionId' in props) {
+        assertNumericVectorIds(props.idList);
+        return `datasetId == ${JSON.stringify(props.datasetId)} and collectionId == ${JSON.stringify(props.collectionId)} and id in [${props.idList.join(',')}]`;
+      }
       if ('id' in props && props.id) return `(id==${String(props.id)})`;
 
       if ('datasetIds' in props && props.datasetIds) {
@@ -406,27 +379,43 @@ export class MilvusCtrl implements VectorControllerType {
     return Number(total);
   };
 
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
+    if (after !== undefined) assertNumericVectorIds([after]);
     const client = await this.getClient();
-    const startTimestamp = new Date(start).getTime();
-    const endTimestamp = new Date(end).getTime();
-
+    const filter = `teamId == ${JSON.stringify(teamId)} and datasetId == ${JSON.stringify(datasetId)} and collectionId == ${JSON.stringify(collectionId)} and id > ${after ?? '0'}`;
     const result = await client.query({
       collection_name: getDatasetVectorTableName(),
-      output_fields: ['id', 'teamId', 'datasetId'],
-      filter: `(createTime >= ${startTimestamp}) and (createTime <= ${endTimestamp})`
+      output_fields: ['id'],
+      filter,
+      consistency_level: ConsistencyLevelEnum.Strong,
+      limit
     });
-
-    const rows = result.data as {
-      id: string;
-      teamId: string;
-      datasetId: string;
-    }[];
-
-    return rows.map((item) => ({
-      id: String(item.id),
-      teamId: item.teamId,
-      datasetId: item.datasetId
-    }));
+    if (result.status?.error_code !== ErrorCode.SUCCESS)
+      throw new Error('Milvus vector scan failed: ' + result.status?.reason);
+    const ids = result.data.map((row) => String(row.id));
+    if (ids.some((id, i) => BigInt(id) <= BigInt(ids[i - 1] ?? after ?? '0')))
+      throw new Error('Unordered Milvus primary key page');
+    // 单页内部递增仍可能漏掉更小的主键，推进游标前验证整个区间。
+    if (ids.length) {
+      assertNumericVectorIds(ids);
+      const count = await client.query({
+        collection_name: getDatasetVectorTableName(),
+        output_fields: ['count(*)'],
+        filter: filter + ' and id <= ' + ids[ids.length - 1],
+        consistency_level: ConsistencyLevelEnum.Strong
+      });
+      if (
+        count.status?.error_code !== ErrorCode.SUCCESS ||
+        Number(count.data?.[0]?.['count(*)']) !== ids.length
+      )
+        throw new Error('Incomplete Milvus primary key page');
+    }
+    return ids;
   };
 }

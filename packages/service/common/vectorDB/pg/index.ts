@@ -1,8 +1,8 @@
+import { assertNumericVectorIds } from '../type';
 /* pg vector crud */
 import { DatasetVectorTableName, VectorVQ } from '../constants';
 import { PgClient, connectPg } from './controller';
 import type { VectorControllerType } from '../type';
-import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
@@ -76,15 +76,15 @@ export class PgVectorCtrl implements VectorControllerType {
     }
   };
   insert: VectorControllerType['insert'] = (props) => insertPgVectorFullTextRows(props);
-  /** 仅刷新当前团队指定的旧向量，保留内容；缺失 ID 视为已经清理。 */
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    await PgClient.query(
-      `UPDATE ${DatasetVectorTableName} SET createtime = CURRENT_TIMESTAMP WHERE team_id = $1 AND id = ANY($2::bigint[])`,
-      [String(teamId), idList]
-    );
-  };
   delete: VectorControllerType['delete'] = async (props) => {
+    if ('collectionId' in props) {
+      assertNumericVectorIds(props.idList);
+      await PgClient.query(
+        `DELETE FROM ${DatasetVectorTableName} WHERE team_id=$1 AND dataset_id=$2 AND collection_id=$3 AND id=ANY($4::bigint[])`,
+        [props.teamId, props.datasetId, props.collectionId, props.idList]
+      );
+      return;
+    }
     const { teamId } = props;
 
     const teamIdWhere = `team_id='${String(teamId)}' AND`;
@@ -173,23 +173,19 @@ export class PgVectorCtrl implements VectorControllerType {
     results: await searchPgFullText(props)
   });
 
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
-    const { rows } = await PgClient.query<{
-      id: string;
-      team_id: string;
-      dataset_id: string;
-    }>(`SELECT id, team_id, dataset_id
-    FROM ${DatasetVectorTableName}
-    WHERE createtime BETWEEN '${dayjs(start).format('YYYY-MM-DD HH:mm:ss')}' AND '${dayjs(
-      end
-    ).format('YYYY-MM-DD HH:mm:ss')}';
-    `);
-
-    return rows.map((item) => ({
-      id: String(item.id),
-      teamId: item.team_id,
-      datasetId: item.dataset_id
-    }));
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
+    const { rows } = await PgClient.query<{ vector_id: string }>(
+      `SELECT id::text AS vector_id FROM ${DatasetVectorTableName}
+      WHERE team_id=$1 AND dataset_id=$2 AND collection_id=$3 AND id > $4::bigint ORDER BY id LIMIT $5`,
+      [teamId, datasetId, collectionId, after ?? '0', limit]
+    );
+    return rows.map((row) => row.vector_id);
   };
   getVectorCount: VectorControllerType['getVectorCount'] = async (props) => {
     const { teamId, datasetId, collectionId } = props;
