@@ -2,7 +2,10 @@ import type { FilterQuery, PipelineStage } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { SANDBOX_EVENT_RETENTION_DAYS } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  SANDBOX_EVENT_RETENTION_DAYS,
+  SandboxErrorCategoryValues
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   SandboxErrorCategoryReadSchema,
   SandboxErrorCategoryWriteSchema,
@@ -61,6 +64,20 @@ const SandboxEventCategoryGroupRowSchema = z.object({
   _id: SandboxErrorCategoryReadSchema,
   count: z.number().int().nonnegative()
 });
+
+const KNOWN_SPECIFIC_ERROR_CATEGORIES = SandboxErrorCategoryValues.filter(
+  (category) => category !== 'unknown'
+);
+
+const buildErrorCategoryFilter = (
+  errorCategory: SandboxErrorCategory
+): FilterQuery<SandboxEventMongoDoc>['errorCategory'] => {
+  // 读契约会将字面 unknown、缺失值以及未来版本写入的未知分类统一归并至 unknown，筛选须覆盖同集合。
+  if (errorCategory === 'unknown') {
+    return { $nin: KNOWN_SPECIFIC_ERROR_CATEGORIES };
+  }
+  return errorCategory;
+};
 
 const sortCategoryCounts = (
   counts: ReadonlyMap<SandboxErrorCategory, number>
@@ -187,7 +204,9 @@ export class MongoSandboxEventRepository
       errorCategory !== undefined
         ? {
             ...baseFilter,
-            errorCategory: SandboxErrorCategoryWriteSchema.parse(errorCategory)
+            errorCategory: buildErrorCategoryFilter(
+              SandboxErrorCategoryWriteSchema.parse(errorCategory)
+            )
           }
         : baseFilter;
 

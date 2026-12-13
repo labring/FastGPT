@@ -92,9 +92,13 @@ export const getAgentSandboxOpsDetail = async (
   );
   return {
     ...response,
-    recentEvents: normalizeArrayResponse(response.recentEvents, (item) =>
-      normalizeSandboxOpsEvent(assertResponseObject(item, 'agentSandbox detail event'))
-    )
+    // 滚动升级期旧节点 /detail 不含 recentEvents 字段时降级为空数组；显式 null 或非法类型仍走 normalizeArrayResponse 报错。
+    recentEvents:
+      response.recentEvents === undefined
+        ? []
+        : normalizeArrayResponse(response.recentEvents, (item) =>
+            normalizeSandboxOpsEvent(assertResponseObject(item, 'agentSandbox detail event'))
+          )
   };
 };
 

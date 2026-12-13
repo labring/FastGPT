@@ -130,6 +130,17 @@ describe('agentSandboxOps frontend API read boundary', () => {
     mocks.get.mockResolvedValueOnce({ instance: null, probes: null, recentEvents: null });
     await expect(getAgentSandboxOpsDetail('app-1')).rejects.toThrow(TypeError);
 
+    mocks.get.mockResolvedValueOnce({ instance: null, probes: null, recentEvents: 'invalid' });
+    await expect(getAgentSandboxOpsDetail('app-1')).rejects.toThrow(TypeError);
+
+    // 滚动升级期旧节点 /detail 未返回 recentEvents 时降级为空数组
+    mocks.get.mockResolvedValueOnce({ instance: null, probes: null });
+    await expect(getAgentSandboxOpsDetail('app-1')).resolves.toEqual({
+      instance: null,
+      probes: null,
+      recentEvents: []
+    });
+
     mocks.get.mockResolvedValueOnce({ instance: null, probes: null, recentEvents: [] });
     await expect(getAgentSandboxOpsDetail('app-1')).resolves.toEqual({
       instance: null,

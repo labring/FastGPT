@@ -552,7 +552,7 @@ const RecentEventCompactItem = ({
         fontSize={'12px'}
         color={event.message || upstreamFallback ? 'myGray.600' : 'myGray.400'}
         className={'notranslate'}
-        tooltipDisabled
+        tooltipDisabled={!event.message && !upstreamFallback}
         text={previewText}
       />
     </Box>

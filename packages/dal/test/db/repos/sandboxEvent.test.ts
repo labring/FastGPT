@@ -556,6 +556,39 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
         });
         expect(truncatedRes.total).toBe(1);
 
+        // 混合字面 unknown 与未来版本未知分类：聚合计数与 errorCategory='unknown' 筛选结果完全一致
+        await repo.create({
+          data: {
+            createdAt: new Date(dbNow.getTime() - 6_000),
+            expireAt: futureExpireAt,
+            level: 'error',
+            operation: 'runtime',
+            errorCategory: 'unknown',
+            message: 'Literal unknown event',
+            teamId: 'team-unknown-mix'
+          }
+        });
+        await getMongoModel().collection.insertOne({
+          createdAt: new Date(dbNow.getTime() - 5_000),
+          expireAt: futureExpireAt,
+          level: 'error',
+          operation: 'runtime',
+          errorCategory: 'future_unrecognized_category',
+          message: 'Future category event',
+          teamId: 'team-unknown-mix'
+        });
+        const unknownFiltered = await repo.findOpsEventsPage({
+          since,
+          teamId: 'team-unknown-mix',
+          errorCategory: 'unknown',
+          offset: 0,
+          pageSize: 10
+        });
+        expect(unknownFiltered.summaryByCategory).toEqual([{ category: 'unknown', count: 2 }]);
+        expect(unknownFiltered.total).toBe(2);
+        expect(unknownFiltered.list).toHaveLength(2);
+        expect(unknownFiltered.list.every((item) => item.errorCategory === 'unknown')).toBe(true);
+
         // 强制校验有界 since（拒绝 Invalid Date）
         await expect(
           repo.findOpsEventsPage({

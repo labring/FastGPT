@@ -178,10 +178,28 @@ describe('SandboxClient', () => {
     }
 
     const p2 = await setupPair();
+    mocks.log.warn.mockClear();
     runtime.opensandbox.execute.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
     p2.recovered.opensandbox.execute.mockRejectedValueOnce(makeUnknown('echo secret'));
     expect((await p2.client.exec('echo secret')).stderr).not.toContain('echo secret');
     expect(p2.recovered.opensandbox.execute).toHaveBeenCalledTimes(1);
+    // 容器 A 触发自愈重建到容器 B 后重试失败，归属须更新为新容器 B
+    expect(mocks.log.warn).toHaveBeenCalledWith(
+      'Sandbox runtime failed',
+      expect.objectContaining({ instanceId: p2.recovered.opensandbox.id })
+    );
+
+    const pUnknown = await setupPair();
+    mocks.log.warn.mockClear();
+    runtime.opensandbox.execute.mockRejectedValueOnce(makeUnknown('non-idempotent-cmd'));
+    expect((await pUnknown.client.exec('non-idempotent-cmd')).stderr).toContain(
+      'outcome is unknown'
+    );
+    // 结果未知仅修复连接不重放时，归属须保留原执行容器 A 而非重建后的新容器 B
+    expect(mocks.log.warn).toHaveBeenCalledWith(
+      'Sandbox runtime failed',
+      expect.objectContaining({ instanceId: runtime.opensandbox.id })
+    );
 
     const idem = await setupPair();
     runtime.opensandbox.execute.mockRejectedValueOnce(makeCmdErr('rg --files'));

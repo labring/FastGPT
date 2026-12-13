@@ -12,6 +12,7 @@ import { getAgentSandboxSecrets } from '../config';
 import {
   CommandExecutionError,
   ConnectionError,
+  formatSafeSandboxApiException,
   getSafeReason,
   isConfirmedSandboxUnavailableError,
   isSandboxDiskFullError,
@@ -88,25 +89,6 @@ const readHttpStatusFromNode = (node: object): number | undefined => {
   return undefined;
 };
 
-const formatApiException = (ex: SandboxApiException): string => {
-  const tagParts: string[] = [];
-  if (isValidHttpStatus(ex.statusCode)) {
-    tagParts.push(String(ex.statusCode));
-  }
-  const code = typeof ex.error?.code === 'string' ? ex.error.code.trim() : '';
-  if (code) {
-    tagParts.push(code);
-  }
-  const rawBodyTrimmed = typeof ex.rawBody === 'string' ? ex.rawBody.trim() : '';
-  const errorMessage = typeof ex.error?.message === 'string' ? ex.error.message.trim() : '';
-  // 严禁回显 rawBody；若上游构造器把整段 rawBody 直接塞进 error.message，则丢弃详情仅保留状态码与错误码。
-  const safeDetail =
-    errorMessage && (!rawBodyTrimmed || errorMessage !== rawBodyTrimmed) ? errorMessage : '';
-  const tag = tagParts.length > 0 ? `[${tagParts.join(' ')}]` : '';
-  if (tag && safeDetail) return `${tag} ${safeDetail}`;
-  return tag || safeDetail || 'Sandbox API request failed';
-};
-
 const formatCauseNodeMessage = (node: object): string | undefined => {
   if (node instanceof CommandExecutionError) {
     // CommandExecutionError.message 内嵌原始 command，严禁读取。
@@ -116,7 +98,7 @@ const formatCauseNodeMessage = (node: object): string | undefined => {
     return node.reason.trim() || undefined;
   }
   if (node instanceof SandboxApiException) {
-    return formatApiException(node);
+    return formatSafeSandboxApiException(node);
   }
   if (node instanceof UserError) {
     const display =

@@ -4,6 +4,7 @@ import {
   SandboxUnhealthyException
 } from '@alibaba-group/opensandbox';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { ContentReplaceResult } from './type';
 
 /** OpenSandbox 控制面与数据面内部异常基类，保留错误码与底层 cause 供上层分类处理。 */
@@ -100,13 +101,85 @@ export class CommandExecutionError extends SandboxException {
 
 const MAX_ERROR_CAUSE_DEPTH = 8;
 
-/** 剥离 `CommandExecutionError` 包装并提取安全原因文本，避免原始命令或 Base64 脚本渗入日志与外层错误。 */
+const isJsonPayloadText = (value: string): boolean => {
+  const first = value[0];
+  if (first !== '{' && first !== '[') return false;
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const extractSafeEnvelopeMessage = (rawBody: unknown): string | undefined => {
+  let payload: unknown = rawBody;
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (!trimmed.startsWith('{')) return undefined;
+    try {
+      payload = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isPlainRecord(payload)) return undefined;
+  const directMessage = typeof payload.message === 'string' ? payload.message.trim() : '';
+  if (directMessage && !isJsonPayloadText(directMessage)) return directMessage;
+  if (isPlainRecord(payload.error)) {
+    const nestedMessage =
+      typeof payload.error.message === 'string' ? payload.error.message.trim() : '';
+    if (nestedMessage && !isJsonPayloadText(nestedMessage)) return nestedMessage;
+  }
+  return undefined;
+};
+
+/**
+ * 将 `SandboxApiException` 格式化为脱敏摘要：
+ * 存在 `rawBody` 时仅采信明确错误信封字段（`message` / `error.message`），
+ * 防止 FastAPI 422 `detail[].input` 或原始响应体渗入日志、Span、事件表与 `operation.error`。
+ */
+export const formatSafeSandboxApiException = (ex: SandboxApiException): string => {
+  const tagParts: string[] = [];
+  if (
+    typeof ex.statusCode === 'number' &&
+    Number.isInteger(ex.statusCode) &&
+    ex.statusCode >= 100 &&
+    ex.statusCode <= 599
+  ) {
+    tagParts.push(String(ex.statusCode));
+  }
+  const code = typeof ex.error?.code === 'string' ? ex.error.code.trim() : '';
+  if (code) {
+    tagParts.push(code);
+  }
+  let safeDetail = '';
+  if (ex.rawBody !== undefined) {
+    safeDetail = extractSafeEnvelopeMessage(ex.rawBody) ?? '';
+  } else {
+    const candidate =
+      typeof ex.error?.message === 'string' && ex.error.message.trim()
+        ? ex.error.message.trim()
+        : typeof ex.message === 'string'
+          ? ex.message.trim()
+          : '';
+    if (candidate && !isJsonPayloadText(candidate)) {
+      safeDetail = candidate;
+    }
+  }
+  const tag = tagParts.length > 0 ? `[${tagParts.join(' ')}]` : '';
+  if (tag && safeDetail) return `${tag} ${safeDetail}`;
+  return tag || safeDetail || 'Sandbox API request failed';
+};
+
+/** 剥离 `CommandExecutionError` 包装并提取安全原因文本，避免原始命令、脚本或未验证上游响应体渗入日志与外层错误。 */
 export const getSafeReason = (error: unknown, fallback: string): string => {
   let source = error;
   for (let d = 0; d < MAX_ERROR_CAUSE_DEPTH && source instanceof CommandExecutionError; d += 1) {
     source = source.cause;
   }
   if (source instanceof SandboxOutcomeUnknownError) return source.reason;
+  if (source instanceof SandboxApiException) return formatSafeSandboxApiException(source);
   if (source === undefined || source instanceof CommandExecutionError) return fallback;
   return getErrText(source).trim() || fallback;
 };

@@ -218,7 +218,7 @@ export class SandboxClient {
       return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
     }
 
-    const runtimeContext = this.getEventContext();
+    let attemptContext = this.getEventContext();
 
     try {
       await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
@@ -229,7 +229,7 @@ export class SandboxClient {
       if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
         recordSandboxRuntimeFailed({
           error: err,
-          context: runtimeContext
+          context: attemptContext
         });
       }
       return {
@@ -239,12 +239,17 @@ export class SandboxClient {
       };
     }
 
-    const ensureWorkDirectory = () =>
-      this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+    const ensureWorkDirectory = () => {
+      // 每次准备目录时绑定当次连接快照；若触发自愈切到新容器并重放，重放尝试会更新为新容器归属。
+      attemptContext = this.getEventContext();
+      return this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+    };
 
     const runCommand = async () => {
       // 确认容器不可用触发 recover() 后 preparedWorkDirectory 会被清空，重放前需补建会话目录。
       await ensureWorkDirectory();
+      // 绑定本次实际执行命令的容器快照：重放时更新为新容器；结果未知仅修复连接不重放时保留原执行者。
+      attemptContext = this.getEventContext();
       return this.opensandbox.execute(command, {
         timeoutMs: options?.timeout ? options.timeout * 1000 : undefined,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -269,7 +274,7 @@ export class SandboxClient {
         recordSandboxRuntimeFailed({
           level: 'warn',
           error: err,
-          context: runtimeContext,
+          context: attemptContext,
           extraLogFields: toSafeSandboxErrorLog(err)
         });
         return {
@@ -285,7 +290,7 @@ export class SandboxClient {
         recordSandboxRuntimeFailed({
           level: 'error',
           error: err,
-          context: runtimeContext,
+          context: attemptContext,
           extraLogFields: safeError
         });
       }

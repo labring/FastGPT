@@ -327,7 +327,7 @@ K8s Namespace ResourceQuota hard.pods
 # P2: Pods 使用率 >= 85%
 (
   kube_resourcequota{namespace="<sandbox-namespace>", resource="pods", type="used"}
-  /
+  / ignoring(type)
   clamp_min(kube_resourcequota{namespace="<sandbox-namespace>", resource="pods", type="hard"}, 1)
 ) >= 0.85
 ```
@@ -336,7 +336,7 @@ K8s Namespace ResourceQuota hard.pods
 # P1: Pods 使用率 >= 95% 或已打满 (used == hard)
 (
   kube_resourcequota{namespace="<sandbox-namespace>", resource="pods", type="used"}
-  /
+  / ignoring(type)
   clamp_min(kube_resourcequota{namespace="<sandbox-namespace>", resource="pods", type="hard"}, 1)
 ) >= 0.95
 ```
@@ -351,7 +351,7 @@ K8s Namespace ResourceQuota hard.pods
     resource=~"persistentvolumeclaims|requests.storage|requests.cpu|limits.cpu|requests.memory|limits.memory",
     type="used"
   }
-  /
+  / ignoring(type)
   clamp_min(
     kube_resourcequota{
       namespace="<sandbox-namespace>",

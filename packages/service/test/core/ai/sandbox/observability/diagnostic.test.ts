@@ -8,7 +8,8 @@ import {
   ConnectionError,
   SandboxNotFoundError,
   SandboxOutcomeUnknownError,
-  SandboxStateError
+  SandboxStateError,
+  toSafeSandboxErrorLog
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { VolumeManagerError } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { extractSandboxErrorDiagnostic } from '@fastgpt/service/core/ai/sandbox/observability/diagnostic';
@@ -18,7 +19,8 @@ describe('extractSandboxErrorDiagnostic', () => {
     const apiErr = new SandboxApiException({
       message: 'Gateway Timeout',
       statusCode: 504,
-      rawBody: '{"secret":"raw-body-should-never-appear","token":"tok-123456"}',
+      rawBody:
+        '{"code":"KUBERNETES::POD_READY_TIMEOUT","message":"Pod did not become ready within 120s","secret":"raw-body-should-never-appear","token":"tok-123456"}',
       error: {
         code: 'KUBERNETES::POD_READY_TIMEOUT',
         message: 'Pod did not become ready within 120s'
@@ -66,6 +68,39 @@ describe('extractSandboxErrorDiagnostic', () => {
     });
     expect(diag.message).not.toContain('internal-secret-host');
     expect(diag.message).toContain('[502');
+
+    // OpenSandbox 1.3.0 422 对象 rawBody（无 message 字段、含 detail[].input）及带空白 JSON 字符串均不得泄露原文
+    const objectBody = { detail: [{ loc: ['body', 'env'], input: 'secret-user-input-422' }] };
+    const serializedObjectBody = JSON.stringify(objectBody);
+    const obj422Err = new SandboxApiException({
+      message: serializedObjectBody,
+      statusCode: 422,
+      rawBody: objectBody,
+      error: { code: 'UNEXPECTED_RESPONSE', message: serializedObjectBody }
+    });
+    const obj422Diag = extractSandboxErrorDiagnostic(obj422Err);
+    expect(obj422Diag).toMatchObject({
+      errorCategory: 'provider_4xx',
+      upstreamStatus: 422,
+      upstreamCode: 'UNEXPECTED_RESPONSE'
+    });
+    expect(obj422Diag.message).toBe('[422 UNEXPECTED_RESPONSE]');
+    expect(obj422Diag.message).not.toContain('secret-user-input-422');
+    expect(toSafeSandboxErrorLog(obj422Err).reason).toBe('[422 UNEXPECTED_RESPONSE]');
+    expect(toSafeSandboxErrorLog(obj422Err).reason).not.toContain('secret-user-input-422');
+
+    const paddedJsonBody = '  \n { "detail": [{"input": "whitespace-secret-422"}] } \n ';
+    const padded422Err = new SandboxApiException({
+      message: '{"detail":[{"input":"whitespace-secret-422"}]}',
+      statusCode: 422,
+      rawBody: paddedJsonBody,
+      error: {
+        code: 'UNEXPECTED_RESPONSE',
+        message: '{"detail":[{"input":"whitespace-secret-422"}]}'
+      }
+    });
+    expect(extractSandboxErrorDiagnostic(padded422Err).message).toBe('[422 UNEXPECTED_RESPONSE]');
+    expect(toSafeSandboxErrorLog(padded422Err).reason).not.toContain('whitespace-secret-422');
   });
 
   it('classifies VolumeManagerError and volume/archive stages accurately', () => {
