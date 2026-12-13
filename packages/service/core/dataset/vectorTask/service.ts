@@ -208,9 +208,10 @@ async function processVectorTask(id?: string): Promise<boolean> {
   }
 }
 
-/** 每轮限制领取次数，租约防止多个实例同时消费。 */
+/** 每个删除任务已按 ID 分批。连续领取到期任务，限时停止领新任务，已领取的仍处理完。 */
 export async function processVectorTasks() {
-  for (let i = 0; i < 100; i++) {
-    if (!(await processVectorTask())) break;
+  const deadline = performance.now() + 5 * 60_000;
+  while (performance.now() < deadline) {
+    if (!(await processVectorTask())) return;
   }
 }

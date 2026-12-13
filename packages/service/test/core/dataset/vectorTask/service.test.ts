@@ -39,6 +39,37 @@ describe('collection-scoped vector recovery', () => {
     expect(mockListVectorIds).not.toHaveBeenCalled();
     expect(await tasks().countDocuments()).toBe(0);
   });
+  it('finishes the current batch at the time limit and drains over 100 on the next tick', async () => {
+    const id = await registerVectorWrite(scope);
+    const writing = await tasks().findOne({ _id: new Types.ObjectId(id) });
+    if (!writing) throw new Error('expected registration');
+    const ids = Array.from({ length: 102 }, (_, i) => String(i + 1));
+    await tasks().insertMany(
+      ids.map((vectorId) => ({
+        ...scope,
+        storeKey: writing.storeKey,
+        type: 'deleting',
+        vectorIds: [vectorId],
+        expiredTime: new Date(0)
+      }))
+    );
+
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      mockVectorDelete.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(5 * 60_000);
+      });
+      await processVectorTasks();
+      expect(mockVectorDelete).toHaveBeenCalledTimes(1);
+      expect(await tasks().countDocuments({ type: 'deleting' })).toBe(101);
+    } finally {
+      vi.useRealTimers();
+    }
+    await processVectorTasks();
+    expect(mockVectorDelete).toHaveBeenCalledTimes(ids.length);
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+    expect(await tasks().countDocuments({ type: 'writing' })).toBe(1);
+  });
   it('retries failed cleanup without erasing a reference and removes the task after acknowledgement', async () => {
     await insertDatasetDataDoc({
       ...scope,

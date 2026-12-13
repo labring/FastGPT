@@ -62,7 +62,7 @@
 
 - 已完成分块沿用原 `_id`、`indexes[].dataId`、向量和全文记录。`indexStatus: 'indexed'` 与字段缺失均为完成态。普通分块无需为本次升级重算 Embedding 或回填状态。新版向量召回仍按 `indexes.dataId` 反查分块，全文沿用现有存储路径。[完成态判断](../../../../packages/global/core/dataset/data/utils.ts#L64) · [向量召回](../../../../packages/service/core/dataset/search/defaultRecall/embeddingRecall.ts#L237) · [全文入口](../../../../packages/service/core/dataset/data/textStore.ts#L148)
 - 真正待重建的分块保留旧索引至新版 Worker 提交。Worker 先生成新向量，再提交 Mongo 索引引用和全文写入，成功后回收被替换的向量。已有数据库物理索引继续按现行策略维护。[重建提交](../../../../projects/app/src/service/core/dataset/data/data.ts#L630)
-- 向量写入先在 Mongo 的 `vector_tasks` 中登记，业务提交时关闭登记并记录退出引用的旧 ID。删除失败按任务重试，写入超时只核对登记所在的集合。已移除按 2 到 6 小时窗口扫描向量的 `checkInvalidVector`。历史孤儿需单独盘点。Mongo 无效分块仍由 `checkInvalidDatasetData` 清理。
+- 向量写入先在 Mongo 的 `vector_tasks` 中登记，业务提交时关闭登记并记录退出引用的旧 ID。提交后立即尝试首批删除。后台与 S3 共用每 10 分钟的调度，分别处理，向量通过单条任务租约连续领取，单轮最多领取 5 分钟。新写入登记超过 30 分钟未提交，只核对登记所在的集合。回执仍未知时保留登记，2 小时后再核对。已移除按 2 到 6 小时窗口扫描向量的 `checkInvalidVector`。历史孤儿需单独盘点。Mongo 无效分块仍由 `checkInvalidDatasetData` 清理。
 
 ## 冲突与回退
 

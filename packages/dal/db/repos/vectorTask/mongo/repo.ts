@@ -11,7 +11,8 @@ import {
 } from '../repo.type';
 import { vectorTaskMongoCollection, type VectorTaskMongoDoc } from './schema';
 
-const WRITE_TIMEOUT = 2 * 60 * 60 * 1000;
+const WRITE_TIMEOUT = 30 * 60 * 1000;
+const UNCONFIRMED_RECHECK_INTERVAL = 2 * 60 * 60 * 1000;
 const LEASE = 5 * 60 * 1000;
 
 export class MongoVectorTaskRepository
@@ -122,7 +123,11 @@ export class MongoVectorTaskRepository
   async renew(task: VectorTask, deferUnconfirmed = false) {
     const now = await this.getServerTime();
     const result = await this.model.updateOne(this.owned(task), {
-      $set: { expiredTime: new Date(now.getTime() + (deferUnconfirmed ? WRITE_TIMEOUT : LEASE)) }
+      $set: {
+        expiredTime: new Date(
+          now.getTime() + (deferUnconfirmed ? UNCONFIRMED_RECHECK_INTERVAL : LEASE)
+        )
+      }
     });
     if (result.matchedCount !== 1) throw new Error('Vector task lease lost');
   }
