@@ -1,6 +1,6 @@
 ---
 title: V4.19.0
-description: FastGPT V4.19.0 更新说明，涵盖子 Agent 续跑、长对话压缩、双 Token 登录、XLSX 导出、插件市场管理后台及会话交互断点迁移。
+description: FastGPT V4.19.0 更新说明，涵盖子 Agent 续跑、长对话压缩、双 Token 登录、XLSX 导出、插件市场管理后台及历史交互消息清理。
 upgradeTags:
   - 开发中
   - 配置变更
@@ -23,9 +23,11 @@ import { Alert } from '@/components/docs/Alert';
 
 ### 升级脚本
 
-- **迁移会话交互断点并瘦身历史消息**（`20261210_migrate_chat_interactive_checkpoints`）。主服务启动后在后台分批扫描 `chatitems`，将会话末尾可恢复的待答交互迁入 `chat_checkpoints`，清理历史消息中的旧运行数据。尚未扫描的待答卡片可能暂时显示为已过期，无法恢复的卡片将保持过期。无旧 MongoDB 数据源时自动跳过。
-  - 多副本滚动升级可设置 `SYSTEM_MIGRATION_DELAY_SECONDS`（默认 `0` 秒），预留旧节点退出的时间，再确定扫描范围。若任务失败，在管理后台「版本升级」查看失败记录，修复数据后重试，任务会优先处理失败记录并从断点继续。
-- **OceanBase 表结构升级**。仅当主业务库设置为 `DB_DIALECT=oceanbase` 时，主服务在业务初始化前自动执行 `20261208_0001_app_registrations`，创建 `app_registrations` 表。请确保数据库账号有建表权限，失败时按启动日志排查并重启。
+执行以下两项手动任务前，请确认所有 App 和 Pro（如有）节点已升级并重启，旧节点已退出且在途写入已结束。管理员可在管理后台「版本升级」中按需选择任务，点击「执行迁移」。若任务失败，请查看失败记录，排除原因后点击「重新执行」。
+
+- **瘦身历史交互消息并清理旧断点记忆**（`20261210_migrate_chat_interactive_checkpoints`）。新版可直接读取历史消息，可按需在业务低峰期在线执行。任务将 `chatitems` 中的旧交互卡片精简为展示数据，清理旧断点和暂停的 Agent 记忆。**V4.19 之前未回答的旧卡片会标记为已过期**，任务不会在 `chat_checkpoints` 中重建活跃断点。
+- **知识库向量与存储文件全量对账**（`20261213_reconcile_dataset_storage`）。请先备份，并确认当前 MongoDB 实例独占向量表和 S3 存储桶。任务会补建缺失的文本向量，登记异步删除孤儿向量。外部模型服务商可能收费。任务还会直接删除超过 24 小时且经复查无引用的知识库文件、分块图片和会话附件。**文件删除后无法自动回滚。**
+- **OceanBase 表结构升级**。使用 `DB_DIALECT=oceanbase` 时，除 `OCEANBASE_DB_URI` 外，还须配置伴生 MongoDB 的 `MONGODB_URI`。缺少该配置时，主服务会在启动阶段退出。主服务在业务初始化前自动执行 `20261208_0001_app_registrations`，创建 `app_registrations` 表。请确保数据库账号有建表权限，失败时按启动日志排查并重启。
 
 ### 兼容说明
 
@@ -33,14 +35,14 @@ import { Alert } from '@/components/docs/Alert';
   - 账号会话全面切换为双 Token 轮换机制（15 分钟短期 Access Token + 7 天滑动有效期 / 30 天绝对上限的 Refresh Token），移除了旧版单 Token 会话校验。浏览器 Cookie 由 `fastgpt_token` 更换为 `fastgpt_access_token` 与窄路径 `fastgpt_refresh_token`（路径绑定至 `<NEXT_PUBLIC_BASE_URL>/api/support/user/account/session`）。升级后存量登录会话会失效，在线用户需重新登录；商业版部署须同步升级 `fastgpt-app` 与 `fastgpt-pro`，避免新旧节点长期混跑。
   - 原 `/api/support/user/account/` 下的登录与登出接口统一迁移至 `/api/support/user/account/session/` 下（包括 `preLogin`、`loginByPassword`、`login/verification/*`，以及商业版 `login/code`、`login/fastLogin`、`login/getAuthURL`、`login/oauth`、`login/wecom/getRedirectUrl`、`login/wx/getQR`、`login/wx/getResult` 等；原 `loginout` 迁至 `session/logout`；微信公众平台外部回调 `login/wx/callback` 保持原路径不变）。继续调用旧路径会返回 `HTTP 410 Gone` 及新路径提示（`data.replacement`），旧版 FastGPT CLI 与自定义登录集成需同步升级并切换接口路径。
   - 认证通道实行严格的 Cookie 优先与单通道隔离（存在会话 Cookie 时不再回退读取 `token` 请求头）；原生客户端通过 Header 传输双 Token 时须显式携带 `x-fastgpt-session-transport: header` 且不附带浏览器 `Origin` 或 `Cookie`。
-- **工作流交互卡片**。SSE 的 `interactive` 事件现在直接返回 `type`、`params`、`interruptId` 和 `status`。嵌套工作流、循环和工具调用的客户端请直接读取卡片，无需再沿 `params.childrenResponse` 逐层解析。非流式响应仍只返回 `type` 和 `params`，续跑请求可传 `interruptId` 指定要回答的交互。
+- **工作流交互卡片**。设置 `detail=true` 后，从 SSE 事件数据的 `interactive` 对象中读取 `type`、`params`、`interruptId` 和 `status`。嵌套工作流、循环和工具调用现在也返回扁平卡片。原先沿 `params.childrenResponse` 逐层解析的客户端需改为直接读取卡片。非流式响应中的交互卡片仍只包含 `type` 和 `params`。
 - **实例配置写入**。调用 `/api/admin/system/config/update` 的脚本需从 `auth` 域移除 `teamMode`、`loginProviders.sms.register`，从 `performance.dataset` 移除 `parseMaxProcess`、`vectorMaxProcess`、`qaMaxProcess` 和 `vlmMaxProcess`。提交这些只读旧字段会导致校验失败。
 - **表格导出接口响应切换为 XLSX**：
   - 对话日志、知识库与集合数据、同义词映射、团队成员、团队审计日志、积分使用明细及商业版应用评测结果的导出接口统一改为流式返回 `.xlsx`（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），不再返回 `text/csv`。单元格默认以文本格式写入，不再为公式前导字符追加单引号 `'`，单元格内 `CRLF` 统一转为 `LF`。依赖原始 CSV 响应或按 `.csv` 扩展名解析导出结果的脚本与集成需同步适配；同义词词库上传入口仍保留 CSV 格式。
 - **对象存储删除事务 Outbox 滚动升级窗口**：
   - 对象存储删除意图统一落入 `s3_ttls` 集合（新增 `keys` 与 `prefixKey` 记录形态及 `deleting` 认领标记）。滚动升级期间，若旧版本副本的定时清理任务扫描到新版写入的 `keys` 或 `prefixKey` 记录，会记录告警并安全跳过，待新版副本接管后自动清理。若多副本灰度发布周期超过 2 小时（沙盒归档临时 TTL 窗口），请先下线旧副本定时清理任务，避免归档到期认领协议不一致。
 - **Agent 流式事件**
-  - 对话流式响应不再下发旧版 `planStatus` 占位事件，统一通过 `plan` 事件推送完整计划内容；外部 SSE 客户端应通过 `plan` 获取所有计划更新。
+  - 对话详细流式响应不再发送 `planStatus` 事件。客户端请监听 `plan` 事件获取完整计划，按 `plan.planId` 识别同一计划的更新。
   - 启用详细响应和节点状态输出时，可监听 `subAgentEvent`，按 `toolCallPath` 区分嵌套调用的执行过程。
 - **部署模板**。新版 Docker Compose 模板调整了数据库、向量库、RustFS 和 OpenSandbox 等镜像来源。使用镜像代理、离线镜像或仓库白名单的部署，请按所选模板核对拉取地址。
 
