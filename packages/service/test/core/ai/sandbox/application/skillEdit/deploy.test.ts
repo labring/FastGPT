@@ -326,8 +326,7 @@ describe('saveDeploySkillFromSandbox', () => {
       Record<string, unknown>
     ];
     expect(message).toBe('[Sandbox] Failed to package skill for deploy');
-    expect(typeof payload.error).toBe('string');
-    expect(payload.error).toContain('[502 UPSTREAM::BAD_GATEWAY] Bad Gateway');
+    expect(payload.error).toBe('package failed: [502 UPSTREAM::BAD_GATEWAY]');
     expect(JSON.stringify(payload)).not.toContain('UNRECORDED_RAW_BODY_SECRET');
   });
 });

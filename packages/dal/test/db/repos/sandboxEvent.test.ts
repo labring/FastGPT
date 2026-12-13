@@ -25,7 +25,8 @@ import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
 import {
   CreateSandboxEventWriteSchema,
   MAX_SANDBOX_EVENT_KEYWORD_LENGTH,
-  SandboxEventReadSchema
+  SandboxEventReadSchema,
+  type CreateSandboxEventWriteInput
 } from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
 import {
   SandboxEventCollectionName,
@@ -81,50 +82,23 @@ describe('SandboxEventRepository schema metadata, contract schemas & Phase 1A di
     const expireAt = new Date(now.getTime() + RETENTION_MS);
 
     // 写契约拒绝字符串日期、非法日期、空 message 与非法 stages 键
-    expect(
-      CreateSandboxEventWriteSchema.safeParse({
-        createdAt: now.toISOString(),
-        level: 'error',
-        operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
-        message: 'timeout'
-      }).success
-    ).toBe(false);
-    expect(
-      CreateSandboxEventWriteSchema.safeParse({
-        createdAt: new Date('invalid'),
-        level: 'error',
-        operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
-        message: 'timeout'
-      }).success
-    ).toBe(false);
-    expect(
-      CreateSandboxEventWriteSchema.safeParse({
-        level: 'error',
-        operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
-        message: ''
-      }).success
-    ).toBe(false);
-    expect(
-      CreateSandboxEventWriteSchema.safeParse({
-        level: 'error',
-        operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
-        message: 'timeout',
-        stages: { 'bad.key': 10 }
-      }).success
-    ).toBe(false);
-    expect(
-      CreateSandboxEventWriteSchema.safeParse({
-        level: 'error',
-        operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
-        message: 'timeout',
-        stages: { $injected: 10 }
-      }).success
-    ).toBe(false);
+    const validWrite = {
+      level: 'error',
+      operation: 'provision',
+      errorCategory: 'pod_ready_timeout',
+      message: 'timeout'
+    };
+    for (const invalid of [
+      { createdAt: now.toISOString() },
+      { createdAt: new Date('invalid') },
+      { message: '' },
+      { stages: { 'bad.key': 10 } },
+      { stages: { $injected: 10 } }
+    ]) {
+      expect(CreateSandboxEventWriteSchema.safeParse({ ...validWrite, ...invalid }).success).toBe(
+        false
+      );
+    }
 
     // 读契约宽容滚动升级未知枚举值与历史 null/脏数值，但严格校验持久化日期
     const parsedRead = SandboxEventReadSchema.parse({
@@ -295,14 +269,26 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
           sandboxEventMongoCollection
         );
 
-      it('creates full and minimal orphan/global events with default 14d expireAt', async () => {
-        const createdMinimal = await repo.create({
+      const seed = (
+        overrides: Partial<Parameters<typeof repo.create>[0]['data']> & {
+          message: string;
+        }
+      ) =>
+        repo.create({
           data: {
-            level: 'warn',
-            operation: 'reconcile',
-            errorCategory: 'orphan_reconciled',
-            message: 'Reconciled orphan PVC'
+            level: 'error',
+            operation: 'provision',
+            errorCategory: 'pod_ready_timeout',
+            ...overrides
           }
+        });
+
+      it('creates full and minimal orphan/global events with default 14d expireAt', async () => {
+        const createdMinimal = await seed({
+          level: 'warn',
+          operation: 'reconcile',
+          errorCategory: 'orphan_reconciled',
+          message: 'Reconciled orphan PVC'
         });
         expect(createdMinimal._id).toMatch(/^[a-f0-9]{24}$/);
         expect(createdMinimal.createdAt).toBeInstanceOf(Date);
@@ -313,36 +299,9 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
         expect(createdMinimal.teamId).toBeUndefined();
         expect(createdMinimal.sourceType).toBeUndefined();
 
-        const explicitCreatedAt = new Date('2026-12-01T10:00:00.000Z');
-        const explicitExpireAt = new Date('2026-12-15T10:00:00.000Z');
-        const createdFull = await repo.create({
-          data: {
-            createdAt: explicitCreatedAt,
-            expireAt: explicitExpireAt,
-            level: 'error',
-            operation: 'provision',
-            phase: 'volumeAssigned',
-            previousStatus: 'stopped',
-            errorCategory: 'pod_ready_timeout',
-            upstreamStatus: 504,
-            upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
-            message: 'Failed to create sandbox: pod ready timeout',
-            sandboxId: 'app-a1b2c3d4',
-            instanceId: 'sbx-inst-1',
-            claimName: 'fastgpt-session-app-a1b2c3d4-0',
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: '68ad85a7463006c963799a05',
-            teamId: '68ad85a7463006c963799a01',
-            userId: '68ad85a7463006c963799a02',
-            durationMs: 120450,
-            stages: { ensure_volume: 150, provider_ensure: 120300 },
-            traceId: '4bf92f3577b34da6a3ce929d0e0e4736'
-          }
-        });
-
-        expect(createdFull).toMatchObject({
-          createdAt: explicitCreatedAt,
-          expireAt: explicitExpireAt,
+        const fullInput: CreateSandboxEventWriteInput = {
+          createdAt: new Date('2026-12-01T10:00:00.000Z'),
+          expireAt: new Date('2026-12-15T10:00:00.000Z'),
           level: 'error',
           operation: 'provision',
           phase: 'volumeAssigned',
@@ -361,44 +320,33 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
           durationMs: 120450,
           stages: { ensure_volume: 150, provider_ensure: 120300 },
           traceId: '4bf92f3577b34da6a3ce929d0e0e4736'
-        });
+        };
+        expect(await repo.create({ data: fullInput })).toMatchObject(fullInput);
       });
 
       it('counts recent events within bounded since window with secondaryPreferred read preference', async () => {
         const dbNow = await getCurrentMongoServerTime(sandboxEventMongoCollection);
         const since = new Date(dbNow.getTime() - 24 * 3600_000);
-        const older = new Date(since.getTime() - 60_000);
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
-        await repo.create({
-          data: {
-            createdAt: older,
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'volume_error',
-            message: 'too old'
-          }
+        await seed({
+          createdAt: new Date(since.getTime() - 60_000),
+          expireAt: futureExpireAt,
+          errorCategory: 'volume_error',
+          message: 'too old'
         });
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 30_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'pod_ready_timeout',
-            message: 'timeout 1'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 30_000),
+          expireAt: futureExpireAt,
+          message: 'timeout 1'
         });
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 10_000),
-            expireAt: futureExpireAt,
-            level: 'warn',
-            operation: 'admission',
-            errorCategory: 'quota_exceeded',
-            message: 'quota reached'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 10_000),
+          expireAt: futureExpireAt,
+          level: 'warn',
+          operation: 'admission',
+          errorCategory: 'quota_exceeded',
+          message: 'quota reached'
         });
 
         // 模拟滚动升级期间写入的未知分类与级别，验证计数与分页分类聚合平滑折叠而非抛错
@@ -441,61 +389,45 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
         const since = new Date(dbNow.getTime() - 3600_000);
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 50_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'pod_ready_timeout',
-            upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
-            message: 'Pod timeout [ns-4gabgrbc] (pods=20/20)',
-            sandboxId: 'app-sbx-1',
-            instanceId: 'inst-alpha',
-            claimName: 'pvc-claim-alpha',
-            sourceId: 'src-alpha',
-            teamId: 'team-1',
-            userId: 'user-alpha'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 50_000),
+          expireAt: futureExpireAt,
+          upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
+          message: 'Pod timeout [ns-4gabgrbc] (pods=20/20)',
+          sandboxId: 'app-sbx-1',
+          instanceId: 'inst-alpha',
+          claimName: 'pvc-claim-alpha',
+          sourceId: 'src-alpha',
+          teamId: 'team-1',
+          userId: 'user-alpha'
         });
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 40_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'volume_error',
-            message: 'volume-manager failed [ns-4gabgrbc]',
-            sandboxId: 'app-sbx-1',
-            teamId: 'team-1',
-            userId: 'user-beta'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 40_000),
+          expireAt: futureExpireAt,
+          errorCategory: 'volume_error',
+          message: 'volume-manager failed [ns-4gabgrbc]',
+          sandboxId: 'app-sbx-1',
+          teamId: 'team-1',
+          userId: 'user-beta'
         });
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 30_000),
-            expireAt: futureExpireAt,
-            level: 'warn',
-            operation: 'admission',
-            errorCategory: 'quota_exceeded',
-            message: 'Team quota reached',
-            sandboxId: 'app-sbx-2',
-            teamId: 'team-1',
-            userId: 'user-gamma'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 30_000),
+          expireAt: futureExpireAt,
+          level: 'warn',
+          operation: 'admission',
+          errorCategory: 'quota_exceeded',
+          message: 'Team quota reached',
+          sandboxId: 'app-sbx-2',
+          teamId: 'team-1',
+          userId: 'user-gamma'
         });
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 20_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'pod_ready_timeout',
-            message: 'Other team timeout',
-            sandboxId: 'app-sbx-other',
-            teamId: 'team-2',
-            userId: 'user-other'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 20_000),
+          expireAt: futureExpireAt,
+          message: 'Other team timeout',
+          sandboxId: 'app-sbx-other',
+          teamId: 'team-2',
+          userId: 'user-other'
         });
 
         // 选中 errorCategory = 'pod_ready_timeout' + teamId = 'team-1' + level = 'error' 时：
@@ -527,46 +459,38 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
           'app-sbx-1',
           'team-1'
         ]) {
-          const res = await repo.findOpsEventsPage({
-            since,
-            keyword,
-            offset: 0,
-            pageSize: 10
-          });
+          const res = await repo.findOpsEventsPage({ since, keyword, offset: 0, pageSize: 10 });
           expect(res.total, `keyword=${keyword}`).toBeGreaterThanOrEqual(1);
         }
 
         // 超长 keyword 自动截断至 128 字符，不抛错且精确匹配前缀
         const longPrefix = 'A'.repeat(MAX_SANDBOX_EVENT_KEYWORD_LENGTH);
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 10_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'runtime',
-            errorCategory: 'provider_5xx',
-            message: `${longPrefix}-tail-stored`
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 10_000),
+          expireAt: futureExpireAt,
+          operation: 'runtime',
+          errorCategory: 'provider_5xx',
+          message: `${longPrefix}-tail-stored`
         });
-        const truncatedRes = await repo.findOpsEventsPage({
-          since,
-          keyword: `${longPrefix}-different-suffix-beyond-128-chars`,
-          offset: 0,
-          pageSize: 10
-        });
-        expect(truncatedRes.total).toBe(1);
+        expect(
+          (
+            await repo.findOpsEventsPage({
+              since,
+              keyword: `${longPrefix}-different-suffix-beyond-128-chars`,
+              offset: 0,
+              pageSize: 10
+            })
+          ).total
+        ).toBe(1);
 
         // 混合字面 unknown 与未来版本未知分类：聚合计数与 errorCategory='unknown' 筛选结果完全一致
-        await repo.create({
-          data: {
-            createdAt: new Date(dbNow.getTime() - 6_000),
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'runtime',
-            errorCategory: 'unknown',
-            message: 'Literal unknown event',
-            teamId: 'team-unknown-mix'
-          }
+        await seed({
+          createdAt: new Date(dbNow.getTime() - 6_000),
+          expireAt: futureExpireAt,
+          operation: 'runtime',
+          errorCategory: 'unknown',
+          message: 'Literal unknown event',
+          teamId: 'team-unknown-mix'
         });
         await getMongoModel().collection.insertOne({
           createdAt: new Date(dbNow.getTime() - 5_000),
@@ -591,47 +515,27 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
 
         // 强制校验有界 since（拒绝 Invalid Date）
         await expect(
-          repo.findOpsEventsPage({
-            since: new Date('invalid'),
-            offset: 0,
-            pageSize: 10
-          })
+          repo.findOpsEventsPage({ since: new Date('invalid'), offset: 0, pageSize: 10 })
         ).rejects.toThrow();
 
         // 同毫秒多条事件严格按 _id 倒序跨页稳定分页（不丢不重）
         const sameMs = new Date(dbNow.getTime() + 5_000);
         for (let i = 0; i < 5; i += 1) {
-          await repo.create({
-            data: {
-              createdAt: sameMs,
-              expireAt: futureExpireAt,
-              level: 'error',
-              operation: 'runtime',
-              errorCategory: 'provider_transport',
-              sandboxId: 'same-ms-sbx',
-              message: `same-ms-${i}`
-            }
+          await seed({
+            createdAt: sameMs,
+            expireAt: futureExpireAt,
+            operation: 'runtime',
+            errorCategory: 'provider_transport',
+            sandboxId: 'same-ms-sbx',
+            message: `same-ms-${i}`
           });
         }
-        const p1 = await repo.findOpsEventsPage({
-          since: sameMs,
-          sandboxId: 'same-ms-sbx',
-          offset: 0,
-          pageSize: 2
-        });
-        const p2 = await repo.findOpsEventsPage({
-          since: sameMs,
-          sandboxId: 'same-ms-sbx',
-          offset: 2,
-          pageSize: 2
-        });
-        const p3 = await repo.findOpsEventsPage({
-          since: sameMs,
-          sandboxId: 'same-ms-sbx',
-          offset: 4,
-          pageSize: 2
-        });
-        const allIds = [...p1.list, ...p2.list, ...p3.list].map((item) => item._id);
+        const pages = await Promise.all(
+          [0, 2, 4].map((offset) =>
+            repo.findOpsEventsPage({ since: sameMs, sandboxId: 'same-ms-sbx', offset, pageSize: 2 })
+          )
+        );
+        const allIds = pages.flatMap((p) => p.list.map((item) => item._id));
         expect(allIds).toHaveLength(5);
         expect(new Set(allIds).size).toBe(5);
         expect(allIds).toEqual([...allIds].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)));
@@ -649,28 +553,19 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
         const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
         for (let i = 0; i < 25; i += 1) {
-          await repo.create({
-            data: {
-              createdAt: new Date(dbNow.getTime() - (25 - i) * 1_000),
-              expireAt: futureExpireAt,
-              level: 'error',
-              operation: 'provision',
-              errorCategory: 'pod_ready_timeout',
-              sandboxId: 'app-target',
-              message: `event-${i}`
-            }
+          await seed({
+            createdAt: new Date(dbNow.getTime() - (25 - i) * 1_000),
+            expireAt: futureExpireAt,
+            sandboxId: 'app-target',
+            message: `event-${i}`
           });
         }
-        await repo.create({
-          data: {
-            createdAt: dbNow,
-            expireAt: futureExpireAt,
-            level: 'error',
-            operation: 'provision',
-            errorCategory: 'volume_error',
-            sandboxId: 'app-other',
-            message: 'other'
-          }
+        await seed({
+          createdAt: dbNow,
+          expireAt: futureExpireAt,
+          errorCategory: 'volume_error',
+          sandboxId: 'app-other',
+          message: 'other'
         });
 
         const defaultRecent = await repo.findRecentBySandboxId({ sandboxId: 'app-target' });
@@ -745,44 +640,34 @@ describe('SandboxEventRepository separate log datasource & MongoDB IXSCAN explai
       const boundModel = harness.getModel(sandboxEventMongoCollection);
       const since = new Date(dbNow.getTime() - 24 * 3600_000);
 
-      // 1. 默认分页 -> fg_sandbox_evt_ct_id，无 COLLSCAN 无内存 SORT
-      const defaultExplain = await captureAndExplainMongoQuery({
-        model: boundModel,
-        method: 'find',
-        run: () => repo.findOpsEventsPage({ since, offset: 0, pageSize: 10 })
-      });
-      expect(defaultExplain.sort).toEqual({ createdAt: -1, _id: -1 });
-      expect(defaultExplain.explain.hasCollscan).toBe(false);
-      expect(defaultExplain.explain.hasSort).toBe(false);
-      expect(defaultExplain.explain.usesIndex('fg_sandbox_evt_ct_id')).toBe(true);
-
-      // 2. 按 sandboxId 查询近期异常 -> fg_sandbox_evt_sbx_ct_id，无 COLLSCAN 无内存 SORT
-      const bySandboxExplain = await captureAndExplainMongoQuery({
-        model: boundModel,
-        method: 'find',
-        run: () => repo.findRecentBySandboxId({ sandboxId: 'app-idx-target', limit: 10 })
-      });
-      expect(bySandboxExplain.sort).toEqual({ createdAt: -1, _id: -1 });
-      expect(bySandboxExplain.explain.hasCollscan).toBe(false);
-      expect(bySandboxExplain.explain.hasSort).toBe(false);
-      expect(bySandboxExplain.explain.usesIndex('fg_sandbox_evt_sbx_ct_id')).toBe(true);
-
-      // 3. 按 errorCategory 筛选分页 -> fg_sandbox_evt_cat_ct_id，无 COLLSCAN 无内存 SORT
-      const byCategoryExplain = await captureAndExplainMongoQuery({
-        model: boundModel,
-        method: 'find',
-        run: () =>
-          repo.findOpsEventsPage({
-            since,
-            errorCategory: 'pod_ready_timeout',
-            offset: 0,
-            pageSize: 10
-          })
-      });
-      expect(byCategoryExplain.sort).toEqual({ createdAt: -1, _id: -1 });
-      expect(byCategoryExplain.explain.hasCollscan).toBe(false);
-      expect(byCategoryExplain.explain.hasSort).toBe(false);
-      expect(byCategoryExplain.explain.usesIndex('fg_sandbox_evt_cat_ct_id')).toBe(true);
+      // 3 条分页/明细查询全部命中精确 fg_sandbox_evt_* 索引，零 COLLSCAN 与内存 SORT
+      for (const [indexName, run] of [
+        ['fg_sandbox_evt_ct_id', () => repo.findOpsEventsPage({ since, offset: 0, pageSize: 10 })],
+        [
+          'fg_sandbox_evt_sbx_ct_id',
+          () => repo.findRecentBySandboxId({ sandboxId: 'app-idx-target', limit: 10 })
+        ],
+        [
+          'fg_sandbox_evt_cat_ct_id',
+          () =>
+            repo.findOpsEventsPage({
+              since,
+              errorCategory: 'pod_ready_timeout',
+              offset: 0,
+              pageSize: 10
+            })
+        ]
+      ] as const) {
+        const captured = await captureAndExplainMongoQuery({
+          model: boundModel,
+          method: 'find',
+          run
+        });
+        expect(captured.sort).toEqual({ createdAt: -1, _id: -1 });
+        expect(captured.explain.hasCollscan).toBe(false);
+        expect(captured.explain.hasSort).toBe(false);
+        expect(captured.explain.usesIndex(indexName)).toBe(true);
+      }
     } finally {
       await harness.close();
     }

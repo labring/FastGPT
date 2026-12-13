@@ -393,7 +393,8 @@ describe('runSandboxLifecycleOperation', () => {
     const apiErr = new SandboxApiException({
       message: 'Gateway Timeout',
       statusCode: 504,
-      rawBody: '{"secret":"raw-body-must-not-persist"}',
+      rawBody:
+        '{"code":"KUBERNETES::POD_READY_TIMEOUT","message":"Pod did not become ready within 120s","secret":"raw-body-must-not-persist"}',
       error: {
         code: 'KUBERNETES::POD_READY_TIMEOUT',
         message: 'Pod did not become ready within 120s'

@@ -20,11 +20,11 @@ import type {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getTraceLogContext } from '../../../../common/tracing/client';
+import { safeGetAgentSandboxSecrets } from '../config';
 import { getSessionVolumeClaimName } from '../infrastructure/volume/service';
 import { sanitizeSandboxError } from '../utils';
 import {
   extractSandboxErrorDiagnostic,
-  safeGetAgentSandboxSecrets,
   type SandboxAdmissionReason,
   type SandboxDiagnosticStage,
   type SandboxErrorDiagnostic
@@ -117,13 +117,27 @@ const sanitizeText = (text: string): string =>
     fallback: 'Unknown sandbox error'
   });
 
-const extractResourceContext = (
-  resource?: Partial<
-    Pick<
-      SandboxInstanceDTO,
-      'sandboxId' | 'instanceId' | 'storage' | 'sourceType' | 'sourceId' | 'teamId' | 'userId'
-    >
+type SandboxEventResourceSnapshot = Partial<
+  Pick<
+    SandboxInstanceDTO,
+    'sandboxId' | 'instanceId' | 'storage' | 'sourceType' | 'sourceId' | 'teamId' | 'userId'
   >
+>;
+
+type SandboxLifecycleFailureParams = {
+  error: unknown;
+  diagnostic?: SandboxErrorDiagnostic;
+  stage?: SandboxDiagnosticStage;
+  resource?: SandboxEventResourceSnapshot;
+  context?: SandboxEventIdentityContext;
+  phase?: string;
+  previousStatus?: string;
+  durationMs?: number;
+  stages?: Record<string, number>;
+};
+
+const extractResourceContext = (
+  resource?: SandboxEventResourceSnapshot
 ): SandboxEventIdentityContext => {
   if (!resource) return {};
   return {
@@ -258,28 +272,12 @@ const emitSandboxEvent = (params: {
   sourceError?: unknown;
 }): void => {
   const data = buildEventWriteInput(params);
-  const runtime = getSandboxRuntimeLabel();
-
+  const { level: _level, message, ...eventFields } = data;
   const logPayload: Record<string, unknown> = {
-    operation: data.operation,
-    errorCategory: data.errorCategory,
-    runtime,
-    ...(data.phase !== undefined ? { phase: data.phase } : {}),
-    ...(data.previousStatus !== undefined ? { previousStatus: data.previousStatus } : {}),
-    ...(data.upstreamStatus !== undefined ? { upstreamStatus: data.upstreamStatus } : {}),
-    ...(data.upstreamCode !== undefined ? { upstreamCode: data.upstreamCode } : {}),
-    ...(data.sandboxId !== undefined ? { sandboxId: data.sandboxId } : {}),
-    ...(data.instanceId !== undefined ? { instanceId: data.instanceId } : {}),
-    ...(data.claimName !== undefined ? { claimName: data.claimName } : {}),
-    ...(data.sourceType !== undefined ? { sourceType: data.sourceType } : {}),
-    ...(data.sourceId !== undefined ? { sourceId: data.sourceId } : {}),
-    ...(data.teamId !== undefined ? { teamId: data.teamId } : {}),
-    ...(data.userId !== undefined ? { userId: data.userId } : {}),
-    ...(data.durationMs !== undefined ? { durationMs: data.durationMs } : {}),
-    ...(data.stages !== undefined ? { stages: data.stages } : {}),
-    ...(data.traceId !== undefined ? { traceId: data.traceId } : {}),
+    ...eventFields,
+    runtime: getSandboxRuntimeLabel(),
     ...params.extraLogFields,
-    error: data.message
+    error: message
   };
 
   if (params.level === 'warn') {
@@ -295,32 +293,19 @@ const emitSandboxEvent = (params: {
   persistSandboxEvent(data);
 };
 
-/** 记录主生命周期（provision / restore / archive / stop / delete）硬失败。 */
-export const recordSandboxLifecycleOperationFailed = (params: {
-  operation: SandboxEventOperation;
-  error: unknown;
-  diagnostic?: SandboxErrorDiagnostic;
-  stage?: SandboxDiagnosticStage;
-  resource?: Partial<
-    Pick<
-      SandboxInstanceDTO,
-      'sandboxId' | 'instanceId' | 'storage' | 'sourceType' | 'sourceId' | 'teamId' | 'userId'
-    >
-  >;
-  context?: SandboxEventIdentityContext;
-  phase?: string;
-  previousStatus?: string;
-  durationMs?: number;
-  stages?: Record<string, number>;
-}): void => {
+const emitLifecycleFailure = (
+  logMessage: string,
+  operation: SandboxEventOperation,
+  params: SandboxLifecycleFailureParams
+): void => {
   const diagnostic =
     params.diagnostic ?? extractSandboxErrorDiagnostic(params.error, { stage: params.stage });
   if (diagnostic.shouldIgnoreEvent) return;
 
   emitSandboxEvent({
-    logMessage: SANDBOX_LOG_MESSAGES.lifecycleOperationFailed,
+    logMessage,
     level: 'error',
-    operation: params.operation,
+    operation,
     errorCategory: diagnostic.errorCategory,
     message: diagnostic.message,
     phase: params.phase,
@@ -333,44 +318,16 @@ export const recordSandboxLifecycleOperationFailed = (params: {
     sourceError: params.error
   });
 };
+
+/** 记录主生命周期（provision / restore / archive / stop / delete）硬失败。 */
+export const recordSandboxLifecycleOperationFailed = (
+  params: SandboxLifecycleFailureParams & { operation: SandboxEventOperation }
+): void =>
+  emitLifecycleFailure(SANDBOX_LOG_MESSAGES.lifecycleOperationFailed, params.operation, params);
 
 /** 记录后台 Cron 或前台接管恢复卡死过渡态失败。 */
-export const recordSandboxLifecycleRecoveryFailed = (params: {
-  error: unknown;
-  diagnostic?: SandboxErrorDiagnostic;
-  stage?: SandboxDiagnosticStage;
-  resource?: Partial<
-    Pick<
-      SandboxInstanceDTO,
-      'sandboxId' | 'instanceId' | 'storage' | 'sourceType' | 'sourceId' | 'teamId' | 'userId'
-    >
-  >;
-  context?: SandboxEventIdentityContext;
-  phase?: string;
-  previousStatus?: string;
-  durationMs?: number;
-  stages?: Record<string, number>;
-}): void => {
-  const diagnostic =
-    params.diagnostic ?? extractSandboxErrorDiagnostic(params.error, { stage: params.stage });
-  if (diagnostic.shouldIgnoreEvent) return;
-
-  emitSandboxEvent({
-    logMessage: SANDBOX_LOG_MESSAGES.lifecycleRecoveryFailed,
-    level: 'error',
-    operation: 'recover',
-    errorCategory: diagnostic.errorCategory,
-    message: diagnostic.message,
-    phase: params.phase,
-    previousStatus: params.previousStatus,
-    upstreamStatus: diagnostic.upstreamStatus,
-    upstreamCode: diagnostic.upstreamCode,
-    context: { ...extractResourceContext(params.resource), ...params.context },
-    durationMs: params.durationMs,
-    stages: params.stages,
-    sourceError: params.error
-  });
-};
+export const recordSandboxLifecycleRecoveryFailed = (params: SandboxLifecycleFailureParams): void =>
+  emitLifecycleFailure(SANDBOX_LOG_MESSAGES.lifecycleRecoveryFailed, 'recover', params);
 
 /** 记录运行态命令执行、初始化或文件操作失败（自动过滤预期 UserError 并脱敏）。 */
 export const recordSandboxRuntimeFailed = (params: {

@@ -8,7 +8,7 @@ import { SandboxApiException, SandboxReadyTimeoutException } from '@alibaba-grou
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import type { SandboxErrorCategory } from '@fastgpt/global/core/ai/sandbox/type';
-import { getAgentSandboxSecrets } from '../config';
+import { safeGetAgentSandboxSecrets } from '../config';
 import {
   CommandExecutionError,
   ConnectionError,
@@ -49,15 +49,6 @@ const VOLUME_STAGES = new Set<SandboxDiagnosticStage>([
 ]);
 const ARCHIVE_STAGES = new Set<SandboxDiagnosticStage>(['archive_upload', 'archive_restore']);
 
-/** 安全读取沙盒敏感配置凭据（配置未初始化时降级返回空列表），供诊断与事件模块共用。 */
-export const safeGetAgentSandboxSecrets = (): ReadonlyArray<string | undefined> => {
-  try {
-    return getAgentSandboxSecrets();
-  } catch {
-    return [];
-  }
-};
-
 const isVolumeManagerError = (node: unknown): node is VolumeManagerError =>
   node instanceof VolumeManagerError;
 
@@ -89,7 +80,10 @@ const readHttpStatusFromNode = (node: object): number | undefined => {
   return undefined;
 };
 
-const formatCauseNodeMessage = (node: object): string | undefined => {
+const formatCauseNodeMessage = (
+  node: object,
+  secrets: ReadonlyArray<string | undefined>
+): string | undefined => {
   if (node instanceof CommandExecutionError) {
     // CommandExecutionError.message 内嵌原始 command，严禁读取。
     return undefined;
@@ -98,7 +92,7 @@ const formatCauseNodeMessage = (node: object): string | undefined => {
     return node.reason.trim() || undefined;
   }
   if (node instanceof SandboxApiException) {
-    return formatSafeSandboxApiException(node);
+    return formatSafeSandboxApiException(node, secrets);
   }
   if (node instanceof UserError) {
     const display =
@@ -210,7 +204,7 @@ export function extractSandboxErrorDiagnostic(
       }
     }
 
-    appendUniqueMessageSegment(messageSegments, formatCauseNodeMessage(node));
+    appendUniqueMessageSegment(messageSegments, formatCauseNodeMessage(node, secrets));
   }
 
   const combinedRaw =

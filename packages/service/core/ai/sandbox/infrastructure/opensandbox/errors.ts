@@ -5,6 +5,8 @@ import {
 } from '@alibaba-group/opensandbox';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { safeGetAgentSandboxSecrets } from '../../config';
+import { sanitizeSandboxError } from '../../utils';
 import type { ContentReplaceResult } from './type';
 
 /** OpenSandbox 控制面与数据面内部异常基类，保留错误码与底层 cause 供上层分类处理。 */
@@ -134,12 +136,21 @@ const extractSafeEnvelopeMessage = (rawBody: unknown): string | undefined => {
   return undefined;
 };
 
+const sanitizeReason = (
+  error: unknown,
+  fallback: string,
+  secrets: ReadonlyArray<string | undefined> = safeGetAgentSandboxSecrets()
+): string => sanitizeSandboxError({ error, secrets, fallback });
+
 /**
  * 将 `SandboxApiException` 格式化为脱敏摘要：
  * 存在 `rawBody` 时仅采信明确错误信封字段（`message` / `error.message`），
- * 防止 FastAPI 422 `detail[].input` 或原始响应体渗入日志、Span、事件表与 `operation.error`。
+ * 并统一经 `sanitizeSandboxError` 掩码凭据与内网信息，防止原始响应体或凭据渗入日志、事件表与工具输出。
  */
-export const formatSafeSandboxApiException = (ex: SandboxApiException): string => {
+export const formatSafeSandboxApiException = (
+  ex: SandboxApiException,
+  secrets?: ReadonlyArray<string | undefined>
+): string => {
   const tagParts: string[] = [];
   if (
     typeof ex.statusCode === 'number' &&
@@ -168,11 +179,14 @@ export const formatSafeSandboxApiException = (ex: SandboxApiException): string =
     }
   }
   const tag = tagParts.length > 0 ? `[${tagParts.join(' ')}]` : '';
-  if (tag && safeDetail) return `${tag} ${safeDetail}`;
-  return tag || safeDetail || 'Sandbox API request failed';
+  return sanitizeReason(
+    tag && safeDetail ? `${tag} ${safeDetail}` : tag || safeDetail,
+    'Sandbox API request failed',
+    secrets
+  );
 };
 
-/** 剥离 `CommandExecutionError` 包装并提取安全原因文本，避免原始命令、脚本或未验证上游响应体渗入日志与外层错误。 */
+/** 剥离 `CommandExecutionError` 包装并提取脱敏后的安全原因文本，避免原始命令、脚本、上游响应体或凭据渗入日志与工具输出。 */
 export const getSafeReason = (error: unknown, fallback: string): string => {
   let source = error;
   for (let d = 0; d < MAX_ERROR_CAUSE_DEPTH && source instanceof CommandExecutionError; d += 1) {
@@ -180,13 +194,16 @@ export const getSafeReason = (error: unknown, fallback: string): string => {
   }
   if (source instanceof SandboxOutcomeUnknownError) return source.reason;
   if (source instanceof SandboxApiException) return formatSafeSandboxApiException(source);
-  if (source === undefined || source instanceof CommandExecutionError) return fallback;
-  return getErrText(source).trim() || fallback;
+  const raw =
+    source === undefined || source instanceof CommandExecutionError
+      ? fallback
+      : getErrText(source).trim() || fallback;
+  return sanitizeReason(raw, fallback);
 };
 
 /** 非幂等沙盒操作遇未决瞬时超时/断连或部分批次已提交后的结果未知错误（禁止重放，并被可恢复判定排除）。 */
 export class SandboxOutcomeUnknownError extends SandboxException {
-  /** 剥离内部命令包装后的瞬时原因摘要，避免对外泄露内部脚本。 */
+  /** 剥离内部命令包装后的瞬时原因摘要，避免对外泄露内部脚本与凭据。 */
   readonly reason: string;
   /** 多批次按原文替换部分提交时的逐条结果快照，供上层向模型精确回报已生效与未知条目。 */
   readonly partialResults?: ContentReplaceResult[];
@@ -196,7 +213,10 @@ export class SandboxOutcomeUnknownError extends SandboxException {
     options?: { reason?: string; cause?: unknown; partialResults?: ContentReplaceResult[] }
   ) {
     super(message, { code: 'OUTCOME_UNKNOWN', cause: options?.cause });
-    this.reason = options?.reason?.trim() || getSafeReason(options?.cause, message);
+    const explicitReason = options?.reason?.trim();
+    this.reason = explicitReason
+      ? sanitizeReason(explicitReason, message)
+      : getSafeReason(options?.cause, message);
     this.partialResults = options?.partialResults;
     this.name = 'SandboxOutcomeUnknownError';
   }

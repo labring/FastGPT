@@ -6,6 +6,7 @@ import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { raceWithAbortSignal } from '../../../../../common/system/abort';
 import {
+  getSafeReason,
   isRecoverableSandboxError,
   SandboxOutcomeUnknownError,
   toSafeSandboxErrorLog
@@ -234,7 +235,7 @@ export class SandboxClient {
       }
       return {
         stdout: '',
-        stderr: `Sandbox service is not available: ${getErrText(err)}`,
+        stderr: `Sandbox service is not available: ${err instanceof UserError ? getErrText(err) : getSafeReason(err, 'Unknown sandbox error')}`,
         exitCode: -1
       };
     }
@@ -270,12 +271,13 @@ export class SandboxClient {
         return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
       }
       if (err instanceof SandboxOutcomeUnknownError) {
-        // 仅记录脱敏后的结构化诊断字段，避免经 err.cause(CommandExecutionError) 把原始命令或堆栈写入日志/OTel。
+        const { code, stage } = toSafeSandboxErrorLog(err);
+        // 日志复用已脱敏的 error 摘要，仅附带结构化 code/stage，避免写入重复原文或凭据。
         recordSandboxRuntimeFailed({
           level: 'warn',
           error: err,
           context: attemptContext,
-          extraLogFields: toSafeSandboxErrorLog(err)
+          extraLogFields: { code, ...(stage ? { stage } : {}) }
         });
         return {
           stdout: '',
@@ -285,18 +287,18 @@ export class SandboxClient {
           exitCode: -1
         };
       }
-      const safeError = toSafeSandboxErrorLog(err);
+      const { code, stage, reason } = toSafeSandboxErrorLog(err);
       if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
         recordSandboxRuntimeFailed({
           level: 'error',
           error: err,
           context: attemptContext,
-          extraLogFields: safeError
+          extraLogFields: { code, ...(stage ? { stage } : {}) }
         });
       }
       return {
         stdout: '',
-        stderr: `Failed to execute sandbox: ${safeError.reason}`,
+        stderr: `Failed to execute sandbox: ${reason}`,
         exitCode: -1
       };
     }
