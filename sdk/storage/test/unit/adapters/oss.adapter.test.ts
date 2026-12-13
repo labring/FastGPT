@@ -404,10 +404,18 @@ it('advances the OSS marker past empty truncated pages without losing previous r
   const list = vi
     .fn()
     .mockResolvedValueOnce({ objects: [], isTruncated: true, nextMarker: 'second' })
-    .mockResolvedValueOnce({ objects: [{ name: 'dataset/a' }] });
+    .mockResolvedValueOnce({
+      objects: [
+        { name: 'dataset/a', lastModified: new Date(123456).toISOString() },
+        { name: 'dataset/no-time', lastModified: '0' }
+      ]
+    });
   Object.assign(adapter, { client: { list } });
   const onPage = vi.fn();
   expect((await adapter.listObjects({ prefix: 'dataset/', onPage })).keys).toEqual([]);
   expect(list.mock.calls[1][0].marker).toBe('second');
-  expect(onPage).toHaveBeenLastCalledWith(['dataset/a']);
+  expect(onPage).toHaveBeenLastCalledWith(
+    ['dataset/a', 'dataset/no-time'],
+    new Map([['dataset/a', 123456]])
+  );
 });

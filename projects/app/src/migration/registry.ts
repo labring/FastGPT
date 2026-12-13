@@ -10,10 +10,8 @@ import {
   CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
   migrateChatInteractiveCheckpoints
 } from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
-import {
-  DATASET_STORAGE_MIGRATION_ID,
-  reconcileDatasetStorage
-} from './tasks/4190/20261213_reconcile_dataset_storage';
+import { DATASET_STORAGE_MIGRATION_ID } from './tasks/4190/20261213_reconcile_dataset_storage/constants';
+import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset_storage';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;

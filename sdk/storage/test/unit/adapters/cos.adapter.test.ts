@@ -468,11 +468,15 @@ describe('CosStorageAdapter.uploadObject', () => {
 it('stops COS pagination when the consumer fails', async () => {
   const adapter = createAdapter();
   const getBucket = vi.fn((_: unknown, callback: (error: null, data: unknown) => void) =>
-    callback(null, { Contents: [{ Key: 'dataset/a' }], IsTruncated: 'true', NextMarker: 'next' })
+    callback(null, {
+      Contents: [{ Key: 'dataset/a', LastModified: new Date(123456).toISOString() }],
+      IsTruncated: 'true',
+      NextMarker: 'next'
+    })
   );
   Object.assign(adapter, { client: { getBucket } });
   const onPage = vi.fn().mockRejectedValue(new Error('lease lost'));
   await expect(adapter.listObjects({ prefix: 'dataset/', onPage })).rejects.toThrow('lease lost');
-  expect(onPage).toHaveBeenCalledExactlyOnceWith(['dataset/a']);
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(['dataset/a'], new Map([['dataset/a', 123456]]));
   expect(getBucket).toHaveBeenCalledOnce();
 });

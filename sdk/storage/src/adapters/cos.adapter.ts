@@ -9,6 +9,7 @@ import {
   encodeObjectKeyPath,
   formatHttpByteRangeHeader,
   getAbortSignalError,
+  getObjectModifiedTimes,
   throwIfStorageAborted,
   throwIfStorageDownloadAborted
 } from '../utils';
@@ -739,8 +740,12 @@ export class CosStorageAdapter implements IStorage {
               return reject(new Error('COS list cursor did not advance'));
             }
             const consume = async () => {
-              if (params.onPage) await params.onPage(page);
-              else keys = keys.concat(page);
+              if (params.onPage) {
+                const times = getObjectModifiedTimes(
+                  (data.Contents ?? []).map((item) => [item.Key, item.LastModified])
+                );
+                await params.onPage(page, times);
+              } else keys = keys.concat(page);
               if (!next) return resolve();
               marker = next;
               handler();

@@ -12,6 +12,7 @@ import {
   encodeObjectKeyPath,
   formatHttpByteRangeHeader,
   getAbortSignalError,
+  getObjectModifiedTimes,
   throwIfStorageAborted,
   throwIfStorageDownloadAborted
 } from '../utils';
@@ -718,8 +719,12 @@ export class AwsS3StorageAdapter implements IStorage {
       const next: string | undefined = result.NextContinuationToken;
       if (isTruncated && (!next || next === continuationToken))
         throw new Error('Object list cursor did not advance');
-      if (params.onPage) await params.onPage(page);
-      else keys = keys.concat(page);
+      if (params.onPage) {
+        const times = getObjectModifiedTimes(
+          (result.Contents ?? []).map((item) => [item.Key, item.LastModified])
+        );
+        await params.onPage(page, times);
+      } else keys = keys.concat(page);
       continuationToken = next;
     } while (isTruncated);
 

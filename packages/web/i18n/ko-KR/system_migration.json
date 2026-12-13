@@ -60,9 +60,9 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "활성 체크포인트 이전 및 레거시 런타임 데이터 정리",
   "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "대화 체크포인트 및 메시지 경량화 결과 검증",
   "migrations.20261213_reconcile_dataset_storage.name": "지식 베이스 벡터 및 저장된 파일 전체 대조",
-  "migrations.20261213_reconcile_dataset_storage.description": "이전 노드가 종료되었으며 벡터 테이블이 이 Mongo 인스턴스 전용인지 확인하세요. 벡터가 누락된 텍스트 청크를 다시 생성하면 모델 비용이 발생할 수 있습니다. 참조되지 않은 벡터는 삭제 대기열에 등록하고 파일, 이미지, 채팅 첨부 파일은 검토 대상으로만 표시합니다.",
-  "migrations.20261213_reconcile_dataset_storage.result": "청크 {{chunks}}개 중 재생성 대기 {{scheduled}}개, 검토 대상 {{skipped}}개 (청크 ID 예시 {{skippedIds}}). 벡터 {{vectors}}개 중 삭제 대기 {{retired}}개, 보호 {{protectedCount}}개. 파일 {{files}}개 중 {{candidates}}개가 검토 대상입니다. 지식 베이스가 없는 파일 {{missingDataset}}개, 참조가 없는 원본 파일 {{missingSource}}개, 참조가 없는 청크 또는 추출 이미지 {{missingImage}}개, 채팅이 없는 첨부 파일 {{missingChat}}개입니다. 지식 베이스 ID 예시는 {{examples}}, 채팅 예시(출처 유형/출처 ID/chatId)는 {{chatExamples}}입니다.",
+  "migrations.20261213_reconcile_dataset_storage.description": "데이터를 백업하고 관련 쓰기를 일시 중지하세요. 이전 노드가 종료되었고 이 Mongo 인스턴스만 벡터 테이블과 S3 버킷을 사용하는지 확인하세요. 벡터가 누락된 텍스트 청크를 다시 생성하면 모델 비용이 발생할 수 있습니다. 참조되지 않은 벡터는 삭제 대기열에 등록됩니다. 24시간이 지난 지식 베이스 파일, 청크 이미지 및 채팅 첨부 파일은 참조가 없는지 재확인한 후 바로 삭제되며 자동 복구할 수 없습니다.",
+  "migrations.20261213_reconcile_dataset_storage.result": "청크 {{chunks}}개 중 재생성 대기 {{scheduled}}개, 검토 대상 {{skipped}}개 (청크 ID 예시 {{skippedIds}}). 벡터 {{vectors}}개 중 삭제 대기 {{retired}}개, 보호 {{protectedCount}}개. 파일 {{files}}개 중 미참조 의심 파일 {{candidates}}개를 찾아 {{deletedFiles}}개를 삭제하고 {{keptFiles}}개를 보관했습니다. 지식 베이스가 없는 파일 {{missingDataset}}개, 참조가 없는 원본 파일 {{missingSource}}개, 참조가 없는 청크 또는 추출 이미지 {{missingImage}}개, 채팅이 없는 첨부 파일 {{missingChat}}개입니다. 지식 베이스 ID 예시는 {{examples}}, 채팅 예시(출처 유형/출처 ID/chatId)는 {{chatExamples}}입니다.",
   "migrations.20261213_reconcile_dataset_storage.chunks": "청크 참조 확인 및 재생성 예약",
   "migrations.20261213_reconcile_dataset_storage.vectors": "벡터 소유권 확인 및 삭제 예약",
-  "migrations.20261213_reconcile_dataset_storage.files": "원본 파일, 청크 이미지 및 채팅 첨부 파일 확인"
+  "migrations.20261213_reconcile_dataset_storage.files": "참조되지 않은 지식 베이스 파일, 청크 이미지 및 채팅 첨부 파일 확인 및 삭제"
 }

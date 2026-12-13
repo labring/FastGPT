@@ -596,13 +596,18 @@ describe('AwsS3StorageAdapter.listObjects', () => {
     const send = vi.fn(async ({ input }: { input: { ContinuationToken?: string } }) =>
       input.ContinuationToken === 'next'
         ? { Contents: [{ Key: 'dataset/b' }] }
-        : { Contents: [{ Key: 'dataset/a' }], IsTruncated: true, NextContinuationToken: 'next' }
+        : {
+            Contents: [{ Key: 'dataset/a', LastModified: new Date(123456) }],
+            IsTruncated: true,
+            NextContinuationToken: 'next'
+          }
     );
     Object.assign(adapter, { client: { send } });
     const seen: string[][] = [];
     const result = await adapter.listObjects({
       prefix: 'dataset/',
-      onPage: async (page) => {
+      onPage: async (page, times) => {
+        expect(times).toEqual(seen.length ? new Map() : new Map([['dataset/a', 123456]]));
         await Promise.resolve();
         expect(send).toHaveBeenCalledTimes(seen.length + 1);
         seen.push(page);

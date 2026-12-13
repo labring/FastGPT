@@ -19,10 +19,8 @@ import * as training from '@fastgpt/service/core/dataset/training/orchestration'
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import type { SystemMigrationContext } from '@/migration/registry';
-import {
-  DATASET_STORAGE_MIGRATION_ID,
-  reconcileDatasetStorage
-} from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
+import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
+import { reconcileDatasetStorage } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
@@ -126,7 +124,7 @@ afterEach(async () => {
 });
 
 describe('dataset storage migration', () => {
-  it('registers only missing text chunks, queues orphans from deleted collections and only reports file candidates', async () => {
+  it('registers only missing text chunks, queues orphans from deleted collections and keeps objects without a modification time', async () => {
     const { context, state } = createContext();
     const missing = { _id: oid(), ...scope, indexes: [index('1'), index('2')] };
     await chunks().insertMany([
@@ -157,6 +155,8 @@ describe('dataset storage migration', () => {
       protectedCount: 0,
       files: 3,
       candidates: 2,
+      deletedFiles: 0,
+      keptFiles: 2,
       missingDataset: 2,
       missingSource: 0,
       missingImage: 0,
@@ -264,7 +264,7 @@ describe('dataset storage migration', () => {
     const storage = global.s3BucketMap[S3Buckets.private].client;
     vi.mocked(storage.listObjects).mockRejectedValueOnce(new Error('token and private filename'));
     await expect(reconcileDatasetStorage(context)).rejects.toThrow(
-      /^Unable to inspect dataset and chat files. Check storage access and retry.$/
+      /^Unable to reconcile dataset and chat files. Check database and storage access, then retry.$/
     );
     expect(state()?.vectorsDone).toBe(true);
     vi.mocked(vectors.listVectorRows).mockClear();

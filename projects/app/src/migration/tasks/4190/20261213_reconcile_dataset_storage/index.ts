@@ -3,8 +3,6 @@ import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 
-export const DATASET_STORAGE_MIGRATION_ID = '20261213_reconcile_dataset_storage';
-
 const count = z.number().int().nonnegative();
 const checkpointSchema = z.object({
   storeKey: z.string().min(1),
@@ -26,8 +24,8 @@ const checkpointSchema = z.object({
 
 /**
  * 管理员在旧节点退出、确认库对应关系后手动启动。存量规模未知，正反向按主键分批续跑。
- * 失败保留当前批次起点，按原引用和任务登记幂等重放。完成表示扫描、投递和只读文件核查完成，
- * 实际补写与删除由现有训练队列和 vector_tasks 分别负责。
+ * 失败保留当前批次起点，按原引用和任务登记幂等重放。完成表示扫描、投递和孤儿文件补删完成，
+ * 向量补写与删除由现有训练队列和 vector_tasks 分别负责。
  */
 export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   const service = await import('./service');
@@ -90,10 +88,12 @@ export async function reconcileDatasetStorage(context: SystemMigrationContext) {
   await context.reportProgress({ key: 'vectors', status: succeeded, current: state.vectors });
   await context.reportProgress({ key: 'files', status: running, current: 0 });
   await context.assertActive();
-  const { inspectFiles } = await import('./files');
-  const files = await inspectFiles(context).catch(() => {
+  const { reconcileFiles } = await import('./files');
+  const files = await reconcileFiles(context, state.before).catch(() => {
     context.signal.throwIfAborted();
-    throw new Error('Unable to inspect dataset and chat files. Check storage access and retry.');
+    throw new Error(
+      'Unable to reconcile dataset and chat files. Check database and storage access, then retry.'
+    );
   });
   await context.assertActive();
   await context.reportProgress({ key: 'files', status: succeeded, current: files.files });
