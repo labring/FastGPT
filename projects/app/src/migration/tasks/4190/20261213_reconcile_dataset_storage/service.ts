@@ -71,6 +71,15 @@ const validVectorId = (id: string) => {
   return id;
 };
 
+// 按分块计数。部分补建的分块既有成功项，也有待核查项，两个计数随同一断点保存。
+function withSkippedChunk(state: DatasetStorageCheckpoint, id: string) {
+  return {
+    ...state,
+    skipped: state.skipped + 1,
+    skippedIds: state.skippedIds.length < 10 ? [...state.skippedIds, id] : state.skippedIds
+  };
+}
+
 /**
  * 普通文档训练会创建或复用团队账单。存量修复只用索引层补齐缺失的文本向量，
  * 不进入训练轮次，不写用量，也不改变现有索引、编辑时间、训练状态或词表版本。
@@ -80,12 +89,12 @@ async function repairMissingVectors({
   context,
   chunk,
   missing,
-  checkpoint
+  state
 }: {
   context: SystemMigrationContext;
   chunk: Chunk;
-  missing: string[];
-  checkpoint: DatasetStorageCheckpoint;
+  missing: number[];
+  state: DatasetStorageCheckpoint;
 }) {
   const { teamId, datasetId, collectionId } = scopeOf(chunk, getVectorStoreKey());
   const scope = { teamId, datasetId, collectionId };
@@ -106,21 +115,23 @@ async function repairMissingVectors({
     ...primary,
     projection: { indexes: 1, synonymVersion: 1 }
   });
-  if (!current) return false;
-  const parsed = DatasetDataIndexItemSchema.array().safeParse(current.indexes);
-  if (!parsed.success || parsed.data.length !== chunk.indexes?.length) return false;
-  const ids = new Set(missing);
-  const positions: number[] = [];
-  for (const [i, index] of parsed.data.entries()) {
+  const snapshot = current?.indexes;
+  if (!current || !Array.isArray(snapshot) || snapshot.length !== chunk.indexes?.length) return;
+  // 逐项核对原位置，只解析缺失项，已有图片或历史索引不参与文本补建。
+  const targets = missing.flatMap((position) => {
+    const original = chunk.indexes?.[position]?.dataId;
+    const parsed = DatasetDataIndexItemSchema.safeParse(snapshot[position]);
     if (
-      index.dataId !== chunk.indexes[i].dataId ||
-      !index.text.trim() ||
-      index.type === DatasetDataIndexTypeEnum.imageEmbedding
+      !original ||
+      !parsed.success ||
+      parsed.data.dataId !== original ||
+      !parsed.data.text.trim() ||
+      parsed.data.type === DatasetDataIndexTypeEnum.imageEmbedding
     )
-      return false;
-    if (ids.has(index.dataId)) positions.push(i);
-  }
-  if (!positions.length) return false;
+      return [];
+    return [{ position, index: parsed.data }];
+  });
+  if (!targets.length) return;
 
   const datasetFilter = { _id: owner.datasetId, teamId: owner.teamId, deleteTime: null };
   const collectionFilter = {
@@ -137,7 +148,7 @@ async function repairMissingVectors({
     !dataset ||
     !(await collections.findOne(collectionFilter, { ...primary, projection: { _id: 1 } }))
   )
-    return false;
+    return;
 
   // 稳定 ID 无法解析时不能改用默认模型。只修复同一词表版本，避免同一分块混用不同转换规则。
   const models = await getTeamModelHandle({ teamId });
@@ -148,24 +159,29 @@ async function repairMissingVectors({
     ),
     { type: 'embedding' }
   );
-  if (!model?.isActive) return false;
+  if (!model?.isActive) return;
   const synonym = await getDatasetSynonymTransformContext({ teamId, datasetId });
-  if ((current.synonymVersion ?? 0) !== synonym.version) return false;
+  if ((current.synonymVersion ?? 0) !== synonym.version) return;
 
   await context.assertActive();
   const { writingId, indexes } = await new DatasetDataIndexOperation(model).insertVectors({
     ...scope,
-    indexes: positions.map((i) => parsed.data[i]),
+    indexes: targets.map(({ index }) => index),
     transformText: synonym.transformText
   });
-  if (!writingId || indexes.length !== positions.length)
-    throw new Error('Incomplete repair receipt');
+  if (!writingId || indexes.length !== targets.length) throw new Error('Incomplete repair receipt');
   const updates = Object.fromEntries(
-    positions.map((i, n) => [`indexes.${i}.dataId`, validVectorId(indexes[n].dataId)])
+    targets.map(({ position }, n) => [
+      `indexes.${position}.dataId`,
+      validVectorId(indexes[n].dataId)
+    ])
   );
 
   await context.assertActive();
-  if (!(await synonym.isCurrent())) return false;
+  if (!(await synonym.isCurrent())) return;
+  const repaired = { ...state, repaired: state.repaired + 1 };
+  const checkpoint =
+    targets.length < missing.length ? withSkippedChunk(repaired, String(chunk._id)) : repaired;
   return runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx);
@@ -179,21 +195,21 @@ async function repairMissingVectors({
         },
         options
       );
-      if (!sameModel || !(await collections.findOne(collectionFilter, options))) return false;
+      if (!sameModel || !(await collections.findOne(collectionFilter, options))) return;
 
       context.signal.throwIfAborted();
       const updated = await chunks().updateOne(
-        { ...filter, indexes: current.indexes, synonymVersion: current.synonymVersion ?? null },
+        { ...filter, indexes: snapshot, synonymVersion: current.synonymVersion ?? null },
         { $set: updates },
         { session }
       );
-      if (!updated.matchedCount) return false;
+      if (!updated.matchedCount) return;
       // 被替换的 ID 已确认缺失，不为这些 ID 投递删除，防止误删后续复用的物理行。
       await publishVectorChange({ scope, writingId, tx });
       // 引用一旦替换，重扫时就无法区分原本存在与本次补建的向量。
       // 将已处理到当前分块的游标和计数一起提交，事务重试时复用同一个快照。
       await context.saveCheckpoint(checkpoint, tx);
-      return true;
+      return checkpoint;
     },
     { dialect: 'mongo' }
   ).catch(async (error) => {
@@ -209,7 +225,7 @@ async function repairMissingVectors({
         .findOne({ _id: chunk._id, ...owner, ...updates }, { ...primary, projection: { _id: 1 } })
         .catch(() => null))
     )
-      return true;
+      return checkpoint;
     throw error;
   });
 }
@@ -231,14 +247,14 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     .toArray()) as Chunk[];
   if (!rows.length) return { ...state, chunksDone: true };
 
-  const references: { row: Chunk; ids: string[] }[] = [];
+  const ids = new Set<string>();
   for (const row of rows) {
     try {
       // 历史索引可能没有 ID。保留同分块的有效引用，非空非法值仍须拦截。
-      const ids = (row.indexes ?? []).flatMap(({ dataId }) =>
-        dataId === undefined || dataId === null || dataId === '' ? [] : [validVectorId(dataId)]
-      );
-      references.push({ row, ids });
+      for (const { dataId } of row.indexes ?? []) {
+        if (dataId !== undefined && dataId !== null && dataId !== '')
+          ids.add(validVectorId(dataId));
+      }
       if (row.indexes?.length) {
         if (
           [row.teamId, row.datasetId, row.collectionId].some(
@@ -262,7 +278,7 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     }
   }
   const found = new Map<string, VectorRow>();
-  const keys = [...new Set(references.flatMap(({ ids }) => ids))];
+  const keys = [...ids];
   for (let i = 0; i < keys.length; i += VECTOR_TASK_BATCH_SIZE) {
     context.signal.throwIfAborted();
     const batch = keys.slice(i, i + VECTOR_TASK_BATCH_SIZE);
@@ -276,8 +292,9 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
   }
 
   // 同一 ID 指向其他归属可能是接错库。整批先核验，再决定是否允许任何写入。
-  for (const { row, ids } of references) {
-    for (const dataId of ids) {
+  for (const row of rows) {
+    for (const { dataId } of row.indexes ?? []) {
+      if (!dataId) continue;
       const item = found.get(dataId);
       if (
         item &&
@@ -299,33 +316,24 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     }
   }
 
-  const next = { ...state };
+  let next = { ...state };
   const matched = new Set<string>();
-  const skip = (id: string) => {
-    next.skipped++;
-    if (next.skippedIds.length < 10) next.skippedIds = [...next.skippedIds, id];
-  };
-  for (const { row, ids } of references) {
+  for (const row of rows) {
     next.chunks++;
     next.lastId = String(row._id);
-    const missing: string[] = [];
-    for (const dataId of ids) {
-      if (found.has(dataId)) matched.add(dataId);
-      else missing.push(dataId);
+    const missing: number[] = [];
+    for (const [position, { dataId }] of (row.indexes ?? []).entries()) {
+      if (dataId && found.has(dataId)) matched.add(dataId);
+      else missing.push(position);
     }
     // 只计入已处理范围的匹配证据，避免中途接管时依赖尚未扫描的分块。
     next.matched = state.matched + matched.size;
-    // 缺少原 ID 时不能可靠地按位置替换。沿用待核查统计，不改写该分块。
-    if (ids.length !== (row.indexes?.length ?? 0)) {
-      skip(next.lastId);
-      continue;
-    }
     if (!missing.length) continue;
-    const done = await repairMissingVectors({
+    const committed = await repairMissingVectors({
       context,
       chunk: row,
       missing,
-      checkpoint: { ...next, repaired: next.repaired + 1 }
+      state: next
     }).catch((error) => {
       context.signal.throwIfAborted();
       const uncertain =
@@ -349,8 +357,7 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
         ]
       });
     });
-    if (done) next.repaired++;
-    else skip(next.lastId);
+    next = committed ? { ...committed } : withSkippedChunk(next, next.lastId);
   }
   return next;
 }

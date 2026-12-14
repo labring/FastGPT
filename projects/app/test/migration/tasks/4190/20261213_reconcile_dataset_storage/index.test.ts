@@ -248,22 +248,59 @@ describe('dataset storage migration', () => {
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
   });
 
-  it('keeps valid references on a legacy chunk without IDs and continues repairing later chunks', async () => {
-    const legacy = { _id: oid(), ...scope, indexes: [{ text: 'legacy' }, index('1'), index('2')] };
+  it('repairs missing text indexes by position without embedding an existing image', async () => {
+    const image = { ...index('1'), type: 'imageEmbedding', text: 'dataset/photo.jpg' };
+    const first = { ...index('2'), text: 'first' };
+    const last = { ...index('3'), type: 'image', text: 'description' };
+    const doc = { _id: oid(), ...scope, indexes: [first, image, last] };
+    await chunks().insertOne(doc);
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      repaired: 1,
+      skipped: 0,
+      retired: 0
+    });
+    expect(mockGetVectors).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        inputs: [
+          { type: 'text', input: 'first' },
+          { type: 'text', input: 'description' }
+        ]
+      })
+    );
+    expect(await chunks().findOne({ _id: doc._id })).toEqual({
+      ...doc,
+      indexes: [{ ...first, dataId: '100' }, image, { ...last, dataId: '101' }]
+    });
+    expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+      repaired: 0,
+      skipped: 0
+    });
+    expect(mockVectorInsert).toHaveBeenCalledOnce();
+  });
+
+  it('keeps incomplete legacy indexes and repairs other positions and later chunks', async () => {
+    const legacy = {
+      _id: oid(),
+      ...scope,
+      indexes: [{ text: 'legacy' }, { dataId: '1' }, { ...index('5'), text: ' ' }, index('2')]
+    };
     rows.push(physical('4'));
     await chunks().insertMany([legacy, { ...scope, indexes: [index('3')] }]);
     const { context, state } = createContext();
     expect(await reconcileDatasetStorage(context)).toMatchObject({
       chunks: 2,
-      repaired: 1,
+      repaired: 2,
       skipped: 1,
       skippedIds: String(legacy._id),
       retired: 1
     });
     expect(state()?.matched).toBe(1);
-    expect(await chunks().findOne({ _id: legacy._id })).toEqual(legacy);
+    expect(await chunks().findOne({ _id: legacy._id })).toEqual({
+      ...legacy,
+      indexes: [...legacy.indexes.slice(0, 3), index('100')]
+    });
     expect(await tasks().findOne({ type: 'deleting' })).toMatchObject({ vectorIds: ['4'] });
-    expect(mockVectorInsert).toHaveBeenCalledOnce();
+    expect(mockVectorInsert).toHaveBeenCalledTimes(2);
   });
 
   it('rejects malformed nonempty IDs even alongside absent legacy IDs', async () => {
@@ -394,7 +431,8 @@ describe('dataset storage migration', () => {
   });
 
   it('commits each repaired reference and its count together across a mid-batch interruption', async () => {
-    const first = { _id: oid(), ...scope, indexes: [index('2')] };
+    const image = { ...index('4'), type: 'imageEmbedding', text: 'dataset/missing.jpg' };
+    const first = { _id: oid(), ...scope, indexes: [image, index('2')] };
     const second = { _id: oid(), ...scope, indexes: [index('3')] };
     await chunks().insertMany([first, second]);
     const id = DATASET_STORAGE_MIGRATION_ID;
@@ -426,16 +464,31 @@ describe('dataset storage migration', () => {
       await runner.wake();
       expect(await findSystemMigrationState(id)).toMatchObject({
         status: SystemMigrationStatusEnum.failed,
-        checkpoint: { lastId: String(first._id), chunks: 1, repaired: 1, matched: 0 }
+        checkpoint: {
+          lastId: String(first._id),
+          chunks: 1,
+          repaired: 1,
+          matched: 0,
+          skipped: 1,
+          skippedIds: [String(first._id)]
+        }
       });
-      expect(await chunks().findOne({ _id: first._id })).toMatchObject({ indexes: [index('100')] });
+      expect(await chunks().findOne({ _id: first._id })).toMatchObject({
+        indexes: [image, index('100')]
+      });
       expect(await chunks().findOne({ _id: second._id })).toMatchObject(second);
 
       await retrySystemMigration(id, migrations);
       await runner.wake();
       expect(await findSystemMigrationState(id)).toMatchObject({
         status: SystemMigrationStatusEnum.succeeded,
-        result: { chunks: 2, repaired: 2, skipped: 0, protectedCount: 1 }
+        result: {
+          chunks: 2,
+          repaired: 2,
+          skipped: 1,
+          skippedIds: String(first._id),
+          protectedCount: 1
+        }
       });
       expect(await chunks().findOne({ _id: second._id })).toMatchObject({
         indexes: [index('102')]
