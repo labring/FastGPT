@@ -91,13 +91,15 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
             required: false,
             max: 0
           }
-        ]
+        ],
+        submitted: true
       },
       interruptId: 'int-new-1',
       status: 'submitted'
     });
     expect(toClientInteractiveCard(rawNew, { keepInternalFields: true })).toEqual({
       ...parsedNew,
+      params: { description: '', inputForm: rawNew.params.inputForm },
       parentToolCallId: 'tool-parent-1'
     });
 
@@ -207,16 +209,37 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       })?.status
     ).toBe('expired');
 
+    const ui = (
+      status: 'expired' | 'pending',
+      paramsExtra?: { submitted?: boolean },
+      extra?: Record<string, unknown>
+    ) => ({
+      type: 'userInput' as const,
+      interruptId: status,
+      status,
+      params: { description: status, inputForm: [], ...paramsExtra },
+      ...extra
+    });
     const stripped = stripInternalInteractiveFields([
       {
         dataId: 'ai-9',
         obj: ChatRoleEnum.AI,
-        value: [{ interactive: unwrapped }]
+        value: [
+          { interactive: unwrapped },
+          { interactive: ui('expired') },
+          { interactive: ui('pending', undefined, { parentToolCallId: undefined }) },
+          { interactive: ui('pending', { submitted: undefined }) }
+        ]
       }
     ]);
+    const cards =
+      stripped[0].obj === ChatRoleEnum.AI ? stripped[0].value.map((v) => v.interactive) : [];
+    expect(cards.every((c) => c && !Object.hasOwn(c, 'parentToolCallId'))).toBe(true);
     expect(
-      stripped[0].obj === ChatRoleEnum.AI ? stripped[0].value[0].interactive : undefined
-    ).not.toHaveProperty('parentToolCallId');
+      cards.map((c) =>
+        c?.type === 'userInput' && 'submitted' in c.params ? c.params.submitted : 'absent'
+      )
+    ).toEqual([true, true, 'absent', 'absent']);
 
     const malformed = {
       type: 'toolChildrenInteractive',
@@ -253,13 +276,13 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       toClientInteractiveCard(legacySelect(), { chatItemDataId: 'ai-1', valueIndex: 0 })?.status
     ).toBe('expired');
 
-    const legacyPayment = (continued?: boolean) => ({
+    const legacyPayment = (
+      continued?: boolean,
+      description: string | null = 'chat:insufficient_points'
+    ) => ({
       type: 'paymentPause',
       entryNodeIds: ['p1'],
-      params: {
-        description: 'chat:insufficient_points',
-        ...(continued ? { continue: true } : {})
-      }
+      params: { description, ...(continued ? { continue: true } : {}) }
     });
     expect(
       toClientInteractiveCard(legacyPayment(true), { chatItemDataId: 'ai-pay', valueIndex: 0 })
@@ -273,6 +296,13 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       toClientInteractiveCard(legacyPayment(false), { chatItemDataId: 'ai-pay', valueIndex: 0 })
         ?.status
     ).toBe('expired');
+    expect(
+      toClientInteractiveCard(legacyPayment(false, null), {
+        chatItemDataId: 'ai-pay',
+        valueIndex: 0,
+        keepInternalFields: true
+      })?.params
+    ).toEqual({ description: '' });
 
     const legacyForm = {
       type: 'userInput',
