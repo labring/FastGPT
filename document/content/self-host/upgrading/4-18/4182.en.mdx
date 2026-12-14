@@ -1,6 +1,6 @@
 ---
 title: V4.18.2
-description: FastGPT V4.18.2 release notes fixing expired download short links, upstream model error classification, PDF Wasm fallback, proxy disconnects, Sandbox ticket auth, and Dataset/Workflow issues.
+description: FastGPT V4.18.2 release notes improving upstream model error handling, proxy disconnect and Sandbox auth logging, and Workflow node placeholders, plus fixing expired download links, PDF Wasm fallback, and Dataset splitting/query rewriting issues.
 upgradeTags:
   - In dev
 ---
@@ -11,14 +11,17 @@ upgradeTags:
 
 This update requires no new environment variables or app upgrade scripts.
 
+## ⚙️ Improvements
+
+1. Improved classification, logging, and retry handling for fixed upstream model errors (such as invalid image dimensions or aspect ratios, unreachable image download URLs, input too long, content moderation blocks, and auth, quota, or unavailable-model failures): these errors are now normalized to `ModelErrEnum` business errors, logged at warn level, excluded from unnecessary retries, and propagated with retryability metadata on internal responses.
+2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing 500 server error log noise.
+3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
+4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
+
 ## 🐛 Bug fixes
 
 1. Fixed an issue where follow-up turns kept failing with upstream model `403` / `400 fetch object failed` errors after self-issued signed download short links expired—either when external API calls to `/api/v1/chat/completions` or `/api/v2/chat/completions` omitted `key`, or when Agent / ToolCall replayed historical message snapshots (`AI.inputContext`): inbound normalization now binds persistent S3 `key` values for verified same-chat private short links, Workflow and history hydration now preserve and re-sign media URLs in `AI.inputContext` by `key`, and outbound LLM message preparation locally drops expired self-issued signed download short links to unblock existing stuck conversations.
-2. Fixed an issue where fixed upstream model errors (such as invalid image dimensions or aspect ratios, unreachable image download URLs, input too long, content moderation blocks, or auth, quota, and unavailable-model failures) were logged as server errors and retried unnecessarily: these errors are now normalized to `ModelErrEnum` business errors, logged at warn level, excluded from non-retryable retries, and propagated with retryability metadata on internal responses.
-3. Fixed an issue where PDF parsing failed immediately when LiteParse hit a Wasm runtime trap: parsing now falls back automatically to PDF.js when a Wasm trap occurs.
-4. Fixed an issue where `/api/proApi/*` and `/api/marketplace/*` proxies logged 500 server errors when clients disconnected mid-stream: proxy handlers now track client abort signals and terminate cleanly.
-5. Fixed an issue where the Sandbox preview `verifyTicket` endpoint returned 500 errors for invalid preview sessions: invalid sessions now map cleanly to HTTP `401`.
-6. Fixed an issue in the storage SDK where supplying both an explicit expiration time and a relative TTL when creating download links did not prioritize the explicit expiration time.
-7. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
-8. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
-9. Fixed Workflow and loop start/end nodes displaying empty intro placeholders when no description is set.
+2. Fixed an issue where PDF parsing failed immediately when LiteParse hit a Wasm runtime trap: parsing now falls back automatically to PDF.js when a Wasm trap occurs.
+3. Fixed an issue in the storage SDK where supplying both an explicit expiration time and a relative TTL when creating download links did not prioritize the explicit expiration time.
+4. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
+5. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
