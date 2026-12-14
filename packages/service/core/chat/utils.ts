@@ -40,10 +40,22 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   type: 'chatFlow' | 'workflowTool';
   getPreviewUrl?: ChatFilePreviewUrlGetter;
 }): Promise<T[]> => {
+  // 同一次历史刷新内按 (key, filename) 复用签发结果，避免 Human.file 与 AI.inputContext 重复签名。
+  const previewUrlCache = new Map<string, Promise<string | undefined>>();
+  const getCachedPreviewUrl = (key: string, filename?: string) => {
+    const cacheKey = `${key}\0${filename ?? ''}`;
+    const cached = previewUrlCache.get(cacheKey);
+    if (cached) return cached;
+
+    const pending = getPreviewUrl(key, filename);
+    previewUrlCache.set(cacheKey, pending);
+    return pending;
+  };
+
   async function addPreviewUrlToFileValue(file: Record<string, unknown>) {
     if (typeof file.key !== 'string' || !file.key) return { ...file };
 
-    const previewUrl = await getPreviewUrl(
+    const previewUrl = await getCachedPreviewUrl(
       file.key,
       typeof file.name === 'string' ? file.name : undefined
     );
@@ -52,6 +64,73 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
     }
 
     return;
+  }
+
+  /**
+   * 刷新 AI.inputContext.content[] 中携带 S3 key 的媒体 part URL，
+   * 避免 Agent / ToolCall 回放历史时优先消费 inputContext 却读取到已过期旧短链。
+   */
+  async function addToInputContext(inputContext: Record<string, unknown>) {
+    if (!Array.isArray(inputContext.content)) {
+      return { ...inputContext };
+    }
+
+    const refreshedParts = await Promise.all(
+      inputContext.content.map(async (part) => {
+        if (!isPlainRecord(part) || typeof part.key !== 'string' || !part.key) {
+          return part;
+        }
+
+        const previewUrl = await getCachedPreviewUrl(
+          part.key,
+          typeof part.name === 'string' ? part.name : undefined
+        );
+        if (!previewUrl) {
+          return undefined;
+        }
+
+        if (part.type === 'image_url' && isPlainRecord(part.image_url)) {
+          return {
+            ...part,
+            image_url: {
+              ...part.image_url,
+              url: previewUrl
+            }
+          };
+        }
+        if (part.type === 'file_url') {
+          return {
+            ...part,
+            url: previewUrl
+          };
+        }
+        if (part.type === 'video_url' && isPlainRecord(part.video_url)) {
+          return {
+            ...part,
+            video_url: {
+              ...part.video_url,
+              url: previewUrl
+            }
+          };
+        }
+        if (part.type === 'input_audio' && isPlainRecord(part.input_audio)) {
+          return {
+            ...part,
+            input_audio: {
+              ...part.input_audio,
+              data: previewUrl
+            }
+          };
+        }
+
+        return { ...part };
+      })
+    );
+
+    return {
+      ...inputContext,
+      content: refreshedParts.filter((part) => part !== undefined)
+    };
   }
 
   async function addPreviewUrlToValue(value: unknown) {
@@ -97,6 +176,9 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
               : {}),
             ...('interactive' in value && value.interactive
               ? { interactive: await addToInteractive(value.interactive) }
+              : {}),
+            ...('inputContext' in value && isPlainRecord(value.inputContext)
+              ? { inputContext: await addToInputContext(value.inputContext) }
               : {})
           }))
         )
