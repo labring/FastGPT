@@ -19,7 +19,7 @@
 | `ChatSourceEnum`（[constants.ts](../../../packages/global/core/chat/constants.ts)） | 新增 `mcpPublish = 'mcp_publish'` | 独立于全局 `ChatSourceEnum.mcp`，展示名「MCP 发布 / MCP publish」 |
 | `UsageSourceEnum`（[constants.ts](../../../packages/global/support/wallet/usage/constants.ts)） | 新增 `mcpPublish = 'mcp_publish'` | 独立于全局 `UsageSourceEnum.mcp`，展示名「MCP 发布 / MCP publish」 |
 | 渠道映射（[chat/utils.ts](../../../packages/global/core/chat/utils.ts)、[usage/tools.ts](../../../packages/global/support/wallet/usage/tools.ts)） | `PublishChannelEnum.mcp` → `mcpPublish` | 对话日志与账单用量统一归入新来源 |
-| 日志渠道名反查（[entity.ts](../../../packages/service/core/chat/publishSource/entity.ts)） | `outLinkIds` 加入 `ChatSourceEnum.mcpPublish` | 日志表与导出从 `MongoOutLink` 批量反查渠道名 |
+| 日志渠道名反查（[entity.ts](../../../packages/service/core/chat/publishSource/entity.ts)） | `outLinkIds` 加入 `ChatSourceEnum.mcpPublish` | 日志表与导出通过 OutLink 仓储批量反查渠道名 |
 
 OutLink 通用管理接口复用于 `PublishChannelEnum.mcp`：
 
@@ -52,11 +52,11 @@ flowchart LR
   E1 --> S["service/support/outLink/mcp/runtime.ts"]
   A1 --> S
   A2 --> S
-  S --> DB["MongoOutLink (type='mcp') + MongoApp"]
+  S --> DB["OutLinkRepository (type='mcp') + AppRepository"]
   S --> WF["dispatchWorkFlow + finalizeChatRound + addOutLinkUsage"]
 ```
 
-1. **资源与账号校验**：按 `{ shareId, type: PublishChannelEnum.mcp }` 读取 `MongoOutLink`，校验团队与发布者 `tmbId` 可用且未注销，再查询 `appId` 对应应用（未删除、同团队、属于受支持类型）。
+1. **资源与账号校验**。通过 OutLink 仓储按 `{ shareId, type: PublishChannelEnum.mcp }` 读取链接。通过团队与成员仓储确认发布者可用且未注销，再读取同团队、未删除且类型受支持的应用。
 2. **`tools/list`** 读取应用的正式版本，复用 `nodeInputs2McpInputSchema` 或 `workflow2InputSchema`，返回由 `outLink.app.toolName` 和 `outLink.app.description` 命名和描述的工具。
 3. **`tools/call`**：
    - 校验请求的 `toolName === outLink.app.toolName`。

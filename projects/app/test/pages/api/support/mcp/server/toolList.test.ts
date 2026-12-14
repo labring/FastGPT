@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';

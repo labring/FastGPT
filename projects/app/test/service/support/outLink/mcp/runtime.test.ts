@@ -5,11 +5,16 @@ import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { McpAuthProxyHeader } from '@fastgpt/global/support/mcp/type';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberCollectionName,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -27,7 +32,7 @@ import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
 import { OutLinkMcpStreamableErrorSchema } from '@fastgpt/global/openapi/support/outLink/api';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 
@@ -397,7 +402,12 @@ describe('OutLink single-app MCP runtime', () => {
     const dispatched = vi.mocked(dispatchWorkFlow).mock.lastCall?.[0];
     if (!dispatched) throw new Error('Expected workflow dispatch');
     const [node] = dispatched.runtimeNodes;
-    const variableState = await WorkflowVariableState.create({ ...dispatched, timezone: 'UTC' });
+    const variableState = await WorkflowVariableState.create({
+      runningAppInfo: dispatched.runningAppInfo,
+      uid: dispatched.uid,
+      chatId: dispatched.chatId,
+      timezone: 'UTC'
+    });
 
     expect(getWorkflowNodeRunParams({ node, runtimeNodesMap: new Map(), variableState })).toEqual({
       colors: ['1'],
@@ -656,7 +666,7 @@ describe('OutLink single-app MCP runtime', () => {
 
     it.each(protocols)('lists and calls an Agent V2 tool over %s', async (protocol) => {
       const agent = { ...mockApp, type: AppTypeEnum.chatAgent };
-      mocks.findActiveTeamApp.mockResolvedValue(agent);
+      mocks.findActiveAppById.mockResolvedValue(agent);
       mocks.authAppByTmbId.mockResolvedValue({ app: agent });
       mocks.getAppLatestVersion.mockResolvedValue({
         ...publishedVersion,
@@ -739,12 +749,13 @@ describe('OutLink single-app MCP runtime', () => {
     it.each(protocols)(
       'gates MCP proxy calls and uses the proxy member over %s',
       async (protocol) => {
-        const member = await MongoTeamMember.create({
-          teamId: mockOutLink.teamId,
-          userId: '68ad85a7463006c963799a04',
-          status: TeamMemberStatusEnum.active
+        const { _id: tmbId } = await injectRepo(TeamMemberRepoToken).create({
+          data: {
+            teamId: mockOutLink.teamId,
+            userId: '68ad85a7463006c963799a04',
+            status: TeamMemberStatusEnum.active
+          }
         });
-        const tmbId = String(member._id);
         const client = new Client({ name: 'outlink-test', version: '1' });
         const transport = createTransport(protocol, { [McpAuthProxyHeader.tmbId]: tmbId });
         const options = { timeout: 3000 };
@@ -786,7 +797,9 @@ describe('OutLink single-app MCP runtime', () => {
           );
         } finally {
           await client.close();
-          await MongoTeamMember.deleteOne({ _id: member._id });
+          await connectionMongo.connection
+            .collection(TeamMemberCollectionName)
+            .deleteOne({ _id: new Types.ObjectId(tmbId) });
         }
       }
     );
