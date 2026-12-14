@@ -17,18 +17,11 @@ import type {
   UserItemType
 } from '@fastgpt/global/openapi/admin/user/api';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
 import UserAddModal from './components/UserAddModal';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { accountTitleTextStyles } from '@/pageComponents/account/styles';
-
-const userStatusColorMap = {
-  [UserStatusEnum.active]: 'green',
-  [UserStatusEnum.inactive]: 'yellow',
-  [UserStatusEnum.forbidden]: 'red',
-  cancelled: 'gray'
-} as const;
+import { ADMIN_USER_STATUS_FILTER_OPTIONS, resolveAdminUserStatusTag } from './utils';
 
 const UserTable = () => {
   const { t } = useSafeTranslation();
@@ -58,10 +51,10 @@ const UserTable = () => {
 
   const statusOptions = [
     { label: t('common:All'), value: undefined },
-    { label: t('admin:user_status_active'), value: UserStatusEnum.active },
-    { label: t('admin:user_status_inactive'), value: UserStatusEnum.inactive },
-    { label: t('admin:user_status_forbidden'), value: UserStatusEnum.forbidden },
-    { label: t('admin:user_status_cancelled'), value: 'cancelled' as const }
+    ...ADMIN_USER_STATUS_FILTER_OPTIONS.map((option) => ({
+      label: t(option.labelKey),
+      value: option.value
+    }))
   ];
 
   const {
@@ -147,9 +140,10 @@ const UserTable = () => {
           <Tbody fontSize={'sm'}>
             {users.map((item) => {
               // 注销展示按用户名推断，保留真实 status 供筛选和编辑操作使用。
-              const displayStatus = isAccountCancellationAnonymizedUsername(item.username)
-                ? 'cancelled'
-                : item.status;
+              const statusTag = resolveAdminUserStatusTag({
+                username: item.username,
+                status: item.status
+              });
 
               return (
                 <Tr key={item.username}>
@@ -158,10 +152,7 @@ const UserTable = () => {
                     {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
                   </Td>
                   <Td>
-                    <Tag colorSchema={userStatusColorMap[displayStatus]}>
-                      {statusOptions.find((option) => option.value === displayStatus)?.label ??
-                        item.status}
-                    </Tag>
+                    <Tag colorSchema={statusTag.colorSchema}>{t(statusTag.labelKey)}</Tag>
                   </Td>
                   <Td>
                     <Button
@@ -210,6 +201,10 @@ export default UserTable;
 
 function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () => void }) {
   const { t } = useSafeTranslation();
+  const statusTag = resolveAdminUserStatusTag({
+    username: user.username,
+    status: user.status
+  });
   return (
     <MyModal isOpen={true} onClose={onClose} title={'用户详情'} maxW={['90vw', '700px']}>
       <Flex alignItems={'center'} pb={4}>
@@ -226,7 +221,7 @@ function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () =>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:status_2')}</Box>
-        <Box>{user.status}</Box>
+        <Tag colorSchema={statusTag.colorSchema}>{t(statusTag.labelKey)}</Tag>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>账号来源:</Box>

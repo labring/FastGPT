@@ -18,12 +18,14 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { checkPasswordRule } from '@fastgpt/global/common/string/password';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import {
   SsoPasswordUnavailableTip,
   useAdminPasswordAvailability
 } from './useAdminPasswordAvailability';
+import { ADMIN_USER_EDIT_STATUS_OPTIONS, normalizeAdminUserEditStatus } from '../utils';
 
 type TFormData = {
   username: string;
@@ -38,7 +40,11 @@ export default function UserEditModal(props: { data: any; getData: any }) {
   const { toast } = useToast();
 
   const { register, handleSubmit, reset, control } = useForm<TFormData>({
-    defaultValues: { ...data, password: '' }
+    defaultValues: {
+      ...data,
+      status: normalizeAdminUserEditStatus(data?.status) ?? '',
+      password: ''
+    }
   });
   // 服务端在「改名 + 同时设密码」时会校验新旧两个用户名，前端必须同口径，
   // 否则会出现密码框可填但提交必被 ssoPasswordUnavailable 拒绝的错位。
@@ -46,14 +52,14 @@ export default function UserEditModal(props: { data: any; getData: any }) {
   const watchedUsername = useWatch({ control, name: 'username' });
   const passwordAvailable = useAdminPasswordAvailability([data.username, watchedUsername]);
   // 受限 SSO 账号无法通过平台密码完成激活，不允许新进入 inactive；已有状态可原样保留。
-  const canMarkInactive = passwordAvailable || data.status === 'inactive';
+  const canMarkInactive = passwordAvailable || data.status === UserStatusEnum.inactive;
 
   const { runAsync: onSubmit, loading } = useRequest(
     async (formData: TFormData) => {
       return updateUser({
         _id: data._id,
         username: formData.username,
-        status: formData.status,
+        status: normalizeAdminUserEditStatus(formData.status),
         password: formData.password ? hashStr(formData.password) : undefined
       });
     },
@@ -99,7 +105,11 @@ export default function UserEditModal(props: { data: any; getData: any }) {
         size={'sm'}
         onClick={() => {
           onOpen();
-          reset({ ...data, password: '' });
+          reset({
+            ...data,
+            status: normalizeAdminUserEditStatus(data?.status) ?? '',
+            password: ''
+          });
         }}
       >
         {t('admin:edit')}
@@ -168,25 +178,22 @@ export default function UserEditModal(props: { data: any; getData: any }) {
           )}
         </FormControl>
         <FormControl mt={4}>
-          <FormLabel htmlFor="password" mb={0} fontWeight="bold">
+          <FormLabel mb={0} fontWeight="bold">
             {t('admin:user_status_2')}
           </FormLabel>
-          <RadioGroup defaultValue={data?.status}>
+          <RadioGroup defaultValue={normalizeAdminUserEditStatus(data?.status) ?? ''}>
             <HStack spacing={6} mt={2}>
-              <Radio {...register('status')} value="active" size="lg">
-                active
-              </Radio>
-              <Radio {...register('status')} value="forbidden" size="lg">
-                forbidden
-              </Radio>
-              <Radio
-                {...register('status')}
-                value="inactive"
-                size="lg"
-                isDisabled={!canMarkInactive}
-              >
-                inactive
-              </Radio>
+              {ADMIN_USER_EDIT_STATUS_OPTIONS.map((option) => (
+                <Radio
+                  key={option.value}
+                  {...register('status')}
+                  value={option.value}
+                  size="lg"
+                  isDisabled={option.value === UserStatusEnum.inactive && !canMarkInactive}
+                >
+                  {t(option.labelKey)}
+                </Radio>
+              ))}
             </HStack>
           </RadioGroup>
         </FormControl>
