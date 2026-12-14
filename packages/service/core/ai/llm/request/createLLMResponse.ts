@@ -10,6 +10,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { mergeAssistantFieldMessages } from '@fastgpt/global/core/chat/adapt';
 import { promptToolCallMessageRewrite } from '../promptCall';
 import { loadRequestMessages } from '../utils';
+import { stripGeneratedMediaAttachmentAnchors } from '../mediaAttachmentAnchor';
 import { createLLMRequestId, sanitizeLLMRequestRecordPayload } from '../../record/controller';
 import type { AIApiRequestMeta } from '../../config';
 import { createChatCompletion, normalizeLLMUpstreamError } from './createChatCompletion';
@@ -94,6 +95,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
   const initialRequestMessages = normalizeRequestMessages(
     requestBody.messages as ChatCompletionMessageParam[]
   );
+  // 附件前置锚点仅发给模型供应商；可复用历史按来源剥离，避免下游关闭音视频时残留孤立标记。
+  const historyRequestMessages = stripGeneratedMediaAttachmentAnchors(initialRequestMessages);
   let currentMessages: ChatCompletionMessageParam[] = [...initialRequestMessages];
   let continuationCount = 0;
   let aiRequestMeta: AIApiRequestMeta = {
@@ -120,7 +123,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       },
       requestMessages: initialRequestMessages,
       assistantMessage,
-      completeMessages: [...initialRequestMessages, assistantMessage]
+      completeMessages: [...historyRequestMessages, assistantMessage]
     };
   };
 
@@ -572,7 +575,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
       requestMessages: initialRequestMessages,
       assistantMessage,
-      completeMessages: [...initialRequestMessages, assistantMessage]
+      completeMessages: [...historyRequestMessages, assistantMessage]
     };
   } catch (error) {
     if (
@@ -611,7 +614,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         rawUsage: hasUsage ? usage : undefined,
         requestMessages: initialRequestMessages,
         assistantMessage,
-        completeMessages: [...initialRequestMessages, assistantMessage]
+        completeMessages: [...historyRequestMessages, assistantMessage]
       };
     }
     // createChatCompletion 抛错或解析阶段抛错都会落到这里，保证 requestId 对应的错误详情被保存。
@@ -644,7 +647,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         usedUserOpenAIKey: false
       },
       requestMessages: initialRequestMessages,
-      completeMessages: [...initialRequestMessages]
+      completeMessages: [...historyRequestMessages]
     };
   }
 };

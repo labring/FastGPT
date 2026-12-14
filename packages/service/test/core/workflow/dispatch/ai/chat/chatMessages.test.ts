@@ -125,6 +125,10 @@ describe('getChatMessages', () => {
     expect(requestMessages[0].content).toEqual(
       useMedia
         ? [
+            {
+              type: 'text',
+              text: media === 'audio' ? '[Attached audio: 会议录音]' : '[Attached video: 会议录音]'
+            },
             media === 'audio'
               ? { type: 'input_audio', input_audio: { data: url } }
               : { type: 'video_url', video_url: { url } },
@@ -165,6 +169,7 @@ describe('getChatMessages', () => {
       useVision: true
     });
     expect(requestMessages[0].content).toEqual([
+      { type: 'text', text: '[Attached audio: 录音]' },
       {
         type: 'input_audio',
         input_audio: { data: 'https://files.example.com/audio.wav', format: 'wav' }

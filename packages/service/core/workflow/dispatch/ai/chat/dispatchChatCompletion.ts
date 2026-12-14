@@ -8,6 +8,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 
 import { formatModelChars2Points } from '../../../../../support/wallet/usage/utils';
 import { createLLMResponse } from '../../../../ai/llm/request';
+import { prepareLastUserMessageMediaForRequest } from '../../../../ai/llm/utils';
 import { computedMaxToken } from '../../../../ai/utils';
 import { getWorkflowContext, getWorkflowFileContext, isWorkflowStopping } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
@@ -129,9 +130,18 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       stopSignal
     });
 
+    // 提前对本轮 User 消息中的音视频附件做一次出站归一化，让真实送达模型的附件文件名锚点参与同一次模型输入审核并直接复用到下游请求。
+    const preparedMessages = await prepareLastUserMessageMediaForRequest({
+      messages: filterMessages,
+      useVision: aiChatVision,
+      useAudio: aiChatAudio,
+      useVideo: aiChatVideo,
+      fileContext: getWorkflowFileContext()
+    });
+
     // 锚点 2：对最终发给 AI 的本轮上下文（系统提示词 + 本轮用户消息，跳过历史消息）进行一次统一拦截，违规直接节点报错
     const contextCheck = await checkModelContextModeration({
-      messages: filterMessages,
+      messages: preparedMessages,
       context: getDispatchModerationContext(props),
       signal: stopSignal
     });
@@ -162,7 +172,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       body: {
         model: modelConstantsData,
         stream,
-        messages: filterMessages,
+        messages: preparedMessages,
         temperature,
         max_tokens,
         top_p: aiChatTopP,
