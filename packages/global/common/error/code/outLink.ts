@@ -6,7 +6,8 @@ export enum OutLinkErrEnum {
   unAuthLink = 'unAuthLink',
   linkUnInvalid = 'linkUnInvalid',
   unAuthUser = 'unAuthUser',
-  cannotHideBrand = 'outlinkCannotHideBrand'
+  cannotHideBrand = 'outlinkCannotHideBrand',
+  mcpWorkflowFailed = 'outlinkMcpWorkflowFailed'
 }
 
 const errList: Array<{
@@ -40,6 +41,11 @@ const errList: Array<{
     statusText: OutLinkErrEnum.cannotHideBrand,
     message: i18nT('common:share_brand_requires_plan'),
     httpStatus: 403
+  },
+  {
+    statusText: OutLinkErrEnum.mcpWorkflowFailed,
+    message: i18nT('common:core.workflow.Failed'),
+    httpStatus: 500
   }
 ];
 

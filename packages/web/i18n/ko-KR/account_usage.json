@@ -47,6 +47,7 @@
   "input_token_length": "입력 토큰 수",
   "llm_paragraph": "LLM 단락 분할",
   "mcp": "MCP 호출",
+  "mcp_publish": "MCP 게시",
   "member": "멤버",
   "module_name": "노드 이름",
   "no_usage_records": "아직 사용 기록이 없습니다",

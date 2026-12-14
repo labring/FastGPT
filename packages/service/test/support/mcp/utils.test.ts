@@ -5,13 +5,17 @@ import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
-  pluginNodes2InputSchema,
+  nodeInputs2McpInputSchema,
   workflow2InputSchema,
   getMcpServerTools,
   callMcpServerTool
 } from '@/service/support/mcp/utils';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum, McpPublishAppTypes } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
@@ -146,30 +150,27 @@ afterEach(() => {
   resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
-describe('pluginNodes2InputSchema', () => {
-  it('should generate input schema from plugin nodes', () => {
-    const nodes = [
+describe('nodeInputs2McpInputSchema', () => {
+  it('should generate input schema from plugin inputs', () => {
+    const schema = nodeInputs2McpInputSchema([
       {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: [
-          {
-            key: 'testKey',
-            valueType: 'string',
-            description: 'test description',
-            required: true,
-            enum: 'a\nb\nc'
-          }
-        ]
+        key: 'testKey',
+        label: 'Test input',
+        renderTypeList: [],
+        valueType: WorkflowIOValueTypeEnum.string,
+        description: 'test description',
+        required: true,
+        defaultValue: 'a',
+        enum: 'a\nb\nc'
       }
-    ];
-
-    const schema = pluginNodes2InputSchema(nodes);
+    ]);
 
     expect(schema).toEqual({
       type: 'object',
       properties: {
         testKey: {
           type: 'string',
+          title: 'Test input',
           description: 'test description',
           enum: ['a', 'b', 'c']
         }
@@ -178,15 +179,8 @@ describe('pluginNodes2InputSchema', () => {
     });
   });
 
-  it('should handle empty plugin input nodes', () => {
-    const nodes = [
-      {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: []
-      }
-    ];
-
-    const schema = pluginNodes2InputSchema(nodes);
+  it('should handle empty plugin inputs', () => {
+    const schema = nodeInputs2McpInputSchema([]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -206,10 +200,15 @@ describe('workflow2InputSchema', () => {
       variables: [
         {
           key: 'var1',
-          valueType: 'string',
+          label: 'Variable 1',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string,
           description: 'test var',
           required: true,
-          enums: [{ value: 'a' }, { value: 'b' }]
+          enums: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' }
+          ]
         }
       ]
     };
@@ -232,6 +231,7 @@ describe('workflow2InputSchema', () => {
         },
         var1: {
           type: 'string',
+          title: 'Variable 1',
           description: 'test var',
           enum: ['a', 'b']
         }
@@ -242,6 +242,25 @@ describe('workflow2InputSchema', () => {
 });
 
 describe('getMcpServerTools', () => {
+  beforeEach(() => {
+    vi.mocked(getAppLatestVersion).mockResolvedValue({
+      versionId: 'version-id',
+      nodes: [
+        {
+          nodeId: 'plugin-input',
+          name: 'Plugin input',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {},
+      referenceSnapshots: [],
+      resources: []
+    });
+  });
+
   it('should return tools list', async () => {
     const mockMcp = {
       _id: 'test-mcp-id',
@@ -269,19 +288,6 @@ describe('getMcpServerTools', () => {
         publishedVersionId: undefined
       }
     ]);
-
-    vi.mocked(authAppByTmbId).mockResolvedValue(undefined);
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
 
     const tools = await getMcpServerTools('test-key');
 
@@ -318,17 +324,6 @@ describe('getMcpServerTools', () => {
     ]);
 
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
 
     const tools = await getMcpServerTools('test-key');
 
@@ -374,23 +369,12 @@ describe('getMcpServerTools', () => {
       }
     ]);
 
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
-
     const tools = await getMcpServerTools('test-key');
     expect(tools).toHaveLength(1);
     expect(tools[0].name).toBe('valid-tool');
     expect(mockListMcpSummariesByIds).toHaveBeenCalledWith({
       ids: ['valid-app'],
-      types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
+      types: McpPublishAppTypes
     });
 
     await expect(
@@ -404,7 +388,10 @@ describe('getMcpServerTools', () => {
 });
 
 describe('callMcpServerTool profiling', () => {
-  const setupToolCall = (workflowRuntimeSummary: Record<string, unknown>) => {
+  const setupToolCall = (
+    workflowRuntimeSummary: Record<string, unknown>,
+    appType = AppTypeEnum.workflow
+  ) => {
     mockMcpKeyFindByKey.mockResolvedValue({
       _id: 'test-mcp-id',
       name: 'test-mcp',
@@ -419,7 +406,7 @@ describe('callMcpServerTool profiling', () => {
       createMockMcpApp({
         _id: 'test-app',
         name: 'Test App',
-        type: AppTypeEnum.workflow,
+        type: appType,
         teamId: 'test-team',
         tmbId: 'test-tmb'
       })
@@ -449,7 +436,7 @@ describe('callMcpServerTool profiling', () => {
     } as any);
     vi.mocked(finalizeChatRound).mockResolvedValue(undefined as any);
     vi.mocked(dispatchWorkFlow).mockResolvedValue({
-      assistantResponses: [],
+      assistantResponses: [{ text: { content: 'Answer' } }],
       newVariables: {},
       durationSeconds: 1,
       system_memories: {},
@@ -469,17 +456,26 @@ describe('callMcpServerTool profiling', () => {
     expect(profilingMocks.markProfileError).toHaveBeenCalledWith('node failed');
   });
 
-  it('does not mark failures for a successful workflow', async () => {
-    setupToolCall({ hasError: false });
+  it.each([AppTypeEnum.workflow, AppTypeEnum.chatAgent])(
+    'runs a published %s tool without marking success as a failure',
+    async (appType) => {
+      setupToolCall({ hasError: false }, appType);
 
-    await callMcpServerTool({
-      key: 'test-key',
-      toolName: 'test-tool',
-      inputs: { question: 'hi' }
-    } as any);
+      await expect(
+        callMcpServerTool({
+          key: 'test-key',
+          toolName: 'test-tool',
+          inputs: { question: 'hi' }
+        })
+      ).resolves.toBe('Answer');
 
-    expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
-  });
+      expect(mockListMcpAppsByIds).toHaveBeenCalledWith({
+        ids: ['test-app'],
+        types: expect.arrayContaining([appType])
+      });
+      expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects tools/list and authProxy tools/call when the MCP publisher is not active', async () => {
     mockMcpKeyFindByKey.mockResolvedValue({

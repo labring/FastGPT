@@ -11,43 +11,61 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
 
-// add value to tool input node when run tool
-export const updateWorkflowToolInputByVariables = (
-  nodes: RuntimeNodeItemType[],
-  variables: Record<string, any>
-) => {
+/** 将工具参数写入入口节点，只有历史表单值需要兼容 JSON 文本和加密值。 */
+export const updateWorkflowToolInputByVariables = ({
+  nodes,
+  variables,
+  inputFormat
+}: {
+  nodes: RuntimeNodeItemType[];
+  variables: Record<string, unknown>;
+  inputFormat: 'json' | 'legacyForm';
+}) => {
   return nodes.map((node) =>
     node.flowNodeType === FlowNodeTypeEnum.pluginInput
       ? {
           ...node,
           inputs: node.inputs.map((input) => {
+            const configuredValue = input.value ?? input.defaultValue;
             if (input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden)) {
               return {
                 ...input,
-                value: input.value ?? input.defaultValue
+                value: configuredValue
+              };
+            }
+
+            const inputValue = Object.hasOwn(variables, input.key)
+              ? variables[input.key]
+              : undefined;
+            if (inputFormat === 'json') {
+              return {
+                ...input,
+                value: inputValue === undefined ? configuredValue : inputValue
               };
             }
 
             const parseValue = (() => {
               try {
                 if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-                  return anyValueDecrypt(variables[input.key]);
+                  return anyValueDecrypt(inputValue);
                 }
                 if (
+                  typeof inputValue !== 'string' ||
                   input.valueType === WorkflowIOValueTypeEnum.string ||
                   input.valueType === WorkflowIOValueTypeEnum.number ||
                   input.valueType === WorkflowIOValueTypeEnum.boolean
-                )
-                  return variables[input.key];
-                return JSON.parse(variables[input.key]);
+                ) {
+                  return inputValue;
+                }
+                return JSON.parse(inputValue);
               } catch {
-                return variables[input.key];
+                return inputValue;
               }
             })();
 
             return {
               ...input,
-              value: parseValue ?? input.value
+              value: parseValue ?? configuredValue
             };
           })
         }
@@ -76,7 +94,7 @@ export const serverGetWorkflowToolRunUserQuery = ({
       .filter((input) => !input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden))
       .map((input) => {
         const { key } = input;
-        let value = variables?.hasOwnProperty(key) ? variables[key] : input.defaultValue;
+        let value = Object.hasOwn(variables, key) ? variables[key] : input.defaultValue;
 
         if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
           value = encryptSecretValue(value);

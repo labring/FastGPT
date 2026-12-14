@@ -47,6 +47,7 @@
   "input_token_length": "Input tokens",
   "llm_paragraph": "LLM segmentation",
   "mcp": "MCP call",
+  "mcp_publish": "MCP publish",
   "member": "Member",
   "module_name": "Node name",
   "no_usage_records": "No usage record yet",

@@ -444,6 +444,7 @@
   "core.chat.logs.feishu": "Lark",
   "core.chat.logs.free_login": "Giriş gerektirmeyen bağlantı",
   "core.chat.logs.mcp": "MCP çağrısı",
+  "core.chat.logs.mcp_publish": "MCP yayını",
   "core.chat.logs.official_account": "WeChat Resmî Hesap",
   "core.chat.logs.online": "Çevrimiçi kullanım",
   "core.chat.logs.share": "Paylaşım bağlantısı",

@@ -124,7 +124,14 @@ const getVariableInputValue = ({
   if (checkpointVariables && Object.hasOwn(checkpointVariables, item.key)) {
     return checkpointVariables[item.key];
   }
-  if (item.label && variables[item.label] !== undefined) return variables[item.label];
+  // 内部变量保留父工作流按 key 传值的能力，显示名不能作为调用参数别名。
+  if (
+    item.type !== VariableInputEnum.internal &&
+    item.label &&
+    variables[item.label] !== undefined
+  ) {
+    return variables[item.label];
+  }
   if (variables[item.key] !== undefined) return variables[item.key];
   return item.defaultValue;
 };

@@ -444,6 +444,7 @@
   "core.chat.logs.feishu": "Lark",
   "core.chat.logs.free_login": "بدون تسجيل دخول",
   "core.chat.logs.mcp": "استدعاء MCP",
+  "core.chat.logs.mcp_publish": "نشر MCP",
   "core.chat.logs.official_account": "الحساب الرسمي",
   "core.chat.logs.online": "الاستخدام عبر الإنترنت",
   "core.chat.logs.share": "رابط مشاركة",
