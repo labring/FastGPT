@@ -11,6 +11,54 @@ import {
   sendDeprecatedAccountRouteResponse
 } from '@/service/support/user/account/deprecatedSessionRoutes';
 import { createProxyClientAbortGuard } from '@/service/common/proxy';
+import {
+  getContentDisposition,
+  parseContentDispositionFilename
+} from '@fastgpt/global/common/file/tools';
+import { resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
+
+const decodePathSegment = (segment?: string) => {
+  if (!segment) return undefined;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+const enforceProFilePreviewHeaders = ({
+  req,
+  res,
+  upstreamHeaders,
+  pathSegments
+}: {
+  req: NextApiRequest;
+  res: NextApiResponse;
+  upstreamHeaders: Headers;
+  pathSegments: string[];
+}) => {
+  const contentType = upstreamHeaders.get('content-type') ?? undefined;
+  const upstreamDisposition = upstreamHeaders.get('content-disposition') ?? undefined;
+  const pathFilename = decodePathSegment(pathSegments[pathSegments.length - 1]);
+  const filename = parseContentDispositionFilename(upstreamDisposition) || pathFilename || 'file';
+  const defaultDisposition = /^\s*attachment\b/i.test(upstreamDisposition ?? '')
+    ? 'attachment'
+    : 'inline';
+
+  const { isActive, disposition, securityHeaders } = resolveFilePreviewHeaders({
+    req,
+    contentType,
+    filename,
+    defaultDisposition
+  });
+
+  if (!isActive) return;
+
+  res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
+  for (const [name, value] of Object.entries(securityHeaders)) {
+    res.setHeader(name, value);
+  }
+};
 
 /** 原样转发 Pro API 的请求和响应流；等待回包结束，避免 NextAPI 抢先生成默认 JSON。 */
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
@@ -85,6 +133,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     const cookies = response.headers.getSetCookie();
     if (cookies.length) res.setHeader('Set-Cookie', cookies);
+
+    if (isFileRoute && response.status >= 200 && response.status < 300) {
+      enforceProFilePreviewHeaders({
+        req,
+        res,
+        upstreamHeaders: response.headers,
+        pathSegments: Array.isArray(path) ? path : []
+      });
+    }
 
     res.status(response.status);
 

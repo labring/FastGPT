@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { readMongoImg } from '@fastgpt/service/common/file/image/controller';
 import handler from '@/pages/api/system/img/[...id]';
 
 const mocks = vi.hoisted(() => ({
@@ -46,12 +48,22 @@ describe('system image download', () => {
   const encodedPublicUrl =
     'https://cdn.example.com/avatar/team-id/g0A71O-%E4%BA%BA%E4%BA%8B%E5%92%A8%E8%AF%A2%E5%B0%8F%E5%8A%A9%E6%89%8B.png';
 
+  const originalPublicUrl = getTestInstanceConfig().site.publicUrl;
+  const originalFileDomain = getTestInstanceConfig().storage.fileDomain;
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.storageDownloadUrlMode = 'short-proxy';
     mocks.resolveExistingObjectKey.mockResolvedValue(key);
     mocks.createPublicUrl.mockReturnValue(encodedPublicUrl);
     mocks.getFileMetadata.mockResolvedValue({ contentType: 'image/png', filename: 'avatar.png' });
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+    getTestInstanceConfig().storage.fileDomain = '';
+  });
+
+  afterEach(() => {
+    getTestInstanceConfig().site.publicUrl = originalPublicUrl;
+    getTestInstanceConfig().storage.fileDomain = originalFileDomain;
   });
 
   it('proxies the canonical object key without requiring an external endpoint', async () => {
@@ -124,5 +136,48 @@ describe('system image download', () => {
     await handler({ query: { id: key.split('/') } } as any, res);
     expect(res.redirect).not.toHaveBeenCalled();
     expect(mocks.handleS3ProxyDownload).toHaveBeenCalledOnce();
+  });
+
+  it('forces attachment for legacy MongoDB active SVG images on same-origin but allows inline on independent fileDomain', async () => {
+    const mongoId = '68ad85a7463006c963799a05';
+    vi.mocked(readMongoImg).mockResolvedValue({
+      binary: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+      mime: 'image/svg+xml'
+    });
+
+    const createRes = () => {
+      const headers: Record<string, string> = {};
+      return {
+        headers,
+        setHeader: vi.fn((k: string, v: string) => {
+          headers[k] = v;
+        }),
+        send: vi.fn()
+      };
+    };
+
+    const sameOriginRes = createRes();
+    await handler(
+      {
+        headers: { host: 'app.example.com' },
+        query: { id: [`${mongoId}.svg`] }
+      } as any,
+      sameOriginRes as any
+    );
+    expect(sameOriginRes.headers['Content-Disposition']).toMatch(/^attachment;/);
+    expect(sameOriginRes.headers['Content-Security-Policy']).toContain('sandbox allow-scripts');
+    expect(sameOriginRes.headers['X-Content-Type-Options']).toBe('nosniff');
+
+    getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
+    const fileDomainRes = createRes();
+    await handler(
+      {
+        headers: { host: 'files.example.com' },
+        query: { id: [`${mongoId}.svg`] }
+      } as any,
+      fileDomainRes as any
+    );
+    expect(fileDomainRes.headers['Content-Disposition']).toBeUndefined();
+    expect(fileDomainRes.headers['Content-Security-Policy']).toContain('sandbox allow-scripts');
   });
 });

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable, Writable } from 'node:stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import {
   handleS3ProxyDownload,
@@ -11,9 +12,10 @@ import {
   resolveS3ProxyErrorResponse
 } from '@/service/common/s3/proxy';
 
-const createRequest = (method = 'GET') =>
+const createRequest = (method = 'GET', headers: Record<string, string> = {}) =>
   Object.assign(new EventEmitter(), {
     method,
+    headers,
     aborted: false
   }) as any;
 
@@ -57,11 +59,29 @@ const payload = {
   filename: 'image.png'
 };
 
+const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
+const originalStorageFileDomain = getTestInstanceConfig().storage.fileDomain;
+
+const resetDomainConfig = () => {
+  getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
+  getTestInstanceConfig().storage.fileDomain = originalStorageFileDomain;
+};
+
 describe('handleS3RedirectDownload', () => {
+  beforeEach(() => {
+    resetDomainConfig();
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+    getTestInstanceConfig().storage.fileDomain = '';
+  });
+
+  afterEach(() => {
+    resetDomainConfig();
+  });
+
   it.each(['GET', 'HEAD'])(
-    'proxies active documents for %s instead of losing the sandbox headers at S3',
+    'forces attachment for active documents on same-origin for %s in redirect mode',
     async (method) => {
-      const req = createRequest(method);
+      const req = createRequest(method, { host: 'app.example.com' });
       const res = createResponse();
       const generatePresignedGetUrl = vi.fn();
       global.s3BucketMap = {
@@ -84,22 +104,85 @@ describe('handleS3RedirectDownload', () => {
 
       expect(generatePresignedGetUrl).not.toHaveBeenCalled();
       expect(res.statusCode).toBe(200);
-      expect(res.headers['Content-Disposition']).toMatch(/^inline;/);
+      expect(res.headers['Content-Disposition']).toMatch(/^attachment;/);
       expect(res.headers['Content-Security-Policy']).toContain('sandbox allow-scripts');
     }
   );
+
+  it('keeps active documents inline with sandbox headers when hitting an independent fileDomain', async () => {
+    getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
+    const req = createRequest('GET', { host: 'files.example.com' });
+    const res = createResponse();
+    const generatePresignedGetUrl = vi.fn();
+    global.s3BucketMap = {
+      'fastgpt-private': {
+        getFileMetadata: vi.fn().mockResolvedValue({
+          filename: 'report.html',
+          contentType: 'text/html'
+        }),
+        getFileStream: vi.fn().mockResolvedValue(Readable.from(['<script>test()</script>'])),
+        externalClient: { generatePresignedGetUrl }
+      }
+    } as any;
+
+    await handleS3RedirectDownload({
+      req,
+      res: res as any,
+      payload,
+      expiresAt: new Date(Date.now() + 60_000)
+    });
+
+    expect(generatePresignedGetUrl).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Content-Disposition']).toMatch(/^inline;/);
+    expect(res.headers['Content-Security-Policy']).toContain('sandbox allow-scripts');
+  });
 });
 
 describe('handleS3ProxyDownload', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     global.s3BucketMap = {} as any;
+    resetDomainConfig();
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+    getTestInstanceConfig().storage.fileDomain = '';
+  });
+
+  afterEach(() => {
+    resetDomainConfig();
   });
 
   it.each(['GET', 'HEAD'])(
-    'keeps HTML inline with browser isolation for %s, including misleading filenames',
+    'forces attachment with defense-in-depth headers for same-origin active HTML on %s, including misleading filenames',
     async (method) => {
-      const req = createRequest(method);
+      const req = createRequest(method, { host: 'app.example.com' });
+      const res = createResponse();
+      global.s3BucketMap = {
+        'fastgpt-private': {
+          getFileStream: vi.fn().mockResolvedValue(Readable.from(['<script>test()</script>'])),
+          getFileMetadata: vi.fn().mockResolvedValue({
+            filename: 'preview.png',
+            contentType: 'text/html'
+          })
+        }
+      } as any;
+
+      await handleS3ProxyDownload({ req, res: res as any, payload });
+
+      expect(res.headers['Content-Disposition']).toMatch(/^attachment;/);
+      expect(res.headers['Content-Security-Policy']).toContain('sandbox allow-scripts');
+      expect(res.headers['Content-Security-Policy']).not.toContain('allow-same-origin');
+      expect(res.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(res.headers['Cache-Control']).toBe('private, no-store');
+      expect(res.headers['Referrer-Policy']).toBe('no-referrer');
+    }
+  );
+
+  it.each(['GET', 'HEAD'])(
+    'keeps HTML inline with browser isolation on independent fileDomain for %s',
+    async (method) => {
+      getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
+      const req = createRequest(method, { host: 'files.example.com' });
       const res = createResponse();
       global.s3BucketMap = {
         'fastgpt-private': {

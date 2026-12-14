@@ -11,7 +11,7 @@ import { createS3ProxyAbortContext } from '@/service/common/s3/proxy';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ReadCommonFileRequestQuerySchema } from '@fastgpt/global/openapi/common/file/api';
 import { NextAPI } from '@/service/middleware/entry';
-import { getFilePreviewSecurityHeaders } from '@fastgpt/service/common/s3/preview';
+import { isActiveFilePreview, resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 
 const previewableExtensions = [
   'jpg',
@@ -26,6 +26,56 @@ const previewableExtensions = [
   'md',
   'json'
 ];
+
+const setReadFileResponseHeaders = ({
+  req,
+  res,
+  contentTypeHeader,
+  rawContentType,
+  extension,
+  storedFilename,
+  downloadFilename,
+  contentLength
+}: {
+  req: NextApiRequest;
+  res: NextApiResponse;
+  contentTypeHeader: string;
+  rawContentType?: string;
+  extension: string;
+  storedFilename?: string;
+  downloadFilename: string;
+  contentLength?: number;
+}) => {
+  const defaultDisposition = previewableExtensions.includes(extension) ? 'inline' : 'attachment';
+  const isActive =
+    isActiveFilePreview({ contentType: rawContentType, filename: storedFilename }) ||
+    isActiveFilePreview({ contentType: rawContentType, filename: downloadFilename });
+  const { disposition, securityHeaders } = resolveFilePreviewHeaders({
+    req,
+    contentType: isActive ? rawContentType : undefined,
+    filename: isActive
+      ? isActiveFilePreview({ filename: storedFilename })
+        ? storedFilename
+        : downloadFilename
+      : storedFilename,
+    defaultDisposition
+  });
+
+  res.setHeader('Content-Type', contentTypeHeader);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=31536000');
+  res.setHeader(
+    'Content-Disposition',
+    getContentDisposition({ filename: downloadFilename, type: disposition })
+  );
+  for (const [name, value] of Object.entries(securityHeaders)) {
+    res.setHeader(name, value);
+  }
+  if (contentLength) {
+    res.setHeader('Content-Length', contentLength);
+  }
+};
+
 async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
   const { token, filename } = parseApiInput({
     req,
@@ -47,16 +97,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
       const file = await datasetSource.getFileMetadata(fileId);
       if (!file) return Promise.reject(CommonErrEnum.fileNotFound);
 
-      const disposition = previewableExtensions.includes(file.extension) ? 'inline' : 'attachment';
-      res.setHeader('Content-Type', file.contentType);
-      res.setHeader('Cache-Control', 'public, max-age=31536000');
-      res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
-      for (const [name, value] of Object.entries(
-        getFilePreviewSecurityHeaders({ contentType: file.contentType, filename: file.filename })
-      )) {
-        res.setHeader(name, value);
-      }
-      if (file.contentLength) res.setHeader('Content-Length', file.contentLength);
+      setReadFileResponseHeaders({
+        req,
+        res,
+        contentTypeHeader: file.contentType,
+        rawContentType: file.contentType,
+        extension: file.extension,
+        storedFilename: file.filename,
+        downloadFilename: filename,
+        contentLength: file.contentLength
+      });
       res.status(200).end();
       return;
     }
@@ -75,20 +125,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
 
     const { stream, encoding } = await stream2Encoding(downloadStream);
 
-    const extension = file.extension;
-    const disposition = previewableExtensions.includes(extension) ? 'inline' : 'attachment';
-
-    res.setHeader('Content-Type', `${file.contentType}; charset=${encoding}`);
-    res.setHeader('Cache-Control', 'public, max-age=31536000');
-    res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
-    for (const [name, value] of Object.entries(
-      getFilePreviewSecurityHeaders({ contentType: file.contentType, filename: file.filename })
-    )) {
-      res.setHeader(name, value);
-    }
-    if (file.contentLength) {
-      res.setHeader('Content-Length', file.contentLength);
-    }
+    setReadFileResponseHeaders({
+      req,
+      res,
+      contentTypeHeader: `${file.contentType}; charset=${encoding}`,
+      rawContentType: file.contentType,
+      extension: file.extension,
+      storedFilename: file.filename,
+      downloadFilename: filename,
+      contentLength: file.contentLength
+    });
 
     // 文件流直接写入原始响应，无法在不缓存完整文件的前提下执行普通 JSON 出参解析。
     await pipeline(stream, res, { signal: abortContext.signal });

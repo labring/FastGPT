@@ -1,10 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import {
-  getFilePreviewSecurityHeaders,
-  isActiveFilePreview
-} from '@fastgpt/service/common/s3/preview';
+import { isActiveFilePreview, resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
@@ -299,16 +296,19 @@ export const handleS3ProxyDownload = async ({
     contentType: string;
     contentLength?: number;
   }) => {
+    const { disposition, securityHeaders } = resolveFilePreviewHeaders({
+      req,
+      contentType,
+      filename
+    });
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (contentLength) {
       res.setHeader('Content-Length', contentLength);
     }
-    res.setHeader('Content-Disposition', getContentDisposition({ filename, type: 'inline' }));
+    res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
     res.setHeader('Cache-Control', cacheControl);
-    for (const [name, value] of Object.entries(
-      getFilePreviewSecurityHeaders({ contentType, filename })
-    )) {
+    for (const [name, value] of Object.entries(securityHeaders)) {
       res.setHeader(name, value);
     }
   };
