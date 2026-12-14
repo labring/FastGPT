@@ -6,23 +6,13 @@ const CLIENT_ABORT_ERROR_CODES = new Set([
   'ERR_STREAM_UNABLE_TO_PIPE'
 ]);
 
-const getErrorCode = (error: unknown): string | undefined => {
-  if (!error || typeof error !== 'object') return undefined;
-  const code = (error as { code?: unknown }).code;
-  return typeof code === 'string' ? code : undefined;
-};
-
-const getErrorName = (error: unknown): string | undefined => {
-  if (!error || typeof error !== 'object') return undefined;
-  const name = (error as { name?: unknown }).name;
-  return typeof name === 'string' ? name : undefined;
-};
-
-const isAbortOrPrematureCloseError = (error: unknown) => {
-  const name = getErrorName(error);
-  if (name === 'AbortError') return true;
-  const code = getErrorCode(error);
-  return code !== undefined && CLIENT_ABORT_ERROR_CODES.has(code);
+const isAbortOrPrematureCloseError = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false;
+  if ('name' in error && error.name === 'AbortError') return true;
+  if ('code' in error && typeof error.code === 'string') {
+    return CLIENT_ABORT_ERROR_CODES.has(error.code);
+  }
+  return false;
 };
 
 /**
@@ -46,7 +36,7 @@ export const createProxyClientAbortGuard = (res: NextApiResponse) => {
 
   if (res.destroyed) {
     markClientAborted();
-  } else if (typeof res.once === 'function') {
+  } else {
     res.once('close', markClientAborted);
   }
 
@@ -55,9 +45,7 @@ export const createProxyClientAbortGuard = (res: NextApiResponse) => {
     isClientAborted: () => clientAborted,
     isClientAbortError: (error: unknown) => clientAborted && isAbortOrPrematureCloseError(error),
     cleanup: () => {
-      if (typeof res.off === 'function') {
-        res.off('close', markClientAborted);
-      }
+      res.off('close', markClientAborted);
     }
   };
 };
