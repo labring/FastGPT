@@ -11,8 +11,6 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { type ClientSession } from '../../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import type { UserAccountDTO } from '@fastgpt/dal/db/repos/userAccount/repo.type';
 import {
@@ -35,7 +33,6 @@ type EntityIdLike = string | { toString(): string };
 type UserIdentityContext = {
   userId?: EntityIdLike;
   tx?: DbSession;
-  session?: ClientSession;
   bindings?: ReadonlyArray<Pick<UserAccountDTO, 'type'>>;
 };
 
@@ -79,11 +76,7 @@ export const isSsoUserByUsername = async (username: string, options?: UserIdenti
     (options?.userId
       ? await injectRepo(UserAccountRepoToken).listByUserId({
           userId: String(options.userId),
-          tx: resolveBridgedDbSession({
-            tx: options.tx,
-            session: options.session,
-            operationName: 'isSsoUserByUsername'
-          })
+          tx: options.tx
         })
       : undefined);
   if (bindings && bindings.length > 0) {
@@ -99,7 +92,7 @@ export const isSsoUserByUsername = async (username: string, options?: UserIdenti
  */
 export const getUsersPasswordPolicyMap = async (
   users: ReadonlyArray<{ _id: EntityIdLike; username: string }>,
-  options?: { tx?: DbSession; session?: ClientSession }
+  options?: { tx?: DbSession }
 ): Promise<Map<string, UserPasswordPolicySummary>> => {
   const result = new Map<string, UserPasswordPolicySummary>();
   if (users.length === 0) return result;
@@ -111,11 +104,7 @@ export const getUsersPasswordPolicyMap = async (
 
   const bindings = await injectRepo(UserAccountRepoToken).listByUserIds({
     userIds: normalizedUsers.map((user) => user.id),
-    tx: resolveBridgedDbSession({
-      tx: options?.tx,
-      session: options?.session,
-      operationName: 'getUsersPasswordPolicyMap'
-    })
+    tx: options?.tx
   });
   const bindingsByUserId = new Map<string, Array<Pick<UserAccountDTO, 'type'>>>();
   for (const binding of bindings) {
@@ -175,11 +164,7 @@ export const resolveUserPasswordAvailability = async (
     (options?.userId
       ? await injectRepo(UserAccountRepoToken).listByUserId({
           userId: String(options.userId),
-          tx: resolveBridgedDbSession({
-            tx: options.tx,
-            session: options.session,
-            operationName: 'resolveUserPasswordAvailability'
-          })
+          tx: options.tx
         })
       : undefined);
 
