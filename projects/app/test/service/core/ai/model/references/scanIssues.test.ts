@@ -23,8 +23,12 @@ import * as modelIssue from '@fastgpt/service/core/ai/model/issue';
 import { findAIModelDocById, getAIModelCollection } from '@test/utils/aiModelFixture';
 import { updateModelStatus } from '@fastgpt/service/core/ai/model/service';
 import * as appResources from '@fastgpt/service/core/app/resourceLookup';
-import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
-import { createAppVersionDoc, updateOneAppVersionDoc } from '@test/utils/appVersionFixture';
+import { findAppById, insertAppDoc, insertAppDocs, updateOneAppDoc } from '@test/utils/appFixture';
+import {
+  createAppVersionDoc,
+  getAppVersionCollection,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -482,6 +486,61 @@ describe('model issue scan with MongoDB', () => {
         { modelId: embedding, status: 'invalid', slot: 'embedding' }
       ])
     );
+  });
+
+  it('scans later app pages and datasets when published apps have invalid team ownership', async () => {
+    const modelId = await createModel({ isActive: false });
+    const actor = owner();
+    const unownedApp = await createPublishedApp(actor, [newId()]);
+    const arrayTeamApp = await createPublishedApp(actor, [modelId]);
+    await updateOneAppDoc({
+      filter: { _id: unownedApp.appId },
+      update: { $unset: { teamId: '' } }
+    });
+    await updateOneAppDoc({
+      filter: { _id: arrayTeamApp.appId },
+      update: { teamId: [actor.teamId] }
+    });
+
+    // 在待标记应用前填满一页。若查询后才过滤坏记录，Worker 会把缩短的首屏当作末页。
+    const fillerApps = Array.from({ length: 500 }, () => ({
+      ...actor,
+      _id: new Types.ObjectId(),
+      type: AppTypeEnum.workflow,
+      publishedVersionId: new Types.ObjectId()
+    }));
+    await insertAppDocs(fillerApps);
+    await getAppVersionCollection().insertMany(
+      fillerApps.map(({ _id, publishedVersionId }) => ({
+        _id: publishedVersionId,
+        appId: _id,
+        tmbId: new Types.ObjectId(actor.tmbId),
+        isPublish: true,
+        nodes: [],
+        edges: [],
+        resources: []
+      }))
+    );
+    const nextPageApp = await createPublishedApp(owner(), [modelId]);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: { ...actor, name: 'Dataset after app scan', agentModelId: modelId }
+    });
+
+    await scanModelIssues(
+      {
+        scope: 'system',
+        changes: { [modelId]: { initialStatus: 'active', modelScope: 'system' } }
+      },
+      assertActive
+    );
+
+    const issue = { modelId, status: 'disabled' };
+    expect((await findAppById(nextPageApp.appId))?.modelIssues).toEqual([issue]);
+    expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toEqual([
+      { ...issue, slot: 'agent' }
+    ]);
+    expect(await findAppById(unownedApp.appId)).not.toHaveProperty('modelIssues');
+    expect(await findAppById(arrayTeamApp.appId)).not.toHaveProperty('modelIssues');
   });
 
   it('scans past a full page containing a dataset without teamId', async () => {

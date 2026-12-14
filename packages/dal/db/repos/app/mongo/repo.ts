@@ -1932,6 +1932,7 @@ export class MongoAppRepository
   }: Parameters<AppRepository['listModelIssueCandidates']>[0]): Promise<
     AppModelIssueCandidateDTO[]
   > {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) return [];
     const docs = await this.model
@@ -1943,7 +1944,7 @@ export class MongoAppRepository
           'modelIssues.0': { $exists: true }
         },
         { ...PUBLISHED_LOOKUP_SUMMARY_PROJECTION, modelIssues: 1 },
-        this.readOpts({ tx, useReadReplica })
+        readOpts
       )
       .sort({ updateTime: -1, _id: -1 })
       .lean();
@@ -1956,13 +1957,19 @@ export class MongoAppRepository
     existingModelIds,
     limit
   }: Parameters<AppRepository['findModelIssueScanPage']>[0]): Promise<AppModelIssueScanRow[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
     const teamOid = teamId === undefined ? undefined : this.tryOid(teamId);
     const after = this.parseOptionalOid(afterAppId);
     if (teamOid === null || !after.valid) return [];
     const docs = await this.model
       .find(
         {
-          ...(teamOid && { teamId: teamOid }),
+          // 分页前排除无法按团队归属写回的记录，避免解析后页长缩短导致漏扫。
+          teamId: {
+            $type: 'objectId',
+            $not: { $type: 'array' },
+            ...(teamOid !== undefined ? { $eq: teamOid } : {})
+          },
           deleteTime: null,
           type: { $in: PUBLISHED_MODEL_APP_TYPES },
           publishedVersionId: { $exists: true, $ne: null },
@@ -1973,12 +1980,11 @@ export class MongoAppRepository
           })
         },
         MODEL_ISSUE_SCAN_PROJECTION,
-        this.readOpts({ forcePrimary: true })
+        readOpts
       )
       .sort({ _id: 1 })
       .limit(limit)
       .lean();
-    // 推进原始游标时不能静默跳过行，否则整页异常会被误判为扫描结束。
     return docs.map((doc) => AppModelIssueScanReadSchema.parse(doc));
   }
 
@@ -1987,6 +1993,7 @@ export class MongoAppRepository
     teamId,
     publishedVersionId
   }: Parameters<AppRepository['findModelIssueScanRow']>[0]): Promise<AppModelIssueScanRow | null> {
+    const readOpts = this.readOpts({ forcePrimary: true });
     if (!publishedVersionId) return null;
     const doc = await this.model
       .findOne(
@@ -1998,7 +2005,7 @@ export class MongoAppRepository
           publishedVersionId: this.oid(publishedVersionId)
         },
         MODEL_ISSUE_SCAN_PROJECTION,
-        this.readOpts({ forcePrimary: true })
+        readOpts
       )
       .lean();
     return this.parseNullable(doc, AppModelIssueScanReadSchema);
@@ -2010,6 +2017,7 @@ export class MongoAppRepository
     matchUpdateTime = false,
     tx
   }: Parameters<AppRepository['updateModelIssuesIfCurrent']>[0]): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
     const { _id, teamId, publishedVersionId, updateTime } = expected;
     if (!publishedVersionId) return false;
     const { matchedCount } = await this.model.collection.updateOne(
@@ -2024,7 +2032,7 @@ export class MongoAppRepository
             : { $expr: { $eq: ['$updateTime', { $literal: updateTime }] } }))
       },
       buildModelIssueUpdatePipeline(patch),
-      this.txOpts(tx)
+      txOpts
     );
     return matchedCount === 1;
   }

@@ -1321,6 +1321,16 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         );
         await assertRejectsOceanBaseTx((obTx) => repo.count({ teamId: 'invalid', tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
+          repo.listModelIssueCandidates({ teamId: 'invalid', category: 'agent', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateModelIssuesIfCurrent({
+            expected: { _id: appId, teamId, publishedVersionId: undefined },
+            patch: { handledModelIds: [], issues: [] },
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.updatePin({ teamId: 'invalid', appId: 'invalid', isPinned: true, tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'invalid', tx: obTx }));
