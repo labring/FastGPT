@@ -26,3 +26,4 @@ This update requires no new environment variables or app upgrade scripts.
 3. Fixed an issue in the storage SDK where supplying both an explicit expiration time and a relative TTL when creating download links did not prioritize the explicit expiration time.
 4. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
 5. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
+6. Fixed an issue in the admin User Management view where status radio options in the edit modal and status values in the user detail modal displayed raw English enum values (`active`, `forbidden`, `inactive`): both now reuse localized status labels, including cancelled-account display and unknown-status fallback.
