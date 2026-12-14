@@ -3,8 +3,6 @@ import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import { isLiteParseWasmRuntimeError, readPdfByLiteParse } from '../utils/LiteParse';
 import { readPdfByPdfJs } from '../utils/pdf/pdfjs';
 
-export { isLiteParseWasmRuntimeError };
-
 const logger = getWorkerLogger();
 
 type PdfReader = (params: ReadRawTextByBuffer) => Promise<ReadFileResponse>;

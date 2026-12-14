@@ -9,19 +9,36 @@ const LITE_PARSE_BATCH_PAGES = 100;
 const workerRequire = createRequire(path.join(process.cwd(), 'worker', 'readFile.js'));
 
 type LiteParseWasmModule = typeof import('@llamaindex/liteparse-wasm');
+type LiteParseInstance = InstanceType<LiteParseWasmModule['LiteParse']>;
+type LiteParsePoisonState = {
+  // @llamaindex/liteparse-wasm 构造时会将实例注册到 FinalizationRegistry；
+  // WASM trap 后跳过显式 free() 若放任 parser 被 GC，终结器仍会在 try/catch 之外调用
+  // 受损实例的 wasm.__wbg_liteparse_free。保留该单个实例的强引用直至当前 worker 线程被回收。
+  parser?: LiteParseInstance;
+};
+
 let liteParseWasmModulePromise: Promise<LiteParseWasmModule> | undefined;
-let liteParseWasmPoisoned = false;
+let liteParsePoisonState: LiteParsePoisonState | undefined;
 
 /**
  * 判断错误是否为 LiteParse WASM 运行时 trap（如 Rust panic 触发的 `RuntimeError: unreachable`）。
- * 兼容真实 `WebAssembly.RuntimeError` 与跨 realm / 序列化后保留 `wasm://` 调用栈的 `RuntimeError`。
+ * 同时兼容当前 realm 的 `WebAssembly.RuntimeError`、跨 realm（`node:vm`）产生的 trap 与序列化后的普通对象。
  */
 export const isLiteParseWasmRuntimeError = (error: unknown): boolean => {
   if (error instanceof WebAssembly.RuntimeError) return true;
-  if (error instanceof Error) {
-    return error.name === 'RuntimeError' && /\bwasm:\/\//i.test(error.stack ?? '');
-  }
-  return false;
+  if (typeof error !== 'object' || error === null) return false;
+  return (
+    'name' in error &&
+    error.name === 'RuntimeError' &&
+    'stack' in error &&
+    typeof error.stack === 'string' &&
+    /\bwasm:\/\//i.test(error.stack)
+  );
+};
+
+/** 记录当前 worker 内的 WASM 污染状态，并可选保留触发 trap 的 parser 强引用以阻止 GC 终结器重入受损 WASM。 */
+const markLiteParseWasmPoisoned = (parser?: LiteParseInstance) => {
+  liteParsePoisonState = parser ? { parser } : {};
 };
 
 /**
@@ -60,7 +77,7 @@ const loadLiteParseWasm = () => {
 export const readPdfByLiteParse = async ({
   buffer
 }: ReadRawTextByBuffer): Promise<ReadFileResponse> => {
-  if (liteParseWasmPoisoned) {
+  if (liteParsePoisonState) {
     throw new WebAssembly.RuntimeError('LiteParse WASM instance poisoned after previous trap');
   }
 
@@ -69,7 +86,7 @@ export const readPdfByLiteParse = async ({
 
   for (let pageStart = 1; pageStart <= LITE_PARSE_MAX_PAGES; pageStart += LITE_PARSE_BATCH_PAGES) {
     const pageEnd = pageStart + LITE_PARSE_BATCH_PAGES - 1;
-    let parser: InstanceType<LiteParseWasmModule['LiteParse']> | undefined;
+    let parser: LiteParseInstance | undefined;
     const result = await (async () => {
       let parseError: unknown;
       try {
@@ -84,8 +101,8 @@ export const readPdfByLiteParse = async ({
         parseError = error;
         if (isLiteParseWasmRuntimeError(error)) {
           // wasm-bindgen 模块内缓存单一 wasm 实例且 Rust panic=abort 不会执行 Drop；
-          // trap 后线性内存与锁状态不可信，标记污染后由上层回退到 PDF.js，直至 worker 回收。
-          liteParseWasmPoisoned = true;
+          // trap 后线性内存与锁状态不可信，标记污染并强引用该 parser 阻止 GC 终结器二次进入 WASM。
+          markLiteParseWasmPoisoned(parser);
         }
         throw error;
       } finally {
@@ -95,7 +112,7 @@ export const readPdfByLiteParse = async ({
             parser.free();
           } catch (freeError) {
             if (isLiteParseWasmRuntimeError(freeError)) {
-              liteParseWasmPoisoned = true;
+              markLiteParseWasmPoisoned(parser);
             }
             if (!parseError) throw freeError;
           }
