@@ -1,9 +1,7 @@
 import {
   SANDBOX_PROVIDER,
   SandboxErrorCategoryValues,
-  SandboxEventLevelValues,
   SandboxEventOperationValues,
-  SandboxEventTimeRangeValues,
   SandboxUnavailableReasonEnum,
   sandboxInstanceStatusList,
   sandboxOperationTypeList,
@@ -12,6 +10,14 @@ import {
   sandboxStableStatusList,
   sandboxTransitionalStatusList
 } from './constants';
+import {
+  OpsEventLevelReadSchema,
+  OpsEventLevelWriteSchema,
+  OpsEventTimeRangeSchema,
+  type OpsEventLevel,
+  type OpsEventLevelRead,
+  type OpsEventTimeRange
+} from '../../../common/opsEvent/type';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
@@ -41,20 +47,12 @@ export const SandboxSourceTypeOptionalReadSchema = optionalFallbackEnum(sandboxS
 export const SandboxRemoteStateSchema = z.enum(sandboxRemoteStateList);
 export type SandboxRemoteState = z.infer<typeof SandboxRemoteStateSchema>;
 
-/** 异常事件级别严格写/筛选契约。 */
-export const SandboxEventLevelWriteSchema = strictEnum(SandboxEventLevelValues, {
-  reason: '沙盒异常事件写路径与运维查询筛选的严格级别契约，读边界由 ReadSchema 显式降级'
-}).meta({
-  description: '异常事件级别',
-  example: 'error'
-});
-export type SandboxEventLevel = z.infer<typeof SandboxEventLevelWriteSchema>;
+/** 异常事件级别严格写/筛选契约（复用通用 ops_events 级别契约）。 */
+export const SandboxEventLevelWriteSchema = OpsEventLevelWriteSchema;
+export type SandboxEventLevel = OpsEventLevel;
 /** 异常事件级别读契约（DAL、响应与前端读边界共用，未识别的跨版本级别降级为 `'unknown'`）。 */
-export const SandboxEventLevelReadSchema = fallbackEnum(SandboxEventLevelValues).meta({
-  description: '异常事件级别（未知跨版本级别降级为 unknown）',
-  example: 'error'
-});
-export type SandboxEventLevelRead = z.infer<typeof SandboxEventLevelReadSchema>;
+export const SandboxEventLevelReadSchema = OpsEventLevelReadSchema;
+export type SandboxEventLevelRead = OpsEventLevelRead;
 
 /** 触发异常的沙盒操作类型严格写/筛选契约。 */
 export const SandboxEventOperationWriteSchema = strictEnum(SandboxEventOperationValues, {
@@ -85,13 +83,9 @@ export const SandboxErrorCategoryReadSchema = fallbackEnum(SandboxErrorCategoryV
   example: 'pod_ready_timeout'
 });
 
-export const SandboxEventTimeRangeSchema = strictEnum(SandboxEventTimeRangeValues, {
-  reason: '运维异常事件查询接口的有界时间范围入参强校验，拒绝越界范围触发全表扫描'
-}).meta({
-  description: '异常事件查询时间范围',
-  example: '24h'
-});
-export type SandboxEventTimeRange = z.infer<typeof SandboxEventTimeRangeSchema>;
+/** 异常事件查询有界时间范围契约（对齐 ops_events 7 天默认 TTL，不含 14d）。 */
+export const SandboxEventTimeRangeSchema = OpsEventTimeRangeSchema;
+export type SandboxEventTimeRange = OpsEventTimeRange;
 
 export const SandboxVolumeSchema = z.object({
   name: z.string(),

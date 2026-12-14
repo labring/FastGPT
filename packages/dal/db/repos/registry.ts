@@ -41,6 +41,7 @@ import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
+import { opsEventMongoCollection } from './opsEvent/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { orgMongoCollection } from './org/mongo/schema';
@@ -52,7 +53,6 @@ import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
-import { sandboxEventMongoCollection } from './sandboxEvent/mongo/schema';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
@@ -118,6 +118,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   moderationRecordMongoCollection,
   openApiMongoCollection,
   openApiTagMongoCollection,
+  opsEventMongoCollection,
   opsPerfBucketMongoCollection,
   opsPerfEventMongoCollection,
   orgMongoCollection,
@@ -129,7 +130,6 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3TtlMongoCollection,
   vectorTaskMongoCollection,
   s3UploadSessionMongoCollection,
-  sandboxEventMongoCollection,
   sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,
   systemMigrationFailedRecordMongoCollection,

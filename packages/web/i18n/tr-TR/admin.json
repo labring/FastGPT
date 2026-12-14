@@ -1604,7 +1604,6 @@
   "ops_sandbox_event_range_1h": "Son 1 saat",
   "ops_sandbox_event_range_24h": "Son 24 saat",
   "ops_sandbox_event_range_7d": "Son 7 gün",
-  "ops_sandbox_event_range_14d": "Son 14 gün",
   "ops_sandbox_events_filter_operation": "İşlem",
   "ops_sandbox_events_filter_category": "Hata Kategorisi",
   "ops_sandbox_events_search_placeholder": "Sandbox / uygulama ID / kullanıcı adı / mesaj ara…",

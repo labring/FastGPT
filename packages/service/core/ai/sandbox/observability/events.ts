@@ -1,5 +1,5 @@
 /**
- * Agent Sandbox 统一结构化日志与异常事件持久化（`agent_sandbox_events`，`datasource: 'log'`）。
+ * Agent Sandbox 统一结构化日志与异常事件持久化（`ops_events`，`domain: 'sandbox'`，`datasource: 'log'`）。
  *
  * - 统一收口全部 8 条 SigNoz 稳定 `body.__log_message` 与脱敏字段，绝不透传裸 `CommandExecutionError` 或 `rawBody`；
  * - 硬失败、`self_heal` 与孤儿 GC 命中 100% 实时非阻塞直写；高频准入拦截 `warn` 在 100% 精确记录 OTel Metrics 后，
@@ -7,8 +7,8 @@
  * - 全部 DB 写入外包 `try/catch` Fail-open，绝不阻断沙盒主链路。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
-import type { CreateSandboxEventWriteInput } from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
+import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
+import type { CreateOpsEventWriteInput } from '@fastgpt/dal/db/repos/opsEvent/repo.type';
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -178,19 +178,19 @@ const shouldEmitAdmissionSample = (key: string, nowMs = Date.now()): boolean => 
   return true;
 };
 
-/** 非阻塞写入 `agent_sandbox_events`；DB 故障或无伴生 Mongo 仅打 `warn` Fail-open，绝不影响主链路。 */
-const persistSandboxEvent = (data: CreateSandboxEventWriteInput): void => {
+/** 非阻塞写入 `ops_events`（`domain: 'sandbox'`）；DB 故障或无伴生 Mongo 仅打 `warn` Fail-open，绝不影响主链路。 */
+const persistSandboxEvent = (data: CreateOpsEventWriteInput): void => {
   const handleFailure = (dbError: unknown) => {
     logger.warn('Failed to persist sandbox observability event', {
       operation: data.operation,
-      errorCategory: data.errorCategory,
-      sandboxId: data.sandboxId,
+      errorCategory: data.category,
+      sandboxId: data.resourceId,
       error: sanitizeSandboxError({ error: dbError, secrets: safeGetAgentSandboxSecrets() })
     });
   };
 
   try {
-    const repo = injectRepo(SandboxEventRepoToken);
+    const repo = injectRepo(OpsEventRepoToken);
     void Promise.resolve()
       .then(() => repo.create({ data }))
       .catch(handleFailure);
@@ -211,7 +211,7 @@ const buildEventWriteInput = (params: {
   context?: SandboxEventIdentityContext;
   durationMs?: number;
   stages?: Record<string, number>;
-}): CreateSandboxEventWriteInput => {
+}): CreateOpsEventWriteInput => {
   const ctx = params.context;
   const traceId = toNonEmptyString(getTraceLogContext()?.traceId);
   const phase = toNonEmptyString(params.phase);
@@ -232,26 +232,32 @@ const buildEventWriteInput = (params: {
     params.upstreamStatus >= 0
       ? params.upstreamStatus
       : undefined;
-
-  return {
-    level: params.level,
-    operation: params.operation,
-    errorCategory: params.errorCategory,
-    message: sanitizeText(params.message),
+  const resourceType = sandboxId ? 'sandbox' : claimName ? 'pvc' : undefined;
+  const detail = {
     ...(phase !== undefined ? { phase } : {}),
     ...(previousStatus !== undefined ? { previousStatus } : {}),
     ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
     ...(upstreamCode !== undefined ? { upstreamCode } : {}),
-    ...(sandboxId !== undefined ? { sandboxId } : {}),
     ...(instanceId !== undefined ? { instanceId } : {}),
     ...(claimName !== undefined ? { claimName } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(stages !== undefined ? { stages } : {})
+  };
+
+  return {
+    domain: 'sandbox',
+    level: params.level,
+    operation: params.operation,
+    category: params.errorCategory,
+    message: sanitizeText(params.message),
+    ...(resourceType !== undefined ? { resourceType } : {}),
+    ...(sandboxId !== undefined ? { resourceId: sandboxId } : {}),
     ...(sourceType !== undefined ? { sourceType } : {}),
     ...(sourceId !== undefined ? { sourceId } : {}),
     ...(teamId !== undefined ? { teamId } : {}),
     ...(userId !== undefined ? { userId } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(stages !== undefined ? { stages } : {}),
-    ...(traceId !== undefined ? { traceId } : {})
+    ...(traceId !== undefined ? { traceId } : {}),
+    ...(Object.keys(detail).length > 0 ? { detail } : {})
   };
 };
 
@@ -272,12 +278,19 @@ const emitSandboxEvent = (params: {
   sourceError?: unknown;
 }): void => {
   const data = buildEventWriteInput(params);
-  const { level: _level, message, ...eventFields } = data;
   const logPayload: Record<string, unknown> = {
-    ...eventFields,
+    operation: data.operation,
+    errorCategory: data.category,
+    ...(data.detail ?? {}),
+    ...(data.resourceId !== undefined ? { sandboxId: data.resourceId } : {}),
+    ...(data.sourceType !== undefined ? { sourceType: data.sourceType } : {}),
+    ...(data.sourceId !== undefined ? { sourceId: data.sourceId } : {}),
+    ...(data.teamId !== undefined ? { teamId: data.teamId } : {}),
+    ...(data.userId !== undefined ? { userId: data.userId } : {}),
+    ...(data.traceId !== undefined ? { traceId: data.traceId } : {}),
     runtime: getSandboxRuntimeLabel(),
     ...params.extraLogFields,
-    error: message
+    error: data.message
   };
 
   if (params.level === 'warn') {

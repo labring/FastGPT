@@ -127,7 +127,7 @@ describe('agent-sandbox ops utils', () => {
         currentRange: '24h',
         nowMs
       })
-    ).toBe('14d');
+    ).toBe('7d');
     expect(
       resolveEventsRangeForTimestamp({
         iso: '2026-12-13T11:30:00.000Z',

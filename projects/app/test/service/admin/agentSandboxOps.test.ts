@@ -12,7 +12,7 @@ import {
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { deleteAppDocs, insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
+import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
@@ -61,7 +61,7 @@ const cleanup = async () => {
         .deleteMany({ sandboxId: { $in: createdIds.sandboxIds } }),
     createdIds.eventIds.length &&
       connectionLogMongo.connection
-        .collection('agent_sandbox_events')
+        .collection('ops_events')
         .deleteMany({ _id: { $in: createdIds.eventIds } })
   ]);
   Object.values(createdIds).forEach((arr) => {
@@ -308,16 +308,18 @@ describe('admin agentSandboxOps enrichment service', () => {
         storage: { mountPath: '/workspace', volumes: [] }
       }
     });
-    const createdEvent = await injectRepo(SandboxEventRepoToken).create({
+    const createdEvent = await injectRepo(OpsEventRepoToken).create({
       data: {
-        sandboxId,
+        domain: 'sandbox',
+        resourceType: 'sandbox',
+        resourceId: sandboxId,
         sourceType: ChatSourceTypeEnum.app,
         sourceId: new Types.ObjectId().toString(),
         teamId: String(team._id),
         userId: String(member._id),
         level: 'error',
         operation: 'provision',
-        errorCategory: 'pod_ready_timeout',
+        category: 'pod_ready_timeout',
         message: 'Pod ready timeout'
       }
     });

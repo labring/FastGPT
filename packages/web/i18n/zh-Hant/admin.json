@@ -1599,7 +1599,6 @@
   "ops_sandbox_event_range_1h": "近 1 小時",
   "ops_sandbox_event_range_24h": "近 24 小時",
   "ops_sandbox_event_range_7d": "近 7 天",
-  "ops_sandbox_event_range_14d": "近 14 天",
   "ops_sandbox_events_filter_operation": "操作",
   "ops_sandbox_events_filter_category": "錯誤分類",
   "ops_sandbox_events_search_placeholder": "搜尋沙盒 / 應用 ID / 使用者名稱 / 異常訊息…",

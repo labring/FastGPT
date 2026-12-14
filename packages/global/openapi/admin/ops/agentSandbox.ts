@@ -1,4 +1,5 @@
 import z from 'zod';
+import { OpsEventTimeRangeSchema } from '../../../common/opsEvent/type';
 import { BoolSchema } from '../../../common/zod';
 import { createPaginationSchema, PaginationResponseSchema } from '../../api';
 import {
@@ -15,7 +16,6 @@ import {
   SandboxEventLevelWriteSchema,
   SandboxEventOperationReadSchema,
   SandboxEventOperationWriteSchema,
-  SandboxEventTimeRangeSchema,
   SandboxInstanceStatusSchema,
   SandboxLimitSchema,
   SandboxMetricsSchema,
@@ -335,8 +335,8 @@ export const AgentSandboxOpsEventItemSchema = z.object({
 export type AgentSandboxOpsEventItem = z.infer<typeof AgentSandboxOpsEventItemSchema>;
 
 export const GetAgentSandboxOpsEventsQuerySchema = createPaginationSchema({
-  range: SandboxEventTimeRangeSchema.default('24h').meta({
-    description: '查询时间范围，默认 24h',
+  range: OpsEventTimeRangeSchema.default('24h').meta({
+    description: '查询时间范围（最长 7 天），默认 24h',
     example: '24h'
   }),
   level: SandboxEventLevelWriteSchema.optional().meta({

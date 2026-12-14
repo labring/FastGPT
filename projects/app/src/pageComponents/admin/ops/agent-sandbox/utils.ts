@@ -110,8 +110,7 @@ export const SANDBOX_ERROR_CATEGORY_LABEL_KEY_MAP = {
 export const SANDBOX_EVENT_RANGE_LABEL_KEY_MAP = {
   '1h': i18nT('admin:ops_sandbox_event_range_1h'),
   '24h': i18nT('admin:ops_sandbox_event_range_24h'),
-  '7d': i18nT('admin:ops_sandbox_event_range_7d'),
-  '14d': i18nT('admin:ops_sandbox_event_range_14d')
+  '7d': i18nT('admin:ops_sandbox_event_range_7d')
 } as const satisfies Record<SandboxEventTimeRange, string>;
 
 /** 单处收敛异常事件级别文案键，跨版本未知级别安全兜底为「未知」。 */
@@ -288,8 +287,7 @@ export function resolveEventsRangeForTimestamp({
   const ageMs = Math.max(0, nowMs - ts);
   if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP[currentRange]) return currentRange;
   if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP['24h']) return '24h';
-  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP['7d']) return '7d';
-  return '14d';
+  return '7d';
 }
 
 /** 判断实例 operation.error 是否已被最新异常事件 message 覆盖，避免抽屉同屏重复渲染同一报错。 */

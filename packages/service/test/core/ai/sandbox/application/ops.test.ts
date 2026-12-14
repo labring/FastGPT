@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
-  SandboxEventDTO,
-  SandboxEventRepository
-} from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
+  FindOpsEventsPageInput,
+  ListRecentOpsEventsByResourceInput,
+  OpsEventCategoryCountDTO,
+  OpsEventRepository,
+  SandboxOpsEventDTO
+} from '@fastgpt/dal/db/repos/opsEvent/repo.type';
 import type {
   SandboxInstanceDTO,
   SandboxInstanceRepository
@@ -28,11 +31,19 @@ const sandboxRepoOverrides = vi.hoisted(
   > => ({})
 );
 
-const sandboxEventRepoOverrides = vi.hoisted(
-  (): Partial<
-    Pick<SandboxEventRepository, 'countRecent' | 'findOpsEventsPage' | 'findRecentBySandboxId'>
-  > => ({})
-);
+type SandboxOpsEventRepoStub = {
+  countRecent: OpsEventRepository['countRecent'];
+  findPage: (params: FindOpsEventsPageInput<'sandbox'>) => Promise<{
+    total: number;
+    list: SandboxOpsEventDTO[];
+    summaryByCategory: OpsEventCategoryCountDTO<'sandbox'>[];
+  }>;
+  listRecentByResource: (
+    params: ListRecentOpsEventsByResourceInput<'sandbox'>
+  ) => Promise<SandboxOpsEventDTO[]>;
+};
+
+const opsEventRepoOverrides = vi.hoisted((): Partial<SandboxOpsEventRepoStub> => ({}));
 
 const mocks = vi.hoisted(() => ({
   isAgentSandboxEnabled: vi.fn(),
@@ -43,9 +54,9 @@ const mocks = vi.hoisted(() => ({
   getSandboxOpsOverviewStats: vi.fn<SandboxInstanceRepository['getOpsOverviewStats']>(),
   findSandboxOpsInstancesPage: vi.fn<SandboxInstanceRepository['findOpsInstancesPage']>(),
   findSandboxInstanceBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
-  countRecentSandboxEvents: vi.fn<SandboxEventRepository['countRecent']>(),
-  findSandboxOpsEventsPage: vi.fn<SandboxEventRepository['findOpsEventsPage']>(),
-  findRecentSandboxEventsBySandboxId: vi.fn<SandboxEventRepository['findRecentBySandboxId']>(),
+  countRecentOpsEvents: vi.fn<SandboxOpsEventRepoStub['countRecent']>(),
+  findEventsPage: vi.fn<SandboxOpsEventRepoStub['findPage']>(),
+  listRecentOpsEventsByResource: vi.fn<SandboxOpsEventRepoStub['listRecentByResource']>(),
   createOpenSandboxResourceClient: vi.fn(),
   connectToOpenSandbox: vi.fn(),
   disconnectSandbox: vi.fn(),
@@ -73,8 +84,8 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
   return createDalRepoContainerMock({
     actual: withInstanceRepo,
-    tokenName: 'SandboxEventRepository',
-    overrides: sandboxEventRepoOverrides
+    tokenName: 'OpsEventRepository',
+    overrides: opsEventRepoOverrides
   });
 });
 vi.mock('@fastgpt/service/core/ai/sandbox/config', () => ({
@@ -168,43 +179,56 @@ const makeDoc = (overrides: Partial<SandboxInstanceDTO> = {}): SandboxInstanceDT
   ...overrides
 });
 
-const makeEventDoc = (overrides: Partial<SandboxEventDTO> = {}): SandboxEventDTO => ({
-  _id: '68ad85a7463006c963799b01',
-  createdAt: new Date('2026-11-30T01:30:00.000Z'),
-  expireAt: new Date('2026-12-14T01:30:00.000Z'),
-  level: 'error',
-  operation: 'provision',
-  phase: 'volumeAssigned',
-  errorCategory: 'pod_ready_timeout',
-  upstreamStatus: 504,
-  upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
-  message: 'Failed to create sandbox: [504 KUBERNETES::POD_READY_TIMEOUT]',
-  sandboxId: 'app-0123456789abcdef',
-  instanceId: 'sbx-remote-1',
-  claimName: 'fastgpt-session-app-0123456789abcdef-0',
-  sourceType: ChatSourceTypeEnum.app,
-  sourceId: '68ad85a7463006c963799a05',
-  teamId: '68ad85a7463006c963799a01',
-  userId: '68ad85a7463006c963799a02',
-  durationMs: 120_450,
-  stages: { ensure_volume: 180, provider_ensure: 120_120 },
-  traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
-  ...overrides
-});
+const makeEventDoc = (
+  overrides: Partial<Omit<SandboxOpsEventDTO, 'detail'>> & {
+    detail?: Partial<SandboxOpsEventDTO['detail']>;
+  } = {}
+): SandboxOpsEventDTO => {
+  const { detail: detailOverrides, ...rest } = overrides;
+  return {
+    _id: '68ad85a7463006c963799b01',
+    schemaVersion: 1,
+    domain: 'sandbox',
+    createdAt: new Date('2026-11-30T01:30:00.000Z'),
+    expireAt: new Date('2026-12-07T01:30:00.000Z'),
+    level: 'error',
+    operation: 'provision',
+    category: 'pod_ready_timeout',
+    resourceType: 'sandbox',
+    resourceId: 'app-0123456789abcdef',
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: '68ad85a7463006c963799a05',
+    teamId: '68ad85a7463006c963799a01',
+    userId: '68ad85a7463006c963799a02',
+    message: 'Failed to create sandbox: [504 KUBERNETES::POD_READY_TIMEOUT]',
+    traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    detail: {
+      phase: 'volumeAssigned',
+      upstreamStatus: 504,
+      upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
+      instanceId: 'sbx-remote-1',
+      claimName: 'fastgpt-session-app-0123456789abcdef-0',
+      durationMs: 120_450,
+      stages: { ensure_volume: 180, provider_ensure: 120_120 },
+      ...detailOverrides
+    },
+    ...rest
+  };
+};
 
 describe('sandbox ops application service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetDalRepoOverrides(sandboxRepoOverrides);
-    resetDalRepoOverrides(sandboxEventRepoOverrides);
+    resetDalRepoOverrides(opsEventRepoOverrides);
     sandboxRepoOverrides.getOpsOverviewStats = mocks.getSandboxOpsOverviewStats;
     sandboxRepoOverrides.findOpsInstancesPage = mocks.findSandboxOpsInstancesPage;
     sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
-    sandboxEventRepoOverrides.countRecent = mocks.countRecentSandboxEvents;
-    sandboxEventRepoOverrides.findOpsEventsPage = mocks.findSandboxOpsEventsPage;
-    sandboxEventRepoOverrides.findRecentBySandboxId = mocks.findRecentSandboxEventsBySandboxId;
-    mocks.countRecentSandboxEvents.mockResolvedValue(0);
-    mocks.findRecentSandboxEventsBySandboxId.mockResolvedValue([]);
+    opsEventRepoOverrides.countRecent = mocks.countRecentOpsEvents;
+    opsEventRepoOverrides.findPage = mocks.findEventsPage;
+    opsEventRepoOverrides.listRecentByResource = mocks.listRecentOpsEventsByResource;
+    mocks.countRecentOpsEvents.mockResolvedValue(0);
+    mocks.listRecentOpsEventsByResource.mockResolvedValue([]);
     mocks.isAgentSandboxEnabled.mockReturnValue(true);
     mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
     mocks.getAgentSandboxCommonConfig.mockReturnValue({
@@ -234,11 +258,12 @@ describe('sandbox ops application service', () => {
       teamsAtLimitCount: 0,
       topTeams: []
     });
-    mocks.countRecentSandboxEvents.mockResolvedValueOnce(18);
+    mocks.countRecentOpsEvents.mockResolvedValueOnce(18);
     const overview = await getAgentSandboxOpsOverviewData(now);
     expect('backlog' in overview).toBe(false);
     expect(overview.recentEvents24hCount).toBe(18);
-    expect(mocks.countRecentSandboxEvents).toHaveBeenCalledWith({
+    expect(mocks.countRecentOpsEvents).toHaveBeenCalledWith({
+      domain: 'sandbox',
       since: new Date('2026-11-29T02:00:00.000Z')
     });
     expect(() =>
@@ -443,7 +468,7 @@ describe('sandbox ops application service', () => {
       teamsAtLimitCount: 0,
       topTeams: []
     });
-    mocks.countRecentSandboxEvents.mockRejectedValueOnce(new Error('log db unavailable'));
+    mocks.countRecentOpsEvents.mockRejectedValueOnce(new Error('log db unavailable'));
 
     const overview = await getAgentSandboxOpsOverviewData(now);
     expect(overview.statusCounts.total).toBe(2);
@@ -455,23 +480,22 @@ describe('sandbox ops application service', () => {
     const expectedSinceByRange = [
       ['1h', new Date('2026-11-30T11:00:00.000Z')],
       ['24h', new Date('2026-11-29T12:00:00.000Z')],
-      ['7d', new Date('2026-11-23T12:00:00.000Z')],
-      ['14d', new Date('2026-11-16T12:00:00.000Z')]
+      ['7d', new Date('2026-11-23T12:00:00.000Z')]
     ] as const;
 
     for (const [range, expectedSince] of expectedSinceByRange) {
-      mocks.findSandboxOpsEventsPage.mockResolvedValueOnce({
+      mocks.findEventsPage.mockResolvedValueOnce({
         total: 0,
         list: [],
         summaryByCategory: []
       });
       await listAgentSandboxOpsEventsData({ range, offset: 0, pageSize: 20, now });
-      expect(mocks.findSandboxOpsEventsPage).toHaveBeenLastCalledWith(
-        expect.objectContaining({ since: expectedSince })
+      expect(mocks.findEventsPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ domain: 'sandbox', since: expectedSince })
       );
     }
 
-    mocks.findSandboxOpsEventsPage.mockResolvedValueOnce({
+    mocks.findEventsPage.mockResolvedValueOnce({
       total: 1,
       list: [
         makeEventDoc({
@@ -497,13 +521,14 @@ describe('sandbox ops application service', () => {
       now
     });
 
-    expect(mocks.findSandboxOpsEventsPage).toHaveBeenLastCalledWith({
+    expect(mocks.findEventsPage).toHaveBeenLastCalledWith({
+      domain: 'sandbox',
       since: new Date('2026-11-29T12:00:00.000Z'),
       level: 'error',
       operation: 'provision',
-      errorCategory: 'pod_ready_timeout',
+      category: 'pod_ready_timeout',
       teamId: '68ad85a7463006c963799a01',
-      sandboxId: 'app-0123456789abcdef',
+      resourceId: 'app-0123456789abcdef',
       keyword: 'TIMEOUT',
       offset: 20,
       pageSize: 10
@@ -513,9 +538,20 @@ describe('sandbox ops application service', () => {
       { category: 'pod_ready_timeout', count: 76 },
       { category: 'volume_error', count: 4 }
     ]);
+    expect(page.list[0]).toMatchObject({
+      sandboxId: 'app-0123456789abcdef',
+      errorCategory: 'pod_ready_timeout',
+      phase: 'volumeAssigned',
+      upstreamStatus: 504,
+      upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
+      instanceId: 'sbx-remote-1',
+      claimName: 'fastgpt-session-app-0123456789abcdef-0',
+      durationMs: 120_450,
+      stages: { ensure_volume: 180, provider_ensure: 120_120 },
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736'
+    });
     expect(page.list[0].message).not.toContain('super-secret-api-key');
     expect(page.list[0].message).not.toContain('secret-jwt-token');
-    expect(page.list[0].traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
     expect(() =>
       GetAgentSandboxOpsEventsResponseSchema.parse({
         total: page.total,
@@ -534,9 +570,9 @@ describe('sandbox ops application service', () => {
   it('returns historical recentEvents when sandbox instance is deleted/recycled, fails open on event error, and 404s only when both are empty', async () => {
     // 1. 主实例已物理删除但存在历史异常事件 -> 200 返回 instance: null, probes: null, recentEvents（不触发探针）
     mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(null);
-    mocks.findRecentSandboxEventsBySandboxId.mockResolvedValueOnce([
+    mocks.listRecentOpsEventsByResource.mockResolvedValueOnce([
       makeEventDoc({
-        sandboxId: 'app-rolledback',
+        resourceId: 'app-rolledback',
         message: 'Provision failed with super-secret-vm-token'
       })
     ]);
@@ -544,9 +580,15 @@ describe('sandbox ops application service', () => {
     const recycledDetail = await getAgentSandboxOpsInstanceDetailData({
       sandboxId: 'app-rolledback'
     });
+    expect(mocks.listRecentOpsEventsByResource).toHaveBeenLastCalledWith({
+      domain: 'sandbox',
+      resourceId: 'app-rolledback',
+      limit: 20
+    });
     expect(recycledDetail.instance).toBeNull();
     expect(recycledDetail.probes).toBeNull();
     expect(recycledDetail.recentEvents).toHaveLength(1);
+    expect(recycledDetail.recentEvents[0].sandboxId).toBe('app-rolledback');
     expect(recycledDetail.recentEvents[0].message).not.toContain('super-secret-vm-token');
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
     expect(mocks.connectToOpenSandbox).not.toHaveBeenCalled();
@@ -573,7 +615,7 @@ describe('sandbox ops application service', () => {
         storage: undefined
       })
     );
-    mocks.findRecentSandboxEventsBySandboxId.mockRejectedValueOnce(new Error('log db timeout'));
+    mocks.listRecentOpsEventsByResource.mockRejectedValueOnce(new Error('log db timeout'));
     const activeDetail = await getAgentSandboxOpsInstanceDetailData({
       sandboxId: 'app-0123456789abcdef'
     });
@@ -582,14 +624,14 @@ describe('sandbox ops application service', () => {
 
     // 3. 主实例与历史异常事件皆空 -> 抛 404
     mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(null);
-    mocks.findRecentSandboxEventsBySandboxId.mockResolvedValueOnce([]);
+    mocks.listRecentOpsEventsByResource.mockResolvedValueOnce([]);
     await expect(
       getAgentSandboxOpsInstanceDetailData({ sandboxId: 'app-never-existed' })
     ).rejects.toSatisfy((err: unknown) => err instanceof ApiHttpError && err.statusCode === 404);
 
     // 4. 主实例不存在且异常事件库失败（降级为空）-> 抛 404
     mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(null);
-    mocks.findRecentSandboxEventsBySandboxId.mockRejectedValueOnce(new Error('log db down'));
+    mocks.listRecentOpsEventsByResource.mockRejectedValueOnce(new Error('log db down'));
     await expect(
       getAgentSandboxOpsInstanceDetailData({ sandboxId: 'app-missing-log-down' })
     ).rejects.toSatisfy((err: unknown) => err instanceof ApiHttpError && err.statusCode === 404);

@@ -127,17 +127,25 @@ describe('sandbox observability events', () => {
 
     expect(mocks.repoCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
+        domain: 'sandbox',
         level: 'error',
         operation: 'provision',
-        phase: 'claimed',
-        errorCategory: 'pod_ready_timeout',
-        upstreamStatus: 504,
-        upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
-        sandboxId: 'app-1234',
-        claimName: 'fastgpt-session-app-1234-0',
+        category: 'pod_ready_timeout',
+        resourceType: 'sandbox',
+        resourceId: 'app-1234',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-id',
+        teamId: 'team-1',
+        userId: 'user-1',
         traceId: 'trace-abc-123',
-        durationMs: 120_400,
-        stages: { ensure_volume: 120, provider_ensure: 120_280 }
+        detail: {
+          phase: 'claimed',
+          upstreamStatus: 504,
+          upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
+          claimName: 'fastgpt-session-app-1234-0',
+          durationMs: 120_400,
+          stages: { ensure_volume: 120, provider_ensure: 120_280 }
+        }
       })
     });
   });
@@ -205,7 +213,7 @@ describe('sandbox observability events', () => {
     expect(mocks.repoCreate).toHaveBeenCalledTimes(3);
   });
 
-  it('fails open without throwing when SandboxEventRepoToken rejects async or throws sync', async () => {
+  it('fails open without throwing when OpsEventRepoToken rejects async or throws sync', async () => {
     mocks.repoCreate.mockRejectedValueOnce(new Error('log db unavailable'));
     expect(() =>
       recordSandboxLifecycleRecoveryFailed({
@@ -273,6 +281,12 @@ describe('sandbox observability events', () => {
       instanceId: 'pod-orphan-2',
       error: new Error('kill failed')
     });
+
+    recordSandboxOrphanReconciledEvent({
+      resource: 'volume',
+      claimName: 'fastgpt-session-pvc-only-0',
+      message: 'Reconciled orphan PVC without sandboxId'
+    });
     await flushMicrotasks();
 
     expect(mocks.logger.warn).toHaveBeenCalledWith(
@@ -307,7 +321,32 @@ describe('sandbox observability events', () => {
       resource: 'container',
       outcome: 'error'
     });
-    expect(mocks.repoCreate).toHaveBeenCalledTimes(3);
+    expect(mocks.recordOrphanMetric).toHaveBeenNthCalledWith(3, {
+      resource: 'volume',
+      outcome: 'ok'
+    });
+    expect(mocks.repoCreate).toHaveBeenCalledTimes(4);
+    expect(mocks.repoCreate).toHaveBeenNthCalledWith(3, {
+      data: expect.objectContaining({
+        domain: 'sandbox',
+        operation: 'reconcile',
+        detail: { instanceId: 'pod-orphan-2' }
+      })
+    });
+    const thirdCallData = mocks.repoCreate.mock.calls[2][0].data;
+    expect(thirdCallData.resourceType).toBeUndefined();
+    expect(thirdCallData.resourceId).toBeUndefined();
+
+    expect(mocks.repoCreate).toHaveBeenNthCalledWith(4, {
+      data: expect.objectContaining({
+        domain: 'sandbox',
+        operation: 'reconcile',
+        category: 'orphan_reconciled',
+        resourceType: 'pvc',
+        detail: { claimName: 'fastgpt-session-pvc-only-0' }
+      })
+    });
+    expect(mocks.repoCreate.mock.calls[3][0].data.resourceId).toBeUndefined();
   });
 
   it('caps in-memory admission dedupe cache at 1000 keys by sweeping expired/oldest entries', async () => {
@@ -361,10 +400,12 @@ describe('sandbox observability events', () => {
     expect(mocks.repoCreate).toHaveBeenCalledTimes(1);
     expect(mocks.repoCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        sandboxId: 'sbx-nested',
+        domain: 'sandbox',
+        resourceType: 'sandbox',
+        resourceId: 'sbx-nested',
         teamId: 'team-1',
         sourceId: 'app-1',
-        errorCategory: 'lease_conflict'
+        category: 'lease_conflict'
       })
     });
 

@@ -28,13 +28,13 @@
 | 盲区 | 现状问题与根因 | 本方案收敛目标 |
 | --- | --- | --- |
 | **A. SigNoz 零预警** | 1) 沙盒缺统一错误分类器与稳定日志消息，`markOperationFailed` 用 `getErrText(error)` 吞掉 `ConnectionError.cause` 只剩 `"Failed to create sandbox"`；2) 零沙盒 OTel Metrics；3) OTel JS SDK Histogram 默认最高桶仅 `10,000ms`（10s），47s/60s 慢启动与 120s 超时分位数完全失真；4) 缺乏 FastGPT 与 K8s/OpenSandbox/Volume Manager 联动告警手册（且 `LogTape` `category` 为数组，不能按字符串等值过滤） | 统一错误诊断提取层 + 三信号（稳定结构化 Logs、事件驱动 Counter/Histogram、关键阶段轻量 Spans）+ 直接可照配的 SigNoz/K8s 告警手册 |
-| **B. `/admin/ops/agent-sandbox` 查不到任何错误历史** | 看板仅基于 `agent_sandbox_instances_v3` 展示实时快照：过渡态失败一旦回滚或恢复，错误信息随之消失；准入拦截（配额满/等锁超时/磁盘满）、运行态自愈、扩容失败、孤儿 GC 命中均无持久化记录 | 独立日志库集合 `agent_sandbox_events`（`datasource: 'log'`、14 天 TTL、4 条精简索引、附 `traceId`）+ 运维看板双视图与已回收实例抽屉兼容 |
+| **B. `/admin/ops/agent-sandbox` 查不到任何错误历史** | 看板仅基于 `agent_sandbox_instances_v3` 展示实时快照：过渡态失败一旦回滚或恢复，错误信息随之消失；准入拦截（配额满/等锁超时/磁盘满）、运行态自愈、扩容失败、孤儿 GC 命中均无持久化记录 | 通用日志库集合 `ops_events`（`domain: 'sandbox'`、`datasource: 'log'`、7 天 TTL、4 条精简索引、固定信封 + `detail` 判别联合、附 `traceId`）+ 运维看板双视图与已回收实例抽屉兼容 |
 
 ---
 
 ## 2. 统一错误诊断提取层（`observability/diagnostic.ts`）
 
-在 `packages/service/core/ai/sandbox/observability/diagnostic.ts` 提供唯一权威的错误诊断与分类提取器 `extractSandboxErrorDiagnostic(error, options)`，供 Logs、Metrics、Spans、`agent_sandbox_events` 与 `markOperationFailed` 共用。
+在 `packages/service/core/ai/sandbox/observability/diagnostic.ts` 提供唯一权威的错误诊断与分类提取器 `extractSandboxErrorDiagnostic(error, options)`，供 Logs、Metrics、Spans、`ops_events`（`domain: 'sandbox'`）与 `markOperationFailed` 共用。
 
 ### 2.1 权威分类输入与优先级
 
@@ -125,48 +125,48 @@
 
 ---
 
-## 4. `agent_sandbox_events` 日志库集合设计
+## 4. `ops_events` 通用运维异常事件日志库集合设计
 
-新建 DAL 仓储 `packages/dal/db/repos/sandboxEvent/`（`repo.ts`、`repo.type.ts`、`mongo/schema.ts`、`mongo/repo.ts`），注册至 `packages/dal/db/repos/registry.ts` 的 `coreMongoCollections`，并在 `packages/dal/package.json` `exports` 暴露 `./db/repos/sandboxEvent/repo` 与 `./db/repos/sandboxEvent/repo.type`。
+新建通用共享契约 `packages/global/common/opsEvent/{constants,type}.ts` 与 DAL 仓储 `packages/dal/db/repos/opsEvent/`（`repo.ts`、`repo.type.ts`、`mongo/schema.ts`、`mongo/repo.ts`），导出 `OpsEventRepoToken`，注册 `opsEventMongoCollection` 至 `packages/dal/db/repos/registry.ts` 的 `coreMongoCollections`，并在 `packages/dal/package.json` `exports` 暴露 `./db/repos/opsEvent/repo` 与 `./db/repos/opsEvent/repo.type`。
 
-### 4.1 集合定位与 Schema 契约
+### 4.1 集合定位与 Schema 契约（固定信封 + `domain` 判别联合 `detail`）
 
-- **数据源与生命周期**：`datasource: 'log'`（未配置独立 `logWriteUrl` 时由 DAL 透明复用主连接池，已配置时物理隔离；社区版与商业版通用，**严禁 `isProVersion` 耦合**，**严禁跨 `log` 与 `main` 共用 `tx` 或 `$lookup`**）；默认保留 **`SANDBOX_EVENT_RETENTION_DAYS = 14`** 天（每条写入 `expireAt = createdAt + 14d`）。
-- **字段定义**（遵循 `fastgpt/dal-contract-purity` 与 Zod 读宽写严规范：日期用 `PersistedDateSchema`，禁 `z.coerce.date()` / `ObjectId`；写入与查询入参使用 `strictEnum`，DAL/API 读模型复用共享 `*ReadSchema`（`fallbackEnum` / `optionalFallbackEnum`）将跨版本未知枚举安全降级为 `'unknown'` 或 `undefined`）：
+- **数据源与生命周期**：集合名为 `ops_events`（`OpsEventCollectionName`），`datasource: 'log'`（未配置独立 `logWriteUrl` 时由 DAL 透明复用主连接池，已配置时物理隔离；纯 OceanBase 无伴生 Mongo 模式 fail-closed；社区版与商业版通用，**严禁 `isProVersion` 耦合**，**严禁跨 `log` 与 `main` 共用 `tx` 或 `$lookup`**）；默认保留 **`OPS_EVENT_RETENTION_DAYS = 7`** 天（`SANDBOX_EVENT_RETENTION_DAYS` 同步对齐为 `7`，每条写入 `schemaVersion: 1`、`expireAt = createdAt + 7d`）。
+- **判别联合与读宽写严**：`OpsEventDomainValues = ['sandbox'] as const`（不提前声明未落地的空域，后续新域按同模式扩展元组与判别联合）；`OpsEventReadSchema` 与 `CreateOpsEventWriteSchema` 均使用 `z.discriminatedUnion('domain', [SandboxOpsEvent...])` 收窄域专属 `operation` / `category` / `sourceType` / `detail`；持久化日期用 `PersistedDateSchema`（禁 `z.coerce.date()` / `ObjectId`），写与查询筛选使用 `strictEnum`，读模型使用共享 `*ReadSchema`（`fallbackEnum` / `optionalFallbackEnum`）将跨版本未知枚举安全降级为 `'unknown'` 或 `undefined`。
 
-| 字段 | 类型 | 必填 | 说明 |
+| 层级与字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `createdAt` / `expireAt` | `Date` | ✅ | 事件发生时间与 14 天 TTL 过期时间 |
+| `schemaVersion` | `number` | ✅ | 文档契约版本，当前固定写入 `1`（读侧缺省归约 `1`） |
+| `domain` | `'sandbox'`（`OpsEventDomain`） | ✅ | 业务域判别键；全部查询强制按 `domain` 隔离 |
+| `createdAt` / `expireAt` | `Date` | ✅ | 事件发生时间与 7 天 TTL 过期时间 |
 | `level` | `'error' \| 'warn'`（读模型含 `'unknown'`） | ✅ | 硬失败为 `error`；准入拦截 / 自愈 / 孤儿命中为 `warn` |
 | `operation` | `SandboxEventOperation`（读模型含 `'unknown'`） | ✅ | `provision \| restore \| archive \| stop \| delete \| recover \| reconcile \| runtime \| self_heal \| pvc_resize \| admission` |
-| `errorCategory` | `SandboxErrorCategory` | ✅ | 12 项封闭诊断分类枚举（见 §2.1） |
+| `category` | `SandboxErrorCategory` | ✅ | 12 项封闭低基数错误分类枚举（见 §2.1；服务层向看板 DTO 映射为 `errorCategory`） |
 | `message` | `string` | ✅ | 脱敏后的诊断摘要（组合外层与根因） |
-| `phase` / `previousStatus` | `string?` | 可选 | 过渡态失败阶段与进入过渡态前稳态 |
-| `upstreamStatus` / `upstreamCode` | `number?` / `string?` | 可选 | 上游精确 HTTP 状态码与错误码（如 `504` / `KUBERNETES::POD_READY_TIMEOUT`） |
-| `sandboxId` / `instanceId` / `claimName` | `string?` | 可选 | 实例与卷标识（全局/孤儿事件允许缺失） |
+| `resourceType` / `resourceId` | `string?` | 可选 | 主资源类型（`sandboxId` 存在时写 `'sandbox'`，仅 `claimName` 存在时写 `'pvc'`）与主资源 ID（沙盒域固定写入逻辑 `sandboxId`；全局/孤儿事件允许缺失） |
 | `sourceType` / `sourceId` / `teamId` / `userId` | `string?` | 可选 | 业务归属标识（全部可选，防孤儿/全局事件缺字段崩溃） |
-| `durationMs` / `stages` | `number?` / `Record<string, number>?` | 可选 | 端到端耗时与分阶段耗时（ms） |
 | `traceId` | `string?` | 可选 | 自动通过 `getTraceLogContext()?.traceId` 写入（无需建索引），打通看板 → SigNoz 下钻 |
+| `detail`（`domain: 'sandbox'`） | `SandboxOpsEventDetailDTO` | 可选（写侧默认 `{}`） | 沙盒域专属诊断明细：`phase?`、`previousStatus?`、`upstreamStatus?`、`upstreamCode?`、`instanceId?`、`claimName?`、`durationMs?`、`stages?`（写侧拦截 `$`/`.`/`__proto__`/`constructor`/`prototype` 键与非法数值；读侧安全剥离脏值） |
 
 ### 4.2 4 条精简索引
 
-全部遵循 `fg_<table_short>_<purpose>` 命名规范（≤ 32 ASCII 字节），复合索引统一携带 `_id: -1` 稳定分页副键消除内存 `SORT`：
+全部遵循 `fg_<table_short>_<purpose>` 命名规范（≤ 63 ASCII 字节、零墓碑索引），复合索引统一以 `domain: 1` 为前导并携带 `_id: -1` 稳定分页副键，消除全表扫描（`COLLSCAN`）与内存排序（阻塞 `SORT`）：
 
 | 索引名 | 键定义 | 选项与用途 |
 | --- | --- | --- |
-| `fg_sandbox_evt_expire` | `{ expireAt: 1 }` | `expireAfterSeconds: 0`，14 天 TTL 自动清理 |
-| `fg_sandbox_evt_ct_id` | `{ createdAt: -1, _id: -1 }` | 默认时间倒序分页与 24h 概览聚合 |
-| `fg_sandbox_evt_sbx_ct_id` | `{ sandboxId: 1, createdAt: -1, _id: -1 }` | 详情抽屉按单实例查近期异常记录 |
-| `fg_sandbox_evt_cat_ct_id` | `{ errorCategory: 1, createdAt: -1, _id: -1 }` | 按错误分类过滤分页 |
+| `fg_ops_evt_expire` | `{ expireAt: 1 }` | `expireAfterSeconds: 0`，7 天 TTL 自动清理 |
+| `fg_ops_evt_dom_ct_id` | `{ domain: 1, createdAt: -1, _id: -1 }` | 按业务域时间倒序分页（`findPage`）与近 24h 概览计数（`countRecent`） |
+| `fg_ops_evt_dom_res_ct_id` | `{ domain: 1, resourceId: 1, createdAt: -1, _id: -1 }` | 详情抽屉按业务域 + 资源 ID 查近期异常记录（`listRecentByResource`） |
+| `fg_ops_evt_dom_cat_ct_id` | `{ domain: 1, category: 1, createdAt: -1, _id: -1 }` | 按业务域 + 错误分类过滤分页（`findPage`） |
 
 ### 4.3 写入策略、极简去重与 Fail-open 边界
 
 - **仅记录异常**：不记录正常成功生命周期事件，不记录慢启动 warn，不记录 `511000` 权限拒绝。
-- **直写路径**：生命周期硬失败、恢复失败、运行态系统故障、`self_heal` 自愈重建、`pvc_resize` 失败、孤儿 GC 命中（`orphan_reconciled`）与失败，均 100% 非阻塞异步直写 `createOne`。
+- **直写路径**：生命周期硬失败、恢复失败、运行态系统故障、`self_heal` 自愈重建、`pvc_resize` 失败、孤儿 GC 命中（`orphan_reconciled`）与失败，均通过 `OpsEventRepoToken.create` 100% 非阻塞异步直写（`domain: 'sandbox'`）。
 - **高频准入拦截极简 60s 进程内去重**：
   - 仅针对高频 `warn` 准入拦截（`quota_exceeded` / `lease_conflict` / `disk_full`），在进程内以有界 `Map`（按 `(sandboxId || teamId || 'global', errorCategory)` 记录最近写入时间戳，超过容量上限时淘汰最旧条目或合并到 `global`）做 **60s 窗口去重**——窗口内首条立即落库，60s 内同 key 后续重复拦截直接跳过写库。
   - **刻意保持极简**：**无后台定时器、无退出冲刷逻辑、无 `suppressedCount` 字段**。100% 精确准入拒绝次数已由 OTel Counter `fastgpt.sandbox.admission.rejections` 承担，事件表只保留低噪音的可读异常样本，避免多副本状态漂移与尾事件复杂度。
-- **全路径非阻塞 `try/catch` Fail-open**：所有事件写入与看板 `overview` 的 `recentEvents24hCount` 计数（`countRecent` 命中 `fg_sandbox_evt_ct_id`）统一包裹 `try/catch`（兼顾 `log` 库波动及纯 OceanBase 无伴生 Mongo 拓扑下的 `DbConfigurationError`），异常仅打 `warn` 并降级，**绝不阻断沙盒主链路与实例管控台**。
+- **全路径非阻塞 `try/catch` Fail-open**：所有事件写入与看板 `overview` 的 `recentEvents24hCount` 计数（`countRecent({ domain: 'sandbox', since })` 命中 `fg_ops_evt_dom_ct_id`）统一包裹 `try/catch`（兼顾 `log` 库波动及纯 OceanBase 无伴生 Mongo 拓扑下的 `DbConfigurationError`），异常仅打 `warn` 并降级，**绝不阻断沙盒主链路与实例管控台**。
 - **全入口埋点收口**：
   - `SandboxClient.getEventContext()` 统一收口完整 `SandboxEventIdentityContext`（含 `sandboxId`/`instanceId`/`sourceType`/`sourceId`/`teamId`/`userId`），供 `exec()`、AI 工具满盘钩子（`toolCall/type.ts`、`shell.tool.ts`）、文件上传/解压（`upload.ts`、`extractZip.ts`、`file.ts`、`runtime/files.ts`、`runtime/prepare.ts`）与 `quota.ts` 直接透传，彻底杜绝各入口重复拼装或遗漏 `teamId`/`userId`；
   - `pvcResize/service.ts` 补齐逻辑 `sandboxId`（不再误用物理容器 `sandbox.id`），并按阶段精准隔离告警：扩容前 `statvfs` 探盘失败（`targetGi === undefined`）不误报为 `pvc_resize` 失败；BullMQ `diskCheck` 重试仅在最终失败（`isFinalAttempt`）时记录 `pvc_resize` 失败事件，避免可恢复重试刷屏；
@@ -181,15 +181,15 @@
 
 1. **`GET /api/admin/ops/agentSandbox/overview`（扩展）**：
    - 新增必选字段 `recentEvents24hCount: number`（近 24 小时异常事件总数），供顶层「异常事件」Tab 角标展示；
-   - 默认 `useReadReplica: true` 调用 `countRecent`（直接命中 `fg_sandbox_evt_ct_id`）；`log` 库异常或不可用时服务层 fail-open 返回 `0`。
+   - 默认 `useReadReplica: true` 调用 `OpsEventRepoToken.countRecent({ domain: 'sandbox', since })`（直接命中 `fg_ops_evt_dom_ct_id`）；`log` 库异常或不可用时服务层 fail-open 返回 `0`。
 2. **`GET /api/admin/ops/agentSandbox/events`（新增）**：
-   - **有界时间范围**：必选 `range ∈ ['1h', '24h', '7d', '14d']`（默认 `'24h'`），转换为 `createdAt >= since`（天然屏蔽 TTL 60s 清理延迟残留，严禁无下界全表扫）；
-   - **筛选参数**：`level?`、`operation?`、`errorCategory?`、`teamId?`、`sandboxId?`、`keyword?`（`replaceRegChars` 转义、统一限长 `<= 200`，匹配 `sandboxId/sourceId/message` 及经精确登录用户名反查解析出的 `userId`）+ 标准分页参数；
-   - **读从库与并发聚合**：默认 `useReadReplica: true`，通过 `runMongoReadPair` 并发执行分页列表（`{ createdAt: -1, _id: -1 }`）与 `total` / `summaryByCategory`（禁止将列表文档塞进 `$facet` 防 16MB BSON 上限）；
-   - **分类汇总口径**：`summaryByCategory` 聚合应用**除 `errorCategory` 外的全部当前筛选条件**，供错误分类下拉框展示各分类实时计数且选中某分类时其余分类计数不归零；
+   - **有界时间范围**：必选 `range ∈ ['1h', '24h', '7d']`（对齐 7 天 TTL，默认 `'24h'`），转换为 `createdAt >= since`（天然屏蔽 TTL 60s 清理延迟残留，严禁无下界全表扫）；
+   - **筛选参数**：`level?`、`operation?`、`errorCategory?`（透传至 `findPage({ domain: 'sandbox', category, resourceId: sandboxId, ... })`）、`teamId?`、`sandboxId?`、`keyword?`（`replaceRegChars` 转义、统一限长 `<= 200`，匹配 `resourceId/sourceId/message` 及经精确登录用户名反查解析出的 `userId`）+ 标准分页参数；
+   - **读从库与并发聚合**：默认 `useReadReplica: true`，通过 `runMongoReadPair` 并发执行分页列表（`{ createdAt: -1, _id: -1 }`）与 `total` / `summaryByCategory`（禁止将列表文档塞进 `$facet` 防 16MB BSON 上限）；响应 `AgentSandboxOpsEventItemSchema` 保持平铺形态以兼容沙盒运维前端；
+   - **分类汇总口径**：`summaryByCategory` 聚合应用**除 `category` 外的全部当前筛选条件**，供错误分类下拉框展示各分类实时计数且选中某分类时其余分类计数不归零；
    - **安全回表**：新增专用 `enrichSandboxOpsEvents`，对可选的 `sourceType`/`sourceId`/`teamId`/`userId` 安全判空后批量补充 `sourceName`、`sourceDeleted`、`teamName`、`userName`。
 3. **`GET /api/admin/ops/agentSandbox/detail`（扩展兼容已回收实例）**：
-   - 并发查询 `agent_sandbox_instances_v3` 与 `agent_sandbox_events`（`findRecentBySandboxId`，默认近 20 条）；
+   - 并发查询 `agent_sandbox_instances_v3` 与 `ops_events`（`listRecentByResource({ domain: 'sandbox', resourceId: sandboxId, limit: 20 })`）；
    - 响应允许 `instance: AgentSandboxOpsInstanceItem | null`、`probes: ... | null`，并新增 `recentEvents: AgentSandboxOpsEventItem[]`；
    - 当首次建盒回滚物理删除占位记录（或实例已彻底删除）但仍存在历史异常事件时，正常返回 `200`（`instance: null, probes: null, recentEvents`），**仅两者皆空时返回 404**，彻底避免点 `sandboxId` 炸 404 红框。
 
@@ -239,9 +239,9 @@
 
 ### Stage 1：底层契约、回滚修复与文档手册（并行无冲突）
 - [x] **DAL 与全局契约**：
-  - 在 `packages/global/core/ai/sandbox/{constants,type}.ts` 新增 `SANDBOX_EVENT_RETENTION_DAYS` 及事件级别/操作/分类/时间范围枚举与 Schema；
-  - 在 `packages/dal/db/repos/sandboxEvent/` 实现 `agent_sandbox_events` 集合（`datasource: 'log'`、4 条 `fg_sandbox_evt_*` 索引、读写分离分页与分类聚合、`findRecentBySandboxId`），注册 `coreMongoCollections` 与 `package.json` `exports` 并补齐单测；
-  - 在 `packages/global/openapi/admin/ops/agentSandbox.ts` 扩展 `overview` / `detail` 并新增 `events` 契约与 path 注册。
+  - 在 `packages/global/common/opsEvent/{constants,type}.ts` 定义通用运维异常事件常量与枚举契约（`OPS_EVENT_RETENTION_DAYS = 7`、`OpsEventDomainValues = ['sandbox']`、`OpsEventTimeRangeValues = ['1h', '24h', '7d']`），并在 `packages/global/core/ai/sandbox/{constants,type}.ts` 同步对齐 `SANDBOX_EVENT_RETENTION_DAYS = 7` 及沙盒事件枚举与 Schema；
+  - 在 `packages/dal/db/repos/opsEvent/` 实现通用 `ops_events` 集合（`datasource: 'log'`、`schemaVersion: 1`、7 天 TTL、4 条 `fg_ops_evt_*` 索引、固定信封 + `z.discriminatedUnion('domain', ...)` `detail`、`OpsEventRepoToken`、`countRecent`/`findPage`/`listRecentByResource`），注册 `coreMongoCollections` 与 `package.json` `exports` 并补齐单测；
+  - 在 `packages/global/openapi/admin/ops/agentSandbox.ts` 扩展 `overview` / `detail` 并新增 `events` 契约与 path 注册（时间范围收敛至 `7d`）。
 - [x] **首次建盒失败回滚修复**：
   - 修改 `lifecycle/runner.ts`（`beforeDelete` + `deleteClaimed` 透传 `status`）、`lifecycle/service.ts`（首次建盒删空 PVC + 删占位返回 `null` + `signal` 透传）、`runtime/service.ts`（`if (current)` 收窄防 NPE）并补齐单测。
 - [x] **设计文档与告警手册**：

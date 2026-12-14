@@ -5,8 +5,8 @@
  * - 单实例管控动作严格复用既有 `withSandboxLease` 与生命周期状态机，冷归档统一走异步运行记录模型。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
-import type { SandboxEventDTO } from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
+import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
+import type { SandboxOpsEventDTO } from '@fastgpt/dal/db/repos/opsEvent/repo.type';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type {
   SandboxInstanceDTO,
@@ -131,10 +131,11 @@ export type RawSandboxOpsOverviewData = Omit<GetAgentSandboxOpsOverviewResponse,
 
 /** 将异常事件文档归一化为运维视图 DTO（不含跨集合反查名称），并对消息二次脱敏归一化。 */
 function formatRawSandboxOpsEvent(params: {
-  doc: SandboxEventDTO;
+  doc: SandboxOpsEventDTO;
   secrets: ReadonlyArray<string | undefined>;
 }): RawSandboxOpsEventItem {
   const { doc, secrets } = params;
+  const { detail } = doc;
   const sanitizedMessage = sanitizeSandboxError({
     error: doc.message,
     secrets,
@@ -147,21 +148,21 @@ function formatRawSandboxOpsEvent(params: {
     createdAt: doc.createdAt.toISOString(),
     level: doc.level,
     operation: doc.operation,
-    ...(doc.phase ? { phase: doc.phase } : {}),
-    ...(doc.previousStatus ? { previousStatus: doc.previousStatus } : {}),
-    errorCategory: doc.errorCategory,
-    ...(doc.upstreamStatus !== undefined ? { upstreamStatus: doc.upstreamStatus } : {}),
-    ...(doc.upstreamCode ? { upstreamCode: doc.upstreamCode } : {}),
+    ...(detail.phase ? { phase: detail.phase } : {}),
+    ...(detail.previousStatus ? { previousStatus: detail.previousStatus } : {}),
+    errorCategory: doc.category,
+    ...(detail.upstreamStatus !== undefined ? { upstreamStatus: detail.upstreamStatus } : {}),
+    ...(detail.upstreamCode ? { upstreamCode: detail.upstreamCode } : {}),
     message: sanitizedMessage,
-    ...(doc.sandboxId ? { sandboxId: doc.sandboxId } : {}),
-    ...(doc.instanceId ? { instanceId: doc.instanceId } : {}),
-    ...(doc.claimName ? { claimName: doc.claimName } : {}),
+    ...(doc.resourceId ? { sandboxId: doc.resourceId } : {}),
+    ...(detail.instanceId ? { instanceId: detail.instanceId } : {}),
+    ...(detail.claimName ? { claimName: detail.claimName } : {}),
     ...(doc.sourceType ? { sourceType: doc.sourceType } : {}),
     ...(doc.sourceId ? { sourceId: doc.sourceId } : {}),
     ...(doc.teamId ? { teamId: doc.teamId } : {}),
     ...(doc.userId ? { userId: doc.userId } : {}),
-    ...(doc.durationMs !== undefined ? { durationMs: doc.durationMs } : {}),
-    ...(doc.stages && Object.keys(doc.stages).length > 0 ? { stages: doc.stages } : {}),
+    ...(detail.durationMs !== undefined ? { durationMs: detail.durationMs } : {}),
+    ...(detail.stages && Object.keys(detail.stages).length > 0 ? { stages: detail.stages } : {}),
     ...(doc.traceId ? { traceId: doc.traceId } : {})
   };
 }
@@ -275,7 +276,8 @@ export async function getAgentSandboxOpsOverviewData(
     // 日志库波动或纯 OceanBase 无伴生 Mongo 时 fail-open 降级为 0，避免拖挂主概览接口。
     (async (): Promise<number> => {
       try {
-        return await injectRepo(SandboxEventRepoToken).countRecent({
+        return await injectRepo(OpsEventRepoToken).countRecent({
+          domain: 'sandbox',
           since: since24h
         });
       } catch (error) {
@@ -339,13 +341,14 @@ export async function listAgentSandboxOpsEventsData(params: {
   const since = new Date(now.getTime() - SANDBOX_EVENT_TIME_RANGE_MS_MAP[params.range]);
   const secrets = getAgentSandboxSecrets();
 
-  const page = await injectRepo(SandboxEventRepoToken).findOpsEventsPage({
+  const page = await injectRepo(OpsEventRepoToken).findPage({
+    domain: 'sandbox',
     since,
     level: params.level,
     operation: params.operation,
-    errorCategory: params.errorCategory,
+    category: params.errorCategory,
     teamId: params.teamId,
-    sandboxId: params.sandboxId,
+    resourceId: params.sandboxId,
     keyword: params.keyword,
     matchedUserIds: params.matchedUserIds,
     offset: params.offset,
@@ -618,10 +621,11 @@ export async function getAgentSandboxOpsInstanceDetailData(params: {
       sandboxId: params.sandboxId
     }),
     // 异常事件查询 fail-open，日志库波动或无伴生 Mongo 时不阻断存量实例探针与管控。
-    (async (): Promise<SandboxEventDTO[]> => {
+    (async (): Promise<SandboxOpsEventDTO[]> => {
       try {
-        return await injectRepo(SandboxEventRepoToken).findRecentBySandboxId({
-          sandboxId: params.sandboxId,
+        return await injectRepo(OpsEventRepoToken).listRecentByResource({
+          domain: 'sandbox',
+          resourceId: params.sandboxId,
           limit: OPS_DETAIL_RECENT_EVENTS_LIMIT
         });
       } catch (error) {

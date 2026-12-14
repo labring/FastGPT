@@ -1599,7 +1599,6 @@
   "ops_sandbox_event_range_1h": "최근 1시간",
   "ops_sandbox_event_range_24h": "최근 24시간",
   "ops_sandbox_event_range_7d": "최근 7일",
-  "ops_sandbox_event_range_14d": "최근 14일",
   "ops_sandbox_events_filter_operation": "작업",
   "ops_sandbox_events_filter_category": "오류 분류",
   "ops_sandbox_events_search_placeholder": "샌드박스 / 앱 ID / 사용자명 / 메시지 검색…",

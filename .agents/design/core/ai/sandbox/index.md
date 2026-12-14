@@ -5,7 +5,7 @@
 最后核对：2026-12-14
 
 > 本文档定义 AI Agent / WorkflowBuilder / Skill 编辑所使用的持久化 **Agent Sandbox** 完整架构、不变量、状态机与安全/运维契约；工作流「代码运行」节点使用的无状态 Code Sandbox（`projects/code-sandbox`）不在本文档范围内。
-> 集成测试环境与 6 个测试套件说明见 [Agent Sandbox 集成测试](./integration-testing.md)；Kubernetes 动态 PVC 在线扩容详见 [Agent Sandbox Kubernetes 动态 PVC 扩容设计方案](./k8s-dynamic-pvc-resize.md)；可观测性三信号、运维异常事件表（`agent_sandbox_events`，`datasource: 'log'` + 14 天 TTL）与首次建盒异步回滚设计见 [Agent Sandbox 可观测性与运维异常事件设计](./observability-and-ops-events.md)；SigNoz 与 K8s/OpenSandbox/Volume Manager 告警规则详见 [SigNoz Agent Sandbox 与基础设施告警手册](./signoz-sandbox-alerts.md)。
+> 集成测试环境与 6 个测试套件说明见 [Agent Sandbox 集成测试](./integration-testing.md)；Kubernetes 动态 PVC 在线扩容详见 [Agent Sandbox Kubernetes 动态 PVC 扩容设计方案](./k8s-dynamic-pvc-resize.md)；可观测性三信号、通用运维异常事件表（`ops_events`，`domain: 'sandbox'`、`datasource: 'log'` + 7 天 TTL）与首次建盒异步回滚设计见 [Agent Sandbox 可观测性与运维异常事件设计](./observability-and-ops-events.md)；SigNoz 与 K8s/OpenSandbox/Volume Manager 告警规则详见 [SigNoz Agent Sandbox 与基础设施告警手册](./signoz-sandbox-alerts.md)。
 
 ---
 
@@ -52,7 +52,7 @@ infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume
 
 - **外部调用边界**：生产业务仅引用 `interface/*` 或显式公开模块，禁止直接跨层读写 `infrastructure/instance/schema.ts` 或直接发 Provider 请求；Mongo 读写集中于 `infrastructure/instance/repository.ts`。
 - **运行客户端 vs 资源管理**：`SandboxClient` 仅服务运行态（可能触发新建或唤醒）；历史资源 `stop` / `archive` / `delete` / `keepalive` / `checkExist` 必须走 `resource` 或 `session` 服务，严禁隐式拉起 `archived` 实例。
-- **4.18.0 过渡兼容层已于 `>= 4.19.0` 彻底移除**：原 `legacy/` 过渡兼容层、`hasPendingLegacySandboxInstance` 运行时 `v2` 未迁移拦截门禁与 `4180/` 沙盒迁移任务均已随 `>= 4.19.0` 清理下线，运行期仅读写 `agent_sandbox_instances_v3`（与日志库 `agent_sandbox_events`）。
+- **4.18.0 过渡兼容层已于 `>= 4.19.0` 彻底移除**：原 `legacy/` 过渡兼容层、`hasPendingLegacySandboxInstance` 运行时 `v2` 未迁移拦截门禁与 `4180/` 沙盒迁移任务均已随 `>= 4.19.0` 清理下线，运行期仅读写 `agent_sandbox_instances_v3`（与日志库 `ops_events`）。
 
 ---
 
@@ -142,7 +142,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 - **索引清单**（`v3` 唯一通过 `defineIndex` 声明的 6 条索引；`v2` 仅保留原始句柄，不注册 Model 或索引同步，保证降级回 4.17.x 时旧集合索引不变）：
   - `{ provider: 1, sandboxId: 1 }`（unique）、`{ sourceType: 1, sourceId: 1, userId: 1 }`（unique）、`{ teamId: 1, status: 1 }`、`{ status: 1, lastActiveAt: 1 }`、`{ status: 1, 'operation.heartbeatAt': 1 }`、`{ 'storage.volumes.claimName': 1 }`（加速孤儿卷反向对账）。
-- **异常事件日志集合（`agent_sandbox_events`）**：独立部署于 `datasource: 'log'`，采用 14 天 `expireAt` TTL 与 4 条 `fg_sandbox_evt_*` 精简索引，仅非阻塞记录生命周期/运行态硬失败、准入拦截样本（60s 进程内极简去重）、运行态自愈、扩容失败与孤儿 GC 命中，支撑 `/admin/ops/agent-sandbox` 异常事件视图与已回收实例抽屉溯源，不污染 `v3` 主状态机表（详见 [可观测性与运维异常事件设计](./observability-and-ops-events.md)）。
+- **通用异常事件日志集合（`ops_events`，`domain: 'sandbox'`）**：独立部署于 `datasource: 'log'`，采用固定信封 + `z.discriminatedUnion('domain', ...)` 域明细 `detail`、7 天 `expireAt` TTL 与 4 条 `fg_ops_evt_*` 精简索引（经 `OpsEventRepoToken` 读写），仅非阻塞记录生命周期/运行态硬失败、准入拦截样本（60s 进程内极简去重）、运行态自愈、扩容失败与孤儿 GC 命中，支撑 `/admin/ops/agent-sandbox` 异常事件视图与已回收实例抽屉溯源，不污染 `v3` 主状态机表（详见 [可观测性与运维异常事件设计](./observability-and-ops-events.md)）。
 
 ### 4.2 Quota 与团队归属不变量
 
@@ -396,7 +396,7 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时实现**热路径统一 0
 | Skill 编辑态部署与内置 Skill | [`packages/service/core/ai/sandbox/application/skillEdit/`](../../../../../packages/service/core/ai/sandbox/application/skillEdit)、[`packages/service/core/ai/sandbox/application/runtime/skill/`](../../../../../packages/service/core/ai/sandbox/application/runtime/skill) |
 | 8 个沙盒内置工具执行 | [`packages/service/core/ai/sandbox/application/toolCall/`](../../../../../packages/service/core/ai/sandbox/application/toolCall) |
 | Mongo 实例仓储、OpenSandbox 1.3.0 与卷客户端 | [`packages/service/core/ai/sandbox/infrastructure/`](../../../../../packages/service/core/ai/sandbox/infrastructure) |
-| 可观测性三信号与异常事件 DAL | [`packages/service/core/ai/sandbox/observability/`](../../../../../packages/service/core/ai/sandbox/observability)、[`packages/dal/db/repos/sandboxEvent/`](../../../../../packages/dal/db/repos/sandboxEvent) |
+| 可观测性三信号与异常事件 DAL | [`packages/service/core/ai/sandbox/observability/`](../../../../../packages/service/core/ai/sandbox/observability)、[`packages/dal/db/repos/opsEvent/`](../../../../../packages/dal/db/repos/opsEvent) |
 | Sandbox S3 对象源 | [`packages/service/common/s3/sources/sandbox/index.ts`](../../../../../packages/service/common/s3/sources/sandbox/index.ts) |
 | Next.js API 路由与鉴权服务 | [`projects/app/src/pages/api/core/ai/sandbox/`](../../../../../projects/app/src/pages/api/core/ai/sandbox)、[`projects/app/src/service/core/sandbox/`](../../../../../projects/app/src/service/core/sandbox) |
 | 镜像与外部 Rust/Node 协同微服务 | [`pro/agent-sandbox/`](../../../../../pro/agent-sandbox)、[`pro/fastgpt-ide-agent/`](../../../../../pro/fastgpt-ide-agent)、[`pro/agent-sandbox-proxy/`](../../../../../pro/agent-sandbox-proxy)、[`pro/volume-manager/`](../../../../../pro/volume-manager) |

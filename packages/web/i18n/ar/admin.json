@@ -1599,7 +1599,6 @@
   "ops_sandbox_event_range_1h": "آخر ساعة",
   "ops_sandbox_event_range_24h": "آخر 24 ساعة",
   "ops_sandbox_event_range_7d": "آخر 7 أيام",
-  "ops_sandbox_event_range_14d": "آخر 14 يومًا",
   "ops_sandbox_events_filter_operation": "العملية",
   "ops_sandbox_events_filter_category": "فئة الخطأ",
   "ops_sandbox_events_search_placeholder": "ابحث بالبيئة المعزولة أو التطبيق أو اسم المستخدم أو الرسالة…",
