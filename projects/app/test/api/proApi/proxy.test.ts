@@ -5,7 +5,31 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // 这里需要真实的响应管线；全局 API/JSON mock 会隐藏代理被追加 JSON 的回归。
 vi.unmock('@fastgpt/service/common/http/entry');
 vi.unmock('@fastgpt/service/common/response');
-vi.unmock('@fastgpt/service/common/logger');
+const httpErrorLogCalls = vi.hoisted(() => [] as unknown[][]);
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: (...args: Parameters<typeof actual.getLogger>) => {
+      const realLogger = actual.getLogger(...args);
+      if (args[0] === actual.LogCategories.HTTP.ERROR) {
+        return new Proxy(realLogger, {
+          get(target, prop, receiver) {
+            if (prop === 'error') {
+              return (...errorArgs: unknown[]) => {
+                httpErrorLogCalls.push(errorArgs);
+                return target.error(...(errorArgs as Parameters<typeof target.error>));
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+      }
+      return realLogger;
+    }
+  };
+});
 vi.mock('@fastgpt/service/common/system/constants', () => ({
   FastGPTProUrl: 'https://admin.example.com/api'
 }));
@@ -105,6 +129,7 @@ describe('proApi response forwarding', () => {
     fetchUpstream.mockReset();
     jsonResponses.length = 0;
     handlerErrors.length = 0;
+    httpErrorLogCalls.length = 0;
     vi.stubGlobal('fetch', fetchUpstream);
   });
 
@@ -248,25 +273,75 @@ describe('proApi response forwarding', () => {
 
     await expect(sendRequest({ onChunk: fail })).rejects.toThrow('Response aborted');
 
+    await vi.waitFor(() =>
+      expect(httpErrorLogCalls).toContainEqual([
+        'API response stream failed',
+        expect.objectContaining({ error: expect.any(Error) })
+      ])
+    );
     expect(jsonResponses).toEqual([]);
     expect(handlerErrors).toEqual([]);
   });
 
-  it('cancels the upstream stream when the client disconnects', async () => {
+  it('cancels the upstream stream without logging a stream error when the client disconnects', async () => {
     const cancel = vi.fn();
+    let upstreamSignal: AbortSignal | undefined;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('partial'));
       },
       cancel
     });
-    fetchUpstream.mockResolvedValue(new Response(body));
+    fetchUpstream.mockImplementation(async (input) => {
+      if (input instanceof Request) upstreamSignal = input.signal;
+      return new Response(body);
+    });
 
     await expect(
       sendRequest({ onChunk: (response) => response.destroy(new Error('Client disconnected')) })
     ).rejects.toThrow();
 
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(upstreamSignal?.aborted).toBe(true);
+    expect(httpErrorLogCalls).toEqual([]);
+    expect(jsonResponses).toEqual([]);
+    expect(handlerErrors).toEqual([]);
+  });
+
+  it('aborts the upstream fetch without logging an error when the client disconnects before headers', async () => {
+    let upstreamSignal: AbortSignal | undefined;
+    let notifyUpstreamStarted: () => void = () => {};
+    const upstreamStarted = new Promise<void>((resolve) => {
+      notifyUpstreamStarted = resolve;
+    });
+
+    fetchUpstream.mockImplementation((input) => {
+      if (!(input instanceof Request)) throw new Error('Expected a Request');
+      upstreamSignal = input.signal;
+      notifyUpstreamStarted();
+      return new Promise<Response>((_, reject) => {
+        input.signal.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted', 'AbortError')),
+          { once: true }
+        );
+      });
+    });
+
+    const client = request({
+      host: '127.0.0.1',
+      port,
+      path: '/api/proApi/support/user/account/inform/countUnread',
+      method: 'GET'
+    });
+    client.on('error', () => undefined);
+    client.end();
+
+    await upstreamStarted;
+    client.destroy();
+
+    await vi.waitFor(() => expect(upstreamSignal?.aborted).toBe(true));
+    expect(httpErrorLogCalls).toEqual([]);
     expect(jsonResponses).toEqual([]);
     expect(handlerErrors).toEqual([]);
   });
