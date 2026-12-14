@@ -192,8 +192,6 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
   }
 
   const candidateHost = forwardedHostCandidate ?? parsedHost;
-  if (!candidateHost) return false;
-
   return independentFileEndpoints.some((endpoint) => hostMatchesEndpoint(candidateHost, endpoint));
 };
 

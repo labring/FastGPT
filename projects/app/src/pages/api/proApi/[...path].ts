@@ -26,6 +26,9 @@ const decodePathSegment = (segment?: string) => {
   }
 };
 
+const isCommonFileReadPath = (pathSegments: string[]) =>
+  pathSegments[0] === 'common' && pathSegments[1] === 'file' && pathSegments[2] === 'read';
+
 const enforceProFilePreviewHeaders = ({
   req,
   res,
@@ -43,9 +46,7 @@ const enforceProFilePreviewHeaders = ({
   const dispositionFilename = parseContentDispositionFilename(upstreamDisposition);
   // Pro common/file/read/[filename] 将 encodeURIComponent(filename) 直接写入普通 filename 参数，
   // 复用已解码的 URL 路径文件名可避免 getContentDisposition 生成 filename* 时二次编码。
-  const isCommonFileReadRoute =
-    pathSegments[0] === 'common' && pathSegments[1] === 'file' && pathSegments[2] === 'read';
-  const filename = isCommonFileReadRoute
+  const filename = isCommonFileReadPath(pathSegments)
     ? pathFilename || dispositionFilename || 'file'
     : dispositionFilename || pathFilename || 'file';
 
@@ -104,9 +105,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       }
     }
 
+    const pathSegments = Array.isArray(path) ? path : [];
     const isFileRoute =
-      (path[0] === 'system' && (path[1] === 'img' || path[1] === 'file')) ||
-      (path[0] === 'common' && path[1] === 'file' && path[2] === 'read');
+      (pathSegments[0] === 'system' && (pathSegments[1] === 'img' || pathSegments[1] === 'file')) ||
+      isCommonFileReadPath(pathSegments);
     const request = new Request(targetUrl, {
       // @ts-expect-error Node fetch RequestInit requires duplex for streamed bodies
       duplex: 'half',
