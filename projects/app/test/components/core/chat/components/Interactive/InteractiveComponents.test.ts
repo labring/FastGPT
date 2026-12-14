@@ -371,7 +371,10 @@ describe('FormInputComponent special-character field keys', () => {
 
     expect(onValid).not.toHaveBeenCalled();
     expect(onInvalid).toHaveBeenCalledTimes(1);
-    expect(Object.keys(onInvalid.mock.calls[0][0]).sort()).toEqual([passwordKey, selectKey].sort());
+    const invalidErrors = onInvalid.mock.calls[0][0] as Record<string, { ref?: { name?: string } }>;
+    expect(Object.keys(invalidErrors).sort()).toEqual([passwordKey, selectKey].sort());
+    expect(invalidErrors[selectKey]?.ref?.name).toBe(selectKey);
+    expect(invalidErrors[passwordKey]?.ref?.name).toBe(passwordKey);
     expect(testState.controls.get(selectKey)?.isInvalid).toBe(true);
     expect(testState.controls.get(passwordKey)?.isInvalid).toBe(true);
 
@@ -574,5 +577,167 @@ describe('FormInputComponent special-character field keys', () => {
     expect(testState.controls.get(plainKey)?.value).toBe('1');
     expect(testState.controls.get(quotedKey)?.value).toBe('1');
     expect(testState.controls.get(quotedKey)?.isDisabled).toBe(true);
+  });
+
+  it('isolates form state when RenderUserFormInteractive switches to a new interrupt card', async () => {
+    const submittedOldCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
+      type: 'userInput',
+      interruptId: 'int-old',
+      status: 'submitted',
+      params: {
+        description: '',
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.select,
+            key: 'first',
+            label: 'first',
+            required: true,
+            value: 'A',
+            list: [{ label: 'A', value: 'A' }]
+          }
+        ]
+      }
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(RenderUserFormInteractive, {
+          interactive: submittedOldCard,
+          isLastChild: true
+        })
+      );
+    });
+    expect(testState.controls.get('first')?.value).toBe('A');
+
+    // 同挂载点切换为无默认值的必填单选新卡（异名字段），未选时必须拦截提交，不得串入旧值 A。
+    const pendingNewCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
+      type: 'userInput',
+      interruptId: 'int-new',
+      status: 'pending',
+      params: {
+        description: '',
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.select,
+            key: 'second',
+            label: 'second',
+            required: true,
+            list: [
+              { label: 'A', value: 'A' },
+              { label: 'B', value: 'B' }
+            ]
+          }
+        ]
+      }
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(RenderUserFormInteractive, {
+          interactive: pendingNewCard,
+          isLastChild: true
+        })
+      );
+    });
+
+    expect(testState.controls.get('second')?.value).toBeUndefined();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button')?.click();
+    });
+    expect(testState.continueInteractive).not.toHaveBeenCalled();
+    expect(testState.controls.get('second')?.isInvalid).toBe(true);
+
+    // 主动选择有效值后应正常提交。
+    await act(async () => {
+      testState.controls.get('second')?.onChange?.('B');
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button')?.click();
+    });
+    expect(testState.continueInteractive).toHaveBeenCalledExactlyOnceWith({
+      interruptId: 'int-new',
+      text: JSON.stringify({ second: 'B' })
+    });
+
+    // 再切换到同名字段的第三张待填卡，仍须按 interruptId 隔离，不得继承上一张卡的 B。
+    testState.continueInteractive.mockClear();
+    const pendingSameKeyCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
+      type: 'userInput',
+      interruptId: 'int-same-key',
+      status: 'pending',
+      params: {
+        description: '',
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.select,
+            key: 'second',
+            label: 'second',
+            required: true,
+            list: [
+              { label: 'A', value: 'A' },
+              { label: 'B', value: 'B' }
+            ]
+          }
+        ]
+      }
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(RenderUserFormInteractive, {
+          interactive: pendingSameKeyCard,
+          isLastChild: true
+        })
+      );
+    });
+
+    expect(testState.controls.get('second')?.value).toBeUndefined();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button')?.click();
+    });
+    expect(testState.continueInteractive).not.toHaveBeenCalled();
+    expect(testState.controls.get('second')?.isInvalid).toBe(true);
+  });
+
+  it('does not leak values between different field keys when reusing FormInputComponent', async () => {
+    await renderForm({
+      inputForm: [
+        {
+          type: FlowNodeInputTypeEnum.select,
+          key: 'first',
+          label: 'first',
+          required: true,
+          list: [{ label: 'A', value: 'A' }]
+        }
+      ],
+      defaultValues: { first: 'A' },
+      isDisabled: true
+    });
+    expect(testState.controls.get('first')?.value).toBe('A');
+
+    await renderForm({
+      inputForm: [
+        {
+          type: FlowNodeInputTypeEnum.select,
+          key: 'second',
+          label: 'second',
+          required: true,
+          list: [{ label: 'A', value: 'A' }]
+        }
+      ],
+      defaultValues: { second: undefined },
+      isDisabled: false
+    });
+
+    expect(testState.controls.get('second')?.value).toBeUndefined();
+
+    const onValid = vi.fn();
+    await act(async () => {
+      await testState.submitState?.onSubmit(onValid)();
+    });
+    expect(onValid).not.toHaveBeenCalled();
+    expect(testState.controls.get('second')?.isInvalid).toBe(true);
   });
 });

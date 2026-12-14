@@ -101,6 +101,7 @@ const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive(
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
         <FormInputComponent
+          key={interactive.interruptId}
           interactiveParams={interactive.params}
           // 已提交、已过期或非最后一条消息均渲染为只读态，禁止重复提交。
           isDisabled={interactive.status !== 'pending' || !isLastChild}

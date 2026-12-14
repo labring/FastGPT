@@ -100,13 +100,19 @@ export const FormInputComponent = React.memo(function FormInputComponent({
   const { t } = useTranslation();
 
   // react-hook-form 会对非 /^\w*$/ 的字段名做路径解析（剥离 " ' | ] 并按 . [ , 拆分），
-  // 内部统一使用扁平安全的 field_${index} 键，仅在入参和提交边界与业务 input.key 互转。
+  // 内部按索引与业务键码点编码为纯 \w 唯一键，既规避路径解析也避免同实例换字段时异名字段共用键名。
   const fieldEntries = React.useMemo(
     () =>
-      inputForm.map((input, index) => ({
-        input,
-        fieldName: `field_${index}`
-      })),
+      inputForm.map((input, index) => {
+        const encodedKey = Array.from(
+          input.key,
+          (char) => char.codePointAt(0)?.toString(16) ?? '0'
+        ).join('_');
+        return {
+          input,
+          fieldName: `field_${index}_${encodedKey}`
+        };
+      }),
     [inputForm]
   );
 
@@ -178,7 +184,29 @@ export const FormInputComponent = React.memo(function FormInputComponent({
               const mappedErrors: FieldErrors<Record<string, any>> = Object.fromEntries(
                 fieldEntries
                   .filter(({ fieldName }) => Object.hasOwn(internalErrors, fieldName))
-                  .map(({ input, fieldName }) => [input.key, internalErrors[fieldName]])
+                  .map(({ input, fieldName }) => {
+                    const fieldError = internalErrors[fieldName];
+                    if (
+                      fieldError &&
+                      typeof fieldError === 'object' &&
+                      'ref' in fieldError &&
+                      fieldError.ref &&
+                      typeof fieldError.ref === 'object' &&
+                      !('nodeType' in fieldError.ref)
+                    ) {
+                      return [
+                        input.key,
+                        {
+                          ...fieldError,
+                          ref: {
+                            ...fieldError.ref,
+                            name: input.key
+                          }
+                        }
+                      ];
+                    }
+                    return [input.key, fieldError];
+                  })
               );
               return onInvalid(mappedErrors, event);
             }
