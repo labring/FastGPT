@@ -161,6 +161,7 @@
   "empty_tool_tips": "Soldan araç ekle",
   "enable_agent_sandbox": "Sanal makineyi etkinleştir",
   "execute_time": "Çalışma zamanı",
+  "export_agent_filter_sensitive_info_tip": "Filtreleme, sabit bilgi tabanı seçimlerini ve tanımlanabilen sabit kimlik bilgilerini kaldırır. Buna parola değişkenlerinin sabit varsayılan değerleri de dahildir. Araçlar, beceriler ve değişken referansları korunur.",
   "export_config_successful": "Yapılandırma kopyalandı, hassas bilgiler korunuyor. Yapılandırma bilgilerinin güvenliğine dikkat et",
   "export_configs": "Yapılandırmayı dışa aktar",
   "export_filtered_sensitive_config_successful": "Yapılandırma kopyalandı, bazı hassas bilgiler otomatik filtrelendi. Hâlâ hassas veri kalıp kalmadığını kontrol et",

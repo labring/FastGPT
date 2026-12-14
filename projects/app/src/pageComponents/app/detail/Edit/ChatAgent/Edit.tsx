@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import { Box, Flex } from '@chakra-ui/react';
+import React, { useState, useCallback } from 'react';
+import { Box } from '@chakra-ui/react';
 
 import ChatTest from './ChatTest';
 import AppCard from '../FormComponent/AppCard';
@@ -7,23 +7,25 @@ import EditForm from './EditForm';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { cardStyles } from '../../constants';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
-import { type SimpleAppSnapshotType } from '../FormComponent/useSnapshots';
 import { agentForm2AppWorkflow } from './utils';
+import { buildAgentExportWorkflow } from './export';
 import styles from '../FormComponent/styles.module.scss';
 import { useTranslation } from 'next-i18next';
 
 const Edit = ({
   appForm,
-  setAppForm,
-  setPast
+  setAppForm
 }: {
   appForm: AppFormEditFormType;
   setAppForm: React.Dispatch<React.SetStateAction<AppFormEditFormType>>;
-  setPast: (value: React.SetStateAction<SimpleAppSnapshotType[]>) => void;
 }) => {
   const { t } = useTranslation();
   const { isPc } = useSystem();
   const [renderEdit, setRenderEdit] = useState(true);
+  const getWorkflowData = useCallback(
+    (filterSensitiveInfo: boolean) => buildAgentExportWorkflow({ appForm, filterSensitiveInfo, t }),
+    [appForm, t]
+  );
 
   return (
     <Box
@@ -47,12 +49,7 @@ const Edit = ({
           flex={'1'}
         >
           <Box {...cardStyles} boxShadow={'2'}>
-            <AppCard
-              appForm={appForm}
-              setPast={setPast}
-              form2WorkflowFn={agentForm2AppWorkflow}
-              configToWorkflow={false}
-            />
+            <AppCard appForm={appForm} getWorkflowData={getWorkflowData} />
           </Box>
 
           <Box pb={4}>
