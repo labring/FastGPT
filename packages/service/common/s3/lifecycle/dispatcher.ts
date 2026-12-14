@@ -43,13 +43,13 @@ async function filterUnreferencedKeys(
 /**
  * 分发单条已到期的 S3 TTL Outbox 记录（本模块不引入 cron 调度器，供即时冲刷与定时清理共用）：
  * - Multipart 记录先 Abort 远端分片；
- * - minioKey / keys / prefixKey 统一投递 BullMQ 删除队列（单次投递成功后再按 _id 删除记录）；
+ * - minioKey / keys / prefixKey 统一投递 BullMQ 删除队列，由 Worker 处理成功后按 _id 删除登记；
  * - 任一步失败或 bucket 未就绪时保留记录，等待后续 Cron 重试。
  */
 export async function dispatchS3TtlRecord(
   file: S3TtlDomainDTO,
   getSiteAvatarKeys: () => Promise<Set<string> | undefined>
-): Promise<'cleaned' | 'skipped' | 'deferred'> {
+): Promise<'queued' | 'cleaned' | 'skipped' | 'deferred'> {
   const bucketName = file.bucketName;
   const bucket = global.s3BucketMap?.[bucketName];
   const hasMultipartMarker = file.multipart !== undefined;
@@ -127,26 +127,16 @@ export async function dispatchS3TtlRecord(
         });
         return 'skipped';
       }
-      await addS3DelJob({ bucketName, key: keysToDelete[0] });
+      await addS3DelJob({ bucketName, key: keysToDelete[0], ttlId: file._id });
     } else {
-      await addS3DelJob({ bucketName, keys: keysToDelete, dedupeId: file._id });
+      await addS3DelJob({ bucketName, keys: keysToDelete, ttlId: file._id });
     }
-    await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-    logger.info(isSingleKey ? 'Cleaned expired S3 file' : 'Cleaned expired S3 file batch', {
-      bucketName,
-      ...(isSingleKey ? { key: keysToDelete[0], multipart: false } : { count: keysToDelete.length })
-    });
-    return 'cleaned';
+    return 'queued';
   }
 
   if (file.prefixKey) {
-    await addS3DelJob({ bucketName, prefix: file.prefixKey });
-    await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-    logger.info('Cleaned expired S3 prefix', {
-      bucketName,
-      prefixKey: file.prefixKey
-    });
-    return 'cleaned';
+    await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
+    return 'queued';
   }
 
   throw new Error(`Invalid S3 TTL record without target: ${file._id}`);

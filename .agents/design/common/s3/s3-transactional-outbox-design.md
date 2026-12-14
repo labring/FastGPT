@@ -14,7 +14,8 @@
    - **目标（四选一互斥）**：`key`（单 `minioKey`）| `keys`（批量数组，DAL 自动按 500 分片）| `prefix`（单个作用域前缀，强制末尾 `/`）| `prefixes`（批量作用域前缀，DAL 去重并单次 `insertChunked` 写入）
    - **时机（二选一）**：
      - `delayMs > 0`：纯写延迟 TTL，等 Cron 到期回收（所有头像统一 60s，移除 24h 特例；Sandbox 旧代次 60s）。
-     - `delayMs === 0`：事务内写 `expiredTime = now`，拿到本次精确落库的 `records[]` 后，在 `tx.afterCommit`（无 `tx` 则当下）调用 `flushS3TtlRecords(records)` **仅针对当前记录**投递 `addS3DelJob` 并按 `_id` 删除（**零扫表、零查库、不抢 Cron 锁**）；投递失败或崩溃时记录留表，由 **10 分钟 Cron**（lock 9m）兜底。
+     - `delayMs === 0`：事务内写 `expiredTime = now`，拿到本次精确落库的 `records[]` 后，在 `tx.afterCommit`（无 `tx` 则当下）调用 `flushS3TtlRecords(records)` **仅针对当前记录**投递 `addS3DelJob`，无需扫表或抢 Cron 锁。
+   - **完成条件**：入队后保留登记。Worker 完成对象和派生文件清理，或确认头像仍被引用而无需删除，才按 `ttlId` 清除对应登记。投递失败、队列任务丢失、物理删除或 Mongo 确认失败时，**10 分钟 Cron** 仍能扫描到未结清的记录。Multipart 仍由调度器直接中止分片后清理登记。
 3. **单一出口**：
    - 唯一允许调用 `addS3DelJob` 的模块：`packages/service/common/s3/lifecycle/dispatcher.ts`（`flushS3TtlRecords` 仅限 `common/s3/utils.ts` 与底层基类/调度器调用，`dispatchS3TtlRecord` 仅限 `common/s3/lifecycle/cleanup.ts` 调用）。
    - 唯一允许业务期调用 S3 物理删除的模块：`packages/service/common/s3/queue/delete.ts`（BullMQ Worker）。
@@ -42,10 +43,11 @@ type S3TtlDomainDTO = {
 
 - **索引**：保留既有 `{ expiredTime: 1 }`、`fg_s3_ttls_expired_time_id`（`{ expiredTime: 1, _id: 1 }`）、`{ bucketName: 1, minioKey: 1 }`；`keys`/`prefixKey` 仅写不查，无需额外索引。
 - **并发去重与转正互斥**：
-  - `s3FileDeleteMQService.addJob` 为 `keys[]` 支持可选 `dedupeId`（传 `record._id`，生成 `jobId = s3-ttl-<id>`），使 `afterCommit` 与 Cron 并发命中时全部三类任务均可精准去重。
+  - 单文件、批量和前缀任务都以 `ttlId = record._id` 投递，`jobId = s3-ttl-<bucket>|<ttlId>`。同条登记重复投递复用在途任务，失败任务可重新激活。相同目标的不同登记独立结清。
   - 普通 `minioKey` 记录引入可选标记字段 `deleting?: boolean`（无需额外索引）：`dispatcher.ts` 投递 `addS3DelJob` 前先按 `_id` 原子执行 `claimForDeletion`（`$set: { deleting: true }`），而 `removeS3TTL`（`deleteByKey` / `deleteByKeys`）先按 `deleting: { $ne: true }` 删除可转正记录，再核查目标 key 是否存在 `deleting: true` 认领记录——命中则抛出 `S3TtlClaimedForDeletionError` 中止业务事务（覆盖聊天附件保存、知识库集合创建、沙盒归档转正等所有调用方），未命中且无记录则返回 `0` 保持永久文件幂等复用。转正先胜则 `claimForDeletion` 返回 `false` 跳过入队；回收先胜且即便随后 Redis 投递失败，记录仍保留并维持 `deleting: true` 供 Cron 幂等重试。
 - **滚动升级与回滚窗口兼容影响**：
   - 向前兼容：新版 `findExpired` 对单条解析异常记错跳过而不阻断整批，存量 `minioKey` 记录 100% 兼容。
+  - 新 Worker 兼容缺少 `ttlId` 的旧任务，只执行原有清理。旧 Worker 消费新任务后不会结清登记，新版可幂等重试。旧调度器仍可能在入队后清登记，全部副本升级后才具备完整补偿能力。无需改表或迁移。
   - 滚动升级 / 回滚窗口：
     - 新版写入的 `keys` / `prefixKey` 记录不含 `minioKey`，若集群滚动升级期间旧副本（或回滚至旧版本）的 Cron 扫到此类记录，旧版 `S3TtlDomainSchema`（要求 `minioKey` 必填）会触发 `parseRepoRows` Warn & Skip 并报错日志，不会破坏数据；相关删除意图会安全滞留在 `s3_ttls`，待新版副本接管 Cron 后自动消费完成（不承诺旧版本反向排空新版 `keys`/`prefixKey` 记录）。
     - 归档 `claimForDeletion` 互斥协议要求在 2 小时归档 Write-Ahead TTL 到期前完成滚动替换（常规滚动发布在数分钟内完成；若长周期灰度超过 2 小时，需先下线旧副本 Cron，确保到期归档由新版 Cron 统一按 `claimForDeletion` 认领）。
@@ -78,7 +80,7 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/dal/db/repos/s3Ttl/mongo/schema.ts`：`minioKey` 改为可选，新增 `keys: [String]`、`prefixKey: String`，保留存量索引。
 - `packages/dal/db/repos/s3Ttl/repo.type.ts`：三选一互斥 Schema、`prefixKey` 安全路径校验、`multipart` 仅配 `minioKey`；新增 `createBatchKeys`、`createPrefix`、`createPrefixes`。
 - `packages/dal/db/repos/s3Ttl/mongo/repo.ts`：实现 `createBatchKeys`（去重 + 500 分片 `insertChunked`）、`createPrefix`、`createPrefixes`（去重 + `insertChunked`）；扩展 `S3_TTL_PROJECTION` 与 `findExpired`。
-- `packages/dal/redis/bullmq/services/s3FileDelete.ts`：`S3MQJobData` 支持可选 `dedupeId`，为 `keys[]` 提供确定性 `jobId`。
+- `packages/dal/redis/bullmq/services/s3FileDelete.ts`：新任务必须携带 `ttlId`，作为去重和完成确认的依据。
 
 ### Phase 2 · 调度器与统一门面
 - `packages/service/common/s3/lifecycle/dispatcher.ts` & `packages/service/common/s3/lifecycle/cleanup.ts`：
@@ -114,7 +116,7 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 ## 4. 待办清单（TODO）
 
 - [x] 基于最新 `upstream/main` 创建新分支 `feat/s3-transactional-outbox`
-- [x] Phase 1：完成 `s3_ttls` DAL 扩展与 `s3FileDelete` 队列 `dedupeId` + DAL 单测
+- [x] Phase 1：完成 `s3_ttls` DAL 扩展与 `s3FileDelete` 队列 `ttlId` + DAL 单测
 - [x] Phase 2：完成 `dispatcher.ts` 统一分发 / `flushS3TtlRecords` / 10 分钟 Cron 与 `scheduleS3Deletion` 门面 + 单测
 - [x] Phase 3：迁移 Chat / Dataset / Skill 三个业务域，删除事务外队列直投与旧方法 + 回归测试
 - [x] Phase 4：迁移 Sandbox（归档 TTL + 旧代次延迟删 + 删除前缀进事务）、统一头像 60s 与 Temp 清理 + 回归测试

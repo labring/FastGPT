@@ -402,7 +402,7 @@ S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_
 | **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
 | **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`、沙盒旧归档） | 回滚后新对象自动过期、旧对象完好无损 |
 | **延迟删除（`delayMs > 0`）** | 无 | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 60_000, tx })` / `deleteAvatar` / `scheduleAvatarDeletion` 写入延迟 TTL（所有头像统一 60s） | 事务回滚则 TTL 写回滚，不误删线上文件；提交后到期由 Cron 清理 |
-| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片并带 `dedupeId`） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
+| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片，统一携带 `ttlId`，Worker 处理成功后清登记） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
 - **`uploadFileByBody` 的 `expiredTime: null` 适用条件**：`expiredTime` 默认写入 1h 临时 TTL；仅当对象天然归属父资源前缀统一清理、且不依赖独立业务事务转正时（例如 `invoke.ts` 产出的会话附件归属会话前缀随 Chat/App 删除统一清理），才允许显式传 `expiredTime: null` 跳过写 TTL。

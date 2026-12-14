@@ -113,18 +113,17 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(dispatchedJobs).toHaveLength(2);
     expect(dispatchedJobs[0].keys).toHaveLength(S3_TTL_BATCH_KEYS_CHUNK_SIZE);
     expect(dispatchedJobs[1].keys).toHaveLength(20);
-    expect(dispatchedJobs[0].dedupeId).toBeTruthy();
-    expect(dispatchedJobs[1].dedupeId).toBeTruthy();
-    expect(dispatchedJobs[0].dedupeId).not.toBe(dispatchedJobs[1].dedupeId);
+    expect(dispatchedJobs[0].ttlId).toBeTruthy();
+    expect(dispatchedJobs[1].ttlId).toBeTruthy();
+    expect(dispatchedJobs[0].ttlId).not.toBe(dispatchedJobs[1].ttlId);
 
-    // 未关联的历史过期记录仍保留在 s3_ttls 中，证明 afterCommit 未执行全表扫描。
-    const remainingDocs = await s3TtlCollection().find({}).toArray();
-    expect(remainingDocs).toHaveLength(1);
-    expect(String(remainingDocs[0]._id)).toBe(unrelatedDoc._id);
-
+    expect(await s3TtlCollection().countDocuments({})).toBe(3);
     for (const job of dispatchedJobs) {
       await executeS3DeleteJob(job);
     }
+    const remainingDocs = await s3TtlCollection().find({}).toArray();
+    expect(remainingDocs).toHaveLength(1);
+    expect(String(remainingDocs[0]._id)).toBe(unrelatedDoc._id);
 
     for (const key of keys) {
       expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
@@ -221,12 +220,13 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await clearExpiredMinioFiles();
 
     expect(recoveredJobs).toHaveLength(2);
-    expect(await s3TtlCollection().countDocuments({})).toBe(0);
+    expect(await s3TtlCollection().countDocuments({})).toBe(2);
 
     for (const job of recoveredJobs) {
       await executeS3DeleteJob(job);
     }
 
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
     expect(await storage.checkObjectExists({ key: prefixObj1 })).toMatchObject({ exists: false });
     expect(await storage.checkObjectExists({ key: prefixObj2 })).toMatchObject({ exists: false });
     expect(await storage.checkObjectExists({ key: batchObj })).toMatchObject({ exists: false });
@@ -286,7 +286,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     await clearExpiredMinioFiles();
-    expect(dispatchedJobs).toEqual([{ bucketName: privateBucketName, key: rolledBackKey }]);
+    expect(dispatchedJobs).toEqual([
+      { bucketName: privateBucketName, key: rolledBackKey, ttlId: expect.any(String) }
+    ]);
 
     for (const job of dispatchedJobs) {
       await executeS3DeleteJob(job);
@@ -300,7 +302,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(await s3TtlCollection().countDocuments({})).toBe(0);
   });
 
-  it('produces identical dedupeId across concurrent afterCommit flush and Cron fallback for batch keys', async () => {
+  it('produces identical ttlId across concurrent afterCommit flush and Cron fallback for batch keys', async () => {
     const batchKeys = ['dataset/ds-race/a.txt', 'dataset/ds-race/b.txt'];
     for (const key of batchKeys) {
       await storage.uploadObject({ key, body: Buffer.from('race') });
@@ -314,19 +316,17 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
 
     const dispatched: S3MQJobData[] = [];
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
-      // 模拟并发投递时双方都尚未删掉 s3_ttls 记录
-      await new Promise((resolve) => setTimeout(resolve, 10));
       dispatched.push(data);
     });
 
     await Promise.all([flushS3TtlRecords(created), clearExpiredMinioFiles()]);
 
-    expect(dispatched.length).toBeGreaterThanOrEqual(1);
+    expect(dispatched).toHaveLength(2);
     for (const job of dispatched) {
       expect(job).toEqual({
         bucketName: privateBucketName,
         keys: batchKeys,
-        dedupeId: created[0]._id
+        ttlId: created[0]._id
       });
       await executeS3DeleteJob(job);
     }
@@ -359,7 +359,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       },
       { dialect: 'mongo' }
     );
-    expect(queuedOldJobs).toEqual([{ bucketName: privateBucketName, key: oldArchiveKey }]);
+    expect(queuedOldJobs).toEqual([
+      { bucketName: privateBucketName, key: oldArchiveKey, ttlId: expect.any(String) }
+    ]);
 
     // 2. 同一来源和用户以相同 sandboxId 重建沙盒并完成新代次归档。
     await storage.uploadObject({ key: newArchiveKey, body: Buffer.from('new-archive-data') });
@@ -423,7 +425,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     await clearExpiredMinioFiles();
-    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: orphanKey }]);
+    expect(dispatched).toEqual([
+      { bucketName: privateBucketName, key: orphanKey, ttlId: expect.any(String) }
+    ]);
     for (const job of dispatched) {
       await executeS3DeleteJob(job);
     }
@@ -515,8 +519,34 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await scheduleS3Deletion({ bucketName: 'private', key: tempKey, delayMs: 0 });
 
     // 复用既有 TTL 原地到期并冲刷，绝不残留第二条 1h TTL 导致重复派发。
-    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: tempKey }]);
+    expect(dispatched).toEqual([
+      { bucketName: privateBucketName, key: tempKey, ttlId: expect.any(String) }
+    ]);
+    expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(1);
+    await executeS3DeleteJob(dispatched[0]);
     expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(0);
+  });
+
+  it('retries a failed Mongo acknowledgement after S3 deletion and only clears its own record', async () => {
+    const key = 'dataset/ack/file.txt';
+    await storage.uploadObject({ key, body: Buffer.from('old') });
+    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
+    await scheduleS3Deletion({ bucketName: 'private', key, delayMs: 0 });
+    const [job] = enqueue.mock.calls[0];
+    const deleteOne = vi
+      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
+      .mockRejectedValueOnce(new Error('ack unavailable'));
+
+    await expect(executeS3DeleteJob(job)).rejects.toThrow('ack unavailable');
+    expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(1);
+    deleteOne.mockRestore();
+
+    // 旧任务缺少登记 ID，不能按 key 清除同名登记。
+    await executeS3DeleteJob({ bucketName: privateBucketName, key });
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(1);
+    await executeS3DeleteJob(job);
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(0);
   });
 
   it('preserves longer existing upload TTL via $max, flushes batch prefixes cleanly, and skips referenced site avatar on 0s public flush', async () => {
@@ -553,9 +583,10 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       { dialect: 'mongo' }
     );
     expect(dispatched).toEqual([
-      { bucketName: privateBucketName, prefix: 'dataset/ds-p1/' },
-      { bucketName: privateBucketName, prefix: 'dataset/ds-p2/' }
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p1/', ttlId: expect.any(String) },
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p2/', ttlId: expect.any(String) }
     ]);
+    for (const job of dispatched) await executeS3DeleteJob(job);
     expect(await s3TtlCollection().countDocuments({ prefixKey: { $exists: true } })).toBe(0);
 
     // 3. public 桶被站点配置引用的头像经 0s 即时冲刷时必须跳过投递并清除 TTL。
@@ -593,8 +624,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
   it('enforces atomic mutual exclusion between archive TTL promotion and Cron cleanup under deterministic interleavings', async () => {
     const repo = injectRepo(S3TtlRepoToken);
 
-    // 交错 1：Cron 先原子认领回收权并投递删除任务，但在 deleteById 前触发归档转正事务。
-    // 预期：removeS3TTL 返回 deletedCount === 0，转正事务中止（源 PVC 保留），随后删除 Worker 清理该过期归档。
+    // 入队返回后至物理删除前，单文件仍持有回收标记，不能被业务转正。
     const claimedFirstKey = buildSandboxArchiveObjectKey('sb-race-claim', 'gen-claim-1');
     await bucket.uploadFileByBody({
       key: claimedFirstKey,
@@ -604,35 +634,23 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     const dispatchedClaimed: S3MQJobData[] = [];
-    let promoteOutcomeWhenClaimed: 'not-run' | 'committed' | 'aborted' = 'not-run';
     const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
       dispatchedClaimed.push(data);
-      // 在已入队、尚未 deleteById 的窗口内插入真实事务转正尝试。
-      try {
-        await runInTransaction(
-          async (tx) => {
-            const promoted = await removeS3TTL({
-              key: claimedFirstKey,
-              bucketName: 'private',
-              tx
-            });
-            if ((promoted?.deletedCount ?? 0) < 1) {
-              throw new Error('promotion rejected because TTL already claimed');
-            }
-          },
-          { dialect: 'mongo' }
-        );
-        promoteOutcomeWhenClaimed = 'committed';
-      } catch {
-        promoteOutcomeWhenClaimed = 'aborted';
-      }
     });
-
     await clearExpiredMinioFiles();
     addJobSpy.mockRestore();
 
-    expect(promoteOutcomeWhenClaimed).toBe('aborted');
-    expect(dispatchedClaimed).toEqual([{ bucketName: privateBucketName, key: claimedFirstKey }]);
+    await expect(
+      runInTransaction(
+        async (tx) => removeS3TTL({ key: claimedFirstKey, bucketName: 'private', tx }),
+        {
+          dialect: 'mongo'
+        }
+      )
+    ).rejects.toThrow(S3TtlClaimedForDeletionError);
+    expect(dispatchedClaimed).toEqual([
+      { bucketName: privateBucketName, key: claimedFirstKey, ttlId: expect.any(String) }
+    ]);
     for (const job of dispatchedClaimed) {
       await executeS3DeleteJob(job);
     }
@@ -672,7 +690,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await clearExpiredMinioFiles();
     retrySpy.mockRestore();
 
-    expect(retryDispatched).toEqual([{ bucketName: privateBucketName, key: retryKey }]);
+    expect(retryDispatched).toEqual([
+      { bucketName: privateBucketName, key: retryKey, ttlId: expect.any(String) }
+    ]);
     for (const job of retryDispatched) {
       await executeS3DeleteJob(job);
     }
@@ -787,7 +807,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
         });
       await clearExpiredMinioFiles();
       recoverSpy.mockRestore();
-      expect(recoveredJobs).toEqual([{ bucketName: privateBucketName, key: claimedKey }]);
+      expect(recoveredJobs).toEqual([
+        { bucketName: privateBucketName, key: claimedKey, ttlId: expect.any(String) }
+      ]);
       for (const job of recoveredJobs) {
         await executeS3DeleteJob(job);
       }

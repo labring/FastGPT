@@ -177,78 +177,29 @@ describe('BullMQ business services', () => {
     });
   });
 
-  it('uses bucket-qualified encoded job IDs for S3 object and prefix deletions', async () => {
+  it('deduplicates S3 deletes by bucket and TTL record, including independent jobs for the same prefix', async () => {
     const queue = {
       add: vi.fn().mockResolvedValue({ id: 'job-3' }),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const binding = createBinding({ queue });
-    const service = new S3FileDeleteMQService(binding);
+    const service = new S3FileDeleteMQService(createBinding({ queue }));
+    const jobs = [
+      { bucketName: 'bucket-a', key: 'folder/a:b.txt', ttlId: '1' },
+      { bucketName: 'bucket-a', keys: ['k1', 'k2'], ttlId: '2' },
+      { bucketName: 'bucket-a', prefix: 'folder/a:b/', ttlId: '3' },
+      { bucketName: 'bucket-a', prefix: 'folder/a:b/', ttlId: '4' }
+    ];
 
-    await service.addJob({ bucketName: 'bucket-a', key: 'folder/a:b.txt' });
-    await service.addJob({ bucketName: 'bucket-b', key: 'folder/a:b.txt' });
-    await service.addJob({ bucketName: 'bucket-a', prefix: 'folder/a:b/' });
-    await service.addJob({ bucketName: 'a-b', key: 'c' });
-    await service.addJob({ bucketName: 'a', key: 'b-c' });
-
-    expect(queue.add).toHaveBeenNthCalledWith(
-      1,
-      'delete-s3-files',
-      { bucketName: 'bucket-a', key: 'folder/a:b.txt' },
-      expect.objectContaining({ jobId: 's3-key-bucket-a|folder%2Fa%3Ab.txt' })
-    );
-    expect(queue.add).toHaveBeenNthCalledWith(
-      2,
-      'delete-s3-files',
-      { bucketName: 'bucket-b', key: 'folder/a:b.txt' },
-      expect.objectContaining({ jobId: 's3-key-bucket-b|folder%2Fa%3Ab.txt' })
-    );
-    expect(queue.add).toHaveBeenNthCalledWith(
-      3,
-      'delete-s3-files',
-      { bucketName: 'bucket-a', prefix: 'folder/a:b/' },
-      expect.objectContaining({ jobId: 's3-prefix-bucket-a|folder%2Fa%3Ab%2F' })
-    );
-    expect(queue.add).toHaveBeenNthCalledWith(
-      4,
-      'delete-s3-files',
-      { bucketName: 'a-b', key: 'c' },
-      expect.objectContaining({ jobId: 's3-key-a-b|c' })
-    );
-    expect(queue.add).toHaveBeenNthCalledWith(
-      5,
-      'delete-s3-files',
-      { bucketName: 'a', key: 'b-c' },
-      expect.objectContaining({ jobId: 's3-key-a|b-c' })
-    );
-
-    await service.addJob({
-      bucketName: 'bucket-a',
-      keys: ['k1', 'k2'],
-      dedupeId: '65f000000000000000000001'
-    });
-    await service.addJob({
-      bucketName: 'bucket-a',
-      keys: ['k3']
-    });
-    expect(queue.add).toHaveBeenNthCalledWith(
-      6,
-      'delete-s3-files',
-      {
-        bucketName: 'bucket-a',
-        keys: ['k1', 'k2'],
-        dedupeId: '65f000000000000000000001'
-      },
-      expect.objectContaining({ jobId: 's3-ttl-bucket-a|65f000000000000000000001' })
-    );
-    expect(queue.add).toHaveBeenNthCalledWith(
-      7,
-      'delete-s3-files',
-      {
-        bucketName: 'bucket-a',
-        keys: ['k3']
-      },
-      expect.not.objectContaining({ jobId: expect.any(String) })
-    );
+    for (const job of jobs) {
+      await service.addJob(job);
+      expect(queue.add).toHaveBeenLastCalledWith(
+        'delete-s3-files',
+        job,
+        expect.objectContaining({ jobId: `s3-ttl-bucket-a|${job.ttlId}` })
+      );
+    }
+    queue.getJob.mockResolvedValue({ getState: async () => 'active' });
+    await service.addJob(jobs[0]);
+    expect(queue.add).toHaveBeenCalledTimes(jobs.length);
   });
 });
