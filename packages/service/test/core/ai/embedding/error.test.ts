@@ -26,21 +26,25 @@ const makeApiError = ({
   status,
   message,
   code,
-  type
+  type,
+  param
 }: {
   status?: number;
   message: string;
   code?: string;
   type?: string;
+  param?: string;
 }) =>
   Object.assign(new Error(status !== undefined ? `${status} ${message}` : message), {
     status,
     code,
     type,
+    ...(param !== undefined ? { param } : {}),
     error: {
       message,
       ...(code !== undefined ? { code } : {}),
-      ...(type !== undefined ? { type } : {})
+      ...(type !== undefined ? { type } : {}),
+      ...(param !== undefined ? { param } : {})
     }
   });
 
@@ -148,7 +152,8 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       'rate_limit',
       'unauthorized',
       'insufficient_quota',
-      'failed to download image: 500'
+      'failed to download image: 500',
+      'Error while downloading: https://example.com/a.png, status code: 403'
     ])(
       'keeps HTTP 400 invalid_request_error non-retryable when parameter value echoes %s',
       (echoedValue) => {
@@ -230,11 +235,21 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
     it.each([
       "Failed to download images: 404, message='Not Found', url='https://example.com/500/a.png'",
       "Failed to download images: 401, message='Unauthorized', url='https://example.com/a.png'",
-      "Failed to download images: 403, message='Forbidden', url='https://example.com/a.png'"
+      "Failed to download images: 403, message='Forbidden', url='https://example.com/a.png'",
+      'Error while downloading: https://www.maptive.com/wp-content/uploads/2016/03/Screen-Shot-2016-02-29-at-11.32.42-PM-1024x483.png, status code: 403 Request id: 021796971949368014068356f17e9165d8c1063ce78244a13218b',
+      'Error while downloading: https://example.com/500/img.png, status code: 403 Request id: req-500-abc',
+      'Error while downloading https://example.com/missing.png, status code: 404',
+      '下载图片失败: 403 Forbidden'
     ])(
       'classifies permanent image download error (%s) as non-retryable imageDownloadFailed',
       (message) => {
-        const raw = makeApiError({ status: 400, code: 'BadRequest', message });
+        const raw = makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          param: 'image_url',
+          message
+        });
 
         const classified = classifyModelUpstreamError(raw);
         expect(classified).toMatchObject({
@@ -242,12 +257,108 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
           retryable: false,
           errorCode: ModelErrEnum.imageDownloadFailed
         });
+        expect(isFixedUpstreamModelError(classified)).toBe(true);
 
         const normalized = normalizeEmbeddingError(raw);
         expect(isNonRetryableModelError(normalized)).toBe(true);
         expect(getErrText(normalized)).toBe('common:code_error.model_error.image_download_failed');
       }
     );
+
+    it.each([
+      {
+        name: 'Volcengine download 500 error',
+        error: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          param: 'image_url',
+          message:
+            'Error while downloading: https://example.com/403/img.png, status code: 500 Request id: req-403-xyz'
+        })
+      },
+      {
+        name: 'Volcengine download 408 timeout status',
+        error: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          param: 'image_url',
+          message: 'Error while downloading: https://example.com/img.png, status code: 408'
+        })
+      },
+      {
+        name: 'OpenAI Timeout while downloading URL',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_image_url',
+          type: 'invalid_request_error',
+          message: 'Timeout while downloading https://example.com/img.png.'
+        })
+      },
+      {
+        name: 'OpenAI Error while downloading URL without status code',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_image_url',
+          type: 'invalid_request_error',
+          message: 'Error while downloading https://example.com/img.png.'
+        })
+      },
+      {
+        name: 'DashScope media resource download timeout',
+        error: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'invalid_request_error',
+          message:
+            '<400> InternalError.Algo.InvalidParameter: Download the media resource timed out'
+        })
+      },
+      {
+        name: 'Chinese image download timeout',
+        error: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          message: '图片下载超时'
+        })
+      }
+    ])('classifies transient $name as retryable imageDownloadFailed', ({ error }) => {
+      const classified = classifyModelUpstreamError(error);
+      expect(classified).toMatchObject({
+        category: 'imageDownloadFailed',
+        retryable: true,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      });
+      expect(isFixedUpstreamModelError(classified)).toBe(false);
+    });
+
+    it('classifies image_url param download error without explicit URL and invalid_image_url code', () => {
+      const redactedParamError = makeApiError({
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'BadRequest',
+        param: 'image_url',
+        message: 'Error while downloading: [redacted], status code: 403'
+      });
+      expect(classifyModelUpstreamError(redactedParamError)).toMatchObject({
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      });
+
+      const invalidImageUrlCodeError = makeApiError({
+        status: 400,
+        code: 'invalid_image_url',
+        type: 'invalid_request_error',
+        message: 'Invalid image URL'
+      });
+      expect(classifyModelUpstreamError(invalidImageUrlCodeError)).toMatchObject({
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      });
+    });
 
     it('recognizes aborted requests without wrapping them', () => {
       const sdkAbort = new OpenAI.APIUserAbortError();

@@ -1,10 +1,12 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
 import { jsonRes } from '../response';
 import type { NodeApiRequest, NodeApiResponse } from '../../types/http';
 import { getLogger, LogCategories, withContext } from '../logger';
 import { setSpanError, withActiveSpan } from '../tracing';
 import { ZodError } from 'zod';
-import { randomUUID } from 'crypto';
+import { randomUUID, timingSafeEqual } from 'crypto';
+import { serviceEnv } from '../../env';
 import { getClientIpFromRequest } from '../security/clientIp';
 import { getZodParseErrorInputSource } from '../zod/requestParseError';
 import { withHttpRequestProfile } from './requestProfile';
@@ -40,6 +42,21 @@ function parseHeaderNumber(value: string | string[] | undefined) {
 
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * 校验请求是否携带与当前实例 `PRO_TOKEN` 匹配的服务间凭证，
+ * 仅对已鉴权的内部 Pro RPC 响应开放内部错误重试标记头，避免泄漏到公开 API。
+ */
+function isAuthenticatedInternalProRequest(headers: NodeApiRequest['headers']): boolean {
+  const configuredToken = serviceEnv.PRO_TOKEN;
+  if (!configuredToken) return false;
+  const rawHeader = headers[FASTGPT_PRO_TOKEN_HEADER];
+  const token = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (typeof token !== 'string' || token.length === 0) return false;
+  const expectedBuf = Buffer.from(configuredToken, 'utf8');
+  const actualBuf = Buffer.from(token, 'utf8');
+  return expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf);
 }
 
 function getRequestRoute(url: string) {
@@ -238,7 +255,8 @@ export const createApiEntry = <
                 const response = jsonRes(res, {
                   code: 500,
                   error,
-                  url: logUrl
+                  url: logUrl,
+                  includeRetryableHeader: isAuthenticatedInternalProRequest(req.headers)
                 });
                 span.setAttribute('http.response.status_code', res.statusCode);
                 if (res.statusCode >= 500) {
