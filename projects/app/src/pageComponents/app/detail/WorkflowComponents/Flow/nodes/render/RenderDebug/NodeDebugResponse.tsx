@@ -42,6 +42,7 @@ const RenderUserFormInteractive = function RenderFormInput({
   return (
     <Box className="nodrag" px={4} py={4} bg="white" borderRadius="md">
       <FormInputComponent
+        key={interactive.interruptId}
         defaultValues={defaultValues}
         interactiveParams={interactive.params}
         isDisabled={interactive.status !== 'pending'}
