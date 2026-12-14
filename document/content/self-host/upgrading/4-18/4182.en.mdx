@@ -1,0 +1,16 @@
+---
+title: V4.18.2
+description: FastGPT V4.18.2 release notes fixing follow-up chat failures caused by expired self-issued signed download short links and Agent historical media snapshots.
+upgradeTags:
+  - In dev
+---
+
+## Upgrade guide
+
+### Configuration
+
+This update requires no new environment variables or app upgrade scripts.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where follow-up turns kept failing with upstream model `403` / `400 fetch object failed` errors after self-issued signed download short links expired—either when external API calls to `/api/v1/chat/completions` or `/api/v2/chat/completions` omitted `key`, or when Agent / ToolCall replayed historical message snapshots (`AI.inputContext`): inbound normalization now binds persistent S3 `key` values for verified same-chat private short links, Workflow and history hydration now preserve and re-sign media URLs in `AI.inputContext` by `key`, and outbound LLM message preparation locally drops expired self-issued signed download short links to unblock existing stuck conversations.

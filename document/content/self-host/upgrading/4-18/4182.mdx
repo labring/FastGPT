@@ -1,0 +1,16 @@
+---
+title: V4.18.2
+description: FastGPT V4.18.2 更新说明，修复对话接口传入本实例签名下载短链及 Agent 历史媒体快照过期后多轮追问失败的问题。
+upgradeTags:
+  - 开发中
+---
+
+## 升级指南
+
+### 配置说明
+
+本次更新无需新增环境变量或执行应用升级脚本。
+
+## 🐛 修复
+
+1. 修复外部 API 调用 `/api/v1/chat/completions`、`/api/v2/chat/completions` 传入未携带 `key` 的本实例签名下载短链，或 Agent / ToolCall 回放历史消息快照（`AI.inputContext`）时，短链过期后触发上游模型 `403` / `400 fetch object failed` 导致后续多轮追问持续失败的问题：入站对归属当前会话私有路径的本实例签名短链自动补齐持久 `key`，工作流与历史读取链路同步保留并按 `key` 续签 `AI.inputContext` 中的媒体链接，同时在模型出站前纯本地过滤已过期的本实例签名下载短链以解锁存量死锁会话。
