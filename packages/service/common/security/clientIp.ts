@@ -8,7 +8,7 @@ const logger = getLogger(LogCategories.SYSTEM);
 
 type IPAddress = ipaddr.IPv4 | ipaddr.IPv6;
 
-type RequestWithClientIp = {
+export type RequestWithClientIp = {
   headers?: IncomingHttpHeaders;
   socket?: {
     remoteAddress?: string | null;
@@ -30,10 +30,14 @@ let cachedTrustProxyFn: TrustProxyFn = proxyaddr.compile([]);
 let warnedInvalidTrustedProxyIpEnv: string | undefined;
 
 // 不区分大小写读取 header 值；数组类型(如 set-cookie 风格)合并为逗号分隔字符串。
-const getHeaderValue = (headers: IncomingHttpHeaders | undefined, key: string) => {
+export const getHeaderValue = (headers: IncomingHttpHeaders | undefined, key: string) => {
+  const normalizedKey = key.toLowerCase();
   const value =
+    headers?.[normalizedKey] ??
     headers?.[key] ??
-    Object.entries(headers ?? {}).find(([headerKey]) => headerKey.toLowerCase() === key)?.[1];
+    Object.entries(headers ?? {}).find(
+      ([headerKey]) => headerKey.toLowerCase() === normalizedKey
+    )?.[1];
   if (Array.isArray(value)) return value.join(',');
   return value;
 };
@@ -156,6 +160,14 @@ export const isTrustedProxyIp = (rawIp?: string | null) => {
   if (!ip) return false;
 
   return getTrustProxyFn()(ip, 0);
+};
+
+// 对外:判断当前请求连接对端是否属于已开启校验的受信代理,避免各业务自行解析 socket/connection。
+export const isRequestFromTrustedProxy = (req: RequestWithClientIp) => {
+  if (!serviceEnv.TRUSTED_PROXY_ENABLE) return false;
+  const remoteIp = getRemoteIp(req);
+  if (!remoteIp) return false;
+  return getTrustProxyFn()(remoteIp, 0);
 };
 
 // 取 TCP 连接对端地址(socket / 旧版 connection 兜底),作为最可信的回退来源。

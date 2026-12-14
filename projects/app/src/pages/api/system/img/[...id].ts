@@ -8,10 +8,8 @@ import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { encodeS3ObjectKey } from '@fastgpt/service/common/s3/keySanitizer';
 import { getStorageDownloadUrlMode } from '@fastgpt/service/common/s3/config/constants';
 import { handleS3ProxyDownload, handleS3ProxyRouteError } from '@/service/common/s3/proxy';
-import {
-  getFilePreviewSecurityHeaders,
-  isActiveFilePreview
-} from '@fastgpt/service/common/s3/preview';
+import { getContentDisposition } from '@fastgpt/global/common/file/tools';
+import { isActiveFilePreview, resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 
 // get the models available to the system
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -24,10 +22,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     if (Types.ObjectId.isValid(keys)) {
       const { binary, mime } = await readMongoImg({ id: joined });
+      const fallbackFilename = path.basename(joined) || 'image';
+      const { isActive, disposition, securityHeaders } = resolveFilePreviewHeaders({
+        req,
+        contentType: mime,
+        filename: fallbackFilename
+      });
       res.setHeader('Content-Type', mime);
-      for (const [name, value] of Object.entries(
-        getFilePreviewSecurityHeaders({ contentType: mime, filename: joined })
-      )) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (isActive && disposition === 'attachment') {
+        res.setHeader(
+          'Content-Disposition',
+          getContentDisposition({ filename: fallbackFilename, type: 'attachment' })
+        );
+      }
+      for (const [name, value] of Object.entries(securityHeaders)) {
         res.setHeader(name, value);
       }
       res.send(binary);
@@ -48,8 +57,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       const metadata = await avatarSource.getFileMetadata(resolvedKey);
       if (
         metadata?.contentType &&
-        !isActiveFilePreview(metadata) &&
-        !isActiveFilePreview({ filename: joined })
+        !isActiveFilePreview({
+          contentType: metadata.contentType,
+          filenames: [metadata.filename, joined]
+        })
       ) {
         res.redirect(301, avatarSource.createPublicUrl(resolvedKey));
         return;

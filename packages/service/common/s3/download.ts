@@ -8,16 +8,41 @@ import { DEFAULT_CONTENT_TYPE, ensureTextContentTypeCharset } from './utils/mime
 import { isFileNotFoundError } from './utils/assert';
 import { decodeMultipartFilename, decodeS3Filename } from './filename';
 
+export type S3DownloadPreviewHints = {
+  contentTypes: Array<string | undefined>;
+  filenames: Array<string | undefined>;
+};
+
 export type S3DownloadStream = {
   stream: Readable;
   filename: string;
   contentType: string;
   contentLength?: number;
+  previewHints?: S3DownloadPreviewHints;
 };
 
 /** 从对象键末段解析展示文件名，缺省回退 `file`。 */
 export const parseObjectKeyFilename = (objectKey: string) =>
   decodeS3Filename(path.basename(objectKey)) || 'file';
+
+/**
+ * 汇总原始对象键、存储元信息与响应覆写的主动内容识别线索，
+ * 确保展示文件名不能掩盖底层存储名或原始 MIME 的主动特征。
+ */
+export const resolveS3DownloadPreviewHints = ({
+  payload,
+  metadata
+}: {
+  payload: S3ProxyDownloadPayload;
+  metadata?: { filename?: string; contentType?: string };
+}): S3DownloadPreviewHints => ({
+  contentTypes: [payload.responseContentType, metadata?.contentType],
+  filenames: [
+    decodeMultipartFilename(payload.filename),
+    metadata?.filename,
+    parseObjectKeyFilename(payload.objectKey)
+  ]
+});
 
 /**
  * 解析 S3 下载对象的对外文件名与规范化 Content-Type。
@@ -120,7 +145,11 @@ export const openS3DownloadStream = async ({
       downloadStream.once('error', onStreamError);
     }
 
-    return { stream: downloadStream, ...resolveS3DownloadMeta({ payload, metadata }) };
+    return {
+      stream: downloadStream,
+      ...resolveS3DownloadMeta({ payload, metadata }),
+      previewHints: resolveS3DownloadPreviewHints({ payload, metadata })
+    };
   } catch (error) {
     settled = true;
     if (stream) {
