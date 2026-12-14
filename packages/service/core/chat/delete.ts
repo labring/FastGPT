@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
@@ -6,7 +7,10 @@ import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentIte
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ChatExpiredCleanupItemDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type {
+  ChatAccessRecordDTO,
+  ChatExpiredCleanupItemDTO
+} from '@fastgpt/dal/db/repos/chat/repo.type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { ChatDeletionBuffer } from '../../common/s3/sources/chat/pages';
 import { snapshotChatFiles, type ChatFileScope } from '../../common/s3/sources/chat/deletion';
@@ -115,29 +119,11 @@ export type DeleteChatResourcesBySourceParams = ChatSourceParams & {
   scope?: ChatAccessScope;
 };
 
-type ChatResourceRecord = {
-  chatId: string;
-  teamId: string;
-  tmbId?: string;
-  outLinkUid?: string;
-};
-
 /** 单次会话硬删事务处理的最大会话数，避免大批次删除触发 MongoDB 60s 事务超时。 */
 const CHAT_DELETE_TX_BATCH_SIZE = 100;
-export type DeleteChatBatchItem = {
-  chatId: string;
-  uId?: string;
-};
 
-const getChatResourceUid = (chat: Pick<ChatResourceRecord, 'outLinkUid' | 'tmbId'>) => {
-  const uid = chat.outLinkUid || chat.tmbId;
-  return uid ? String(uid) : undefined;
-};
-
-const toDeletionItem = (chat: ChatExpiredCleanupItemDTO): DeleteChatBatchItem => ({
-  chatId: chat.chatId,
-  uId: getChatResourceUid(chat)
-});
+/** 资源级清理可指定没有父记录的历史孤立会话，只在事务内仍无父记录时清理。 */
+export type DeleteChatBatchItem = ChatAccessRecordDTO | { chatId: string; _id?: never };
 
 /** 统一清理指定来源下的聊天子表记录（`chat_item_responses`、`chat_subagent_items`、`chatitems`）。 */
 async function deleteChatChildRecordsBySource({
@@ -194,10 +180,11 @@ export async function deleteChatBatchBySource(
   for (let i = 0; i < params.chats.length; i += CHAT_DELETE_TX_BATCH_SIZE) {
     const end = i + CHAT_DELETE_TX_BATCH_SIZE;
     const candidates = params.retention ? params.chats.slice(i, end) : undefined;
-    const batch: readonly DeleteChatBatchItem[] =
-      candidates?.map(toDeletionItem) ?? params.chats.slice(i, end);
+    const batch = candidates ?? params.chats.slice(i, end);
     const fileScopes = new Map<string, ChatFileScope>();
-    for (const { chatId, uId } of batch) {
+    for (const chat of batch) {
+      const { chatId } = chat;
+      const uId = chat._id && (chat.outLinkUid || chat.tmbId);
       // 旧空键只在 Mongo 中精确匹配，不能扩大到用户目录。
       if (!uId || !chatId) continue;
       fileScopes.set(JSON.stringify([chatId, uId]), {
@@ -212,23 +199,34 @@ export async function deleteChatBatchBySource(
       const snapshots = await snapshotChatFiles([...fileScopes.values()], buffer);
       await runInTransaction(
         async (tx) => {
-          const batchChats =
-            params.retention && candidates
-              ? (
-                  await chatRepo.confirmExpiredForCleanup({
-                    sourceType,
-                    sourceId: resolvedSourceId,
-                    ...params.retention,
-                    candidates,
-                    tx
-                  })
-                ).map(toDeletionItem)
-              : batch;
+          let batchChats;
+          if (params.retention && candidates) {
+            batchChats = await chatRepo.confirmExpiredForCleanup({
+              sourceType,
+              sourceId: resolvedSourceId,
+              ...params.retention,
+              candidates,
+              tx
+            });
+          } else {
+            // 手动删除也必须在每次事务尝试中复核，不能用旧附件清单删除已更新或同 ID 重建的会话。
+            const rows = await chatRepo.listAccessRecordsBySource({
+              sourceType,
+              sourceId: resolvedSourceId,
+              chatIds: batch.map((item) => item.chatId),
+              tx
+            });
+            const current = new Map<string, ChatAccessRecordDTO | null>();
+            for (const row of rows) current.set(row.chatId, current.has(row.chatId) ? null : row);
+            batchChats = batch.filter((item) =>
+              isDeepStrictEqual(current.get(item.chatId), item._id ? item : undefined)
+            );
+          }
           if (batchChats.length < batch.length) {
             getLogger(LogCategories.MODULE.CHAT.HISTORY).warn(
-              'Skipped changed or ambiguous expired chats',
+              'Skipped changed or ambiguous chats',
               {
-                teamId: params.retention?.teamId,
+                teamId: params.retention?.teamId ?? params.scope?.teamId,
                 sourceType,
                 sourceId: resolvedSourceId,
                 skipped: batch.length - batchChats.length
@@ -395,7 +393,7 @@ export async function deleteChatResourcesBySource({
     return;
   }
 
-  const rawChatList: ChatResourceRecord[] = await chatRepo.listAccessRecordsBySource({
+  const rawChatList = await chatRepo.listAccessRecordsBySource({
     sourceType,
     sourceId: resolvedSourceId,
     chatIds
@@ -444,10 +442,7 @@ export async function deleteChatResourcesBySource({
   await deleteChatBatchBySource({
     sourceType,
     sourceId: resolvedSourceId,
-    chats: targetChatIds.map((chatId) => {
-      const chat = chatById.get(chatId);
-      return { chatId, uId: chat ? getChatResourceUid(chat) : undefined };
-    }),
+    chats: targetChatIds.map((chatId) => chatById.get(chatId) ?? { chatId }),
     scope
   });
 }

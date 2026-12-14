@@ -245,9 +245,11 @@ export const ChatLogPushReadSchema = z
   }));
 export type ChatLogPushDTO = z.infer<typeof ChatLogPushReadSchema>;
 
-/** 会话批量硬删前归属校验窄读模型。 */
+/** 会话批量硬删前的归属及版本快照，旧会话可能缺少更新时间。 */
 export const ChatAccessRecordReadSchema = z
   .object({
+    _id: EntityIdSchema,
+    updateTime: optionalNullToUndefined(PersistedDateSchema),
     chatId: z.string(),
     teamId: EntityIdSchema,
     tmbId: OptionalStringifiedIdSchema,

@@ -581,7 +581,7 @@ describe('deleteChatResourcesBySource', () => {
     });
   });
 
-  it('deletes all child tables and only the member file prefixes after checking ownership once', async () => {
+  it('deletes all child tables and only the member file prefixes after rechecking the snapshot in the transaction', async () => {
     const sourceId = '65f000000000000000000007';
     const { chatId, teamId, tmbId } = await createChatTree({
       sourceType: ChatSourceTypeEnum.workflowBuilder,
@@ -597,7 +597,8 @@ describe('deleteChatResourcesBySource', () => {
         chatIds: [chatId, chatId, 'missing'],
         scope: { teamId, tmbId }
       });
-      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(listSpy.mock.calls[1][0].tx).toBeDefined();
     } finally {
       resetDalRepoOverrides(chatRepoOverrides);
     }
@@ -622,15 +623,11 @@ describe('deleteChatResourcesBySource', () => {
 
   it('skips unsafe file prefixes for legacy empty chat IDs without skipping valid chats', async () => {
     const sourceId = '65f000000000000000000015';
-    const uId = '65f000000000000000000002';
-    await deleteChatBatchBySource({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId,
-      chats: [
-        { chatId: '', uId },
-        { chatId: 'valid', uId }
-      ]
-    });
+    const sourceType = ChatSourceTypeEnum.app;
+    const { tmbId: uId } = await createChatTree({ sourceType, sourceId, chatId: 'valid' });
+    await createChatTree({ sourceType, sourceId, chatId: '' });
+    await deleteChatResourcesBySource({ sourceType, sourceId, chatIds: ['', 'valid'] });
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledExactlyOnceWith({
       items: [
         {
@@ -674,6 +671,51 @@ describe('deleteChatResourcesBySource', () => {
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledTimes(2);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[0]?.[0]?.items).toHaveLength(100);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[1]?.[0]?.items).toHaveLength(5);
+  });
+
+  it('keeps only chats changed while listing files, including reused and previously absent IDs', async () => {
+    const sourceType = ChatSourceTypeEnum.app;
+    const sourceId = createEntityId();
+    const scope = { sourceType, sourceId };
+    const { teamId } = await createChatTree({ ...scope, chatId: 'stable' });
+    await createChatTree({ ...scope, chatId: 'active' });
+    await createChatTree({ ...scope, chatId: 'replaced' });
+    const actual = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const real = actual.injectRepo(ChatRepoToken);
+    chatRepoOverrides.listAccessRecordsBySource = async (args) => {
+      const rows = await real.listAccessRecordsBySource(args);
+      if (!args.tx) {
+        await updateOneChatDoc(
+          { appId: sourceId, chatId: 'active' },
+          { $set: { updateTime: new Date('2030-01-01') } }
+        );
+        await clearChatCollection({ appId: sourceId, chatId: 'replaced' });
+        for (const chatId of ['replaced', 'missing']) {
+          await insertChatDoc({
+            appId: sourceId,
+            sourceType,
+            teamId,
+            chatId,
+            tmbId: rows[0].tmbId,
+            updateTime: rows.find((r) => r.chatId === chatId)?.updateTime
+          });
+        }
+      }
+      return rows;
+    };
+    await deleteChatResourcesBySource({
+      ...scope,
+      chatIds: ['stable', 'active', 'replaced', 'missing'],
+      scope: { teamId }
+    });
+    expect(await countChatDocs({ appId: sourceId })).toBe(3);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(2);
+    expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(2);
+    expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[0][0].items).toMatchObject([
+      { chatId: 'stable' }
+    ]);
   });
 
   it('retries retention and keeps the entire chat when it becomes active after validation', async () => {
@@ -1053,7 +1095,11 @@ describe('deleteChatResourcesBySource', () => {
     await deleteChatBatchBySource({
       sourceType: ChatSourceTypeEnum.app,
       sourceId,
-      chats: [{ chatId: batchTree.chatId, uId: tmbId }]
+      chats: await injectRepo(ChatRepoToken).listAccessRecordsBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatIds: [batchTree.chatId]
+      })
     });
     expect(await countChatDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
