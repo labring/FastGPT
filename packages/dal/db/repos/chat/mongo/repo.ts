@@ -344,7 +344,16 @@ export class MongoChatRepository
     }
 
     const conditions: FilterQuery<ChatMongoDoc>[] = [
-      buildChatSourceTypeFilter(ChatSourceTypeEnum.app)
+      buildChatSourceTypeFilter(ChatSourceTypeEnum.app),
+      // 展示字段由读模型降级。无法定位的物理键必须在 skip/limit 前排除，否则会吃掉下一页的预读行。
+      {
+        $expr: {
+          $and: [
+            { $in: [{ $type: '$chatId' }, ['string', 'missing', 'null']] },
+            { $eq: [{ $type: '$updateTime' }, 'date'] }
+          ]
+        }
+      }
     ];
 
     if (filter.sources !== undefined) {
