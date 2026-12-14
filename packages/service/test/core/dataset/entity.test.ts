@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DatasetModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import { Types } from '@fastgpt/service/common/mongo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -76,7 +77,7 @@ describe('updateDatasetLanguageModelReferences', () => {
     resetDalRepoOverrides(datasetRepoOverrides);
   });
 
-  it('prefers explicit CAS states from DatasetModelReferenceRow', async () => {
+  it('prefers explicit CAS states and writes issues computed from the next model slots', async () => {
     const managedTx = createManagedDbSession({
       dialect: 'mongo',
       datasource: 'main',
@@ -86,10 +87,13 @@ describe('updateDatasetLanguageModelReferences', () => {
       _id: hexId,
       agentModelId: 'stale-agent',
       vlmModelId: 'stale-vlm',
-      vectorModelIdCas: { kind: 'missing' },
+      vectorModelId: hexId,
+      vectorModelIdCas: { kind: 'entityId', value: hexId },
       agentModelIdCas: { kind: 'entityId', value: hexId },
       vlmModelIdCas: { kind: 'null' }
     };
+    const issues: DatasetModelIssue[] = [{ modelId: hexId, slot: 'embedding', status: 'disabled' }];
+    const computeModelIssues = vi.fn(() => issues);
 
     try {
       await expect(
@@ -97,18 +101,26 @@ describe('updateDatasetLanguageModelReferences', () => {
           teamId: 'team-1',
           expected: row,
           next: { agentModelId: 'next-agent', vlmModelId: 'next-vlm' },
+          computeModelIssues,
           tx: managedTx.session
         })
       ).resolves.toBe(true);
 
+      expect(computeModelIssues).toHaveBeenCalledExactlyOnceWith({
+        agentModelId: 'next-agent',
+        vlmModelId: 'next-vlm',
+        vectorModelId: hexId
+      });
       expect(updateMock).toHaveBeenCalledExactlyOnceWith({
         teamId: 'team-1',
         datasetId: hexId,
         expected: {
           agentModelId: { kind: 'entityId', value: hexId },
-          vlmModelId: { kind: 'null' }
+          vlmModelId: { kind: 'null' },
+          vectorModelId: { kind: 'entityId', value: hexId }
         },
         next: { agentModelId: 'next-agent', vlmModelId: 'next-vlm' },
+        modelIssues: issues,
         tx: managedTx.session
       });
     } finally {
@@ -119,6 +131,7 @@ describe('updateDatasetLanguageModelReferences', () => {
   it('derives CAS states identically via toHexString for ObjectId-like fallbacks when CAS fields are absent', async () => {
     const noToStringObjectIdLike = createObjectIdLikeWithoutToString(hexId);
     const bsonId = new Types.ObjectId('68ee0bd23d17260b7829b138');
+    const computeModelIssues = () => [];
 
     await Reflect.apply(updateDatasetLanguageModelReferences, undefined, [
       {
@@ -128,7 +141,8 @@ describe('updateDatasetLanguageModelReferences', () => {
           agentModelId: noToStringObjectIdLike,
           vlmModelId: null
         },
-        next: { agentModelId: 'next-agent' }
+        next: { agentModelId: 'next-agent' },
+        computeModelIssues
       }
     ]);
     await Reflect.apply(updateDatasetLanguageModelReferences, undefined, [
@@ -139,7 +153,8 @@ describe('updateDatasetLanguageModelReferences', () => {
           agentModelId: 'legacy-string-id',
           vlmModelId: bsonId
         },
-        next: { vlmModelId: 'next-vlm' }
+        next: { vlmModelId: 'next-vlm' },
+        computeModelIssues
       }
     ]);
     await Reflect.apply(updateDatasetLanguageModelReferences, undefined, [
@@ -148,22 +163,26 @@ describe('updateDatasetLanguageModelReferences', () => {
         expected: {
           _id: hexId
         },
-        next: {}
+        next: {},
+        computeModelIssues
       }
     ]);
 
     expect(updateMock).toHaveBeenCalledTimes(3);
     expect(updateMock.mock.calls[0]?.[0].expected).toEqual({
       agentModelId: { kind: 'entityId', value: getDatasetStoredModelId(noToStringObjectIdLike) },
-      vlmModelId: { kind: 'null' }
+      vlmModelId: { kind: 'null' },
+      vectorModelId: { kind: 'missing' }
     });
     expect(updateMock.mock.calls[1]?.[0].expected).toEqual({
       agentModelId: { kind: 'string', value: 'legacy-string-id' },
-      vlmModelId: { kind: 'entityId', value: getDatasetStoredModelId(bsonId) }
+      vlmModelId: { kind: 'entityId', value: getDatasetStoredModelId(bsonId) },
+      vectorModelId: { kind: 'missing' }
     });
     expect(updateMock.mock.calls[2]?.[0].expected).toEqual({
       agentModelId: { kind: 'missing' },
-      vlmModelId: { kind: 'missing' }
+      vlmModelId: { kind: 'missing' },
+      vectorModelId: { kind: 'missing' }
     });
   });
 });
