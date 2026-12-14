@@ -10,10 +10,8 @@ import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/u
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import {
-  syncChildrenPermission,
-  syncCollaborators
-} from '@fastgpt/service/support/permission/inheritPermission';
+import { syncCollaborators } from '@fastgpt/service/support/permission/inheritPermission';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
@@ -206,11 +204,10 @@ export const moveApp = async ({
         teamId: app.teamId
       });
 
-      await syncChildrenPermission({
+      await resourcePermissionService.syncResourceTreePermissions({
         resource: app,
         resourceType: PerResourceTypeEnum.app,
         resourceTreeAdapter: appResourceTreePermissionAdapter,
-        folderTypeList: AppFolderTypeList,
         oldParentCollaborators: oldResourceClbs,
         newParentCollaborators: newResourceClbs,
         tx

@@ -2,8 +2,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ClientSession } from '../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 
 /**
  * 找到用户可继续使用的团队，排除已删除团队和无效成员关系。
@@ -11,20 +9,12 @@ import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 export const getUserFallbackTeam = async ({
   userId,
   excludedTeamId,
-  tx: rawTx,
-  session
+  tx
 }: {
   userId: string;
   excludedTeamId?: string;
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
 }) => {
-  const tx = resolveBridgedDbSession({
-    tx: rawTx,
-    session,
-    operationName: 'getUserFallbackTeam'
-  });
   const teamRepo = injectRepo(TeamRepoToken);
   const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   const normalizedUserId = String(userId);

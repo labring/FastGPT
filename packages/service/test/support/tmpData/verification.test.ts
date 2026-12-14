@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { VerificationTtlSeconds } from '@fastgpt/global/support/user/account/verification/type';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -319,9 +320,9 @@ describe('tmp data verification wrapper', () => {
           key,
           match: { state: 'state-value' }
         },
-        async ({ material, session }) => {
+        async ({ material, tx }) => {
           expect(material).toEqual({ provider: 'github', state: 'state-value' });
-          expect(session).toBeDefined();
+          expect(tx).toBeDefined();
           return 'completed';
         }
       )
@@ -504,12 +505,15 @@ describe('tmp data verification wrapper', () => {
       ttlPreset: 'medium'
     });
 
-    const handler = vi.fn(async ({ session }: { session: any }) => {
-      await getTmpDataCollection().updateOne(
-        { dataId: getDataId({ scene: 'login', type: 'oauth', key: businessKey }) },
-        { $set: { 'data.provider': 'changed' } },
-        { session }
-      );
+    const handler = vi.fn(async ({ tx }: { tx: DbSession }) => {
+      await injectRepo(TmpDataRepoToken).upsert({
+        data: {
+          dataId: getDataId({ scene: 'login', type: 'oauth', key: businessKey }),
+          data: { provider: 'changed' },
+          ttlMs: 300_000
+        },
+        tx
+      });
       throw error;
     });
     await expect(

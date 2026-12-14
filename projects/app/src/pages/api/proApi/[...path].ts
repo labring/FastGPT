@@ -10,9 +10,12 @@ import {
   resolveDeprecatedProAccountRoute,
   sendDeprecatedAccountRouteResponse
 } from '@/service/support/user/account/deprecatedSessionRoutes';
+import { createProxyClientAbortGuard } from '@/service/common/proxy';
 
 /** 原样转发 Pro API 的请求和响应流；等待回包结束，避免 NextAPI 抢先生成默认 JSON。 */
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
+  const abortGuard = createProxyClientAbortGuard(res);
+
   try {
     const { path = [], ...query } = req.query as any;
     const deprecatedReplacement = resolveDeprecatedProAccountRoute(path);
@@ -27,6 +30,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
     }
     if (!FastGPTProUrl) {
       throw new Error(`未配置商业版链接: ${path}`);
+    }
+    if (abortGuard.isClientAborted() || res.writableEnded || res.destroyed) {
+      return;
     }
 
     // 防御 protocol-relative URL 覆盖主机(如 path 含空段 → `//169.254...`)
@@ -53,12 +59,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       duplex: 'half',
       method: req.method,
       headers,
+      signal: abortGuard.signal,
       // 文件跳转交给浏览器，避免主站代理把存储域响应当成主站页面输出。
       redirect: isFileRoute ? 'manual' : 'follow',
       body: req.method === 'GET' || req.method === 'HEAD' ? null : (req as any)
     });
 
     const response = await fetch(request);
+
+    if (abortGuard.isClientAborted() || res.writableEnded || res.destroyed) {
+      await response.body?.cancel().catch(() => undefined);
+      return;
+    }
 
     response.headers.forEach((value, key) => {
       const lowerKey = key.toLowerCase();
@@ -84,6 +96,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       await finished(res, { cleanup: true });
     }
   } catch (error) {
+    // 客户端主动断开属于正常中止，静默收敛，避免触发服务端流错误日志与异常告警。
+    if (abortGuard.isClientAbortError(error)) {
+      return;
+    }
+
     // pipeline 失败可能已发送部分上游响应或销毁连接，交由入口记录错误，不能追加 JSON。
     if (res.headersSent || res.writableEnded || res.destroyed) {
       throw error;
@@ -93,6 +110,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       code: 500,
       error
     });
+  } finally {
+    abortGuard.cleanup();
   }
 }
 

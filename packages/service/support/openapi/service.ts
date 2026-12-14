@@ -7,8 +7,6 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { type ClientSession } from '../../common/mongo';
-import { resolveBridgedDbSession } from '../../common/mongo/sessionRun';
 import { addAuditLog } from '../user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -30,22 +28,13 @@ export const transferAppApiKeys = async ({
   teamId,
   fromTmbIds,
   appIds,
-  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
-  session,
   tx
 }: {
   teamId: string;
   fromTmbIds: string[];
   appIds?: string[];
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<ApiKeyAuditParams[]> => {
-  const activeTx = resolveBridgedDbSession({
-    session,
-    tx,
-    datasource: 'main',
-    operationName: 'transferAppApiKeys'
-  });
   if (!fromTmbIds.length || appIds?.length === 0) return [];
   const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));
   const openApiRepo = injectRepo(OpenApiRepoToken);
@@ -53,7 +42,7 @@ export const transferAppApiKeys = async ({
     teamId,
     tmbIds: normalizedFromTmbIds,
     appIds,
-    tx: activeTx
+    tx
   });
   if (keys.length === 0) return [];
 
@@ -64,7 +53,7 @@ export const transferAppApiKeys = async ({
           teamId,
           ids: targetAppIds,
           activeOnly: true,
-          tx: activeTx
+          tx
         })
       : [];
   const appMap = new Map<string, string>();
@@ -83,7 +72,7 @@ export const transferAppApiKeys = async ({
       TeamMemberStatusEnum.forbidden,
       TeamMemberStatusEnum.pendingLeave
     ],
-    tx: activeTx
+    tx
   });
   const ownerIds = new Set(validOwnerIds);
   const changes: ApiKeyAuditParams[] = [];
@@ -100,7 +89,7 @@ export const transferAppApiKeys = async ({
       expectedTmbId: key.tmbId,
       expectedAppId: appId,
       nextTmbId: nextOwner,
-      tx: activeTx
+      tx
     });
     if (!updated) throw new Error('Application Key ownership changed');
     changes.push({
