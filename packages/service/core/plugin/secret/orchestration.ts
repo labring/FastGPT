@@ -216,7 +216,7 @@ const encryptAndValidateSecretValues = ({
   secretsVal: Record<string, unknown>;
   existingSecretsVal?: Record<string, unknown>;
   inputList?: InputConfigType[];
-}): Record<string, unknown> => {
+}): { encrypted: Record<string, unknown>; rotatedSecret: boolean } => {
   const allowedKeys = inputList ? new Set(inputList.map((item) => item.key)) : undefined;
   const filteredSecretsVal = allowedKeys
     ? Object.fromEntries(Object.entries(secretsVal).filter(([key]) => allowedKeys.has(key)))
@@ -242,7 +242,15 @@ const encryptAndValidateSecretValues = ({
     });
   }
 
-  return encrypted;
+  // 复用同一组 secretKeys 与解密结果计算轮换标记，避免与加密校验规则分叉。
+  let rotatedSecret = false;
+  if (existingSecretsVal !== undefined) {
+    const prevDecrypted = decryptSystemToolSecrets(existingSecretsVal) ?? {};
+    const nextDecrypted = decrypted ?? {};
+    rotatedSecret = Array.from(secretKeys).some((key) => prevDecrypted[key] !== nextDecrypted[key]);
+  }
+
+  return { encrypted, rotatedSecret };
 };
 
 /**
@@ -512,7 +520,7 @@ export const createPluginToolSecret = async ({
     source: normalizedSource,
     version
   });
-  const encryptedSecretsVal = encryptAndValidateSecretValues({
+  const { encrypted: encryptedSecretsVal } = encryptAndValidateSecretValues({
     secretsVal,
     inputList
   });
@@ -655,7 +663,7 @@ export const updatePluginToolSecret = async ({
             return null;
           }
 
-          const nextEncryptedSecretsVal =
+          const secretUpdate =
             secretsVal !== undefined
               ? encryptAndValidateSecretValues({
                   secretsVal,
@@ -663,6 +671,7 @@ export const updatePluginToolSecret = async ({
                   inputList
                 })
               : undefined;
+          const nextEncryptedSecretsVal = secretUpdate?.encrypted;
 
           const doc = await secretService.updateByOwner({
             id,
@@ -692,18 +701,7 @@ export const updatePluginToolSecret = async ({
             });
           }
 
-          // 仅在当前版本密文字段的有效值真实发生变化时标记为轮换，排除普通字段与保留原值的掩码回传。
-          let rotatedSecret = false;
-          if (nextEncryptedSecretsVal !== undefined) {
-            const prevDecrypted = decryptSystemToolSecrets(current.secretsVal) ?? {};
-            const nextDecrypted = decryptSystemToolSecrets(nextEncryptedSecretsVal) ?? {};
-            const secretKeys = (inputList ?? [])
-              .filter((item) => item.inputType === 'secret')
-              .map((item) => item.key);
-            rotatedSecret = secretKeys.some((key) => prevDecrypted[key] !== nextDecrypted[key]);
-          }
-
-          return { doc, rotatedSecret };
+          return { doc, rotatedSecret: secretUpdate?.rotatedSecret ?? false };
         },
         { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
       );

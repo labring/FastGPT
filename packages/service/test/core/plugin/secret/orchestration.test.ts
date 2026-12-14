@@ -1319,7 +1319,9 @@ describe('PluginToolSecret orchestration', () => {
 
     // 3. 删除记录 DELETE_TOOL_SECRET（使用事务内最新名称，避免并发改名后记旧名）
     mocks.addAuditLog.mockClear();
-    repo.findById.mockResolvedValueOnce({ ...storedDoc, name: 'Audit Key Renamed In Tx' });
+    repo.findById.mockImplementationOnce(async ({ tx }) =>
+      tx ? { ...storedDoc, name: 'Audit Key Renamed In Tx' } : storedDoc
+    );
     await deletePluginToolSecret({
       teamId,
       tmbId: ownerA,
