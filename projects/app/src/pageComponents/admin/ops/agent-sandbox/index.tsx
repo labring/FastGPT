@@ -22,7 +22,8 @@ import {
 } from '@chakra-ui/react';
 import { useDebounce } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { MAX_SANDBOX_OPS_KEYWORD_LENGTH } from '@fastgpt/global/core/ai/sandbox/constants';
+import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
+import type { OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   AgentSandboxOpsActionType,
@@ -34,7 +35,6 @@ import type {
   SandboxArchiveRun,
   SandboxErrorCategory,
   SandboxEventOperation,
-  SandboxEventTimeRange,
   SandboxInstanceStatusType,
   SandboxSourceType,
   SandboxStableStatusType
@@ -125,7 +125,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
   const [keywordInput, setKeywordInput] = useState('');
   const debouncedKeyword = useDebounce(keywordInput.trim(), { wait: 300 });
   const [selectedTeam, setSelectedTeam] = useState<SelectedSandboxTeam | undefined>();
-  const [eventsRange, setEventsRange] = useState<SandboxEventTimeRange>('24h');
+  const [eventsRange, setEventsRange] = useState<OpsEventTimeRange>('24h');
   const [eventsErrorCategory, setEventsErrorCategory] = useState<'all' | SandboxErrorCategory>(
     'all'
   );
@@ -952,7 +952,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                 aria-label={t('admin:ops_sandbox_search_placeholder')}
                 autoComplete={'off'}
                 spellCheck={false}
-                maxLength={MAX_SANDBOX_OPS_KEYWORD_LENGTH}
+                maxLength={MAX_OPS_EVENT_KEYWORD_LENGTH}
                 h={'36px'}
                 bg={'white'}
                 borderColor={'myGray.250'}

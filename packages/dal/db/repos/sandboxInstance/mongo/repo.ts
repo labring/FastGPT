@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { FilterQuery, PipelineStage } from 'mongoose';
 import z from 'zod';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   expectedOperationByStatus,
-  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
   SANDBOX_PROVIDER,
   sandboxActiveStatusList,
   SandboxInstanceStatusEnum,
@@ -1500,7 +1500,7 @@ export class MongoSandboxInstanceRepository
       conditions.push({ teamId });
     }
 
-    const trimmedKeyword = keyword?.trim().slice(0, MAX_SANDBOX_OPS_KEYWORD_LENGTH);
+    const trimmedKeyword = keyword?.trim().slice(0, MAX_OPS_EVENT_KEYWORD_LENGTH);
     const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
     const keywordBranches: FilterQuery<SandboxInstanceMongoDoc>[] = [];
     if (trimmedKeyword) {

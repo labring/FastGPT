@@ -22,14 +22,14 @@ import {
 import { useDebounce } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
-  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
-  SandboxEventOperationValues,
-  SandboxEventTimeRangeValues
-} from '@fastgpt/global/core/ai/sandbox/constants';
+  MAX_OPS_EVENT_KEYWORD_LENGTH,
+  OpsEventTimeRangeValues
+} from '@fastgpt/global/common/opsEvent/constants';
+import type { OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
+import { SandboxEventOperationValues } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
   SandboxErrorCategory,
-  SandboxEventOperation,
-  SandboxEventTimeRange
+  SandboxEventOperation
 } from '@fastgpt/global/core/ai/sandbox/type';
 import type {
   AgentSandboxOpsEventCategoryCount,
@@ -75,7 +75,7 @@ type OperationFilterValue = 'all' | SandboxEventOperation;
 type CategoryFilterValue = 'all' | SandboxErrorCategory;
 
 type EventsSectionProps = {
-  range: SandboxEventTimeRange;
+  range: OpsEventTimeRange;
   errorCategory: CategoryFilterValue;
   operation: OperationFilterValue;
   keywordInput: string;
@@ -84,7 +84,7 @@ type EventsSectionProps = {
   selectedEventId?: string;
   refreshSignal: number;
   nowMs?: number;
-  onRangeChange: (range: SandboxEventTimeRange) => void;
+  onRangeChange: (range: OpsEventTimeRange) => void;
   onErrorCategoryChange: (category: CategoryFilterValue) => void;
   onOperationChange: (operation: OperationFilterValue) => void;
   onKeywordInputChange: (keyword: string) => void;
@@ -218,9 +218,9 @@ export default function EventsSection({
     Boolean(selectedTeam) ||
     Boolean(selectedSandboxIdFilter);
 
-  const rangeOptions = useMemo<Array<SingleSelectFilterOption<SandboxEventTimeRange>>>(
+  const rangeOptions = useMemo<Array<SingleSelectFilterOption<OpsEventTimeRange>>>(
     () =>
-      SandboxEventTimeRangeValues.map((value) => ({
+      OpsEventTimeRangeValues.map((value) => ({
         label: t(SANDBOX_EVENT_RANGE_LABEL_KEY_MAP[value]),
         value
       })),
@@ -320,7 +320,7 @@ export default function EventsSection({
             aria-label={t('admin:ops_sandbox_events_search_placeholder')}
             autoComplete={'off'}
             spellCheck={false}
-            maxLength={MAX_SANDBOX_OPS_KEYWORD_LENGTH}
+            maxLength={MAX_OPS_EVENT_KEYWORD_LENGTH}
             h={'36px'}
             bg={'white'}
             borderColor={'myGray.250'}

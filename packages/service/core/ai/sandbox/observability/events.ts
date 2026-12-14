@@ -11,10 +11,10 @@ import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
 import type { CreateOpsEventWriteInput } from '@fastgpt/dal/db/repos/opsEvent/repo.type';
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import type { OpsEventLevel } from '@fastgpt/global/common/opsEvent/type';
 import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
   SandboxErrorCategory,
-  SandboxEventLevel,
   SandboxEventOperation,
   SandboxSourceType
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -200,7 +200,7 @@ const persistSandboxEvent = (data: CreateOpsEventWriteInput): void => {
 };
 
 const buildEventWriteInput = (params: {
-  level: SandboxEventLevel;
+  level: OpsEventLevel;
   operation: SandboxEventOperation;
   errorCategory: SandboxErrorCategory;
   message: string;
@@ -263,7 +263,7 @@ const buildEventWriteInput = (params: {
 
 const emitSandboxEvent = (params: {
   logMessage: string;
-  level: SandboxEventLevel;
+  level: OpsEventLevel;
   operation: SandboxEventOperation;
   errorCategory: SandboxErrorCategory;
   message: string;
@@ -345,7 +345,7 @@ export const recordSandboxLifecycleRecoveryFailed = (params: SandboxLifecycleFai
 /** 记录运行态命令执行、初始化或文件操作失败（自动过滤预期 UserError 并脱敏）。 */
 export const recordSandboxRuntimeFailed = (params: {
   error: unknown;
-  level?: SandboxEventLevel;
+  level?: OpsEventLevel;
   stage?: SandboxDiagnosticStage;
   context?: SandboxEventIdentityContext;
   extraLogFields?: Record<string, unknown>;

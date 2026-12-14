@@ -1,10 +1,3 @@
-import {
-  MAX_OPS_EVENT_KEYWORD_LENGTH,
-  OPS_EVENT_RETENTION_DAYS,
-  OPS_EVENT_TIME_RANGE_MS_MAP,
-  OpsEventLevelValues,
-  OpsEventTimeRangeValues
-} from '../../../common/opsEvent/constants';
 import { hashStr } from '../../../common/string/tools';
 import { ChatSourceTypeEnum } from '../../chat/constants';
 
@@ -137,13 +130,7 @@ export enum SandboxUnavailableReasonEnum {
 /** Chat Test 保存本轮实际 Sandbox 开关的 metadata key。 */
 export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
 
-// ---- 沙盒异常事件观测（对齐通用 ops_events 7 天默认保留与枚举定义） ----
-export const SANDBOX_EVENT_RETENTION_DAYS = OPS_EVENT_RETENTION_DAYS;
-/** 沙盒运维看板（实例列表 / 异常事件）关键词搜索统一长度上限。 */
-export const MAX_SANDBOX_OPS_KEYWORD_LENGTH = MAX_OPS_EVENT_KEYWORD_LENGTH;
-
-export const SandboxEventLevelValues = OpsEventLevelValues;
-
+// ---- 沙盒异常事件域枚举（级别、时间范围、保留天数与关键词上限统一复用 common/opsEvent） ----
 export const SandboxEventOperationValues = [
   'provision',
   'restore',
@@ -172,10 +159,6 @@ export const SandboxErrorCategoryValues = [
   'orphan_reconciled',
   'unknown'
 ] as const;
-
-export const SandboxEventTimeRangeValues = OpsEventTimeRangeValues;
-
-export const SANDBOX_EVENT_TIME_RANGE_MS_MAP = OPS_EVENT_TIME_RANGE_MS_MAP;
 
 // ---- sandboxId 生成 ----
 /** 为 v2 Sandbox 生成带 sourceType 前缀的稳定物理资源 ID。 */

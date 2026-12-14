@@ -4,10 +4,10 @@ import {
   normalizeArrayResponse,
   normalizeListResponse
 } from '@/web/common/api/readBoundary';
+import { OpsEventLevelReadSchema } from '@fastgpt/global/common/opsEvent/type';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   SandboxErrorCategoryReadSchema,
-  SandboxEventLevelReadSchema,
   SandboxEventOperationReadSchema,
   SandboxSourceTypeOptionalReadSchema,
   type SandboxArchiveRun,
@@ -33,7 +33,7 @@ const normalizeSandboxOpsEvent = (item: AgentSandboxOpsEventItem): AgentSandboxO
   const sourceType = SandboxSourceTypeOptionalReadSchema.parse(rawSourceType);
   return {
     ...rest,
-    level: SandboxEventLevelReadSchema.parse(item.level),
+    level: OpsEventLevelReadSchema.parse(item.level),
     operation: SandboxEventOperationReadSchema.parse(item.operation),
     errorCategory: SandboxErrorCategoryReadSchema.parse(item.errorCategory),
     ...(sourceType !== undefined ? { sourceType } : {})

@@ -1,9 +1,12 @@
 import dayjs from 'dayjs';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  SANDBOX_EVENT_TIME_RANGE_MS_MAP,
-  SandboxErrorCategoryValues
-} from '@fastgpt/global/core/ai/sandbox/constants';
+import { OPS_EVENT_TIME_RANGE_MS_MAP } from '@fastgpt/global/common/opsEvent/constants';
+import type {
+  OpsEventLevel,
+  OpsEventLevelRead,
+  OpsEventTimeRange
+} from '@fastgpt/global/common/opsEvent/type';
+import { SandboxErrorCategoryValues } from '@fastgpt/global/core/ai/sandbox/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
@@ -12,11 +15,8 @@ import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
 import type {
   SandboxArchiveRun,
   SandboxErrorCategory,
-  SandboxEventLevel,
-  SandboxEventLevelRead,
   SandboxEventOperation,
   SandboxEventOperationRead,
-  SandboxEventTimeRange,
   SandboxInstanceStatusType,
   SandboxRemoteState,
   SandboxSourceType
@@ -76,7 +76,7 @@ export const SANDBOX_SOURCE_LABEL_KEY_MAP = {
 export const SANDBOX_EVENT_LEVEL_LABEL_KEY_MAP = {
   error: i18nT('admin:ops_sandbox_event_level_error'),
   warn: i18nT('admin:ops_sandbox_event_level_warn')
-} as const satisfies Record<SandboxEventLevel, string>;
+} as const satisfies Record<OpsEventLevel, string>;
 
 export const SANDBOX_EVENT_OPERATION_LABEL_KEY_MAP = {
   provision: i18nT('admin:ops_sandbox_event_op_provision'),
@@ -111,10 +111,10 @@ export const SANDBOX_EVENT_RANGE_LABEL_KEY_MAP = {
   '1h': i18nT('admin:ops_sandbox_event_range_1h'),
   '24h': i18nT('admin:ops_sandbox_event_range_24h'),
   '7d': i18nT('admin:ops_sandbox_event_range_7d')
-} as const satisfies Record<SandboxEventTimeRange, string>;
+} as const satisfies Record<OpsEventTimeRange, string>;
 
 /** 单处收敛异常事件级别文案键，跨版本未知级别安全兜底为「未知」。 */
-export const getSandboxEventLevelLabelKey = (level: SandboxEventLevelRead): string =>
+export const getSandboxEventLevelLabelKey = (level: OpsEventLevelRead): string =>
   level === UNKNOWN_ENUM_VALUE
     ? i18nT('common:UnKnow')
     : (SANDBOX_EVENT_LEVEL_LABEL_KEY_MAP[level] ?? i18nT('common:UnKnow'));
@@ -279,14 +279,14 @@ export function resolveEventsRangeForTimestamp({
   nowMs = Date.now()
 }: {
   iso?: string | null;
-  currentRange: SandboxEventTimeRange;
+  currentRange: OpsEventTimeRange;
   nowMs?: number;
-}): SandboxEventTimeRange {
+}): OpsEventTimeRange {
   const ts = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(ts)) return currentRange;
   const ageMs = Math.max(0, nowMs - ts);
-  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP[currentRange]) return currentRange;
-  if (ageMs <= SANDBOX_EVENT_TIME_RANGE_MS_MAP['24h']) return '24h';
+  if (ageMs <= OPS_EVENT_TIME_RANGE_MS_MAP[currentRange]) return currentRange;
+  if (ageMs <= OPS_EVENT_TIME_RANGE_MS_MAP['24h']) return '24h';
   return '7d';
 }
 

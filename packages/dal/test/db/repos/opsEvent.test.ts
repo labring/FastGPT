@@ -3,15 +3,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   MAX_OPS_EVENT_KEYWORD_LENGTH,
   OPS_EVENT_RETENTION_DAYS,
-  OPS_EVENT_TIME_RANGE_MS_MAP,
   OpsEventTimeRangeValues
 } from '@fastgpt/global/common/opsEvent/constants';
-import {
-  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
-  SANDBOX_EVENT_RETENTION_DAYS,
-  SANDBOX_EVENT_TIME_RANGE_MS_MAP,
-  SandboxEventTimeRangeValues
-} from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   GetAgentSandboxOpsDetailResponseSchema,
@@ -54,11 +47,8 @@ describe('OpsEventRepository schema metadata, contract schemas & Phase 1A dialec
   it('declares ops_events log datasource, 7d TTL alignment, and exact 4 managed fg_ops_evt_* indexes', () => {
     expect(OpsEventCollectionName).toBe('ops_events');
     expect(OPS_EVENT_RETENTION_DAYS).toBe(7);
-    expect(SANDBOX_EVENT_RETENTION_DAYS).toBe(7);
-    expect(MAX_SANDBOX_OPS_KEYWORD_LENGTH).toBe(MAX_OPS_EVENT_KEYWORD_LENGTH);
+    expect(MAX_OPS_EVENT_KEYWORD_LENGTH).toBe(200);
     expect(OpsEventTimeRangeValues).toEqual(['1h', '24h', '7d']);
-    expect(SandboxEventTimeRangeValues).toEqual(['1h', '24h', '7d']);
-    expect(SANDBOX_EVENT_TIME_RANGE_MS_MAP).toEqual(OPS_EVENT_TIME_RANGE_MS_MAP);
 
     expect(opsEventMongoCollection.datasource).toBe('log');
     expect(opsEventMongoCollection.schema.get('minimize')).toBe(false);

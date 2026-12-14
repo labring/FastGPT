@@ -12,7 +12,7 @@ import {
   normalizeEntityId,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
-import { MAX_SANDBOX_OPS_KEYWORD_LENGTH } from '@fastgpt/global/core/ai/sandbox/constants';
+import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
 import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
@@ -125,7 +125,7 @@ export async function resolveSandboxOpsKeywordUserIds(params: {
   keyword?: string;
   teamId?: string;
 }): Promise<string[]> {
-  const trimmedKeyword = params.keyword?.trim().slice(0, MAX_SANDBOX_OPS_KEYWORD_LENGTH);
+  const trimmedKeyword = params.keyword?.trim().slice(0, MAX_OPS_EVENT_KEYWORD_LENGTH);
   if (!trimmedKeyword) return [];
 
   const trimmedTeamId = params.teamId?.trim();

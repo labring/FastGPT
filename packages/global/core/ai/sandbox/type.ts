@@ -10,14 +10,6 @@ import {
   sandboxStableStatusList,
   sandboxTransitionalStatusList
 } from './constants';
-import {
-  OpsEventLevelReadSchema,
-  OpsEventLevelWriteSchema,
-  OpsEventTimeRangeSchema,
-  type OpsEventLevel,
-  type OpsEventLevelRead,
-  type OpsEventTimeRange
-} from '../../../common/opsEvent/type';
 import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
@@ -47,13 +39,6 @@ export const SandboxSourceTypeOptionalReadSchema = optionalFallbackEnum(sandboxS
 export const SandboxRemoteStateSchema = z.enum(sandboxRemoteStateList);
 export type SandboxRemoteState = z.infer<typeof SandboxRemoteStateSchema>;
 
-/** 异常事件级别严格写/筛选契约（复用通用 ops_events 级别契约）。 */
-export const SandboxEventLevelWriteSchema = OpsEventLevelWriteSchema;
-export type SandboxEventLevel = OpsEventLevel;
-/** 异常事件级别读契约（DAL、响应与前端读边界共用，未识别的跨版本级别降级为 `'unknown'`）。 */
-export const SandboxEventLevelReadSchema = OpsEventLevelReadSchema;
-export type SandboxEventLevelRead = OpsEventLevelRead;
-
 /** 触发异常的沙盒操作类型严格写/筛选契约。 */
 export const SandboxEventOperationWriteSchema = strictEnum(SandboxEventOperationValues, {
   reason: '沙盒异常事件写路径与运维查询筛选的严格操作类型契约，读边界由 ReadSchema 显式降级'
@@ -82,10 +67,6 @@ export const SandboxErrorCategoryReadSchema = fallbackEnum(SandboxErrorCategoryV
   description: '低基数错误分类（未知跨版本分类降级为 unknown）',
   example: 'pod_ready_timeout'
 });
-
-/** 异常事件查询有界时间范围契约（对齐 ops_events 7 天默认 TTL，不含 14d）。 */
-export const SandboxEventTimeRangeSchema = OpsEventTimeRangeSchema;
-export type SandboxEventTimeRange = OpsEventTimeRange;
 
 export const SandboxVolumeSchema = z.object({
   name: z.string(),

@@ -13,10 +13,9 @@ import type {
   SandboxOpsStaleErrorPolicy
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
-import {
-  SANDBOX_EVENT_TIME_RANGE_MS_MAP,
-  SandboxInstanceStatusEnum
-} from '@fastgpt/global/core/ai/sandbox/constants';
+import { OPS_EVENT_TIME_RANGE_MS_MAP } from '@fastgpt/global/common/opsEvent/constants';
+import type { OpsEventLevel, OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   getSandboxImageStoredForms,
   resolveSandboxImage
@@ -26,9 +25,7 @@ import type {
   SandboxArchiveRun,
   SandboxDiskUsageSnapshot,
   SandboxErrorCategory,
-  SandboxEventLevel,
   SandboxEventOperation,
-  SandboxEventTimeRange,
   SandboxInstanceStatusType,
   SandboxMetrics,
   SandboxSourceType
@@ -263,7 +260,7 @@ export async function getAgentSandboxOpsOverviewData(
   const currentImage = opensandbox.image.trim();
   const currentImageForms = getSandboxImageStoredForms(currentImage);
   const maxPerTeam = common.maxPerTeam ?? null;
-  const since24h = new Date(now.getTime() - SANDBOX_EVENT_TIME_RANGE_MS_MAP['24h']);
+  const since24h = new Date(now.getTime() - OPS_EVENT_TIME_RANGE_MS_MAP['24h']);
 
   const [stats, recentEvents24hCount] = await Promise.all([
     injectRepo(SandboxInstanceRepoToken).getOpsOverviewStats({
@@ -321,8 +318,8 @@ export async function getAgentSandboxOpsOverviewData(
 
 /** 按有界时间范围分页查询 Agent 沙盒异常事件及错误分类计数汇总（业务名称由上层应用编排层批量补齐）。 */
 export async function listAgentSandboxOpsEventsData(params: {
-  range: SandboxEventTimeRange;
-  level?: SandboxEventLevel;
+  range: OpsEventTimeRange;
+  level?: OpsEventLevel;
   operation?: SandboxEventOperation;
   errorCategory?: SandboxErrorCategory;
   teamId?: string;
@@ -338,7 +335,7 @@ export async function listAgentSandboxOpsEventsData(params: {
   summaryByCategory: AgentSandboxOpsEventCategoryCount[];
 }> {
   const now = params.now ?? new Date();
-  const since = new Date(now.getTime() - SANDBOX_EVENT_TIME_RANGE_MS_MAP[params.range]);
+  const since = new Date(now.getTime() - OPS_EVENT_TIME_RANGE_MS_MAP[params.range]);
   const secrets = getAgentSandboxSecrets();
 
   const page = await injectRepo(OpsEventRepoToken).findPage({

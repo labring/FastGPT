@@ -131,7 +131,7 @@
 
 ### 4.1 集合定位与 Schema 契约（固定信封 + `domain` 判别联合 `detail`）
 
-- **数据源与生命周期**：集合名为 `ops_events`（`OpsEventCollectionName`），`datasource: 'log'`（未配置独立 `logWriteUrl` 时由 DAL 透明复用主连接池，已配置时物理隔离；纯 OceanBase 无伴生 Mongo 模式 fail-closed；社区版与商业版通用，**严禁 `isProVersion` 耦合**，**严禁跨 `log` 与 `main` 共用 `tx` 或 `$lookup`**）；默认保留 **`OPS_EVENT_RETENTION_DAYS = 7`** 天（`SANDBOX_EVENT_RETENTION_DAYS` 同步对齐为 `7`，每条写入 `schemaVersion: 1`、`expireAt = createdAt + 7d`）。
+- **数据源与生命周期**：集合名为 `ops_events`（`OpsEventCollectionName`），`datasource: 'log'`（未配置独立 `logWriteUrl` 时由 DAL 透明复用主连接池，已配置时物理隔离；纯 OceanBase 无伴生 Mongo 模式 fail-closed；社区版与商业版通用，**严禁 `isProVersion` 耦合**，**严禁跨 `log` 与 `main` 共用 `tx` 或 `$lookup`**）；默认保留 **`OPS_EVENT_RETENTION_DAYS = 7`** 天（每条写入 `schemaVersion: 1`、`expireAt = createdAt + 7d`）。
 - **判别联合与读宽写严**：`OpsEventDomainValues = ['sandbox'] as const`（不提前声明未落地的空域，后续新域按同模式扩展元组与判别联合）；`OpsEventReadSchema` 与 `CreateOpsEventWriteSchema` 均使用 `z.discriminatedUnion('domain', [SandboxOpsEvent...])` 收窄域专属 `operation` / `category` / `sourceType` / `detail`；持久化日期用 `PersistedDateSchema`（禁 `z.coerce.date()` / `ObjectId`），写与查询筛选使用 `strictEnum`，读模型使用共享 `*ReadSchema`（`fallbackEnum` / `optionalFallbackEnum`）将跨版本未知枚举安全降级为 `'unknown'` 或 `undefined`。
 
 | 层级与字段 | 类型 | 必填 | 说明 |
@@ -239,7 +239,7 @@
 
 ### Stage 1：底层契约、回滚修复与文档手册（并行无冲突）
 - [x] **DAL 与全局契约**：
-  - 在 `packages/global/common/opsEvent/{constants,type}.ts` 定义通用运维异常事件常量与枚举契约（`OPS_EVENT_RETENTION_DAYS = 7`、`OpsEventDomainValues = ['sandbox']`、`OpsEventTimeRangeValues = ['1h', '24h', '7d']`），并在 `packages/global/core/ai/sandbox/{constants,type}.ts` 同步对齐 `SANDBOX_EVENT_RETENTION_DAYS = 7` 及沙盒事件枚举与 Schema；
+  - 在 `packages/global/common/opsEvent/{constants,type}.ts` 定义通用运维异常事件常量与枚举契约（`OPS_EVENT_RETENTION_DAYS = 7`、`MAX_OPS_EVENT_KEYWORD_LENGTH = 200`、`OpsEventDomainValues = ['sandbox']`、`OpsEventLevelValues`、`OpsEventTimeRangeValues = ['1h', '24h', '7d']`），各调用方直接从 `common/opsEvent` 导入复用；`packages/global/core/ai/sandbox/{constants,type}.ts` 仅保留沙盒专属操作与错误分类枚举及 Schema；
   - 在 `packages/dal/db/repos/opsEvent/` 实现通用 `ops_events` 集合（`datasource: 'log'`、`schemaVersion: 1`、7 天 TTL、4 条 `fg_ops_evt_*` 索引、固定信封 + `z.discriminatedUnion('domain', ...)` `detail`、`OpsEventRepoToken`、`countRecent`/`findPage`/`listRecentByResource`），注册 `coreMongoCollections` 与 `package.json` `exports` 并补齐单测；
   - 在 `packages/global/openapi/admin/ops/agentSandbox.ts` 扩展 `overview` / `detail` 并新增 `events` 契约与 path 注册（时间范围收敛至 `7d`）。
 - [x] **首次建盒失败回滚修复**：

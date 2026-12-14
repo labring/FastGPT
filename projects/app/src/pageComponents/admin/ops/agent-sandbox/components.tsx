@@ -1,7 +1,7 @@
 'use client';
 import React from 'react';
 import { Box, Button, Flex, HStack, IconButton, Text, type BoxProps } from '@chakra-ui/react';
-import type { SandboxEventLevelRead } from '@fastgpt/global/core/ai/sandbox/type';
+import type { OpsEventLevelRead } from '@fastgpt/global/common/opsEvent/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -237,7 +237,7 @@ export const SelectedFilterChip = ({
 };
 
 /** 6px 极简事件级别色圆点（红=error，琥珀=warn，灰=unknown），替代重药丸标签。 */
-export const EventLevelDot = ({ level }: { level: SandboxEventLevelRead }) => {
+export const EventLevelDot = ({ level }: { level: OpsEventLevelRead }) => {
   const { t } = useSafeTranslation();
   return (
     <Box

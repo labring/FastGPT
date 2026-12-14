@@ -1,19 +1,19 @@
 import z from 'zod';
-import { OpsEventTimeRangeSchema } from '../../../common/opsEvent/type';
+import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '../../../common/opsEvent/constants';
+import {
+  OpsEventLevelReadSchema,
+  OpsEventLevelWriteSchema,
+  OpsEventTimeRangeSchema
+} from '../../../common/opsEvent/type';
 import { BoolSchema } from '../../../common/zod';
 import { createPaginationSchema, PaginationResponseSchema } from '../../api';
-import {
-  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
-  sandboxInstanceStatusList
-} from '../../../core/ai/sandbox/constants';
+import { sandboxInstanceStatusList } from '../../../core/ai/sandbox/constants';
 import {
   OpenSandboxRuntimeSchema,
   SandboxArchiveRunSchema,
   SandboxDiskUsageSnapshotSchema,
   SandboxErrorCategoryReadSchema,
   SandboxErrorCategoryWriteSchema,
-  SandboxEventLevelReadSchema,
-  SandboxEventLevelWriteSchema,
   SandboxEventOperationReadSchema,
   SandboxEventOperationWriteSchema,
   SandboxInstanceStatusSchema,
@@ -142,7 +142,7 @@ export const GetAgentSandboxOpsListQuerySchema = createPaginationSchema({
     description: '团队 ID 精确筛选',
     example: '68ad85a7463006c963799a01'
   }),
-  keyword: z.string().trim().min(1).max(MAX_SANDBOX_OPS_KEYWORD_LENGTH).optional().meta({
+  keyword: z.string().trim().min(1).max(MAX_OPS_EVENT_KEYWORD_LENGTH).optional().meta({
     description: '关键词（sandboxId/sourceId/精确登录用户名）',
     example: 'app-a1b2c3d4'
   }),
@@ -249,7 +249,7 @@ export const AgentSandboxOpsEventItemSchema = z.object({
     description: '事件发生时间 ISO',
     example: '2026-11-30T01:30:00.000Z'
   }),
-  level: SandboxEventLevelReadSchema,
+  level: OpsEventLevelReadSchema,
   operation: SandboxEventOperationReadSchema,
   phase: z.string().optional().meta({
     description: '发生异常时的生命周期阶段',
@@ -339,7 +339,7 @@ export const GetAgentSandboxOpsEventsQuerySchema = createPaginationSchema({
     description: '查询时间范围（最长 7 天），默认 24h',
     example: '24h'
   }),
-  level: SandboxEventLevelWriteSchema.optional().meta({
+  level: OpsEventLevelWriteSchema.optional().meta({
     description: '事件级别筛选',
     example: 'error'
   }),
@@ -356,7 +356,7 @@ export const GetAgentSandboxOpsEventsQuerySchema = createPaginationSchema({
     example: '68ad85a7463006c963799a01'
   }),
   sandboxId: SandboxIdInputSchema.optional(),
-  keyword: z.string().trim().min(1).max(MAX_SANDBOX_OPS_KEYWORD_LENGTH).optional().meta({
+  keyword: z.string().trim().min(1).max(MAX_OPS_EVENT_KEYWORD_LENGTH).optional().meta({
     description: '关键词（sandboxId/sourceId/精确登录用户名/message）',
     example: 'POD_READY_TIMEOUT'
   })
