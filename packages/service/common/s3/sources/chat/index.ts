@@ -11,7 +11,10 @@ import { differenceInHours } from 'date-fns';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getChatDeletePrefixes, type ChatFileSnapshot } from './deletion';
 import { S3Buckets } from '../../config/constants';
-import { findPendingS3TTLKeys, scheduleS3Deletion } from '../../utils';
+import { S3_TTL_BATCH_KEYS_CHUNK_SIZE } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import type { ChatDeletionBuffer } from './pages';
+import { scheduleChatFilePages } from '../../lifecycle/dispatcher';
+import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
 import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
 import type { ChatS3SourceType } from './type';
@@ -209,22 +212,31 @@ export class S3ChatSource extends S3PrivateBucket {
   /** 仅登记事务前已列出的确切 key。仍有临时 TTL 的上传由原生命周期负责，避免误删下一轮待发送的附件。 */
   async scheduleChatFilesDeletionByPrefixes({
     items,
+    buffer,
     tx
   }: {
     items: readonly ChatFileSnapshot[];
+    buffer: ChatDeletionBuffer;
     tx: DbSession;
   }): Promise<void> {
-    for (const bucketName of ['private', 'public'] as const) {
-      const keys = items.flatMap((item) => item.keys[bucketName]);
-      if (!keys.length) continue;
-      const pending = new Set(await findPendingS3TTLKeys({ bucketName, keys, tx }));
-      await scheduleS3Deletion({
-        bucketName,
-        keys: keys.filter((key) => !pending.has(key)),
-        delayMs: 0,
-        tx
-      });
+    async function* confirmedPages() {
+      // 合并同一桶的小会话，避免逐会话查询 TTL 或写入零散任务。
+      const groups = new Map<string, string[]>();
+      for (const item of items) {
+        for await (const { bucketName, keys } of item.pages) {
+          const batch = groups.get(bucketName) ?? [];
+          batch.push(...keys);
+          groups.set(bucketName, batch);
+          if (batch.length >= S3_TTL_BATCH_KEYS_CHUNK_SIZE) {
+            yield { bucketName, keys: batch.splice(0, S3_TTL_BATCH_KEYS_CHUNK_SIZE) };
+          }
+        }
+      }
+      for (const [bucketName, keys] of groups) {
+        if (keys.length) yield { bucketName, keys };
+      }
     }
+    await scheduleChatFilePages({ pages: confirmedPages(), buffer, tx });
   }
 
   /** 只有整源清理允许投递前缀任务，应用和 Skill 的 ID 不会复用。 */

@@ -1,4 +1,4 @@
-import { isS3ObjectKey } from '../../utils';
+import { S3Sources } from '../../contracts/type';
 import { encodeS3ObjectKey } from '../../keySanitizer';
 import { ChatS3SourceTypeSchema, type ChatS3SourceType } from './type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -29,7 +29,8 @@ const decodeKeySegment = (segment: string | undefined) => {
  * 读取，只在解析结果中归一化为 `sourceType=app` 供鉴权使用。
  */
 export function parseChatFileS3Key(key: string): ParsedChatFileS3Key | null {
-  if (!isS3ObjectKey(key, 'chat')) return null;
+  // 删除队列也会解析旧路径。这里只依赖路径契约，避免经 utils 循环加载存储桶。
+  if (typeof key !== 'string' || !key.startsWith(`${S3Sources.chat}/`)) return null;
 
   const [, firstSegment, secondSegment, thirdSegment, fourthSegment, ...filenameParts] =
     key.split('/');

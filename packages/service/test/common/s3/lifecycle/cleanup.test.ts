@@ -203,24 +203,17 @@ describe('S3 TTL cleanup', () => {
 
     const addDeleteJob = vi
       .spyOn(s3FileDeleteMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('redis down'))
-      .mockResolvedValueOnce(undefined);
-
-    // 首次冲刷队列失败：不抛错、保留记录且不扫描无关记录
-    await expect(flushS3TtlRecords([targetPrefix])).resolves.toBeUndefined();
-    expect(addDeleteJob).toHaveBeenCalledTimes(1);
-    expect(await findTtlById(targetPrefix._id)).toBeTruthy();
-    expect(await findTtlById(unrelated._id)).toBeTruthy();
-
-    // 再次冲刷成功：精准投递并等待 Worker 确认，仍不触碰无关记录
+      .mockRejectedValueOnce(new Error('redis down'));
     await flushS3TtlRecords([targetPrefix]);
-    expect(addDeleteJob).toHaveBeenCalledTimes(2);
-    expect(addDeleteJob).toHaveBeenLastCalledWith({
+    expect(addDeleteJob).toHaveBeenCalledExactlyOnceWith({
       bucketName,
-      ttlId: targetPrefix._id,
+      ttlId: expect.any(String),
       keys: [oldKey]
     });
-    expect(await findTtlById(targetPrefix._id)).toBeTruthy();
+    const [{ ttlId }] = addDeleteJob.mock.calls[0];
+    expect(await findTtlById(targetPrefix._id)).toBeNull();
+    expect((await findTtlById(ttlId))?.keys).toEqual([oldKey]);
+    expect(await findTtlById(unrelated._id)).toBeTruthy();
     // 已经在旧版 MQ 中的前缀任务也不能误删同秒写入的新文件。
     await executeS3DeleteJob({ bucketName, prefix: 'chat/app/a1/u1/c1/' }, past.getTime());
     expect(await storage.checkObjectExists({ key: oldKey })).toMatchObject({ exists: false });

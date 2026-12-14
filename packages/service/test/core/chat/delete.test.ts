@@ -573,9 +573,10 @@ describe('deleteChatResourcesBySource', () => {
           sourceId,
           chatId,
           uId: tmbId,
-          keys: { private: [], public: [] }
+          pages: expect.anything()
         }
       ],
+      buffer: expect.anything(),
       tx: expect.anything()
     });
   });
@@ -611,9 +612,10 @@ describe('deleteChatResourcesBySource', () => {
           sourceId,
           chatId,
           uId: tmbId,
-          keys: { private: [], public: [] }
+          pages: expect.anything()
         }
       ],
+      buffer: expect.anything(),
       tx: expect.anything()
     });
   });
@@ -636,9 +638,10 @@ describe('deleteChatResourcesBySource', () => {
           sourceId,
           chatId: 'valid',
           uId,
-          keys: { private: [], public: [] }
+          pages: expect.anything()
         }
       ],
+      buffer: expect.anything(),
       tx: expect.anything()
     });
   });
@@ -1063,9 +1066,10 @@ describe('deleteChatResourcesBySource', () => {
           sourceId,
           chatId: batchTree.chatId,
           uId: tmbId,
-          keys: { private: [], public: [] }
+          pages: expect.anything()
         }
       ],
+      buffer: expect.anything(),
       tx: expect.anything()
     });
   });

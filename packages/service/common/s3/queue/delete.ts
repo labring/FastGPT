@@ -11,7 +11,11 @@ import {
   type InvalidStorageObjectKeyReason
 } from '@fastgpt-sdk/storage';
 import { getS3ParsedPrefix, isOpaqueS3ParsedObjectKey } from '../opaqueKey';
-import { isLegacyChatDeletionPrefix, listLegacyChatDeletionKeys } from '../sources/chat/deletion';
+import {
+  isLegacyChatDeletionPrefix,
+  permanentChatFiles,
+  withLegacyChatDeletion
+} from '../sources/chat/deletion';
 import { getCurrentSiteAvatarKeys, isSiteAvatarObject } from '../siteAvatarReferences';
 
 export type { S3MQJobData } from '@fastgpt/dal/redis/bullmq';
@@ -76,12 +80,12 @@ export const executeS3DeleteJob = async (data: S3MQJobData, queuedAt?: number) =
   if (data.prefix && isLegacyChatDeletionPrefix(data.prefix)) {
     // 已在旧队列中的任务只能使用首次入队时间，不能按重试时间扩大删除范围。
     if (!queuedAt) throw new Error('Missing original enqueue time for legacy chat deletion');
-    const keys = await listLegacyChatDeletionKeys({
-      bucketName: data.bucketName,
-      prefix: data.prefix,
-      before: queuedAt
-    });
-    if (keys.length) await deleteS3Objects({ bucketName: data.bucketName, keys });
+    await withLegacyChatDeletion(
+      { bucketName: data.bucketName, prefix: data.prefix, before: queuedAt },
+      async (pages) => {
+        for await (const page of permanentChatFiles(pages)) await deleteS3Objects(page);
+      }
+    );
   } else {
     await deleteS3Objects(data);
   }
