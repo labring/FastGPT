@@ -14,12 +14,26 @@ const createMigration = (id: string): SystemMigration => ({
 });
 
 describe('validateSystemMigrationRegistry', () => {
-  it('keeps the active system migration registry empty after removing retired 4.18.0 tasks', () => {
+  it('keeps storage reconciliation manual and outside the startup chain', () => {
     const tasks: readonly SystemMigration[] = systemMigrations;
-    expect(tasks).toEqual([]);
+    const task = tasks.find(({ id }) => id === '20261213_reconcile_dataset_storage');
+    expect(task).toMatchObject({
+      version: '4.19.0',
+      manual: true,
+      requiresLegacyMongo: true,
+      progressSteps: [{ key: 'chunks' }, { key: 'vectors' }, { key: 'files' }]
+    });
     const plan = createSystemMigrationPlan(tasks);
-    expect(plan.startupMigrations).toEqual([]);
-    expect(plan.backgroundMigrations).toEqual([]);
+    expect(plan.backgroundMigrations).toContain(task);
+    expect(plan.startupMigrations).not.toContain(task);
+    expect(
+      tasks.find(({ id }) => id === '20261210_migrate_chat_interactive_checkpoints')
+    ).toMatchObject({
+      version: '4.19.0',
+      requiresLegacyMongo: true,
+      delay: true,
+      progressSteps: [{ key: 'scan' }, { key: 'validation' }]
+    });
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 

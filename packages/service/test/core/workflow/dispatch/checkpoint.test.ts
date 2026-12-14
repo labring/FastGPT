@@ -14,8 +14,12 @@ import {
   DispatchNodeResponseKeyEnum,
   SseResponseEventEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { chats2GPTMessages, mergeResumedAssistantValues } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type { ChatCompletionToolMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { WorkflowSuspendResult } from '@fastgpt/service/core/workflow/checkpoint/type';
@@ -115,7 +119,11 @@ const resumeGraph = (
   edges: RuntimeEdgeItemType[],
   prev: Awaited<ReturnType<typeof runGraph>>,
   queryText: string,
-  opts: { interruptIndex?: number; histories?: ChatItemMiniType[] } = {}
+  opts: {
+    interruptIndex?: number;
+    histories?: ChatItemMiniType[];
+    runtimeControl?: { persistSubagent?: boolean };
+  } = {}
 ) => {
   const fresh = cloneFreshGraph(nodes, edges);
   const checkpointContext = buildResumeContext(
@@ -128,7 +136,8 @@ const resumeGraph = (
       variableContext: prev.variableState,
       checkpointContext,
       query: [{ text: { content: queryText } }],
-      ...(opts.histories ? { histories: opts.histories } : {})
+      ...(opts.histories ? { histories: opts.histories } : {}),
+      ...(opts.runtimeControl ? { runtimeControl: opts.runtimeControl } : {})
     }
   }).then((res) => ({ ...res, fresh, checkpointContext }));
 };
@@ -709,7 +718,7 @@ describe('WorkflowCheckpoint runtime integration', () => {
       'formB',
       'selectA'
     ]);
-    expect(turn1.result.workflowInteractiveResponse?.pendingInterruptCount).toBe(2);
+    expect(turn1.result.workflowInteractiveResponse?.status).toBe('pending');
 
     const selectIdx = suspend1.pendingInterrupts.findIndex((i) => i.sourceNodeId === 'selectA');
     const turn2 = await resumeGraph(nodes, edges, turn1, 'YES', { interruptIndex: selectIdx });
@@ -888,7 +897,6 @@ describe('WorkflowCheckpoint runtime integration', () => {
     expect(loopTurn1.result.debugResponse.entryNodeIds).toEqual(['loop1']);
     expect(loopTurn1.result.debugResponse.nodeResponses.loop1.interactiveResponse).toMatchObject({
       type: 'userSelect',
-      sourceNodeId: 'loopSelect',
       status: 'pending'
     });
     expect(loopTurn1.result.workflowSuspendResult?.scopes.root?.dag).toBeUndefined();
@@ -1077,6 +1085,109 @@ describe('WorkflowCheckpoint runtime integration', () => {
       reply: 'Merged: Form=Blueprints + Sel=Opt2'
     });
     expect(turn3.checkpointContext.snapshotScopes()).toEqual({});
+  });
+
+  it('persists chatAgent sub-agent run and backfills toolResponses + subAgentRef across formInput suspend/resume', async () => {
+    const subAppId = '67e0d5535c02d1d5cdede722';
+    const subCol = connectionMongo.connection.collection('chat_subagent_items');
+    await subCol.deleteMany({ rootChatId: 'workflow-chat' });
+
+    mocks.getAgentRuntimeTools.mockResolvedValue([
+      { ...makeSubAppToolMeta(subAppId, 'Budget SubAgent'), supportsResumeAgentId: true }
+    ]);
+    mocks.loadChildWorkflowWithResource.mockImplementation(async () => {
+      const payload = makeChildAppPayload(
+        subAppId,
+        [
+          makeWorkflowStart('sub_start', { isEntry: true, withInput: true }),
+          makeFormNode('sub_form', 'budget'),
+          makeAnswerNode(
+            'sub_ans',
+            'Approved={{$sub_form.budget$}} for {{$sub_start.userChatInput$}}'
+          )
+        ],
+        [
+          graphEdge({ source: 'sub_start', target: 'sub_form' }),
+          graphEdge({ source: 'sub_form', target: 'sub_ans' })
+        ]
+      );
+      return { ...payload, appData: { ...payload.appData, type: AppTypeEnum.chatAgent } };
+    });
+
+    let secondTurnToolContent = '';
+    mockCreateLLMResponseQueue(mocks.llm, [
+      toolCall({ id: 'call_sub_e2e', name: subAppId, args: { userChatInput: 'Q4 plan' } }),
+      ({ body }) => {
+        secondTurnToolContent = String(body.messages.find((m) => m.role === 'tool')?.content ?? '');
+        return text({ content: 'Parent final reply' });
+      }
+    ]);
+
+    const nodes = [makeAgentNode({ selectedTools: [{ id: subAppId, config: {} }] })];
+    const turn1 = await runGraph({
+      nodes: structuredClone(nodes),
+      edges: [],
+      overrides: { runtimeControl: { persistSubagent: true } }
+    });
+    expect(turn1.result.workflowSuspendResult?.pendingInterrupts[0]).toMatchObject({
+      parentToolCallId: 'call_sub_e2e',
+      sourceNodeId: 'sub_form'
+    });
+    expect(await subCol.countDocuments({ rootChatId: 'workflow-chat' })).toBe(0);
+
+    const turn2 = await resumeGraph(nodes, [], turn1, JSON.stringify({ budget: '$50k' }), {
+      histories: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Start task' } }] },
+        { obj: ChatRoleEnum.AI, value: turn1.result.assistantResponses }
+      ],
+      runtimeControl: { persistSubagent: true }
+    });
+    expect(turn2.result.workflowSuspendResult).toBeUndefined();
+
+    const rawDocs = await subCol.find({ rootChatId: 'workflow-chat' }).toArray();
+    expect(rawDocs).toHaveLength(1);
+    expect(rawDocs[0]).toMatchObject({
+      runSeq: 1,
+      status: 'completed',
+      rootChatItemDataId: 'workflow-response',
+      input: [{ text: { content: 'Q4 plan' } }]
+    });
+    expect(rawDocs[0]).not.toHaveProperty('parentRunSeq');
+    expect(rawDocs[0]?.createdAt).toBeInstanceOf(Date);
+    const subSessionId = String(rawDocs[0].subSessionId);
+
+    const expectedAnswer = '\nApproved=$50k for Q4 plan';
+    const expectedRef = { subSessionId, runSeq: 1, status: 'completed' as const };
+    expect(
+      turn2.result.assistantResponses
+        .flatMap((v) => v.toolResponses ?? [])
+        .find((r) => r.id === 'call_sub_e2e')
+    ).toEqual({ id: 'call_sub_e2e', response: expectedAnswer, subAgentRef: expectedRef });
+
+    const merged = mergeResumedAssistantValues({
+      existing: turn1.result.assistantResponses,
+      incoming: turn2.result.assistantResponses
+    });
+    expect(merged.some((item) => item.toolResponses?.length)).toBe(false);
+    expect(merged.flatMap((v) => v.tools ?? []).find((t) => t.id === 'call_sub_e2e')).toMatchObject(
+      {
+        id: 'call_sub_e2e',
+        response: expectedAnswer,
+        subAgentRef: expectedRef
+      }
+    );
+    const replayedTool = chats2GPTMessages({
+      messages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Start task' } }] },
+        { obj: ChatRoleEnum.AI, value: merged }
+      ],
+      reserveTool: true,
+      reserveId: false
+    }).find((m): m is ChatCompletionToolMessageParam => m.role === 'tool');
+    expect(replayedTool).toMatchObject({
+      tool_call_id: 'call_sub_e2e',
+      content: secondTurnToolContent
+    });
   });
 
   it('omits root.dag for workflowStart -> terminal Agent agentAsk, but preserves root.dag when upstream nodes ran', async () => {

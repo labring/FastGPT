@@ -8,7 +8,7 @@ import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import {
   findAgentSkillById,
@@ -228,14 +228,12 @@ describe('skill/copy', () => {
       copyAvatar: copyAvatarSpy,
       refreshAvatar: refreshAvatarSpy
     }));
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
       .mockImplementation(async (fn, options) => {
         order.push('tx:start');
-        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        const result = await origRunInTransaction(fn, options);
         order.push('tx:end');
         return result;
       });
@@ -252,7 +250,7 @@ describe('skill/copy', () => {
       expect(refreshAvatarSpy).toHaveBeenCalledTimes(1);
       expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedS3Avatar, undefined, expect.anything());
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }
   });
@@ -276,12 +274,10 @@ describe('skill/copy', () => {
     const teamObjectId = new Types.ObjectId(owner.teamId);
     expect(await imagesCollection.countDocuments({ teamId: teamObjectId })).toBe(1);
 
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
-      .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation((fn, options) => origRunInTransaction(fn, options));
     const createSkillSpy = vi
       .spyOn(skillManage, 'createSkill')
       .mockRejectedValueOnce(new Error('tx-abort-after-legacy-avatar'));
@@ -292,7 +288,7 @@ describe('skill/copy', () => {
       expect(await imagesCollection.countDocuments({ teamId: teamObjectId })).toBe(1);
     } finally {
       createSkillSpy.mockRestore();
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
     }
   });
 });

@@ -2,9 +2,9 @@ import handler from '@/pages/api/core/chat/history/delHistory';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -27,7 +27,7 @@ describe('delHistory api test', () => {
     sourceId: string;
     chatId: string;
   }) =>
-    workflowCheckpointService.saveSuspendedCheckpoint({
+    chatCheckpointService.saveSuspendedCheckpoint({
       teamId: testUser.teamId,
       ...params,
       aiChatItemDataId: getNanoid(),
@@ -36,7 +36,6 @@ describe('delHistory api test', () => {
         {
           interruptId: getNanoid(),
           scopePath: 'root/select_1',
-          continuationMode: 'submit',
           priority: 1,
           rootEntryNodeId: 'select_1',
           sourceNodeId: 'select_1',
@@ -51,7 +50,7 @@ describe('delHistory api test', () => {
   beforeEach(async () => {
     testUser = await getUser('test-user-del-history');
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -106,13 +105,13 @@ describe('delHistory api test', () => {
 
     const [deletedChat, deletedCkpt, siblingChat, siblingCkpt] = await Promise.all([
       findOneChatDoc({ appId, chatId }, { projection: { deleteTime: 1 } }),
-      workflowCheckpointService.findActiveByChat({
+      chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId
       }),
       findOneChatDoc({ appId, chatId: siblingChatId }, { projection: { deleteTime: 1 } }),
-      workflowCheckpointService.findActiveByChat({
+      chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId: siblingChatId
@@ -147,7 +146,7 @@ describe('delHistory api test', () => {
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
     expect(
-      await workflowCheckpointService.findActiveByChat({
+      await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId
@@ -216,7 +215,7 @@ describe('delHistory api test', () => {
         { projection: { deleteTime: 1 } }
       ),
       findOneChatDoc({ appId: skillId, chatId: legacyChatId }, { projection: { deleteTime: 1 } }),
-      workflowCheckpointService.findActiveByChat({
+      chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.skillEdit,
         sourceId: skillId,
         chatId: skillChatId

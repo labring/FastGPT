@@ -1,19 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 
 const mocks = vi.hoisted(() => ({
-  findAppById: vi.fn(),
+  findAppById: vi.fn<AppRepository['findById']>(),
   getAppLatestVersion: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    findById: mocks.findAppById
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: { findById: mocks.findAppById }
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
@@ -25,10 +32,6 @@ import {
 } from '@fastgpt/service/core/app/tool/workflowTool/utils';
 import { validateSystemToolWorkflowAssociation } from '@fastgpt/service/core/app/tool/workflowTool/service';
 
-const createAppQuery = (app: Record<string, unknown> | null) => ({
-  lean: vi.fn().mockResolvedValue(app)
-});
-
 const createNodes = (renderTypeList: FlowNodeInputTypeEnum[]) => [
   {
     flowNodeType: FlowNodeTypeEnum.pluginInput,
@@ -39,7 +42,7 @@ const createNodes = (renderTypeList: FlowNodeInputTypeEnum[]) => [
 describe('validateSystemToolWorkflowAssociation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.findAppById.mockReturnValue(createAppQuery({ _id: 'app-id' }));
+    mocks.findAppById.mockResolvedValue({ _id: 'app-id' } as any);
     mocks.getAppLatestVersion.mockResolvedValue({
       nodes: createNodes([FlowNodeInputTypeEnum.input])
     });
@@ -81,7 +84,7 @@ describe('validateSystemToolWorkflowAssociation', () => {
   });
 
   it('rejects a missing workflow app', async () => {
-    mocks.findAppById.mockReturnValueOnce(createAppQuery(null));
+    mocks.findAppById.mockResolvedValueOnce(null);
 
     await expect(validateSystemToolWorkflowAssociation('missing-app')).rejects.toThrow(
       'Workflow app not found'

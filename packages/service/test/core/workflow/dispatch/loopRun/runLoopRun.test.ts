@@ -35,7 +35,6 @@ const makeLoopBodyInterrupt = (nodeId = 'userSelectNode'): PendingInterruptEntry
   rootEntryNodeId: 'loopNode',
   sourceNodeId: nodeId,
   priority: 1,
-  continuationMode: 'submit',
   prompt: {
     type: 'userSelect',
     params: { description: 'Choose', userSelectOptions: [] }
@@ -893,7 +892,12 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
           nodeResponses: [makeResponseItem('startNode')],
           workflowSuspendResult: {
             scopes: {},
-            pendingInterrupts: [childInterrupt]
+            pendingInterrupts: [childInterrupt],
+            clientCard: {
+              ...childInterrupt.prompt,
+              interruptId: childInterrupt.interruptId,
+              status: 'pending'
+            }
           }
         })
       )

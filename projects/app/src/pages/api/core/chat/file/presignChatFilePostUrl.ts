@@ -6,7 +6,7 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { PresignChatFilePostUrlSchema } from '@fastgpt/global/openapi/core/chat/file/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createAuthorizedChatFileUploadUrl } from '@/service/core/chat/file/upload';
@@ -132,7 +132,8 @@ async function handler(req: ApiRequestProps): Promise<CreatePostPresignedUrlResp
 
   const fileSelectConfig = await (async () => {
     if (authRes.sourceType === ChatSourceTypeEnum.app) {
-      const app = authRes.app ?? (await MongoApp.findById(authRes.sourceId).lean());
+      const app =
+        authRes.app ?? (await injectRepo(AppRepoToken).findById({ id: authRes.sourceId }));
       if (!app) return Promise.reject(AppErrEnum.unExist);
 
       if (app.type === AppTypeEnum.hidden) {

@@ -1,5 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import http from 'http';
 import net from 'net';
 import os from 'os';
@@ -7,9 +9,22 @@ import dns from 'dns/promises';
 import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 
 // --- Hoisted mocks ---
-const { mockDereference } = vi.hoisted(() => ({
-  mockDereference: vi.fn()
+const { mockDereference, appRepoOverrides } = vi.hoisted(() => ({
+  mockDereference: vi.fn(),
+  appRepoOverrides: {} as Partial<AppRepository>
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+});
 
 vi.mock('@apidevtools/json-schema-ref-parser', () => ({
   default: {
@@ -29,7 +44,6 @@ import {
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { MongoApp } from '../../../core/app/schema';
 import type { AppPublishedWorkflow } from '../../../core/app/version/controller';
 import { PRIVATE_URL_TEXT } from '../../../common/system/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
@@ -52,6 +66,7 @@ beforeEach(() => {
 const originalCheckInternalIp = getTestInstanceConfig().security.checkInternalIp;
 
 afterEach(() => {
+  resetDalRepoOverrides(appRepoOverrides);
   getTestInstanceConfig().security.checkInternalIp = originalCheckInternalIp;
   vi.unstubAllEnvs();
 });
@@ -1910,7 +1925,7 @@ describe('getMCPChildren', () => {
     expect(result).toEqual([]);
   });
 
-  it('should query MongoApp for legacy MCP format when parent has no inline toolSet', async () => {
+  it('should query AppRepository for legacy MCP format when parent has no inline toolSet', async () => {
     const parentId = '65f000000000000000000081';
     const teamId = '65f000000000000000000082';
     const app = Object.assign(
@@ -1998,9 +2013,10 @@ describe('getMCPChildren', () => {
       }
     ];
 
-    const findSpy = vi.spyOn(MongoApp, 'find').mockReturnValue({
-      lean: () => Promise.resolve(childApps)
-    } as any);
+    const findSpy = vi
+      .fn<AppRepository['listLegacyMcpChildApps']>()
+      .mockResolvedValue(childApps as any);
+    appRepoOverrides.listLegacyMcpChildApps = findSpy;
 
     const result = await getMCPChildren(app);
 
@@ -2035,7 +2051,7 @@ describe('getMCPChildren', () => {
     });
   });
 
-  it('should return empty array for legacy MCP with no children in MongoApp', async () => {
+  it('should return empty array for legacy MCP with no children in AppRepository', async () => {
     const parentId = '65f000000000000000000083';
     const teamId = '65f000000000000000000084';
     const app = Object.assign(
@@ -2048,9 +2064,9 @@ describe('getMCPChildren', () => {
       { modules: [{ inputs: [], outputs: [] }] }
     );
 
-    vi.spyOn(MongoApp, 'find').mockReturnValue({
-      lean: () => Promise.resolve([])
-    } as any);
+    appRepoOverrides.listLegacyMcpChildApps = vi
+      .fn<AppRepository['listLegacyMcpChildApps']>()
+      .mockResolvedValue([]);
 
     const result = await getMCPChildren(app);
     expect(result).toEqual([]);

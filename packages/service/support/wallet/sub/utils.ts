@@ -19,14 +19,16 @@ import {
   type StandSubPlanLevelMapType
 } from '@fastgpt/global/support/wallet/sub/type';
 import dayjs from 'dayjs';
-import { type ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { addMonths, addDays } from 'date-fns';
-import { readFromSecondary } from '../../../common/mongo/utils';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { getRuntimeStandardPlanConfig } from '@fastgpt/global/support/wallet/sub/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  getRuntimeStandardPlanConfig,
+  getStandardPlanConfigLevel
+} from '@fastgpt/global/support/wallet/sub/utils';
 import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 
 const logger = getLogger(LogCategories.MODULE.WALLET.SUB);
@@ -36,27 +38,11 @@ const getTeamSubscriptionRepo = () => injectRepo(TeamSubscriptionRepoToken);
 /** 兼容历史 `TeamSubSchemaType` 与 DAL `TeamSubscriptionDTO` 的只读订阅记录形态。 */
 type TeamSubPlanRecord = Omit<
   TeamSubSchemaType,
-  'startTime' | 'expiredTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
+  'currentSubLevel' | 'totalPoints' | 'surplusPoints'
 > & {
-  startTime?: TeamSubSchemaType['startTime'] | null;
-  expiredTime?: TeamSubSchemaType['expiredTime'] | null;
   currentSubLevel?: TeamSubSchemaType['currentSubLevel'];
   totalPoints?: TeamSubSchemaType['totalPoints'] | null;
   surplusPoints?: TeamSubSchemaType['surplusPoints'] | null;
-};
-
-/** 内部标准套餐读模型：如实保留 `startTime` / `expiredTime` 的可空或缺失形态，公开 API 仍由既有响应 Schema 校验。 */
-export type ResolvedTeamPlanStandardType = Omit<
-  TeamPlanStandardType,
-  'startTime' | 'expiredTime'
-> & {
-  startTime?: TeamPlanStandardType['startTime'] | null;
-  expiredTime?: TeamPlanStandardType['expiredTime'] | null;
-};
-
-/** 内部团队套餐状态读模型：与 `TeamPlanStatusType` 字段对齐，仅如实放宽标准套餐日期字段的可空/缺失类型。 */
-export type ResolvedTeamPlanStatusType = Omit<TeamPlanStatusType, `${SubTypeEnum.standard}`> & {
-  [SubTypeEnum.standard]?: ResolvedTeamPlanStandardType;
 };
 
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
@@ -73,15 +59,49 @@ export const getStandardPlanConfig = (level: `${StandardSubLevelEnum}`) => {
   });
 };
 
-export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLevel'>>(
-  plans: T[]
-): T[] => {
-  return plans.sort(
-    (a, b) =>
-      (b.currentSubLevel ? standardSubLevelMap[b.currentSubLevel].weight : 0) -
-      (a.currentSubLevel ? standardSubLevelMap[a.currentSubLevel].weight : 0)
-  );
+/** 未知套餐排在已知付费和免费之间，避免旧免费记录覆盖真实权益。清理任务与权益解析共用此顺序。 */
+const getStandardPlanWeight = (level: TeamSubscriptionDTO['currentSubLevel']) => {
+  if (!level) return 0;
+  if (level === UNKNOWN_ENUM_VALUE) return standardSubLevelMap.free.weight + 0.5;
+  return standardSubLevelMap[level].weight;
 };
+
+/** 同一团队的多个历史等级都可能映射为 unknown，以最早的 ID 打破平局，避免依赖查询顺序。 */
+export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, '_id' | 'currentSubLevel'>>(
+  plans: T[]
+): T[] =>
+  plans.sort((a, b) => {
+    if (a.currentSubLevel === UNKNOWN_ENUM_VALUE && b.currentSubLevel === UNKNOWN_ENUM_VALUE) {
+      return a._id.localeCompare(b._id);
+    }
+    return getStandardPlanWeight(b.currentSubLevel) - getStandardPlanWeight(a.currentSubLevel);
+  });
+
+/**
+ * 未知套餐不会被已知付费等级的清理任务回收。仅在有效期内参与权益与支付判断，
+ * 缺少开始时间沿用历史读取语义，不补写时间；到期时间缺失时不能推断永久有效。
+ * 已知套餐保留原有重排、续期和免费重置时机。
+ */
+const isCurrentStandardPlan = (
+  plan: Pick<TeamSubscriptionDTO, 'type' | 'currentSubLevel' | 'startTime' | 'expiredTime'>,
+  now: number
+) =>
+  plan.type === SubTypeEnum.standard &&
+  (plan.currentSubLevel !== UNKNOWN_ENUM_VALUE ||
+    (!!plan.expiredTime &&
+      plan.expiredTime.getTime() > now &&
+      (!plan.startTime || plan.startTime.getTime() <= now)));
+
+/** 状态、清理与扣费使用同一套有效期判定和排序，返回新数组以保留原查询顺序。 */
+export const getCurrentStandardPlans = <
+  T extends Pick<
+    TeamSubscriptionDTO,
+    '_id' | 'type' | 'currentSubLevel' | 'startTime' | 'expiredTime'
+  >
+>(
+  plans: T[],
+  now = Date.now()
+) => sortStandPlans(plans.filter((plan) => isCurrentStandardPlan(plan, now)));
 
 /**
  * 将标准套餐的历史数据库记录与当前静态配置合并为完整的客户端格式。
@@ -89,9 +109,9 @@ export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLe
  * 团队级品牌权益由调用方基于全部订阅统一解析，不在单条记录的格式转换中判断。
  */
 export const buildStandardPlan = (
-  standard: TeamSubPlanRecord & { currentSubLevel: StandardSubLevelEnum },
+  standard: TeamSubPlanRecord & { currentSubLevel: TeamSubSchemaType['currentSubLevel'] },
   standardConstants: TeamStandardSubPlanItemType
-): Omit<ResolvedTeamPlanStandardType, 'canHideShareBrand'> => ({
+): Omit<TeamPlanStandardType, 'canHideShareBrand'> => ({
   // 历史标准套餐记录的 startTime / expiredTime 在 Mongo 中可能为 null 或缺失；原样透传不在读路径伪造时间。
   ...standard,
   currentMode: standard.currentMode ?? SubModeEnum.month,
@@ -139,7 +159,7 @@ export const getPlansCanHideShareBrand = ({
 }): boolean => {
   const activePlans = plans.filter(
     (plan) =>
-      plan.type === SubTypeEnum.standard &&
+      isCurrentStandardPlan(plan, now) &&
       plan.expiredTime !== null &&
       plan.expiredTime !== undefined &&
       new Date(plan.expiredTime).getTime() > now
@@ -149,7 +169,7 @@ export const getPlansCanHideShareBrand = ({
     !!plan &&
     (plan.canHideShareBrandOverride ??
       (plan.currentSubLevel
-        ? standardPlans?.[plan.currentSubLevel]?.canHideShareBrand
+        ? standardPlans?.[getStandardPlanConfigLevel(plan.currentSubLevel)]?.canHideShareBrand
         : undefined)) === true
   );
 };
@@ -157,14 +177,13 @@ export const getPlansCanHideShareBrand = ({
 export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
-  session
+  tx
 }: {
   teamId: string;
   isWecomTeam?: boolean;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const teamSubRepo = getTeamSubscriptionRepo();
 
   const freePoints = SubscriptionGrantPointsSchema.parse(
@@ -265,7 +284,7 @@ type TeamStandPlanReadPreference = TeamSubscriptionReadPreference;
 /**
  * 统一解析团队标准套餐记录与生效配置（供 getTeamStandPlan / getTeamPlanStatus / getTeamFileUploadLimits 共用）。
  * 按套餐等级权重取最高优先级记录；仅当标准订阅记录与对应等级配置同时存在时，标准套餐整体生效，
- * 若等级配置已被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
+ * 未知等级的缺省权益继承免费配置。已知等级配置被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
  */
 export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   plans,
@@ -279,11 +298,9 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   teamStandardPlans: T[];
   standardPlan?: T;
   standardConstants?: TeamStandardSubPlanItemType;
-  resolvedStandard?: ResolvedTeamPlanStandardType;
+  resolvedStandard?: TeamPlanStandardType;
 } => {
-  const teamStandardPlans = sortStandPlans(
-    plans.filter((plan) => plan.type === SubTypeEnum.standard)
-  );
+  const teamStandardPlans = getCurrentStandardPlans(plans, now);
   const standardPlan = teamStandardPlans[0];
   const standardLevel = standardPlan?.currentSubLevel;
   const standardConstants = standardLevel
@@ -315,11 +332,11 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
 };
 
 /**
- * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式要求主库。
+ * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式传入 `readPreference`（如主库读）。
  */
 export const getTeamStandPlan = async ({
   teamId,
-  readPreference = readFromSecondary.readPreference
+  readPreference
 }: {
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
@@ -327,7 +344,7 @@ export const getTeamStandPlan = async ({
   const plans = await getTeamSubscriptionRepo().listByTeam({
     teamId: String(teamId),
     type: SubTypeEnum.standard,
-    readPreference
+    ...(readPreference !== undefined ? { readPreference } : { useReadReplica: true })
   });
   const { resolvedStandard } = resolveTeamStandardPlan({ plans });
 
@@ -336,12 +353,12 @@ export const getTeamStandPlan = async ({
   };
 };
 
-// 获取团队所有套餐内容
-export const getTeamPlanStatus = async ({
+/** 积分和 QPM 共用一个订阅快照判断是否可缓存，不向 API 暴露缓存策略。 */
+const readTeamPlanSnapshot = async ({
   teamId
 }: {
   teamId: string;
-}): Promise<ResolvedTeamPlanStatusType> => {
+}): Promise<{ status: TeamPlanStatusType; cacheable: boolean }> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
@@ -352,8 +369,9 @@ export const getTeamPlanStatus = async ({
   });
 
   /* Get all standardPlans and active standardPlan */
+  const now = Date.now();
   const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =
-    resolveTeamStandardPlan({ plans, standardPlans });
+    resolveTeamStandardPlan({ plans, standardPlans, now });
 
   const extraDatasetSize = plans.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize);
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
@@ -368,7 +386,7 @@ export const getTeamPlanStatus = async ({
   ) {
     logger.info('Initializing free standard plan', { teamId });
     await initTeamFreePlan({ teamId });
-    return getTeamPlanStatus({ teamId });
+    return readTeamPlanSnapshot({ teamId });
   }
 
   const totalPoints = standardPlans
@@ -401,21 +419,36 @@ export const getTeamPlanStatus = async ({
         );
 
   // Redis 只承担积分读取加速，刷新失败或变慢都不应阻塞套餐主流程。
-  if (totalPoints === null || surplusPoints === null) {
+  // 未知套餐开始与到期均无写事件。只要还可能生效，就不能缓存当前免费版或历史权益。
+  const cacheable = !plans.some(
+    (plan) =>
+      plan.type === SubTypeEnum.standard &&
+      plan.currentSubLevel === UNKNOWN_ENUM_VALUE &&
+      plan.expiredTime &&
+      plan.expiredTime.getTime() > now
+  );
+  if (totalPoints === null || surplusPoints === null || !cacheable) {
     void teamPointCache.clear(teamId);
   } else {
     void teamPointCache.set({ teamId, totalPoints, surplusPoints });
   }
 
   return {
-    [SubTypeEnum.standard]: resolvedStandard,
+    cacheable,
+    status: {
+      [SubTypeEnum.standard]: resolvedStandard,
+      totalPoints,
+      usedPoints:
+        totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
 
-    totalPoints,
-    usedPoints: totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,
-
-    datasetMaxSize: totalDatasetSize
+      datasetMaxSize: totalDatasetSize
+    }
   };
 };
+
+/** 获取团队当前生效的套餐与合并后的资源额度。 */
+export const getTeamPlanStatus = async (params: { teamId: string }): Promise<TeamPlanStatusType> =>
+  (await readTeamPlanSnapshot(params)).status;
 
 /* ===== Buffer controller ===== */
 export const teamPoint = {
@@ -469,7 +502,7 @@ export const teamQPM = {
     }
 
     // 2. Computed
-    const teamPlanStatus = await getTeamPlanStatus({ teamId });
+    const { status: teamPlanStatus, cacheable } = await readTeamPlanSnapshot({ teamId });
     const limit = teamPlanStatus[SubTypeEnum.standard]?.requestsPerMinute;
 
     if (!limit) {
@@ -477,7 +510,9 @@ export const teamQPM = {
     }
 
     // 3. Set cache
-    await teamQPM.setCachedTeamQPMLimit(teamId, limit);
+    if (cacheable) {
+      await teamQPM.setCachedTeamQPMLimit(teamId, limit);
+    }
 
     return limit;
   },

@@ -2,6 +2,7 @@ import { CaptchaProofSchema } from '../../../../support/user/account/captcha/typ
 import { z } from 'zod';
 import { LanguageSchema } from '../../../../common/i18n/type';
 import { InformLevelEnum } from '../../../../support/user/inform/constants';
+import { InformLevelReadSchema } from '../../../../support/user/inform/type';
 import { VerificationCodeTypeEnum } from '../../../../support/user/account/verification/constants';
 import {
   AccountContactUsernameSchema,
@@ -104,7 +105,7 @@ export const UserInformItemSchema = z
       example: '2026-01-02T00:00:00.000Z',
       description: '通知时间'
     }),
-    level: z.enum(InformLevelEnum).meta({
+    level: InformLevelReadSchema.meta({
       example: InformLevelEnum.important,
       description: '通知等级'
     }),
@@ -124,6 +125,7 @@ export const UserInformItemSchema = z
   .meta({
     description: '用户通知项'
   });
+export type UserInformItemType = z.infer<typeof UserInformItemSchema>;
 
 export const GetUserInformListResponseSchema = z.object({
   list: z.array(UserInformItemSchema).meta({

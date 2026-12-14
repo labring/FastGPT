@@ -25,10 +25,10 @@ async function handler(
     bodySchema: LoginVerificationVerifyBodySchema
   }).body;
 
-  const loginResult = await consumeLoginVerification(body, async ({ challenge, session }) => {
+  const loginResult = await consumeLoginVerification(body, async ({ challenge, tx }) => {
     const user = await getPasswordLoginUser({
       userId: challenge.userId,
-      session
+      tx
     });
 
     // Challenge 是服务端登录上下文；用户被删除、串用或数据不一致时不得继续登录。
@@ -42,7 +42,7 @@ async function handler(
         username: challenge.username,
         language: challenge.language,
         fastgpt_sem: challenge.fastgpt_sem,
-        session
+        tx
       })),
       username: challenge.username
     };

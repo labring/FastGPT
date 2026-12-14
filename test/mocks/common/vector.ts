@@ -1,16 +1,20 @@
-import { SEEKDB_ADDRESS } from '@fastgpt/service/common/vectorDB/constants';
+import type {
+  VectorCollectionScope,
+  VectorControllerType
+} from '@fastgpt/service/common/vectorDB/type';
 import { vi } from 'vitest';
 
 /**
  * Mock Vector Controller for testing
  */
 
-export const mockVectorInsert = vi.fn(async () => ({
-  insertIds: ['id_1', 'id_2', 'id_3']
+export const mockVectorInsert = vi.fn(async ({ vectors }: { vectors: number[][] }) => ({
+  insertIds: vectors.map((_, i) => 'id_' + (i + 1))
 }));
 
-export const mockVectorDelete = vi.fn(async () => undefined);
-export const mockVectorRefreshCreateTime = vi.fn().mockResolvedValue(undefined);
+export const mockVectorDelete = vi.fn(
+  async (_target: VectorCollectionScope & { idList: string[] }) => undefined
+);
 
 export const mockVectorEmbRecall = vi.fn().mockResolvedValue({
   results: [
@@ -25,24 +29,25 @@ export const mockVectorFullTextRecall = vi.fn().mockResolvedValue({
 
 export const mockVectorInit = vi.fn().mockResolvedValue(undefined);
 
-export const mockGetVectorDataByTime = vi.fn().mockResolvedValue([
-  { id: '1', teamId: 'team_1', datasetId: 'dataset_1' },
-  { id: '2', teamId: 'team_1', datasetId: 'dataset_2' }
-]);
+export const mockListVectorIds = vi.fn().mockResolvedValue([]);
 
 export const mockGetVectorCountByTeamId = vi.fn().mockResolvedValue(100);
 
 export const mockGetVectorCount = vi.fn().mockResolvedValue(50);
 
+const insert: VectorControllerType['insert'] = async (props, beforeInsert) => {
+  await beforeInsert?.();
+  return mockVectorInsert(props);
+};
+
 const MockVectorCtrl = vi.fn().mockImplementation(function () {
   return {
     init: mockVectorInit,
-    insert: mockVectorInsert,
+    insert,
     delete: mockVectorDelete,
-    refreshCreateTime: mockVectorRefreshCreateTime,
     embRecall: mockVectorEmbRecall,
     fullTextRecall: mockVectorFullTextRecall,
-    getVectorDataByTime: mockGetVectorDataByTime,
+    listVectorIds: mockListVectorIds,
     getVectorCountByTeamId: mockGetVectorCountByTeamId,
     getVectorCount: mockGetVectorCount
   };
@@ -88,11 +93,10 @@ vi.mock('@fastgpt/service/common/vectorDB/constants', () => ({
 export const resetVectorMocks = () => {
   mockVectorInsert.mockClear();
   mockVectorDelete.mockClear();
-  mockVectorRefreshCreateTime.mockClear();
   mockVectorEmbRecall.mockClear();
   mockVectorFullTextRecall.mockClear();
   mockVectorInit.mockClear();
-  mockGetVectorDataByTime.mockClear();
+  mockListVectorIds.mockClear();
   mockGetVectorCountByTeamId.mockClear();
   mockGetVectorCount.mockClear();
 };

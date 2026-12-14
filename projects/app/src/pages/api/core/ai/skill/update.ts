@@ -1,8 +1,8 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   updateSkill,
   updateParentFoldersUpdateTime,
@@ -101,7 +101,6 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
 
   await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
       const previousSkill = await updateSkill({
         skillId,
         data: updateData,
@@ -116,11 +115,11 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
         await getS3AvatarSource().refreshAvatar(
           avatar === '' ? null : avatar,
           previousSkill.avatar ?? undefined,
-          session
+          tx
         );
       }
     },
-    { repos: [AgentSkillRepoToken] }
+    { repos: [AgentSkillRepoToken, S3TtlRepoToken] }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

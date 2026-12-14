@@ -1,7 +1,9 @@
 'use client';
 
 import { X } from 'lucide-react';
+import { usePathname } from 'next/navigation';
 import { useEffect, useId, useRef } from 'react';
+import { appendSourcePagePathToContactUrl } from '@/lib/docs-locale';
 
 export type CommercialContactDialogProps = {
   url: string;
@@ -31,6 +33,8 @@ export function CommercialContactDialog({
 }: CommercialContactDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const pathname = usePathname();
+  const resolvedUrl = appendSourcePagePathToContactUrl(url, pathname ?? '');
   const isControlled = open !== undefined;
 
   useEffect(() => {
@@ -117,7 +121,7 @@ export function CommercialContactDialog({
           </div>
 
           <iframe
-            src={url}
+            src={resolvedUrl}
             title={title}
             className="block min-h-0 flex-1 border-0 bg-fd-background"
             loading="lazy"

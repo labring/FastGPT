@@ -76,13 +76,13 @@ export class MongoTeamSubCouponRepository
     TeamSubCouponActiveListItemDTO[]
   > {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    // 以数据库服务端权威时钟判定未过期，结合 redeemedAt: null（同时覆盖缺失与显式 null）命中 fg_tsc_redeemed_expired_id。
+    // 管理端仅列出从未写入 redeemedAt 的未过期券，按码核销另行兼容历史 null。
     const serverNow = await this.getServerTime();
 
     const docs = await this.model
       .find(
         {
-          redeemedAt: null,
+          redeemedAt: { $exists: false },
           expiredAt: { $gt: serverNow }
         },
         TEAM_SUB_COUPON_ACTIVE_LIST_PROJECTION,

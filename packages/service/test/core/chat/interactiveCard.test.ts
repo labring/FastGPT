@@ -1,17 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
   buildClientInteractiveCardFromInterrupt,
+  buildPersistedInteractiveCardFromInterrupt,
+  buildTailInteractiveSealPatches,
   normalizeChatItemsInteractive,
   normalizeCompleteProjectedChatItems,
   parseHistoricalCompleteChatItem,
-  reconcilePendingInteractiveCards,
+  stripInternalInteractiveFields,
   toClientInteractiveCard
 } from '@fastgpt/service/core/chat/interactiveCard';
 
@@ -30,11 +31,10 @@ const askArguments = JSON.stringify({
 });
 
 describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', () => {
-  it('builds flat cards, strips stray runtime fields on new cards, and unwraps nested legacy wrappers safely', () => {
+  it('builds slim client/persisted cards, strips internal fields on outbound, and unwraps nested legacy wrappers safely', () => {
     const entry = {
       interruptId: 'int-1',
       scopePath: 'root/select1',
-      continuationMode: 'submit' as const,
       priority: 1 as const,
       rootEntryNodeId: 'select1',
       sourceNodeId: 'select1',
@@ -44,20 +44,22 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
         params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
       }
     };
-    const single = buildClientInteractiveCardFromInterrupt({ entry, pendingInterruptCount: 1 });
-    expect(single).toMatchObject({
+    const clientCard = buildClientInteractiveCardFromInterrupt({ entry });
+    expect(clientCard).toEqual({
       type: 'userSelect',
       interruptId: 'int-1',
       status: 'pending',
+      params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    });
+    expect('parentToolCallId' in clientCard).toBe(false);
+
+    const persistedCard = buildPersistedInteractiveCardFromInterrupt({ entry });
+    expect(persistedCard).toEqual({
+      ...clientCard,
       parentToolCallId: 'tool-parent-1'
     });
-    expect('pendingInterruptCount' in single).toBe(false);
-    expect(
-      buildClientInteractiveCardFromInterrupt({ entry, pendingInterruptCount: 3 })
-        .pendingInterruptCount
-    ).toBe(3);
 
-    // 新格式卡片：归一化 legacy userInput 字段并剥离残余运行态字段，不原地修改输入
+    // 4.19 新格式卡片：校验并剥离服务端内部字段 parentToolCallId，不原地修改输入
     const rawNew = {
       type: 'userInput',
       params: {
@@ -68,19 +70,13 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
             key: 'count',
             label: 'Count',
             required: false,
-            min: '',
             max: 0
           }
-        ],
-        submitted: true
+        ]
       },
       interruptId: 'int-new-1',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-1',
-      entryNodeIds: ['secret'],
-      memoryEdges: [],
-      nodeOutputs: [{ nodeId: 'http1', key: 'res', value: 'secret' }]
+      parentToolCallId: 'tool-parent-1'
     };
     const parsedNew = toClientInteractiveCard(rawNew);
     expect(parsedNew).toEqual({
@@ -93,21 +89,53 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
             key: 'count',
             label: 'Count',
             required: false,
-            min: undefined,
-            max: 0,
-            valueType: WorkflowIOValueTypeEnum.number
+            max: 0
+          }
+        ]
+      },
+      interruptId: 'int-new-1',
+      status: 'submitted'
+    });
+    expect(toClientInteractiveCard(rawNew, { keepInternalFields: true })).toEqual({
+      ...parsedNew,
+      parentToolCallId: 'tool-parent-1'
+    });
+
+    // 4.18 存量旧格式 userInput（无 status）：清洗空字符串数值限制并保留 0，剥离编辑器与运行态字段
+    const rawLegacyInput = {
+      type: 'userInput',
+      params: {
+        description: null,
+        inputForm: [
+          {
+            type: FlowNodeInputTypeEnum.numberInput,
+            key: 'count',
+            label: 'Count',
+            valueType: WorkflowIOValueTypeEnum.number,
+            required: false,
+            min: '',
+            max: 0
           }
         ],
         submitted: true
       },
-      interruptId: 'int-new-1',
-      continuationMode: 'submit',
-      status: 'submitted',
-      sourceNodeId: 'form-1'
+      interactiveId: 'int-legacy-input-1',
+      entryNodeIds: ['secret'],
+      memoryEdges: [],
+      nodeOutputs: [{ nodeId: 'http1', key: 'res', value: 'secret' }]
+    };
+    const parsedLegacyInput = toClientInteractiveCard(rawLegacyInput);
+    expect(parsedLegacyInput).toEqual({
+      ...parsedNew,
+      interruptId: 'int-legacy-input-1'
     });
-    expect(rawNew.params.inputForm[0].min).toBe('');
+    expect(
+      parsedLegacyInput?.type === 'userInput' &&
+        Object.hasOwn(parsedLegacyInput.params.inputForm[0], 'min')
+    ).toBe(false);
+    expect(rawLegacyInput.params.inputForm[0].min).toBe('');
 
-    // 4 层存量旧包装展开 + 提取 parentToolCallId/sourceNodeId + 剔除运行态；畸形与循环结构返回 undefined
+    // 4 层存量旧包装展开 + 提取 parentToolCallId & legacy submitted + 剔除运行态；畸形与循环结构返回 undefined
     const legacyNested = {
       type: 'loopRunInteractive',
       nodeOutputs: [{ nodeId: 'secret', key: 'pw', value: '123' }],
@@ -144,13 +172,13 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
         }
       }
     };
-    expect(
-      toClientInteractiveCard(legacyNested, {
-        chatItemDataId: 'ai-9',
-        valueIndex: 1,
-        isTailItem: true
-      })
-    ).toEqual({
+    const unwrapped = toClientInteractiveCard(legacyNested, {
+      chatItemDataId: 'ai-9',
+      valueIndex: 1,
+      isTailItem: true,
+      keepInternalFields: true
+    });
+    expect(unwrapped).toEqual({
       type: 'userInput',
       params: {
         description: 'Fill',
@@ -159,19 +187,36 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
             type: FlowNodeInputTypeEnum.input,
             key: 'name',
             label: 'Name',
-            required: true,
-            maxLength: undefined,
-            valueType: WorkflowIOValueTypeEnum.string
+            required: true
           }
-        ],
-        submitted: true
+        ]
       },
       interruptId: 'legacy-int-77',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'inner-form',
       parentToolCallId: 'call-parent-99'
     });
+    expect(
+      unwrapped?.type === 'userInput' && Object.hasOwn(unwrapped.params.inputForm[0], 'maxLength')
+    ).toBe(false);
+    expect(
+      toClientInteractiveCard({
+        type: 'userSelect',
+        params: { description: 'Future', userSelectOptions: [{ key: 'a', value: 'A' }] },
+        interruptId: 'future-status-1',
+        status: 'cancelled'
+      })?.status
+    ).toBe('expired');
+
+    const stripped = stripInternalInteractiveFields([
+      {
+        dataId: 'ai-9',
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: unwrapped }]
+      }
+    ]);
+    expect(
+      stripped[0].obj === ChatRoleEnum.AI ? stripped[0].value[0].interactive : undefined
+    ).not.toHaveProperty('parentToolCallId');
 
     const malformed = {
       type: 'toolChildrenInteractive',
@@ -188,7 +233,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     expect(toClientInteractiveCard(cyclic)).toBeUndefined();
   });
 
-  it('projects historical status for legacy userSelect, pre-submitted userInput, and agentAsk', () => {
+  it('projects historical status for legacy userSelect, paymentPause, pre-submitted userInput, and agentAsk', () => {
     const legacySelect = (userSelectedVal?: string) => ({
       type: 'userSelect',
       entryNodeIds: ['s1'],
@@ -202,11 +247,31 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
       toClientInteractiveCard(legacySelect('A'), { chatItemDataId: 'ai-1', valueIndex: 0 })
     ).toMatchObject({
       interruptId: 'legacy:ai-1:0',
-      status: 'submitted',
-      sourceNodeId: 's1'
+      status: 'submitted'
     });
     expect(
       toClientInteractiveCard(legacySelect(), { chatItemDataId: 'ai-1', valueIndex: 0 })?.status
+    ).toBe('expired');
+
+    const legacyPayment = (continued?: boolean) => ({
+      type: 'paymentPause',
+      entryNodeIds: ['p1'],
+      params: {
+        description: 'chat:insufficient_points',
+        ...(continued ? { continue: true } : {})
+      }
+    });
+    expect(
+      toClientInteractiveCard(legacyPayment(true), { chatItemDataId: 'ai-pay', valueIndex: 0 })
+    ).toEqual({
+      type: 'paymentPause',
+      interruptId: 'legacy:ai-pay:0',
+      status: 'submitted',
+      params: { description: 'chat:insufficient_points' }
+    });
+    expect(
+      toClientInteractiveCard(legacyPayment(false), { chatItemDataId: 'ai-pay', valueIndex: 0 })
+        ?.status
     ).toBe('expired');
 
     const legacyForm = {
@@ -242,7 +307,6 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     };
     expect(toClientInteractiveCard(legacyAsk, { hasFollowingHuman: true })).toMatchObject({
       interruptId: 'ask-call-1',
-      continuationMode: 'query',
       status: 'submitted'
     });
     expect(toClientInteractiveCard(legacyAsk, { hasFollowingHuman: false })?.status).toBe(
@@ -250,102 +314,112 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     );
   });
 
-  it('reconciles pending cards authoritatively without flipping expired Ask back to submitted on subsequent Human replay', async () => {
-    const loadActiveInterruptId = vi.fn().mockResolvedValue(null);
+  it('flips stale non-tail pending new-format cards to expired even on the final page (hasMoreNext=false)', () => {
+    const pendingSelect = {
+      type: 'userSelect' as const,
+      interruptId: 'int-stale-1',
+      status: 'pending' as const,
+      params: {
+        description: 'Pick',
+        userSelectOptions: [{ key: 'a', value: 'A' }]
+      }
+    };
+    const tailPendingSelect = {
+      ...pendingSelect,
+      interruptId: 'int-tail-2'
+    };
 
-    await reconcilePendingInteractiveCards({
+    const page = normalizeChatItemsInteractive({
       histories: [
-        { dataId: 'ai-done', obj: ChatRoleEnum.AI, value: [{ text: { content: 'Done' } }] }
+        {
+          dataId: 'ai-earlier',
+          obj: ChatRoleEnum.AI,
+          value: [{ interactive: pendingSelect }]
+        },
+        {
+          dataId: 'human-next',
+          obj: ChatRoleEnum.Human,
+          value: [{ text: { content: 'New topic' } }]
+        },
+        {
+          dataId: 'ai-tail',
+          obj: ChatRoleEnum.AI,
+          value: [{ interactive: pendingSelect }, { interactive: tailPendingSelect }]
+        }
       ],
-      hasMoreNext: false,
-      loadActiveInterruptId
+      hasMoreNext: false
     });
-    expect(loadActiveInterruptId).not.toHaveBeenCalled();
 
-    const askPending: ClientInteractiveCard = {
+    expect(page[0].obj === ChatRoleEnum.AI ? page[0].value[0].interactive?.status : undefined).toBe(
+      'expired'
+    );
+    expect(
+      page[2].obj === ChatRoleEnum.AI ? page[2].value.map((v) => v.interactive?.status) : []
+    ).toEqual(['expired', 'pending']);
+  });
+
+  it('builds consistent $set/$unset patches for legacy sealing and soft-delete expiry including malformed non-record values', () => {
+    const legacyAsk = {
       type: 'agentAsk',
-      params: { toolCallId: 'ask-1', arguments: askArguments },
-      interruptId: 'int-ask-1',
-      continuationMode: 'query',
-      status: 'pending'
+      params: { toolCallId: 'ask-1', arguments: askArguments }
     };
-    const askSubmitted: ClientInteractiveCard = {
-      ...askPending,
-      interruptId: 'int-ask-done',
-      status: 'submitted'
-    };
-    const selectPending: ClientInteractiveCard = {
-      type: 'userSelect',
-      params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] },
-      interruptId: 'int-sel-1',
-      continuationMode: 'submit',
-      status: 'pending'
+    const submittedNewAsk = {
+      type: 'agentAsk' as const,
+      interruptId: 'ask-new',
+      status: 'submitted' as const,
+      params: { toolCallId: 'ask-new', arguments: askArguments }
     };
 
-    const nonTail = await reconcilePendingInteractiveCards({
-      histories: [
-        { dataId: 'ai-1', obj: ChatRoleEnum.AI, value: [{ interactive: askPending }] },
-        { dataId: 'ai-2', obj: ChatRoleEnum.AI, value: [{ interactive: selectPending }] },
-        { dataId: 'ai-3', obj: ChatRoleEnum.AI, value: [{ interactive: askSubmitted }] }
-      ],
-      hasMoreNext: true,
-      loadActiveInterruptId
+    // 1. sealLegacyTailInteractiveInTx mode (expireOpenCards=false): unsets malformed null, seals legacy, leaves new-format untouched
+    const sealPatch = buildTailInteractiveSealPatches({
+      tailItem: {
+        dataId: 'ai-tail',
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: null }, { interactive: legacyAsk }, { interactive: submittedNewAsk }]
+      }
     });
-    expect(loadActiveInterruptId).not.toHaveBeenCalled();
-    expect(
-      nonTail.map((m) => (m.obj === ChatRoleEnum.AI ? m.value[0].interactive?.status : undefined))
-    ).toEqual(['expired', 'expired', 'submitted']);
-
-    // 过期 Ask 后跟普通 Human 提问仍投影为 expired，chats2GPTMessages 保留独立 user 消息而非吞作 ask_user 结果
-    const expiredHistories: ChatItemMiniType[] = [
-      { dataId: 'ai-ask', obj: ChatRoleEnum.AI, value: [{ interactive: askPending }] },
+    expect(sealPatch).toEqual([
+      { index: 0, interactive: null },
       {
-        dataId: 'human-1',
-        obj: ChatRoleEnum.Human,
-        value: [{ text: { content: 'Fresh question' } }]
+        index: 1,
+        interactive: {
+          type: 'agentAsk',
+          interruptId: 'ask-1',
+          status: 'expired',
+          params: { toolCallId: 'ask-1', arguments: askArguments }
+        }
+      }
+    ]);
+
+    // Fast no-op when all cards already have status
+    expect(
+      buildTailInteractiveSealPatches({
+        tailItem: {
+          dataId: 'ai-clean',
+          obj: ChatRoleEnum.AI,
+          value: [{ interactive: submittedNewAsk }]
+        }
+      })
+    ).toEqual([]);
+
+    // 2. expireTailOpenInteractiveOnSoftDelete mode (expireOpenCards=true): also expires query-mode submitted and pending cards
+    const expirePatch = buildTailInteractiveSealPatches({
+      tailItem: {
+        dataId: 'ai-rollback',
+        obj: ChatRoleEnum.AI,
+        value: [{ interactive: submittedNewAsk }]
       },
-      { dataId: 'ai-sel', obj: ChatRoleEnum.AI, value: [{ interactive: selectPending }] }
-    ];
-    const tailExpired = await reconcilePendingInteractiveCards({
-      histories: expiredHistories,
-      hasMoreNext: false,
-      loadActiveInterruptId
+      expireOpenCards: true
     });
-    expect(loadActiveInterruptId).toHaveBeenCalledTimes(1);
-    expect(
-      tailExpired[0].obj === ChatRoleEnum.AI && tailExpired[0].value[0].interactive?.status
-    ).toBe('expired');
-    expect(
-      tailExpired[2].obj === ChatRoleEnum.AI && tailExpired[2].value[0].interactive?.status
-    ).toBe('expired');
-
-    const gptMessages = chats2GPTMessages({
-      messages: tailExpired.slice(0, 2),
-      reserveId: false,
-      reserveTool: true
-    });
-    expect(gptMessages).toContainEqual({
-      dataId: undefined,
-      role: 'tool',
-      tool_call_id: 'ask-1',
-      content: 'Prompt expired or cancelled by user.'
-    });
-    expect(gptMessages).toContainEqual({
-      dataId: undefined,
-      hideInUI: undefined,
-      role: 'user',
-      content: 'Fresh question'
-    });
-
-    loadActiveInterruptId.mockResolvedValueOnce('int-ask-1');
-    const tailActive = await reconcilePendingInteractiveCards({
-      histories: [{ dataId: 'ai-ask', obj: ChatRoleEnum.AI, value: [{ interactive: askPending }] }],
-      hasMoreNext: false,
-      loadActiveInterruptId
-    });
-    expect(
-      tailActive[0].obj === ChatRoleEnum.AI && tailActive[0].value[0].interactive?.status
-    ).toBe('pending');
+    expect(expirePatch).toEqual([
+      {
+        index: 0,
+        interactive: {
+          ...submittedNewAsk,
+          status: 'expired'
+        }
+      }
+    ]);
   });
 
   it('preserves sparse projected keys and feedback three-state at read boundary, and narrows complete messages via Zod schemas', () => {

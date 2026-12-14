@@ -1,3 +1,8 @@
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  StandardSubLevelReadSchema,
+  type StandardSubLevelReadType
+} from '@fastgpt/global/support/wallet/sub/type';
 import { POST } from '@/web/admin/common/request';
 import type { GetPlansBodyType } from '@fastgpt/global/openapi/admin/wallet/plan/api';
 import type { PaginationResponse } from '@fastgpt/global/openapi/api';
@@ -53,14 +58,26 @@ export type AdminUpdatePlanData = Partial<AdminPlanType> & {
   price: number;
 };
 
+type AdminPlanListItem = Omit<AdminPlanType, 'level' | 'startTime' | 'expiredTime'> & {
+  level: StandardSubLevelReadType;
+  startTime?: string | null;
+  expiredTime?: string | null;
+};
+
 export const getPlans = (data: GetPlansBodyType) =>
-  POST<PaginationResponse<AdminPlanType>>({
+  POST<PaginationResponse<AdminPlanListItem>>({
     url: '/proApi/admin/wallet/plan/getPlans',
-    data,
+    data: { ...data, levelFormat: 'extended' },
     config: {
       maxQuantity: 1
     }
-  });
+  }).then((response) =>
+    normalizeListResponse(response, (plan) =>
+      plan.type === 'standard'
+        ? { ...plan, level: StandardSubLevelReadSchema.parse(plan.level) }
+        : plan
+    )
+  );
 
 export const addPlan = (data: AdminAddPlanData) =>
   POST({ url: '/proApi/admin/wallet/plan/addPlans', data });

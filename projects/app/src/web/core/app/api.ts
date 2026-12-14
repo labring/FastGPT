@@ -1,4 +1,6 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type { AppPermissionCheckType } from '@fastgpt/global/support/permission/app/controller.schema';
 import type {
   BatchResourceActionResponse,
@@ -35,24 +37,43 @@ import type {
  * 获取应用列表
  * @deprecated 使用 getMyAppsV2，并按分页协议获取列表。
  */
-export const getMyApps = (data?: ListAppBodyType) =>
-  POST<ListAppResponseType>({
-    url: '/core/app/list',
-    data,
-    config: {
-      maxQuantity: 1
-    }
-  });
+export const getMyApps = async (data?: ListAppBodyType): Promise<ListAppResponseType> =>
+  normalizeArrayResponse(
+    await POST<ListAppResponseType>({
+      url: '/core/app/list',
+      data,
+      config: {
+        maxQuantity: 1
+      }
+    }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'app sourceMember') }
+        : {})
+    })
+  );
 
-export const getMyAppsV2 = (data?: ListAppV2BodyType, cancelToken?: AbortController) =>
-  POST<ListAppV2ResponseType>({
-    url: '/core/app/listV2',
-    data,
-    config: {
-      maxQuantity: 1,
-      cancelToken
-    }
-  });
+export const getMyAppsV2 = async (
+  data?: ListAppV2BodyType,
+  cancelToken?: AbortController
+): Promise<ListAppV2ResponseType> =>
+  normalizeListResponse(
+    await POST<ListAppV2ResponseType>({
+      url: '/core/app/listV2',
+      data,
+      config: {
+        maxQuantity: 1,
+        cancelToken
+      }
+    }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'app sourceMember') }
+        : {})
+    })
+  );
 
 /**
  * 获取当前筛选条件下的全部应用，供需要跨页遍历资源的选择器使用。

@@ -177,7 +177,10 @@ const LimitsSettingComponent = () => {
             overrides: {
               workflow: formData.workflow,
               parse: formData.parse,
-              dataset: formData.dataset,
+              dataset: {
+                documentMaxProcess: formData.dataset.documentMaxProcess,
+                documentChunkMaxProcess: formData.dataset.documentChunkMaxProcess
+              },
               chat: formData.chat,
               tracking: formData.tracking,
               ...(showEvaluationConcurrency ? { task: formData.task } : {})

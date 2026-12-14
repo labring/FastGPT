@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -6,12 +7,6 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { type ClientSession } from '../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../common/mongo/sessionRun';
-import { MongoApp } from '../../core/app/schema';
 import { addAuditLog } from '../user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -33,20 +28,13 @@ export const transferAppApiKeys = async ({
   teamId,
   fromTmbIds,
   appIds,
-  session,
   tx
 }: {
   teamId: string;
   fromTmbIds: string[];
   appIds?: string[];
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<ApiKeyAuditParams[]> => {
-  if (tx !== undefined && session !== undefined && bridgeDbSessionToClientSession(tx) !== session) {
-    throw new Error('Conflicting transaction session and tx passed to transferAppApiKeys');
-  }
-  const activeSession = session ?? bridgeDbSessionToClientSession(tx);
-  const activeTx = tx ?? (session ? bridgeClientSessionToDbSession(session, 'main') : undefined);
   if (!fromTmbIds.length || appIds?.length === 0) return [];
   const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));
   const openApiRepo = injectRepo(OpenApiRepoToken);
@@ -54,22 +42,26 @@ export const transferAppApiKeys = async ({
     teamId,
     tmbIds: normalizedFromTmbIds,
     appIds,
-    tx: activeTx
+    tx
   });
   if (keys.length === 0) return [];
 
   const targetAppIds = keys.map((key) => key.appId).filter((id): id is string => Boolean(id));
   const apps =
     targetAppIds.length > 0
-      ? await MongoApp.find(
-          { teamId, _id: { $in: targetAppIds }, deleteTime: null },
-          '_id tmbId',
-          activeSession ? { session: activeSession } : undefined
-        ).lean()
+      ? await injectRepo(AppRepoToken).listOwnerRefsByTeam({
+          teamId,
+          ids: targetAppIds,
+          activeOnly: true,
+          tx
+        })
       : [];
-  const appMap = new Map(
-    apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
-  );
+  const appMap = new Map<string, string>();
+  for (const app of apps) {
+    if (app.tmbId !== undefined) {
+      appMap.set(normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId)));
+    }
+  }
   // 同步模式手动停用（forbidden）与待确认离开（pendingLeave）均保留应用归属等待恢复或交接，
   // 因此允许同团队 active/forbidden/pendingLeave 应用负责人承接已有应用绑定 Key，同时继续拒绝已离职（leave）负责人。
   const validOwnerIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndIds({
@@ -80,7 +72,7 @@ export const transferAppApiKeys = async ({
       TeamMemberStatusEnum.forbidden,
       TeamMemberStatusEnum.pendingLeave
     ],
-    tx: activeTx
+    tx
   });
   const ownerIds = new Set(validOwnerIds);
   const changes: ApiKeyAuditParams[] = [];
@@ -97,7 +89,7 @@ export const transferAppApiKeys = async ({
       expectedTmbId: key.tmbId,
       expectedAppId: appId,
       nextTmbId: nextOwner,
-      tx: activeTx
+      tx
     });
     if (!updated) throw new Error('Application Key ownership changed');
     changes.push({
@@ -122,11 +114,17 @@ export const auditAppApiKeyTransfers = async ({
   changes: ApiKeyAuditParams[];
   actorTmbId?: string;
 }) => {
-  const appIds = [...new Set(changes.map((item) => item.appId).filter(Boolean))];
+  const appIds = [
+    ...new Set(changes.map((item) => item.appId).filter((id): id is string => Boolean(id)))
+  ];
   const apps = await (async () => {
     if (appIds.length === 0) return [];
     try {
-      return await MongoApp.find({ teamId, _id: { $in: appIds } }, '_id name avatar type').lean();
+      return await injectRepo(AppRepoToken).listPartialByTeamAndIds({
+        teamId,
+        ids: appIds,
+        fields: ['name', 'avatar', 'type']
+      });
     } catch (error) {
       logger.warn('Failed to enrich app metadata for API key transfer audit', {
         error,

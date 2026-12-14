@@ -239,7 +239,7 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
           collectionId: string;
         } & RowDataPacket)[]
       >(
-        `SELECT CAST(id AS CHAR) AS id, team_id AS teamId, dataset_id AS datasetId, collection_id AS collectionId FROM ${DatasetVectorTableName} WHERE id IN (${chunk.map(() => '?').join(',')})`,
+        `SELECT CAST(id AS CHAR) AS id, team_id AS teamId, dataset_id AS datasetId, collection_id AS collectionId FROM ${DatasetVectorTableName} WHERE id IN (${chunk.map(() => 'CAST(? AS SIGNED)').join(',')})`,
         chunk
       );
       rows.forEach(({ id, teamId, datasetId, collectionId }) =>

@@ -31,6 +31,8 @@
   "admin_update_plan": "Edit Team Plan",
   "admin_update_plugin": "Update plugin",
   "admin_update_plugin_group": "Update plugin group",
+  "admin_start_system_migration": "Start system migration",
+  "admin_retry_system_migration": "Retry system migration",
   "admin_update_system_config": "Update system configuration",
   "admin_update_system_modal": "Update system announcement",
   "admin_update_team": "Edit team information",

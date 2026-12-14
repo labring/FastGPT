@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
-import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { createWechatOutlinkAdapter } from '@fastgpt/service/support/outLink/wechat/adapter';
@@ -17,9 +16,11 @@ import type {
   OutlinkResponseEvent
 } from '@fastgpt/service/support/outLink/runtime/type';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import type { AppDTO, AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import { rebindChatId } from '@fastgpt/service/core/chat/delete';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
@@ -29,7 +30,6 @@ import {
   getUserIdByTmbId
 } from '@fastgpt/service/support/user/team/utils';
 import { getWorkflowFileLimits } from '@fastgpt/service/core/workflow/utils/fileLimits';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 
@@ -48,40 +48,33 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
   };
 });
 
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  AppCollectionName: 'apps',
-  MongoApp: { findById: vi.fn() }
-}));
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: vi.fn()
 }));
 vi.mock('@fastgpt/service/core/chat/controller', () => ({
   getChatItems: vi.fn()
 }));
+const appRepoOverrides = vi.hoisted<Partial<AppRepository>>(() => ({}));
 const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
-const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
-const chatReassignChatIdMock = vi.hoisted(() => vi.fn());
-const reassignChatIdMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  const withChat = createDalRepoContainerMock({
+  const withApp = createDalRepoContainerMock({
     actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withApp,
     tokenName: 'ChatRepository',
     overrides: chatRepoOverrides
   });
-  return createDalRepoContainerMock({
-    actual: withChat,
-    tokenName: 'ChatItemRepository',
-    overrides: chatItemRepoOverrides
-  });
 });
-vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/dal/db/transaction')>()),
-  runInTransaction: vi.fn(async (callback: (tx: undefined) => unknown) => callback(undefined))
+vi.mock('@fastgpt/service/core/chat/delete', () => ({
+  rebindChatId: vi.fn()
 }));
 vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
   preChatRound: vi.fn()
@@ -179,29 +172,35 @@ const createResponder = () => {
 describe('runOutlinkRuntime', () => {
   afterEach(() => {
     resetDalRepoOverrides(chatRepoOverrides);
-    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(appRepoOverrides);
     resetDalRepoOverrides(chatRepoOverrides);
-    resetDalRepoOverrides(chatItemRepoOverrides);
     chatRepoOverrides.findVariablesBySourceChatId = vi.fn(async () => ({
       _id: 'chat-doc-id',
       variables: { retained: 'value' }
     }));
-    chatRepoOverrides.reassignChatId = chatReassignChatIdMock;
-    chatReassignChatIdMock.mockResolvedValue(1);
-    chatItemRepoOverrides.reassignChatId = reassignChatIdMock;
-    reassignChatIdMock.mockResolvedValue(1);
-    vi.mocked(MongoApp.findById).mockReturnValue({
-      lean: () => ({
-        _id: 'app-id',
-        name: 'App',
-        teamId: 'app-team-id',
-        tmbId: 'app-tmb-id'
-      })
-    } as any);
+    const mockApp: AppDTO = {
+      _id: 'app-id',
+      parentId: null,
+      name: 'App',
+      teamId: 'app-team-id',
+      tmbId: 'app-tmb-id',
+      type: AppTypeEnum.simple,
+      avatar: undefined,
+      intro: '',
+      templateId: undefined,
+      modules: [],
+      edges: [],
+      chatConfig: {},
+      resourceRefs: {},
+      pluginData: undefined,
+      scheduledTriggerConfig: undefined,
+      publishedVersionId: undefined
+    };
+    appRepoOverrides.findById = vi.fn(async () => mockApp);
     vi.mocked(getAppLatestVersion).mockResolvedValue({
       nodes: [{ nodeId: 'start', inputs: [], outputs: [] }],
       edges: [],
@@ -475,20 +474,12 @@ describe('runOutlinkRuntime', () => {
       respond
     });
 
-    expect(runInTransaction).toHaveBeenCalledTimes(1);
-    expect(chatReassignChatIdMock).toHaveBeenCalledWith({
+    expect(rebindChatId).toHaveBeenCalledTimes(1);
+    expect(rebindChatId).toHaveBeenCalledWith({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: outLinkConfig.appId,
-      fromChatId: message.chatId,
-      toChatId: expect.any(String),
-      tx: undefined
-    });
-    expect(reassignChatIdMock).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: outLinkConfig.appId,
-      fromChatId: message.chatId,
-      toChatId: expect.any(String),
-      tx: undefined
+      oldChatId: message.chatId,
+      newChatId: expect.any(String)
     });
     expect(events).toEqual([{ type: 'done', content: expect.stringContaining('reset') }]);
     expect(getChatItems).not.toHaveBeenCalled();

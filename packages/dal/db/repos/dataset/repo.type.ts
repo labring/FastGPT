@@ -30,7 +30,7 @@ import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../.
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 知识库类型严格枚举（决定目录树、权限继承与同步分发路径，不可静默降级）。 */
-const DatasetTypeStrictSchema = strictEnum(DatasetTypeEnum, {
+const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
   reason: '知识库类型决定目录树结构、权限继承与同步分发分支，不可静默降级'
 });
 
@@ -41,7 +41,7 @@ export const DatasetVectorIndexFieldSchema = strictEnum(['pgIndex', 'openGaussIn
 export type DatasetVectorIndexField = z.infer<typeof DatasetVectorIndexFieldSchema>;
 
 /** 向量索引生命周期状态严格枚举（写路径状态机，不可静默降级）。 */
-export const DatasetVectorIndexStateStrictSchema = strictEnum(DatasetVectorIndexStateSchema.enum, {
+export const DatasetVectorIndexStateWriteSchema = strictEnum(DatasetVectorIndexStateSchema.enum, {
   reason: '向量局部索引状态机流转决定建图并发门禁，不可静默降级'
 });
 export type DatasetVectorIndexState = NonNullable<DatasetVectorData['pgIndex']>;
@@ -173,7 +173,7 @@ export const DatasetReadSchema = z.object({
   userId: optionalNullToUndefined(EntityIdSchema),
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  type: DatasetTypeStrictSchema,
+  type: DatasetTypeWriteSchema,
   avatar: optionalNullToUndefined(z.string()),
   name: z.string(),
   intro: nullishToDefault(z.string(), ''),
@@ -221,15 +221,6 @@ export const DatasetPermissionSyncContextReadSchema = DatasetReadSchema.pick({
 export type DatasetPermissionSyncContextDTO = z.infer<
   typeof DatasetPermissionSyncContextReadSchema
 >;
-
-/** 清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息窄 Read Schema。 */
-export const DatasetLegacySystemRootMetaReadSchema = DatasetReadSchema.pick({
-  _id: true,
-  teamId: true,
-  collectionPermissionEnabled: true
-});
-/** 清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息窄 DTO。 */
-export type DatasetLegacySystemRootMetaDTO = z.infer<typeof DatasetLegacySystemRootMetaReadSchema>;
 
 /** 知识库检索目标窄 Read Schema（覆盖快照鉴权与模型解析所需字段）。 */
 export const DatasetSearchTargetReadSchema = DatasetReadSchema.pick({
@@ -595,7 +586,7 @@ export const CreateDatasetWriteSchema = z.object({
   ancestorIds: z.array(EntityIdStringSchema).optional(),
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
-  type: DatasetTypeStrictSchema.optional(),
+  type: DatasetTypeWriteSchema.optional(),
   name: z.string(),
   avatar: z.string().optional(),
   intro: z.string().optional(),
@@ -912,11 +903,6 @@ export type DatasetRepository = {
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<Set<string>>;
 
-  /** 读取清理历史 SYSTEM_ROOT 哨兵所需的知识库元信息。 */
-  findLegacySystemRootMetaById: (
-    params: { datasetId: string } & DbReadOptions
-  ) => Promise<DatasetLegacySystemRootMetaDTO | null>;
-
   /** 列举全库开启自动同步且未软删除的知识库 ID（供调度对账使用）。 */
   listActiveAutoSyncIds: (params?: DbReadOptions) => Promise<string[]>;
 
@@ -1047,9 +1033,6 @@ export type DatasetRepository = {
   updateSyncScope: (
     params: { teamId: string; datasetId: string; syncAll?: boolean } & DbWriteOptions
   ) => Promise<void>;
-
-  /** 回填历史知识库的 `syncAll = true`。 */
-  markSyncAllEnabled: (params: { datasetId: string } & DbWriteOptions) => Promise<void>;
 
   /** 更新知识库自动同步开关 `autoSync`。 */
   setAutoSync: (

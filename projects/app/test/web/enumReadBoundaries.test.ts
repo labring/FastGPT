@@ -27,13 +27,34 @@ vi.mock('@/web/admin/common/request', () => ({
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
+import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
+import { getAppVersionList } from '@/web/core/app/api/version';
+import { getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
+import { getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
+import { getOperationLogs as getAdminOperationLogs } from '@/web/admin/system/audit/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
+import { getOpenApiKeys } from '@/web/support/openapi/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+import {
+  getDashboardData,
+  getUsageFilterOptions,
+  getUserUsages
+} from '@/web/support/wallet/usage/api';
+import { getUsers } from '@/web/admin/user/api';
+import {
+  postListModelDeprecationFailures,
+  postListModelDeprecationInforms
+} from '@/web/admin/system/inform/api';
+import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
+import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { getTeamList } from '@/web/support/user/team/api';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 describe('frontend HTTP read boundary enum normalization', () => {
   beforeEach(() => {
@@ -80,9 +101,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
           name: 'GPT',
           model: 'gpt-5',
           provider: 'OpenAI',
-          type: 'llm',
+          type: 'future_modality',
           status: 'degraded',
-          latest: { status: 'degraded', attempts: 1 },
+          latest: { type: 'future_modality', status: 'degraded', attempts: 1 },
           points: [
             { status: 'green', totalChecks: 1, failedChecks: 0 },
             { status: 'degraded', totalChecks: 1, failedChecks: 0 }
@@ -94,7 +115,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
 
     const statusRes = await getModelStatus();
+    expect(statusRes.models.map((m) => m.type)).toEqual(['llm', UNKNOWN_ENUM_VALUE]);
     expect(statusRes.models.map((m) => m.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.models[1]?.latest?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(statusRes.models[1]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(statusRes.models[1]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
     expect(statusRes.summary).toEqual({
@@ -108,9 +131,10 @@ describe('frontend HTTP read boundary enum normalization', () => {
     mocks.post.mockResolvedValueOnce({
       skipped: false,
       startedAt: '2026-01-01T00:00:00.000Z',
-      records: [{ modelId: 'm1', status: 'future_state' }]
+      records: [{ modelId: 'm1', type: 'future_modality', status: 'future_state' }]
     });
     const probeRes = await postModelStatusProbe();
+    expect(probeRes.records[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(probeRes.records[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 
@@ -282,6 +306,342 @@ describe('frontend HTTP read boundary enum normalization', () => {
         userTimespan: AppLogTimespanEnum.day,
         chatTimespan: AppLogTimespanEnum.day,
         appTimespan: AppLogTimespanEnum.day
+      })
+    ).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown sourceMember status across usage, openapi, audit, logs, apps, datasets, and versions', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'u1',
+          source: 'future_source',
+          sourceMember: { name: 'Legacy', status: 'waiting' },
+          list: []
+        }
+      ],
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      }
+    });
+    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    expect(usages.list[0]?.source).toBe(UNKNOWN_ENUM_VALUE);
+    expect(usages.list[0]?.sourceMember.status).toBe('waiting');
+    expect(usages.context?.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [],
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      }
+    });
+    const dashboard = await getDashboardData({
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      unit: 'day'
+    });
+    expect(!Array.isArray(dashboard) && dashboard.context.selectedItems[0]?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [{ id: 'm1', name: 'Future', status: 'future_status' }],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      },
+      options: [{ id: 'm2', name: 'Legacy', status: 'waiting' }],
+      total: 1,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    const filterOptions = await getUsageFilterOptions({
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(filterOptions.context.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(filterOptions.options[0]?.status).toBe('waiting');
+
+    mocks.get.mockResolvedValueOnce([
+      { _id: 'k1', sourceMember: { name: 'Alice', status: 'future_status' }, tags: [] }
+    ]);
+    const apiKeys = await getOpenApiKeys();
+    expect(apiKeys[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'a1',
+          sourceMember: { name: 'Admin', status: 'future_status' },
+          event: 'FUTURE_ADMIN_EVENT',
+          timestamp: '2026-01-01T00:00:00Z'
+        }
+      ]
+    });
+    const adminLogs = await getAdminOperationLogs({ pageNum: 1, pageSize: 20 });
+    expect(adminLogs.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'l1',
+          chatId: 'c1',
+          source: ChatSourceEnum.online,
+          sourceMember: { name: 'User', status: 'future_status' },
+          authMember: { name: 'Auth', status: 'waiting' }
+        }
+      ]
+    });
+    const chatLogs = await searchAppChatLogs({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z'
+    });
+    expect(chatLogs.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(chatLogs.list[0]?.authMember?.status).toBe('waiting');
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'v1', sourceMember: { name: 'Pub', status: 'future_status' } }]
+    });
+    const appVersions = await getAppVersionList({ appId: 'a1', pageNum: 1, pageSize: 20 });
+    expect(appVersions.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'sv1', sourceMember: { name: 'Pub', status: 'future_status' } }]
+    });
+    const skillVersions = await getSkillVersionList({ skillId: 's1', pageNum: 1, pageSize: 20 });
+    expect(skillVersions.list[0]?.sourceMember.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'app1', sourceMember: { name: 'Owner', status: 'future_status' } }
+    ]);
+    expect((await getMyApps())[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'app1', sourceMember: { name: 'Owner', status: 'future_status' } }]
+    });
+    expect((await getMyAppsV2({ pageNum: 1, pageSize: 20 })).list[0]?.sourceMember?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'ds1', sourceMember: { name: 'Owner', status: 'future_status' } }
+    ]);
+    expect((await getDatasets({}))[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'ds1', sourceMember: { name: 'Owner', status: 'future_status' } }]
+    });
+    expect((await getDatasetsV2({ pageNum: 1, pageSize: 20 })).list[0]?.sourceMember?.status).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'sk1', sourceMember: { name: 'Legacy', status: 'waiting' } },
+        { _id: 'sk2', sourceMember: { name: 'Future', status: 'future_status' } }
+      ]
+    });
+    const skills = await getSkillListV2({ page: 1, pageSize: 20 });
+    expect(skills.list.map((item) => item.sourceMember?.status)).toEqual([
+      'waiting',
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({
+      list: [{ _id: 'app1', sourceMember: { name: 'Future', status: 'future_status' } }],
+      hiddenApps: [{ sourceMember: { name: 'Legacy', status: 'waiting' } }],
+      hiddenCount: 1
+    });
+    const referencedApps = await getReferencedApps({
+      resourceType: 'dataset',
+      resourceId: '68ad85a7463006c963799a05'
+    });
+    expect(referencedApps.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');
+  });
+
+  it('normalizes account cancellation, user informs, and admin users at frontend read boundaries', async () => {
+    const baseState = useSystemStore.getState();
+    const systemStateSpy = vi.spyOn(useSystemStore, 'getState').mockReturnValue({
+      ...baseState,
+      feConfigs: { ...baseState.feConfigs, isPlus: true }
+    });
+    try {
+      mocks.get.mockResolvedValueOnce({
+        status: 'none',
+        canRequestCancellation: true,
+        verificationMethod: 'passkey',
+        maskedAccount: 'u***@example.com',
+        unavailableReason: 'future_block'
+      });
+      await expect(getAccountCancellationStatus()).resolves.toMatchObject({
+        status: 'none',
+        verificationMethod: UNKNOWN_ENUM_VALUE,
+        unavailableReason: UNKNOWN_ENUM_VALUE
+      });
+      mocks.get.mockResolvedValueOnce(null);
+      await expect(getAccountCancellationStatus()).rejects.toThrow(TypeError);
+    } finally {
+      systemStateSpy.mockRestore();
+    }
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'inf-1',
+          userId: 'u-1',
+          time: new Date('2026-01-01T00:00:00.000Z'),
+          level: 'critical_v2',
+          title: 'Notice',
+          content: 'Body',
+          read: false
+        }
+      ]
+    });
+    const informs = await getInforms({ pageNum: 1, pageSize: 20 });
+    expect(informs.list[0]?.level).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce(0);
+    await expect(getUnreadCount()).resolves.toBe(0);
+    mocks.get.mockResolvedValueOnce({
+      unReadCount: 1,
+      importantInforms: [
+        {
+          _id: 'inf-2',
+          userId: 'u-1',
+          time: new Date('2026-01-01T00:00:00.000Z'),
+          level: 'critical_v2',
+          title: 'Alert',
+          content: 'Body',
+          read: false
+        }
+      ]
+    });
+    await expect(getUnreadCount()).resolves.toMatchObject({
+      unReadCount: 1,
+      importantInforms: [{ level: UNKNOWN_ENUM_VALUE }]
+    });
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getUnreadCount()).rejects.toThrow(TypeError);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'u-1',
+          username: 'alice',
+          teams: [],
+          status: 'suspended_v2',
+          createTime: new Date('2026-01-01T00:00:00.000Z'),
+          isSsoUser: false
+        }
+      ]
+    });
+    const adminUsers = await getUsers({ pageNum: 1, pageSize: 20 });
+    expect(adminUsers.list[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(getUsers({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce([
+      {
+        teamId: 't-1',
+        teamName: 'Team A',
+        accountCancellation: { status: 'future_cancel_phase' }
+      }
+    ]);
+    const teams = await getTeamList('active');
+    expect(teams[0]?.accountCancellation?.status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'plan-1',
+          models: ['m-1'],
+          plannedDeprecationAt: '2026-12-31T23:59:00+08:00',
+          createdAt: '2026-10-29T00:00:00.000Z',
+          runs: [
+            {
+              runIndex: 0,
+              kind: 'future_kind',
+              status: 'paused_v2',
+              channels: ['inApp', 'webhook'],
+              failureCount: 0
+            }
+          ]
+        }
+      ]
+    });
+    const deprecationInforms = await postListModelDeprecationInforms({ pageNum: 1, pageSize: 20 });
+    expect(deprecationInforms.list[0]?.runs[0]).toMatchObject({
+      kind: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE,
+      channels: ['inApp', UNKNOWN_ENUM_VALUE]
+    });
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(postListModelDeprecationInforms({ pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          id: 'fail-1',
+          runIndex: 0,
+          teamId: 't-1',
+          channel: 'webhook',
+          targetId: 'target-1',
+          errorSummary: 'failed',
+          failedAt: '2026-10-30T00:01:00.000Z',
+          status: 'archived_v2'
+        }
+      ]
+    });
+    const deprecationFailures = await postListModelDeprecationFailures({
+      campaignId: 'plan-1',
+      runIndex: 0,
+      pageNum: 1,
+      pageSize: 20
+    });
+    expect(deprecationFailures.list[0]).toMatchObject({
+      channel: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE
+    });
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(
+      postListModelDeprecationFailures({
+        campaignId: 'plan-1',
+        runIndex: 0,
+        pageNum: 1,
+        pageSize: 20
       })
     ).rejects.toThrow(TypeError);
   });

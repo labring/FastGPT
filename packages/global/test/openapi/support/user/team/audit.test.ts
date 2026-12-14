@@ -17,8 +17,7 @@ import {
 import { AdminAuditEventEnum, AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   AuditResourceTypeEnum,
-  normalizeAuditListResources,
-  normalizeStoredAuditResources
+  normalizeAuditListResources
 } from '@fastgpt/global/support/user/audit/type';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
@@ -305,27 +304,16 @@ describe('team audit date contracts', () => {
     ]);
     expect(parsed.resources?.[0]).not.toHaveProperty('extraFutureField');
 
-    // normalizeStoredAuditResources 保留未知 collectionType 集合记录，normalizeAuditListResources 保留未知资源类型快照
+    // normalizeAuditListResources 同时保留未知 collectionType 集合记录与未知资源类型快照
     expect(
-      normalizeStoredAuditResources([
+      normalizeAuditListResources([
         {
           type: AuditResourceTypeEnum.collection,
           id: objectId,
           datasetId: objectId,
           name: 'guide.pdf',
           collectionType: 'future_collection_type'
-        }
-      ])
-    ).toEqual([
-      {
-        type: AuditResourceTypeEnum.collection,
-        id: objectId,
-        datasetId: objectId,
-        name: 'guide.pdf'
-      }
-    ]);
-    expect(
-      normalizeAuditListResources([
+        },
         {
           type: 'futureWidget',
           id: objectId,
@@ -341,6 +329,12 @@ describe('team audit date contracts', () => {
         }
       ])
     ).toEqual([
+      {
+        type: AuditResourceTypeEnum.collection,
+        id: objectId,
+        datasetId: objectId,
+        name: 'guide.pdf'
+      },
       {
         type: UNKNOWN_ENUM_VALUE,
         id: objectId,

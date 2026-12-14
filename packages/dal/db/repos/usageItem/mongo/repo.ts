@@ -95,8 +95,8 @@ export class UsageItemMongoRepository
 
     if (hasEntityModelId && parsed.modelId !== undefined) {
       // $or 非等值谓词不会被 MongoDB 自动回填到 upsert 新文档；
-      // 显式写入规范小写 24-hex 同时保证新写规范落盘并原地规整命中的存量大小写/ObjectId 行。
-      setStage.modelId = { $literal: parsed.modelId };
+      // 仅在插入时补足规范小写 ID，命中存量行只更新计量字段，保留原始类型与大小写。
+      setStage.modelId = { $ifNull: ['$modelId', { $literal: parsed.modelId }] };
     }
 
     if (parsed.upsertName !== undefined) {

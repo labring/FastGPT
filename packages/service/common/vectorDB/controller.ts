@@ -1,3 +1,4 @@
+import { VectorInsertOutcomeUnknownError } from './type';
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
 import { trackVectorRecallLease } from '../opsPerf/datasetSearch';
 /* vector crud */
@@ -10,8 +11,8 @@ import { getVectors } from '../../core/ai/embedding';
 import type { GetVectorsProps } from '../../core/ai/embedding';
 import type {
   VectorControllerType,
+  VectorCollectionScope,
   InsertVectorControllerPropsType,
-  DelDatasetVectorCtrlPropsType,
   VectorStoreHooks,
   GetVectorCountPropsType
 } from './type';
@@ -138,10 +139,12 @@ const invalidateVectorCounts = async ({
  */
 export const insertDatasetDataVector = async ({
   model,
+  beforeInsert,
   inputs,
   ...props
 }: Omit<InsertVectorControllerPropsType, 'vectors'> & {
   inputs: DatasetVectorInput[];
+  beforeInsert: () => Promise<void>;
   model: EmbeddingModelDataType;
 }) => {
   if (inputs.length === 0) {
@@ -164,12 +167,26 @@ export const insertDatasetDataVector = async ({
     inputs: embeddingInputs,
     type: 'db'
   });
-  const { insertIds } = await retryFn(() =>
-    Vector.insert({
-      ...props,
-      vectors
-    })
-  );
+  if (vectors.length !== inputs.length) throw new Error('Embedding count mismatch');
+  // 适配器先校验、分词和准备写入。只有完成登记后的错误才可能涉及已落盘的向量。
+  let registered = false;
+  let insertIds: string[];
+  try {
+    ({ insertIds } = await Vector.insert({ ...props, vectors }, async () => {
+      await beforeInsert();
+      registered = true;
+    }));
+    if (
+      !Array.isArray(insertIds) ||
+      insertIds.length !== inputs.length ||
+      new Set(insertIds).size !== inputs.length ||
+      insertIds.some((id) => typeof id !== 'string' || !/^\S+$/.test(id))
+    )
+      throw new Error('Invalid vector insert receipt');
+  } catch (cause) {
+    if (!registered) throw cause;
+    throw new VectorInsertOutcomeUnknownError(cause);
+  }
 
   await invalidateVectorCounts({ teamId: props.teamId, datasetIds: [props.datasetId] });
 
@@ -179,29 +196,18 @@ export const insertDatasetDataVector = async ({
   };
 };
 
-/** 删除成功后失效相关计数；单库上下文只用于缓存，不改变按 id/idList 删除的实际范围。 */
-export const deleteDatasetDataVector = async (props: DelDatasetVectorCtrlPropsType) => {
-  const { datasetIds, deleteProps } = (() => {
-    if ('datasetIds' in props) return { datasetIds: props.datasetIds, deleteProps: props };
-    const { datasetId, ...deleteProps } = props;
-    return { datasetIds: [datasetId], deleteProps };
-  })();
-  const result = await retryFn(() => Vector.delete(deleteProps));
-  await invalidateVectorCounts({ teamId: props.teamId, datasetIds });
-  return result;
+export const listVectorRows: VectorControllerType['listVectorRows'] = (props) =>
+  Vector.listVectorRows(props);
+
+export const listVectorIds: VectorControllerType['listVectorIds'] = (props) =>
+  Vector.listVectorIds(props);
+
+/** 精确回收任务必须把全部归属条件传给物理存储。 */
+export const deleteScopedVectors = async (props: VectorCollectionScope & { idList: string[] }) => {
+  if (!props.idList.length) throw new Error('Vector deletion requires IDs');
+  await Vector.delete(props);
+  await invalidateVectorCounts({ teamId: props.teamId, datasetIds: [props.datasetId] });
 };
-
-/** 替换前分批刷新旧向量时间；任一批重试耗尽则中止，调用方不能继续生成或提交新索引。 */
-export const refreshDatasetDataVectorCreateTime: VectorControllerType['refreshCreateTime'] =
-  async ({ teamId, idList }) => {
-    const ids = [...new Set(idList)];
-    for (let offset = 0; offset < ids.length; offset += 100) {
-      const batch = ids.slice(offset, offset + 100);
-      await retryFn(() => Vector.refreshCreateTime({ teamId, idList: batch }));
-    }
-  };
-
-export const getVectorDataByTime = Vector.getVectorDataByTime;
 
 const pendingVectorCounts = new Map<string, Promise<number>>();
 

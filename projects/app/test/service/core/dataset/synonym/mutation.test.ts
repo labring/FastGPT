@@ -162,7 +162,7 @@ describe('createDatasetSynonymMutation', () => {
     serviceEnv.DATASET_SYNONYM_ENABLED = true;
     vi.clearAllMocks();
     invalidateDatasetSynonymMatcherCache({ teamId: String(teamId), datasetId: String(datasetId) });
-    getSystemInstanceConfig().performance.dataset.vectorMaxProcess = 1;
+    getSystemInstanceConfig().performance.dataset.documentMaxProcess = 1;
     mockAuthDataset.mockResolvedValue({
       teamId: String(teamId),
       tmbId: String(tmbId),

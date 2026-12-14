@@ -60,10 +60,6 @@ import {
   OPEN_SANDBOX_CREATE_REQUEST_TIMEOUT_SECONDS,
   OPEN_SANDBOX_REQUEST_TIMEOUT_SECONDS
 } from '../../constants';
-import {
-  assertLegacyCompatibleSessionSandboxOwner,
-  listLegacyCompatibleSandboxesBySessionId
-} from '../../legacy';
 import { raceSandboxWithAbortSignal } from '../../utils';
 import type {
   ContentReplaceResult,
@@ -309,49 +305,33 @@ export class OpenSandboxClient {
     return withOpenSandboxManager(this.connection, fn);
   }
 
-  private assertOwner(info: SdkSandboxInfo, allowLegacyUnlabeled = false): void {
-    if (allowLegacyUnlabeled) {
-      assertLegacyCompatibleSessionSandboxOwner(info, this.connectionConfig);
-      return;
-    }
+  private assertOwner(info: SdkSandboxInfo): void {
     assertManagedSandboxOwner(info, this.connectionConfig);
   }
 
   private async killAndWaitUnExist({
     manager,
     sandboxId,
-    signal,
-    allowLegacyUnlabeled
+    signal
   }: {
     manager: SandboxManager;
     sandboxId: SandboxId;
     signal?: AbortSignal;
-    allowLegacyUnlabeled?: boolean;
   }): Promise<void> {
     await (signal ? manager.killSandbox(sandboxId, signal) : manager.killSandbox(sandboxId));
     await this.waitUntilState({
       sandboxId,
       expected: ['UnExist'],
       readInfo: () => manager.getSandboxInfo(sandboxId),
-      signal,
-      allowLegacyUnlabeled
+      signal
     });
   }
 
   private async listBySessionId(
     manager: SandboxManager,
-    signal?: AbortSignal,
-    options?: { allowLegacyUnlabeled?: boolean }
+    signal?: AbortSignal
   ): Promise<SdkSandboxInfo[]> {
     const isActive = (item: SdkSandboxInfo) => this.mapStatus(item.status).state !== 'UnExist';
-    if (options?.allowLegacyUnlabeled) {
-      return listLegacyCompatibleSandboxesBySessionId({
-        manager,
-        sessionId: this.connectionConfig.sessionId,
-        isActive,
-        signal
-      });
-    }
 
     const items: SdkSandboxInfo[] = [];
     for (let page = 1; ; page++) {
@@ -382,14 +362,12 @@ export class OpenSandboxClient {
     sandboxId,
     expected,
     readInfo,
-    signal,
-    allowLegacyUnlabeled
+    signal
   }: {
     sandboxId: SandboxId;
     expected: SandboxRemoteState[];
     readInfo: () => Promise<SdkSandboxInfo | undefined>;
     signal?: AbortSignal;
-    allowLegacyUnlabeled?: boolean;
   }): Promise<SdkSandboxInfo | undefined> {
     const start = Date.now();
     const waitingForRemoval = expected.includes('UnExist');
@@ -403,7 +381,7 @@ export class OpenSandboxClient {
         if (waitingForRemoval) return undefined;
         throw new SandboxNotFoundError(`Sandbox ${sandboxId} no longer exists`);
       }
-      this.assertOwner(info, allowLegacyUnlabeled);
+      this.assertOwner(info);
       const status = this.mapStatus(info.status);
       state = status.state;
       if (expected.includes(state)) return info;
@@ -944,9 +922,8 @@ export class OpenSandboxClient {
   }
 
   /** 销毁远端容器并轮询确认进入 `UnExist`，确保 RWO PVC 彻底卸载。 */
-  async delete(options?: { signal?: AbortSignal; allowLegacyUnlabeled?: boolean }): Promise<void> {
+  async delete(options?: { signal?: AbortSignal }): Promise<void> {
     const signal = options?.signal;
-    const allowLegacyUnlabeled = options?.allowLegacyUnlabeled ?? false;
     try {
       throwIfAborted(signal);
 
@@ -958,14 +935,13 @@ export class OpenSandboxClient {
           throwIfAborted(signal);
           const boundInfo = await bound.getInfo();
           throwIfAborted(signal);
-          this.assertOwner(boundInfo, allowLegacyUnlabeled);
+          this.assertOwner(boundInfo);
           await bound.kill();
           await this.waitUntilState({
             sandboxId: bound.id,
             expected: ['UnExist'],
             readInfo: () => bound.getInfo(),
-            signal,
-            allowLegacyUnlabeled
+            signal
           });
           await this.releaseSandbox();
           if (this.remoteSandboxId === bound.id) this.remoteSandboxId = undefined;
@@ -983,7 +959,7 @@ export class OpenSandboxClient {
         if (this.remoteSandboxId && this.remoteSandboxId !== deletedBoundId) {
           targetIds.add(this.remoteSandboxId);
         }
-        for (const item of await this.listBySessionId(manager, signal, { allowLegacyUnlabeled })) {
+        for (const item of await this.listBySessionId(manager, signal)) {
           if (item.id !== deletedBoundId) targetIds.add(item.id);
         }
 
@@ -995,12 +971,11 @@ export class OpenSandboxClient {
           });
           if (!info) continue;
           throwIfAborted(signal);
-          this.assertOwner(info, allowLegacyUnlabeled);
+          this.assertOwner(info);
           await this.killAndWaitUnExist({
             manager,
             sandboxId: id,
-            signal,
-            allowLegacyUnlabeled
+            signal
           }).catch((err) => {
             if (signal?.aborted || !isSandboxContainerNotFoundApiError(err)) throw err;
           });

@@ -19,12 +19,10 @@ export const parseClientInteractiveCard = (
   return result.success ? result.data : undefined;
 };
 
-/** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交、已过期与已取消卡片）。 */
+/** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交与已过期卡片）。 */
 export const isPendingInteractiveCard = (card: ClientInteractiveCard): boolean => {
   if (card.status !== 'pending') return false;
   if (card.type === 'userSelect' && card.params.userSelectedVal) return false;
-  if (card.type === 'userInput' && card.params.submitted) return false;
-  if (card.type === 'paymentPause' && card.params.continue) return false;
   return true;
 };
 
@@ -33,7 +31,7 @@ export const isPendingInteractiveCard = (card: ClientInteractiveCard): boolean =
  *
  * 仅检查最后一条消息（且必须为 AI 消息），因此 query 模式（agentAsk / workflowBuilderPreview）
  * 在本地刚插入后续 Human 回复但尚未刷新历史时，不会被误判为仍处于待回答状态；
- * 同时跳过末尾 displayOnly 展示项，并过滤 submitted / expired / cancelled 卡片。
+ * 同时跳过末尾 displayOnly 展示项，并过滤 submitted / expired 卡片。
  */
 export const findActivePendingInteractive = (
   histories: readonly (ChatItemObjItemType & { dataId?: string })[]

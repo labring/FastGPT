@@ -12,12 +12,13 @@ import {
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
-import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
+import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import { APP_LIST_SORT_MONGO_MAP } from '../../_shared/appListSort';
 import {
   AgentSkillAvatarSnapshotReadSchema,
   AgentSkillFolderListItemReadSchema,
@@ -1016,7 +1017,7 @@ export class MongoAgentSkillRepository
       ? AGENT_SKILL_FULL_PROJECTION
       : AGENT_SKILL_LIST_PROJECTION;
     const sortSpec: Record<string, 1 | -1> = {
-      ...(appListSortMongoMap[sort ?? AppListSortEnum.updateTimeDesc] ?? {}),
+      ...(APP_LIST_SORT_MONGO_MAP[sort ?? AppListSortEnum.updateTimeDesc] ?? {}),
       _id: -1
     };
 

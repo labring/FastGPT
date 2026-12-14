@@ -96,9 +96,7 @@ describe('serializeLangfuseTraceOutput', () => {
     const interactive: ClientInteractiveCard = {
       type: 'userInput',
       interruptId: 'int-user-input-1',
-      continuationMode: 'submit',
       status: 'pending',
-      sourceNodeId: 'formNodeId',
       params: {
         description: '请补充信息',
         inputForm: [
@@ -106,12 +104,10 @@ describe('serializeLangfuseTraceOutput', () => {
             key: 'name',
             label: '姓名',
             type: FlowNodeInputTypeEnum.input,
-            valueType: WorkflowIOValueTypeEnum.string,
             required: true,
             value: '敏感用户输入'
           }
-        ],
-        submitted: false
+        ]
       }
     };
 
@@ -144,7 +140,6 @@ describe('serializeLangfuseTraceOutput', () => {
     const interactive: ClientInteractiveCard = {
       type: 'userSelect',
       interruptId: 'int-select-1',
-      continuationMode: 'submit',
       status: 'pending',
       params: {
         // 运行态说明由编辑器变量展开，可携带工作流开始节点的完整用户输入。
@@ -196,7 +191,6 @@ describe('serializeLangfuseTraceOutput', () => {
     const interactive: ClientInteractiveCard = {
       type: 'agentAsk',
       interruptId: 'call-1',
-      continuationMode: 'query',
       status: 'pending',
       params: {
         toolCallId: 'call-1',

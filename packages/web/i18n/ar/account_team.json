@@ -31,6 +31,8 @@
   "admin_update_plan": "تعديل باقة الفريق",
   "admin_update_plugin": "تحديث الإضافة",
   "admin_update_plugin_group": "تحديث مجموعة الإضافات",
+  "admin_start_system_migration": "بدء ترحيل النظام",
+  "admin_retry_system_migration": "إعادة محاولة ترحيل النظام",
   "admin_update_system_config": "تحديث إعدادات النظام",
   "admin_update_system_modal": "تحديث إعلان النظام",
   "admin_update_team": "تعديل معلومات الفريق",

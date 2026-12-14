@@ -4,11 +4,11 @@ import { once } from 'node:events';
 import Redis from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
@@ -99,7 +99,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
         status: UserStatusEnum.active
       }
     });
-    const team = await MongoTeam.create({ name: `session-${runId}`, ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: `session-${runId}`, ownerId: user._id }
+    });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {
         userId: String(user._id),
@@ -197,7 +199,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     if (userId) await delUserAllSession(userId);
     if (connectionMongo.connection.readyState === 1) {
       await injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId });
-      await MongoTeam.deleteMany({ _id: teamId });
+      await injectRepo(TeamRepoToken).deleteById({ id: teamId });
       await connectionMongo.connection
         .collection('users')
         .deleteMany({ _id: new Types.ObjectId(userId) });

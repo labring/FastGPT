@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
 import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   countTeamAppsByPublishedResourceGroups,
@@ -32,11 +32,11 @@ describe('getAppPublishedResourceType', () => {
 
 describe('findTeamAppsByPublishedResource', () => {
   beforeEach(async () => {
-    await Promise.all([MongoApp.deleteMany({}), deleteAppVersionDocs({})]);
+    await Promise.all([deleteAppDocs({}), deleteAppVersionDocs({})]);
   });
 
   it('only counts resources from the current published version in the same team', async () => {
-    await MongoApp.collection.insertMany([
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany([
       {
         _id: appId,
         teamId,
@@ -106,7 +106,7 @@ describe('findTeamAppsByPublishedResource', () => {
   it('counts each app once per resource group and omits empty or non-owner groups', async () => {
     const secondAppId = new Types.ObjectId('65f000000000000000000079');
     const secondVersionId = new Types.ObjectId('65f000000000000000000080');
-    await MongoApp.collection.insertMany([
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany([
       {
         _id: appId,
         teamId,
@@ -172,7 +172,7 @@ describe('findTeamAppsByPublishedResource', () => {
   it('counts an app once when its published version references multiple resource types in a group', async () => {
     const agentOnlyAppId = new Types.ObjectId('65f000000000000000000081');
     const agentOnlyVersionId = new Types.ObjectId('65f000000000000000000082');
-    await MongoApp.collection.insertMany([
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany([
       {
         _id: appId,
         teamId,
@@ -237,7 +237,7 @@ describe('findTeamAppsByPublishedResource', () => {
       appId: new Types.ObjectId(),
       versionId: new Types.ObjectId()
     }));
-    await MongoApp.collection.insertMany(
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany(
       appRecords.map(({ appId, versionId }, index) => ({
         _id: appId,
         teamId,
@@ -274,7 +274,7 @@ describe('findTeamAppsByPublishedResource', () => {
   });
 
   it('retains published tool references whose stored toolNames array contains historical null entries', async () => {
-    await MongoApp.collection.insertOne({
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
       _id: appId,
       teamId,
       tmbId,

@@ -370,9 +370,7 @@ describe('mergeResumeCompletedChatRecords', () => {
           return {
             type,
             interruptId,
-            continuationMode: 'query',
             status: 'pending',
-            sourceNodeId: 'same-node',
             params: {
               toolCallId: id,
               arguments: JSON.stringify({
@@ -394,9 +392,7 @@ describe('mergeResumeCompletedChatRecords', () => {
         return {
           type,
           interruptId,
-          continuationMode: 'query',
           status: 'pending',
-          sourceNodeId: 'same-node',
           params: {
             toolCallId: id,
             arguments: JSON.stringify({
@@ -504,7 +500,6 @@ describe('resume interactive compatibility', () => {
       const valid: ClientInteractiveCard = {
         type: 'paymentPause',
         interruptId: 'int-pay-1',
-        continuationMode: 'submit',
         status: 'pending',
         params: {}
       };

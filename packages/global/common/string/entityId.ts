@@ -52,6 +52,17 @@ export const createEntityId = (timestampMs = Date.now()): string => {
 export const isValidEntityId = (value: unknown): value is string =>
   typeof value === 'string' && ENTITY_ID_REGEX.test(value);
 
+/**
+ * 从 24 位十六进制时间序实体 ID 的前 4 字节提取秒级创建时间（与 `Types.ObjectId.getTimestamp()` 1:1 等价）。
+ */
+export const getEntityIdTimestamp = (id: string): Date => {
+  if (!isValidEntityId(id)) {
+    throw new Error(`Invalid EntityId: ${id}`);
+  }
+  const timestampSeconds = Number.parseInt(id.slice(0, 8), 16);
+  return new Date(timestampSeconds * 1000);
+};
+
 /** 将合法的 24 位十六进制实体 ID 规范为小写；其余值原样返回，交由校验或调用方处理。 */
 export const normalizeEntityId = (value: string): string =>
   ENTITY_ID_REGEX.test(value) ? value.toLowerCase() : value;

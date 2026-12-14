@@ -404,6 +404,27 @@ export class MongoAppVersionRepository
 
     const filter: FilterQuery<AppVersionMongoDoc> = {
       appId: appOid,
+      // 与 AppVersionListItemReadSchema 对齐，在 count / skip / limit 之前排除不可展示的行。
+      // 详情与恢复仍可读取无作者的历史版本。
+      $expr: {
+        $and: [
+          {
+            $ne: [
+              { $convert: { input: '$_id', to: 'objectId', onError: null, onNull: null } },
+              null
+            ]
+          },
+          {
+            $ne: [
+              { $convert: { input: '$tmbId', to: 'objectId', onError: null, onNull: null } },
+              null
+            ]
+          },
+          { $in: [{ $type: '$time' }, ['date', 'missing', 'null']] },
+          { $in: [{ $type: '$versionName' }, ['string', 'missing', 'null']] },
+          { $in: [{ $type: '$isPublish' }, ['bool', 'missing', 'null']] }
+        ]
+      },
       ...(isPublish !== undefined ? { isPublish } : {})
     };
 

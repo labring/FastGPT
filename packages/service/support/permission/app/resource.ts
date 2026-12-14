@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -10,12 +11,11 @@ import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { Types, type ClientSession } from '../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getAppResourceKey, mergeAppResources } from '../../../core/app/resource/utils';
-import { MongoApp } from '../../../core/app/schema';
 
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { authDatasetByTmbId } from '../dataset/auth';
@@ -77,32 +77,34 @@ export const getAppResourcesOutsideTeam = async ({
   resources,
   teamId,
   modelHandle,
-  session
+  tx
 }: {
   resources: AppResource[];
   teamId: string;
   modelHandle?: ModelHandle;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<UnauthorizedAppResource[]> => {
   const normalized = mergeAppResources(resources);
   const getIds = (types: AppResource['type'][]) =>
     normalized
-      .filter((resource) => types.includes(resource.type) && Types.ObjectId.isValid(resource.id))
+      .filter((resource) => types.includes(resource.type) && isValidEntityId(resource.id))
       .map(({ id }) => id);
   const appIds = getIds(['agent', 'tool']);
   const datasetIds = getIds(['dataset']);
   const skillIds = getIds(['skill']);
-  // 保存和发布会传入事务 session，同一事务内的 MongoDB 查询必须依次执行。
-  const apps = appIds.length
-    ? await MongoApp.find({ _id: { $in: appIds }, teamId, deleteTime: null }, '_id')
-        .session(session ?? null)
-        .lean()
+  // 保存和发布会传入事务 tx，同一事务内的数据库查询必须依次执行。
+  const allowedAppIds = appIds.length
+    ? await injectRepo(AppRepoToken).findActiveIdsByTeamAndIds({
+        teamId: String(teamId),
+        ids: appIds,
+        tx
+      })
     : [];
   const allowedDatasetIds = datasetIds.length
     ? await injectRepo(DatasetRepoToken).findActiveIdsByTeamAndIds({
         teamId: String(teamId),
         ids: datasetIds,
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       })
     : [];
   const activeSkillIds = skillIds.length
@@ -110,13 +112,13 @@ export const getAppResourcesOutsideTeam = async ({
         ids: skillIds,
         teamId,
         allowSystem: true,
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       })
     : [];
   const handle = normalized.some(({ type }) => type === 'model')
     ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
     : undefined;
-  const allowedApps = new Set(apps.map(({ _id }) => String(_id)));
+  const allowedApps = new Set(allowedAppIds);
   const allowedDatasets = new Set(allowedDatasetIds);
   const allowedSkills = new Set(activeSkillIds);
   const allowedModels = new Set(
@@ -221,7 +223,7 @@ export const getUnauthorizedAppResources = async ({
     normalizedResources.map(async (resource): Promise<UnauthorizedAppResource | undefined> => {
       try {
         if (resource.type === 'agent' || resource.type === 'tool') {
-          if (!Types.ObjectId.isValid(resource.id)) {
+          if (!isValidEntityId(resource.id)) {
             return { resource, error: AppErrEnum.unExist };
           }
           const tmbInfo = await getTmbInfo();
@@ -238,7 +240,7 @@ export const getUnauthorizedAppResources = async ({
           return;
         }
         if (resource.type === 'dataset') {
-          if (!Types.ObjectId.isValid(resource.id)) {
+          if (!isValidEntityId(resource.id)) {
             return { resource, error: DatasetErrEnum.unExist };
           }
           const tmbInfo = await getTmbInfo();
@@ -255,7 +257,7 @@ export const getUnauthorizedAppResources = async ({
           return;
         }
         if (resource.type === 'skill') {
-          if (!Types.ObjectId.isValid(resource.id)) {
+          if (!isValidEntityId(resource.id)) {
             return { resource, error: SkillErrEnum.unExist };
           }
           const tmbInfo = await getTmbInfo();
@@ -324,7 +326,7 @@ export const filterAuthorizedAppResources = async ({
   if (resources.length === 0) return [];
 
   const validTmbId = typeof tmbId === 'string' && tmbId.length > 0 ? tmbId : String(tmbId ?? '');
-  if (!validTmbId || !Types.ObjectId.isValid(validTmbId)) {
+  if (!validTmbId || !isValidEntityId(validTmbId)) {
     return [];
   }
 

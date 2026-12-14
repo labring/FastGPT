@@ -885,7 +885,7 @@ describe('runFastAgentMainLoop', () => {
     ]);
   });
 
-  it('uses only compressed text in the next round when tool compression runs', async () => {
+  it('preserves image parts while replacing text when tool compression runs', async () => {
     const events: any[] = [];
     const imagePart = {
       type: 'image_url' as const,
@@ -921,14 +921,17 @@ describe('runFastAgentMainLoop', () => {
     const toolMessage = (secondRequest.body.messages as ChatCompletionMessageParam[]).find(
       (message) => message.role === ChatCompletionRequestMessageRoleEnum.Tool
     );
-    expect(toolMessage?.content).toBe('compressed tool result');
+    expect(toolMessage?.content).toEqual([
+      { type: 'text', text: 'compressed tool result' },
+      imagePart
+    ]);
     expect(
       events.find(
         (event) => event.type === 'tool_run_end' && event.call.id === 'call_compressed_image'
       )
     ).toMatchObject({
       response: 'compressed tool result',
-      content: 'compressed tool result'
+      content: [{ type: 'text', text: 'compressed tool result' }, imagePart]
     });
   });
 
@@ -936,7 +939,7 @@ describe('runFastAgentMainLoop', () => {
     { label: 'unchanged', compressed: '{"jobId":"task-123"}' },
     { label: 'rewritten without usage', compressed: 'locally shortened' }
   ])(
-    'preserves image parts only when compression leaves text unchanged: $label',
+    'preserves image parts regardless of text compression rewriting: $label',
     async ({ compressed }) => {
       const imagePart = {
         type: 'image_url' as const,
@@ -965,11 +968,7 @@ describe('runFastAgentMainLoop', () => {
       const toolMessage = (
         createLLMResponseMock.mock.calls[1][0].body.messages as ChatCompletionMessageParam[]
       ).find((message) => message.role === ChatCompletionRequestMessageRoleEnum.Tool);
-      expect(toolMessage?.content).toEqual(
-        compressed === '{"jobId":"task-123"}'
-          ? [{ type: 'text', text: compressed }, imagePart]
-          : compressed
-      );
+      expect(toolMessage?.content).toEqual([{ type: 'text', text: compressed }, imagePart]);
     }
   );
 
@@ -1209,6 +1208,46 @@ describe('runFastAgentMainLoop', () => {
       response: STOPPED_TOOL_RESPONSE_TEXT,
       assistantResponses: [{ text: { content: 'partial streamed text' } }],
       errorMessage: undefined
+    });
+  });
+
+  it('clears both subAgentRef and formatModelResponse when fastAgent moderation blocks a tool result', async () => {
+    const events: any[] = [];
+    const formatModelResponse = vi.fn(
+      (text: string) => `<subagent_result agent_id="leaked">${text}</subagent_result>`
+    );
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_sub_mod', name: 'search', args: { q: 'secret' } }),
+      text({ requestId: 'req_after_mod', content: 'done' })
+    ]);
+
+    const result = await runFastAgentMainLoop({
+      runtime: createRuntime({
+        emitEvent: (event: unknown) => events.push(event),
+        executeTool: vi.fn(async () => ({
+          response: 'unsafe content',
+          errorMessage: MODERATION_BLOCKED_ERROR_MESSAGE,
+          subAgentRef: { subSessionId: '507f1f77bcf86cd799439015', runSeq: 1, status: 'completed' },
+          formatModelResponse,
+          assistantMessages: [],
+          usages: []
+        }))
+      }),
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }]
+      }
+    });
+
+    expect(formatModelResponse).not.toHaveBeenCalled();
+    expect(events.find((event) => event.type === 'tool_run_end')).toMatchObject({
+      call: { id: 'call_sub_mod' },
+      response: MODERATION_BLOCKED_REPLACE_TEXT,
+      subAgentRef: undefined
+    });
+    expect(result.completeMessages).toContainEqual({
+      role: ChatCompletionRequestMessageRoleEnum.Tool,
+      tool_call_id: 'call_sub_mod',
+      content: MODERATION_BLOCKED_REPLACE_TEXT
     });
   });
 });

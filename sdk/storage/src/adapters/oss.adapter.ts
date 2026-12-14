@@ -10,6 +10,7 @@ import {
   encodeObjectKeyPath,
   formatHttpByteRangeHeader,
   getAbortSignalError,
+  getObjectModifiedTimes,
   throwIfStorageAborted,
   throwIfStorageDownloadAborted
 } from '../utils';
@@ -602,16 +603,18 @@ export class OssStorageAdapter implements IStorage {
         }
       );
 
-      if (!listResponse.objects || listResponse.objects.length === 0) {
-        return {
-          bucket: this.options.bucket,
-          keys: []
-        };
-      }
-
-      keys = keys.concat(listResponse.objects.map((object) => object.name));
+      const page = listResponse.objects?.map((object) => object.name) ?? [];
       isTruncated = listResponse.isTruncated ?? false;
-      marker = listResponse.nextMarker;
+      const next = listResponse.nextMarker;
+      if (isTruncated && (!next || next === marker))
+        throw new Error('Object list cursor did not advance');
+      if (params.onPage) {
+        const times = getObjectModifiedTimes(
+          (listResponse.objects ?? []).map((item) => [item.name, item.lastModified])
+        );
+        await params.onPage(page, times);
+      } else keys = keys.concat(page);
+      marker = next;
     } while (isTruncated);
 
     return {

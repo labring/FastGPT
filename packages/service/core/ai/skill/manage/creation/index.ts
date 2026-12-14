@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import {
   skillCreateMQService,
   type AgentSkillCreateJobData,
@@ -10,11 +11,8 @@ import {
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '../../../../../common/mongo/sessionRun';
 import { removeSkillPackageTTL, uploadSkillPackage } from '../../package/storage';
 import { createBlankSkillWorkspacePackage } from '../../package/workspace';
 import { updateCurrentVersion, updateSkillCreationFailed } from '../update';
@@ -111,30 +109,35 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
 
     // versionId 必须在同一个事务里绑定；否则可能出现版本列表有记录但当前指针缺失。
     // 若 skill 在生成期间已被删除，未命中即退出，已上传的包由 1h 兜底 TTL 回收。
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      const isUpdated = await updateCurrentVersion({
-        skillId,
-        currentVersionId: versionId,
-        runtimeSkills,
-        tx
-      });
-      if (!isUpdated) {
-        return;
-      }
-      await injectRepo(AgentSkillsVersionRepoToken).create({
-        data: {
-          id: versionId,
+    await runInTransaction(
+      async (tx) => {
+        const isUpdated = await updateCurrentVersion({
           skillId,
-          tmbId,
-          versionName: 'Initial blank workspace',
-          storageKey: storageInfo.key,
-          runtimeSkills
-        },
-        tx
-      });
-      await removeSkillPackageTTL(storageInfo.key, session);
-    });
+          currentVersionId: versionId,
+          runtimeSkills,
+          tx
+        });
+        if (!isUpdated) {
+          return;
+        }
+        await injectRepo(AgentSkillsVersionRepoToken).create({
+          data: {
+            id: versionId,
+            skillId,
+            tmbId,
+            versionName: 'Initial blank workspace',
+            storageKey: storageInfo.key,
+            runtimeSkills
+          },
+          tx
+        });
+        await removeSkillPackageTTL(storageInfo.key, tx);
+      },
+      {
+        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
+        timeoutScope: 'commit'
+      }
+    );
   } catch (error) {
     // 已上传的包已自带 1h TTL：事务回滚时由 TTL 回收，不在此处物理删 S3，避免模糊提交超时时误删已绑定对象。
     // updateSkillCreationFailed 仅在 creating 且未绑定版本时原子落失败态，防止覆盖已提交的 ready 状态。

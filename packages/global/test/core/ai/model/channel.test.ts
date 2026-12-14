@@ -139,7 +139,7 @@ describe('AI model channel, scope, status, and schema enum boundaries', () => {
     ).toBe(ChannelStatusEnum.ChannelStatusUnknown);
   });
 
-  it('strictly validates ChannelTypeSchema and channel dashboard timespan while degrading unknown log codeType filter', () => {
+  it('strictly validates ChannelTypeSchema, log codeType filter, and channel dashboard timespan', () => {
     expect(ChannelTypeSchema.parse('system')).toBe('system');
     expect(ChannelTypeSchema.parse('team')).toBe('team');
     for (const invalid of ['org', '', null, undefined]) {
@@ -154,15 +154,15 @@ describe('AI model channel, scope, status, and schema enum boundaries', () => {
       endTimestamp: 1787673599999,
       pageSize: 20
     };
+    expect(GetChannelLogsQuerySchema.parse(baseLogQuery).codeType).toBeUndefined();
     expect(GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: 'error' }).codeType).toBe(
       'error'
     );
-    expect(
-      GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: 'future_filter' }).codeType
-    ).toBeUndefined();
-    expect(GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: '' }).codeType).toBe(
-      undefined
-    );
+    for (const invalidCodeType of ['future_filter', '', null]) {
+      expect(
+        GetChannelLogsQuerySchema.safeParse({ ...baseLogQuery, codeType: invalidCodeType }).success
+      ).toBe(false);
+    }
 
     const baseDashboardQuery = {
       channelType: 'system',

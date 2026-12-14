@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
 import z from 'zod';
 import { getMongoModel } from '..';
-import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
+import { defineIndex } from '../indexes';
 import { MarketplacePkgSourceSchema } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
 const optionalString = z

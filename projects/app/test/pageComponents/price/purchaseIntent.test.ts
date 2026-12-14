@@ -31,6 +31,15 @@ describe('getStandardPackageChangeStatus', () => {
     ).toBe(PackageChangeStatusEnum.buy);
   });
 
+  it('未知套餐不推断为续费或升级', () => {
+    expect(
+      getStandardPackageChangeStatus({
+        currentLevel: 'unknown',
+        targetLevel: StandardSubLevelEnum.basic
+      })
+    ).toBe(PackageChangeStatusEnum.buy);
+  });
+
   it('根据当前套餐判定续费、升级和购买', () => {
     expect(
       getStandardPackageChangeStatus({

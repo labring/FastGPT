@@ -165,8 +165,8 @@ export const bulkRenameDatasetCollections = async ({
 
 /**
  * 查询知识库集合列表当前页。
- * - `sortBy === 'name'`：常态直接按持久化拼音排序键 `nameSortKey` + `_id` 双向扫描；
- *   若过渡期仍存在未回填 `nameSortKey` 的存量集合，自动回落到旧的 `lower(name)` 聚合排序。
+ * - `sortBy === 'name'`：按持久化拼音排序键 `nameSortKey` + `_id` 双向扫描
+ *   （目录浏览命中 `fg_dataset_col_parent_name_sort` 索引，零阻塞排序，严格逆序）。
  * - `createTime` / `updateTime`：沿用原索引字段直排，不追加非索引兜底键。
  */
 export const queryDatasetCollectionListPage = async ({

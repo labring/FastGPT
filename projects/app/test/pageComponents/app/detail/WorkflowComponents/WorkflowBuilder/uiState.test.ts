@@ -23,7 +23,6 @@ const createPreviewInteractive = (
 ): Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> => ({
   type: 'workflowBuilderPreview',
   interruptId: `int-${previewId}`,
-  continuationMode: 'query',
   status,
   params: {
     toolCallId: previewId,
@@ -281,7 +280,7 @@ describe('getWorkflowBuilderPendingInteractiveKey', () => {
       getWorkflowBuilderPendingInteractiveKey([pendingPreview], { isBuildingWorkflow: true })
     ).toBeUndefined();
 
-    for (const status of ['expired', 'cancelled', 'submitted'] as const) {
+    for (const status of ['expired', 'submitted'] as const) {
       expect(
         getWorkflowBuilderPendingInteractiveKey([
           {

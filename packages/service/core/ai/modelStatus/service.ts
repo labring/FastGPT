@@ -17,7 +17,8 @@ import {
   ModelStatusProbeStatusEnum,
   summarizeModelStatuses,
   type ModelStatusProbeStatus,
-  type ModelStatusProbeStatusRead
+  type ModelStatusProbeStatusRead,
+  type ModelStatusProbeType
 } from '@fastgpt/global/core/ai/model/status';
 import type {
   GetModelStatusResponse,
@@ -49,8 +50,12 @@ import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
 import type { ModelStatusProbeRecordDomainDTO } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
 import { modelStatusProbeRecordService } from './recordService';
 
-/** 单次模型探测产出的未落库记录结构，写路径状态严格限定为已知探测枚举。 */
-export type ModelStatusProbeResult = Omit<ModelStatusProbeRecordDomainDTO, '_id' | 'status'> & {
+/** 单次模型探测产出的未落库记录结构，写路径模型类型与状态严格限定为已知枚举。 */
+export type ModelStatusProbeResult = Omit<
+  ModelStatusProbeRecordDomainDTO,
+  '_id' | 'type' | 'status'
+> & {
+  type: ModelStatusProbeType;
   status: ModelStatusProbeStatus;
 };
 

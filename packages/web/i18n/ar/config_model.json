@@ -143,8 +143,6 @@
   "model.alias_tip": "اسم النموذج الذي يظهر في النظام، ليسهل على المستخدمين فهمه.",
   "model.basic_config_section": "الإعدادات الأساسية",
   "model.upcoming_deprecation": "إيقاف مرتقب",
-  "model.censor": "فحص الرقابة",
-  "model.censor_tip": "إذا كان يلزم التحقق من المحتوى الحساس، فيُفعَّل هذا المفتاح",
   "model.unitPrice": "سعر النموذج (نقاط)",
   "model.defaultConfig": "معاملات Body الإضافية",
   "model.defaultConfig_tip": "يحمل كل طلب معامل Body الإضافي هذا.",

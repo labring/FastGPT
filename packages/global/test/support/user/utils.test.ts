@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { getRandomUserAvatar, hasStoredPassword } from '@fastgpt/global/support/user/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  getRandomUserAvatar,
+  hasStoredPassword,
+  isUserStatusAllowedForAuth
+} from '@fastgpt/global/support/user/utils';
 
 describe('user/utils', () => {
   describe('getRandomUserAvatar', () => {
@@ -52,5 +58,21 @@ describe('user/utils', () => {
     it.each(['digest', ' '])('treats a non-empty string as a stored password', (password) => {
       expect(hasStoredPassword(password)).toBe(true);
     });
+  });
+
+  describe('isUserStatusAllowedForAuth', () => {
+    it.each([undefined, UserStatusEnum.active, UserStatusEnum.inactive])(
+      'allows %j for auth and session flows',
+      (status) => {
+        expect(isUserStatusAllowedForAuth(status)).toBe(true);
+      }
+    );
+
+    it.each([UserStatusEnum.forbidden, UNKNOWN_ENUM_VALUE, null])(
+      'blocks %j fail-closed',
+      (status) => {
+        expect(isUserStatusAllowedForAuth(status)).toBe(false);
+      }
+    );
   });
 });

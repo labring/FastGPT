@@ -12,7 +12,7 @@ import {
   type FlowNodeOutputItemType
 } from '@fastgpt/global/core/workflow/type/io';
 import { Box, Button, Flex, HStack, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
-import { type UserInputFormItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { type FormInputConfigItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { useTranslation } from 'next-i18next';
 import type { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
@@ -44,25 +44,25 @@ const NodeFormInput = ({ data, selected }: CanvasNodeProps) => {
   // 边集合只在改名/删除表单字段的回调里读，走非订阅 getter：点击时取当前值，组件不订阅结构变更。
   const { getEdges } = useWorkflowActions();
 
-  const [editField, setEditField] = useState<UserInputFormItemType>();
+  const [editField, setEditField] = useState<FormInputConfigItemType>();
 
   const CustomComponent = useMemo(
     () => ({
       [NodeInputKeyEnum.userInputForms]: ({ value, key }: FlowNodeInputItemType) => {
-        const inputs = value as UserInputFormItemType[];
+        const inputs = value as FormInputConfigItemType[];
 
         /**
          * 提交表单字段编辑：字段列表与其结果 output 必须同一事务写入，否则撤销会拆成两步。
          * 新增走追加，编辑按原 key 定位；只有改名时旧 handle 上的连线才需要一起断开。
          */
-        const onSubmit = (data: UserInputFormItemType) => {
+        const onSubmit = (data: FormInputConfigItemType) => {
           const editKey = editField?.key;
 
           nodeActions?.updateNode(
             (current) => {
               const currentItems =
                 (current.inputs.find((input) => input.key === key)?.value as
-                  | UserInputFormItemType[]
+                  | FormInputConfigItemType[]
                   | undefined) ?? [];
               const nextOutput: FlowNodeOutputItemType = editKey
                 ? {
@@ -118,7 +118,7 @@ const NodeFormInput = ({ data, selected }: CanvasNodeProps) => {
                 input.key === key
                   ? {
                       ...input,
-                      value: ((input.value as UserInputFormItemType[] | undefined) ?? []).filter(
+                      value: ((input.value as FormInputConfigItemType[] | undefined) ?? []).filter(
                         (item) => item.key !== valueKey
                       )
                     }
@@ -184,7 +184,7 @@ const NodeFormInput = ({ data, selected }: CanvasNodeProps) => {
                     <Th>{t('user:operations')}</Th>
                   </Tr>
                 </Thead>
-                <DndDrag<UserInputFormItemType>
+                <DndDrag<FormInputConfigItemType>
                   onDragEndCb={(list) => {
                     // 拖拽排序：字段顺序与 output 顺序同事务写入，撤销一步回到旧顺序。
                     nodeActions?.updateNode((current) => ({
@@ -276,9 +276,9 @@ const TableItem = ({
 }: {
   provided: DraggableProvided;
   snapshot: DraggableStateSnapshot;
-  item: UserInputFormItemType;
+  item: FormInputConfigItemType;
   icon: string;
-  setEditField: (item: UserInputFormItemType) => void;
+  setEditField: (item: FormInputConfigItemType) => void;
   onDelete: (valueKey: string) => void;
 }) => {
   return (

@@ -12,7 +12,7 @@ import type {
   PinAppQueryType,
   PinAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById, insertAppDoc, insertAppDocs } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -45,7 +45,7 @@ const createApp = ({
   tmbId: string;
   extra?: Record<string, unknown>;
 }) =>
-  MongoApp.create({
+  insertAppDoc({
     name: `app-${getNanoid(6)}`,
     type: AppTypeEnum.workflow,
     teamId,
@@ -89,7 +89,7 @@ describe('PUT /api/core/app/pin', () => {
     expect(res.code).toBe(200);
     expect(res.data.isPinned).toBe(true);
 
-    const pinned = await MongoApp.findById(app._id).lean();
+    const pinned = await findAppById(app._id);
     expect(pinned?.isPinned).toBe(true);
     expect(pinned?.pinnedAt).toBeInstanceOf(Date);
     // 置顶是排序行为，不能让应用在普通排序里换位置
@@ -102,14 +102,14 @@ describe('PUT /api/core/app/pin', () => {
     const app = await createApp({ teamId: user.teamId, tmbId: user.tmbId });
 
     await callPin({ auth: user, appId: String(app._id), isPinned: true });
-    const firstPinnedAt = (await MongoApp.findById(app._id).lean())?.pinnedAt;
+    const firstPinnedAt = (await findAppById(app._id))?.pinnedAt;
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     const res = await callPin({ auth: user, appId: String(app._id), isPinned: true });
 
     expect(res.code).toBe(200);
     // 重复置顶不刷新置顶时间，避免置顶项之间顺序抖动
-    expect((await MongoApp.findById(app._id).lean())?.pinnedAt).toEqual(firstPinnedAt);
+    expect((await findAppById(app._id))?.pinnedAt).toEqual(firstPinnedAt);
   });
 
   it('clears the pin state and pin time when unpinning', async () => {
@@ -127,7 +127,7 @@ describe('PUT /api/core/app/pin', () => {
     expect(res.code).toBe(200);
     expect(res.data.isPinned).toBe(false);
 
-    const unpinned = await MongoApp.findById(app._id).lean();
+    const unpinned = await findAppById(app._id);
     expect(unpinned?.isPinned).toBe(false);
     expect(unpinned?.pinnedAt ?? null).toBeNull();
     // 取消置顶后要能回到原排序位置，因此同样不能改动 updateTime
@@ -176,7 +176,7 @@ describe('PUT /api/core/app/pin', () => {
 
   it('follows the app permission inheritance switch for the parent folder manager', async () => {
     const { owner, members } = await getFakeUsers(1);
-    const folder = await MongoApp.create({
+    const folder = await insertAppDoc({
       name: `folder-${getNanoid(6)}`,
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
@@ -189,7 +189,7 @@ describe('PUT /api/core/app/pin', () => {
       permission: ManagePermissionVal
     });
 
-    const [inheritingApp, isolatedApp] = await MongoApp.create([
+    const [inheritingApp, isolatedApp] = await insertAppDocs([
       {
         name: `app-${getNanoid(6)}`,
         type: AppTypeEnum.workflow,
@@ -229,13 +229,13 @@ describe('PUT /api/core/app/pin', () => {
 
   it('pins a folder with its own manager, and does not inherit folder permission from the parent', async () => {
     const { owner, members } = await getFakeUsers(2);
-    const parentFolder = await MongoApp.create({
+    const parentFolder = await insertAppDoc({
       name: `folder-${getNanoid(6)}`,
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const childFolder = await MongoApp.create({
+    const childFolder = await insertAppDoc({
       name: `folder-${getNanoid(6)}`,
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
@@ -290,6 +290,6 @@ describe('PUT /api/core/app/pin', () => {
 
     const res = await callPin({ auth: user, appId: String(app._id), isPinned: true });
     expect(res.error).toBe(AppErrEnum.unExist);
-    expect((await MongoApp.findById(app._id).lean())?.isPinned ?? false).toBe(false);
+    expect((await findAppById(app._id))?.isPinned ?? false).toBe(false);
   });
 });

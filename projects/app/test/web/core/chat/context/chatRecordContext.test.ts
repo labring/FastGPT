@@ -148,7 +148,6 @@ describe('chat record truncation with real pagination and record actions', () =>
             interactive: {
               type: 'agentAsk',
               interruptId: 'int-ask-1',
-              continuationMode: 'query',
               status: 'pending',
               params: {
                 toolCallId: 'ask',
@@ -166,7 +165,6 @@ describe('chat record truncation with real pagination and record actions', () =>
             interactive: {
               type: 'workflowBuilderPreview',
               interruptId: 'int-preview-1',
-              continuationMode: 'query',
               status: 'pending',
               params: {
                 toolCallId: 'preview',

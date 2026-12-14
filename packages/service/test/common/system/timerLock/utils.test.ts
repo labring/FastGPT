@@ -22,31 +22,21 @@ const getMongoServerTime = async (): Promise<Date> => {
   return localTime;
 };
 
-describe('timerLock utils live MongoDB & session bridging', () => {
-  it('handles 20 concurrent ordinary ClientSessions on an empty slot with 1 winner and 0 transaction errors', async () => {
-    const timerId = `ordinary-session-race-${createEntityId()}`;
-    const sessions = await Promise.all(
-      Array.from({ length: 20 }, () => connectionMongo.startSession())
+describe('timerLock utils live MongoDB & transaction integration', () => {
+  it('handles 20 concurrent calls on an empty slot with 1 winner and 0 transaction errors', async () => {
+    const timerId = `concurrent-slot-race-${createEntityId()}`;
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        checkTimerLock({
+          timerId,
+          lockMinuted: 10
+        })
+      )
     );
 
-    try {
-      expect(sessions.every((session) => session.inTransaction() === false)).toBe(true);
-
-      const results = await Promise.all(
-        sessions.map((session) =>
-          checkTimerLock({
-            timerId,
-            lockMinuted: 10,
-            session
-          })
-        )
-      );
-
-      expect(results.filter((acquired) => acquired === true)).toHaveLength(1);
-      expect(results.filter((acquired) => acquired === false)).toHaveLength(19);
-    } finally {
-      await Promise.all(sessions.map((session) => session.endSession()));
-    }
+    expect(results.filter((acquired) => acquired === true)).toHaveLength(1);
+    expect(results.filter((acquired) => acquired === false)).toHaveLength(19);
   });
 
   it('prevents stale ownerToken from releasing a taken-over lock while keeping cleanTimerLock and legacy delete working', async () => {
@@ -110,92 +100,61 @@ describe('timerLock utils live MongoDB & session bridging', () => {
       })
     ).toBe(true);
 
-    // 存量无 ownerToken 强制清理及 cleanTimerLock 透传真实 session
-    const session = await connectionMongo.startSession();
-    try {
+    // 存量无 ownerToken 强制清理及 cleanTimerLock 透传真实 tx
+    await runInTransaction(async (tx) => {
       const teamId = createEntityId();
-      await checkTimerLock({ timerId: `inform--A--${teamId}`, lockMinuted: 5, session });
-      await checkTimerLock({ timerId: `inform--B--${teamId}`, lockMinuted: 5, session });
-      await cleanTimerLock({ teamId, session });
-      expect(await repo.findByTimerId({ timerId: `inform--A--${teamId}` })).toBeNull();
-      expect(await repo.findByTimerId({ timerId: `inform--B--${teamId}` })).toBeNull();
+      await checkTimerLock({ timerId: `inform--A--${teamId}`, lockMinuted: 5, tx });
+      await checkTimerLock({ timerId: `inform--B--${teamId}`, lockMinuted: 5, tx });
+      await cleanTimerLock({ teamId, tx });
+      expect(await repo.findByTimerId({ timerId: `inform--A--${teamId}`, tx })).toBeNull();
+      expect(await repo.findByTimerId({ timerId: `inform--B--${teamId}`, tx })).toBeNull();
 
-      await deleteTimerLock({ timerId, session });
-      expect(await repo.findByTimerId({ timerId })).toBeNull();
-    } finally {
-      await session.endSession();
-    }
+      await deleteTimerLock({ timerId, tx });
+      expect(await repo.findByTimerId({ timerId, tx })).toBeNull();
+    });
   });
 
-  it('bridges active ClientSession transactions (commit, rollback, non-poisoning contention) and prefers explicit tx over session', async () => {
+  it('supports DbSession transactions (commit, rollback, non-poisoning contention)', async () => {
     const repo = injectRepo(TimerLockRepoToken);
     const activeTimerId = `tx-bridge-active-${createEntityId()}`;
     const followUpTimerId = `tx-bridge-followup-${createEntityId()}`;
 
     await checkTimerLock({ timerId: activeTimerId, lockMinuted: 10 });
 
-    const activeSession = await connectionMongo.startSession();
-    try {
-      let outcome: { contended: boolean; acquired: boolean } | undefined;
-      await activeSession.withTransaction(async () => {
-        expect(activeSession.inTransaction()).toBe(true);
-        const contended = await checkTimerLock({
-          timerId: activeTimerId,
-          lockMinuted: 10,
-          session: activeSession
-        });
-        const acquired = await checkTimerLock({
-          timerId: followUpTimerId,
-          lockMinuted: 10,
-          ownerToken: 'tx-owner',
-          session: activeSession
-        });
-        outcome = { contended, acquired };
+    let outcome: { contended: boolean; acquired: boolean } | undefined;
+    await runInTransaction(async (tx) => {
+      const contended = await checkTimerLock({
+        timerId: activeTimerId,
+        lockMinuted: 10,
+        tx
       });
+      const acquired = await checkTimerLock({
+        timerId: followUpTimerId,
+        lockMinuted: 10,
+        ownerToken: 'tx-owner',
+        tx
+      });
+      outcome = { contended, acquired };
+    });
 
-      expect(outcome).toEqual({ contended: false, acquired: true });
-      expect((await repo.findByTimerId({ timerId: followUpTimerId }))?.ownerToken).toBe('tx-owner');
+    expect(outcome).toEqual({ contended: false, acquired: true });
+    expect((await repo.findByTimerId({ timerId: followUpTimerId }))?.ownerToken).toBe('tx-owner');
 
-      // 活跃 ClientSession 事务内异常时应完整回滚锁写入
-      const sessionRollbackId = `tx-session-rollback-${createEntityId()}`;
-      await expect(
-        activeSession.withTransaction(async () => {
-          expect(
-            await checkTimerLock({
-              timerId: sessionRollbackId,
-              lockMinuted: 10,
-              session: activeSession
-            })
-          ).toBe(true);
-          throw new Error('abort session tx');
-        })
-      ).rejects.toThrow('abort session tx');
-      expect(await repo.findByTimerId({ timerId: sessionRollbackId })).toBeNull();
-    } finally {
-      await activeSession.endSession();
-    }
+    // 活跃事务内异常时应完整回滚锁写入
+    const rolledBackTimerId = `tx-rollback-${createEntityId()}`;
+    await expect(
+      runInTransaction(async (tx) => {
+        expect(
+          await checkTimerLock({
+            timerId: rolledBackTimerId,
+            lockMinuted: 10,
+            tx
+          })
+        ).toBe(true);
+        throw new Error('abort explicit tx');
+      })
+    ).rejects.toThrow('abort explicit tx');
 
-    // 验证显式 tx 优先于 legacy session：即使传入普通 session，仍按显式 tx 执行并随 tx 回滚
-    const fallbackSession = await connectionMongo.startSession();
-    const rolledBackTimerId = `tx-precedence-rollback-${createEntityId()}`;
-    try {
-      await expect(
-        runInTransaction(async (explicitTx) => {
-          expect(
-            await checkTimerLock({
-              timerId: rolledBackTimerId,
-              lockMinuted: 10,
-              tx: explicitTx,
-              session: fallbackSession
-            })
-          ).toBe(true);
-          throw new Error('abort explicit tx');
-        })
-      ).rejects.toThrow('abort explicit tx');
-
-      expect(await repo.findByTimerId({ timerId: rolledBackTimerId })).toBeNull();
-    } finally {
-      await fallbackSession.endSession();
-    }
+    expect(await repo.findByTimerId({ timerId: rolledBackTimerId })).toBeNull();
   });
 });

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const {
@@ -6,7 +8,7 @@ const {
   mockAuthDatasetCollection,
   mockCreateCollectionAndInsertData,
   mockDelCollection,
-  mockMongoSessionRun,
+  mockRunInTransaction,
   mockCollectionTagsToTagLabel,
   mockAddAuditLog,
   mockGetCollectionCollaborators,
@@ -18,7 +20,7 @@ const {
   mockAuthDatasetCollection: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockDelCollection: vi.fn(),
-  mockMongoSessionRun: vi.fn((fn: (session: string) => unknown) => fn('session')),
+  mockRunInTransaction: vi.fn(),
   mockCollectionTagsToTagLabel: vi.fn(),
   mockAddAuditLog: vi.fn(),
   mockGetCollectionCollaborators: vi.fn(),
@@ -48,10 +50,13 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
   delCollection: mockDelCollection
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mockMongoSessionRun,
-  bridgeClientSessionToDbSession: vi.fn((session: unknown) => session)
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mockRunInTransaction
+  };
+});
 
 vi.mock('@fastgpt/service/core/dataset/collection/utils', () => ({
   collectionTagsToTagLabel: mockCollectionTagsToTagLabel
@@ -98,8 +103,20 @@ const sourceCollection = {
 };
 
 describe('reTrainingCollection', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
+    mockRunInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
+    );
     mockReadChunkImagePrefixId.mockResolvedValue(sourceCollectionId);
     mockCollectionTagsToTagLabel.mockResolvedValue(['tag-label']);
     mockGetCollectionCollaborators.mockResolvedValue([]);
@@ -117,6 +134,11 @@ describe('reTrainingCollection', () => {
     });
   });
 
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
+  });
+
   it('uses server-owned collection ownership fields when recreating a collection', async () => {
     await handler(
       {
@@ -129,9 +151,17 @@ describe('reTrainingCollection', () => {
       {} as Parameters<typeof handler>[1]
     );
 
+    expect(mockReadChunkImagePrefixId).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(mockGetCollectionCollaborators).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: activeTx })
+    );
+    expect(mockDelCollection).toHaveBeenCalledWith(expect.objectContaining({ tx: activeTx }));
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
       expect.objectContaining({
         dataset: sourceCollection.dataset,
+        tx: activeTx,
         modelAuthContext,
         createCollectionParams: expect.objectContaining({
           datasetId: sourceDatasetId,
@@ -141,6 +171,13 @@ describe('reTrainingCollection', () => {
           chunkImagePrefixId: sourceCollectionId,
           tags: ['tag-label']
         })
+      })
+    );
+    expect(mockCarryOverCollectionPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'team-b',
+        collectionId: newCollectionId,
+        tx: activeTx
       })
     );
     expect(mockAddAuditLog).toHaveBeenCalledWith(
@@ -177,7 +214,7 @@ describe('reTrainingCollection', () => {
       teamId: 'team-b',
       datasetId: sourceDatasetId,
       collectionId: sourceCollectionId,
-      tx: 'session'
+      tx: activeTx
     });
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -221,7 +258,7 @@ describe('reTrainingCollection', () => {
       )
     ).rejects.toBe(error);
 
-    expect(mockMongoSessionRun).not.toHaveBeenCalled();
+    expect(mockRunInTransaction).not.toHaveBeenCalled();
     expect(mockDelCollection).not.toHaveBeenCalled();
   });
 });

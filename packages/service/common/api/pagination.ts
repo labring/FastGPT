@@ -3,10 +3,9 @@ import {
   PaginationPageSizeSchema,
   type PaginationType
 } from '@fastgpt/global/openapi/api';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import type { NodeApiRequest } from '../../types/http';
 import { parseApiInput } from '../zod/requestParseError';
-// 直接从 mongoose 引入 Types，避免公共分页工具加载时传递引入 common/mongo 与主应用 serviceEnv。
-import { Types } from 'mongoose';
 
 const PaginationRequestSchema = createPaginationSchema({
   pageSize: PaginationPageSizeSchema
@@ -46,10 +45,10 @@ export const parsePaginationRequest = (req: NodeApiRequest) => {
   return normalizePagination(pagination);
 };
 
-/** 将结构化毫秒游标转换为 Mongo 查询所需的日期和 ObjectId。 */
+/** 将结构化毫秒游标转换为领域查询所需的日期和规范化实体 ID。 */
 export const parseCursor = <T extends { timestamp: number; id: string }>(
   cursor: T
-): { updateTime: Date; id: Types.ObjectId } => ({
+): { updateTime: Date; id: string } => ({
   updateTime: new Date(cursor.timestamp),
-  id: new Types.ObjectId(cursor.id)
+  id: EntityIdSchema.parse(cursor.id)
 });

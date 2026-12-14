@@ -74,19 +74,15 @@ const createAiPlaceholder = (id = 'ai-placeholder'): ChatSiteItemType =>
 const createUserSelectInteractive = ({
   userSelectedVal,
   status = userSelectedVal ? 'submitted' : 'pending',
-  interruptId = 'int-select-1',
-  sourceNodeId = 'node-1'
+  interruptId = 'int-select-1'
 }: {
   userSelectedVal?: string;
   status?: InteractiveCardStatus;
   interruptId?: string;
-  sourceNodeId?: string;
 } = {}): Extract<ClientInteractiveCard, { type: 'userSelect' }> => ({
   type: 'userSelect',
   interruptId,
-  continuationMode: 'submit',
   status,
-  sourceNodeId,
   params: {
     description: 'choose one',
     userSelectOptions: [
@@ -106,29 +102,23 @@ const createUserSelectInteractive = ({
 const createUserInputInteractive = ({
   submitted = false,
   status = submitted ? 'submitted' : 'pending',
-  interruptId = 'int-form-1',
-  sourceNodeId = 'node-1'
+  interruptId = 'int-form-1'
 }: {
   submitted?: boolean;
   status?: InteractiveCardStatus;
   interruptId?: string;
-  sourceNodeId?: string;
 } = {}): Extract<ClientInteractiveCard, { type: 'userInput' }> => ({
   type: 'userInput',
   interruptId,
-  continuationMode: 'submit',
   status,
-  sourceNodeId,
   params: {
     description: 'fill form',
-    submitted,
     inputForm: [
       {
         type: FlowNodeInputTypeEnum.input,
         key: 'name',
         label: 'Name',
         value: '',
-        valueType: WorkflowIOValueTypeEnum.string,
         required: false
       }
     ]
@@ -146,30 +136,22 @@ const createPaymentPauseInteractive = ({
 } = {}): Extract<ClientInteractiveCard, { type: 'paymentPause' }> => ({
   type: 'paymentPause',
   interruptId,
-  continuationMode: 'submit',
   status,
-  sourceNodeId: 'node-1',
   params: {
-    description: 'insufficient points',
-    ...(continued ? { continue: true } : {})
+    description: 'insufficient points'
   }
 });
 
 const createAgentAskInteractive = ({
   status = 'pending',
-  interruptId = 'int-ask-1',
-  parentToolCallId
+  interruptId = 'int-ask-1'
 }: {
   status?: InteractiveCardStatus;
   interruptId?: string;
-  parentToolCallId?: string;
 } = {}): Extract<ClientInteractiveCard, { type: 'agentAsk' }> => ({
   type: 'agentAsk',
   interruptId,
-  continuationMode: 'query',
   status,
-  sourceNodeId: 'agent-1',
-  ...(parentToolCallId ? { parentToolCallId } : {}),
   params: {
     toolCallId: 'ask-1',
     arguments: JSON.stringify({
@@ -197,7 +179,6 @@ const createPreviewInteractive = ({
 } = {}): Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> => ({
   type: 'workflowBuilderPreview',
   interruptId,
-  continuationMode: 'query',
   status,
   params: {
     toolCallId: 'preview-1',
@@ -213,33 +194,27 @@ describe('getInteractiveByHistories', () => {
   it.each([false, true])(
     'derives pending Ask from the adjacent user (answered: %s)',
     (answered) => {
-      for (const interactive of [
-        createAgentAskInteractive(),
-        createAgentAskInteractive({ parentToolCallId: 'parent-tool-1' })
-      ]) {
-        const records = [createAiRecord(interactive), ...(answered ? [createHumanRecord()] : [])];
-        expect(getInteractiveByHistories(records)).toEqual({
-          interactive: answered ? undefined : interactive,
-          canSendQuery: true
-        });
-      }
+      const interactive = createAgentAskInteractive();
+      const records = [createAiRecord(interactive), ...(answered ? [createHumanRecord()] : [])];
+      expect(getInteractiveByHistories(records)).toEqual({
+        interactive: answered ? undefined : interactive,
+        canSendQuery: true
+      });
     }
   );
 
-  it('unlocks normal input for expired and cancelled interactive cards across all types', () => {
-    for (const status of ['expired', 'cancelled'] as const) {
-      for (const card of [
-        createUserSelectInteractive({ status }),
-        createUserInputInteractive({ status }),
-        createPaymentPauseInteractive({ status }),
-        createAgentAskInteractive({ status }),
-        createPreviewInteractive({ status })
-      ]) {
-        expect(getInteractiveByHistories([createAiRecord(card)])).toEqual({
-          interactive: undefined,
-          canSendQuery: true
-        });
-      }
+  it('unlocks normal input for expired interactive cards across all types', () => {
+    for (const card of [
+      createUserSelectInteractive({ status: 'expired' }),
+      createUserInputInteractive({ status: 'expired' }),
+      createPaymentPauseInteractive({ status: 'expired' }),
+      createAgentAskInteractive({ status: 'expired' }),
+      createPreviewInteractive({ status: 'expired' })
+    ]) {
+      expect(getInteractiveByHistories([createAiRecord(card)])).toEqual({
+        interactive: undefined,
+        canSendQuery: true
+      });
     }
   });
 
@@ -249,7 +224,6 @@ describe('getInteractiveByHistories', () => {
       for (const params of [undefined, null, 'legacy']) {
         const interactive = {
           interruptId: 'int-invalid',
-          continuationMode: 'submit',
           status: 'pending',
           type,
           params
@@ -275,11 +249,9 @@ describe('getInteractiveByHistories', () => {
   it('ignores submitted historical forms without a field array during hydration', () => {
     const interactive = {
       interruptId: 'int-broken-form',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'node-1',
       type: 'userInput',
-      params: { submitted: true }
+      params: {}
     };
     const record: ReturnType<typeof createAiRecord> = Reflect.apply(createAiRecord, undefined, [
       interactive
@@ -341,7 +313,6 @@ describe('isPendingAgentAsk', () => {
   it('matches only pending agentAsk records', () => {
     expect(isPendingAgentAsk(createAgentAskInteractive())).toBe(true);
     expect(isPendingAgentAsk(createAgentAskInteractive({ status: 'expired' }))).toBe(false);
-    expect(isPendingAgentAsk(createAgentAskInteractive({ status: 'cancelled' }))).toBe(false);
     expect(isPendingAgentAsk(createUserInputInteractive())).toBe(false);
     expect(isPendingAgentAsk()).toBe(false);
   });
@@ -407,11 +378,11 @@ describe('rewriteHistoriesByInteractiveResponse', () => {
 
     expect(result).toHaveLength(1);
     expect((result[0].value[0] as any).interactive.status).toBe('submitted');
-    expect((result[0].value[0] as any).interactive.params.submitted).toBe(true);
+    expect((result[0].value[0] as any).interactive.params).not.toHaveProperty('submitted');
     expect((result[0].value[0] as any).interactive.params.inputForm[0].value).toBe('FastGPT');
   });
 
-  it('marks paymentPause as continued and removes temporary round records', () => {
+  it('marks paymentPause as submitted and removes temporary round records', () => {
     const interactive = createPaymentPauseInteractive();
 
     const result = rewriteHistoriesByInteractiveResponse({
@@ -422,7 +393,7 @@ describe('rewriteHistoriesByInteractiveResponse', () => {
 
     expect(result).toHaveLength(1);
     expect((result[0].value[0] as any).interactive.status).toBe('submitted');
-    expect((result[0].value[0] as any).interactive.params.continue).toBe(true);
+    expect((result[0].value[0] as any).interactive.params).not.toHaveProperty('continue');
   });
 });
 

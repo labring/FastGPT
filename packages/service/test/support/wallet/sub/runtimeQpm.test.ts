@@ -79,9 +79,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     }
   });
 });
-vi.mock('@fastgpt/service/common/mongo/utils', () => ({
-  readFromSecondary: { readPreference: 'secondaryPreferred' }
-}));
 vi.mock('@fastgpt/service/common/response', () => ({ jsonRes: vi.fn() }));
 
 import { teamQPM } from '@fastgpt/service/support/wallet/sub/utils';

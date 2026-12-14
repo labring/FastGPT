@@ -7,7 +7,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatDocs,
   findChatDocs,
@@ -48,7 +48,7 @@ describe('batchDelete api test', () => {
     testUser = await getUser('test-user-batch-delete');
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -627,7 +627,7 @@ describe('batchDelete api test', () => {
 
   it('should only delete chats belonging to the specified app', async () => {
     // Create another app with a chat
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Other App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

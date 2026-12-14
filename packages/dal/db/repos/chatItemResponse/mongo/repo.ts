@@ -1,10 +1,9 @@
 import type { FilterQuery, ProjectionType } from 'mongoose';
 import type z from 'zod';
-import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { isPureMongoDuplicateKeyBulkError } from '../../../mongo/errors';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
@@ -17,7 +16,6 @@ import {
   ChatItemResponsePreviewItemReadSchema,
   ChatItemResponseReadModeSchema,
   ChatItemResponseReadSchema,
-  ChatItemResponseSourceTypeSchema,
   CreateChatItemResponseWriteSchema,
   type ChatItemResponseItemDTO,
   type ChatItemResponsePreviewItemDTO,
@@ -105,39 +103,13 @@ export class MongoChatItemResponseRepository
     });
   }
 
-  /**
-   * 构造 source-aware 过滤条件并与 `ChatItemResponseReadSchema` 的 `sourceType` 归约保持严格对称：
-   * - `app` 来源通过 `{ sourceType: { $in: ['app', null] } }` 同时匹配 `'app'`、`null` 与历史缺省字段，
-   *   并优先命中 `{ appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 }` 复合索引；
-   * - 非 `app` 来源（`skillEdit` / `workflowBuilder` / `chatAgentHelper`）精确匹配 `sourceType`，
-   *   命中 `{ sourceType: 1, appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 }` 复合索引。
-   */
   private buildSourceFilter({
     sourceType,
     sourceId
   }: ChatItemResponseSourceScope): FilterQuery<ChatItemResponseMongoDoc> | null {
-    const validSourceType = ChatItemResponseSourceTypeSchema.parse(sourceType);
-    const sourceOid = this.tryOid(sourceId);
-    if (sourceOid === null) {
-      return null;
-    }
-
-    if (validSourceType === ChatSourceTypeEnum.app) {
-      return {
-        appId: sourceOid,
-        sourceType: { $in: [ChatSourceTypeEnum.app, null] }
-      };
-    }
-
-    if (requiresExplicitChatSourceType(validSourceType)) {
-      return {
-        sourceType: validSourceType,
-        appId: sourceOid
-      };
-    }
-
-    const exhaustiveCheck: never = validSourceType;
-    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+    const filter = buildChatSourceTypeFilter(sourceType);
+    const appId = this.tryOid(sourceId);
+    return appId === null ? null : { appId, ...filter };
   }
 
   async createMany({
@@ -390,35 +362,21 @@ export class MongoChatItemResponseRepository
     sourceType,
     sourceId,
     chatIds,
-    timeoutMs,
     tx
-  }: ChatItemResponseSourceScope & {
-    chatIds?: readonly string[];
-    timeoutMs?: number;
-  } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
-      throw new RangeError(`deleteBySource timeoutMs must be a positive integer, got ${timeoutMs}`);
-    }
-
+  }: Parameters<ChatItemResponseRepository['deleteBySource']>[0]): Promise<number> {
+    const deleteOpts = this.txOpts(tx);
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return 0;
     }
 
-    // 活跃事务已由外层 CSOT timeoutMS 统一约束，仅在非事务批量清理路径透传单命令 maxTimeMS。
-    const deleteOpts =
-      timeoutMs !== undefined && !this.isInActiveTransaction(txOpts)
-        ? { ...txOpts, maxTimeMS: timeoutMs }
-        : txOpts;
-
     if (chatIds === undefined) {
       return this.deleteManyCount(sourceFilter, deleteOpts);
     }
 
-    // 显式传入空数组（或全空字符串）时去重结果为空，deleteManyByInChunks 自然 no-op 返回 0，绝不退化为整源删除。
     return this.deleteManyByInChunks({
-      values: dedupeNonEmptyStrings(chatIds),
+      // 与主表一致，空数组不删除，历史空串是必须精确匹配的会话键。
+      values: Array.from(new Set(chatIds)),
       chunkSize: CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
       buildFilter: (chatIdFilter) => ({
         ...sourceFilter,
@@ -426,5 +384,26 @@ export class MongoChatItemResponseRepository
       }),
       txOpts: deleteOpts
     });
+  }
+
+  async rebindChatId({
+    sourceType,
+    sourceId,
+    oldChatId,
+    newChatId,
+    tx
+  }: Parameters<ChatItemResponseRepository['rebindChatId']>[0]): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || !oldChatId || !newChatId || oldChatId === newChatId) {
+      return 0;
+    }
+
+    const res = await this.model.updateMany(
+      { ...sourceFilter, chatId: oldChatId },
+      { $set: { chatId: newChatId } },
+      txOpts
+    );
+    return res.modifiedCount ?? 0;
   }
 }

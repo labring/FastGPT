@@ -4,7 +4,7 @@ import type { RuntimeNodeItemType } from './type';
 import { createChatCompletionDeltaResponse } from '../../ai/llm/utils';
 import { NodeInputKeyEnum, NodeOutputKeyEnum, WorkflowIOValueTypeEnum } from '../constants';
 import { FlowNodeTypeEnum } from '../node/constant';
-import type { ClientInteractiveCard } from '../template/system/interactive/type';
+import type { PersistedInteractiveCard } from '../template/system/interactive/type';
 import type { RuntimeEdgeItemType, StoreEdgeItemType } from '../type/edge';
 import type { StoreNodeItemType } from '../type/node';
 import { parseSecretValue } from '../../../common/secret/utils';
@@ -236,7 +236,7 @@ export const textAdaptGptResponse = ({
 };
 
 /**
- * 将扁平 ClientInteractiveCard 挂载到 AI 消息的 values 列表：
+ * 将扁平 PersistedInteractiveCard 挂载到 AI 消息的 values 列表：
  * - 对直调（!card.parentToolCallId）的 agentAsk / workflowBuilderPreview，
  *   按 params.toolCallId 定位既有模型响应分组并以浅拷贝原位替换，
  *   完整保留 group.modelResponseId 与同轮 reasoning / 并行 tool_calls 的分组归属；
@@ -244,7 +244,7 @@ export const textAdaptGptResponse = ({
  */
 export const attachClientInteractiveCard = (
   values: AIChatItemValueItemType[],
-  card: ClientInteractiveCard
+  card: PersistedInteractiveCard
 ): void => {
   if (!card.parentToolCallId && isAskInteractive(card)) {
     const toolCallId = card.params.toolCallId;

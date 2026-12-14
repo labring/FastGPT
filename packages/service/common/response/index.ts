@@ -21,6 +21,8 @@ import {
 } from '../zod/requestParseError';
 import { markProfileError } from '../profiling';
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { getModelErrorRetryable } from '@fastgpt/global/common/error/model';
+import { FASTGPT_ERROR_RETRYABLE_HEADER } from '@fastgpt/global/common/system/constants';
 import { translateApiMessage } from '../i18n/request';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
@@ -221,14 +223,34 @@ export const jsonRes = <T = any>(
     data?: T;
     error?: any;
     url?: string;
+    /** 仅在已通过内部服务间鉴权的 RPC 边界显式启用，避免向公开接口透出内部重试标记头。 */
+    includeRetryableHeader?: boolean;
   }
 ) => {
-  const { code = 200, message = '', data = null, error, url } = props || {};
+  const {
+    code = 200,
+    message = '',
+    data = null,
+    error,
+    url,
+    includeRetryableHeader = false
+  } = props || {};
 
   // 如果有错误，使用统一的错误处理逻辑
   if (error) {
     const processedError = processError({ error, url, defaultCode: code });
     const httpStatus = resolveHttpStatusForApiError(processedError, { code, error });
+    if (includeRetryableHeader) {
+      const modelErrorRetryable = getModelErrorRetryable(error);
+      // 仅对已通过服务间鉴权的内部 RPC 模型请求错误写入重试标记头，不改动公共 JSON 响应结构。
+      if (
+        modelErrorRetryable !== undefined &&
+        !res.headersSent &&
+        typeof res.setHeader === 'function'
+      ) {
+        res.setHeader(FASTGPT_ERROR_RETRYABLE_HEADER, String(modelErrorRetryable));
+      }
+    }
 
     res.status(httpStatus).json({
       code: processedError.code,

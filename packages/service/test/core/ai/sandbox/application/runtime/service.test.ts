@@ -6,12 +6,10 @@ import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxIns
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import {
   ensureSandboxInstanceTestIndexes,
-  findSandboxInstanceBySandboxId,
   getSandboxInstanceCollection
 } from '@test/utils/sandboxInstanceFixture';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
-import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
 import {
@@ -134,7 +132,8 @@ let remoteRunning = false;
 const events: string[] = [];
 let leaseDepth = 0;
 
-const read = () => findSandboxInstanceBySandboxId(query.sandboxId);
+const read = () =>
+  injectRepo(SandboxInstanceRepoToken).findBySandboxId({ sandboxId: query.sandboxId });
 
 const create = async (
   status: 'running' | 'stopped' | 'archived' | 'provisioning' | 'restoring',
@@ -214,7 +213,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await getSandboxInstanceCollection().deleteMany({ teamId });
-  await getLegacySandboxInstanceCollection().deleteMany({ teamId });
 });
 
 beforeEach(async () => {
@@ -236,7 +234,6 @@ beforeEach(async () => {
     return originalFetch(input, init);
   });
   await getSandboxInstanceCollection().deleteMany({ teamId });
-  await getLegacySandboxInstanceCollection().deleteMany({ teamId });
   lease.assertValid.mockReset();
   remoteRunning = false;
   events.length = 0;
@@ -387,24 +384,6 @@ describe('ensureSandboxRuntime', () => {
       expect(events).toEqual([]);
       expect((await read())?.status).toBe('running');
     }
-  });
-
-  it('allows creating v3 sandbox when legacy v2 records exist without requiring 4.18.0 migration state', async () => {
-    const legacyCollection = getLegacySandboxInstanceCollection();
-    await legacyCollection.insertOne({
-      ...query,
-      teamId,
-      provider: 'sealosdevbox',
-      status: 'running',
-      createdAt: new Date(),
-      lastActiveAt: new Date()
-    });
-
-    const recreated = await ensureSandboxRuntime({ query });
-    expect(recreated.resource.status).toBe('running');
-    expect(mocks.ensureVolume).toHaveBeenCalledWith(expect.any(String), {
-      storageSize: '1Gi'
-    });
   });
 
   it('silently upgrades image on the same PVC when running image differs and triggers onUpgrade and onUpgradeComplete', async () => {

@@ -9,9 +9,13 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
+  deleteChatBatchBySource,
   deleteChatResourcesBySource,
+  rebindChatId,
   softDeleteChatItems
 } from '@fastgpt/service/core/chat/delete';
 import {
@@ -26,6 +30,7 @@ import {
   countChatItemDocs,
   findChatItemDocById,
   findChatItemDocs,
+  findOneChatItemDoc,
   insertChatItemDoc,
   insertChatItemDocs,
   updateChatItemDocs
@@ -37,7 +42,7 @@ import {
 } from '@test/utils/chatItemResponseFixture';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 
 const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
@@ -84,49 +89,8 @@ describe('softDeleteChatItems', () => {
     }
   });
 
-  const saveConsumedQueryCheckpoint = async (params: {
-    teamId: string;
-    sourceType: ChatSourceTypeEnum;
-    sourceId: string;
-    chatId: string;
-    aiChatItemDataId: string;
-    answeredByDataId: string;
-    prompt:
-      | ReturnType<typeof makeAskPrompt>
-      | {
-          type: 'workflowBuilderPreview';
-          params: { toolCallId: string; arguments: string };
-        };
-  }) => {
-    const saved = await workflowCheckpointService.saveSuspendedCheckpoint({
-      teamId: params.teamId,
-      sourceType: params.sourceType,
-      sourceId: params.sourceId,
-      chatId: params.chatId,
-      aiChatItemDataId: params.aiChatItemDataId,
-      scopes: {},
-      pendingInterrupts: [
-        {
-          interruptId: params.prompt.params.toolCallId,
-          scopePath: 'root/agent_1',
-          continuationMode: 'query',
-          priority: 1,
-          rootEntryNodeId: 'agent_1',
-          sourceNodeId: 'agent_1',
-          prompt: params.prompt
-        }
-      ]
-    });
-    await workflowCheckpointService.completeCheckpoint({
-      checkpoint: saved,
-      continuationMode: 'query',
-      answeredByDataId: params.answeredByDataId
-    });
-    return saved;
-  };
-
   it.each(['agentAsk', 'workflowBuilderPreview'] as const)(
-    'deletes a reply round and reopens the consumed %s checkpoint without modifying the original AI message',
+    'deletes a reply round, removes chat checkpoint, and expires tail %s interactive card so next message does not swallow input',
     async (type) => {
       const sourceId = '65f000000000000000000003';
       const sourceType = ChatSourceTypeEnum.workflowBuilder;
@@ -149,27 +113,14 @@ describe('softDeleteChatItems', () => {
       const interactive: ClientInteractiveCard = {
         ...prompt,
         interruptId: prompt.params.toolCallId,
-        continuationMode: 'query',
-        status: 'pending'
+        status: 'submitted'
       };
-      const previous = await insertChatItemDoc({
+      await insertChatItemDoc({
         ...source,
         obj: ChatRoleEnum.AI,
         dataId: 'previous-ai',
         value: [{ interactive }]
       });
-      await saveConsumedQueryCheckpoint({
-        teamId,
-        sourceType,
-        sourceId,
-        chatId,
-        aiChatItemDataId: 'previous-ai',
-        answeredByDataId: 'reply-round',
-        prompt
-      });
-      expect(
-        await workflowCheckpointService.findActiveByChat({ sourceType, sourceId, chatId })
-      ).toBeNull();
 
       const user = await insertChatItemDoc({
         ...source,
@@ -190,6 +141,25 @@ describe('softDeleteChatItems', () => {
         dataId: 'reply-round',
         value: [{ text: { content: 'Continued' } }]
       });
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        teamId,
+        sourceType,
+        sourceId,
+        chatId,
+        aiChatItemDataId: 'reply-round',
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-reply-2',
+            scopePath: 'root',
+            priority: 1,
+            rootEntryNodeId: 'agent_1',
+            sourceNodeId: 'agent_1',
+            prompt
+          }
+        ]
+      });
+
       await softDeleteChatItems({ sourceType, sourceId, chatId, contentIds: ['reply-round'] });
       const remaining = await findChatItemDocs(
         {
@@ -200,76 +170,61 @@ describe('softDeleteChatItems', () => {
         },
         { sort: { _id: 1 } }
       );
-      expect(remaining.at(-1)?.value).toEqual(previous.value);
-      const reopened = await workflowCheckpointService.findActiveByChat({
-        sourceType,
-        sourceId,
-        chatId
-      });
-      expect(reopened).toMatchObject({
-        status: 'active',
-        aiChatItemDataId: 'previous-ai'
-      });
-      expect(reopened?.answeredByDataId).toBeUndefined();
+      expect(remaining.at(-1)?.value).toEqual([
+        { interactive: { ...interactive, status: 'expired' } }
+      ]);
+      expect(await chatCheckpointService.findByChat({ sourceType, sourceId, chatId })).toBeNull();
       for (const item of [user, ai])
         expect((await findChatItemDocById(item._id))?.deleteTime).toBeInstanceOf(Date);
     }
   );
 
-  it('executes 3-step soft delete in strict order: deletes C2 hosted on deleted AI before reopening C1 without unique index conflict', async () => {
+  it('expires tail pending submit-mode card and clears checkpoint when rolling back later messages', async () => {
     const sourceId = '65f000000000000000000013';
     const sourceType = ChatSourceTypeEnum.app;
     const { chatId, teamId, tmbId } = await createChatTree({ sourceType, sourceId });
     const source = { sourceType, appId: sourceId, chatId, teamId, tmbId };
 
     await insertChatItemDocs([
-      { ...source, obj: ChatRoleEnum.AI, dataId: 'ask-1', value: [{ text: { content: 'Ask 1' } }] },
+      {
+        ...source,
+        obj: ChatRoleEnum.AI,
+        dataId: 'select-1',
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              interruptId: 'select-int-1',
+              status: 'pending',
+              params: { description: 'Choose', userSelectOptions: [{ key: 'x', value: 'X' }] }
+            }
+          }
+        ]
+      },
       {
         ...source,
         obj: ChatRoleEnum.Human,
         dataId: 'reply-2',
-        value: [{ text: { content: 'A' } }]
+        value: [{ text: { content: 'Next' } }]
       },
       {
         ...source,
         obj: ChatRoleEnum.AI,
         dataId: 'reply-2',
         value: [{ text: { content: 'Done 2' } }]
-      },
-      {
-        ...source,
-        obj: ChatRoleEnum.Human,
-        dataId: 'select-3',
-        value: [{ text: { content: 'Next' } }]
-      },
-      {
-        ...source,
-        obj: ChatRoleEnum.AI,
-        dataId: 'select-3',
-        value: [{ text: { content: 'Select 3' } }]
       }
     ]);
-    const c1 = await saveConsumedQueryCheckpoint({
+    await chatCheckpointService.saveSuspendedCheckpoint({
       teamId,
       sourceType,
       sourceId,
       chatId,
-      aiChatItemDataId: 'ask-1',
-      answeredByDataId: 'reply-2',
-      prompt: makeAskPrompt('ask-int-1')
-    });
-    await workflowCheckpointService.saveSuspendedCheckpoint({
-      teamId,
-      sourceType,
-      sourceId,
-      chatId,
-      aiChatItemDataId: 'select-3',
+      aiChatItemDataId: 'select-1',
       scopes: {},
       pendingInterrupts: [
         {
-          interruptId: 'select-int-3',
+          interruptId: 'select-int-1',
           scopePath: 'root',
-          continuationMode: 'submit',
           priority: 1,
           rootEntryNodeId: 'select_node',
           sourceNodeId: 'select_node',
@@ -281,26 +236,53 @@ describe('softDeleteChatItems', () => {
       ]
     });
 
-    // 同时软删 reply-2 与 select-3：先删 C2，再重开 C1（绝不撞 fg_wf_ckpt_one_active_u 唯一约束）
     await softDeleteChatItems({
       sourceType,
       sourceId,
       chatId,
-      contentIds: ['reply-2', 'select-3']
+      contentIds: ['reply-2']
     });
-    expect(
-      await workflowCheckpointService.findActiveByChat({ sourceType, sourceId, chatId })
-    ).toMatchObject({ _id: c1._id, status: 'active', aiChatItemDataId: 'ask-1' });
+    expect(await chatCheckpointService.findByChat({ sourceType, sourceId, chatId })).toBeNull();
+    const tailAi = await findOneChatItemDoc({
+      sourceType,
+      appId: sourceId,
+      chatId,
+      dataId: 'select-1',
+      deleteTime: null
+    });
+    expect(tailAi?.value).toEqual([
+      {
+        interactive: {
+          type: 'userSelect',
+          interruptId: 'select-int-1',
+          status: 'expired',
+          params: { description: 'Choose', userSelectOptions: [{ key: 'x', value: 'X' }] }
+        }
+      }
+    ]);
   });
 
-  it('does not reopen C1 when a newer undeleted AI message still exists after AI_1', async () => {
+  it('does not touch earlier submitted query card when a newer undeleted AI message still exists at tail', async () => {
     const sourceId = '65f000000000000000000014';
     const sourceType = ChatSourceTypeEnum.app;
     const { chatId, teamId, tmbId } = await createChatTree({ sourceType, sourceId });
     const source = { sourceType, appId: sourceId, chatId, teamId, tmbId };
 
     await insertChatItemDocs([
-      { ...source, obj: ChatRoleEnum.AI, dataId: 'ask-1', value: [{ text: { content: 'Ask 1' } }] },
+      {
+        ...source,
+        obj: ChatRoleEnum.AI,
+        dataId: 'ask-1',
+        value: [
+          {
+            interactive: {
+              ...makeAskPrompt('ask-int-2'),
+              interruptId: 'ask-int-2',
+              status: 'submitted'
+            }
+          }
+        ]
+      },
       {
         ...source,
         obj: ChatRoleEnum.AI,
@@ -314,20 +296,80 @@ describe('softDeleteChatItems', () => {
         value: [{ text: { content: 'Later 3' } }]
       }
     ]);
-    await saveConsumedQueryCheckpoint({
+
+    await softDeleteChatItems({ sourceType, sourceId, chatId, contentIds: ['reply-2'] });
+    const ask1 = await findOneChatItemDoc({
+      sourceType,
+      appId: sourceId,
+      chatId,
+      dataId: 'ask-1'
+    });
+    expect(ask1?.obj === ChatRoleEnum.AI ? ask1.value[0]?.interactive : undefined).toMatchObject({
+      status: 'submitted'
+    });
+  });
+
+  it('keeps active checkpoint and tail pending card intact on no-op deletion of missing or already-deleted dataIds', async () => {
+    const sourceId = '65f000000000000000000015';
+    const sourceType = ChatSourceTypeEnum.app;
+    const { chatId, teamId, tmbId } = await createChatTree({ sourceType, sourceId });
+    const source = { sourceType, appId: sourceId, chatId, teamId, tmbId };
+    const deletedAt = new Date('2026-01-01T00:00:00.000Z');
+    const selectPrompt = {
+      type: 'userSelect' as const,
+      params: { description: 'Keep me', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    };
+
+    await insertChatItemDocs([
+      {
+        ...source,
+        obj: ChatRoleEnum.AI,
+        dataId: 'already-deleted',
+        deleteTime: deletedAt,
+        value: [{ text: { content: 'Old deleted' } }]
+      },
+      {
+        ...source,
+        obj: ChatRoleEnum.AI,
+        dataId: 'active-ai',
+        value: [{ interactive: { ...selectPrompt, interruptId: 'int-keep-1', status: 'pending' } }]
+      }
+    ]);
+    await chatCheckpointService.saveSuspendedCheckpoint({
       teamId,
       sourceType,
       sourceId,
       chatId,
-      aiChatItemDataId: 'ask-1',
-      answeredByDataId: 'reply-2',
-      prompt: makeAskPrompt('ask-int-2')
+      aiChatItemDataId: 'active-ai',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-keep-1',
+          scopePath: 'root/select_1',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: selectPrompt
+        }
+      ]
     });
 
-    await softDeleteChatItems({ sourceType, sourceId, chatId, contentIds: ['reply-2'] });
-    expect(
-      await workflowCheckpointService.findActiveByChat({ sourceType, sourceId, chatId })
-    ).toBeNull();
+    await softDeleteChatItems({
+      sourceType,
+      sourceId,
+      chatId,
+      contentIds: ['missing-id', 'already-deleted']
+    });
+
+    expect(await chatCheckpointService.findByChat({ sourceType, sourceId, chatId })).toMatchObject({
+      aiChatItemDataId: 'active-ai'
+    });
+    const activeAi = await findOneChatItemDoc({ ...source, dataId: 'active-ai' });
+    expect(activeAi?.obj === ChatRoleEnum.AI && activeAi.value[0]?.interactive?.status).toBe(
+      'pending'
+    );
+    const oldDeleted = await findOneChatItemDoc({ ...source, dataId: 'already-deleted' });
+    expect(oldDeleted?.deleteTime).toEqual(deletedAt);
   });
 
   it('does nothing for an empty deletion list', async () => {
@@ -416,12 +458,14 @@ describe('deleteChatResourcesBySource', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetDalRepoOverrides(chatRepoOverrides);
+    resetDalRepoOverrides(chatItemRepoOverrides);
     mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue(undefined);
     mocks.scheduleChatFilesDeletionByPrefixes.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     resetDalRepoOverrides(chatRepoOverrides);
+    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   it('deletes app legacy and source-aware chat resources by source including checkpoints', async () => {
@@ -435,7 +479,7 @@ describe('deleteChatResourcesBySource', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId
     });
-    await workflowCheckpointService.saveSuspendedCheckpoint({
+    await chatCheckpointService.saveSuspendedCheckpoint({
       teamId: first.teamId,
       sourceType: ChatSourceTypeEnum.app,
       sourceId,
@@ -446,7 +490,6 @@ describe('deleteChatResourcesBySource', () => {
         {
           interruptId: 'int-src-1',
           scopePath: 'root',
-          continuationMode: 'submit',
           priority: 1,
           rootEntryNodeId: 'select_1',
           sourceNodeId: 'select_1',
@@ -475,7 +518,7 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     expect(
-      await workflowCheckpointService.findActiveByChat({
+      await chatCheckpointService.findByChat({
         sourceType: ChatSourceTypeEnum.app,
         sourceId,
         chatId: first.chatId
@@ -573,6 +616,23 @@ describe('deleteChatResourcesBySource', () => {
     });
   });
 
+  it('skips unsafe file prefixes for legacy empty chat IDs without skipping valid chats', async () => {
+    const sourceId = '65f000000000000000000015';
+    const uId = '65f000000000000000000002';
+    await deleteChatBatchBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chats: [
+        { chatId: '', uId },
+        { chatId: 'valid', uId }
+      ]
+    });
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledExactlyOnceWith({
+      items: [{ sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'valid', uId }],
+      tx: expect.anything()
+    });
+  });
+
   it('splits large batch chat deletions (>100 chats) into bounded transactions with batch prefix scheduling', async () => {
     const sourceId = '65f000000000000000000015';
     const teamId = '65f000000000000000000001';
@@ -601,6 +661,39 @@ describe('deleteChatResourcesBySource', () => {
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledTimes(2);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[0]?.[0]?.items).toHaveLength(100);
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[1]?.[0]?.items).toHaveLength(5);
+  });
+
+  it('retries retention and keeps the entire chat when it becomes active after validation', async () => {
+    const sourceType = ChatSourceTypeEnum.app,
+      sourceId = createEntityId();
+    const { teamId, chatId } = await createChatTree({ sourceType, sourceId });
+    const before = new Date('2025-01-01T00:00:00.000Z');
+    const scope = { appId: sourceId, chatId };
+    await updateOneChatDoc(scope, { $set: { updateTime: new Date('2024-01-01T00:00:00.000Z') } });
+    const actual = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const real = actual.injectRepo(ChatRepoToken);
+    const chats = (await real.listExpiredForCleanup({ teamId, before })).filter(
+      (row) => row.chatId === chatId
+    );
+    expect(chats.length).toEqual(1);
+    let attempts = 0;
+    chatRepoOverrides.confirmExpiredForCleanup = async (args) => {
+      const rows = await real.confirmExpiredForCleanup(args);
+      // 独立会话在复核后更新主记录，让真实事务与清理写入发生冲突。
+      if (++attempts === 1) {
+        expect(rows).toHaveLength(1);
+        await updateOneChatDoc(scope, { $set: { updateTime: new Date() } });
+      }
+      return rows;
+    };
+    await deleteChatBatchBySource({ sourceType, sourceId, chats, retention: { teamId, before } });
+    expect(attempts).toBeGreaterThan(1);
+    expect(await countChatDocs(scope)).toBe(1);
+    expect(await countChatItemDocs(scope)).toBe(1);
+    expect(await countChatItemResponseDocs(scope)).toBe(1);
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
   });
 
   it('rolls back all chat DB deletions when scheduling S3 prefix outbox fails inside transaction', async () => {
@@ -754,5 +847,267 @@ describe('deleteChatResourcesBySource', () => {
       })
     ).rejects.toThrow();
     expect(await countChatDocs({ appId: sourceId })).toBe(1);
+  });
+
+  it('deletes single-chat tool output spills via bounded s3_ttls exact-key lookup without scanning chatitems.value', async () => {
+    const { S3TtlRepoToken } = await import('@fastgpt/dal/db/repos/s3Ttl/repo');
+    const { buildToolOutputSpillS3Key, getS3ToolOutputSpillSource } =
+      await import('@fastgpt/service/common/s3/sources/toolOutputSpill');
+    const spillSource = getS3ToolOutputSpillSource();
+    const byKeysSpy = vi.spyOn(spillSource, 'scheduleDeletionByKeys').mockResolvedValue(undefined);
+    const byPrefixSpy = vi
+      .spyOn(spillSource, 'scheduleDeletionByPrefix')
+      .mockResolvedValue(undefined);
+    const chatItemListSpy = vi.fn();
+    chatItemRepoOverrides.listByChat = chatItemListSpy;
+
+    try {
+      const sourceId = '65f000000000000000000019';
+      const fixedWechatChatId = 'wechat_fixed_user_chat';
+      const siblingChatId = 'wechat_fixed_user_chat_2';
+      const { teamId, tmbId } = await createChatTree({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId
+      });
+      await createChatTree({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: siblingChatId
+      });
+
+      const oldSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId,
+        spillId: 'sp_111122223333444455556666'
+      });
+      const abortedUnpersistedSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: fixedWechatChatId,
+        spillId: 'sp_aaaaaaaaaaaaaaaaaaaaaaaa'
+      });
+      const siblingSpillKey = buildToolOutputSpillS3Key({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: siblingChatId,
+        spillId: 'sp_999988887777666655554444'
+      });
+
+      const ttlRepo = injectRepo(S3TtlRepoToken);
+      const future = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: oldSpillKey,
+        expiredTime: future
+      });
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: abortedUnpersistedSpillKey,
+        expiredTime: future
+      });
+      await ttlRepo.extendExpirationUpsert({
+        bucketName: spillSource.bucketName,
+        minioKey: siblingSpillKey,
+        expiredTime: future
+      });
+
+      await deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatIds: [fixedWechatChatId],
+        scope: { teamId, tmbId }
+      });
+
+      // 绝不回扫 chatitems.value，也绝不使用可复用 chatId 前缀删除。
+      expect(chatItemListSpy).not.toHaveBeenCalled();
+      expect(byPrefixSpy).not.toHaveBeenCalled();
+      expect(byKeysSpy).toHaveBeenCalledWith({
+        keys: [oldSpillKey, abortedUnpersistedSpillKey],
+        tx: expect.anything()
+      });
+    } finally {
+      resetDalRepoOverrides(chatItemRepoOverrides);
+      byKeysSpy.mockRestore();
+      byPrefixSpy.mockRestore();
+    }
+  });
+
+  it('keeps chat_subagent_items untouched on soft delete (Option A) and rebinds/deletes all 5 tables', async () => {
+    const sourceId = '65f000000000000000000012';
+    const [subSessionId, targetAppId] = [createEntityId(), createEntityId()];
+    const { chatId, teamId, tmbId } = await createChatTree({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId
+    });
+    const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+    await insertChatItemDoc({
+      sourceType: ChatSourceTypeEnum.app,
+      teamId,
+      tmbId,
+      appId: sourceId,
+      chatId,
+      dataId: 'round-2',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'round 2 answer' } }]
+    });
+    const makeSubRun = (runSeq: number, rootChatItemDataId: string, rootChatId = chatId) => ({
+      teamId,
+      subSessionId,
+      targetAppId,
+      rootSourceType: ChatSourceTypeEnum.app,
+      rootSourceId: sourceId,
+      rootChatId,
+      rootChatItemDataId,
+      runSeq,
+      status: 'completed' as const,
+      input: [{ text: { content: `step ${runSeq}` } }],
+      steps: [{ text: { content: `answer ${runSeq}` } }]
+    });
+
+    await subagentRepo.insertRun({ run: makeSubRun(1, 'round-1') });
+    await subagentRepo.insertRun({ run: makeSubRun(2, 'round-2') });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      aiChatItemDataId: 'round-2',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-sub-1',
+          scopePath: 'root',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
+
+    // 1. Option A：softDeleteChatItems 清理断点但不改动 chat_subagent_items（由 chatitems.deleteTime 作为唯一事实源）
+    await softDeleteChatItems({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId,
+      contentIds: ['round-2']
+    });
+    const readRuns = (rootChatId: string) =>
+      subagentRepo.findRunsBySubSession({
+        teamId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId,
+        subSessionId
+      });
+    expect((await readRuns(chatId)).map((r) => r.runSeq)).toEqual([1, 2]);
+    expect(
+      await chatCheckpointService.findByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId
+      })
+    ).toBeNull();
+
+    // 2. rebindChatId 单事务原子改绑全部 4 张表
+    const newChatId = getNanoid(26);
+    await rebindChatId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      oldChatId: chatId,
+      newChatId
+    });
+    expect(await countChatDocs({ appId: sourceId, chatId: newChatId })).toBe(1);
+    expect(await countChatItemDocs({ appId: sourceId, chatId: newChatId })).toBe(2);
+    expect(await countChatItemResponseDocs({ appId: sourceId, chatId: newChatId })).toBe(1);
+    expect(await readRuns(newChatId)).toHaveLength(2);
+
+    // 3. deleteChatResourcesBySource（事务内 5 表）与 deleteChatBatchBySource（同事务清理并登记附件）均完整清理
+    await deleteChatResourcesBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatIds: [newChatId]
+    });
+    expect(await readRuns(newChatId)).toEqual([]);
+
+    const batchTree = await createChatTree({ sourceType: ChatSourceTypeEnum.app, sourceId });
+    await subagentRepo.insertRun({ run: makeSubRun(1, 'batch-r1', batchTree.chatId) });
+    await deleteChatBatchBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chats: [{ chatId: batchTree.chatId, uId: tmbId }]
+    });
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
+    expect(await readRuns(batchTree.chatId)).toEqual([]);
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledWith({
+      items: [
+        { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: batchTree.chatId, uId: tmbId }
+      ],
+      tx: expect.anything()
+    });
+  });
+
+  it('skips chat access query on whole-source delete and still cleans resource-scoped orphaned children', async () => {
+    const sourceId = '65f000000000000000000015';
+    const [subSessionId, targetAppId] = [createEntityId(), createEntityId()];
+    const { chatId, teamId } = await createChatTree({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId
+    });
+    const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+    await subagentRepo.insertRun({
+      run: {
+        teamId,
+        subSessionId,
+        targetAppId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId: chatId,
+        rootChatItemDataId: 'whole-source-r1',
+        runSeq: 1,
+        status: 'completed',
+        input: [{ text: { content: 'step' } }],
+        steps: [{ text: { content: 'answer' } }]
+      }
+    });
+
+    const realChatRepo = injectRepo(ChatRepoToken);
+    const listSpy = vi.fn(realChatRepo.listAccessRecordsBySource.bind(realChatRepo));
+    chatRepoOverrides.listAccessRecordsBySource = listSpy;
+    try {
+      await deleteChatResourcesBySource({ sourceType: ChatSourceTypeEnum.app, sourceId });
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+    }
+    expect(await countChatDocs({ appId: sourceId })).toBe(0);
+    expect(await countChatItemDocs({ appId: sourceId })).toBe(0);
+    expect(
+      await subagentRepo.findRunsBySubSession({
+        teamId,
+        rootSourceType: ChatSourceTypeEnum.app,
+        rootSourceId: sourceId,
+        rootChatId: chatId,
+        subSessionId
+      })
+    ).toEqual([]);
+
+    // Resource-level scope without chatIds cleans orphaned child docs even when 0 chats rows exist
+    const orphanTree = await createChatTree({ sourceType: ChatSourceTypeEnum.app, sourceId });
+    await clearChatCollection({ appId: sourceId });
+    await deleteChatResourcesBySource({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      scope: { teamId }
+    });
+    expect(await countChatItemDocs({ appId: sourceId, chatId: orphanTree.chatId })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
   });
 });

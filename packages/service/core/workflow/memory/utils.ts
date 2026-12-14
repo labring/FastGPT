@@ -7,8 +7,6 @@ export type WorkflowMemorySource = {
   sourceId: string;
 };
 
-const LEGACY_AGENT_MEMORY_PREFIX = 'agentLoopMemory-';
-
 /** 根来源的无前缀键是合法记忆，递归子流程不能把它当成旧子流程键。 */
 const isRootMemoryKey = (key: string, rootSource?: WorkflowMemorySource): boolean =>
   rootSource !== undefined && key.startsWith(`${rootSource.sourceType}:${rootSource.sourceId}:`);
@@ -25,8 +23,7 @@ export const getHistoryWorkflowMemories = (histories?: ChatItemMiniType[]): Reco
 };
 
 /**
- * 统一构造节点记忆键；无来源的独立 Agent runner 保留旧键格式。
- * 当前应用身份已包含在节点键中，路径末尾的重复应用段只在生成键时省略，派生路径仍完整保留。
+ * 统一构造节点记忆键；当前应用身份已包含在节点键中，路径末尾的重复应用段只在生成键时省略，派生路径仍完整保留。
  */
 export const getWorkflowMemoryKey = ({
   runningAppInfo,
@@ -40,14 +37,14 @@ export const getWorkflowMemoryKey = ({
   const sourceKey = runningAppInfo
     ? `${runningAppInfo.sourceType}:${runningAppInfo.sourceId}`
     : undefined;
-  const baseKey = sourceKey ? `${sourceKey}:${nodeId}` : `${LEGACY_AGENT_MEMORY_PREFIX}${nodeId}`;
+  const baseKey = sourceKey ? `${sourceKey}:${nodeId}` : nodeId;
   const nodeScopePath =
     sourceKey && scopePath.at(-1) === sourceKey ? scopePath.slice(0, -1) : scopePath;
   return nodeScopePath.length > 0 ? `${nodeScopePath.join('/')}/${baseKey}` : baseKey;
 };
 
 /**
- * 兼容读取历史基线中的旧子流程键和旧 Agent 键，返回值由运行状态的读取边界统一拷贝。
+ * 兼容读取历史基线中的旧子流程键，返回值由运行状态的读取边界统一拷贝。
  * 同来源的递归实例不能回退到根记忆；来源不明的无前缀子流程键也不推测归属。
  */
 export const readLegacyWorkflowMemory = ({
@@ -71,12 +68,11 @@ export const readLegacyWorkflowMemory = ({
     if (!hasScopedMemory) return baseline[baseKey];
   }
 
-  const legacyAgentKey = `${LEGACY_AGENT_MEMORY_PREFIX}${nodeId}`;
-  return Object.hasOwn(baseline, legacyAgentKey) ? baseline[legacyAgentKey] : undefined;
+  return undefined;
 };
 
 /**
- * 合并记忆快照与增量，保留 undefined 删除标记，并清理确认被新键替代的旧格式键。
+ * 合并记忆快照与增量，保留 undefined 删除标记，并清理确认被新键替代的旧子流程无作用域键。
  * 调度状态和交互落库共用相同规则，rootSource 必须表示根会话；缺少来源时保守保留无前缀键。
  */
 export const mergeWorkflowMemories = ({
@@ -97,12 +93,6 @@ export const mergeWorkflowMemories = ({
       if (isRootMemoryKey(baseKey, rootSource)) continue;
       if (rootSource && !Object.hasOwn(updates, baseKey)) delete record[baseKey];
     }
-
-    const firstColon = baseKey.indexOf(':');
-    const secondColon = firstColon >= 0 ? baseKey.indexOf(':', firstColon + 1) : -1;
-    if (secondColon < 0) continue;
-    const legacyAgentKey = `${LEGACY_AGENT_MEMORY_PREFIX}${baseKey.slice(secondColon + 1)}`;
-    if (!Object.hasOwn(updates, legacyAgentKey)) delete record[legacyAgentKey];
   }
 
   return record;

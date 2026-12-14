@@ -17,7 +17,7 @@ import {
   updateOneAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
@@ -53,7 +53,7 @@ const createSkillWithOwnerSnapshot = async ({
     type,
     source: AgentSkillSourceEnum.personal
   });
-  await mongoSessionRun((session) =>
+  await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
       resource: {
         _id: String(skill._id),
@@ -62,7 +62,7 @@ const createSkillWithOwnerSnapshot = async ({
       },
       resourceType: PerResourceTypeEnum.agentSkill,
       tmbId: String(skill.tmbId),
-      session
+      tx
     })
   );
   return skill;
@@ -79,7 +79,7 @@ const setSkillCollaborators = async ({
   type: string;
   collaborators: { tmbId: string; permission: number }[];
 }) => {
-  await mongoSessionRun(async (session) => {
+  await runInTransaction(async (tx) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: skillId, type, teamId },
       resourceTreeAdapter: agentSkillTreePermissionAdapter,
@@ -88,10 +88,10 @@ const setSkillCollaborators = async ({
         teamId,
         resourceId: skillId,
         resourceType: PerResourceTypeEnum.agentSkill,
-        session
+        tx
       }),
       newCollaborators: collaborators,
-      session
+      tx
     });
   });
 };

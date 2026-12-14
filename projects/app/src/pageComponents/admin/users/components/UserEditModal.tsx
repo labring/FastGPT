@@ -24,6 +24,7 @@ import {
   SsoPasswordUnavailableTip,
   useAdminPasswordAvailability
 } from './useAdminPasswordAvailability';
+import { normalizeAdminUserEditStatus } from '../utils';
 
 type TFormData = {
   username: string;
@@ -38,7 +39,11 @@ export default function UserEditModal(props: { data: any; getData: any }) {
   const { toast } = useToast();
 
   const { register, handleSubmit, reset, control } = useForm<TFormData>({
-    defaultValues: { ...data, password: '' }
+    defaultValues: {
+      ...data,
+      status: normalizeAdminUserEditStatus(data?.status) ?? '',
+      password: ''
+    }
   });
   // 服务端在「改名 + 同时设密码」时会校验新旧两个用户名，前端必须同口径，
   // 否则会出现密码框可填但提交必被 ssoPasswordUnavailable 拒绝的错位。
@@ -53,7 +58,7 @@ export default function UserEditModal(props: { data: any; getData: any }) {
       return updateUser({
         _id: data._id,
         username: formData.username,
-        status: formData.status,
+        status: normalizeAdminUserEditStatus(formData.status),
         password: formData.password ? hashStr(formData.password) : undefined
       });
     },
@@ -99,7 +104,11 @@ export default function UserEditModal(props: { data: any; getData: any }) {
         size={'sm'}
         onClick={() => {
           onOpen();
-          reset({ ...data, password: '' });
+          reset({
+            ...data,
+            status: normalizeAdminUserEditStatus(data?.status) ?? '',
+            password: ''
+          });
         }}
       >
         {t('admin:edit')}
@@ -171,7 +180,7 @@ export default function UserEditModal(props: { data: any; getData: any }) {
           <FormLabel htmlFor="password" mb={0} fontWeight="bold">
             {t('admin:user_status_2')}
           </FormLabel>
-          <RadioGroup defaultValue={data?.status}>
+          <RadioGroup defaultValue={normalizeAdminUserEditStatus(data?.status) ?? ''}>
             <HStack spacing={6} mt={2}>
               <Radio {...register('status')} value="active" size="lg">
                 active

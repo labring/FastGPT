@@ -3,7 +3,6 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { bridgeClientSessionToDbSession } from '../../../../../common/mongo/sessionRun';
 import { verification, VerificationMaterialError } from '../../../../tmpData/verification';
 import { getPasswordLoginMinuteLimitCount } from '../../../../../common/system/constants';
 import {
@@ -40,11 +39,11 @@ const defaultDependencies: PasswordVerificationDependencies = {
       data: { preLoginCode: code },
       ttlPreset
     }),
-  findUserByCredentials: ({ username, password, session }) =>
+  findUserByCredentials: ({ username, password, tx }) =>
     injectRepo(UserRepoToken).findLoginByCredentials({
       username,
       password,
-      tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+      tx
     }),
   consumeInTransaction: verification.consumeInTransaction
 };
@@ -99,22 +98,25 @@ export class PasswordVerificationService {
           key: params.username,
           match: { preLoginCode: params.code }
         },
-        async ({ session }) => {
+        async ({ tx }) => {
+          if (!tx) {
+            throw new Error('Verification transaction missing DbSession');
+          }
           await params.beforeFindUserByCredentials?.({
             username: params.username,
-            session
+            tx
           });
 
           const user = await this.dependencies.findUserByCredentials({
             username: params.username,
             password: params.password,
-            session
+            tx
           });
           if (!user) {
             return Promise.reject(UserErrEnum.account_psw_error);
           }
 
-          return handler({ user, session });
+          return handler({ user, tx });
         }
       );
     } catch (error) {

@@ -115,8 +115,26 @@ export const sanitizeOutLinkChatHistoryItem = <T extends HistoricalChatItemWithR
   if (item.obj !== ChatRoleEnum.AI) return item;
 
   const publicErrorText = getPublicChatItemErrorText(item.responseData);
+  const sanitizedValue = Array.isArray(item.value)
+    ? item.value.map((valueItem) => {
+        if (
+          !valueItem ||
+          (valueItem.contextCheckpointTail === undefined &&
+            valueItem.contextPrunedToolCalls === undefined)
+        ) {
+          return valueItem;
+        }
+        const {
+          contextCheckpointTail: _contextCheckpointTail,
+          contextPrunedToolCalls: _contextPrunedToolCalls,
+          ...publicValueItem
+        } = valueItem;
+        return publicValueItem;
+      })
+    : item.value;
   return {
     ...item,
+    value: sanitizedValue,
     errorText:
       publicErrorText ??
       (item.errorText

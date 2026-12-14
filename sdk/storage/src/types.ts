@@ -408,8 +408,6 @@ export type GeneratePublicGetUrlResult = {
 /**
  * 列表查询入参（按前缀过滤）。
  *
- * 注意：
- * - 当前类型未包含分页参数；当对象数量很多时，adapter 可能需要自行分页并在内部合并结果（或未来扩展此类型）。
  */
 export type ListObjectsParams = {
   /**
@@ -418,6 +416,12 @@ export type ListObjectsParams = {
    * 示例：`team/123/` 会列出该前缀下的所有对象 key。
    */
   prefix?: string;
+  /** 按页串行消费，提供时不在内存累积，返回结果的 keys 为空。
+   * 第二个参数为当前页对象的最后修改时间（毫秒）。缺失或无效的时间不写入 Map。 */
+  onPage?: (
+    keys: StorageObjectKey[],
+    modifiedAt?: ReadonlyMap<StorageObjectKey, number>
+  ) => Promise<void>;
 };
 
 /**

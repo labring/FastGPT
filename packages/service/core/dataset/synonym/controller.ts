@@ -1,12 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ClientSession } from '../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../../common/mongo/sessionRun';
 import { normalizePagination } from '../../../common/api/pagination';
 import { hasDatasetTrainingTask } from '../training/orchestration';
 import {
@@ -17,37 +11,28 @@ import {
 import { serviceEnv } from '../../../env';
 
 /** 所有数据追上当前词表后才回收历史版本；失败或在途数据仍需要旧快照重试。 */
-export const cleanupUnusedDatasetSynonymMappings = async (
-  { teamId, datasetId, tx }: { teamId: string; datasetId: string; tx?: DbSession },
-  session?: ClientSession
-) => {
-  // 无论同义词开关是否开启，入口契约校验必须先行：禁止同时传入不同底层会话的 session 与 tx。
-  const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
-  if (
-    session !== undefined &&
-    bridgedClientSession !== undefined &&
-    session !== bridgedClientSession
-  ) {
-    throw new DbConfigurationError(
-      'cleanupUnusedDatasetSynonymMappings received mismatched ClientSession and DbSession'
-    );
-  }
-
+export const cleanupUnusedDatasetSynonymMappings = async ({
+  teamId,
+  datasetId,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  tx?: DbSession;
+}) => {
   if (!serviceEnv.DATASET_SYNONYM_ENABLED) return;
-
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
 
   const config = await datasetSynonymService.getConfig({
     teamId,
     datasetId,
-    tx: effectiveTx
+    tx
   });
   if (!config) return;
   const historicalData = await injectRepo(DatasetDataRepoToken).existsBySynonymVersionNotEqual({
     teamId: String(teamId),
     datasetId: String(datasetId),
     version: config.version,
-    tx: effectiveTx
+    tx
   });
   if (historicalData) return;
 
@@ -55,11 +40,11 @@ export const cleanupUnusedDatasetSynonymMappings = async (
     teamId,
     datasetId,
     beforeVersion: config.version,
-    tx: effectiveTx
+    tx
   });
   if (deletedCount) {
-    if (effectiveTx) {
-      effectiveTx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
+    if (tx) {
+      tx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
     } else {
       invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
     }
@@ -78,7 +63,7 @@ export const cleanupUnusedDatasetSynonymMappings = async (
       datasetId,
       expectedVersion: config.version,
       versions: staleMarkers,
-      tx: effectiveTx
+      tx
     });
   }
 };

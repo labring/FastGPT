@@ -3,6 +3,7 @@ import { Box, Flex } from '@chakra-ui/react';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import type { SourceMemberType } from '@fastgpt/global/support/user/type';
 import { useSafeTranslation } from '../../../hooks/useSafeTranslation';
+import { getInactiveTeamMemberStatusBadge } from '../../../support/user/team/status';
 import Avatar from '../Avatar';
 import MyPopover from '../MyPopover';
 import Tag from '../Tag';
@@ -18,6 +19,7 @@ type VersionPublisherPopoverProps = {
  */
 const VersionPublisherPopover = ({ sourceMember, time }: VersionPublisherPopoverProps) => {
   const { t } = useSafeTranslation();
+  const statusBadge = getInactiveTeamMemberStatusBadge(sourceMember.status);
 
   return (
     <MyPopover
@@ -39,7 +41,9 @@ const VersionPublisherPopover = ({ sourceMember, time }: VersionPublisherPopover
           <Box>
             <Flex gap={1} fontSize={'sm'} color={'myGray.900'}>
               <Box>{sourceMember.name}</Box>
-              {sourceMember.status === 'leave' && <Tag color="gray">{t('common:user_leaved')}</Tag>}
+              {statusBadge && (
+                <Tag colorSchema={statusBadge.colorSchema}>{t(statusBadge.labelKey)}</Tag>
+              )}
             </Flex>
             <Box fontSize={'xs'} mt={2} color={'myGray.500'}>
               {formatTime2YMDHMS(time)}

@@ -9,6 +9,7 @@ import type {
   IrSchema,
   SdkIrDocument
 } from './irTypes';
+import { splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
 
 const JAVA_KEYWORDS = new Set<string>([
   'abstract',
@@ -1531,6 +1532,7 @@ type OutputFieldMeta = {
   javaName: string;
   javaType: string;
   docNote?: string;
+  legacyScalarName?: string;
 };
 
 const emitOutputObjectClass = ({
@@ -1564,17 +1566,26 @@ const emitOutputObjectClass = ({
       }
     }
 
+    const legacyArrayNum = splitArrayAndLegacyNumberUnion(unwrappedSchema);
+    const resolvedSchema =
+      legacyArrayNum !== undefined ? legacyArrayNum.arraySchema : unwrappedSchema;
     const javaType = resolveJavaType({
-      schema: unwrappedSchema,
+      schema: resolvedSchema,
       hintName: `${className}${capitalize(javaName)}`,
       ctx
     });
+
+    const legacyScalarName =
+      legacyArrayNum !== undefined
+        ? toJavaIdentifier(`legacy${capitalize(javaName)}`, usedFields)
+        : undefined;
 
     fields.push({
       prop,
       javaName,
       javaType,
-      docNote: formatAllowedNote(unwrappedSchema)
+      docNote: formatAllowedNote(resolvedSchema),
+      legacyScalarName
     });
   }
 
@@ -1582,6 +1593,9 @@ const emitOutputObjectClass = ({
   const fieldDecls = fields
     .map((f) => {
       const depAnn = f.prop.deprecated ? '  @Deprecated\n' : '';
+      if (f.legacyScalarName !== undefined) {
+        return `${depAnn}  private ${f.javaType} ${f.javaName};\n\n  private Double ${f.legacyScalarName};`;
+      }
       return `${depAnn}  @JsonProperty(${toJavaStringLiteral(f.prop.name)})\n  private ${f.javaType} ${f.javaName};`;
     })
     .join('\n\n');
@@ -1593,7 +1607,47 @@ const emitOutputObjectClass = ({
         deprecated: f.prop.deprecated
       });
       const depAnn = f.prop.deprecated ? '  @Deprecated\n' : '';
-      return `${doc}${depAnn}  @JsonProperty(${toJavaStringLiteral(f.prop.name)})\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
+      if (f.legacyScalarName === undefined) {
+        return `${doc}${depAnn}  @JsonProperty(${toJavaStringLiteral(f.prop.name)})\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
+      }
+      const baseGetter = `${doc}${depAnn}  @JsonIgnore\n  public ${f.javaType} ${f.javaName}() {\n    return ${f.javaName};\n  }`;
+      const wireGetterName = `serialize${capitalize(f.javaName)}`;
+      const setterName = `deserialize${capitalize(f.javaName)}`;
+      const legacyDoc = formatJavadoc(
+        [
+          `Returns the historical scalar numeric value for ${f.prop.name} when present instead of structured items.`
+        ],
+        { indent: '  ' }
+      );
+      return `${baseGetter}
+
+  @JsonGetter(${toJavaStringLiteral(f.prop.name)})
+  Object ${wireGetterName}() {
+    return this.${f.legacyScalarName} != null ? this.${f.legacyScalarName} : this.${f.javaName};
+  }
+
+  @JsonSetter(${toJavaStringLiteral(f.prop.name)})
+  void ${setterName}(JsonNode value) {
+    if (value == null || value.isNull()) {
+      this.${f.javaName} = null;
+      this.${f.legacyScalarName} = null;
+    } else if (value.isArray()) {
+      try {
+        this.${f.javaName} = JsonCodec.treeToValue(value, new TypeReference<${f.javaType}>() {}.getType());
+      } catch (Exception ignored) {
+        this.${f.javaName} = null;
+      }
+      this.${f.legacyScalarName} = null;
+    } else if (value.isNumber()) {
+      this.${f.javaName} = Collections.emptyList();
+      this.${f.legacyScalarName} = Double.valueOf(value.asDouble());
+    }
+  }
+
+${legacyDoc}  @JsonIgnore
+  public Optional<Double> ${f.legacyScalarName}() {
+    return Optional.ofNullable(${f.legacyScalarName});
+  }`;
     })
     .join('\n\n');
 
@@ -1627,7 +1681,14 @@ ${getters}
 }`;
 };
 
-const wrapModelFile = (body: string): string => `package cn.fastgpt.sdk.generated.models;
+const wrapModelFile = (body: string): string => {
+  const jsonGetterImport = body.includes('@JsonGetter')
+    ? 'import com.fasterxml.jackson.annotation.JsonGetter;\n'
+    : '';
+  const jsonSetterImport = body.includes('@JsonSetter')
+    ? 'import com.fasterxml.jackson.annotation.JsonSetter;\n'
+    : '';
+  return `package cn.fastgpt.sdk.generated.models;
 
 import cn.fastgpt.sdk.AuthProxy;
 import cn.fastgpt.sdk.FileUpload;
@@ -1637,10 +1698,10 @@ import cn.fastgpt.sdk.transport.MultipartPayloadSource;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonIgnore;
+${jsonGetterImport}import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.annotation.JsonValue;
+${jsonSetterImport}import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Collections;
@@ -1652,6 +1713,7 @@ import java.util.Optional;
 
 ${body}
 `;
+};
 
 const toSpecConstName = (opId: string): string =>
   splitSegments(opId)

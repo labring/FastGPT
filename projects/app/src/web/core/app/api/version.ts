@@ -1,4 +1,6 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   AppVersionListBodyType,
   AppVersionListResponseType,
@@ -19,8 +21,16 @@ export const getAppLatestVersion = (data: GetLatestAppVersionQueryType) =>
 export const postPublishApp = (appId: PublishAppQueryType['appId'], data: PublishAppBodyType) =>
   POST<PublishAppResponseType>({ url: `/core/app/version/publish?appId=${appId}`, data });
 
-export const getAppVersionList = (data: AppVersionListBodyType) =>
-  POST<AppVersionListResponseType>({ url: '/core/app/version/list', data });
+export const getAppVersionList = async (
+  data: AppVersionListBodyType
+): Promise<AppVersionListResponseType> =>
+  normalizeListResponse(
+    await POST<AppVersionListResponseType>({ url: '/core/app/version/list', data }),
+    (item) => ({
+      ...item,
+      sourceMember: normalizeSourceMember(item.sourceMember, 'app version sourceMember')
+    })
+  );
 
 export const getAppVersionDetail = (
   versionId: GetAppVersionDetailQueryType['versionId'],

@@ -1,4 +1,6 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   GetPathProps,
   ParentTreePathItemType
@@ -35,18 +37,41 @@ import type {
 
 /* ======================== dataset ======================= */
 /** @deprecated 使用 getDatasetsV2，并按分页协议获取列表。 */
-export const getDatasets = (data: GetDatasetListBody) =>
-  POST<GetDatasetListResponse>({ url: `/core/dataset/list`, data, config: { maxQuantity: 1 } });
+export const getDatasets = async (data: GetDatasetListBody): Promise<GetDatasetListResponse> =>
+  normalizeArrayResponse(
+    await POST<GetDatasetListResponse>({
+      url: `/core/dataset/list`,
+      data,
+      config: { maxQuantity: 1 }
+    }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
+        : {})
+    })
+  );
 
-export const getDatasetsV2 = (data: GetDatasetListV2Body, cancelToken?: AbortController) =>
-  POST<GetDatasetListV2Response>({
-    url: `/core/dataset/listV2`,
-    data,
-    config: {
-      maxQuantity: 1,
-      cancelToken
-    }
-  });
+export const getDatasetsV2 = async (
+  data: GetDatasetListV2Body,
+  cancelToken?: AbortController
+): Promise<GetDatasetListV2Response> =>
+  normalizeListResponse(
+    await POST<GetDatasetListV2Response>({
+      url: `/core/dataset/listV2`,
+      data,
+      config: {
+        maxQuantity: 1,
+        cancelToken
+      }
+    }),
+    (item) => ({
+      ...item,
+      ...(item.sourceMember !== undefined
+        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
+        : {})
+    })
+  );
 
 /**
  * 获取当前筛选条件下的全部知识库，供需要跨页遍历资源的选择器使用。

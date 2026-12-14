@@ -259,36 +259,6 @@ describe('DatasetCollection nameSortKey persistence and collectionQuery', () => 
       expect(hasBlockingSortStage(winningPlan)).toBe(false);
     }
 
-    // 写入一条缺失 nameSortKey 的存量记录，验证过渡探测触发旧 lower(name) 回落排序
-    await rawCollection().insertOne({
-      _id: new Types.ObjectId(),
-      teamId: base.teamId,
-      tmbId: base.tmbId,
-      datasetId: base.datasetId,
-      parentId: null,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'beta',
-      createTime: new Date(),
-      updateTime: new Date()
-    });
-
-    const fallbackAsc = await queryDatasetCollectionListPage({
-      filter,
-      sortBy: 'name',
-      sortOrder: 'asc',
-      offset: 0,
-      pageSize: 10
-    });
-    // 回落到 lower(name) 时 ASCII 符号/数字/英文全部排在中文之前
-    expect(fallbackAsc.map((item) => item.name)).toEqual([
-      '#置顶符号',
-      '123报告',
-      'Apple',
-      'beta',
-      '安全规范',
-      '资料库'
-    ]);
-
     // 空权限结果集直接短路
     expect(
       await queryDatasetCollectionListPage({

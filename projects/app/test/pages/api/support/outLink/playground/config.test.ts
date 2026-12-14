@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { PlaygroundVisibilityConfigType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
@@ -16,7 +16,7 @@ describe('Playground Visibility Config API', () => {
     rootUser = await getRootUser();
 
     // Create a test app owned by the root user
-    testApp = await MongoApp.create({
+    testApp = await insertAppDoc({
       name: 'Test App for Playground Config',
       type: 'simple',
       tmbId: rootUser.tmbId,
@@ -34,7 +34,7 @@ describe('Playground Visibility Config API', () => {
 
   afterAll(async () => {
     // Clean up test data
-    await MongoApp.deleteOne({ _id: testApp._id });
+    await deleteOneAppDoc({ _id: testApp._id });
   });
 
   it('should return default config values when no existing config found', async () => {
@@ -187,7 +187,7 @@ describe('Playground Visibility Config API', () => {
   it('reads existing playground config of another team app when requested by root', async () => {
     const crossTeamRoot = await getRootUser();
     const otherOwner = await getUser('playground-config-cross-team-owner');
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Foreign Team App for Playground Config',
       type: 'simple',
       tmbId: otherOwner.tmbId,
@@ -231,7 +231,7 @@ describe('Playground Visibility Config API', () => {
         teamId: String(otherOwner.teamId),
         appIds: [String(otherApp._id)]
       });
-      await MongoApp.deleteOne({ _id: otherApp._id });
+      await deleteOneAppDoc({ _id: otherApp._id });
     }
   });
 });

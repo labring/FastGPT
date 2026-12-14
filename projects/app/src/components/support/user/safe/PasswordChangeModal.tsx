@@ -5,6 +5,7 @@ import { useTranslation } from 'next-i18next';
 import { useForm } from 'react-hook-form';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { getErrResponse } from '@fastgpt/global/common/error/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   PasswordAuthorizationResponse,
   SensitiveAccountVerificationBody
@@ -101,6 +102,12 @@ const PasswordChangeModal = ({
         return;
       }
       if (result.status === 'verificationRequired') {
+        // 服务端下发旧客户端未实现的验证方式时按 fail-closed 收口为不可用，禁止落入 OAuth SSO 兜底。
+        if (result.method === UNKNOWN_ENUM_VALUE) {
+          setVerificationLoading(false);
+          setStage({ type: 'unavailable' });
+          return;
+        }
         // oldPassword 验证进入面板后会立即创建校验上下文，先衔接 loading 避免两段加载间闪烁。
         setVerificationLoading(result.method === 'oldPassword');
         setStage({ type: 'verification', method: result.method });

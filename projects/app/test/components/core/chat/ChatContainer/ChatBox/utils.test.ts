@@ -5,7 +5,10 @@ import {
   ChatRoleEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemValueItemType } from '@fastgpt/global/core/chat/type';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { stripChatValueFileUrls } from '@/components/core/chat/ChatContainer/ChatBox/utils/chatValue';
 import { refreshSubmittedFormInteractiveValues } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
@@ -223,17 +226,14 @@ describe('shouldAppendResumeInteractive', () => {
     const baseInteractive = {
       type: 'userInput',
       interruptId: 'interrupt-1',
-      continuationMode: 'submit',
       status: 'pending',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         inputForm: [
           {
-            type: 'fileSelect',
+            type: FlowNodeInputTypeEnum.fileSelect,
             key: 'File',
             label: 'File',
-            valueType: 'arrayString',
             description: '',
             required: false,
             defaultValue: '',
@@ -255,7 +255,6 @@ describe('shouldAppendResumeInteractive', () => {
               status: 'submitted',
               params: {
                 ...baseInteractive.params,
-                submitted: true,
                 inputForm: [
                   {
                     ...baseInteractive.params.inputForm[0],
@@ -282,13 +281,10 @@ describe('shouldAppendResumeInteractive', () => {
     const submittedInteractive = {
       type: 'userInput',
       interruptId: 'first-interrupt-id',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
-        inputForm: [],
-        submitted: true
+        inputForm: []
       }
     } as const;
 
@@ -302,11 +298,7 @@ describe('shouldAppendResumeInteractive', () => {
         incomingInteractive: {
           ...submittedInteractive,
           interruptId: 'second-interrupt-id',
-          status: 'pending',
-          params: {
-            ...submittedInteractive.params,
-            submitted: false
-          }
+          status: 'pending'
         } as any
       })
     ).toBe(true);
@@ -319,13 +311,10 @@ describe('shouldAppendResumeInteractive', () => {
         incomingInteractive: {
           type: 'userInput',
           interruptId: 'interrupt-1',
-          continuationMode: 'submit',
           status: 'pending',
-          sourceNodeId: 'form-node-id',
           params: {
             description: '',
-            inputForm: [],
-            submitted: false
+            inputForm: []
           }
         }
       })
@@ -336,13 +325,10 @@ describe('shouldAppendResumeInteractive', () => {
     const submittedInteractive = {
       type: 'userInput',
       interruptId: 'first-interrupt-id',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
-        inputForm: [],
-        submitted: true
+        inputForm: []
       }
     } as const;
 
@@ -361,11 +347,7 @@ describe('shouldAppendResumeInteractive', () => {
         incomingInteractive: {
           ...submittedInteractive,
           interruptId: 'second-interrupt-id',
-          status: 'pending',
-          params: {
-            ...submittedInteractive.params,
-            submitted: false
-          }
+          status: 'pending'
         } as any
       })
     ).toBe(true);
@@ -464,18 +446,14 @@ describe('mergeResumeCompletedChatRecords', () => {
     const hydratedInteractive = {
       type: 'userInput',
       interruptId: 'int-hydrate-1',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
-        submitted: true,
         inputForm: [
           {
-            type: 'fileSelect',
+            type: FlowNodeInputTypeEnum.fileSelect,
             key: 'File',
             label: 'File',
-            valueType: 'arrayString',
             description: '',
             required: false,
             defaultValue: '',
@@ -546,18 +524,14 @@ describe('mergeResumeCompletedChatRecords', () => {
     const hydratedInteractive = {
       type: 'userInput',
       interruptId: 'int-hydrate-1',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
-        submitted: true,
         inputForm: [
           {
-            type: 'fileSelect',
+            type: FlowNodeInputTypeEnum.fileSelect,
             key: 'File',
             label: 'File',
-            valueType: 'arrayString',
             description: '',
             required: false,
             defaultValue: '',
@@ -642,18 +616,14 @@ describe('mergeResumeCompletedChatRecords', () => {
     const hydratedInteractive = {
       type: 'userInput',
       interruptId: 'int-hydrate-1',
-      continuationMode: 'submit',
       status: 'submitted',
-      sourceNodeId: 'form-node-id',
       params: {
         description: '',
-        submitted: true,
         inputForm: [
           {
-            type: 'fileSelect',
+            type: FlowNodeInputTypeEnum.fileSelect,
             key: 'File',
             label: 'File',
-            valueType: 'arrayString',
             description: '',
             required: false,
             defaultValue: '',
@@ -746,18 +716,14 @@ describe('refreshSubmittedFormInteractiveValues', () => {
             interactive: {
               type: 'userInput',
               interruptId: 'int-form-1',
-              continuationMode: 'submit',
               status: 'submitted',
-              sourceNodeId: 'form-node-id',
               params: {
                 description: '',
-                submitted: true,
                 inputForm: [
                   {
                     type: 'fileSelect',
                     key: 'File',
                     label: 'File',
-                    valueType: 'arrayString',
                     description: '',
                     required: false,
                     defaultValue: '',
@@ -816,18 +782,14 @@ describe('refreshSubmittedFormInteractiveValues', () => {
             interactive: {
               type: 'userInput',
               interruptId: 'int-form-2',
-              continuationMode: 'submit',
               status: 'submitted',
-              sourceNodeId: 'form-node-id',
               params: {
                 description: '',
-                submitted: true,
                 inputForm: [
                   {
                     type: 'fileSelect',
                     key: 'File',
                     label: 'File',
-                    valueType: 'arrayString',
                     description: '',
                     required: false,
                     defaultValue: '',
@@ -878,12 +840,9 @@ describe('refreshSubmittedFormInteractiveValues', () => {
             interactive: {
               type: 'userInput',
               interruptId: 'int-form-3',
-              continuationMode: 'submit',
               status: 'submitted',
-              sourceNodeId: 'other-form-node-id',
               params: {
                 description: '',
-                submitted: true,
                 inputForm: []
               }
             }
@@ -922,18 +881,14 @@ describe('refreshSubmittedFormInteractiveValues', () => {
             interactive: {
               type: 'userInput',
               interruptId: 'int-form-4',
-              continuationMode: 'submit',
               status: 'submitted',
-              sourceNodeId: 'different-node-id',
               params: {
                 description: '',
-                submitted: true,
                 inputForm: [
                   {
                     type: 'fileSelect',
                     key: 'File',
                     label: 'File',
-                    valueType: 'arrayString',
                     description: '',
                     required: false,
                     defaultValue: '',

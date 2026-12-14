@@ -12,11 +12,11 @@ const RenderPaymentPauseInteractive = React.memo(function RenderPaymentPauseInte
   const { t } = useTranslation();
   const { continueInteractive } = useChatInstanceActions();
 
-  if (interactive.params.continue || interactive.status === 'submitted') {
+  if (interactive.status === 'submitted') {
     return <Box>{t('chat:task_has_continued')}</Box>;
   }
 
-  // 已过期或已取消的欠费暂停卡片仅保留只读提示，不提供可点击的续跑按钮。
+  // 已过期的欠费暂停卡片仅保留只读提示，不提供可点击的续跑按钮。
   if (interactive.status !== 'pending') {
     return <Box color={'myGray.500'}>{t(interactive.params.description)}</Box>;
   }

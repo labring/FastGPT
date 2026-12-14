@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { APP_COLLECTION_NAME, insertAppDoc } from '@test/utils/appFixture';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceSideProps } from '@/web/common/i18n/utils';
 import {
@@ -57,7 +57,7 @@ const fallbackProps = {
 describe('getServerSideProps', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    await MongoApp.create({ _id: appId, teamId, tmbId, type: 'simple', ...metadata });
+    await insertAppDoc({ _id: appId, teamId, tmbId, type: 'simple', ...metadata });
   });
 
   it.each(Object.values(PublishChannelEnum).filter((type) => type !== PublishChannelEnum.share))(
@@ -175,6 +175,39 @@ describe('getServerSideProps', () => {
       isShowFullText: true,
       showRunningStatus: true,
       showSkillReferences: true
+    });
+  });
+
+  it('preserves share page metadata via narrow projection even when unrelated strict app fields are corrupted', async () => {
+    const corruptedAppId = new ObjectId();
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
+      _id: corruptedAppId,
+      teamId: 'corrupted-team',
+      tmbId: 'corrupted-tmb',
+      type: 'legacy-unknown-type',
+      name: 'Corrupted Metadata App',
+      avatar: '/corrupted-avatar.png',
+      intro: 'Corrupted Metadata Intro'
+    });
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        appId: String(corruptedAppId),
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        shareId: 'corrupted-app-share',
+        type: PublishChannelEnum.share,
+        name: 'Corrupted App Share',
+        ...displayFlags
+      }
+    });
+
+    const result = await getServerSideProps({ query: { shareId: 'corrupted-app-share' } });
+
+    expect(result.props).toMatchObject({
+      appId: String(corruptedAppId),
+      appName: 'Corrupted Metadata App',
+      appAvatar: '/corrupted-avatar.png',
+      appIntro: 'Corrupted Metadata Intro'
     });
   });
 });

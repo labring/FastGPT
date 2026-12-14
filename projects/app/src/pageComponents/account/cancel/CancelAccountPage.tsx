@@ -2,6 +2,7 @@ import { Spinner } from '@chakra-ui/react';
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { AccountCancellationStatusResponse } from '@fastgpt/global/openapi/support/user/account/cancellation/api';
 import type { OAuthAccountVerificationProvider } from '@fastgpt/global/support/user/account/verification/type';
 import { checkIsWecomTerminal } from '@fastgpt/global/support/user/login/constants';
@@ -41,10 +42,17 @@ const CancelAccountPage = () => {
   }, [router]);
 
   const memberCancellation = userInfo?.team?.accountCancellation;
+  const supportedVerificationMethod =
+    status?.status === 'none' &&
+    status.verificationMethod &&
+    status.verificationMethod !== UNKNOWN_ENUM_VALUE
+      ? status.verificationMethod
+      : undefined;
   const isMemberView = status?.status === 'none' && !!memberCancellation;
   const isVerificationView =
     status?.status === 'none' &&
     status.canRequestCancellation &&
+    !!supportedVerificationMethod &&
     router.query.confirmed === '1' &&
     !memberCancellation;
   const isPendingView = status?.status === 'pending';
@@ -103,7 +111,7 @@ const CancelAccountPage = () => {
   );
 
   const startOAuthVerification = useCallback(async () => {
-    const method = status?.status === 'none' ? status.verificationMethod : undefined;
+    const method = supportedVerificationMethod;
     if (!method || !method.startsWith('oauth/'))
       throw new Error('OAuth verification is unavailable');
     const callbackUrl = `${window.location.origin}/login/provider`;
@@ -120,7 +128,7 @@ const CancelAccountPage = () => {
       flow: 'accountCancellation'
     });
     return { url: result.url };
-  }, [status]);
+  }, [supportedVerificationMethod]);
 
   const onCancel = async () => {
     setCanceling(true);
@@ -176,10 +184,10 @@ const CancelAccountPage = () => {
         />
       );
     }
-    if (isVerificationView) {
+    if (isVerificationView && supportedVerificationMethod) {
       return (
         <AccountVerificationPanel
-          method={status.verificationMethod!}
+          method={supportedVerificationMethod}
           username={userInfo?.username ?? ''}
           purpose="unsubscribe"
           createCodeVerification={createCodeVerification}

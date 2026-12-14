@@ -1,4 +1,5 @@
 import type { IrOperation, IrProperty, IrResourceNode, IrSchema, SdkIrDocument } from './irTypes';
+import { splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
 
 const PYTHON_KEYWORDS = new Set<string>([
   'False',
@@ -374,6 +375,22 @@ const renderIrSchemaToPythonType = ({
       });
     }
     case 'union': {
+      const legacyArrayNum = splitArrayAndLegacyNumberUnion(schema);
+      if (legacyArrayNum !== undefined) {
+        const arrRendered = renderIrSchemaToPythonType({
+          schema: legacyArrayNum.arraySchema,
+          hintName,
+          state,
+          shadowedBuiltins
+        });
+        const numRendered = renderIrSchemaToPythonType({
+          schema: legacyArrayNum.numberSchema,
+          hintName,
+          state,
+          shadowedBuiltins
+        });
+        return `${arrRendered} | ${numRendered}`;
+      }
       const parts: string[] = [];
       let variantIdx = 1;
       for (const variant of schema.variants) {

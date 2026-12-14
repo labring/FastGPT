@@ -2,14 +2,12 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import type { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { getTmbInfoByTmbId } from './team/controller';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getUserFallbackTeam } from './team/fallback';
 import { getActiveAccountCancellationByUserId } from './account/cancellation/read';
 import { formatTeamAccountCancellationSummary } from './account/cancellation/formatter';
@@ -36,8 +34,7 @@ export async function getUsernameMap(
  * - 如实保留持久化不可识别状态（`UNKNOWN_ENUM_VALUE`）与原始语言字符串，避免通过类型断言掩盖未知分支；
  * - 对外接口维持各自既有响应边界校验（如 `OpenAPIUserSchema.parse`）或透传语义，不在已提交会话副作用后追加校验。
  */
-export type UserDetailType = Omit<UserType, 'status' | 'language'> & {
-  status: UserStatusEnum | typeof UNKNOWN_ENUM_VALUE;
+export type UserDetailType = Omit<UserType, 'language'> & {
   language: string;
 };
 
@@ -49,44 +46,44 @@ export async function getUserDetail({
   tmbId,
   userId,
   isRoot = false,
-  session,
+  tx,
   createTeamIfUnavailable
 }: {
   tmbId?: string;
   userId?: string;
   isRoot?: boolean;
-  session?: ClientSession;
+  tx?: DbSession;
   createTeamIfUnavailable?: (params: {
     userId: string;
-    session?: ClientSession;
+    tx?: DbSession;
   }) => Promise<string | null | undefined>;
 }): Promise<UserDetailType> {
   const tmb = await (async () => {
     if (tmbId) {
       try {
-        const result = await getTmbInfoByTmbId({ tmbId, session });
+        const result = await getTmbInfoByTmbId({ tmbId, tx });
         return result;
       } catch {}
     }
     if (userId) {
       const fallback = await getUserFallbackTeam({
         userId,
-        session
+        tx
       });
-      if (fallback) return getTmbInfoByTmbId({ tmbId: fallback.tmbId, session });
+      if (fallback) return getTmbInfoByTmbId({ tmbId: fallback.tmbId, tx });
     }
     if (userId && createTeamIfUnavailable) {
       const fallbackTmbId = await createTeamIfUnavailable({
         userId: String(userId),
-        session
+        tx
       });
-      if (fallbackTmbId) return getTmbInfoByTmbId({ tmbId: fallbackTmbId, session });
+      if (fallbackTmbId) return getTmbInfoByTmbId({ tmbId: fallbackTmbId, tx });
     }
     return Promise.reject(ERROR_ENUM.unAuthorization);
   })();
   const user = await injectRepo(UserRepoToken).findDetailById({
     id: tmb.userId,
-    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+    tx
   });
 
   if (!user) {

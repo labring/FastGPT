@@ -1,6 +1,10 @@
 import type { ChatTargetInputType } from '@fastgpt/global/openapi/core/chat/api';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatGenerateStatusReadSchema } from '@fastgpt/global/core/chat/schema';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatFileTypeReadSchema,
+  ChatGenerateStatusReadSchema
+} from '@fastgpt/global/core/chat/schema';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
 import { useMemo } from 'react';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
@@ -283,4 +287,28 @@ export const normalizeOptionalChatGenerateStatusField = <
     ...item,
     chatGenerateStatus: ChatGenerateStatusReadSchema.parse(item.chatGenerateStatus)
   };
+};
+
+/**
+ * 归一化单条聊天记录中 Human 消息的附件文件类型：
+ * 供 `getRecords_v2` 与 `streamResumeFetch` 已完成恢复记录共用，避免跨版本未知附件类型在前端漏归一化。
+ */
+export const normalizeChatRecordFileTypes = <T>(item: T): T => {
+  if (!isPlainRecord(item) || item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
+    return item;
+  }
+  return {
+    ...item,
+    value: item.value.map((val) =>
+      isPlainRecord(val) && isPlainRecord(val.file)
+        ? {
+            ...val,
+            file: {
+              ...val.file,
+              type: ChatFileTypeReadSchema.parse(val.file.type)
+            }
+          }
+        : val
+    )
+  } as T;
 };

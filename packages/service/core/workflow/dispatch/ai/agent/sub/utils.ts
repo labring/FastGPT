@@ -2,19 +2,15 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { AgentToolType } from '@fastgpt/global/core/app/tool/type';
 import type { DispatchSubAppResponse, GetSubAppInfoFnType, SubAppRuntimeType } from '../type';
 import { getAgentRuntimeTools } from './tool/utils';
-import type {
-  ChatCompletionTool,
-  ChatCompletionToolMessageContentPart
-} from '@fastgpt/global/core/ai/llm/type';
-import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
 import type { DispatchAgentModuleProps } from '..';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { parseJsonArgs } from '../../../../../ai/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { dispatchTool } from './tool';
 import { getWorkflowContext, runWithContext } from '../../../context';
-import { dispatchApp, dispatchPlugin } from './app';
-import { SystemToolRepo } from '../../../../../app/tool/systemTool/systemTool.repo';
+import { dispatchPlugin, dispatchSubAgentTool } from './app';
+import { RESUME_AGENT_ID_PARAM_KEY } from './app/session';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -94,6 +90,7 @@ export const getSubapps = async ({
       toolConfig: tool.toolConfig,
       inputs: tool.inputs,
       agentGeneratedInputKeys: tool.agentGeneratedInputKeys,
+      ...(tool.supportsResumeAgentId ? { supportsResumeAgentId: true } : {}),
       params: tool.params
     });
   });
@@ -191,7 +188,9 @@ export const getExecuteTool = ({
   requestOrigin,
   timezone,
   retainDatasetCite,
-  query
+  params: agentParams,
+  query,
+  stream
 }: ToolDispatchContext) => {
   /**
    * 执行单次工具调用，并补齐节点响应的 id、运行时间和计费信息。
@@ -201,45 +200,30 @@ export const getExecuteTool = ({
 
     const {
       response,
-      assistantMessages,
       usages = [],
       interactive,
-      stop = false,
       nodeResponse,
       nodeSummary,
       errorMessage,
-      content
-    } = await (async (): Promise<{
-      response: string;
-      assistantMessages?: DispatchSubAppResponse['assistantMessages'];
-      usages?: ChatNodeUsageType[];
-      interactive?: DispatchSubAppResponse['interactive'];
-      stop?: boolean;
-      errorMessage?: string;
-      nodeResponse?: DispatchSubAppResponse['nodeResponse'];
-      nodeSummary?: DispatchSubAppResponse['nodeSummary'];
-      content?: ChatCompletionToolMessageContentPart[];
-    }> => {
+      content,
+      subAgentRef,
+      formatModelResponse,
+      moderationText,
+      settleAfterModeration
+    } = await (async (): Promise<DispatchSubAppResponse> => {
       try {
         // User Sub App
         const tool = getSubApp(toolId);
         if (!tool) {
           const response = `Can't find the tool ${toolId}`;
-          return {
-            response,
-            errorMessage: response,
-            usages: []
-          };
+          return { response, errorMessage: response, usages: [] };
         }
 
         // Get params
         const toolCallParams = parseJsonArgs(args);
         if (args && !toolCallParams) {
           const response = 'Params is not object';
-          return {
-            response,
-            errorMessage: response
-          };
+          return { response, errorMessage: response };
         }
         const requestParams = mergeToolRuntimeParams({
           agentGeneratedKeys: tool.agentGeneratedInputKeys ?? [],
@@ -247,167 +231,98 @@ export const getExecuteTool = ({
           aiParams: toolCallParams ?? {}
         });
 
+        const sharedSubAppProps = {
+          lang,
+          requestOrigin,
+          timezone,
+          externalProvider,
+          chatId,
+          responseChatItemId,
+          usageId,
+          uid,
+          runningAppInfo,
+          runningUserInfo,
+          retainDatasetCite,
+          nodeResponseParentId: callId,
+          query
+        };
+
         if (tool.type === 'tool') {
           // Agent 统一输出，工具在禁流的派生作用域内运行，不能绕过外层发送事件。
           const toolContext = getWorkflowContext().getChildContext({
             workflowStreamResponse: undefined
           });
-          const { response, usages, nodeResponse, nodeSummary, errorMessage, content } =
-            await runWithContext(toolContext, () =>
-              dispatchTool({
-                tool: {
-                  name: tool.name,
-                  avatar: tool.avatar,
-                  version: tool.version,
-                  toolConfig: tool.toolConfig
-                },
-                params: requestParams,
-                fixedInputBindings: tool.params,
-                runningUserInfo,
-                runningAppInfo,
-                chatId,
-                usageId,
-                uid,
-                runtimeNodesMap
-              })
-            );
+          return await runWithContext(toolContext, () =>
+            dispatchTool({
+              tool: {
+                name: tool.name,
+                avatar: tool.avatar,
+                version: tool.version,
+                toolConfig: tool.toolConfig
+              },
+              params: requestParams,
+              fixedInputBindings: tool.params,
+              runningUserInfo,
+              runningAppInfo,
+              chatId,
+              usageId,
+              uid,
+              runtimeNodesMap
+            })
+          );
+        }
 
-          return {
-            response,
-            usages,
-            nodeResponse,
-            nodeSummary,
-            errorMessage,
-            content
-          };
-        } else if (tool.type === 'workflow') {
-          const { userChatInput, ...params } = filterAgentWorkflowRuntimeParams(requestParams, {
+        if (tool.type === 'workflow') {
+          const { userChatInput, ...rawParams } = filterAgentWorkflowRuntimeParams(requestParams, {
             omitHistory: true
           });
+          // 仅消费编译阶段由系统注入的 resumeAgentId 控制参数，保留普通工作流或已有同名业务变量的 ChatAgent 原入参。
+          let resumeAgentId: string | undefined;
+          if (tool.supportsResumeAgentId) {
+            const rawResumeAgentId = rawParams[RESUME_AGENT_ID_PARAM_KEY];
+            delete rawParams[RESUME_AGENT_ID_PARAM_KEY];
+            if (typeof rawResumeAgentId === 'string' && rawResumeAgentId.trim()) {
+              resumeAgentId = rawResumeAgentId.trim();
+            }
+          }
 
-          const {
-            response,
-            assistantMessages,
-            usages,
-            interactive,
-            nodeResponse,
-            nodeSummary,
-            errorMessage
-          } = await dispatchApp({
+          return await dispatchSubAgentTool({
+            ...sharedSubAppProps,
+            callId,
+            stream: Boolean(stream && agentParams?.isResponseAnswerText !== false),
             app: {
               name: tool.name,
               avatar: tool.avatar,
               id: tool.id,
               version: tool.version
             },
-            userChatInput: userChatInput,
-            customAppVariables: params,
-            lang,
-            requestOrigin,
-            timezone,
-            externalProvider,
-            chatId,
-            responseChatItemId,
-            usageId,
-            uid,
-            runningAppInfo,
-            runningUserInfo,
-            retainDatasetCite,
-            nodeResponseParentId: callId,
-            query
+            userChatInput,
+            ...(resumeAgentId ? { resumeAgentId } : {}),
+            customAppVariables: rawParams
           });
+        }
 
-          return {
-            response,
-            assistantMessages,
-            usages,
-            interactive,
-            nodeResponse,
-            nodeSummary,
-            errorMessage
-          };
-        } else if (tool.type === 'toolWorkflow' || tool.type === 'commercialTool') {
-          const { id, systemToolId } = await (async () => {
-            if (tool.type === 'toolWorkflow') {
-              return {
-                id: tool.id,
-                systemToolId: undefined
-              };
-            }
+        if (tool.type === 'toolWorkflow' || tool.type === 'commercialTool') {
+          const systemToolId = tool.type === 'commercialTool' ? `commercial-${tool.id}` : undefined;
 
-            const systemToolRepo = SystemToolRepo.getInstance();
-            const systemToolId = `commercial-${tool.id}`;
-            const trueId = (
-              await systemToolRepo.getSystemToolDetail({
-                pluginId: systemToolId,
-                version: tool.version || undefined
-              })
-            ).associatedPluginId;
-
-            if (!trueId) {
-              throw new Error('No associated plugin found');
-            }
-            return {
-              id: trueId,
-              systemToolId
-            };
-          })();
-          const customAppVariables = filterAgentWorkflowRuntimeParams(requestParams);
-          const {
-            response,
-            assistantMessages,
-            usages,
-            interactive,
-            nodeResponse,
-            nodeSummary,
-            errorMessage
-          } = await dispatchPlugin({
+          return await dispatchPlugin({
+            ...sharedSubAppProps,
             app: {
               name: tool.name,
               avatar: tool.avatar,
-              id,
+              id: tool.id || toolId,
               version: tool.version,
               ...(systemToolId ? { systemToolId } : {})
             },
-            userChatInput: '',
-            customAppVariables,
-            lang,
-            requestOrigin,
-            timezone,
-            externalProvider,
-            chatId,
-            responseChatItemId,
-            usageId,
-            uid,
-            runningAppInfo,
-            runningUserInfo,
-            retainDatasetCite,
-            nodeResponseParentId: callId,
-            query
+            customAppVariables: filterAgentWorkflowRuntimeParams(requestParams)
           });
-
-          return {
-            response,
-            assistantMessages,
-            usages,
-            interactive,
-            nodeResponse,
-            nodeSummary,
-            errorMessage
-          };
-        } else {
-          const response = 'Invalid tool type';
-          return {
-            response,
-            errorMessage: response
-          };
         }
+
+        const response = 'Invalid tool type';
+        return { response, errorMessage: response };
       } catch (error) {
         const response = `Tool error: ${getErrText(error)}`;
-        return {
-          response,
-          errorMessage: response
-        };
+        return { response, errorMessage: response };
       }
     })();
 
@@ -436,13 +351,16 @@ export const getExecuteTool = ({
 
     return {
       response,
-      assistantMessages,
       usages,
       interactive,
-      stop,
+      stop: false,
       nodeSummary,
       ...(errorMessage ? { errorMessage } : {}),
       ...(content?.length ? { content } : {}),
+      ...(subAgentRef ? { subAgentRef } : {}),
+      ...(formatModelResponse ? { formatModelResponse } : {}),
+      ...(moderationText !== undefined ? { moderationText } : {}),
+      ...(settleAfterModeration ? { settleAfterModeration } : {}),
       nodeResponse: formatNodeResponse
     };
   };

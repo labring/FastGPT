@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import type { OpenApiDomainDTO } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { type AuthModeType, type AuthResponseType } from '../type';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { parseHeaderCert } from './common';
@@ -25,7 +25,7 @@ export async function authOpenApiKeyCrud({
 }): Promise<
   AuthResponseType & {
     openapi: OpenApiDomainDTO;
-    app?: AppSchemaType;
+    app?: AppEntityType;
   }
 > {
   const result = await parseHeaderCert({ req: props.req, authToken: true });
@@ -43,7 +43,7 @@ export async function authOpenApiKeyCrud({
     }
 
     const scope = resolveApiKeyScope(openapi);
-    let boundApp: AppSchemaType | undefined;
+    let boundApp: AppEntityType | undefined;
     if (scope.type === ApiKeyTypeEnum.app) {
       boundApp = (await authAppByTmbId({ tmbId, appId: scope.appId, per: ManagePermissionVal }))
         .app;

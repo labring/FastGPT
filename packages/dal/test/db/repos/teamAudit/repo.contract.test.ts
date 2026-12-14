@@ -23,7 +23,7 @@ import {
   AuditResourceTypeEnum,
   buildAppAuditResource,
   buildCollectionAuditResource,
-  type AuditResourceType,
+  type AuditListResourceType,
   type TeamAuditScope,
   type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
@@ -884,6 +884,11 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
           resources: [
             {
+              type: UNKNOWN_ENUM_VALUE,
+              id: appId,
+              name: 'Widget A'
+            },
+            {
               type: AuditResourceTypeEnum.collection,
               id: collectionId,
               datasetId,
@@ -1057,7 +1062,9 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(await repo.existsByTeamBefore({ teamId: teamA, cutoffDate: cutoff })).toBe(true);
         expect(await repo.existsByTeamBefore({ teamId: teamB, cutoffDate: cutoff })).toBe(false);
 
-        expectTypeOf<TeamAuditDTO['resources']>().toEqualTypeOf<AuditResourceType[] | undefined>();
+        expectTypeOf<TeamAuditDTO['resources']>().toEqualTypeOf<
+          AuditListResourceType[] | undefined
+        >();
         expectTypeOf<TeamAuditArchiveDTO['resources']>().toEqualTypeOf<
           Array<Record<string, unknown>> | null | undefined
         >();

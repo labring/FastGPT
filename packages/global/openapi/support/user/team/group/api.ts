@@ -1,6 +1,7 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
+import { GroupMemberRoleWriteSchema } from '../../../../../support/permission/memberGroup/type';
 import { PermissionSchema } from '../../../../../support/permission/controller';
 
 const GroupIdSchema = ObjectIdSchema.meta({
@@ -13,7 +14,7 @@ const TeamMemberIdSchema = ObjectIdSchema.meta({
   description: '团队成员 ID'
 });
 
-const GroupMemberRoleSchema = z.enum(GroupMemberRole).meta({
+const GroupMemberRoleSchema = GroupMemberRoleWriteSchema.meta({
   example: GroupMemberRole.member,
   description: '成员在群组中的角色'
 });

@@ -1,10 +1,8 @@
 import { Schema, type Types } from 'mongoose';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import {
-  TeamCollectionName,
-  TeamMemberCollectionName
-} from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import {
   OPEN_API_DEFAULT_MAX_USAGE_POINTS,
   OPEN_API_DEFAULT_NAME,
@@ -39,7 +37,7 @@ const OpenApiSchema = new Schema<OpenApiMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     tmbId: {

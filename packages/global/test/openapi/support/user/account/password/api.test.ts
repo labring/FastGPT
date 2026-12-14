@@ -1,7 +1,9 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   CreatePasswordVerificationBodySchema,
   PasswordAuthorizationBodySchema,
+  PasswordAuthorizationResponseSchema,
   SensitiveAccountVerificationBodySchema,
   UpdatePasswordBodySchema,
   UpdateRootPasswordBodySchema
@@ -109,5 +111,17 @@ describe('password API contracts', () => {
         passwordChangeSession: 'session'
       })
     ).toThrow();
+  });
+
+  it('degrades unknown authorization verification method to unknown on read', () => {
+    expect(
+      PasswordAuthorizationResponseSchema.parse({
+        status: 'verificationRequired',
+        method: 'passkey'
+      })
+    ).toEqual({
+      status: 'verificationRequired',
+      method: UNKNOWN_ENUM_VALUE
+    });
   });
 });

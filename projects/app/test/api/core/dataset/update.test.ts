@@ -24,7 +24,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
@@ -111,7 +111,7 @@ const createDatasetWithOwnerSnapshot = async ({
   const dataset = await injectRepo(DatasetRepoToken).create({
     data: { teamId: String(teamId), tmbId: String(tmbId), name, type }
   });
-  await mongoSessionRun((session) =>
+  await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
       resource: {
         _id: String(dataset._id),
@@ -120,7 +120,7 @@ const createDatasetWithOwnerSnapshot = async ({
       },
       resourceType: PerResourceTypeEnum.dataset,
       tmbId: String(dataset.tmbId),
-      session
+      tx
     })
   );
   return dataset;
@@ -138,7 +138,7 @@ const setDatasetCollaborators = async ({
   type: string;
   collaborators: { tmbId: string; permission: number }[];
 }) => {
-  await mongoSessionRun(async (session) => {
+  await runInTransaction(async (tx) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type, teamId },
       resourceTreeAdapter: datasetResourceTreePermissionAdapter,
@@ -147,10 +147,10 @@ const setDatasetCollaborators = async ({
         teamId,
         resourceId: datasetId,
         resourceType: PerResourceTypeEnum.dataset,
-        session
+        tx
       }),
       newCollaborators: collaborators,
-      session
+      tx
     });
   });
 };
@@ -955,54 +955,6 @@ describe('update dataset', () => {
 
     const unchanged = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
     expect(unchanged?.parentId ?? null).toBeNull();
-  });
-
-  it('cleans legacy SYSTEM_ROOT sentinel and reparents children when disabling syncAll', async () => {
-    const { owner } = await getFakeUsers(1);
-    const dataset = await injectRepo(DatasetRepoToken).create({
-      data: {
-        teamId: String(owner.teamId),
-        tmbId: String(owner.tmbId),
-        name: 'legacy-syncall-dataset',
-        type: DatasetTypeEnum.apiDataset,
-        syncAll: false,
-        apiDatasetServer: {
-          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
-        }
-      }
-    });
-    const sentinel = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      tmbId: String(owner.tmbId),
-      datasetId: dataset._id,
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
-    });
-    const child = await createCollectionDoc({
-      teamId: String(owner.teamId),
-      tmbId: String(owner.tmbId),
-      datasetId: dataset._id,
-      name: 'top-doc',
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-1',
-      apiFileParentId: 'SYSTEM_ROOT',
-      parentId: sentinel._id
-    });
-
-    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
-      auth: owner,
-      body: { id: String(dataset._id), syncAll: false }
-    });
-
-    expect(res.code).toBe(200);
-    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
-    await expect(
-      injectRepo(DatasetCollectionRepoToken).findById({ id: sentinel._id })
-    ).resolves.toBeNull();
-    const savedChild = await injectRepo(DatasetCollectionRepoToken).findById({ id: child._id });
-    expect(savedChild?.parentId).toBeNull();
-    expect(savedChild?.apiFileParentId).toBeUndefined();
   });
 });
 

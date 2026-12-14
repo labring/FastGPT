@@ -138,6 +138,17 @@ export type ResponseMode = 'envelope' | 'rawJson' | 'void' | 'text' | 'binary';
 
 export type ContextCarrier = 'query' | 'body' | 'multipartData' | null;
 
+export type LegacyScalarArrayFieldPath = {
+  /** 从响应根对象到目标对象的路径片段，`'*'` 表示遍历数组或映射值 */
+  parentPath: string[];
+  /** 原始数组字段名（当服务端返回标量数值时归一化为空数组） */
+  field: string;
+  /** 历史标量数值写入的目标字段名（例如 `legacyScore`） */
+  legacyField: string;
+  /** 当对象存在指定区分字段且目标字符串字段缺失/为空时，补齐为空字符串以兼容 v0.1.0 非空字符串契约 */
+  defaultEmptyStringFields?: Array<{ field: string; whenPresent: string }>;
+};
+
 export type OperationSpec = {
   id: string;
   httpMethod: HttpMethod;
@@ -152,4 +163,5 @@ export type OperationSpec = {
   bodyParams: string[];
   binaryBodyField?: string;
   retryable?: boolean;
+  legacyScalarArrayFields?: LegacyScalarArrayFieldPath[];
 };

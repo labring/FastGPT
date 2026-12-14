@@ -1,7 +1,6 @@
-import type { ClientSession } from '../../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getDataId } from '../../../tmpData/verification';
 import type {
   CaptchaVerificationPurpose,
@@ -15,14 +14,14 @@ import { CAPTCHA_MAX_ATTEMPTS } from '@fastgpt/global/support/user/account/captc
  */
 export const claimCaptchaAttempt = async (
   { challengeId, purpose }: { challengeId: string; purpose: CaptchaVerificationPurpose },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<VerificationMaterial<'puzzle'> | null> => {
   const record = await injectRepo(TmpDataRepoToken).incrementActiveAttempts({
     data: {
       dataId: getDataId({ type: 'puzzle', scene: purpose, key: challengeId }),
       maxAttempts: CAPTCHA_MAX_ATTEMPTS
     },
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
   // tmp_datas 的 data 为通用载荷，精确 dataId 已将材料收窄到当前旋转挑战。

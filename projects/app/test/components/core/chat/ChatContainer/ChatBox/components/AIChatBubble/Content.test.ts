@@ -1,6 +1,12 @@
 import React from 'react';
 import { describe, expect, it } from 'vitest';
-import { confirmedPreview, contentProps, setupContentTest, versionValue } from './contentTestUtils';
+import {
+  confirmedPreview,
+  contentProps,
+  setupContentTest,
+  versionValue,
+  withChatItemVisibility
+} from './contentTestUtils';
 import Content from '@/components/core/chat/ChatContainer/ChatBox/components/AIChatBubble/Content';
 
 describe('AI chat content', () => {
@@ -147,5 +153,90 @@ describe('AI chat content', () => {
     expect(view.container.querySelector('[data-process]')?.getAttribute('data-active')).toBe(
       'false'
     );
+  });
+
+  it('respects showRunningStatus and showSkillReferences without empty collapse groups or split reasoning', async () => {
+    const tool = {
+      id: 'sub-1',
+      toolName: 'SecretTool',
+      toolAvatar: '',
+      functionName: 'secret_tool',
+      params: '{"q":"secret"}',
+      response: 'done'
+    };
+
+    // 1. Tool-only + answer with showRunningStatus=false -> no empty "processed" collapse
+    await view.render(
+      withChatItemVisibility(
+        { showRunningStatus: false },
+        React.createElement(
+          Content,
+          contentProps({
+            chatValue: [{ tools: [tool] }, { tools: [tool], text: { content: 'Visible answer' } }]
+          })
+        )
+      )
+    );
+    expect(view.container.querySelector('[data-process]')).toBeNull();
+    expect(view.container.querySelector('[data-content="tool"]')).toBeNull();
+    expect(view.container.querySelector('[data-content="answer"]')?.textContent).toBe(
+      'Visible answer'
+    );
+
+    // 2. Mixed reasoning + hidden tools -> keeps active reasoning collapse without leaking tools
+    await view.render(
+      withChatItemVisibility(
+        { showRunningStatus: false },
+        React.createElement(
+          Content,
+          contentProps({
+            isChatting: true,
+            isLastChild: true,
+            chatValue: [
+              { reasoning: { content: 'Visible reasoning' }, tools: [tool] },
+              { tools: [{ ...tool, id: 'sub-2', response: undefined }] }
+            ]
+          })
+        )
+      )
+    );
+    const process = view.container.querySelector('[data-process]');
+    expect(process?.getAttribute('data-active')).toBe('true');
+    expect(process?.getAttribute('data-label')).toBe('chat:history_generating');
+    expect(view.container.querySelector('[data-content="reasoning"]')?.textContent).toBe(
+      'Visible reasoning'
+    );
+    expect(view.container.querySelector('[data-content="tool"]')).toBeNull();
+
+    // 3. Hidden skills between reasoning items -> single reasoning group, no empty block
+    await view.render(
+      withChatItemVisibility(
+        { showRunningStatus: true, showSkillReferences: false },
+        React.createElement(
+          Content,
+          contentProps({
+            chatValue: [
+              { reasoning: { content: 'First' } },
+              {
+                skills: [
+                  {
+                    id: 'sk-1',
+                    skillName: 'Skill A',
+                    skillAvatar: '',
+                    description: '',
+                    skillMdPath: '/skills/a/SKILL.md'
+                  }
+                ]
+              },
+              { reasoning: { content: 'Second' } },
+              { text: { content: 'Final answer' } }
+            ]
+          })
+        )
+      )
+    );
+    expect(view.container.querySelectorAll('[data-process]')).toHaveLength(1);
+    expect(view.container.querySelector('[data-content="skill"]')).toBeNull();
+    expect(view.container.querySelectorAll('[data-content="reasoning"]')).toHaveLength(2);
   });
 });

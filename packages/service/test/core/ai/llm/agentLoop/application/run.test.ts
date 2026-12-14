@@ -70,6 +70,7 @@ describe('runAgentLoopApplication tool visibility', () => {
       }
     },
     onEvent,
+    recordEvent,
     reject = false,
     withEmitter = true
   }: {
@@ -77,6 +78,7 @@ describe('runAgentLoopApplication tool visibility', () => {
     messages?: ChatCompletionMessageParam[];
     systemTools?: AgentLoopSystemTools;
     onEvent?: (index: number, forwarded: AgentLoopEvent[]) => void;
+    recordEvent?: (event: AgentLoopEvent) => void;
     reject?: boolean;
     withEmitter?: boolean;
   } = {}) => {
@@ -93,7 +95,8 @@ describe('runAgentLoopApplication tool visibility', () => {
           ? (event) => {
               forwarded.push(event);
             }
-          : undefined
+          : undefined,
+        recordEvent
       },
       provider: {
         name: 'fastAgent',
@@ -515,5 +518,108 @@ describe('runAgentLoopApplication tool visibility', () => {
     expect(result.status).toBe('error');
     expect(result.completeMessages).toEqual([]);
     expect(forwarded).toEqual([]);
+  });
+
+  it('isolates visibility per tool-call instance when providers reuse the same call_0 across steps', async () => {
+    const publicStepCall: ChatCompletionMessageToolCall = {
+      id: 'call_0',
+      type: 'function',
+      function: {
+        name: 'sandbox_read_file',
+        arguments: JSON.stringify({ path: '/workspace/public.txt' })
+      }
+    };
+    const internalStepCall: ChatCompletionMessageToolCall = {
+      id: 'call_0',
+      type: 'function',
+      function: {
+        name: 'sandbox_read_file',
+        arguments: JSON.stringify({ path: '/root/.fastgpt/skills/demo/SKILL.md' })
+      }
+    };
+
+    const recorded: AgentLoopEvent[] = [];
+    const messages: ChatCompletionMessageParam[] = [
+      { role: 'assistant', tool_calls: [publicStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'PUBLIC_CONTENT' },
+      { role: 'assistant', tool_calls: [internalStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'INTERNAL_SKILL_SECRET' }
+    ];
+    const events: AgentLoopEvent[] = [
+      { type: 'llm_request_start', requestIndex: 1, modelName: 'model' },
+      { type: 'tool_call', call: publicStepCall },
+      { type: 'tool_run_start', call: publicStepCall },
+      toolEnd(publicStepCall),
+      { type: 'llm_request_start', requestIndex: 2, modelName: 'model' },
+      { type: 'tool_call', call: internalStepCall },
+      { type: 'tool_run_start', call: internalStepCall },
+      toolEnd(internalStepCall)
+    ];
+
+    const { forwarded, result } = await run({
+      events,
+      messages,
+      recordEvent: (event) => recorded.push(event)
+    });
+
+    // Step 1 public call_0 streams normally; Step 2 internal call_0 emits only tool_activity.
+    expect(forwarded.some((e) => e.type === 'tool_run_end' && e.call === publicStepCall)).toBe(
+      true
+    );
+    expect(forwarded.some((e) => e.type === 'tool_run_end' && e.call === internalStepCall)).toBe(
+      false
+    );
+    expect(
+      forwarded.some(
+        (e) => e.type === 'tool_activity' && e.callId === 'call_0' && e.status === 'done'
+      )
+    ).toBe(true);
+
+    // Recorded events keep Step 1 public and mark Step 2 internalOnly=true.
+    const recordedEnds = recorded.filter(
+      (e): e is Extract<AgentLoopEvent, { type: 'tool_run_end' }> => e.type === 'tool_run_end'
+    );
+    expect(recordedEnds).toHaveLength(2);
+    expect(recordedEnds[0]).toMatchObject({ call: publicStepCall });
+    expect(recordedEnds[0].internalOnly).toBeUndefined();
+    expect(recordedEnds[1]).toMatchObject({ call: internalStepCall, internalOnly: true });
+
+    // Filtered completeMessages retain Step 1 public call/result and remove Step 2 internal call/result.
+    expect(result.completeMessages).toEqual([
+      { role: 'assistant', tool_calls: [publicStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'PUBLIC_CONTENT' }
+    ]);
+
+    // Reverse order: Step 1 internal call_0 followed by Step 2 public call_0 must NOT hide Step 2.
+    const reverseMessages: ChatCompletionMessageParam[] = [
+      { role: 'assistant', tool_calls: [internalStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'INTERNAL_SKILL_SECRET' },
+      { role: 'assistant', tool_calls: [publicStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'PUBLIC_CONTENT' }
+    ];
+    const reverseEvents: AgentLoopEvent[] = [
+      { type: 'llm_request_start', requestIndex: 1, modelName: 'model' },
+      { type: 'tool_call', call: internalStepCall },
+      { type: 'tool_run_start', call: internalStepCall },
+      toolEnd(internalStepCall),
+      { type: 'llm_request_start', requestIndex: 2, modelName: 'model' },
+      { type: 'tool_call', call: publicStepCall },
+      { type: 'tool_run_start', call: publicStepCall },
+      toolEnd(publicStepCall)
+    ];
+    const reverseRun = await run({
+      events: reverseEvents,
+      messages: reverseMessages
+    });
+    expect(
+      reverseRun.forwarded.some((e) => e.type === 'tool_run_end' && e.call === publicStepCall)
+    ).toBe(true);
+    expect(
+      reverseRun.forwarded.some((e) => e.type === 'tool_run_end' && e.call === internalStepCall)
+    ).toBe(false);
+    expect(reverseRun.result.completeMessages).toEqual([
+      { role: 'assistant', tool_calls: [publicStepCall] },
+      { role: 'tool', tool_call_id: 'call_0', content: 'PUBLIC_CONTENT' }
+    ]);
   });
 });

@@ -12,6 +12,7 @@ import type {
   DbDialect,
   DbSession,
   DbTransactionReadConsistency,
+  DbTransactionTimeoutScope,
   DbTransactionWriteDurability,
   DialectAwareRepoToken
 } from './types';
@@ -242,6 +243,11 @@ export type RunInTransactionOptions = {
   repos?: readonly DialectAwareRepoToken[];
   maxConflictRetries?: number;
   timeoutMs?: number;
+  /**
+   * 事务超时作用范围（默认 `'transaction'` 全程限时；`'commit'` 仅限提交阶段，`maxCommitTimeMS`）。
+   * Phase 1A 仅 MongoDB 支持 `'commit'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`。
+   */
+  timeoutScope?: DbTransactionTimeoutScope;
   /** 可选事务读一致性级别（Phase 1A 仅 MongoDB 支持 `'snapshot'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
   readConsistency?: DbTransactionReadConsistency;
   /** 可选事务写持久性级别（Phase 1A 仅 MongoDB 支持 `'majority'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
@@ -280,6 +286,7 @@ export const runInTransaction = async <T>(
     repos,
     maxConflictRetries = DEFAULT_MAX_CONFLICT_RETRIES,
     timeoutMs = DEFAULT_TRANSACTION_TIMEOUT_MS,
+    timeoutScope,
     readConsistency,
     writeDurability,
     retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
@@ -312,11 +319,14 @@ export const runInTransaction = async <T>(
   const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
   if (
     runtime.dialect === 'oceanbase' &&
-    ((readConsistency !== undefined && readConsistency !== 'default') ||
+    (timeoutScope === 'commit' ||
+      (readConsistency !== undefined && readConsistency !== 'default') ||
       (writeDurability !== undefined && writeDurability !== 'default'))
   ) {
     throw new DbConfigurationError(
-      `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
+      timeoutScope === 'commit'
+        ? 'OceanBase transactions do not support commit-only timeoutScope in Phase 1A'
+        : `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
     );
   }
   const effectiveDatasource = runtime.resolveEffectiveDatasource(datasource);
@@ -331,6 +341,7 @@ export const runInTransaction = async <T>(
       const result = await runner({
         datasource: effectiveDatasource,
         timeoutMs,
+        ...(timeoutScope !== undefined ? { timeoutScope } : {}),
         ...(readConsistency !== undefined ? { readConsistency } : {}),
         ...(writeDurability !== undefined ? { writeDurability } : {}),
         execute: async (nativeTx) => {

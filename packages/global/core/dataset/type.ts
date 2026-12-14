@@ -722,8 +722,17 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
 
+/** 聊天引用完整快照契约：保留正文与详情字段，同时兼容历史缺失 updateTime 与标量数值评分。 */
+export const SearchDataResponseFullQuoteItemSchema = SearchDataResponseItemSchema.extend({
+  updateTime: DatasetDataItemSchema.shape.updateTime.optional(),
+  score: SearchDataResponseQuoteScoreSchema
+}).meta({ description: '搜索数据响应项' });
+export type SearchDataResponseFullQuoteItemType = z.infer<
+  typeof SearchDataResponseFullQuoteItemSchema
+>;
+
 export const SearchDataResponseQuoteListItemSchema = z.union([
-  SearchDataResponseItemSchema,
+  SearchDataResponseFullQuoteItemSchema,
   SearchDataResponseQuoteItemSchema
 ]);
 export type SearchDataResponseQuoteListItemType = z.infer<

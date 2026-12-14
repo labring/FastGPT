@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type {
   AppVersionDTO,
@@ -8,7 +9,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { type AppResourcesType, type AppSchemaType } from '@fastgpt/global/core/app/type';
+import { type AppEntityType, type AppResourcesType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
@@ -23,15 +24,11 @@ import {
   FlowNodeTypeEnum,
   isInteractiveNodeType
 } from '@fastgpt/global/core/workflow/node/constant';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
-import { type ClientSession } from '../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  MongoTransactionConflictError
-} from '../../../common/mongo/sessionRun';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import { resolveStoredAppResources } from '../resource/utils';
-import { MongoApp } from '../schema';
 
 type VersionResourceSource = Partial<Pick<AppVersionDTO, 'resources' | 'resourceRefs'>>;
 export type AppVersionWorkflowInput = Pick<AppVersionDTO, '_id' | 'nodes' | 'edges'> &
@@ -235,20 +232,23 @@ const emptyVersionWorkflow = (): AppVersionWorkflow => {
   };
 };
 
-export type AppVersionLookupApp = AppSchemaType &
-  Partial<Pick<AppVersionSchemaType, 'edges' | 'chatConfig' | 'referenceSnapshots'>> & {
+export type AppVersionLookupApp = Partial<AppEntityType> & {
+  _id: string;
+} & Partial<Pick<AppVersionSchemaType, 'chatConfig' | 'referenceSnapshots'>> & {
     /** @deprecated 仅用于无正式 Version 历史应用的迁移窗口兼容。 */
-    modules?: AppVersionSchemaType['nodes'];
+    edges?: AppVersionSchemaType['edges'] | unknown[];
+    /** @deprecated 仅用于无正式 Version 历史应用的迁移窗口兼容。 */
+    modules?: AppVersionSchemaType['nodes'] | unknown[];
     /** @deprecated 仅用于无正式 Version 历史应用的迁移窗口兼容。 */
     resourceRefs?: unknown;
   };
 
 const loadApp = async (appId: string, app?: AppVersionLookupApp) =>
-  app ?? ((await MongoApp.findById(appId).lean()) as AppVersionLookupApp | null | undefined);
+  app ?? (await injectRepo(AppRepoToken).findById({ id: appId }));
 
 /** Version 不保存 App.type；调用方未提供 App 时只查询该字段供根节点归一化。 */
 const loadAppType = async (appId: string, app?: AppVersionLookupApp) =>
-  app?.type ?? (await MongoApp.findById(appId, 'type').lean())?.type;
+  app?.type ?? (await injectRepo(AppRepoToken).findTypeById({ id: appId })) ?? undefined;
 
 /**
  * 在非阻塞迁移窗口内读取无正式 Version 应用的旧工作流。
@@ -259,8 +259,8 @@ const normalizeLegacyAppWorkflow = (app?: AppVersionLookupApp | null): AppVersio
 
   const normalizedWorkflow = normalizeStoredVersionWorkflow(
     {
-      nodes: Array.isArray(app.modules) ? app.modules : [],
-      edges: Array.isArray(app.edges) ? app.edges : [],
+      nodes: Array.isArray(app.modules) ? (app.modules as StoreWorkflowInput['nodes']) : [],
+      edges: Array.isArray(app.edges) ? (app.edges as StoreWorkflowInput['edges']) : [],
       chatConfig: app.chatConfig,
       referenceSnapshots: app.referenceSnapshots
     },
@@ -314,8 +314,7 @@ export const getAppDraftWorkflow = async (appId: string, app?: AppVersionLookupA
 };
 
 /** 读取当前最新 Version，作为保存增量鉴权的 baseline。 */
-export const getAppDraftVersion = async (appId: string, session?: ClientSession) => {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
+export const getAppDraftVersion = async (appId: string, tx?: DbSession) => {
   return injectRepo(AppVersionRepoToken).findLatestByAppId({
     appId: String(appId),
     tx
@@ -331,17 +330,17 @@ export const updateAppPublishedVersion = async ({
   appId,
   nodes,
   resources,
-  session
+  tx
 }: {
   appId: string;
   nodes: AppVersionSchemaType['nodes'];
   resources: AppResourcesType;
-  session: ClientSession;
+  tx: DbSession;
 }) => {
-  const app = await MongoApp.findById(appId, 'publishedVersionId').session(session).lean();
+  const appRepo = injectRepo(AppRepoToken);
+  const app = await appRepo.findPublishedPointerById({ id: appId, tx });
   if (!app) throw AppErrEnum.unExist;
 
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const pointerVersionId =
     app.publishedVersionId && isValidEntityId(String(app.publishedVersionId))
@@ -367,7 +366,7 @@ export const updateAppPublishedVersion = async ({
     tx
   });
   if (!versionUpdated) {
-    throw new MongoTransactionConflictError(
+    throw new DbTransactionConflictError(
       new Error('Published app version changed during tool set update')
     );
   }
@@ -376,28 +375,16 @@ export const updateAppPublishedVersion = async ({
     app.publishedVersionId && isValidEntityId(String(app.publishedVersionId))
       ? app.publishedVersionId
       : undefined;
-  const appFilter = expectedPublishedVersionId
-    ? {
-        _id: appId,
-        publishedVersionId: expectedPublishedVersionId
-      }
-    : {
-        _id: appId,
-        $or: [{ publishedVersionId: null }, { publishedVersionId: { $exists: false } }]
-      };
   const shouldRepairPublishedVersion = !pointerVersionId;
-  const appUpdateResult = await MongoApp.updateOne(
-    appFilter,
-    {
-      $set: {
-        updateTime: new Date(),
-        ...(shouldRepairPublishedVersion ? { publishedVersionId: versionId } : {})
-      }
-    },
-    { session }
-  );
-  if (appUpdateResult.matchedCount !== 1) {
-    throw new MongoTransactionConflictError(
+  const pointerUpdated = await appRepo.repairOrTouchPublishedVersion({
+    appId,
+    expectedPublishedVersionId,
+    repairPublishedVersionId: shouldRepairPublishedVersion ? versionId : undefined,
+    updateTime: new Date(),
+    tx
+  });
+  if (!pointerUpdated) {
+    throw new DbTransactionConflictError(
       new Error('Published app version pointer changed during tool set update')
     );
   }
@@ -407,7 +394,7 @@ export const updateAppPublishedVersion = async ({
 
 /** 批量读取 App 当前正式 Version，供运行时入口复用同一份版本选择逻辑。 */
 export const getAppPublishedWorkflowMap = async (
-  apps: AppSchemaType[]
+  apps: AppEntityType[]
 ): Promise<Map<string, AppPublishedWorkflow>> => {
   if (apps.length === 0) return new Map<string, AppPublishedWorkflow>();
 
@@ -426,7 +413,7 @@ export const getAppPublishedWorkflowMap = async (
   }
 
   const isPointerVersionForApp = (
-    app: AppSchemaType,
+    app: AppEntityType,
     version?: AppVersionWorkflowDTO
   ): version is AppVersionWorkflowDTO =>
     !!version && normalizeEntityId(version.appId) === normalizeEntityId(String(app._id));

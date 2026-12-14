@@ -24,7 +24,8 @@ export const runTransactionalReadPair = async <TFirst, TSecond>({
     const second = await runSecond();
     return [first, second];
   }
-  return Promise.all([runFirst(), runSecond()]);
+  // 用 async 包装，确保后序 thunk 同步抛错时也被收口到 Promise.all，避免先发请求的拒绝无人接收产生 unhandledRejection
+  return Promise.all([(async () => runFirst())(), (async () => runSecond())()]);
 };
 
 /**

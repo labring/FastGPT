@@ -224,6 +224,7 @@ const ChatBox = ({
   const sourceTarget = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceTarget);
   const chatId = useContextSelector(WorkflowRuntimeContext, (v) => v.chatId);
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
+  const subAgentStreamStore = useContextSelector(ChatBoxContext, (v) => v.subAgentStreamStore);
   const chatAuthTarget = useChatAuthApiTarget({ sourceTarget, outLinkAuthData });
   const tmbId = useUserStore((state) => state.userInfo?.team?.tmbId);
   const draftIdentity = useMemo(
@@ -642,6 +643,7 @@ const ChatBox = ({
   useImperativeHandle(ChatBoxRef, () => ({
     restartChat() {
       abortRequest('leave');
+      subAgentStreamStore.reset();
 
       setChatRecords([]);
       setValue('chatStarted', false);

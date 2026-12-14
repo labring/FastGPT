@@ -3,7 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import path from 'path';
 
 import { readMongoImg } from '@fastgpt/service/common/file/image/controller';
-import { Types } from '@fastgpt/service/common/mongo';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { encodeS3ObjectKey } from '@fastgpt/service/common/s3/keySanitizer';
 import { getStorageDownloadUrlMode } from '@fastgpt/service/common/s3/config/constants';
@@ -22,7 +22,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const parsed = path.parse(joined);
     const keys = path.format({ dir: parsed.dir, name: parsed.name, ext: '' });
 
-    if (Types.ObjectId.isValid(keys)) {
+    if (isValidEntityId(keys)) {
       const { binary, mime } = await readMongoImg({ id: joined });
       res.setHeader('Content-Type', mime);
       for (const [name, value] of Object.entries(

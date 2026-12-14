@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import type { TmpDataDataMatch } from '@fastgpt/dal/db/repos/tmpData/repo.type';
-import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   VerificationTtlSeconds,
   type AccountVerificationPurpose,
@@ -30,13 +30,13 @@ export type VerificationDataIdParams = {
 
 type VerificationGetParams<T extends Type> = VerificationDataIdParamsByType<T> & {
   match?: VerificationConsumeMatch<T>;
-  session?: ClientSession;
+  tx?: DbSession;
 };
 
 type VerificationUpsertParams<T extends Type> = VerificationDataIdParamsByType<T> & {
   data: VerificationMaterial<T>;
   ttlPreset: VerificationTtlPreset;
-  session?: ClientSession;
+  tx?: DbSession;
 };
 
 type VerificationCreateParams<T extends Type> = VerificationUpsertParams<T>;
@@ -45,7 +45,7 @@ type VerificationUpdateParams<T extends Type> = VerificationUpsertParams<T>;
 
 type VerificationDeleteParams<T extends Type> = VerificationDataIdParamsByType<T> & {
   match?: VerificationConsumeMatch<T>;
-  session?: ClientSession;
+  tx?: DbSession;
 };
 
 export type VerificationConsumeParams<T extends Type> = {
@@ -57,7 +57,7 @@ export type VerificationConsumeParams<T extends Type> = {
 
 export type VerificationConsumeContext<T extends Type> = {
   material: VerificationMaterial<T>;
-  session: ClientSession;
+  tx: DbSession;
 };
 
 /** 与 params 逐位绑定的材料元组类型，消费回调无需靠下标断言恢复元素类型。 */
@@ -67,7 +67,7 @@ export type VerificationConsumeManyMaterialsFor<Types extends readonly Type[]> =
 
 export type VerificationConsumeManyContextFor<Types extends readonly Type[]> = {
   materials: VerificationConsumeManyMaterialsFor<Types>;
-  session: ClientSession;
+  tx: DbSession;
 };
 
 export class VerificationMaterialError extends Error {
@@ -118,12 +118,12 @@ const toTmpDataMatch = (match?: VerificationConsumeMatch): TmpDataDataMatch | un
 
 const findActiveRecord = async <T extends Type>(
   params: VerificationConsumeParams<T>,
-  session?: ClientSession
+  tx?: DbSession
 ) =>
   injectRepo(TmpDataRepoToken).findActiveByDataId({
     dataId: getDataId(params),
     match: toTmpDataMatch(params.match),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
 /** 事务内批量读取时用到的最小记录视图，只保留校验材料归属需要的字段。 */
@@ -172,35 +172,38 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
   params: { [K in keyof Types]: VerificationConsumeParams<Types[K]> },
   handler: (context: VerificationConsumeManyContextFor<Types>) => Promise<R>
 ): Promise<R> =>
-  mongoSessionRun(async (session) => {
-    // MongoDB 不允许在同一事务 session 上并行执行操作，按材料顺序串行读取。
-    const records: (VerificationRecord | null)[] = [];
-    for (const item of params) {
-      records.push(await findActiveRecord(item, session));
-    }
+  runInTransaction(
+    async (tx) => {
+      // MongoDB 不允许在同一事务会话上并行执行操作，按材料顺序串行读取。
+      const records: (VerificationRecord | null)[] = [];
+      for (const item of params) {
+        records.push(await findActiveRecord(item, tx));
+      }
 
-    const materials = toMaterialTupleFor(params, records);
+      const materials = toMaterialTupleFor(params, records);
 
-    const result = await handler({
-      materials,
-      session
-    });
-
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const tmpDataRepo = injectRepo(TmpDataRepoToken);
-    for (const item of params) {
-      const deletedCount = await tmpDataRepo.deleteActiveByDataId({
-        dataId: getDataId(item),
-        match: toTmpDataMatch(item.match),
+      const result = await handler({
+        materials,
         tx
       });
-      if (deletedCount !== 1) {
-        throw new VerificationMaterialError();
-      }
-    }
 
-    return result;
-  });
+      const tmpDataRepo = injectRepo(TmpDataRepoToken);
+      for (const item of params) {
+        const deletedCount = await tmpDataRepo.deleteActiveByDataId({
+          dataId: getDataId(item),
+          match: toTmpDataMatch(item.match),
+          tx
+        });
+        if (deletedCount !== 1) {
+          throw new VerificationMaterialError();
+        }
+      }
+
+      return result;
+    },
+    // 回调可能操作 User/Team 等外域仓储，固定为 Mongo 事务。
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 
 /**
  * 身份验证材料的临时存取包装。
@@ -220,7 +223,7 @@ export const verification = {
         data: params.data,
         ttlMs: getTtlMs(params.ttlPreset)
       },
-      tx: bridgeClientSessionToDbSession(params.session, 'main')
+      tx: params.tx
     });
   },
 
@@ -232,7 +235,7 @@ export const verification = {
         data: params.data,
         ttlMs: getTtlMs(params.ttlPreset)
       },
-      tx: bridgeClientSessionToDbSession(params.session, 'main')
+      tx: params.tx
     });
   },
 
@@ -244,7 +247,7 @@ export const verification = {
         data: params.data,
         ttlMs: getTtlMs(params.ttlPreset)
       },
-      tx: bridgeClientSessionToDbSession(params.session, 'main')
+      tx: params.tx
     });
   },
 
@@ -252,12 +255,12 @@ export const verification = {
   deleteIfMatch: async <T extends Type>(
     params: VerificationDeleteParams<T>
   ): Promise<{ deletedCount: number }> => {
-    const { session, ...filterParams } = params;
+    const { tx, ...filterParams } = params;
 
     const deletedCount = await injectRepo(TmpDataRepoToken).deleteActiveByDataId({
       dataId: getDataId(filterParams),
       match: toTmpDataMatch(filterParams.match),
-      tx: bridgeClientSessionToDbSession(session, 'main')
+      tx
     });
 
     return { deletedCount };
@@ -267,16 +270,16 @@ export const verification = {
   get: async <T extends Type>(
     params: VerificationGetParams<T>
   ): Promise<VerificationMaterial<T> | null> => {
-    const { session, ...filterParams } = params;
-    const result = await findActiveRecord(filterParams, session);
+    const { tx, ...filterParams } = params;
+    const result = await findActiveRecord(filterParams, tx);
 
     return result ? (result.data as VerificationMaterial<T>) : null;
   },
 
   /** 判断材料是否仍在有效期内，用于区分未完成状态和已过期状态。 */
   hasActive: async <T extends Type>(params: VerificationGetParams<T>): Promise<boolean> => {
-    const { session, ...filterParams } = params;
-    const result = await findActiveRecord(filterParams, session);
+    const { tx, ...filterParams } = params;
+    const result = await findActiveRecord(filterParams, tx);
 
     return Boolean(result);
   },
@@ -301,10 +304,10 @@ export const verification = {
     handler: (context: VerificationConsumeContext<T>) => Promise<R>
   ): Promise<R> => {
     // 显式声明单元素元组，保证 materials[0] 的类型与 params 绑定，无需断言。
-    return consumeManyInTransaction<[T], R>([params], async ({ materials, session }) =>
+    return consumeManyInTransaction<[T], R>([params], async (ctx) =>
       handler({
-        material: materials[0],
-        session
+        material: ctx.materials[0],
+        tx: ctx.tx
       })
     );
   },

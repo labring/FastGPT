@@ -1,4 +1,15 @@
 import { GET, POST } from '@/web/admin/common/request';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
+import {
+  ModelDeprecationInformChannelReadSchema,
+  ModelDeprecationInformFailureStatusReadSchema,
+  ModelDeprecationInformRunKindReadSchema,
+  ModelDeprecationInformRunStatusReadSchema
+} from '@fastgpt/global/support/user/inform/modelDeprecation';
 import type {
   CreateModelDeprecationInformBodyType,
   CreateModelDeprecationInformResponseType,
@@ -6,6 +17,9 @@ import type {
   ListModelDeprecationInformResponseType,
   ListModelDeprecationInformFailuresBodyType,
   ListModelDeprecationInformFailuresResponseType,
+  ModelDeprecationInformFailureType,
+  ModelDeprecationInformHistoryItemType,
+  ModelDeprecationInformHistoryRunType,
   ModelDeprecationInformRunBodyType,
   RetryModelDeprecationInformRunResponseType,
   ModelDeprecationInformRunResponseType,
@@ -29,19 +43,64 @@ export const postCreateModelDeprecationInform = (data: CreateModelDeprecationInf
     data
   });
 
-export const postListModelDeprecationInforms = (data: ListModelDeprecationInformQueryType) =>
-  POST<ListModelDeprecationInformResponseType>({
+const normalizeModelDeprecationInformRun = (
+  run: ModelDeprecationInformHistoryRunType
+): ModelDeprecationInformHistoryRunType => {
+  const normalizedRun = assertResponseObject(run, 'model deprecation inform run');
+  return {
+    ...normalizedRun,
+    kind: ModelDeprecationInformRunKindReadSchema.parse(normalizedRun.kind),
+    status: ModelDeprecationInformRunStatusReadSchema.parse(normalizedRun.status),
+    ...(normalizedRun.channels !== undefined
+      ? {
+          channels: normalizeArrayResponse(normalizedRun.channels, (channel) =>
+            ModelDeprecationInformChannelReadSchema.parse(channel)
+          )
+        }
+      : {})
+  };
+};
+
+const normalizeModelDeprecationInformHistoryItem = (
+  item: ModelDeprecationInformHistoryItemType
+): ModelDeprecationInformHistoryItemType => {
+  const normalizedItem = assertResponseObject(item, 'model deprecation inform item');
+  return {
+    ...normalizedItem,
+    runs: normalizeArrayResponse(normalizedItem.runs, normalizeModelDeprecationInformRun)
+  };
+};
+
+const normalizeModelDeprecationFailureItem = (
+  item: ModelDeprecationInformFailureType
+): ModelDeprecationInformFailureType => {
+  const normalizedItem = assertResponseObject(item, 'model deprecation inform failure');
+  return {
+    ...normalizedItem,
+    channel: ModelDeprecationInformChannelReadSchema.parse(normalizedItem.channel),
+    status: ModelDeprecationInformFailureStatusReadSchema.parse(normalizedItem.status)
+  };
+};
+
+export const postListModelDeprecationInforms = async (
+  data: ListModelDeprecationInformQueryType
+): Promise<ListModelDeprecationInformResponseType> => {
+  const response = await POST<ListModelDeprecationInformResponseType>({
     url: '/proApi/admin/system/inform/modelDeprecation/list',
     data
   });
+  return normalizeListResponse(response, normalizeModelDeprecationInformHistoryItem);
+};
 
-export const postListModelDeprecationFailures = (
+export const postListModelDeprecationFailures = async (
   data: ListModelDeprecationInformFailuresBodyType
-) =>
-  POST<ListModelDeprecationInformFailuresResponseType>({
+): Promise<ListModelDeprecationInformFailuresResponseType> => {
+  const response = await POST<ListModelDeprecationInformFailuresResponseType>({
     url: '/proApi/admin/system/inform/modelDeprecation/failures',
     data
   });
+  return normalizeListResponse(response, normalizeModelDeprecationFailureItem);
+};
 
 export const postRetryModelDeprecationInformRun = (data: ModelDeprecationInformRunBodyType) =>
   POST<RetryModelDeprecationInformRunResponseType>({

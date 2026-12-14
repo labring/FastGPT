@@ -117,6 +117,14 @@ describe('adminAudit presenter & event lists', () => {
     }
   });
 
+  it.each([
+    AdminAuditEventEnum.ADMIN_START_SYSTEM_MIGRATION,
+    AdminAuditEventEnum.ADMIN_RETRY_SYSTEM_MIGRATION
+  ])('shows the migration ID for %s', (event) => {
+    const migrationId = '20261213_reconcile_dataset_storage';
+    expect(formatAdminAuditSummary({ event, metadata: { migrationId }, t })).toBe(migrationId);
+  });
+
   it('formats structured summaries for switch team, system config, user updates, plans, and informs', () => {
     expect(
       formatAdminAuditSummary({

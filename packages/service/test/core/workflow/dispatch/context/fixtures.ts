@@ -1,9 +1,14 @@
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
+  createWorkflowRuntimeControl,
   getWorkflowFileContext,
   getWorkflowContext,
-  runWithContext
+  isInsideToolCall,
+  pushWorkflowCallFrame,
+  runWithContext,
+  type WorkflowCallFrame,
+  type WorkflowRuntimeControl
 } from '@fastgpt/service/core/workflow/dispatch/context';
 import type { WorkflowVariableStateLike } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
@@ -12,32 +17,77 @@ import {
   type WorkflowNodeResponseOutputLike
 } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
-import type { WorkflowRuntimeControl } from '@fastgpt/service/core/workflow/dispatch/context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 
-type TestWorkflowContextProps = Partial<WorkflowRuntimeControl> & {
+type TestRuntimeControlInput = Partial<WorkflowRuntimeControl> & {
+  maxRunTimes?: number;
+  workflowDispatchDeep?: number;
+  isToolCall?: boolean;
+};
+
+type TestWorkflowContextProps = TestRuntimeControlInput & {
   checkIsStopping?: () => boolean;
   stopSignal?: AbortSignal;
   workflowStreamResponse?: WorkflowResponseType;
   memoryContext?: WorkflowMemoryContext;
   checkpointContext?: WorkflowCheckpointContext;
-  runtimeControl?: Partial<WorkflowRuntimeControl>;
+  runtimeControl?: TestRuntimeControlInput;
   variableContext?: WorkflowVariableStateLike;
   nodeResponseSink?: WorkflowNodeResponseContext | WorkflowNodeResponseOutputLike;
 };
 
-/** 测试入口统一准备运行控制；节点夹具中的旧字段只在此处转换，不传给生产节点。 */
+/** 统一把测试夹具的旧快捷字段（workflowDispatchDeep/isToolCall/maxRunTimes）映射为 callStack + budget。 */
+const resolveTestRuntimeControl = ({
+  base,
+  overrides = {},
+  pushContainerFrame = false
+}: {
+  base: WorkflowRuntimeControl;
+  overrides?: TestRuntimeControlInput;
+  pushContainerFrame?: boolean;
+}): WorkflowRuntimeControl => {
+  const { maxRunTimes, workflowDispatchDeep, isToolCall, callStack, budget, ...rest } = overrides;
+  let nextCallStack: WorkflowCallFrame[] = callStack
+    ? [...callStack]
+    : workflowDispatchDeep !== undefined
+      ? [
+          { kind: 'root' },
+          ...Array.from({ length: Math.max(0, workflowDispatchDeep) }, () => ({
+            kind: 'container' as const
+          }))
+        ]
+      : pushContainerFrame
+        ? [...pushWorkflowCallFrame(base, { kind: 'container' })]
+        : [...base.callStack];
+
+  if (isToolCall === true && !isInsideToolCall({ ...base, callStack: nextCallStack })) {
+    nextCallStack = [...nextCallStack, { kind: 'tool' }];
+  } else if (isToolCall === false) {
+    nextCallStack = nextCallStack.filter((frame) => frame.kind !== 'tool');
+    if (nextCallStack.length === 0) nextCallStack = [{ kind: 'root' }];
+  }
+
+  return {
+    ...base,
+    ...rest,
+    callStack: nextCallStack,
+    budget: budget ?? (maxRunTimes !== undefined ? { remainingSteps: maxRunTimes } : base.budget)
+  };
+};
+
+/** 测试入口统一准备运行控制；节点夹具中的旧快捷字段只在此处映射为 callStack + budget，不传给生产节点。 */
 export const createTestRuntimeControl = (
-  overrides: Partial<WorkflowRuntimeControl> = {}
-): WorkflowRuntimeControl => ({
-  mode: 'test',
-  maxRunTimes: 1000,
-  workflowDispatchDeep: 0,
-  isToolCall: false,
-  ...overrides
-});
+  overrides: TestRuntimeControlInput = {}
+): WorkflowRuntimeControl =>
+  resolveTestRuntimeControl({
+    base: createWorkflowRuntimeControl({
+      mode: overrides.mode ?? 'test',
+      maxRunTimes: overrides.maxRunTimes ?? 1000
+    }),
+    overrides
+  });
 
 /** 只在测试构建处适配 publish-only 输出；生产节点必须持有完整响应 Context。 */
 export const createTestNodeResponseContext = (
@@ -147,9 +197,10 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
     ...nodeProps
   } = props;
   // 根测试运行从其历史建立基线；已有作用域时继承，显式注入的子记忆始终优先。
+  const hasParentScope = Boolean(getWorkflowFileContext());
   const initialMemoryContext =
     memoryContext ??
-    (getWorkflowFileContext()
+    (hasParentScope
       ? undefined
       : WorkflowMemoryContext.fromWorkflow(
           nodeProps as Parameters<typeof WorkflowMemoryContext.fromWorkflow>[0]
@@ -169,14 +220,18 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
       ...('checkIsStopping' in props && checkIsStopping ? { checkIsStopping } : {}),
       ...('stopSignal' in props ? { stopSignal } : {}),
       ...('workflowStreamResponse' in props ? { workflowStreamResponse } : {}),
-      runtimeControl: {
-        ...(mode !== undefined ? { mode } : {}),
-        ...(maxRunTimes !== undefined ? { maxRunTimes } : {}),
-        ...(workflowDispatchDeep !== undefined ? { workflowDispatchDeep } : {}),
-        ...(isToolCall !== undefined ? { isToolCall } : {}),
-        ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {}),
-        ...runtimeControl
-      },
+      runtimeControl: resolveTestRuntimeControl({
+        base: parentContext.runtimeControl,
+        overrides: {
+          ...(mode !== undefined ? { mode } : {}),
+          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {}),
+          ...(maxRunTimes !== undefined ? { maxRunTimes } : {}),
+          ...(workflowDispatchDeep !== undefined ? { workflowDispatchDeep } : {}),
+          ...(isToolCall !== undefined ? { isToolCall } : {}),
+          ...runtimeControl
+        },
+        pushContainerFrame: newWorkflow && hasParentScope
+      }),
       ...(variableContext ? { variableContext } : {}),
       ...(initialMemoryContext ? { memoryContext: initialMemoryContext } : {}),
       ...('checkpointContext' in props ? { checkpointContext } : {}),

@@ -5,6 +5,8 @@
  * 或在业务仓储中重复手写物理集合字符串。
  */
 export const DAL_MONGO_COLLECTION_NAMES = {
+  appVersions: 'app_versions',
+  apps: 'apps',
   datasets: 'datasets',
   datasetCollections: 'dataset_collections',
   datasetDatas: 'dataset_datas',

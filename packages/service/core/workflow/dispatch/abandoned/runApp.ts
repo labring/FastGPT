@@ -40,7 +40,6 @@ export const dispatchAppRequest = async (props: Props): Promise<Response> => {
       runChildAppWorkflow({
         ...props,
         appId: app.id,
-        resourceType: 'agent',
         userChatInput,
         history,
         userInputFiles: chatValue2RuntimePrompt(query).files,

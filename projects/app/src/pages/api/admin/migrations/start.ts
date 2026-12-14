@@ -1,4 +1,6 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { auditMigrationRequest } from '@/migration/audit';
 import { respondSystemMigrationDependencyError } from '@/migration/error';
 import {
   StartSystemMigrationBodySchema,
@@ -15,7 +17,7 @@ async function handler(
   req: ApiRequestProps<StartSystemMigrationBody>,
   res: ApiResponseType
 ): Promise<void> {
-  await authSystemAdmin({ req });
+  const actor = await authSystemAdmin({ req });
   const { migrationId } = parseApiInput({
     req,
     bodySchema: StartSystemMigrationBodySchema
@@ -29,6 +31,11 @@ async function handler(
   }
   // waiting 不保留后台扫描器；入队成功后立即唤醒本节点 runner。
   wakeSystemMigrationRunner();
+  await auditMigrationRequest({
+    actor,
+    migrationId,
+    event: AdminAuditEventEnum.ADMIN_START_SYSTEM_MIGRATION
+  });
 }
 
 export default NextAPI(handler);

@@ -594,6 +594,39 @@ describe('instance config update API', () => {
     }
   );
 
+  it.each([
+    {
+      name: 'auth.loginProviders.sms.register',
+      domain: 'auth' as const,
+      overrides: { loginProviders: { sms: { register: { zh: 'LEGACY_REG' } } } }
+    },
+    {
+      name: 'performance.dataset.parseMaxProcess',
+      domain: 'performance' as const,
+      overrides: { dataset: { parseMaxProcess: 3 } }
+    }
+  ])(
+    'rejects read-only deprecated $name in multi-domain batch before avatar copy or DB write',
+    async ({ domain, overrides }) => {
+      await expect(
+        callUpdate({
+          body: {
+            items: [
+              { domain, expectedRevision: 0, overrides },
+              {
+                domain: 'site',
+                expectedRevision: 0,
+                overrides: { favicon: '/api/system/img/avatar/team/new.png' }
+              }
+            ]
+          }
+        } as any)
+      ).rejects.toBeInstanceOf(ApiRequestInputParseError);
+      expect(mocks.copyForSiteReference).not.toHaveBeenCalled();
+      expect(await countSystemInstanceConfigDocs({})).toBe(0);
+    }
+  );
+
   it('copies a newly uploaded auth.sso.icon and triggers avatar lifecycle sync', async () => {
     const uploadedIcon = '/api/system/img/avatar/team/sso-uploaded.png';
     const copiedIcon = '/api/system/img/avatar/site/file/sso-copied.png';

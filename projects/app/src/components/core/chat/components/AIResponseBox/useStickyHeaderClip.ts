@@ -21,7 +21,7 @@ export const useStickyHeaderClip = (itemRef: RefObject<HTMLElement>) => {
     const content = contentRef.current;
     const item = itemRef.current;
     const header = item?.firstElementChild;
-    if (!content || !item || !header) return;
+    if (!content || !item || !header || item.closest('[data-no-sticky-clip]')) return;
 
     const syncClipSize = () => {
       const stickyTop = Number.parseFloat(getComputedStyle(header).top) || 0;

@@ -16,7 +16,6 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { createWorkflowCheckpointContext } from '../../../workflow/checkpoint/context';
-import { reconcilePendingInteractiveCards } from '../../../chat/interactiveCard';
 import {
   ChatWorkflowSseResponseSchema,
   type ChatWorkflowSseResponseType
@@ -108,8 +107,7 @@ export async function runSkillDebugChat({
       messages = [],
       modelId,
       systemPrompt = '',
-      interruptId,
-      interruptAction
+      interruptId
     } = body;
     skillId = parsedSkillId;
     const chatSource = {
@@ -191,8 +189,7 @@ export async function runSkillDebugChat({
       source: ChatSourceEnum.test,
       userContent: workflowUserQuestion,
       responseChatItemId: responseChatItemIdFromBody,
-      interruptId,
-      interruptAction
+      interruptId
     });
     const runningChatId = preparedRound.chatId;
     const finalResponseChatItemId = preparedRound.responseChatItemId;
@@ -241,12 +238,6 @@ export async function runSkillDebugChat({
           }
         : undefined
     );
-    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: newHistories,
-      hasMoreNext: false,
-      activeCheckpoint: preparedRound.activeCheckpoint ?? null
-    });
 
     const {
       flatNodeResponses,
@@ -288,7 +279,7 @@ export async function runSkillDebugChat({
       maxBytesPerFile,
       checkpointContext,
       chatConfig,
-      histories: reconciledHistories,
+      histories: newHistories,
       stream: true,
       workflowStreamResponse: streamResponseContext.responseWrite,
       responseDetail: true,

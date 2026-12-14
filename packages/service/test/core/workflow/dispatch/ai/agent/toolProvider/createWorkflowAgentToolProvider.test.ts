@@ -280,7 +280,6 @@ describe('createWorkflowAgentToolProvider', () => {
       scopePath: 'root/agent/call_search/child',
       sourceNodeId: 'input_2',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: '', inputForm: [] }

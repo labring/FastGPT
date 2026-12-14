@@ -22,7 +22,8 @@ const nativeClipSupport =
 
 /** 限制裁剪窗口的可视边界，避免补偿位移扩大滚动区域或覆盖后续处理项。 */
 export const processingItemClipStyle = {
-  [`@supports ${nativeClipSupport}`]: { overflow: 'clip' }
+  [`@supports ${nativeClipSupport}`]: { overflow: 'clip' },
+  '[data-no-sticky-clip] &': { overflow: 'visible' }
 } as const;
 
 /** 单项标题在所属内容内吸顶，外层标题存在时顺延；详情裁剪负责遮挡，标题保持透明。 */
@@ -32,7 +33,8 @@ export const processingItemHeaderStyle = {
   zIndex: 3,
   sx: {
     // 旧浏览器不启用透明吸顶，避免 JS 裁剪追不上合成线程滚动。
-    [`@supports not (${nativeClipSupport})`]: { position: 'static' }
+    [`@supports not (${nativeClipSupport})`]: { position: 'static' },
+    '[data-no-sticky-clip] &': { position: 'static' }
   }
 } as const;
 
@@ -66,6 +68,18 @@ export const processingContentClipStyle = {
         from: { transform: 'translateY(0px)' },
         to: { transform: 'translateY(calc(0px - var(--processing-clip-height, 0px)))' }
       }
+    }
+  },
+  '[data-no-sticky-clip] &': {
+    '--code-header-top': '0px',
+    overflow: 'visible',
+    pointerEvents: 'auto',
+    animation: 'none',
+    viewTimelineName: 'none',
+    willChange: 'auto',
+    '> [data-processing-content]': {
+      animation: 'none',
+      willChange: 'auto'
     }
   }
 } as const;

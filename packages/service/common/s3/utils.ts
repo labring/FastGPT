@@ -1,12 +1,6 @@
 import { isAfter } from 'date-fns';
 import { createHash } from 'node:crypto';
-import type { ClientSession } from 'mongoose';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../mongo/sessionRun';
 import { buffer as consumeStreamToBuffer } from 'node:stream/consumers';
 import type { Readable } from 'node:stream';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -133,23 +127,6 @@ export function truncateFilename(
 
 export type S3TtlDeleteResult = {
   deletedCount: number;
-};
-
-export const resolveS3TtlTx = ({
-  session,
-  tx
-}: {
-  session?: ClientSession;
-  tx?: DbSession;
-}): DbSession | undefined => {
-  if (session !== undefined && tx !== undefined) {
-    const txClientSession = bridgeDbSessionToClientSession(tx, 'main');
-    if (txClientSession !== session) {
-      throw new DbConfigurationError('Conflicting session and tx passed to S3 TTL operation');
-    }
-    return tx;
-  }
-  return tx ?? bridgeClientSessionToDbSession(session, 'main');
 };
 
 /** 登记 S3 临时对象的过期回收记录；支持通过可选 `tx` 加入业务事务。 */
@@ -285,15 +262,12 @@ export async function findPendingS3TTLKeys({
 export function removeS3TTL({
   key,
   bucketName,
-  session,
   tx
 }: {
   key: string[] | string;
   bucketName: keyof typeof S3Buckets;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<S3TtlDeleteResult> | undefined {
-  const resolvedTx = resolveS3TtlTx({ session, tx });
   if (!key) return;
 
   const targetBucket = S3Buckets[bucketName];
@@ -303,7 +277,7 @@ export function removeS3TTL({
       const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKeys({
         bucketName: targetBucket,
         minioKeys: key,
-        tx: resolvedTx
+        tx
       });
       return { deletedCount };
     })();
@@ -314,7 +288,7 @@ export function removeS3TTL({
       const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKey({
         bucketName: targetBucket,
         minioKey: key,
-        tx: resolvedTx
+        tx
       });
       return { deletedCount };
     })();

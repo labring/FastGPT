@@ -1,9 +1,6 @@
 import { Schema } from 'mongoose';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import {
-  TeamCollectionName,
-  TeamMemberCollectionName
-} from '@fastgpt/global/support/user/team/constant';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -25,7 +22,7 @@ const ResourcePermissionMongoSchema = new Schema<ResourcePermissionMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: TeamCollectionName,
+      ref: DAL_MONGO_COLLECTION_NAMES.teams,
       required: true
     },
     tmbId: {

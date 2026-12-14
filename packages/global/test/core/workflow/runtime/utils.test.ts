@@ -14,7 +14,7 @@ import {
 import {
   encodeEdgeStateKey,
   encodeScopeSegment
-} from '@fastgpt/global/core/workflow/checkpoint/type';
+} from '@fastgpt/global/core/workflow/checkpoint/utils';
 import {
   getReferenceVariableValue as baseGetReferenceVariableValue,
   storeNodes2RuntimeNodes
@@ -29,7 +29,10 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  PersistedInteractiveCard
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type {
   RuntimeEdgeItemType,
@@ -1354,14 +1357,12 @@ describe('attachClientInteractiveCard', () => {
       type: 'agentAsk',
       params: { toolCallId: 'ask-1', arguments: askArgs },
       interruptId: 'int-ask-1',
-      continuationMode: 'query',
       status: 'pending'
     };
-    const childAsk: ClientInteractiveCard = {
+    const childAsk: PersistedInteractiveCard = {
       type: 'agentAsk',
       params: { toolCallId: 'ask-1', arguments: askArgs },
       interruptId: 'int-child-ask',
-      continuationMode: 'query',
       status: 'pending',
       parentToolCallId: 'parent-call-1'
     };
@@ -1369,7 +1370,6 @@ describe('attachClientInteractiveCard', () => {
       type: 'userSelect',
       params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] },
       interruptId: 'int-sel-1',
-      continuationMode: 'submit',
       status: 'pending'
     };
 

@@ -254,7 +254,14 @@ export const DatasetDataRebuildSnapshotReadSchema = DatasetDataBaseReadSchema.pi
     synonymVersion: row.synonymVersion
   })
 }));
-export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema>;
+// 仅写路径携带原始物理引用，不透传到鉴权、展示和对外接口。
+export type DatasetDataEditSnapshotDTO = DatasetDataDTO & {
+  vectorIds: string[];
+  systemVectorIds: string[];
+};
+export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema> & {
+  vectorIds: string[];
+};
 
 /** 向量与全文召回结果回表窄读模型（对应 `datasetDataSelectField`）。 */
 export const DatasetDataRecallItemReadSchema = DatasetDataBaseReadSchema.pick({
@@ -681,6 +688,9 @@ export type DatasetDataDeleteScope =
 export type DatasetDataRepository = {
   findById: (params: { id: string } & DbReadOptions) => Promise<DatasetDataDTO | null>;
 
+  findEditSnapshotById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<DatasetDataEditSnapshotDTO | null>;
   findQuoteDetailById: (
     params: { id: string } & DbReadOptions
   ) => Promise<DatasetDataQuoteDetailDTO | null>;
@@ -819,13 +829,19 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<boolean>;
 
-  existsByVectorId: (
-    params: {
-      teamId: string;
-      datasetId: string;
-      vectorId: string;
-    } & DbReadOptions
-  ) => Promise<boolean>;
+  listReferencedVectorIds: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    vectorIds: string[];
+  }) => Promise<string[]>;
+  listVectorTargets: (params: {
+    teamId: string;
+    datasetIds: readonly string[];
+    collectionIds?: readonly string[];
+    afterId?: string;
+    tx: DbSession;
+  }) => Promise<{ _id: string; datasetId: string; collectionId: string; vectorIds: string[] }[]>;
 
   existsBySynonymVersionNotEqual: (
     params: {
@@ -1063,6 +1079,7 @@ export type DatasetDataRepository = {
       metadata?: Record<string, unknown>;
       imageDescMap?: Record<string, string>;
       history?: readonly DatasetDataHistoryWriteInput[];
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       expectedIndexErrorMode?: 'error' | 'notError';
@@ -1075,6 +1092,7 @@ export type DatasetDataRepository = {
   updateRebuiltIndexes: (
     params: {
       id: string;
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime: Date | null;
       indexes: readonly DatasetDataIndexItemWriteInput[];
       updateTime?: Date;
@@ -1091,6 +1109,7 @@ export type DatasetDataRepository = {
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];
+      expectedVectorIds?: readonly string[];
       expectedUpdateTime?: Date | null;
       expectedIndexStatus?: string;
       requireIndexError?: boolean;

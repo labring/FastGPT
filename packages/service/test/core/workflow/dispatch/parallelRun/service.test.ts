@@ -344,7 +344,6 @@ describe('parallelRun/service', () => {
                 scopePath: 'root',
                 rootEntryNodeId: 'n1',
                 priority,
-                continuationMode: 'submit',
                 prompt
               }
             ]

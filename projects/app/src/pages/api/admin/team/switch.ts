@@ -19,8 +19,8 @@ import { setCookie } from '@fastgpt/service/support/permission/auth/common';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { getPublicSessionCredentials } from '@fastgpt/service/support/user/session/http';
@@ -75,8 +75,8 @@ async function handler(
     name: team.name,
     avatar: team.avatar
   });
-  void MongoTeam.findById(sourceTeamId, 'name')
-    .lean()
+  void injectRepo(TeamRepoToken)
+    .findNameById({ id: sourceTeamId })
     .catch(() => null)
     .then((sourceTeam) =>
       addAuditLog({

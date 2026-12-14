@@ -1,8 +1,8 @@
 import { CaptchaProofSchema } from '../../../../../support/user/account/captcha/type';
 import { z } from 'zod';
-import { AccountExternalVerificationMethodSchema } from '../../../../../support/user/account/verification/type';
+import { AccountExternalVerificationMethodReadSchema } from '../../../../../support/user/account/verification/type';
 import { createOAuthVerificationSchemaTuple } from '../../../../../support/user/account/verification/constants';
-import { AccountCancellationUnavailableReasonSchema } from '../../../../../support/user/account/cancellation/type';
+import { AccountCancellationUnavailableReasonReadSchema } from '../../../../../support/user/account/cancellation/type';
 
 /* ============================================================================
  * API: 账号注销
@@ -22,14 +22,14 @@ export const AccountCancellationStatusResponseSchema = z
         description: '是否允许发起注销申请',
         example: true
       }),
-      verificationMethod: AccountExternalVerificationMethodSchema.optional().meta({
+      verificationMethod: AccountExternalVerificationMethodReadSchema.optional().meta({
         description: '当前账号可用的注销验证方式',
         example: 'code'
       }),
       maskedAccount: z
         .string()
         .meta({ description: '当前账号脱敏值', example: 'us***@example.com' }),
-      unavailableReason: AccountCancellationUnavailableReasonSchema.optional().meta({
+      unavailableReason: AccountCancellationUnavailableReasonReadSchema.optional().meta({
         description: '不可申请原因',
         example: 'password_verification_not_allowed'
       })

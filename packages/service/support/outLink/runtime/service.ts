@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -22,7 +23,6 @@ import {
 import type { OutlinkAppType, OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { getAppLatestVersion } from '../../../core/app/version/controller';
 import { createWorkflowResourceContext } from '../../../core/workflow/dispatch/context/resource';
-import { MongoApp } from '../../../core/app/schema';
 import { getChatItems } from '../../../core/chat/controller';
 import {
   failChatRound,
@@ -37,9 +37,7 @@ import {
 } from '../../../core/workflow/utils/fileLimits';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { ChatSourceParams } from '../../../core/chat/source';
+import { rebindChatId } from '../../../core/chat/delete';
 import { getRunningUserInfoByTmbId, getUserIdByTmbId } from '../../../support/user/team/utils';
 import { addOutLinkUsage } from '../../../support/outLink/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -76,43 +74,6 @@ const isResetChatCommand = (query: UserChatItemType['value']) => {
 };
 const DEFAULT_RESPONSE_START_TIMEOUT_MS = 30000;
 
-/**
- * Resets an outlink conversation for the specified chat source.
- *
- * This function rewrites chat and chat item records, so callers must pass the domain-level
- * `sourceType` and `sourceId` instead of treating every source ID as an app ID.
- */
-export const resetChat = ({
-  sourceType,
-  sourceId,
-  chatId
-}: ChatSourceParams & { chatId: string }) => {
-  const newChatId = getNanoid(26);
-  const resolvedSourceId = String(sourceId);
-  const chatRepo = injectRepo(ChatRepoToken);
-  const chatItemRepo = injectRepo(ChatItemRepoToken);
-
-  return runInTransaction(
-    async (tx) => {
-      await chatRepo.reassignChatId({
-        sourceType,
-        sourceId: resolvedSourceId,
-        fromChatId: chatId,
-        toChatId: newChatId,
-        tx
-      });
-      await chatItemRepo.reassignChatId({
-        sourceType,
-        sourceId: resolvedSourceId,
-        fromChatId: chatId,
-        toChatId: newChatId,
-        tx
-      });
-    },
-    { repos: [ChatRepoToken, ChatItemRepoToken] }
-  );
-};
-
 const logResponderFailure = ({
   message,
   shareId,
@@ -138,7 +99,6 @@ const logResponderFailure = ({
     logger.error(message, payload);
   }
 };
-
 type RespondResult = { success: true } | { success: false; error: unknown };
 
 /**
@@ -303,7 +263,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
   try {
     // Load the published app and its latest workflow config in parallel.
     const [app, workflowVersion] = await Promise.all([
-      MongoApp.findById(outLinkConfig.appId).lean(),
+      injectRepo(AppRepoToken).findById({ id: outLinkConfig.appId }),
       getAppLatestVersion(outLinkConfig.appId)
     ]);
     const { nodes, chatConfig, edges, resources } = workflowVersion;
@@ -320,10 +280,11 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     // * Chat reset
     // Move existing records to a new chat ID so the next message starts a fresh conversation.
     if (isResetChatCommand(query)) {
-      await resetChat({
+      await rebindChatId({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: outLinkConfig.appId,
-        chatId
+        oldChatId: chatId,
+        newChatId: getNanoid(26)
       });
       responseController = createResponseController(respond);
       responseController.push({ type: 'done', content: RESET_CHAT_REPLY });

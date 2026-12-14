@@ -5,7 +5,6 @@ import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
@@ -15,11 +14,15 @@ import { useOverflowCount } from '@fastgpt/web/hooks/useOverflowCount';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { delRemoveMember, getTeamMembers } from '@/web/support/user/team/api';
+import {
+  delRemoveMember,
+  getTeamMembers,
+  type TeamMemberReadItemType
+} from '@/web/support/user/team/api';
 import { usePendingLeaveCountActions } from '@/web/support/user/team/usePendingLeaveCount';
 import MemberTransfereeSelect, { type MemberTransfereeOption } from './MemberTransfereeSelect';
 
-export type HandoverMemberItem = TeamMemberItemType<{ withOrgs: true }>;
+export type HandoverMemberItem = TeamMemberReadItemType<{ withOrgs: true }>;
 
 type CompletedHandoverItem = {
   member: HandoverMemberItem;

@@ -14,6 +14,7 @@ import {
   ExtendS3TtlExpirationInputSchema,
   FindExpiredS3TtlInputSchema,
   FindPendingS3TtlKeysInputSchema,
+  FindS3TtlKeysByPrefixInputSchema,
   S3_TTL_BATCH_KEYS_CHUNK_SIZE,
   S3MultipartUploadKeyInputSchema,
   S3TtlClaimedForDeletionError,
@@ -27,12 +28,14 @@ import {
   type ExtendS3TtlExpirationInput,
   type FindExpiredS3TtlInput,
   type FindPendingS3TtlKeysInput,
+  type FindS3TtlKeysByPrefixInput,
   type S3MultipartFinalizeStatus,
   type S3MultipartUploadKeyInput,
   type S3TtlDomainDTO,
   type S3TtlExpiredBatchResult,
   type S3TtlIdParams,
   type S3TtlKeyInput,
+  type S3TtlKeysByPrefixPage,
   type S3TtlRepository
 } from '../repo.type';
 import { s3TtlMongoCollection, type S3TtlMongoDoc } from './schema';
@@ -327,6 +330,49 @@ export class MongoS3TtlRepository
     });
 
     return dedupeNonEmptyStrings(rows.map((row) => row.minioKey));
+  }
+
+  async findKeysByPrefix({
+    tx,
+    ...input
+  }: FindS3TtlKeysByPrefixInput & { tx?: DbSession }): Promise<S3TtlKeysByPrefixPage> {
+    const readOpts = this.readOpts({ tx });
+    const parsed = FindS3TtlKeysByPrefixInputSchema.parse(input);
+    const limit = parsed.limit ?? S3_TTL_BATCH_KEYS_CHUNK_SIZE;
+    // S3TtlPrefixKeySchema 强制 prefix 以 '/'（0x2F）结尾，替换为下一码点 '0'（0x30）即可精确构造闭开前缀区间 [prefix, upperBound)。
+    const upperBound = `${parsed.prefix.slice(0, -1)}0`;
+    if (parsed.afterKey !== undefined && parsed.afterKey >= upperBound) {
+      return { keys: [] };
+    }
+
+    const minioKeyFilter =
+      parsed.afterKey !== undefined && parsed.afterKey >= parsed.prefix
+        ? { $gt: parsed.afterKey, $lt: upperBound }
+        : { $gte: parsed.prefix, $lt: upperBound };
+
+    // 复用复合索引 { bucketName: 1, minioKey: 1 } 与纯 minioKey 覆盖投影（_id: 0），实现零回表、零内存 SORT 的有界游标分页。
+    const rawRows = await this.model
+      .find(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: minioKeyFilter
+        },
+        { _id: 0, minioKey: 1 },
+        readOpts
+      )
+      .sort({ minioKey: 1 })
+      .limit(limit + 1)
+      .lean();
+
+    const parsedRows = rawRows.map((row) => S3_TTL_PENDING_KEY_SCHEMA.parse(row));
+    const hasMore = parsedRows.length > limit;
+    const pageRows = hasMore ? parsedRows.slice(0, limit) : parsedRows;
+    const nextAfterKey = hasMore ? pageRows[pageRows.length - 1]?.minioKey : undefined;
+
+    return {
+      keys: dedupeNonEmptyStrings(pageRows.map((row) => row.minioKey)),
+      ...(nextAfterKey !== undefined ? { nextAfterKey } : {})
+    };
   }
 
   async claimForDeletion({ id, tx }: S3TtlIdParams): Promise<boolean> {

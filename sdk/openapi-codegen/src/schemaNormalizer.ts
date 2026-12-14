@@ -935,3 +935,28 @@ export const normalizeRequestObjectToIr = ({
     description: normalized.description
   });
 };
+
+/**
+ * 识别“对象数组主契约 + 历史标量数值兼容”两分支联合（如引用评分 `SearchScoreItem[] | number`）。
+ */
+export const splitArrayAndLegacyNumberUnion = (
+  schema: IrSchema
+): { arraySchema: Extract<IrSchema, { kind: 'array' }>; numberSchema: IrSchema } | undefined => {
+  if (schema.kind !== 'union') return undefined;
+  const nonNullVariants = schema.variants.filter(
+    (variant) => !(variant.kind === 'primitive' && variant.type === 'null')
+  );
+  if (nonNullVariants.length !== 2) return undefined;
+  const arraySchema = nonNullVariants.find(
+    (variant): variant is Extract<IrSchema, { kind: 'array' }> =>
+      variant.kind === 'array' && variant.items.kind === 'object'
+  );
+  const numberSchema = nonNullVariants.find(
+    (variant) =>
+      variant.kind === 'primitive' && (variant.type === 'number' || variant.type === 'integer')
+  );
+  if (arraySchema === undefined || numberSchema === undefined) {
+    return undefined;
+  }
+  return { arraySchema, numberSchema };
+};

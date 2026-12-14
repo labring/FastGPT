@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import {
   SystemPluginToolReadSchema,
@@ -29,19 +30,20 @@ const mocks = vi.hoisted(() => ({
   findByPluginIds: vi.fn<SystemPluginToolRepository['findByPluginIds']>(),
   listAllSystemTools: vi.fn<SystemPluginToolRepository['listAll']>(),
   listNonAutoSaveNamesByAppId: vi.fn<AppVersionRepository['listNonAutoSaveNamesByAppId']>(),
-  findAppById: vi.fn(),
+  findAppById: vi.fn<AppRepository['findById']>(),
   getAppLatestVersion: vi.fn(),
   getAppVersionById: vi.fn(),
   checkIsLatestVersion: vi.fn()
 }));
 
-const { systemToolOverrides, appVersionOverrides } = vi.hoisted(
+const { appOverrides, systemToolOverrides, appVersionOverrides } = vi.hoisted(
   (): {
+    appOverrides: Partial<Pick<AppRepository, 'findById'>>;
     systemToolOverrides: Partial<
       Pick<SystemPluginToolRepository, 'findByPluginId' | 'findByPluginIds' | 'listAll'>
     >;
     appVersionOverrides: Partial<Pick<AppVersionRepository, 'listNonAutoSaveNamesByAppId'>>;
-  } => ({ systemToolOverrides: {}, appVersionOverrides: {} })
+  } => ({ appOverrides: {}, systemToolOverrides: {}, appVersionOverrides: {} })
 );
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
@@ -58,8 +60,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('../../../../utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  const withSystemTool = createDalRepoContainerMock({
+  const withApp = createDalRepoContainerMock({
     actual,
+    tokenName: 'AppRepository',
+    overrides: appOverrides
+  });
+  const withSystemTool = createDalRepoContainerMock({
+    actual: withApp,
     tokenName: 'SystemPluginToolRepository',
     overrides: systemToolOverrides
   });
@@ -69,14 +76,6 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     overrides: appVersionOverrides
   });
 });
-
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  AppCollectionName: 'apps',
-  chatConfigType: {},
-  MongoApp: {
-    findById: mocks.findAppById
-  }
-}));
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion,
@@ -155,6 +154,7 @@ beforeEach(() => {
   mocks.findByPluginIds.mockResolvedValue([]);
   mocks.listAllSystemTools.mockResolvedValue([]);
   mocks.listNonAutoSaveNamesByAppId.mockResolvedValue([]);
+  appOverrides.findById = mocks.findAppById;
   systemToolOverrides.findByPluginId = mocks.findByPluginId;
   systemToolOverrides.findByPluginIds = mocks.findByPluginIds;
   systemToolOverrides.listAll = mocks.listAllSystemTools;
@@ -162,6 +162,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDalRepoOverrides(appOverrides);
   resetDalRepoOverrides(systemToolOverrides);
   resetDalRepoOverrides(appVersionOverrides);
 });
@@ -383,9 +384,7 @@ describe('SystemToolRepo.getSystemToolDetail', () => {
         }
       })
     );
-    mocks.findAppById.mockReturnValue({
-      lean: () => Promise.resolve({ _id: 'app-id', avatar: 'app.svg' })
-    });
+    mocks.findAppById.mockResolvedValue({ _id: 'app-id', avatar: 'app.svg' } as any);
     mocks.getAppLatestVersion.mockResolvedValue({
       versionId: 'latest-version',
       versionName: 'Latest Version',

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
 
@@ -175,5 +176,60 @@ describe('S3AvatarSource', () => {
 
     expectDeletionScheduled({ extendTtl, minioKey: 'avatar/site/logo.png', before, after });
     expect(removeObject).not.toHaveBeenCalled();
+  });
+
+  it('forwards DbSession directly in refreshAvatar/removeAvatarTTL/deleteAvatar', async () => {
+    const { source } = createAvatarSource();
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
+
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await source.refreshAvatar(
+        '/api/system/img/avatar/team-1/tx-new.png',
+        '/api/system/img/avatar/team-1/tx-old.png',
+        managed.session
+      );
+      expect(deleteTtl).toHaveBeenNthCalledWith(1, {
+        minioKey: 'avatar/team-1/tx-new.png',
+        bucketName: 'fastgpt-public',
+        tx: managed.session
+      });
+      expect(extendTtl).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          minioKey: 'avatar/team-1/tx-old.png',
+          bucketName: 'fastgpt-public',
+          tx: managed.session
+        })
+      );
+
+      await source.removeAvatarTTL('/api/system/img/avatar/team-1/direct-new.png', managed.session);
+      await source.deleteAvatar('/api/system/img/avatar/team-1/direct-old.png', managed.session);
+
+      expect(deleteTtl).toHaveBeenNthCalledWith(2, {
+        minioKey: 'avatar/team-1/direct-new.png',
+        bucketName: 'fastgpt-public',
+        tx: managed.session
+      });
+      expect(extendTtl).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          minioKey: 'avatar/team-1/direct-old.png',
+          bucketName: 'fastgpt-public',
+          tx: managed.session
+        })
+      );
+    } finally {
+      managed.dispose('aborted');
+    }
   });
 });

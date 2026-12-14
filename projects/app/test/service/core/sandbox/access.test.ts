@@ -39,12 +39,17 @@ vi.mock('@fastgpt/service/core/ai/sandbox/error', () => ({
   createAgentSandboxPermissionDeniedError: mocks.createAgentSandboxPermissionDeniedError
 }));
 
-vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/app/schema')>()),
-  MongoApp: {
-    findById: mocks.findAppById
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: { findById: mocks.findAppById }
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion,
@@ -79,9 +84,7 @@ describe('resolveSandboxSessionAvailability', () => {
         ? { available: true }
         : { available: false, reason: SandboxUnavailableReasonEnum.appDisabled }
     );
-    mocks.findAppById.mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ _id: 'app_1', modules: [] })
-    });
+    mocks.findAppById.mockResolvedValue({ _id: 'app_1', modules: [] });
     mocks.getAppLatestVersion.mockResolvedValue({ nodes: [], edges: [], chatConfig: {} });
     mocks.getAppDraftWorkflow.mockResolvedValue({ nodes: [], edges: [], chatConfig: {} });
   });
@@ -140,7 +143,7 @@ describe('resolveSandboxSessionAvailability', () => {
 
   it('uses the published version for non-test App sessions', async () => {
     const app = { _id: 'app_1', modules: [] };
-    mocks.findAppById.mockReturnValueOnce({ lean: vi.fn().mockResolvedValue(app) });
+    mocks.findAppById.mockResolvedValueOnce(app);
     mocks.getAppLatestVersion.mockResolvedValueOnce({
       nodes: [sandboxNode(true)],
       edges: [],

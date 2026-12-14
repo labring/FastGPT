@@ -20,8 +20,10 @@ import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { formatAgentAskAnswers } from '@fastgpt/global/core/ai/agent/utils';
 import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
 import { attachClientInteractiveCard } from '@fastgpt/global/core/workflow/runtime/utils';
-import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
-import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  PersistedInteractiveCard
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '@fastgpt/global/core/workflow/builder/constants';
 import { getWorkflowBuilderPreviewToolResponse } from '@fastgpt/global/core/workflow/builder/utils';
 
@@ -296,7 +298,6 @@ describe('FastAgent ChatItem replay', () => {
     const previewCard: ClientInteractiveCard = {
       ...summary.interactive,
       interruptId: preview.params.toolCallId,
-      continuationMode: getInteractiveContinuationMode(preview.type),
       status: 'pending'
     };
     attachClientInteractiveCard(values, previewCard);
@@ -385,10 +386,9 @@ describe('FastAgent ChatItem replay', () => {
   });
 
   it('restores the actual parent result after two child pauses without duplicating its tool call', async () => {
-    const child: ClientInteractiveCard = {
+    const child: PersistedInteractiveCard = {
       type: 'agentAsk',
       interruptId: 'child-ask',
-      continuationMode: 'query',
       status: 'pending',
       parentToolCallId: 'parent-call',
       params: {

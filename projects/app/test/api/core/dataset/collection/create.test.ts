@@ -22,6 +22,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -53,9 +54,9 @@ describe('create collection parent checks', () => {
 
   it('imports and syncs external resources through 20 folder levels while manual creation keeps its configured limit', async () => {
     const { owner, dataset, scope } = await fixture();
-    let parentId: Types.ObjectId | null = null;
+    let parentId: string | null = null;
     for (let depth = 1; depth <= defaultSubtreeMaxDepth; depth++) {
-      const _id = new Types.ObjectId();
+      const _id = createEntityId();
       const result = await bulkInsertFolderCollections({
         ...scope,
         docs: [
@@ -142,7 +143,7 @@ describe('create collection parent checks', () => {
     });
     expect(manual.error).toBe(CommonErrEnum.folderDepthLimit);
 
-    const overflowId = new Types.ObjectId();
+    const overflowId = createEntityId();
     const overflow = await bulkInsertFolderCollections({
       ...scope,
       docs: [
@@ -159,7 +160,7 @@ describe('create collection parent checks', () => {
     expect(
       await connectionMongo.connection
         .db!.collection('dataset_collections')
-        .countDocuments({ _id: overflowId })
+        .countDocuments({ _id: new Types.ObjectId(overflowId) })
     ).toBe(0);
     // 模拟已有的超深脏数据：不能在第 21 层继续补建外部正文。
     const [historical] = await injectRepo(DatasetCollectionRepoToken).createMany({

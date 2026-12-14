@@ -5,6 +5,7 @@ import type { AgentLoopRuntime } from '../../../../../../ai/llm/agentLoop/domain
 import { askUserToolName } from '../../../../../../ai/llm/agentLoop/domain/systemTool/ask';
 import { DATASET_SEARCH_TOOL_NAME } from '../../../../../../ai/llm/agentLoop/domain/systemTool/datasetSearch';
 import { READ_FILES_TOOL_NAME } from '../../../../../../ai/llm/agentLoop/domain/systemTool/readFile';
+import { READ_TOOL_OUTPUT_TOOL_NAME } from '../../../../../../ai/llm/agentLoop/domain/systemTool/toolOutput';
 import { getAgentLoopSandboxToolNames } from '../../../../../../ai/llm/agentLoop/domain/systemTool/sandbox';
 import {
   setPlanToolName,
@@ -39,6 +40,9 @@ export const filterAgentLoopCoreHistoryTools = (
   if (systemTools?.datasetSearch?.enabled) {
     allowedToolNames.add(DATASET_SEARCH_TOOL_NAME);
   }
+  if (systemTools?.toolOutputSpill?.enabled) {
+    allowedToolNames.add(READ_TOOL_OUTPUT_TOOL_NAME);
+  }
 
   return filterToolMessages(messages, (name) => allowedToolNames.has(name));
 };
@@ -55,7 +59,8 @@ export const buildAgentLoopCoreRequestMessages = ({
 }: BuildAgentLoopCoreRequestMessagesParams): ChatCompletionMessageParam[] => {
   const requestMessages = chats2GPTMessages({
     messages,
-    reserveId: false,
+    // 保留 ChatItem 稳定 dataId 供 L2 剪枝与滑动窗口回放精确绑定调用实例；出站模型请求前由 loadRequestMessages 统一剥离。
+    reserveId: true,
     reserveTool: true
   });
 

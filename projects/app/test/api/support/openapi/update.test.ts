@@ -5,7 +5,7 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { UpdateApiKeyBodyType } from '@fastgpt/global/openapi/support/openapi/api';
 import handler from '@/pages/api/support/openapi/update';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { createOpenApiKey, insertRawOpenApiDoc } from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
@@ -17,7 +17,7 @@ const openApiRepo = injectRepo(OpenApiRepoToken);
 describe('support/openapi/update', () => {
   it('owner cannot enable proxy on a historical personal key with a default app', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'default app',
       type: 'simple',
       tmbId: owner.tmbId,
@@ -151,7 +151,7 @@ describe('support/openapi/update', () => {
 
   it('app APIKey cannot enable authProxy', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'app auth proxy update',
       type: 'simple',
       tmbId: owner.tmbId,

@@ -1,5 +1,32 @@
-import { StandardSubLevelEnum } from './constants';
-import type { StandSubPlanLevelMapType, SubPlanType, TeamStandardSubPlanItemType } from './type';
+import { i18nT } from '../../../common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE, type UnknownEnumValue } from '../../../common/zod/enum';
+import { StandardSubLevelEnum, standardSubLevelMap } from './constants';
+import type {
+  PlanLevelFormat,
+  StandardSubLevelReadType,
+  StandSubPlanLevelMapType,
+  SubPlanType,
+  TeamStandardSubPlanItemType
+} from './type';
+
+/** 未知订阅只继承免费版配置，不能据此修改实际等级、签发积分或发起续费。 */
+export const getStandardPlanConfigLevel = (level: `${StandardSubLevelEnum}` | UnknownEnumValue) =>
+  level === UNKNOWN_ENUM_VALUE ? StandardSubLevelEnum.free : level;
+
+/**
+ * 仅供 HTTP 响应序列化。旧页面刷新时不能收到未知枚举，保留实际配额、积分和日期。
+ * 所有受支持客户端都能处理 unknown 后可移除此兼容分支。
+ */
+export const getClientPlanLevel = (level: StandardSubLevelReadType, format: PlanLevelFormat) =>
+  format === 'extended' || level !== UNKNOWN_ENUM_VALUE ? level : StandardSubLevelEnum.free;
+
+export const getStandardPlanLabel = (
+  level: `${StandardSubLevelEnum}` | UnknownEnumValue,
+  plans?: StandSubPlanLevelMapType
+) =>
+  level === UNKNOWN_ENUM_VALUE
+    ? i18nT('common:support.wallet.subscription.standardSubLevel.unknown')
+    : plans?.[level]?.name || standardSubLevelMap[level].label;
 
 /**
  * 获取套餐运行时生效配置。定制套餐缺失权益继承高级版，水印控制权益始终独立。
@@ -10,9 +37,12 @@ export const getRuntimeStandardPlanConfig = ({
   level
 }: {
   plans?: StandSubPlanLevelMapType;
-  level: `${StandardSubLevelEnum}`;
+  level: `${StandardSubLevelEnum}` | UnknownEnumValue;
 }): TeamStandardSubPlanItemType | undefined => {
-  const plan = plans?.[level];
+  const plan = plans?.[getStandardPlanConfigLevel(level)];
+  if (level === UNKNOWN_ENUM_VALUE && plan) {
+    return { ...plan, name: getStandardPlanLabel(level), desc: undefined };
+  }
   if (level !== StandardSubLevelEnum.custom) return plan;
 
   const advancedPlan = plans?.[StandardSubLevelEnum.advanced];

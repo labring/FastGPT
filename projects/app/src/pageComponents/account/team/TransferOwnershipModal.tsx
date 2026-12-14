@@ -2,12 +2,15 @@ import React, { useState } from 'react';
 import { Box, Flex, HStack, Input, Button, useDisclosure } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
-import { getTeamMembers, putTransferTeamOwnership } from '@/web/support/user/team/api';
+import {
+  getTeamMembers,
+  putTransferTeamOwnership,
+  type TeamMemberReadItemType
+} from '@/web/support/user/team/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -24,11 +27,11 @@ export function TransferOwnershipModal({
   const { userInfo, initUserInfo } = useUserStore();
 
   const [searchKey, setSearchKey] = useState('');
-  const [selectedMember, setSelectedMember] = useState<TeamMemberItemType | null>(null);
+  const [selectedMember, setSelectedMember] = useState<TeamMemberReadItemType | null>(null);
 
   const { data: members = [], ScrollData: MemberScrollData } = useScrollPagination<
     any,
-    PaginationResponse<TeamMemberItemType>
+    PaginationResponse<TeamMemberReadItemType>
   >(getTeamMembers, {
     pageSize: 20,
     params: {

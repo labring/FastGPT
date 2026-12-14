@@ -71,7 +71,7 @@ var chatCompletionsV2Spec = operationSpec{
 	IdentityCarrier:    carrierBody,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"appId", "chatId", "metadata", "messages", "variables", "responseChatItemId", "detail", "retainDatasetCite", "showSkillReferences", "customUid", "authProxy"},
+	BodyParams:         []string{"appId", "chatId", "metadata", "messages", "variables", "responseChatItemId", "detail", "retainDatasetCite", "showSkillReferences", "interruptId", "interruptAction", "customUid", "authProxy"},
 }
 
 var chatFeedbacksUpdateUserSpec = operationSpec{

@@ -29,7 +29,7 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
@@ -731,7 +731,7 @@ describe('deleteTeamAllDatasets', () => {
       expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
       // 账号/团队元数据被删除后，Dataset 和 S3 worker 仍须仅依靠任务范围继续执行。
-      await MongoTeam.deleteOne({ _id: user.teamId });
+      await injectRepo(TeamRepoToken).deleteById({ id: String(user.teamId) });
       // Redis/队列离线时，删除事务仍可原子提交并持久化 0s Outbox 前缀记录，不阻塞数据库清理。
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);

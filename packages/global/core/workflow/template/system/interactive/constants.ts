@@ -42,30 +42,24 @@ const OPTIONAL_NUMERIC_LIMIT_KEYS = ['maxLength', 'minLength', 'max', 'min'] as 
 type OptionalNumericLimitKey = (typeof OPTIONAL_NUMERIC_LIMIT_KEYS)[number];
 type FormItemNumericLimitFields = Partial<Record<OptionalNumericLimitKey, unknown>>;
 
-/** 归一化持久化/运行时表单输入项：补齐合法 valueType，并将空数值限制转为 undefined（保留 0）。 */
-export const normalizeUserInputFormItem = <
-  T extends FormItemNumericLimitFields & {
-    type?: unknown;
-    valueType?: unknown;
-  }
->(
+/** 归一化运行时展示表单输入项：移除空数值限制（'' / null / undefined，保留 0），不注入编辑器配置字段，也不残留值为 undefined 的自有属性（避免原生 Mongo update 序列化为 null）。 */
+export const normalizeUserInputFormItem = <T extends FormItemNumericLimitFields>(
   item: T
-) => {
-  const normalizedLimits: {
-    [K in OptionalNumericLimitKey]?: Exclude<T[K], '' | null> | undefined;
-  } = {};
-  const assignLimit = <K extends OptionalNumericLimitKey>(key: K) => {
-    if (Object.hasOwn(item, key)) {
-      normalizedLimits[key] = normalizeOptionalNumericLimit(item[key]);
+): Omit<T, OptionalNumericLimitKey> & {
+  [K in OptionalNumericLimitKey]?: Exclude<T[K], '' | null | undefined>;
+} => {
+  const result: Record<string, unknown> = { ...item };
+  for (const key of OPTIONAL_NUMERIC_LIMIT_KEYS) {
+    if (!Object.hasOwn(item, key)) continue;
+    const normalized = normalizeOptionalNumericLimit(item[key]);
+    if (normalized === undefined) {
+      delete result[key];
+    } else {
+      result[key] = normalized;
     }
-  };
-  OPTIONAL_NUMERIC_LIMIT_KEYS.forEach(assignLimit);
-
-  const rest: Omit<T, OptionalNumericLimitKey | 'valueType'> = item;
-  return {
-    ...rest,
-    ...normalizedLimits,
-    valueType: resolveUserInputFormItemValueType(item)
+  }
+  return result as Omit<T, OptionalNumericLimitKey> & {
+    [K in OptionalNumericLimitKey]?: Exclude<T[K], '' | null | undefined>;
   };
 };
 

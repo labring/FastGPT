@@ -198,6 +198,8 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
     // timer, clear history
     { key: { updateTime: -1, teamId: 1 } },
     { key: { teamId: 1, updateTime: -1 } },
+    // 过期清理需要在相同更新时间下继续扫描，保留旧索引以便滚动升级。
+    { key: { teamId: 1, updateTime: -1, _id: -1 }, options: { name: 'fg_chats_retention_cursor' } },
     // get user history(Cookie)
     {
       key: { tmbId: 1, appId: 1, deleteTime: 1, top: -1, updateTime: -1 }

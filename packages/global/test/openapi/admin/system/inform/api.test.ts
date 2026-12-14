@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '../../../../../common/zod/enum';
 import {
   CreateModelDeprecationInformBodySchema,
   ListModelDeprecationInformFailuresBodySchema,
@@ -26,6 +27,7 @@ describe('CreateModelDeprecationInformBodySchema', () => {
 
   it.each([
     ['duplicate channels', { channels: ['email', 'email'] }],
+    ['unknown channel', { channels: ['webhook'] }],
     ['date-only deadline', { plannedDeprecationAt: '2026-12-31' }],
     ['deadline without offset', { plannedDeprecationAt: '2026-12-31T23:59:00' }],
     ['missing sending anchor', { notificationTime: undefined }],
@@ -72,6 +74,34 @@ describe('ListModelDeprecationInformResponseSchema', () => {
       );
     }
   );
+
+  it('degrades cross-version unknown run kind, status, and channels to unknown', () => {
+    const parsed = ListModelDeprecationInformResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          id: campaignId,
+          models: createBody.models,
+          plannedDeprecationAt: '2026-12-31T23:59:00+08:00',
+          createdAt: '2026-10-29T00:00:00.000Z',
+          runs: [
+            {
+              runIndex: 0,
+              kind: 'future_kind',
+              status: 'paused_v2',
+              channels: ['inApp', 'webhook'],
+              failureCount: 0
+            }
+          ]
+        }
+      ]
+    });
+    expect(parsed.list[0]?.runs[0]).toMatchObject({
+      kind: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE,
+      channels: ['inApp', UNKNOWN_ENUM_VALUE]
+    });
+  });
 });
 
 describe('ListModelDeprecationInformFailuresBodySchema', () => {
@@ -104,6 +134,28 @@ describe('ListModelDeprecationInformFailuresResponseSchema', () => {
       list: [{ ...failure, email: 'private@example.com', phone: '13800000000', payload: 'private' }]
     });
     expect(result).toEqual({ total: 1, list: [failure] });
+  });
+
+  it('degrades cross-version unknown failure channel and status to unknown', () => {
+    const parsed = ListModelDeprecationInformFailuresResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          id: '68ad85a7463006c963799a06',
+          runIndex: 0,
+          teamId: '68ad85a7463006c963799a07',
+          channel: 'webhook',
+          targetId: '68ad85a7463006c963799a08',
+          errorSummary: 'send failed',
+          failedAt: '2026-10-30T00:01:00.000Z',
+          status: 'archived_v2'
+        }
+      ]
+    });
+    expect(parsed.list[0]).toMatchObject({
+      channel: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE
+    });
   });
 });
 

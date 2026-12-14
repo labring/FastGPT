@@ -155,7 +155,6 @@ const createInteractiveUserInputResponseExample = (includeLegacyType: boolean) =
                     description: '',
                     value: '',
                     defaultValue: '',
-                    valueType: 'string',
                     required: false,
                     list: [{ label: '', value: '' }]
                   },
@@ -166,7 +165,6 @@ const createInteractiveUserInputResponseExample = (includeLegacyType: boolean) =
                     description: '',
                     value: '',
                     defaultValue: '',
-                    valueType: 'number',
                     required: false,
                     list: [{ label: '', value: '' }]
                   }
@@ -214,13 +212,11 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
   const userSelectSseInteractive = {
     ...userSelectInteractive,
     interruptId: 'interrupt-select-1',
-    continuationMode: 'submit' as const,
     status: 'pending' as const
   };
   const userInputSseInteractive = {
     ...userInputInteractive,
     interruptId: 'interrupt-input-1',
-    continuationMode: 'submit' as const,
     status: 'pending' as const
   };
   const sandboxPhases = [
@@ -402,7 +398,6 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
                 })
               },
               interruptId: 'interrupt-ask-1',
-              continuationMode: 'query',
               status: 'pending'
             }
           }
@@ -414,7 +409,6 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
               type: 'paymentPause',
               params: { description: '积分不足，请充值后继续。' },
               interruptId: 'interrupt-payment-1',
-              continuationMode: 'submit',
               status: 'pending'
             }
           }

@@ -5,6 +5,7 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import {
   UserInputFormItemSchema,
+  type FormInputConfigItemType,
   type UserInputFormItemType
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
@@ -22,7 +23,6 @@ import { checkOutputTextModeration } from '../../../plugin/moderation/output';
 import { getNodeErrResponse } from '../utils';
 import { getDispatchModerationContext } from '../utils/runtime';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
-import { getWorkflowReferenceItems } from '@fastgpt/global/common/workflow/reference';
 import { getWorkflowContext, isWorkflowStopping } from '../context';
 import type { WorkflowFileRegister } from '../context/file';
 import { getModuleFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
@@ -34,7 +34,7 @@ const DEFAULT_FORM_FILE_INPUT_MAX_FILES = 5;
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.description]: string;
-  [NodeInputKeyEnum.userInputForms]: UserInputFormItemType[];
+  [NodeInputKeyEnum.userInputForms]: FormInputConfigItemType[];
 }>;
 type FormInputValueMap = Record<string, unknown>;
 type FormInputResponse = DispatchNodeResultType<{
@@ -97,9 +97,9 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
 
     const resolvedInputForms: UserInputFormItemType[] = [];
     for (const rawItem of userInputForms) {
-      const item: UserInputFormItemType = normalizeUserInputFormItem(rawItem);
+      const item = normalizeUserInputFormItem(rawItem);
       if (!isReferenceOptionFormItem(item)) {
-        // 运行期写入交互记录前校验单项契约，防止缺失或非法 valueType 等脏数据落库。
+        // 运行期写入交互卡片前经客户端 Schema 解析，自动剥离编辑器专用的 valueType / listInputType / listReference / customPdfParse。
         resolvedInputForms.push(UserInputFormItemSchema.parse(item));
         continue;
       }
@@ -122,7 +122,6 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
         UserInputFormItemSchema.parse({
           ...item,
           defaultValue: undefined,
-          listReference: getWorkflowReferenceItems(item.listReference),
           list
         })
       );

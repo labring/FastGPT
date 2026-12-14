@@ -39,7 +39,7 @@ export type WorkflowCheckpointContext = {
   /** 容器暂停时写入私有状态到 checkpointDraft.scopes[scopePath].nodeState。 */
   writeNodeState: (state: Record<string, unknown>) => void;
 
-  /** 严格一次性消费本次叶子回答（置 answeringConsumed = true），替代 node.isEntry && lastInteractive?.type。 */
+  /** 严格一次性消费本次叶子回答（置 answeringConsumed = true），防止循环回连或后续迭代重复消费同一答案。 */
   consumeLeafInterrupt: (
     expectedType: 'userSelect' | 'userInput',
     nodeId: string

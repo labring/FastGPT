@@ -81,11 +81,13 @@ export const SelectOptionsComponent = React.memo(function SelectOptionsComponent
 });
 
 export const FormInputComponent = React.memo(function FormInputComponent({
-  interactiveParams: { description, inputForm, submitted },
+  interactiveParams: { description, inputForm },
+  isDisabled = false,
   defaultValues = {},
   SubmitButton
 }: {
   interactiveParams: UserInputInteractive['params'];
+  isDisabled?: boolean;
   defaultValues?: Record<string, any>;
   SubmitButton: (e: {
     onSubmit: UseFormHandleSubmit<Record<string, any>>;
@@ -193,7 +195,7 @@ export const FormInputComponent = React.memo(function FormInputComponent({
                       inputType={inputType}
                       value={value}
                       onChange={onChange}
-                      isDisabled={submitted}
+                      isDisabled={isDisabled}
                       isInvalid={!!error}
                       isRichText={false}
                       outLinkAuthData={outLinkAuthData}
@@ -208,7 +210,7 @@ export const FormInputComponent = React.memo(function FormInputComponent({
         })}
       </Flex>
 
-      {!submitted && (
+      {!isDisabled && (
         <Flex justifyContent={'flex-end'} mt={4}>
           <SubmitButton
             onSubmit={handleSubmit}

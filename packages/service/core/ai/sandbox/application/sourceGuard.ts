@@ -1,9 +1,9 @@
 /** Sandbox source 存活校验，作为 provisioning 与删除之间的持久 fence。 */
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoApp } from '../../../app/schema';
 
 /** 业务 source 不存在或已软删除；调用方可据此决定是否显式跳过遗留资源。 */
 export class SandboxSourceMissingError extends Error {
@@ -33,7 +33,7 @@ export async function resolveSandboxSourceTeamId(params: {
 }): Promise<string | undefined> {
   const doc = await (async () => {
     if (isAppSandboxSourceType(params.sourceType)) {
-      return MongoApp.findOne({ _id: params.sourceId, deleteTime: null }, { teamId: 1 }).lean();
+      return injectRepo(AppRepoToken).findActiveTeamScopeById({ id: params.sourceId });
     }
     if (params.sourceType === ChatSourceTypeEnum.skillEdit) {
       return injectRepo(AgentSkillRepoToken).findActiveTeamScopeById({ id: params.sourceId });
@@ -54,7 +54,7 @@ export async function assertSandboxSourceDeleted(params: {
 }) {
   const deleted = await (async () => {
     if (isAppSandboxSourceType(params.sourceType)) {
-      return Boolean(await MongoApp.exists({ _id: params.sourceId, deleteTime: { $ne: null } }));
+      return injectRepo(AppRepoToken).existsDeletedById({ id: params.sourceId });
     }
     if (params.sourceType === ChatSourceTypeEnum.skillEdit) {
       const deletedIds = await injectRepo(AgentSkillRepoToken).findDeletedIdsByIds({

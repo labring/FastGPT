@@ -210,7 +210,6 @@ describe('workflow debug API chatId', () => {
     const suspendInterrupt = {
       interruptId: 'dbg-int-1',
       scopePath: 'root/loop_1/body',
-      continuationMode: 'submit' as const,
       priority: 1 as const,
       rootEntryNodeId: 'loop_1',
       sourceNodeId: 'select_1',
@@ -222,9 +221,7 @@ describe('workflow debug API chatId', () => {
     const interactiveCard = {
       ...suspendInterrupt.prompt,
       interruptId: 'dbg-int-1',
-      continuationMode: 'submit' as const,
-      status: 'pending' as const,
-      sourceNodeId: 'select_1'
+      status: 'pending' as const
     };
 
     mocks.dispatchWorkFlow.mockResolvedValueOnce({

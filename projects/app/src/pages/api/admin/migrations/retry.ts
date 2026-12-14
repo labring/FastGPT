@@ -1,4 +1,6 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { auditMigrationRequest } from '@/migration/audit';
 import { respondSystemMigrationDependencyError } from '@/migration/error';
 import {
   RetrySystemMigrationBodySchema,
@@ -15,7 +17,7 @@ async function handler(
   req: ApiRequestProps<RetrySystemMigrationBody>,
   res: ApiResponseType
 ): Promise<void> {
-  await authSystemAdmin({ req });
+  const actor = await authSystemAdmin({ req });
   const { migrationId } = parseApiInput({
     req,
     bodySchema: RetrySystemMigrationBodySchema
@@ -29,6 +31,11 @@ async function handler(
   }
   // failed 是终态，后台扫描器可能已经停掉；重置成功后立即恢复本节点扫描。
   wakeSystemMigrationRunner();
+  await auditMigrationRequest({
+    actor,
+    migrationId,
+    event: AdminAuditEventEnum.ADMIN_RETRY_SYSTEM_MIGRATION
+  });
 }
 
 export default NextAPI(handler);

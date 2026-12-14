@@ -2,6 +2,7 @@ import { mongo, Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
@@ -937,6 +938,99 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
     } finally {
       await mongoA.close();
       await mongoB.close();
+    }
+  });
+
+  it('runTransactionalReadPair serializes inside tx and prevents unhandledRejection on concurrent sync throw without tx', async () => {
+    const { session: activeTx, dispose } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      // 1. 携带 tx 时严格串行执行，且首项失败时不再启动第二项
+      const serialTrace: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const serialPromise = runTransactionalReadPair({
+        tx: activeTx,
+        runFirst: async () => {
+          serialTrace.push('start-1');
+          await firstGate;
+          serialTrace.push('end-1');
+          return 1;
+        },
+        runSecond: async () => {
+          serialTrace.push('start-2');
+          return 2;
+        }
+      });
+      await Promise.resolve();
+      expect(serialTrace).toEqual(['start-1']);
+      releaseFirst();
+      await expect(serialPromise).resolves.toEqual([1, 2]);
+      expect(serialTrace).toEqual(['start-1', 'end-1', 'start-2']);
+
+      const skippedSecond = vi.fn(async () => 'never');
+      await expect(
+        runTransactionalReadPair({
+          tx: activeTx,
+          runFirst: async () => {
+            throw new Error('tx-first-failed');
+          },
+          runSecond: skippedSecond
+        })
+      ).rejects.toThrow('tx-first-failed');
+      expect(skippedSecond).not.toHaveBeenCalled();
+
+      // 2. 无 tx 时并发执行；首项异步 reject 且次项同步 throw 时不得遗留 unhandledRejection
+      const parallelTrace: string[] = [];
+      let releaseParallel!: () => void;
+      const parallelGate = new Promise<void>((resolve) => {
+        releaseParallel = resolve;
+      });
+      const parallelPromise = runTransactionalReadPair({
+        runFirst: async () => {
+          parallelTrace.push('p-start-1');
+          await parallelGate;
+          return 'a';
+        },
+        runSecond: async () => {
+          parallelTrace.push('p-start-2');
+          return 'b';
+        }
+      });
+      await Promise.resolve();
+      expect(parallelTrace).toEqual(['p-start-1', 'p-start-2']);
+      releaseParallel();
+      await expect(parallelPromise).resolves.toEqual(['a', 'b']);
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        await expect(
+          runTransactionalReadPair({
+            runFirst: () =>
+              new Promise<string>((_, reject) => {
+                setTimeout(() => reject(new Error('async-first-failed')), 5);
+              }),
+            runSecond: () => {
+              throw new Error('sync-second-failed');
+            }
+          })
+        ).rejects.toThrow('sync-second-failed');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    } finally {
+      dispose('aborted');
     }
   });
 });

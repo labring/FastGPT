@@ -13,7 +13,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import {
   findOneChatItemDoc,
@@ -58,7 +58,7 @@ describe('updateUserFeedback api test', () => {
     testUser = await getUser(`test-user-update-feedback-${Math.random()}`);
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -179,7 +179,7 @@ describe('updateUserFeedback api test', () => {
         dataId,
         userGoodFeedback: feedback.userGoodFeedback,
         userBadFeedback: feedback.userBadFeedback,
-        tx: undefined
+        tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
       });
       const item = await findOneChatItemDoc({ appId, chatId, dataId });
       expect(Object.hasOwn(item!, 'userGoodFeedback')).toBe(expectedHasGood);
@@ -188,6 +188,53 @@ describe('updateUserFeedback api test', () => {
       expect(item?.userBadFeedback).toBe(feedback.userBadFeedback);
     }
   );
+
+  it('counts only the committed vote and re-reads a concurrent downvote on retry', async () => {
+    const { getDbRuntime } = await import('@fastgpt/dal/db/runtime');
+    const { DbTransactionConflictError } = await import('@fastgpt/dal/db/errors');
+    const runtime = getDbRuntime('mongo');
+    const inner = runtime.getTransactionRunner();
+    let attempts = 0;
+    vi.spyOn(runtime, 'getTransactionRunner').mockReturnValue(async (args) =>
+      inner({
+        ...args,
+        execute: async (handle) => {
+          // 首轮冲突回滚后，另一请求完成点踩；本轮点赞必须基于最新状态撤回该点踩。
+          if (attempts === 1) {
+            await updateOneChatItemDoc(
+              { appId, chatId, dataId },
+              { $set: { userBadFeedback: 'Not helpful' } }
+            );
+            await updateOneAppChatLogDoc(
+              { teamId: testUser.teamId, appId, chatId },
+              { $inc: { badFeedbackCount: 1 } }
+            );
+          }
+          const value = await args.execute(handle);
+          if (++attempts === 1) throw new DbTransactionConflictError();
+          return value;
+        }
+      })
+    );
+    const res = await Call<
+      UpdateUserFeedbackBodyType,
+      Record<string, never>,
+      UpdateUserFeedbackResponseType
+    >(handler, {
+      auth: testUser,
+      body: { appId, chatId, dataId, userGoodFeedback: 'yes' }
+    });
+    const item = await findOneChatItemDoc({ appId, chatId, dataId });
+    const log = await findOneAppChatLogDoc({ teamId: testUser.teamId, appId, chatId });
+    expect([res.code, attempts, item?.userGoodFeedback, log?.goodFeedbackCount]).toEqual([
+      200,
+      2,
+      'yes',
+      1
+    ]);
+    expect(item?.userBadFeedback).toBeUndefined();
+    expect(log?.badFeedbackCount).toBe(0);
+  });
 
   it('should add good feedback', async () => {
     const res = await Call<

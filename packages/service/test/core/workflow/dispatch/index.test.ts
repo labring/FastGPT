@@ -384,9 +384,9 @@ describe('runWorkflow single-step debug', () => {
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
     expect(paused.workflowInteractiveResponse).toMatchObject({
       type: 'userSelect',
-      sourceNodeId: 'select',
       status: 'pending'
     });
+    expect(paused.workflowSuspendResult?.pendingInterrupts[0]?.sourceNodeId).toBe('select');
     expect(paused.debugResponse.memoryEdges).toEqual(result.debugResponse.memoryEdges);
     const suspendResult = paused.workflowSuspendResult!;
     const resumed = await nextStep(paused.debugResponse, {
@@ -563,7 +563,11 @@ describe('runWorkflow single-step debug', () => {
     const initialBranch = await nextStep(start.debugResponse);
     expect(initialBranch.debugResponse.entryNodeIds.toSorted()).toEqual(['loop', 'select']);
     const paused = await nextStep(initialBranch.debugResponse);
-    expect(paused.workflowInteractiveResponse?.sourceNodeId).toBe('select');
+    expect(paused.workflowInteractiveResponse).toMatchObject({
+      type: 'userSelect',
+      status: 'pending'
+    });
+    expect(paused.workflowSuspendResult?.pendingInterrupts[0]?.sourceNodeId).toBe('select');
     expect(paused.debugResponse.entryNodeIds).toEqual(['select']);
     expect(paused.debugResponse.memoryEdges.find(({ target }) => target === 'select')?.status).toBe(
       'skipped'
@@ -832,7 +836,12 @@ describe('dispatchWorkFlow entry context isolation', () => {
     const runtimeControls: ReturnType<typeof getWorkflowContext>['runtimeControl'][] = [];
     const previousConfig = global.systemInstanceConfig;
     const entryBudget = stream ? 2 : 3;
-    const contextRun = vi.spyOn(WorkflowContext, 'run');
+    const entryBudgetSnapshots: number[] = [];
+    const originalRun = WorkflowContext.run.bind(WorkflowContext);
+    const contextRun = vi.spyOn(WorkflowContext, 'run').mockImplementation((store, fn, ...rest) => {
+      entryBudgetSnapshots.push(store.runtimeControl.budget.remainingSteps);
+      return originalRun(store, fn, ...rest);
+    });
     const responseSinkFactory = vi.spyOn(
       WorkflowNodeResponse,
       'createWorkflowEntryNodeResponseSink'
@@ -845,7 +854,8 @@ describe('dispatchWorkFlow entry context isolation', () => {
       stoppingStates.push(getWorkflowContext().checkIsStopping());
       variableValues.push(getWorkflowContext().variableContext.get('chatId'));
       responseScopes.push(getWorkflowContext().nodeResponseSink);
-      runtimeControls.push(getWorkflowContext().runtimeControl);
+      const currentControl = getWorkflowContext().runtimeControl;
+      runtimeControls.push({ ...currentControl, budget: { ...currentControl.budget } });
       res.emit('close');
       stoppingStates.push(getWorkflowContext().checkIsStopping());
       return {};
@@ -924,13 +934,13 @@ describe('dispatchWorkFlow entry context isolation', () => {
       expect(executionContexts[0].node).toBe(node);
       expect(concatUsage).toHaveBeenCalledExactlyOnceWith(2);
       expect(variableValues).toEqual(['http-context-chat']);
-      // 入口激活流程 Context；节点 callback 激活预算快照，runWorkflow 自身不再创建 Context。
+      // 入口激活流程 Context 时持有初始预算；进入节点 callback 前已同步预扣 1 步。
       expect(contextRun).toHaveBeenCalledTimes(2);
+      expect(entryBudgetSnapshots).toEqual([entryBudget, entryBudget - 1]);
       expect(runtimeControls[0]).toMatchObject({
         mode: 'test',
-        maxRunTimes: entryBudget,
-        workflowDispatchDeep: 1,
-        isToolCall: false
+        callStack: [{ kind: 'root', appId: '507f1f77bcf86cd799439120' }],
+        budget: expect.objectContaining({ remainingSteps: entryBudget - 1 })
       });
       expect(responseScopes[0].workflowRuntimeSummary).toBe(result.workflowRuntimeSummary);
       expect(fileContexts[0]?.limits).toEqual({ maxFileAmount: 5, maxBytesPerFile: 1024 });

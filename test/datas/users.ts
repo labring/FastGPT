@@ -15,8 +15,8 @@ import type { OrgSchemaType } from '@fastgpt/global/support/user/team/org/type';
 import { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 
@@ -53,9 +53,11 @@ export async function getRootUser(): Promise<parseHeaderCertRet> {
     }
   })();
 
-  const team = await MongoTeam.create({
-    name: 'test team',
-    ownerId: rootUserId
+  const team = await injectRepo(TeamRepoToken).create({
+    data: {
+      name: 'test team',
+      ownerId: rootUserId
+    }
   });
 
   // Initialize free subscription plan for the team
@@ -94,9 +96,11 @@ export async function getUser(username: string, teamId?: string): Promise<parseH
 
   const tmb = await (async () => {
     if (!teamId) {
-      const team = await MongoTeam.create({
-        name: username,
-        ownerId: user._id
+      const team = await injectRepo(TeamRepoToken).create({
+        data: {
+          name: username,
+          ownerId: user._id
+        }
       });
 
       // Initialize free subscription plan for the team

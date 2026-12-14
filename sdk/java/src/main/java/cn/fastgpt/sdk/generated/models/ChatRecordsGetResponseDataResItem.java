@@ -8,9 +8,11 @@ import cn.fastgpt.sdk.transport.MultipartPayloadSource;
 import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -1251,7 +1253,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)
-     * Allowed values: "entry", "model_input", "output".
+     * Allowed values: "entry", "model_input", "output", "unknown".
      */
     @JsonProperty("stage")
     public String stage() {
@@ -1268,7 +1270,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 裁决结果
-     * Allowed values: "pass", "suspected", "block", "error".
+     * Allowed values: "pass", "suspected", "block", "error", "unknown".
      */
     @JsonProperty("verdict")
     public String verdict() {
@@ -1277,7 +1279,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 执行动作
-     * Allowed values: "pass", "block", "replace".
+     * Allowed values: "pass", "block", "replace", "unknown".
      */
     @JsonProperty("actionTaken")
     public String actionTaken() {
@@ -1420,8 +1422,9 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -1550,11 +1553,42 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -1670,11 +1704,12 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -1729,19 +1764,50 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsGetResponseDataResItemQuoteListItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -1775,7 +1841,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsGetResponseDataResItemQuoteListItemVariant1> asVariant1() {
@@ -1943,8 +2009,9 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("score")
     private List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1ScoreItem> score;
+
+    private Double legacyScore;
 
     @JsonProperty("metadata")
     private Map<String, Object> metadata;
@@ -2073,11 +2140,42 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
+     * 评分列表（兼容历史数值评分）
      */
-    @JsonProperty("score")
+    @JsonIgnore
     public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1ScoreItem> score() {
       return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     /**
@@ -2193,11 +2291,12 @@ public final class ChatRecordsGetResponseDataResItem {
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("score")
-    private List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
+
+    private List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score;
+
+    private Double legacyScore;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -2252,19 +2351,50 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     /**
-     * 评分列表
-     */
-    @JsonProperty("score")
-    public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score() {
-      return score;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
+    }
+
+    /**
+     * 评分列表（兼容历史数值评分）
+     */
+    @JsonIgnore
+    public List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem> score() {
+      return score;
+    }
+
+    @JsonGetter("score")
+    Object serializeScore() {
+      return this.legacyScore != null ? this.legacyScore : this.score;
+    }
+
+    @JsonSetter("score")
+    void deserializeScore(JsonNode value) {
+      if (value == null || value.isNull()) {
+        this.score = null;
+        this.legacyScore = null;
+      } else if (value.isArray()) {
+        try {
+          this.score = JsonCodec.treeToValue(value, new TypeReference<List<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2ScoreItem>>() {}.getType());
+        } catch (Exception ignored) {
+          this.score = null;
+        }
+        this.legacyScore = null;
+      } else if (value.isNumber()) {
+        this.score = Collections.emptyList();
+        this.legacyScore = Double.valueOf(value.asDouble());
+      }
+    }
+
+    /**
+     * Returns the historical scalar numeric value for score when present instead of structured items.
+     */
+    @JsonIgnore
+    public Optional<Double> legacyScore() {
+      return Optional.ofNullable(legacyScore);
     }
 
     @JsonAnySetter
@@ -2298,7 +2428,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("q") && rawJson.has("updateTime");
+      return rawJson != null && rawJson.isObject() && rawJson.has("q");
     }
 
     public Optional<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1> asVariant1() {

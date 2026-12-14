@@ -1,5 +1,7 @@
 import { Button, Flex } from '@chakra-ui/react';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { getFlatAppResponses } from '@fastgpt/global/core/chat/utils';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { useTranslation } from 'next-i18next';
@@ -10,36 +12,23 @@ import InteractiveCard from './InteractiveCard';
 import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
 
 /**
- * 从同条 AI 消息的 `responseData` 中查找某字段的 `formInputResult` 值（渲染层兜底）。
+ * 在整棵 `responseData` 响应树（含 `childrenResponses` 及历史 `*Detail` 子树）中提取唯一可归属的 `formInputResult`。
  *
- * 恢复完成后 interactive 上的 `inputForm.value` 可能仍为空（持久化时未 hydrate），
- * 但 `responseData` 里已保存节点输出的 `formInputResult`。此处从后往前找最近一条
- * 匹配节点（`sourceNodeId === item.nodeId`，或未指定 nodeId 时取最近一条），
- * 作为 `FormInputComponent` 的 defaultValues 来源。
+ * 仅当全树恰好存在 1 条 `formInputResult` 时才返回供缺值旧历史兜底；
+ * 只要存在多张同层或父子嵌套表单，均返回 `undefined`，避免省略可选字段时跨卡串值。
  */
-const getInputFormValueFromResponseData = ({
-  responseData,
-  interactive,
-  inputKey
-}: {
-  responseData?: ChatHistoryItemResType[];
-  interactive: Extract<ClientInteractiveCard, { type: 'userInput' }>;
-  inputKey: string;
-}) => {
-  const sourceNodeId = interactive.sourceNodeId;
-  const formInputResult = responseData
-    ?.slice()
-    .reverse()
-    .find(
-      (item) =>
-        item.formInputResult && (!item.nodeId || !sourceNodeId || sourceNodeId === item.nodeId)
-    )?.formInputResult;
+const getUniqueFormInputResult = (
+  responseData?: ChatHistoryItemResType[]
+): Record<string, unknown> | undefined => {
+  if (!responseData?.length) return undefined;
 
-  if (!formInputResult || typeof formInputResult !== 'object' || Array.isArray(formInputResult)) {
-    return;
+  let matched: Record<string, unknown> | undefined;
+  for (const item of getFlatAppResponses(responseData)) {
+    if (!isPlainRecord(item.formInputResult)) continue;
+    if (matched) return undefined;
+    matched = item.formInputResult;
   }
-
-  return (formInputResult as Record<string, unknown>)[inputKey];
+  return matched;
 };
 
 type RenderUserFormInteractiveProps = {
@@ -51,30 +40,33 @@ type RenderUserFormInteractiveProps = {
 /**
  * 渲染标准 `userInput` 工作流交互表单。
  *
- * fileSelect 始终优先使用 inputForm.value 中持久化的原始文件信息；
- * responseData.formInputResult 只为缺少原始值的旧历史兜底。
- * 非最后一条子消息时强制 `submitted: true`，禁止重复提交历史表单。
+ * 优先使用 `inputForm[].value` 持久化值（保留显式空串/数组）；仅对已提交且缺值的旧历史卡片，
+ * 在整棵 `responseData` 中恰好存在唯一 `formInputResult` 时做只读回填。
  */
-const RenderStandardUserFormInteractive = ({
+const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive({
   interactive,
   responseData,
   isLastChild
-}: RenderUserFormInteractiveProps) => {
+}: RenderUserFormInteractiveProps) {
   const { t } = useTranslation();
   const { continueInteractive } = useChatInstanceActions();
 
   const defaultValues = useMemo(() => {
+    const fallbackResult =
+      interactive.status === 'submitted' ? getUniqueFormInputResult(responseData) : undefined;
+
     return interactive.params.inputForm?.reduce((acc: Record<string, any>, item) => {
-      const responseValue = getInputFormValueFromResponseData({
-        responseData,
-        interactive,
-        inputKey: item.key
-      });
+      const responseValue = fallbackResult?.[item.key];
       if (item.type === FlowNodeInputTypeEnum.fileSelect) {
         acc[item.key] = resolveFormInputFileValues({
           storedValue: item.value,
-          runtimeValue: responseValue
+          runtimeValue: Array.isArray(item.value) ? undefined : responseValue
         });
+        return acc;
+      }
+
+      if (item.value !== undefined && item.value !== null) {
+        acc[item.key] = item.value;
         return acc;
       }
 
@@ -83,8 +75,7 @@ const RenderStandardUserFormInteractive = ({
         return acc;
       }
 
-      // 使用 ?? 运算符，只有 undefined 或 null 时才使用 defaultValue
-      acc[item.key] = item.value ?? item.defaultValue;
+      acc[item.key] = item.defaultValue;
       return acc;
     }, {});
   }, [interactive, responseData]);
@@ -110,12 +101,9 @@ const RenderStandardUserFormInteractive = ({
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
         <FormInputComponent
-          interactiveParams={{
-            ...interactive.params,
-            // 已提交、已过期、已取消或非最后一条消息均渲染为只读态，禁止重复提交。
-            submitted:
-              interactive.status !== 'pending' || interactive.params.submitted || !isLastChild
-          }}
+          interactiveParams={interactive.params}
+          // 已提交、已过期或非最后一条消息均渲染为只读态，禁止重复提交。
+          isDisabled={interactive.status !== 'pending' || !isLastChild}
           defaultValues={defaultValues}
           SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (
             <Button
@@ -129,21 +117,6 @@ const RenderStandardUserFormInteractive = ({
         />
       </Flex>
     </InteractiveCard>
-  );
-};
-
-/** 渲染标准 `userInput` 工作流交互表单。 */
-const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive({
-  interactive,
-  responseData,
-  isLastChild
-}: RenderUserFormInteractiveProps) {
-  return (
-    <RenderStandardUserFormInteractive
-      interactive={interactive}
-      responseData={responseData}
-      isLastChild={isLastChild}
-    />
   );
 });
 

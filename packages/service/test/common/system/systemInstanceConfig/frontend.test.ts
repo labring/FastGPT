@@ -145,7 +145,7 @@ describe('buildSystemFrontendConfig', () => {
   it('can project invalid persisted service fields without throwing', () => {
     const config = resolveSystemInstanceConfig(
       {
-        auth: { loginProviders: { sms: { register: { zh: 7 } } } },
+        auth: { loginProviders: { sms: { login: { zh: 7 } } } },
         subservice: {
           codeSandbox: { enabled: true, url: 'https://sandbox.test', token: 7 },
           mcp: { enabled: true, sseProxyUrl: 7 }

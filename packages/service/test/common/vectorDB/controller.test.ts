@@ -7,11 +7,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
   mockVectorInsert,
   mockVectorDelete,
-  mockVectorRefreshCreateTime,
   mockVectorEmbRecall,
   mockVectorFullTextRecall,
   mockVectorInit,
-  mockGetVectorDataByTime,
   mockGetVectorCount,
   resetVectorMocks
 } from '@test/mocks/common/vector';
@@ -57,12 +55,10 @@ import {
   initVectorStore,
   recallFromVectorStore,
   recallFullTextFromVectorStore,
-  getVectorDataByTime,
   getVectorCountByTeamId,
   getVectorCount,
   insertDatasetDataVector,
-  deleteDatasetDataVector,
-  refreshDatasetDataVectorCreateTime
+  deleteScopedVectors
 } from '@fastgpt/service/common/vectorDB/controller';
 
 // Mock redis cache functions
@@ -115,7 +111,6 @@ describe('VectorDB Controller', () => {
     mockVectorDelete.mockReset().mockResolvedValue(undefined);
     mockVectorFullTextRecall.mockReset().mockResolvedValue({ results: [] });
     mockGetVectorCount.mockReset().mockResolvedValue(50);
-    mockVectorRefreshCreateTime.mockReset().mockResolvedValue(undefined);
     mockFullTextPrepare.mockReset().mockResolvedValue(undefined);
     mockGetFullTextAdapter.mockReset().mockImplementation(() => ({
       prepare: mockFullTextPrepare
@@ -132,29 +127,6 @@ describe('VectorDB Controller', () => {
   afterEach(async () => {
     await initVectorStore();
     vi.useRealTimers();
-  });
-
-  describe('refreshDatasetDataVectorCreateTime', () => {
-    it('skips empty lists and deduplicates IDs before bounded batches', async () => {
-      await refreshDatasetDataVectorCreateTime({ teamId: 'team', idList: [] });
-      expect(mockVectorRefreshCreateTime).not.toHaveBeenCalled();
-      const ids = Array.from({ length: 101 }, (_, i) => String(i));
-      await refreshDatasetDataVectorCreateTime({ teamId: 'team', idList: [...ids, ids[0]] });
-      expect(mockVectorRefreshCreateTime.mock.calls).toEqual([
-        [{ teamId: 'team', idList: ids.slice(0, 100) }],
-        [{ teamId: 'team', idList: ids.slice(100) }]
-      ]);
-    });
-
-    it('retries a failed batch and rejects when retries are exhausted', async () => {
-      mockVectorRefreshCreateTime.mockRejectedValueOnce(new Error('temporary'));
-      await refreshDatasetDataVectorCreateTime({ teamId: 'team', idList: ['1'] });
-      expect(mockVectorRefreshCreateTime).toHaveBeenCalledTimes(2);
-      mockVectorRefreshCreateTime.mockRejectedValue(new Error('offline'));
-      await expect(
-        refreshDatasetDataVectorCreateTime({ teamId: 'team', idList: ['2'] })
-      ).rejects.toThrow('offline');
-    });
   });
 
   describe('initVectorStore', () => {
@@ -583,21 +555,6 @@ describe('VectorDB Controller', () => {
     });
   });
 
-  describe('getVectorDataByTime', () => {
-    it('should call Vector.getVectorDataByTime with correct date range', async () => {
-      const start = new Date('2024-01-01');
-      const end = new Date('2024-01-31');
-
-      const result = await getVectorDataByTime(start, end);
-
-      expect(mockGetVectorDataByTime).toHaveBeenCalledWith(start, end);
-      expect(result).toEqual([
-        { id: '1', teamId: 'team_1', datasetId: 'dataset_1' },
-        { id: '2', teamId: 'team_1', datasetId: 'dataset_2' }
-      ]);
-    });
-  });
-
   describe('getVectorCountByTeamId', () => {
     it('should return cached count if available', async () => {
       mockRedisStringGet.mockResolvedValue('150');
@@ -856,6 +813,7 @@ describe('VectorDB Controller', () => {
       });
 
       const result = await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_123',
         datasetId: 'dataset_456',
         collectionId: 'col_789',
@@ -900,6 +858,7 @@ describe('VectorDB Controller', () => {
       });
 
       const result = await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_123',
         datasetId: 'dataset_456',
         collectionId: 'col_789',
@@ -944,6 +903,7 @@ describe('VectorDB Controller', () => {
       });
 
       await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_abc',
         datasetId: 'dataset_def',
         collectionId: 'col_ghi',
@@ -968,6 +928,7 @@ describe('VectorDB Controller', () => {
       mockRedisStringDelete.mockRejectedValueOnce(new Error('redis down'));
 
       const result = await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_abc',
         datasetId: 'dataset_def',
         collectionId: 'col_ghi',
@@ -998,6 +959,7 @@ describe('VectorDB Controller', () => {
       mockRedisStringDelete.mockReturnValueOnce(new Promise(() => {}));
 
       const resultPromise = insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_abc',
         datasetId: 'dataset_def',
         collectionId: 'col_ghi',
@@ -1020,6 +982,7 @@ describe('VectorDB Controller', () => {
 
     it('should handle empty inputs', async () => {
       const result = await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_123',
         datasetId: 'dataset_456',
         collectionId: 'col_789',
@@ -1055,6 +1018,7 @@ describe('VectorDB Controller', () => {
       });
 
       const result = await insertDatasetDataVector({
+        beforeInsert: async () => {},
         teamId: 'team_123',
         datasetId: 'dataset_456',
         collectionId: 'col_789',
@@ -1077,139 +1041,42 @@ describe('VectorDB Controller', () => {
     });
   });
 
-  describe('deleteDatasetDataVector', () => {
-    it('invalidates the team and each affected dataset once after a batch deletion', async () => {
-      await deleteDatasetDataVector({ teamId: 'team_1', datasetIds: ['a', 'b', 'a'] });
+  describe('deleteScopedVectors', () => {
+    const scope = { teamId: 't', datasetId: 'a', collectionId: 'c' };
+    it('keeps scope and invalidates only the affected counts after success', async () => {
+      const target = { ...scope, idList: ['1', '2'] };
+      await deleteScopedVectors(target);
+      expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith(target);
       expect(mockRedisStringDelete.mock.calls.map(([key]) => key).sort()).toEqual([
-        'cache:dataset_vector_count:team_1:a',
-        'cache:dataset_vector_count:team_1:b',
-        'cache:team_vector_count:team_1'
+        'cache:dataset_vector_count:t:a',
+        'cache:team_vector_count:t'
       ]);
     });
-
-    it.each(['insert', 'delete'])('keeps cached counts if a vector %s fails', async (operation) => {
-      vi.useFakeTimers();
-      const error = new Error('database unavailable');
-      mockVectorInsert.mockRejectedValue(error);
-      mockVectorDelete.mockRejectedValue(error);
-      mockGetVectors.mockResolvedValue({ vectors: [[0.1]], tokens: 1 });
-      const pending =
-        operation === 'insert'
-          ? insertDatasetDataVector({
-              teamId: 't',
-              datasetId: 'a',
-              collectionId: 'c',
-              model: {} as any,
-              inputs: ['text']
-            })
-          : deleteDatasetDataVector({ teamId: 't', datasetId: 'a', id: '1' });
-      const rejected = expect(pending).rejects.toThrow(error);
-      await vi.advanceTimersByTimeAsync(2000);
-      await rejected;
+    it('rejects an empty target and retains counts on failed deletion', async () => {
+      await expect(deleteScopedVectors({ ...scope, idList: [] })).rejects.toThrow('requires IDs');
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      mockVectorDelete.mockRejectedValueOnce(new Error('delete failed'));
+      await expect(deleteScopedVectors({ ...scope, idList: ['1'] })).rejects.toThrow(
+        'delete failed'
+      );
       expect(mockRedisStringDelete).not.toHaveBeenCalled();
     });
-
-    it('should delete by single id', async () => {
-      const props = {
-        teamId: 'team_123',
-        id: 'vector_id_1'
-      };
-
-      await deleteDatasetDataVector({ datasetId: 'dataset_456', ...props });
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-    });
-
-    it('should delete by datasetIds', async () => {
-      const props = {
-        teamId: 'team_123',
-        datasetIds: ['dataset_1', 'dataset_2']
-      };
-
-      await deleteDatasetDataVector(props);
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-    });
-
-    it('should delete by datasetIds and collectionIds', async () => {
-      const props = {
-        teamId: 'team_123',
-        datasetIds: ['dataset_1'],
-        collectionIds: ['col_1', 'col_2']
-      };
-
-      await deleteDatasetDataVector(props);
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-    });
-
-    it('should delete by idList', async () => {
-      const props = {
-        teamId: 'team_123',
-        idList: ['id_1', 'id_2', 'id_3']
-      };
-
-      await deleteDatasetDataVector({ datasetId: 'dataset_456', ...props });
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-    });
-
-    it('should call delete and return result', async () => {
-      mockVectorDelete.mockResolvedValue({ deletedCount: 5 });
-
-      const props = {
-        teamId: 'team_cache_test',
-        id: 'some_id'
-      };
-
-      const result = await deleteDatasetDataVector({ datasetId: 'dataset_456', ...props });
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-      expect(result).toEqual({ deletedCount: 5 });
-      expect(mockRedisStringDelete).toHaveBeenCalledWith('cache:team_vector_count:team_cache_test');
-    });
-
-    it('should return delete result when team vector cache invalidation fails', async () => {
-      mockVectorDelete.mockResolvedValue({ deletedCount: 5 });
-      mockRedisStringDelete.mockRejectedValueOnce(new Error('redis down'));
-
-      const props = {
-        teamId: 'team_cache_test',
-        id: 'some_id'
-      };
-
-      const result = await deleteDatasetDataVector({ datasetId: 'dataset_456', ...props });
-
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-      expect(result).toEqual({ deletedCount: 5 });
-      expect(mockRedisStringDelete).toHaveBeenCalledWith('cache:team_vector_count:team_cache_test');
-      expect(mockLoggerWarn).toHaveBeenCalledWith('Failed to invalidate team vector count cache', {
-        teamId: 'team_cache_test',
-        error: expect.any(Error)
+    it('does not retry an ambiguous insert or write without registration', async () => {
+      const beforeInsert = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('registration failed'))
+        .mockResolvedValue(undefined);
+      const params = { ...scope, model: {} as any, inputs: ['text'], beforeInsert };
+      mockGetVectors.mockResolvedValue({ vectors: [[0.1]], tokens: 1 });
+      await expect(insertDatasetDataVector(params)).rejects.toThrow('registration failed');
+      expect(mockVectorInsert).not.toHaveBeenCalled();
+      mockVectorInsert.mockRejectedValueOnce(new Error('lost response'));
+      await expect(insertDatasetDataVector(params)).rejects.toMatchObject({
+        name: 'VectorInsertOutcomeUnknownError',
+        cause: expect.objectContaining({ message: 'lost response' })
       });
-    });
-
-    it('should return delete result when team vector cache invalidation times out', async () => {
-      vi.useFakeTimers();
-      mockVectorDelete.mockResolvedValue({ deletedCount: 5 });
-      mockRedisStringDelete.mockReturnValueOnce(new Promise(() => {}));
-
-      const props = {
-        teamId: 'team_cache_test',
-        id: 'some_id'
-      };
-
-      const resultPromise = deleteDatasetDataVector({ datasetId: 'dataset_456', ...props });
-
-      await vi.advanceTimersByTimeAsync(3000);
-
-      await expect(resultPromise).resolves.toEqual({ deletedCount: 5 });
-      expect(mockVectorDelete).toHaveBeenCalledWith(props);
-      expect(mockRedisStringDelete).toHaveBeenCalledWith('cache:team_vector_count:team_cache_test');
-      expect(mockLoggerWarn).toHaveBeenCalledWith('Failed to invalidate team vector count cache', {
-        teamId: 'team_cache_test',
-        error: expect.any(Error)
-      });
+      expect(mockVectorInsert).toHaveBeenCalledTimes(1);
+      expect(mockRedisStringDelete).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,10 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WORKFLOW_BUILDER_CHAT_CONFIG } from '@fastgpt/global/core/workflow/builder/constants';
 import { createChatAgentHelperChatConfig } from '@fastgpt/global/core/ai/auxiliaryGeneration/chatAgentHelper';
-import type { AppChatConfigType, AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppEntityType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion } from '../app/version/controller';
-import { MongoApp } from '../app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import type { ChatSourceParams } from './source';
 
@@ -17,12 +18,12 @@ export const getChatSourceConfig = async ({
   sourceType,
   sourceId,
   app
-}: ChatSourceParams & { app?: AppSchemaType }): Promise<{
+}: ChatSourceParams & { app?: AppEntityType }): Promise<{
   nodes: StoreNodeItemType[];
   chatConfig: AppChatConfigType;
 }> => {
   if (sourceType === ChatSourceTypeEnum.app) {
-    const sourceApp = app ?? (await MongoApp.findById(sourceId).lean());
+    const sourceApp = app ?? (await injectRepo(AppRepoToken).findById({ id: sourceId }));
     if (!sourceApp) throw AppErrEnum.unExist;
     const { nodes, chatConfig } = await getAppLatestVersion(sourceId, sourceApp);
     return { nodes, chatConfig };

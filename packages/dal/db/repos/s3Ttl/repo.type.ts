@@ -145,6 +145,19 @@ export const FindPendingS3TtlKeysInputSchema = z.object({
 });
 export type FindPendingS3TtlKeysInput = z.input<typeof FindPendingS3TtlKeysInputSchema>;
 
+export const FindS3TtlKeysByPrefixInputSchema = z.object({
+  bucketName: S3TtlKeyInputSchema.shape.bucketName,
+  prefix: S3TtlPrefixKeySchema,
+  afterKey: z.string().min(1).optional(),
+  limit: z.number().int().positive().max(S3_TTL_BATCH_KEYS_CHUNK_SIZE).optional()
+});
+export type FindS3TtlKeysByPrefixInput = z.input<typeof FindS3TtlKeysByPrefixInputSchema>;
+
+export type S3TtlKeysByPrefixPage = {
+  keys: string[];
+  nextAfterKey?: string;
+};
+
 export const DeleteS3TtlByKeysInputSchema = z.object({
   bucketName: S3TtlKeyInputSchema.shape.bucketName,
   minioKeys: z.array(z.string()).readonly()
@@ -187,6 +200,9 @@ export type S3TtlRepository = {
     params?: FindExpiredS3TtlInput & DbWriteOptions
   ) => Promise<S3TtlExpiredBatchResult>;
   findPendingKeys: (params: FindPendingS3TtlKeysInput & DbWriteOptions) => Promise<string[]>;
+  findKeysByPrefix: (
+    params: FindS3TtlKeysByPrefixInput & DbWriteOptions
+  ) => Promise<S3TtlKeysByPrefixPage>;
   claimForDeletion: (params: S3TtlIdParams) => Promise<boolean>;
   deleteById: (params: S3TtlIdParams) => Promise<number>;
   deleteByKey: (params: S3TtlKeyInput & DbWriteOptions) => Promise<number>;

@@ -28,6 +28,7 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
 import {
   MergeOpsPerfBucketItemWriteSchema,
+  type MergeOpsPerfBucketItemWriteInput,
   OpsPerfBucketDomainReadSchema
 } from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
 import {
@@ -73,7 +74,7 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
   it('preserves frozen collection name, log datasource, schema options, and 3 legacy indexes', () => {
     expect(OpsPerfBucketCollectionName).toBe('ops_perf_buckets');
     expect(opsPerfBucketMongoCollection.datasource).toBe('log');
-    expect(opsPerfBucketMongoCollection.schema.get('minimize')).toBe(false);
+    expect(opsPerfBucketMongoCollection.schema.get('minimize')).toBe(true);
     expect(opsPerfBucketMongoCollection.schema.get('timestamps')).toBe(false);
     expect(opsPerfBucketMongoCollection.schema.get('versionKey')).toBe(false);
     expect(
@@ -234,7 +235,7 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
         expect(rawInitial).not.toBeNull();
         expect(Object.hasOwn(rawInitial!, '__v')).toBe(false);
 
-        // minimize: false 保留显式传入或默认空对象 {}（如 dataset.embedding 的 stages / metrics）
+        // 原子更新保留显式传入或默认空对象 {}（如 dataset.embedding 的 stages / metrics）
         const rawEmb = await model.collection.findOne({
           domain: 'dataset.embedding',
           bucketTime: hour2
@@ -350,6 +351,19 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
           { metrics: { 'metric.inject': 1 } },
           { total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: { '0.1': 1 } } }
         ]) {
+          // 从合法写入样本构造运行时异常载荷，验证批次内任一坏项都阻断整批写入。
+          const invalidItem: MergeOpsPerfBucketItemWriteInput = {
+            domain: 'dataset.rerank',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: createFutureExpireAt(hour2),
+            dimKey: 'model=bad|hasSynonym=false',
+            dims: { model: 'bad', hasSynonym: false },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {},
+            metrics: {}
+          };
+          Object.assign(invalidItem, badPayload);
           await expect(
             repo.mergeBucketIncrements({
               items: [
@@ -364,18 +378,7 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
                   stages: {},
                   metrics: {}
                 },
-                {
-                  domain: 'dataset.rerank',
-                  granularity: '1h',
-                  bucketTime: hour2,
-                  expireAt: createFutureExpireAt(hour2),
-                  dimKey: 'model=bad|hasSynonym=false',
-                  dims: { model: 'bad', hasSynonym: false },
-                  total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
-                  stages: {},
-                  metrics: {},
-                  ...badPayload
-                }
+                invalidItem
               ]
             })
           ).rejects.toThrow();
@@ -944,24 +947,28 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
       baseHour.setUTCMinutes(0, 0, 0);
 
       await repo.mergeBucketIncrements({
-        items: Array.from({ length: 12 }, (_, idx) => {
+        items: Array.from({ length: 12 }, (_, idx): MergeOpsPerfBucketItemWriteInput => {
           const bucketTime = new Date(baseHour.getTime() - idx * 3600_000);
           return {
-            domain: idx % 2 === 0 ? 'dataset.search' : 'dataset.embedding',
             granularity: '1h' as const,
             bucketTime,
             expireAt: createFutureExpireAt(bucketTime),
             dimKey: `dim_${idx}`,
-            dims:
-              idx % 2 === 0
-                ? {
-                    searchMode: 'mixedRecall',
-                    indexScale: 'm_100k',
+            ...(idx % 2 === 0
+              ? {
+                  domain: 'dataset.search' as const,
+                  dims: {
+                    searchMode: 'mixedRecall' as const,
+                    indexScale: 'm_100k' as const,
                     usingReRank: true,
                     usingExtension: false,
-                    searchEngine: 'pg'
+                    searchEngine: 'pg' as const
                   }
-                : { model: 'text-embedding-3-small' },
+                }
+              : {
+                  domain: 'dataset.embedding' as const,
+                  dims: { model: 'text-embedding-3-small' }
+                }),
             total: { count: idx + 1, errorCount: 0, sumMs: 100, maxMs: 50, hist: { '3': 1 } },
             stages: {},
             metrics: {}

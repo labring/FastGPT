@@ -26,7 +26,6 @@ const uniqueDataIds = (dataIds: Array<string | undefined>) =>
  * 这里的“记录级动作”特指会直接改变 chatRecords 的删除、重试等操作：
  * - `retryInput` 会删除目标 human 消息及其后续记录，再用旧输入重新发送。
  * - `editInput` 会删除目标 human 消息及其后续记录，再用编辑后的文本重新发送。
- * - `delOneMessage` 会删除一条 human 消息，并顺带删除紧随其后的 AI 回复。
  * - `onDelMessages` 是 hook 内部的删除通道，统一使用标准 `delChatRecordById` API，
  *   并自动带上当前 chat target、chatId 和外链鉴权信息。
  *
@@ -36,7 +35,6 @@ const uniqueDataIds = (dataIds: Array<string | undefined>) =>
  * - `sendPrompt` 由生成 hook 提供，本 hook 不关心普通发送的 placeholder、SSE 合并、
  *   TTS、问题引导等细节，只在重试时把恢复出的输入和裁剪后的 history 交还给生成链路。
  * - 重试和编辑先确认远端删除成功，再裁剪本地窗口；失败时保留原记录并提示。
- *   单条删除仍沿用乐观更新和 fire-and-forget 行为。
  */
 export const useChatRecordActions = ({ sendPrompt }: UseChatRecordActionsProps) => {
   const { toast } = useToast();
@@ -44,7 +42,6 @@ export const useChatRecordActions = ({ sendPrompt }: UseChatRecordActionsProps) 
   const [isRecordActionLoading, setIsRecordActionLoading] = useState(false);
 
   const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
-  const setChatRecords = useContextSelector(ChatRecordContext, (v) => v.setChatRecords);
   const truncateChatRecords = useContextSelector(ChatRecordContext, (v) => v.truncateChatRecords);
   const sourceTarget = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceTarget);
   const chatId = useContextSelector(WorkflowRuntimeContext, (v) => v.chatId);
@@ -149,41 +146,9 @@ export const useChatRecordActions = ({ sendPrompt }: UseChatRecordActionsProps) 
     };
   });
 
-  /**
-   * 生成单条 human 消息的删除回调。
-   *
-   * ChatBox 的一轮普通对话通常是 human 后面紧跟 AI 回复，因此删除 human 时需要同步删除
-   * 紧随其后的 AI 记录，避免界面只剩下一条失去问题上下文的回答。这里只删除“紧随其后”
-   * 且仍有 `dataId` 的 AI，避免误删更远处的历史或还未落库的临时消息。
-   * 删除末轮回答及 AI 后，底部输入由剩余的末轮 Ask/Preview 自然恢复。
-   */
-  const delOneMessage = useMemoizedFn((dataId: string) => {
-    return () => {
-      setChatRecords((state) => {
-        let aiIndex = -1;
-        const deletedDataIds: string[] = [];
-        const nextState = state.filter((chat, i) => {
-          if (chat.dataId === dataId) {
-            aiIndex = i + 1;
-            deletedDataIds.push(dataId);
-            return false;
-          } else if (aiIndex === i && chat.obj === ChatRoleEnum.AI && chat.dataId) {
-            deletedDataIds.push(chat.dataId);
-            return false;
-          }
-          return true;
-        });
-
-        void onDelMessages(deletedDataIds);
-        return nextState;
-      });
-    };
-  });
-
   return {
     isRecordActionLoading,
     retryInput,
-    editInput,
-    delOneMessage
+    editInput
   };
 };

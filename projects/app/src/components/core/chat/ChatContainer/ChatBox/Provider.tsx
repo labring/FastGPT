@@ -33,6 +33,7 @@ import {
   toChatAuthApiTarget
 } from '@/web/core/chat/utils';
 import { resolveChatFileUploadMode } from './utils/file';
+import { createSubAgentStreamStore, type SubAgentStreamStore } from './utils/subAgentStreamStore';
 
 export type ChatProviderProps = {
   /** 标准内部 chat target。ChatBox 不再接收 appId/skillId raw 形态。 */
@@ -84,6 +85,7 @@ type useChatStoreType = Omit<ChatProviderProps, 'sourceTarget' | 'chatId' | 'out
   isChatting: boolean;
   chatInputGuide: ChatInputGuideConfigType;
   getHistoryResponseData: ({ dataId }: { dataId: string }) => Promise<ChatHistoryItemResType[]>;
+  subAgentStreamStore: SubAgentStreamStore;
   fileSelectConfig: AppFileSelectConfigType;
 };
 
@@ -143,6 +145,7 @@ export const ChatBoxContext = createContext<useChatStoreType>({
   },
   boxBodyProps: undefined,
   inputBodyProps: undefined,
+  subAgentStreamStore: createSubAgentStreamStore(),
   // @ts-expect-error -- createContext 默认占位值，运行时由 Provider 注入真实表单实例
   variablesForm: undefined
 });
@@ -238,6 +241,8 @@ const Provider = ({
     outLinkAuthData
   });
 
+  const [subAgentStreamStore] = useState(createSubAgentStreamStore);
+
   const lastAudioScopeKeyRef = useRef(audioScopeKey);
   useEffect(() => {
     if (lastAudioScopeKeyRef.current === audioScopeKey) return;
@@ -245,7 +250,8 @@ const Provider = ({
     lastAudioScopeKeyRef.current = audioScopeKey;
     cancelAudio();
     setAudioPlayingChatId(undefined);
-  }, [audioScopeKey, cancelAudio]);
+    subAgentStreamStore.reset();
+  }, [audioScopeKey, cancelAudio, subAgentStreamStore]);
 
   const autoTTSResponse =
     enableTTS &&
@@ -305,6 +311,7 @@ const Provider = ({
     isChatting,
     chatInputGuide,
     getHistoryResponseData,
+    subAgentStreamStore,
     chatType
   };
   return (

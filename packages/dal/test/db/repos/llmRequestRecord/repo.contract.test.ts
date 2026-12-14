@@ -161,7 +161,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           }
         });
 
-        // 空对象载荷必须真实落盘保留（minimize: false），防止读取时丢字段
+        // 保持历史空对象省略落库，读侧归一化为 {}
         await repo.create({
           data: {
             teamId: teamId1,
@@ -175,8 +175,8 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
           teamId: new Types.ObjectId(teamId1),
           requestId: 'req_empty_payload'
         });
-        expect(emptyRaw?.body).toEqual({});
-        expect(emptyRaw?.response).toEqual({});
+        expect(emptyRaw).not.toHaveProperty('body');
+        expect(emptyRaw).not.toHaveProperty('response');
         expect(
           await repo.findByTeamAndRequestId({ teamId: teamId1, requestId: 'req_empty_payload' })
         ).toMatchObject({

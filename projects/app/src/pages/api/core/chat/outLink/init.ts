@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
 import { getOutLinkBranding } from '@fastgpt/service/support/outLink/branding/service';
@@ -9,7 +10,6 @@ import {
 import type { NextApiRequest } from 'next';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
@@ -47,7 +47,7 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
           chatId
         })
       : Promise.resolve(null),
-    MongoApp.findById(appId).lean()
+    injectRepo(AppRepoToken).findById({ id: appId })
   ]);
 
   if (!app) {

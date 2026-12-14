@@ -358,4 +358,40 @@ describe('CLI persisted dual-token session client', () => {
     expect(streamCalls).toBe(2);
     expect(events.map((e) => e.event)).toEqual(['answer', 'error']);
   });
+
+  it.each([true, false] as const)(
+    'rejects unknown refresh status and preserves stored credentials (withTokenPair=%s)',
+    async (withTokenPair) => {
+      const auth = makeAuth(900_000);
+      const next = rotatedPair(auth.session);
+      let calls = 0;
+      const { secretStore, client } = await seedSession({
+        auth,
+        fetchFn: async (input) => {
+          const request = input as Request;
+          if (request.url.endsWith('/session/refresh')) {
+            return Response.json({
+              code: 200,
+              data: withTokenPair
+                ? { status: 'future_refresh_status', ...next }
+                : { status: 'future_refresh_status', session: next.session }
+            });
+          }
+          calls += 1;
+          return Response.json(
+            { code: 401, statusText: SessionErrEnum.accessExpired },
+            { status: 401 }
+          );
+        }
+      });
+
+      await expect(client.request({ method: 'GET', path: '/whoami', auth })).rejects.toThrow();
+      expect(calls).toBe(1);
+      expect(decodeSessionCredential((await secretStore.getSecret('default'))!)).toMatchObject({
+        secret: auth.secret,
+        refreshToken: auth.refreshToken,
+        session: { generation: 1 }
+      });
+    }
+  );
 });

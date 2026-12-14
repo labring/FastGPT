@@ -7,7 +7,7 @@ import { Alert } from '@/components/docs/Alert';
 
 Starting with V4.18.0, environment configuration is simpler, with business settings managed in Admin. This page lists the remaining environment variables. Set them in the relevant service and restart that service after changes.
 
-Configure the Secure attribute for login cookies under Admin → Security, and the shared HTTP client response size limit under Admin → Resource limits (default: 20 MiB; 0 allows only empty responses). Legacy `AUTH_COOKIE_SECURE` and `SERVICE_AXIOS_MAX_CONTENT_LENGTH` values are imported only from the App process environment during the upgrade migration; matching Pro values are not imported. Existing form values take precedence. Changing these environment variables after upgrading has no effect. Cookie attributes apply when cookies are reissued; HTTP limits apply to subsequent requests.
+Configure the Secure attribute for login cookies under Admin → Security, and the shared HTTP client response size limit under Admin → Resource limits (default: 20 MiB; 0 allows only empty responses); changing legacy `AUTH_COOKIE_SECURE` or `SERVICE_AXIOS_MAX_CONTENT_LENGTH` environment variables has no effect. Cookie attributes apply when cookies are reissued; HTTP limits apply to subsequent requests.
 
 ## Shared App / Pro environment variables
 
@@ -52,7 +52,7 @@ Configure the Secure attribute for login cookies under Admin → Security, and t
 
 <Alert icon="💡" context="info">
 
-Starting in V4.18.0, all other Agent Sandbox settings—OpenSandbox, Volume Manager, Proxy, resource limits, lifecycle thresholds, package mirrors, and outbound proxy—are configured under **Admin → Subservices → Agent Sandbox** (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox)). Legacy `AGENT_SANDBOX_*` environment variables are imported once during the upgrade migration and are no longer read at runtime. Keep `AGENT_SANDBOX_SEALOS_BASEURL` and `AGENT_SANDBOX_SEALOS_TOKEN` temporarily only while migrating and cleaning up legacy Sealos Devbox instances.
+Starting in V4.18.0, all other Agent Sandbox settings—OpenSandbox, Volume Manager, Proxy, resource limits, lifecycle thresholds, package mirrors, and outbound proxy—are configured under **Admin → Subservices → Agent Sandbox** (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox)). Legacy `AGENT_SANDBOX_*` environment variables are superseded by Admin configuration and empty-database `defaultConfig.json` initialization and are no longer read at runtime.
 
 </Alert>
 
@@ -99,7 +99,7 @@ Starting in V4.18.0, all other Agent Sandbox settings—OpenSandbox, Volume Mana
 | `STORAGE_OSS_SECURE`                   | `false`                 | Whether Alibaba Cloud OSS uses HTTPS.                                                                                             |
 | `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`      | Unset                   | Public URL prefix for short download links. Configure your proxy to forward this prefix to FastGPT’s `/api/system/file/d/` route. |
 
-Configure the **File service domain** in **Admin → Core settings → Download links** (`storage.fileDomain`). It points to FastGPT and is used for both upload and download short links. Leave it empty to use the site URL (`site.publicUrl`). Saved changes apply to newly generated links without a restart. A configured `FILE_DOWNLOAD_PUBLIC_URL_PREFIX` still takes precedence for downloads. Legacy `FILE_DOMAIN` and `FE_DOMAIN` are imported once during upgrade, preserving saved values and explicit clears; runtime no longer reads these ENV variables.
+Configure the **File service domain** in **Admin → Core settings → Download links** (`storage.fileDomain`). It points to FastGPT and is used for both upload and download short links. Leave it empty to use the site URL (`site.publicUrl`). Saved changes apply to newly generated links without a restart. A configured `FILE_DOWNLOAD_PUBLIC_URL_PREFIX` still takes precedence for downloads; runtime no longer reads legacy `FILE_DOMAIN` or `FE_DOMAIN` environment variables.
 
 ### Logs, metrics, and tracing
 

@@ -1,9 +1,15 @@
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import {
+  accountCancellationActiveStatuses,
   accountCancellationWaitDays,
   AccountCancellationReminder as AccountCancellationReminderValues
 } from './constants';
 import { accountExternalVerificationMethods } from '../verification/constants';
-import type { AccountCancellationReminder, AccountCancellationSchedule } from './type';
+import type {
+  AccountCancellationReminder,
+  AccountCancellationSchedule,
+  TeamAccountCancellationStatusRead
+} from './type';
 
 const dayInMilliseconds = 24 * 60 * 60 * 1000;
 const reminderUtcHour = 2;
@@ -142,6 +148,19 @@ export const getAccountCancellationPendingDueCutoff = ({ now }: { now: Date }) =
 
 export const isAccountCancellationMethod = (method: string) =>
   (accountExternalVerificationMethods as readonly string[]).includes(method);
+
+/**
+ * 判断读路径注销摘要状态是否处于活跃冻结态；未知跨版本状态按 fail-closed 视为冻结中。
+ */
+export const isActiveAccountCancellationStatus = (
+  status?: TeamAccountCancellationStatusRead | null
+): boolean =>
+  status === UNKNOWN_ENUM_VALUE ||
+  (status !== undefined &&
+    status !== null &&
+    accountCancellationActiveStatuses.includes(
+      status as (typeof accountCancellationActiveStatuses)[number]
+    ));
 
 /**
  * 判断用户名是否由账号注销流程生成，同时兼容已落库的历史匿名用户名格式。

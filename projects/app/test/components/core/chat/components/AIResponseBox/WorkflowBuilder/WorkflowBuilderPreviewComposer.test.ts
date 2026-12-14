@@ -33,7 +33,6 @@ vi.mock('@/components/core/chat/ChatContainer/context/chatInstanceActionsContext
 const interactive: Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> = {
   type: 'workflowBuilderPreview',
   interruptId: 'int-preview-1',
-  continuationMode: 'query',
   status: 'pending',
   params: {
     toolCallId: 'preview-1',
@@ -113,7 +112,7 @@ describe('WorkflowBuilderPreviewComposer', () => {
   });
 
   it('does not render composer for non-pending preview statuses', async () => {
-    for (const status of ['expired', 'cancelled', 'submitted'] as const) {
+    for (const status of ['expired', 'submitted'] as const) {
       await act(async () =>
         root.render(
           React.createElement(WorkflowBuilderPreviewComposer, {

@@ -6,7 +6,7 @@ import type {
   IrSchema,
   SdkIrDocument
 } from './irTypes';
-import { getIrSchemaSignature } from './schemaNormalizer';
+import { getIrSchemaSignature, splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
 
 const GO_KEYWORDS = new Set<string>([
   'break',
@@ -593,6 +593,154 @@ const isQuoteItemUnion = (schema: IrSchema): boolean => {
   );
 };
 
+type LegacyScalarCompatField = {
+  propName: string;
+  goFieldName: string;
+  goArrayType: string;
+  legacyFieldName: string;
+  hasLegacyFieldName: string;
+  legacyMethodName: string;
+};
+
+const emitGoLegacyScalarAccessorsAndCodec = ({
+  structName,
+  legacyFields,
+  hasRawJSON,
+  state
+}: {
+  structName: string;
+  legacyFields: LegacyScalarCompatField[];
+  hasRawJSON: boolean;
+  state: ModelEmitState;
+}): void => {
+  state.usedImports.add('bytes');
+  state.usedImports.add('encoding/json');
+  state.usedImports.add('errors');
+
+  for (const field of legacyFields) {
+    state.definitions.push(
+      [
+        `// ${field.legacyMethodName} returns the historical scalar numeric value for ${field.propName} when present instead of structured items.`,
+        `func (v ${structName}) ${field.legacyMethodName}() (float64, bool) {`,
+        `\tif !v.${field.hasLegacyFieldName} {`,
+        '\t\treturn 0, false',
+        '\t}',
+        `\treturn v.${field.legacyFieldName}, true`,
+        '}'
+      ].join('\n')
+    );
+  }
+
+  const aliasName = `raw${structName}`;
+  const auxShadowFields = legacyFields.map(
+    (f) => `\t\t${f.goFieldName} json.RawMessage \`json:"${f.propName}"\``
+  );
+  const parseBlocks = legacyFields.flatMap((f) => [
+    `\traw${f.goFieldName} := bytes.TrimSpace(aux.${f.goFieldName})`,
+    `\tif len(raw${f.goFieldName}) > 0 && !bytes.Equal(raw${f.goFieldName}, []byte("null")) {`,
+    `\t\tvar decArr${f.goFieldName} ${f.goArrayType}`,
+    `\t\tif err := json.Unmarshal(raw${f.goFieldName}, &decArr${f.goFieldName}); err == nil {`,
+    `\t\t\tplain.${f.goFieldName} = decArr${f.goFieldName}`,
+    '\t\t} else {',
+    `\t\t\tvar decNum${f.goFieldName} float64`,
+    `\t\t\tif err := json.Unmarshal(raw${f.goFieldName}, &decNum${f.goFieldName}); err == nil {`,
+    `\t\t\t\tplain.${f.legacyFieldName} = decNum${f.goFieldName}`,
+    `\t\t\t\tplain.${f.hasLegacyFieldName} = true`,
+    '\t\t\t}',
+    '\t\t}',
+    '\t}'
+  ]);
+
+  const unmarshalLines: string[] = [
+    `func (v *${structName}) UnmarshalJSON(data []byte) error {`,
+    '\tif v == nil {',
+    `\t\treturn errors.New(${toGoStringLiteral(`fastgpt.${structName}: UnmarshalJSON on nil pointer`)})`,
+    '\t}',
+    ...(hasRawJSON ? ['\trawCopy := bytes.Clone(data)'] : []),
+    '\tif bytes.Equal(bytes.TrimSpace(data), []byte("null")) {',
+    ...(hasRawJSON ? [`\t\t*v = ${structName}{RawJSON: rawCopy}`] : [`\t\t*v = ${structName}{}`]),
+    '\t\treturn nil',
+    '\t}',
+    `\ttype ${aliasName} ${structName}`,
+    '\tvar aux struct {',
+    `\t\t${aliasName}`,
+    ...auxShadowFields,
+    '\t}',
+    '\tif err := json.Unmarshal(data, &aux); err != nil {',
+    ...(hasRawJSON
+      ? [
+          '\t\tif json.Valid(data) {',
+          `\t\t\t*v = ${structName}{RawJSON: rawCopy}`,
+          '\t\t\treturn nil',
+          '\t\t}'
+        ]
+      : []),
+    '\t\treturn err',
+    '\t}',
+    `\tplain := ${structName}(aux.${aliasName})`,
+    ...(hasRawJSON ? ['\tplain.RawJSON = rawCopy'] : []),
+    ...parseBlocks,
+    '\t*v = plain',
+    '\treturn nil',
+    '}'
+  ];
+
+  const marshalOverrideChecks = legacyFields.map(
+    (f) => `v.${f.hasLegacyFieldName} && len(v.${f.goFieldName}) == 0`
+  );
+  const marshalOverrideAssigns = legacyFields.flatMap((f) => [
+    `\tif v.${f.hasLegacyFieldName} && len(v.${f.goFieldName}) == 0 {`,
+    `\t\tmerged[${toGoStringLiteral(f.propName)}] = v.${f.legacyFieldName}`,
+    '\t}'
+  ]);
+  const singleField = legacyFields.length === 1 ? legacyFields[0]! : undefined;
+  const maxCompositeKeyLen =
+    singleField !== undefined
+      ? Math.max(aliasName.length + 1, singleField.goFieldName.length + 1)
+      : 0;
+  const marshalLegacyBody =
+    singleField !== undefined
+      ? [
+          `\tif v.${singleField.hasLegacyFieldName} && len(v.${singleField.goFieldName}) == 0 {`,
+          '\t\treturn json.Marshal(struct {',
+          `\t\t\t${aliasName}`,
+          `\t\t\t${singleField.goFieldName} float64 \`json:"${singleField.propName}"\``,
+          '\t\t}{',
+          `\t\t\t${`${aliasName}:`.padEnd(maxCompositeKeyLen)} ${aliasName}(v),`,
+          `\t\t\t${`${singleField.goFieldName}:`.padEnd(maxCompositeKeyLen)} v.${singleField.legacyFieldName},`,
+          '\t\t})',
+          '\t}'
+        ]
+      : [
+          `\tif ${marshalOverrideChecks.join(' || ')} {`,
+          `\t\tbaseBytes, err := json.Marshal(${aliasName}(v))`,
+          '\t\tif err != nil {',
+          '\t\t\treturn nil, err',
+          '\t\t}',
+          '\t\tvar merged map[string]any',
+          '\t\tif err := json.Unmarshal(baseBytes, &merged); err != nil {',
+          '\t\t\treturn nil, err',
+          '\t\t}',
+          '\t\tif merged == nil {',
+          '\t\t\tmerged = make(map[string]any)',
+          '\t\t}',
+          ...marshalOverrideAssigns,
+          '\t\treturn json.Marshal(merged)',
+          '\t}'
+        ];
+
+  const marshalLines: string[] = [
+    `func (v ${structName}) MarshalJSON() ([]byte, error) {`,
+    ...(hasRawJSON ? ['\tif len(v.RawJSON) > 0 {', '\t\treturn v.RawJSON, nil', '\t}'] : []),
+    `\ttype ${aliasName} ${structName}`,
+    ...marshalLegacyBody,
+    `\treturn json.Marshal(${aliasName}(v))`,
+    '}'
+  ];
+
+  state.definitions.push([...unmarshalLines, '', ...marshalLines].join('\n'));
+};
+
 const emitObjectStruct = ({
   structName,
   properties,
@@ -621,6 +769,7 @@ const emitObjectStruct = ({
 
   const fieldEntries: StructFieldEntry[] = [];
   const knownWireKeys: string[] = [];
+  const legacyFields: LegacyScalarCompatField[] = [];
 
   for (const prop of properties) {
     if (prop.schema.kind === 'never') {
@@ -630,11 +779,26 @@ const emitObjectStruct = ({
     knownWireKeys.push(prop.name);
     const goFieldName = toGoFieldName({ rawName: prop.name, usedNames });
 
-    const { typeExpr, wireTag, extraNote } = resolvePropertyGoField({
+    const { typeExpr, wireTag, extraNote, legacyArrayType } = resolvePropertyGoField({
       prop,
       fieldHint: `${structName}${goFieldName}`,
       state
     });
+
+    if (legacyArrayType !== undefined) {
+      const legacyFieldName = `legacy${goFieldName}`;
+      const hasLegacyFieldName = `hasLegacy${goFieldName}`;
+      usedNames.add(legacyFieldName);
+      usedNames.add(hasLegacyFieldName);
+      legacyFields.push({
+        propName: prop.name,
+        goFieldName,
+        goArrayType: legacyArrayType,
+        legacyFieldName,
+        hasLegacyFieldName,
+        legacyMethodName: `Legacy${goFieldName}`
+      });
+    }
 
     const fieldDoc = formatGoDocComment({
       lines: [prop.description, extraNote],
@@ -653,6 +817,17 @@ const emitObjectStruct = ({
       typeExpr,
       tag: wireTag
     });
+  }
+
+  for (const lf of legacyFields) {
+    fieldEntries.push({ kind: 'field', name: lf.legacyFieldName, typeExpr: 'float64', tag: '' });
+    fieldEntries.push({ kind: 'field', name: lf.hasLegacyFieldName, typeExpr: 'bool', tag: '' });
+  }
+
+  if (legacyFields.length > 0 && hasExtraProps) {
+    throw new Error(
+      `Unsupported Go struct ${structName} combining additionalProperties and legacy scalar union fields`
+    );
   }
 
   if (hasExtraProps) {
@@ -691,6 +866,15 @@ const emitObjectStruct = ({
         '}'
       ].join('\n')
     );
+  }
+
+  if (legacyFields.length > 0) {
+    emitGoLegacyScalarAccessorsAndCodec({
+      structName,
+      legacyFields,
+      hasRawJSON: false,
+      state
+    });
   }
 
   if (hasExtraProps) {
@@ -742,7 +926,7 @@ const resolvePropertyGoField = ({
   prop: IrProperty;
   fieldHint: string;
   state: ModelEmitState;
-}): { typeExpr: string; wireTag: string; extraNote?: string } => {
+}): { typeExpr: string; wireTag: string; extraNote?: string; legacyArrayType?: string } => {
   const note = formatAllowedValuesNote(prop.schema);
 
   if (state.direction === 'input') {
@@ -787,6 +971,23 @@ const resolvePropertyGoField = ({
   }
 
   // Output / response field
+  const legacyArrayNum = splitArrayAndLegacyNumberUnion(prop.schema);
+  if (legacyArrayNum !== undefined) {
+    const arrayType = renderSchemaToGoType({
+      schema: legacyArrayNum.arraySchema,
+      hintName: fieldHint,
+      concept: prop.name,
+      state
+    });
+    const tag = prop.required ? `\`json:"${prop.name}"\`` : `\`json:"${prop.name},omitempty"\``;
+    return {
+      typeExpr: arrayType,
+      wireTag: tag,
+      extraNote: note,
+      legacyArrayType: arrayType
+    };
+  }
+
   if (prop.schema.kind === 'union') {
     const { isNullable, nonNullVariants } = splitNullableUnion(prop.schema.variants);
     if (isNullable && nonNullVariants.length === 1) {
@@ -2675,6 +2876,7 @@ const emitObjectOutputUnion = ({
 
   const usedNames = new Set<string>(['RawJSON']);
   const entries: StructFieldEntry[] = [];
+  const legacyFields: LegacyScalarCompatField[] = [];
   for (const prop of liftedProps) {
     const goFieldName = toGoFieldName({ rawName: prop.name, usedNames });
     const resolved = resolvePropertyGoField({
@@ -2682,6 +2884,20 @@ const emitObjectOutputUnion = ({
       fieldHint: `${structName}${goFieldName}`,
       state
     });
+    if (resolved.legacyArrayType !== undefined) {
+      const legacyFieldName = `legacy${goFieldName}`;
+      const hasLegacyFieldName = `hasLegacy${goFieldName}`;
+      usedNames.add(legacyFieldName);
+      usedNames.add(hasLegacyFieldName);
+      legacyFields.push({
+        propName: prop.name,
+        goFieldName,
+        goArrayType: resolved.legacyArrayType,
+        legacyFieldName,
+        hasLegacyFieldName,
+        legacyMethodName: `Legacy${goFieldName}`
+      });
+    }
     const fieldDoc = formatGoDocComment({
       lines: [prop.description, resolved.extraNote],
       deprecated: prop.deprecated === true,
@@ -2700,6 +2916,11 @@ const emitObjectOutputUnion = ({
     });
   }
 
+  for (const lf of legacyFields) {
+    entries.push({ kind: 'field', name: lf.legacyFieldName, typeExpr: 'float64', tag: '' });
+    entries.push({ kind: 'field', name: lf.hasLegacyFieldName, typeExpr: 'bool', tag: '' });
+  }
+
   entries.push({
     kind: 'comment',
     text: '\t// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.'
@@ -2715,42 +2936,58 @@ const emitObjectOutputUnion = ({
   state.definitions.push(renderAlignedStruct({ structName, doc: unionDoc, entries }));
 
   const aliasName = `raw${structName}`;
-  state.definitions.push(
-    [
-      `func (u *${structName}) UnmarshalJSON(data []byte) error {`,
-      '\tif u == nil {',
-      `\t\treturn errors.New(${toGoStringLiteral(`fastgpt.${structName}: UnmarshalJSON on nil pointer`)})`,
-      '\t}',
-      '\tu.RawJSON = bytes.Clone(data)',
-      '\tif bytes.Equal(bytes.TrimSpace(data), []byte("null")) {',
-      '\t\treturn nil',
-      '\t}',
-      `\ttype ${aliasName} ${structName}`,
-      `\tvar plain ${aliasName}`,
-      '\tif err := json.Unmarshal(data, &plain); err != nil {',
-      '\t\tif json.Valid(data) {',
-      '\t\t\treturn nil',
-      '\t\t}',
-      '\t\treturn err',
-      '\t}',
-      '\tplain.RawJSON = u.RawJSON',
-      `\t*u = ${structName}(plain)`,
-      '\treturn nil',
-      '}',
-      '',
-      `func (u ${structName}) MarshalJSON() ([]byte, error) {`,
-      '\tif len(u.RawJSON) > 0 {',
-      '\t\treturn u.RawJSON, nil',
-      '\t}',
-      `\ttype ${aliasName} ${structName}`,
-      `\treturn json.Marshal(${aliasName}(u))`,
-      '}'
-    ].join('\n')
-  );
+  if (legacyFields.length > 0) {
+    emitGoLegacyScalarAccessorsAndCodec({
+      structName,
+      legacyFields,
+      hasRawJSON: true,
+      state
+    });
+  } else {
+    state.definitions.push(
+      [
+        `func (u *${structName}) UnmarshalJSON(data []byte) error {`,
+        '\tif u == nil {',
+        `\t\treturn errors.New(${toGoStringLiteral(`fastgpt.${structName}: UnmarshalJSON on nil pointer`)})`,
+        '\t}',
+        '\tu.RawJSON = bytes.Clone(data)',
+        '\tif bytes.Equal(bytes.TrimSpace(data), []byte("null")) {',
+        '\t\treturn nil',
+        '\t}',
+        `\ttype ${aliasName} ${structName}`,
+        `\tvar plain ${aliasName}`,
+        '\tif err := json.Unmarshal(data, &plain); err != nil {',
+        '\t\tif json.Valid(data) {',
+        '\t\t\treturn nil',
+        '\t\t}',
+        '\t\treturn err',
+        '\t}',
+        '\tplain.RawJSON = u.RawJSON',
+        `\t*u = ${structName}(plain)`,
+        '\treturn nil',
+        '}',
+        '',
+        `func (u ${structName}) MarshalJSON() ([]byte, error) {`,
+        '\tif len(u.RawJSON) > 0 {',
+        '\t\treturn u.RawJSON, nil',
+        '\t}',
+        `\ttype ${aliasName} ${structName}`,
+        `\treturn json.Marshal(${aliasName}(u))`,
+        '}'
+      ].join('\n')
+    );
+  }
 
   // 2. 发射每个具体变体结构体及 As<Variant>() 方法
   const discriminations = describeVariantsForOutputUnion({ variants });
   const usedMethodNames = new Set<string>(['UnmarshalJSON', 'MarshalJSON']);
+  for (const lf of legacyFields) {
+    usedMethodNames.add(lf.legacyMethodName);
+  }
+  const isQuoteUnion = isQuoteItemUnion({
+    kind: 'union',
+    variants
+  });
 
   variants.forEach((variant, idx) => {
     const disc = discriminations[idx]!;
@@ -2770,9 +3007,15 @@ const emitObjectOutputUnion = ({
       usedTypeNames: state.usedTypeNames
     });
 
+    // 保留 Go v0.1.0 ChatQuoteItemFull.UpdateTime 的值类型 string，缺失 updateTime 时 json.Unmarshal 仍可零值解码。
+    const variantProps =
+      isQuoteUnion && idx === 0
+        ? variant.properties.map((p) => (p.name === 'updateTime' ? { ...p, required: true } : p))
+        : variant.properties;
+
     emitObjectStruct({
       structName: variantStructName,
-      properties: variant.properties,
+      properties: variantProps,
       additionalProperties: variant.additionalProperties,
       docLines: [variant.description],
       state

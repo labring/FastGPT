@@ -31,9 +31,9 @@ import type {
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
-import { MongoApp } from '../../schema';
 import {
   getAppVersionById,
   getAppLatestVersion,
@@ -402,7 +402,7 @@ export class SystemToolRepo {
     if (!isIsolatedSource && !childPluginId && dbTool?.customConfig?.associatedPluginId) {
       // 说明是 workflow 工具，需要拿这个 app
       const associatedPluginId = dbTool.customConfig.associatedPluginId;
-      const app = await MongoApp.findById(associatedPluginId).lean();
+      const app = await injectRepo(AppRepoToken).findById({ id: associatedPluginId });
       if (!app) return Promise.reject(PluginErrEnum.unExist);
       const appVersion = version
         ? await getAppVersionById({

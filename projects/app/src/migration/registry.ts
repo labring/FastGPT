@@ -4,7 +4,15 @@ import type {
   SystemMigrationProgressInput,
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ZodType } from 'zod';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import {
+  CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
+  migrateChatInteractiveCheckpoints
+} from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
+import { DATASET_STORAGE_MIGRATION_ID } from './tasks/4190/20261213_reconcile_dataset_storage/constants';
+import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset_storage';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -32,13 +40,13 @@ export type SystemMigrationContext = {
   /** lease 丢失或 runner 停止时触发，长任务应主动响应。 */
   signal: AbortSignal;
   /** 使用调用方提供的 Zod schema 校验持久化 checkpoint。 */
-  getCheckpoint: <T>(schema: ZodType<T>) => Promise<T | undefined>;
+  getCheckpoint: <T>(schema: ZodType<T>, options?: { refresh?: boolean }) => Promise<T | undefined>;
   /** 读取上次失败留下的坏数据，重试时优先处理。 */
   getFailedRecords: () => Promise<SystemMigrationFailedRecord[]>;
   /** 按批替换完整错误快照；必须在推进对应 checkpoint 前调用。 */
   reportFailedRecords: (failedRecords: SystemMigrationFailedRecord[]) => Promise<void>;
-  /** 仅在一个幂等批次完整提交后保存恢复位置。 */
-  saveCheckpoint: (checkpoint: Record<string, unknown>) => Promise<void>;
+  /** 在幂等批次提交后保存恢复位置，或传入同库事务与本次业务变更一起提交。 */
+  saveCheckpoint: (checkpoint: Record<string, unknown>, tx?: DbSession) => Promise<void>;
   /** 覆盖式保存面向管理员的最新进度，不记录历史。 */
   reportProgress: (progress: SystemMigrationProgressInput) => Promise<void>;
   /** 在下一批业务写入前确认本次 runId 仍拥有 lease。 */
@@ -92,7 +100,65 @@ export type SystemMigration = {
  * 未来生产升级任务的唯一有序注册表。
  * 已发布任务只能从尾部追加，禁止修改 ID、顺序、调度模式、依赖或既有函数语义。
  */
-export const systemMigrations = [] as const satisfies readonly SystemMigration[];
+export const systemMigrations = [
+  {
+    id: CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    // 后台自动分批执行；多副本滚动升级场景可通过 SYSTEM_MIGRATION_DELAY_SECONDS 延迟待旧节点退出后再锁上界，默认 0 秒无额外等待。
+    delay: true,
+    nameKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name'
+    ),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.result'
+    ),
+    progressSteps: [
+      {
+        key: 'scan',
+        labelKey: i18nT(
+          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.scan'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.validation'
+        )
+      }
+    ],
+    run: migrateChatInteractiveCheckpoints
+  },
+  {
+    id: DATASET_STORAGE_MIGRATION_ID,
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    manual: true,
+    nameKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261213_reconcile_dataset_storage.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.result'),
+    progressSteps: [
+      {
+        key: 'chunks',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.chunks')
+      },
+      {
+        key: 'vectors',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.vectors')
+      },
+      {
+        key: 'files',
+        labelKey: i18nT('system_migration:migrations.20261213_reconcile_dataset_storage.files')
+      }
+    ],
+    run: reconcileDatasetStorage
+  }
+] as const satisfies readonly SystemMigration[];
 
 /** 在 runner 启动前验证静态注册表，尽早暴露重复或不稳定的任务 ID。 */
 export const validateSystemMigrationRegistry = (migrations: readonly SystemMigration[]): void => {

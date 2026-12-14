@@ -31,6 +31,8 @@
   "admin_update_plan": "Ekip planını düzenle",
   "admin_update_plugin": "Eklentiyi güncelle",
   "admin_update_plugin_group": "Eklenti grubunu güncelle",
+  "admin_start_system_migration": "Sistem geçişini başlat",
+  "admin_retry_system_migration": "Sistem geçişini yeniden dene",
   "admin_update_system_config": "Sistem yapılandırmasını güncelle",
   "admin_update_system_modal": "Sistem duyurusunu güncelle",
   "admin_update_team": "Ekip bilgilerini düzenle",

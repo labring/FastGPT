@@ -20,7 +20,6 @@ const askValue = {
   interactive: {
     ...ask,
     interruptId: 'int-ask-1',
-    continuationMode: 'query',
     status: 'pending'
   }
 } satisfies AIChatItemValueItemType;
@@ -42,7 +41,6 @@ const previewValue = {
   interactive: {
     ...preview,
     interruptId: 'int-preview-1',
-    continuationMode: 'query',
     status: 'pending'
   }
 } satisfies AIChatItemValueItemType;
@@ -84,7 +82,6 @@ describe('getAIChatDisplayGroups', () => {
       interactive: {
         type: 'userSelect',
         interruptId: 'int-select-1',
-        continuationMode: 'submit',
         status: 'pending',
         params: { description: '', userSelectOptions: [] }
       }
@@ -198,5 +195,19 @@ describe('getAIChatDisplayGroups', () => {
     expect(groups.flatMap((group) => group.values)).toMatchObject([
       { text: { content: 'Visible' }, tools: [] }
     ]);
+  });
+
+  it('omits empty tool-only bubble before Ask when showRunningStatus is false', () => {
+    const visibleTool = {
+      id: 'sub-1',
+      functionName: 'researcher',
+      params: '{}',
+      response: 'ok',
+      toolName: 'Researcher',
+      toolAvatar: ''
+    };
+    expect(getGroups([{ tools: [visibleTool] }, askValue], { showRunningStatus: false })).toEqual(
+      []
+    );
   });
 });

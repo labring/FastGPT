@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as tokenLoginApi from '@/pages/api/support/user/account/tokenLogin';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   TeamMemberCollectionName,
@@ -11,7 +12,6 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -32,9 +32,11 @@ describe('tokenLogin API', () => {
         status: UserStatusEnum.active
       }
     });
-    testTeam = await MongoTeam.create({
-      name: 'Test Team',
-      ownerId: testUser._id
+    testTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team',
+        ownerId: testUser._id
+      }
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
     testTmb = await injectRepo(TeamMemberRepoToken).create({
@@ -120,7 +122,12 @@ describe('tokenLogin API', () => {
         id: testUser._id,
         data: { contact: null }
       }),
-      MongoTeam.findByIdAndUpdate(testTeam._id, { notificationAccount: null })
+      connectionMongo.connection
+        .collection('teams')
+        .updateOne(
+          { _id: new Types.ObjectId(testTeam._id) },
+          { $set: { notificationAccount: null } }
+        )
     ]);
 
     const res = await Call(tokenLoginApi.default, {

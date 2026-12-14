@@ -6,6 +6,7 @@ import {
   StreamResumeUnavailableEvent,
   StreamResumeUnavailableReasonEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
+import { SUB_AGENT_INNER_SSE_EVENT_SET } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   STREAM_RESUME_REQUEST_HEADER,
   STREAM_RESUME_REQUEST_HEADER_ENABLED
@@ -17,8 +18,15 @@ import {
   type ChatGeneratingConflictData
 } from '@fastgpt/global/core/chat/error';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import type { StartChatFnProps } from '@/components/core/chat/ChatContainer/type';
-import { toChatAuthQueryTarget, type ChatAuthTargetInput } from '@/web/core/chat/utils';
+import type {
+  generatingMessageProps,
+  StartChatFnProps
+} from '@/components/core/chat/ChatContainer/type';
+import {
+  normalizeChatRecordFileTypes,
+  toChatAuthQueryTarget,
+  type ChatAuthTargetInput
+} from '@/web/core/chat/utils';
 import {
   EventStreamContentType,
   fetchEventSource,
@@ -177,6 +185,11 @@ export const getStreamReasoningQueueConsumeCount = (queue: AnswerQueueItem[]) =>
   return reasoningCount;
 };
 
+const extractAnswerDelta = (payload: any) => ({
+  reasoningText: payload?.choices?.[0]?.delta?.reasoning_content || '',
+  text: payload?.choices?.[0]?.delta?.content || ''
+});
+
 type HandleEventSourceDataParams = {
   event: string;
   data: string;
@@ -216,12 +229,10 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
       }
 
       case SseResponseEventEnum.answer: {
-        const reasoningText = obj.choices?.[0]?.delta?.reasoning_content || '';
+        const { reasoningText, text: content } = extractAnswerDelta(obj);
         if (reasoningText) {
           enqueue({ responseValueId, event, reasoningText });
         }
-
-        const content = obj.choices?.[0]?.delta?.content || '';
 
         if (splitAnswerTextByCharacter) {
           for (const item of content) {
@@ -235,12 +246,11 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
       }
 
       case SseResponseEventEnum.fastAnswer: {
-        const reasoningText = obj.choices?.[0]?.delta?.reasoning_content || '';
+        const { reasoningText, text } = extractAnswerDelta(obj);
         if (reasoningText) {
           enqueue({ responseValueId, event, reasoningText });
         }
 
-        const text = obj.choices?.[0]?.delta?.content || '';
         enqueue({ responseValueId, event, text });
 
         break;
@@ -289,6 +299,42 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
 
       case SseResponseEventEnum.chatTitle: {
         onmessage({ event, title: obj.title });
+        break;
+      }
+
+      case SseResponseEventEnum.subAgentEvent: {
+        const innerEvent = obj.event;
+        const toolCallPath = Array.isArray(obj.toolCallPath)
+          ? obj.toolCallPath.filter((id: unknown): id is string => typeof id === 'string' && !!id)
+          : [];
+        const innerData = obj.data;
+        if (
+          toolCallPath.length === 0 ||
+          !SUB_AGENT_INNER_SSE_EVENT_SET.has(innerEvent) ||
+          !innerData ||
+          typeof innerData !== 'object' ||
+          Array.isArray(innerData)
+        ) {
+          break;
+        }
+        const emitSubAgent = (message: generatingMessageProps) =>
+          onmessage({ event, subAgent: { toolCallPath, message } });
+
+        if (
+          innerEvent === SseResponseEventEnum.answer ||
+          innerEvent === SseResponseEventEnum.fastAnswer
+        ) {
+          const { reasoningText, text } = extractAnswerDelta(innerData);
+          if (reasoningText) {
+            emitSubAgent({ responseValueId, event: innerEvent, reasoningText });
+          }
+          if (text) {
+            emitSubAgent({ responseValueId, event: innerEvent, text });
+          }
+          break;
+        }
+
+        emitSubAgent({ responseValueId, event: innerEvent, ...innerData });
         break;
       }
 
@@ -356,8 +402,10 @@ function $ssefetch(params: SSEFetchParams) {
       responseQueue = responseQueue.slice(reasoningCount);
     };
     const dispatchNonAnswerMessage: StartChatFnProps['generatingMessage'] = (message) => {
-      // 控制事件是顺序屏障：先补齐此前收到的文本，再立即更新工具或状态。
-      flushAnswerQueue();
+      // 控制事件是顺序屏障：先补齐此前收到的文本，再立即更新工具或状态；子 Agent 事件旁路根打字队列。
+      if (message.event !== SseResponseEventEnum.subAgentEvent) {
+        flushAnswerQueue();
+      }
       onmessage(message);
     };
 
@@ -560,8 +608,10 @@ function $resumefetch({
       responseQueue = responseQueue.slice(reasoningCount);
     };
     const dispatchNonAnswerMessage: StartChatFnProps['generatingMessage'] = (message) => {
-      // 恢复直播同样以控制事件为屏障，避免工具状态越过尚未展示的回答。
-      flushAnswerQueue();
+      // 恢复直播同样以控制事件为屏障，避免工具状态越过尚未展示的回答；子 Agent 事件旁路根打字队列。
+      if (message.event !== SseResponseEventEnum.subAgentEvent) {
+        flushAnswerQueue();
+      }
       onmessage(message);
     };
 
@@ -653,7 +703,14 @@ function $resumefetch({
 
           if (event === StreamResumeCompletedEvent) {
             try {
-              completedChat = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
+              const parsedCompleted = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
+              completedChat = {
+                ...parsedCompleted,
+                records: {
+                  ...parsedCompleted.records,
+                  list: parsedCompleted.records.list.map(normalizeChatRecordFileTypes)
+                }
+              };
             } catch (parseErr) {
               error = getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed'));
             }
@@ -822,9 +879,13 @@ export async function streamResumeFetch(params: StreamResumeFetchParams) {
   const url = buildStreamResumeUrl({ chatId, chatTarget: params });
   const deactivateController = activateStreamResumeController(url, controller);
 
-  return $resumefetch({ url, onmessage, onResumeUnavailable, onResumeReady, controller }).finally(
-    deactivateController
-  );
+  return $resumefetch({
+    url,
+    onmessage,
+    onResumeUnavailable,
+    onResumeReady,
+    controller
+  }).finally(deactivateController);
 }
 
 export const onOptimizePrompt = async ({

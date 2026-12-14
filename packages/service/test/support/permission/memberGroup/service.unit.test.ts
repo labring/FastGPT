@@ -40,8 +40,11 @@ const createStubGroupMemberRepo = (
   overrides: Partial<GroupMemberRepository> = {}
 ): GroupMemberRepository => ({
   findByGroupAndTmb: vi.fn(),
+  findDisplayByGroupAndTmb: vi.fn(),
   listByTmb: vi.fn(),
   listByGroupIds: vi.fn(),
+  listDisplayByGroupIds: vi.fn(),
+  listDisplayByGroupId: vi.fn(),
   create: vi.fn(),
   replaceByGroup: vi.fn(),
   transferOwner: vi.fn(),

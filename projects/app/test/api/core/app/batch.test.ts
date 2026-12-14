@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest';
 import deleteHandler from '@/pages/api/core/app/batch/delete';
 import moveHandler from '@/pages/api/core/app/batch/move';
 import updateHandler from '@/pages/api/core/app/update';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteAppDocs, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -38,14 +38,14 @@ describe('App Batch API Integration', () => {
 
   describe('Batch Delete', () => {
     it('should successfully delete multiple apps and handle partial failure', async () => {
-      const app1 = await MongoApp.create({
+      const app1 = await insertAppDoc({
         name: 'Batch Test App 1',
         teamId: rootUser.teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.simple,
         modules: []
       });
-      const app2 = await MongoApp.create({
+      const app2 = await insertAppDoc({
         name: 'Batch Test App 2',
         teamId: rootUser.teamId,
         tmbId: rootUser.tmbId,
@@ -68,31 +68,31 @@ describe('App Batch API Integration', () => {
       expect(response.data.affectedIds).toContain(String(app1._id));
       expect(response.data.affectedIds).toContain(String(app2._id));
 
-      const checkApp1 = await MongoApp.findById(app1._id);
-      const checkApp2 = await MongoApp.findById(app2._id);
+      const checkApp1 = await findAppById(app1._id);
+      const checkApp2 = await findAppById(app2._id);
       expect(checkApp1?.deleteTime).not.toBeNull();
       expect(checkApp2?.deleteTime).not.toBeNull();
 
-      await MongoApp.deleteMany({ _id: { $in: [app1._id, app2._id] } });
+      await deleteAppDocs({ _id: { $in: [app1._id, app2._id] } });
     });
   });
 
   describe('Batch Move', () => {
     it('should successfully move apps to a target folder and root', async () => {
-      const targetFolder = await MongoApp.create({
+      const targetFolder = await insertAppDoc({
         name: 'Batch Move Target Folder',
         teamId: rootUser.teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.folder
       });
-      const app1 = await MongoApp.create({
+      const app1 = await insertAppDoc({
         name: 'Move Test App 1',
         teamId: rootUser.teamId,
         tmbId: rootUser.tmbId,
         type: AppTypeEnum.simple,
         modules: []
       });
-      const app2 = await MongoApp.create({
+      const app2 = await insertAppDoc({
         name: 'Move Test App 2',
         teamId: rootUser.teamId,
         tmbId: rootUser.tmbId,
@@ -115,7 +115,7 @@ describe('App Batch API Integration', () => {
       );
       expect(moveResponse.data.failedIds).toEqual([]);
 
-      const updatedApp1 = await MongoApp.findById(app1._id);
+      const updatedApp1 = await findAppById(app1._id);
       expect(String(updatedApp1?.parentId)).toBe(String(targetFolder._id));
 
       // Move back to root
@@ -129,7 +129,7 @@ describe('App Batch API Integration', () => {
 
       expect(rootMoveResponse.code).toBe(200);
       expect(rootMoveResponse.data.successIds).toContain(String(app1._id));
-      const rootApp1 = await MongoApp.findById(app1._id);
+      const rootApp1 = await findAppById(app1._id);
       expect(rootApp1?.parentId).toBeNull();
 
       // Test moving via updateHandler (backward compatibility)
@@ -139,10 +139,10 @@ describe('App Batch API Integration', () => {
         body: { parentId: String(targetFolder._id) }
       });
       expect(updateMoveRes.code).toBe(200);
-      const updatedApp2 = await MongoApp.findById(app2._id);
+      const updatedApp2 = await findAppById(app2._id);
       expect(String(updatedApp2?.parentId)).toBe(String(targetFolder._id));
 
-      await MongoApp.deleteMany({ _id: { $in: [app1._id, app2._id, targetFolder._id] } });
+      await deleteAppDocs({ _id: { $in: [app1._id, app2._id, targetFolder._id] } });
     });
   });
 });

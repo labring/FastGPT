@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { UpdateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 import type { UpdateMcpToolsBodyType } from '@fastgpt/global/openapi/core/app/mcpTools/api';
@@ -6,7 +8,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
-  mongoSessionRun: vi.fn(),
+  runInTransaction: vi.fn(),
   updateAppPublishedVersion: vi.fn(),
   beforeUpdateAppFormat: vi.fn(),
   updateParentFoldersUpdateTime: vi.fn(),
@@ -21,9 +23,13 @@ vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authApp: mocks.authApp
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mocks.mongoSessionRun
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mocks.runInTransaction
+  };
+});
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   updateAppPublishedVersion: mocks.updateAppPublishedVersion
@@ -49,8 +55,17 @@ const appId = '65f000000000000000000071';
 const versionId = '65f000000000000000000072';
 
 describe('tool set update handlers', () => {
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
     mocks.authApp.mockResolvedValue({
       app: {
         _id: appId,
@@ -63,10 +78,15 @@ describe('tool set update handlers', () => {
     });
     mocks.beforeUpdateAppFormat.mockResolvedValue(undefined);
     mocks.assertMCPUrlNotInternal.mockResolvedValue(undefined);
-    mocks.mongoSessionRun.mockImplementation(async (fn: (session: string) => Promise<unknown>) =>
-      fn('session')
+    mocks.runInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
     );
     mocks.updateAppPublishedVersion.mockRejectedValue(AppErrEnum.unExist);
+  });
+
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
   });
 
   it.each([
@@ -87,7 +107,7 @@ describe('tool set update handlers', () => {
       expect.objectContaining({
         appId,
         resources: [],
-        session: 'session'
+        tx: activeTx
       })
     );
     expect(mocks.updateParentFoldersUpdateTime).not.toHaveBeenCalled();

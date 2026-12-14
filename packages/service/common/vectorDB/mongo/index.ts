@@ -3,7 +3,7 @@ import type { DatasetDataEmbedding } from '@fastgpt/global/core/dataset/data/emb
 import type { VectorControllerType } from '../type';
 import { MongoDatasetDataEmbedding } from './schema';
 import { initEmbeddingMongo, MongoEmbeddingSearchIndexName } from './controller';
-import { mongoFullTextAdapter } from './fullText';
+import { findMongoVectorOwners, mongoFullTextAdapter } from './fullText';
 import { assertMongoEmbeddingVector, toMongoFullTextTokens } from './utils';
 
 // 以完整预过滤命中的向量规模选择查询方式；阈值是初始策略，不依据返回条数建删索引。
@@ -15,13 +15,10 @@ export class MongoVectorCtrl implements VectorControllerType {
 
   init = initEmbeddingMongo;
 
-  insert: VectorControllerType['insert'] = async ({
-    teamId,
-    datasetId,
-    collectionId,
-    vectors,
-    texts
-  }) => {
+  insert: VectorControllerType['insert'] = async (
+    { teamId, datasetId, collectionId, vectors, texts },
+    beforeInsert
+  ) => {
     if (vectors.length === 0) return { insertIds: [] };
     vectors.forEach(assertMongoEmbeddingVector);
     if (texts && texts.length !== vectors.length)
@@ -38,11 +35,22 @@ export class MongoVectorCtrl implements VectorControllerType {
       createTime,
       ...(tokens && { fulltextTokens: tokens[i] })
     }));
+    await beforeInsert?.();
     await this.model.insertMany(documents);
     return { insertIds: documents.map(({ _id }) => _id) };
   };
 
   delete: VectorControllerType['delete'] = async (props) => {
+    if ('collectionId' in props) {
+      await this.init();
+      await this.model.deleteMany({
+        teamId: props.teamId,
+        datasetId: props.datasetId,
+        collectionId: props.collectionId,
+        _id: { $in: props.idList }
+      });
+      return;
+    }
     const { teamId } = props;
     const filter = (() => {
       if ('id' in props) return { teamId, _id: props.id };
@@ -55,15 +63,6 @@ export class MongoVectorCtrl implements VectorControllerType {
     })();
     await this.init();
     await this.model.deleteMany(filter);
-  };
-
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    await this.init();
-    await this.model.updateMany(
-      { teamId, _id: { $in: idList } },
-      { $set: { createTime: new Date() } }
-    );
   };
 
   /** 共用全局 HNSW，按完整过滤后的规模自动选择 ENN / ANN，再统一返回原始内积分数。 */
@@ -147,13 +146,44 @@ export class MongoVectorCtrl implements VectorControllerType {
     results: await mongoFullTextAdapter.search(props)
   });
 
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    await this.init();
+    if ('ids' in query) {
+      const owners = await findMongoVectorOwners(query.ids, this.model);
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const rows = await this.model
+      .find({ _id: { $gt: query.after ?? '' }, createTime: { $lte: query.before } })
+      .collation({ locale: 'simple' })
+      .select('_id teamId datasetId collectionId')
+      .sort({ _id: 1 })
+      .limit(query.limit)
+      .read('primary')
+      .lean();
+    return rows.map(({ _id, teamId, datasetId, collectionId }) => ({
+      id: _id,
+      teamId,
+      datasetId,
+      collectionId
+    }));
+  };
+
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
     await this.init();
     const rows = await this.model
-      .find({ createTime: { $gte: start, $lte: end } })
-      .select('_id teamId datasetId')
+      .find({ teamId, datasetId, collectionId, ...(after ? { _id: { $gt: after } } : {}) })
+      .select('_id')
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
       .lean();
-    return rows.map(({ _id, teamId, datasetId }) => ({ id: _id, teamId, datasetId }));
+    return rows.map((row) => row._id);
   };
 
   getVectorCount: VectorControllerType['getVectorCount'] = async (props) => {

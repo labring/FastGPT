@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/web/common/api/request';
 import { getAllTeamMembers } from '@/web/support/user/team/utils';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 
 vi.mock('@/web/common/api/request', () => ({
@@ -10,7 +11,8 @@ vi.mock('@/web/common/api/request', () => ({
   DELETE: vi.fn()
 }));
 
-const member = (tmbId: string) => ({ tmbId, memberName: tmbId }) as TeamMemberItemType;
+const member = (tmbId: string) =>
+  ({ tmbId, memberName: tmbId, status: TeamMemberStatusEnum.active }) as TeamMemberItemType;
 
 describe('getAllTeamMembers', () => {
   beforeEach(() => vi.mocked(POST).mockReset());

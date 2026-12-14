@@ -3,6 +3,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppLogKeysEnum, DefaultAppLogKeys } from '@fastgpt/global/core/app/logs/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import {
   bridgeClientSessionToDbSession,
@@ -10,7 +11,6 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { deleteAppDataProcessor } from '@fastgpt/service/core/app/controller';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 
 // `test/mocks/common/mongo.ts` 默认将 mongoSessionRun 降级为无事务执行；此处解除 mock 以实测真实副本集事务回滚。
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -127,17 +127,22 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
     const otherTeamId = createEntityId();
     const tmbId = createEntityId();
 
-    const targetApp = await MongoApp.create({
-      name: 'App Log Keys Cleanup Target',
-      teamId,
-      tmbId,
-      type: AppTypeEnum.simple
+    const appRepo = injectRepo(AppRepoToken);
+    const targetApp = await appRepo.create({
+      data: {
+        name: 'App Log Keys Cleanup Target',
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple
+      }
     });
-    const siblingApp = await MongoApp.create({
-      name: 'App Log Keys Sibling',
-      teamId,
-      tmbId,
-      type: AppTypeEnum.simple
+    const siblingApp = await appRepo.create({
+      data: {
+        name: 'App Log Keys Sibling',
+        teamId,
+        tmbId,
+        type: AppTypeEnum.simple
+      }
     });
     const targetAppId = String(targetApp._id);
     const siblingAppId = String(siblingApp._id);
@@ -158,7 +163,7 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
       logKeys: [{ key: AppLogKeysEnum.SOURCE, enable: true }]
     });
 
-    await deleteAppDataProcessor({ app: targetApp.toObject(), teamId });
+    await deleteAppDataProcessor({ app: targetApp, teamId });
 
     expect(await repo.findByTeamAndApp({ teamId, appId: targetAppId })).toBeNull();
     expect(await repo.findByTeamAndApp({ teamId: otherTeamId, appId: targetAppId })).toBeNull();

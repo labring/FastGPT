@@ -1,9 +1,16 @@
 import { z } from 'zod';
+import { fallbackEnum } from '../../../common/zod/enum';
 
-export const SessionClientTypeEnum = z.enum(['browser', 'cli', 'api', 'unknown']);
+export const SessionClientTypeEnum = fallbackEnum(
+  ['browser', 'cli', 'api', 'unknown'] as const,
+  'unknown'
+);
 export type SessionClientType = z.infer<typeof SessionClientTypeEnum>;
 
-export const SessionDeviceKindEnum = z.enum(['desktop', 'mobile', 'tablet', 'cli', 'unknown']);
+export const SessionDeviceKindEnum = fallbackEnum(
+  ['desktop', 'mobile', 'tablet', 'cli', 'unknown'] as const,
+  'unknown'
+);
 export type SessionDeviceKind = z.infer<typeof SessionDeviceKindEnum>;
 
 /** 结构化的会话签发设备与客户端信息，供后续活跃设备列表展示。 */

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
+  AccountCancellationStatusResponseSchema,
   CreateAccountCancellationVerificationBodySchema,
   SubmitAccountCancellationBodySchema,
   SubmitAccountCancellationResponseSchema
@@ -57,5 +59,20 @@ describe('account cancellation API contracts', () => {
     expect(
       SubmitAccountCancellationResponseSchema.parse({ status: 'verificationExpired' })
     ).toEqual({ status: 'verificationExpired' });
+  });
+
+  it('degrades unknown verificationMethod and unavailableReason on cancellation status read', () => {
+    const parsed = AccountCancellationStatusResponseSchema.parse({
+      status: 'none',
+      canRequestCancellation: true,
+      verificationMethod: 'passkey',
+      maskedAccount: 'us***@example.com',
+      unavailableReason: 'future_policy_block'
+    });
+    expect(parsed).toMatchObject({
+      status: 'none',
+      verificationMethod: UNKNOWN_ENUM_VALUE,
+      unavailableReason: UNKNOWN_ENUM_VALUE
+    });
   });
 });

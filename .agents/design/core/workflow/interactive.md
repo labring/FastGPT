@@ -6,8 +6,8 @@ FastGPT 工作流支持多种交互类型，允许工作流在执行过程中挂
 
 当前架构遵循**展示态与运行态彻底解耦**的设计原则：
 
-- **客户端展示态（`ClientInteractiveCard`）**：扁平结构，仅包含顶层 `type`、`params` 与轻量控制元数据（`interruptId`、`continuationMode`、`status` 等），写入 `ChatItem.value[].interactive`、SSE `event=interactive` 与历史记录 API，**不包含任何工作流运行态字段或嵌套包装**。
-- **服务端检查点（`workflow_checkpoints`）**：独立持久化集合（Phase 1A 随未迁出的 `chats`/`chatitems` 统一落 MongoDB，待会话表迁移时再同步补充 Phase 1B OceanBase 实现），以扁平路径索引 `scopes[scopePath]` 保存各层 DAG 游标（`DagCursor`）与容器私有状态（`nodeState`），同时保存待处理中断队列 `pendingInterrupts`；每条会话至多存在 1 条活跃检查点（`status = 'active'`），由原生 TTL 索引 `fg_wf_ckpt_ttl` 自动清理（活跃 7 天 / 已消费 24 小时）。
+- **客户端展示态（`ClientInteractiveCard`）**：扁平结构，仅包含顶层 `type`、`params` 与极简控制元数据（`interruptId`、`status: 'pending' | 'submitted' | 'expired'`），写入 SSE `event=interactive` 与历史记录 API，**不包含任何工作流运行态字段或嵌套包装**；服务端 `ChatItem.value[].interactive` 持久化内部超集 `PersistedInteractiveCard`（仅多一个内部可选 `parentToolCallId` 供 `chats2GPTMessages` 区分直调 Ask 与子工具 Ask，出站时自动剥离）。
+- **服务端检查点（`chat_checkpoints`）**：独立持久化集合（Phase 1A 随未迁出的 `chats`/`chatitems` 统一落 MongoDB，待会话表迁移时再同步补充 Phase 1B OceanBase 实现），以扁平路径索引 `scopes[scopePath]` 保存各层 DAG 游标（`DagCursor`）与容器私有状态（`nodeState`），同时保存待处理中断队列 `pendingInterrupts`；仅在会话存在活跃未完成交互时保留单条记录（由唯一索引 `fg_chat_ckpt_chat_u` 保证同一会话至多 1 条），无 TTL 索引、无 `consumed` 态，在交互完成（`submit` / `query`）、用户停止生成、消息软删回滚或会话级联清理时直接物理删除。
 
 ## 现有交互类型
 
@@ -19,7 +19,7 @@ FastGPT 工作流支持多种交互类型，允许工作流在执行过程中挂
 4. **`agentAsk`** — Agent 工具追问交互（用户作为新一轮提问答复；`continuationMode = 'query'`）
 5. **`workflowBuilderPreview`** — Workflow Builder 预览确认交互（专用入口载荷）
 
-> 无论交互发生在顶层工作流、子流程（App/Plugin）、循环（Loop）还是 ToolCall / Agent 内部，客户端收到的永远是扁平的 `ClientInteractiveCard`；嵌套恢复上下文全部记录在服务端 `workflow_checkpoints.scopes[scopePath]` 中。
+> 无论交互发生在顶层工作流、子流程（App/Plugin）、循环（Loop）还是 ToolCall / Agent 内部，客户端收到的永远是扁平的 `ClientInteractiveCard`；嵌套恢复上下文全部记录在服务端 `chat_checkpoints.scopes[scopePath]` 中。
 
 ## 核心架构与文件布局
 
@@ -27,32 +27,33 @@ FastGPT 工作流支持多种交互类型，允许工作流在执行过程中挂
 
 | 文件 | 职责 |
 | --- | --- |
-| `packages/global/core/workflow/template/system/interactive/type.ts` | 定义 `InteractiveCardStatus`（`pending \| submitted \| cancelled \| expired`）、`InteractiveContinuationMode`（`submit \| query`）、`InteractiveAction`（`cancel`）、各叶子交互 Schema、`InteractivePromptPayloadSchema` 与 `ClientInteractiveCardSchema` |
-| `packages/global/core/workflow/checkpoint/type.ts` | 定义服务端扁平检查点模型：`SparseEdgeStateMap`、`PausedNodeCursor`（`pre_execute \| mid_node`）、`DagCursor`、`ScopeCheckpoint`、`PendingInterruptEntry`、`DebugCheckpoint` 以及 `encodeEdgeStateKey` / `encodeScopeSegment` |
-| `packages/global/core/workflow/runtime/utils.ts` | 提供 `attachClientInteractiveCard`、`extractInteractiveCard`、`getInteractiveChainStartIndex` 等纯展示卡片工具函数 |
+| `packages/global/core/workflow/template/system/interactive/type.ts` | 定义 `InteractiveCardStatus`（`pending \| submitted \| expired`）、`InteractiveContinuationMode`（`submit \| query`，服务端按 `type` 静态派生）、`UserInputFormItemSchema`（运行期展示字段）与 `FormInputConfigItemSchema`（画布节点配置字段）、各叶子交互 Schema、`InteractivePromptPayloadSchema`、`ClientInteractiveCardSchema` 与内部 `PersistedInteractiveCardSchema` |
+| `packages/global/core/workflow/checkpoint/type.ts` | 定义服务端扁平检查点模型：`SparseEdgeStateMap`、`PausedNodeCursor`（`pre_execute \| mid_node`）、`DagCursor`、`ScopeCheckpoint`、`PendingInterruptEntry`、`DebugCheckpoint` |
+| `packages/global/core/workflow/checkpoint/utils.ts` | 提供检查点边键与作用域路径编码纯函数：`encodeEdgeStateKey`、`encodeScopeSegment` |
+| `packages/global/core/workflow/runtime/utils.ts` | 提供 `attachClientInteractiveCard`、`isAskInteractive`、`isAgentAskInteractive` 等纯交互卡片辅助函数 |
 
 ### 2. 双引擎 DAL 与服务层（`packages/dal` & `packages/service`）
 
 | 文件 | 职责 |
 | --- | --- |
-| `packages/dal/db/repos/workflowCheckpoint/` | `workflow_checkpoints` Phase 1A DAL 仓储（MongoDB 实现，与未迁出的 `chats`/`chatitems` 保持同事务方言一致），提供活跃检查点读写、按 `interruptId` 条件消费、软删重开与按会话/应用级联清理 |
-| `packages/service/core/workflow/checkpoint/service.ts` | `WorkflowCheckpointService`：对外封装检查点解析（`resolveForNextTurn`）、挂起落库（`saveSuspended`）、显式取消（`cancelActive`）、消费与历史回查 |
+| `packages/dal/db/repos/chatCheckpoint/` | `chat_checkpoints` Phase 1A DAL 仓储（MongoDB 实现，单唯一索引 `fg_chat_ckpt_chat_u`），提供按会话单活断点读写（`findByChat` / `upsertByChat`）及按会话/批量会话/应用源物理删除（`deleteByChat` / `deleteByChats` / `deleteBySource`） |
+| `packages/service/core/workflow/checkpoint/service.ts` | `ChatCheckpointService`：对外封装断点解析（`resolveForResume`）、挂起落库（`saveSuspendedCheckpoint`）与各级联物理删除 |
 | `packages/service/core/workflow/checkpoint/context.ts` & `type.ts` | `WorkflowCheckpointContext`：挂载于 `WorkflowContextData`，提供作用域派生 `forkScope`、一次性读写 `readDagCursor` / `writeDagCursor` / `readNodeState` / `writeNodeState`、一次性叶子消费 `consumeLeafInterrupt`、分支清理 `clearScope` 与快照导出 `snapshotScopes` |
-| `packages/service/core/chat/utils/prepare.ts` | `preChatRound`：在每轮会话开始前加载并判定活跃检查点（续跑 / 取消 / 忽略过期），消费 `interruptId` 并决定是否复用最新 AI 消息（`submit`）或新建轮次（`query`） |
-| `packages/service/core/chat/interactiveCard.ts` | `reconcilePendingInteractiveCards`：基于当前活跃检查点（零额外 DB 查询）将历史消息中已过期或已提交但 DB 仍留存 `status: 'pending'` 的卡片实时对账为 `expired` / `submitted` |
-| `packages/service/core/chat/saveChat.ts` | `saveChat` 与 `updateInteractiveChat`：按 `continuationMode` 落库扁平卡片、更新卡片状态与参数快照，并同步写入或清理 `workflow_checkpoints` |
+| `packages/service/core/chat/utils/prepare.ts` | `preChatRound`：在每轮会话开始前加载活跃断点并校验可选 `interruptId`，按交互类型派生的 `continuationMode` 决定复用最新 AI 消息（`submit`）或新建轮次（`query`） |
+| `packages/service/core/chat/interactiveCard.ts` | `toClientInteractiveCard`、`normalizeChatItemsInteractive`、`stripInternalInteractiveFields` 与 `buildTailInteractiveSealUpdate`：负责存量旧嵌套卡片只读展开投影、尾部旧卡定格补丁生成与出站剥离内部 `parentToolCallId` |
+| `packages/service/core/workflow/dispatch/utils/index.ts` | `getInteractiveChainStartIndex` 与 `removeUnfinishedInteractiveHistories`：按扁平交互卡片识别并裁剪未闭环交互历史链 |
+| `packages/service/core/chat/saveChat.ts` & `delete.ts` | 写侧统一收口卡片状态与 `chat_checkpoints` 生命周期：正常完成标记 `submitted` 并删断点；`stopped` 或 `softDeleteChatItems` 回滚时删断点并将末尾未闭环卡片置为 `expired` |
 
 ### 3. 运行期暂停与恢复流转
 
 ```mermaid
 flowchart LR
   A["叶子节点/容器挂起"] --> B["WorkflowQueue 写入 DagCursor 与 PendingInterruptEntry"]
-  B --> C["WorkflowCheckpointService 保存扁平 scopes 到 workflow_checkpoints"]
-  C --> D["SSE event=interactive 与 ChatItem 落库扁平 ClientInteractiveCard"]
+  B --> C["ChatCheckpointService 保存扁平 scopes 到 chat_checkpoints"]
+  C --> D["SSE 下发 ClientInteractiveCard，ChatItem 落库 PersistedInteractiveCard"]
   D --> E["下轮请求 preChatRound 解析活跃 checkpoint 与 interruptId"]
-  E --> F["reconcilePendingInteractiveCards 对账历史 pending 卡片"]
-  F --> G["dispatchWorkFlow 注入 WorkflowCheckpointContext 沿 scopePath 精准恢复"]
-  G --> H["叶子节点 consumeLeafInterrupt 一次性消费后继续执行"]
+  E --> F["dispatchWorkFlow 注入 WorkflowCheckpointContext 沿 scopePath 精准恢复"]
+  F --> G["叶子节点 consumeLeafInterrupt 一次性消费后继续执行，结束时物理删除 checkpoint"]
 ```
 
 ## 开发新叶子交互节点的步骤
@@ -68,17 +69,16 @@ export const YourInteractiveSchema = z.object({
   type: z.literal('yourNodeType'),
   params: z.object({
     description: z.preprocess((value) => value ?? '', z.string()),
-    yourInputField: z.array(YourInputItemSchema),
-    submitted: z.boolean().optional()
+    yourInputField: z.array(YourInputItemSchema)
   })
 });
 export type YourInteractive = z.infer<typeof YourInteractiveSchema>;
 
-// 加入 InteractivePromptPayloadSchema 与 ClientInteractiveCardSchema：
+// 加入 InteractivePromptPayloadSchema、ClientInteractiveCardSchema 与 PersistedInteractiveCardSchema：
 // YourInteractiveSchema.extend(ClientInteractiveCardMetaShape)
 ```
 
-> 严禁在 `params` 中塞入 `entryNodeIds`、`memoryEdges`、`nodeOutputs`、`skipNodeQueue` 等引擎运行态字段；所有运行态均由框架自动写入 `workflow_checkpoints`。
+> 严禁在 `params` 中塞入 `submitted`、`continue` 等与顶层 `status` 重复的布尔标记，或 `entryNodeIds`、`memoryEdges`、`nodeOutputs`、`skipNodeQueue` 等引擎运行态字段；所有运行态均由框架自动写入 `chat_checkpoints`。
 
 ### 步骤 2：定义节点枚举与模板（如为独立画布节点）
 
@@ -144,7 +144,7 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 - **确定 `continuationMode`**：
   - `'submit'`（如 `userSelect`、`userInput`、`paymentPause`）：用户提交后走 `updateInteractiveChat`，原位合并更新最新 AI 消息的卡片 `status: 'submitted'` 及已提交参数快照，不产生独立的新一轮问答气泡。
   - `'query'`（如 `agentAsk`）：用户回复作为新一轮 `Human`/`AI` 轮次保存，同时将前一条 AI 消息中原卡片的 `status` 原子更新为 `'submitted'`（不覆写原 AI 文本与工具内容）。
-- 检查 `packages/service/core/chat/saveChat.ts`（`updateInteractiveChat`）、`packages/service/core/chat/completionMessage.ts`（非流式响应 `{ type, params }` 投影）和 `packages/global/core/chat/adapt.ts`（`chats2GPTMessages` 对历史卡片的处理）是否需要针对新 `type` 补充已提交结果回填或上下文序列化逻辑。
+- 检查 `packages/service/core/chat/saveChat.ts`（`updateInteractiveChat`）、`projects/app/src/service/core/chat/utils.ts`（`formatCompletionResponseContent` 非流式响应 `{ type, params }` 投影）和 `packages/global/core/chat/adapt.ts`（`chats2GPTMessages` 对历史卡片的处理）是否需要针对新 `type` 补充已提交结果回填或上下文序列化逻辑。
 
 ### 步骤 5：创建前端渲染组件与提交逻辑
 
@@ -152,8 +152,8 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 - **交互状态与提交工具**：
   - `projects/app/src/components/core/chat/ChatContainer/ChatBox/utils/interactive.ts`
   - `projects/app/src/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard.ts`
-- **卡片只读态判断**：统一使用 `card.status !== 'pending'` 控制表单/按钮禁用态，不再通过旧版 `submitted` 或 `userSelectedVal` 启发式推断状态。
-- **定向恢复与显式取消**：前端提交时携带 `interruptId`；支持取消的交互可发送 `interruptAction: 'cancel'` 主动放弃当前挂起断点。
+- **卡片只读态判断**：统一使用 `card.status !== 'pending'` 控制表单/按钮禁用态，不再通过旧版 `params.submitted` 或 `params.continue` 冗余字段推断状态。
+- **定向恢复**：前端提交时携带 `interruptId`；若对应断点已不存在或 `interruptId` 不匹配，服务端直接返回 `WORKFLOW_INTERRUPT_EXPIRED_ERROR`。
 - **国际化**：在 `packages/web/i18n/zh-CN/` 及其他支持语言目录补充文案。
 
 ## 容器节点的断点接入约定
@@ -166,9 +166,9 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 
 ## 关键行为与边界说明
 
-1. **并行多中断排队**：多个并行分支同时命中交互时，框架将所有中断按 `priority`（`paymentPause` 优先于业务交互）排序存入 `pendingInterrupts`，每次下发队首卡片并附带 `pendingInterruptCount`；用户逐个响应，已回答分支继续推进，未回答兄弟分支通过 `scopes` 保留至后续轮次。
-2. **过期卡片零查询对账**：`workflow_checkpoints` 默认 7 天 TTL 过期；在历史查询入口（`getRecords_v2` / `getPaginationRecords` / `resume`）以及会话执行入口（`v1/v2 completions`、`chatTest`、`skill/debugChat`）中，统一调用 `reconcilePendingInteractiveCards({ histories, hasMoreNext, activeCheckpoint })` 将无对应活跃检查点的 `status: 'pending'` 卡片实时修正为 `'expired'`，避免过期卡片干扰 `getInteractiveChainStartIndex` 或 `chats2GPTMessages`。
-3. **画布单步调试（`debug.ts`）**：单步调试不落库 `workflow_checkpoints`，改用 `DebugCheckpointSchema` 随接口无状态往返，仍复用同一套 `scopes` 与 `PausedNodeCursor` 语义。
+1. **并行多中断排队**：多个并行分支同时命中交互时，框架将所有中断按 `priority`（`paymentPause` 优先于业务交互）排序存入 `pendingInterrupts`，每次下发队首卡片；用户逐个响应，已回答分支继续推进，未回答兄弟分支通过 `scopes` 保留至后续轮次。
+2. **写侧权威终态与无 TTL 存储**：`chat_checkpoints` 不设独立 TTL，生命周期随会话记录清理由 `deleteChatResourcesBySource` 与商业版过期对话清理任务兜底；卡片状态在写侧一次性闭环（正常提交 → `submitted` 并删断点；停止生成或软删回滚 → `expired` 并删断点），读侧无需额外查库对账。
+3. **画布单步调试（`debug.ts`）**：单步调试不落库 `chat_checkpoints`，改用 `DebugCheckpointSchema` 随接口无状态往返，仍复用同一套 `scopes` 与 `PausedNodeCursor` 语义。
 
 ## 参考实现与测试清单
 
@@ -188,10 +188,10 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 
 ### 开发验收清单
 
-- [ ] 新增类型已纳入 `InteractivePromptPayloadSchema` 与 `ClientInteractiveCardSchema`，且不含任何运行态字段
-- [ ] 首次命中时正常挂起并写入 `workflow_checkpoints`；SSE `event=interactive` 与历史 API 返回扁平卡片
+- [ ] 新增类型已纳入 `InteractivePromptPayloadSchema`、`ClientInteractiveCardSchema` 与 `PersistedInteractiveCardSchema`，且不含任何运行态字段
+- [ ] 在 `getInteractiveContinuationMode` 中明确其续跑模式（`'submit'` 或 `'query'`）
+- [ ] 首次命中时正常挂起并写入 `chat_checkpoints`；SSE `event=interactive` 与历史 API 返回不含 `parentToolCallId` 的精简扁平卡片
 - [ ] 非流式 `/v1/chat/completions` 与 `/v2/chat/completions` 仅暴露 `{ type, params }`
 - [ ] 恢复执行时 `consumeLeafInterrupt` 仅生效一次，循环回连或再次命中时不会误复放旧答案
 - [ ] 嵌套在子流程、循环、ToolCall / Agent 内时可正常挂起与恢复
-- [ ] 并发重复提交、显式 `interruptAction: 'cancel'`、7 天 TTL 过期后发新消息均可正确收敛
-- [ ] 若改动 OpenAPI 描述或 Schema，已运行 `pnpm sdk:gen && pnpm sdk:check && pnpm sdk:test` 保持 SDK 同步
+- [ ] 并发重复提交、停止生成、消息重试/编辑软删回滚均可正确清理断点并收口卡片状态

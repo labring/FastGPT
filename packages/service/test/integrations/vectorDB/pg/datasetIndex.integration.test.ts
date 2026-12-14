@@ -1,3 +1,5 @@
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
+import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from 'pg';
 
@@ -254,7 +256,7 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
     );
   });
 
-  it('inserts, refreshes, counts and deletes vectors with a local index present', async () => {
+  it('inserts, lists, counts and deletes vectors with a local index present', async () => {
     const scope = { teamId, datasetId };
     const count = await ctrl.getVectorCount(scope);
     const { insertIds } = await ctrl.insert({
@@ -282,17 +284,9 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
       expect(indexed.results).toEqual(
         (await ctrl.embRecall({ ...props, datasetVectorData: [] })).results
       );
-      await (
-        await connectPg()
-      ).query("UPDATE modeldata SET createtime = '2000-01-01' WHERE id = $1", [insertIds[0]]);
-      await ctrl.refreshCreateTime({ teamId, idList: insertIds });
-      const { rows } = await (
-        await connectPg()
-      ).query(
-        "SELECT createtime > '2000-01-01'::timestamp AS refreshed FROM modeldata WHERE id = $1",
-        [insertIds[0]]
-      );
-      expect(rows[0].refreshed).toBe(true);
+      expect(
+        await ctrl.listVectorIds({ teamId, datasetId, collectionId: 'allowed', limit: 100 })
+      ).toContain(insertIds[0]);
     } finally {
       await ctrl.delete({ teamId, idList: insertIds });
     }
@@ -578,11 +572,23 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
     const pool = await connectPg();
     const qualifiedTable = `${target!.schema}.modeldata`;
     const name = getPgDatasetIndexName(childId);
-    await pool.query(
+    const collectionId = String(new Types.ObjectId());
+    const { rows: inserted } = await pool.query<{ id: string }>(
       `INSERT INTO ${qualifiedTable} (team_id,dataset_id,collection_id,vector)
-       SELECT $1,$2,'delete-file',array_fill(0::real, ARRAY[${dimensions}])::vector FROM generate_series(1,400)`,
-      [teamId, childId]
+       SELECT $1,$2,$3,array_fill(0::real, ARRAY[${dimensions}])::vector FROM generate_series(1,400) RETURNING id::text AS id`,
+      [teamId, childId, collectionId]
     );
+    await insertDatasetDataDoc({
+      teamId,
+      datasetId: childId,
+      collectionId,
+      q: 'delete-file',
+      indexes: inserted.map(({ id }) => ({
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'delete-file',
+        dataId: id
+      }))
+    });
     await pool.query(
       `CREATE INDEX ${name} ON ${qualifiedTable} USING hnsw ((vector::halfvec(${dimensions})) halfvec_ip_ops)
        WHERE dataset_id='${childId}'`
@@ -608,11 +614,9 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
       ).toBeNull();
       expect(await ctrl.getVectorCount({ teamId, datasetId: childId })).toBe(0);
       expect(
-        await connectionMongo.connection
-          .collection('datasets')
-          .countDocuments({
-            _id: { $in: [new Types.ObjectId(rootId), new Types.ObjectId(childId)] }
-          })
+        await connectionMongo.connection.collection('datasets').countDocuments({
+          _id: { $in: [new Types.ObjectId(rootId), new Types.ObjectId(childId)] }
+        })
       ).toBe(0);
       expect(removeRecords).toHaveBeenCalledOnce();
       expect(checkedBeforeDelete).toBe(true);

@@ -191,6 +191,8 @@ describe('summarizeAgentLoopCoreResult', () => {
       }
     ];
 
+    const { valueType: _strippedValueType, ...expectedFormItem } = inputForm[0];
+
     expect(
       summarizeAgentLoopCoreResult({
         status: 'interactive',
@@ -215,7 +217,7 @@ describe('summarizeAgentLoopCoreResult', () => {
       expect.objectContaining({
         type: 'userInput',
         params: expect.objectContaining({
-          inputForm: [expect.objectContaining(inputForm[0])]
+          inputForm: [expectedFormItem]
         })
       })
     );
@@ -229,7 +231,6 @@ describe('summarizeAgentLoopCoreResult', () => {
         rootEntryNodeId: 'agent',
         sourceNodeId: 'select_1',
         priority: 1 as const,
-        continuationMode: 'submit' as const,
         prompt: {
           type: 'userSelect' as const,
           params: { description: 'Choose', userSelectOptions: [] }

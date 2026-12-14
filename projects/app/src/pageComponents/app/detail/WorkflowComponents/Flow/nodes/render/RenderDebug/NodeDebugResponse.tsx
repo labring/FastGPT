@@ -44,6 +44,7 @@ const RenderUserFormInteractive = function RenderFormInput({
       <FormInputComponent
         defaultValues={defaultValues}
         interactiveParams={interactive.params}
+        isDisabled={interactive.status !== 'pending'}
         SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (
           <Button
             leftIcon={<MyIcon name="core/workflow/debugNext" />}
@@ -220,12 +221,13 @@ const NodeDebugResponse = ({ nodeId, debugResult }: NodeDebugResponseProps) => {
                   {debugResult.message}
                 </Box>
               )}
-              {interactive && onNextInteractive && (
+              {interactive && (
                 <>
                   {interactive.type === 'userSelect' && (
                     <Box px={4} py={3}>
                       <SelectOptionsComponent
                         interactiveParams={interactive.params}
+                        isDisabled={interactive.status !== 'pending'}
                         onSelect={(val) => {
                           onNextInteractive(val);
                         }}
@@ -245,14 +247,16 @@ const NodeDebugResponse = ({ nodeId, debugResult }: NodeDebugResponseProps) => {
                           {t(interactive.params.description)}
                         </Box>
                       )}
-                      <Button
-                        maxW={'250px'}
-                        onClick={() => {
-                          onNextInteractive('Continue');
-                        }}
-                      >
-                        {t('chat:continue_run')}
-                      </Button>
+                      {interactive.status === 'pending' && (
+                        <Button
+                          maxW={'250px'}
+                          onClick={() => {
+                            onNextInteractive('Continue');
+                          }}
+                        >
+                          {t('chat:continue_run')}
+                        </Button>
+                      )}
                     </Box>
                   )}
                 </>

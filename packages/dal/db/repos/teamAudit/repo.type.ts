@@ -9,11 +9,11 @@ import {
   AdminAuditEventReadSchema,
   AdminAuditEventWriteSchema,
   AuditResourcesSchema,
-  normalizeStoredAuditResources,
+  normalizeAuditListResources,
   TeamAuditEventWriteSchema,
   TeamAuditScopeReadSchema,
   TeamAuditScopeWriteSchema,
-  type AuditResourceType,
+  type AuditListResourceType,
   type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
@@ -34,10 +34,11 @@ export const MAX_TEAM_AUDIT_ARCHIVE_LIMIT = 1000;
 
 const AllAuditEventWriteSchema = z.union([TeamAuditEventWriteSchema, AdminAuditEventWriteSchema]);
 
+// 交互式列表与导出读路径统一保留跨版本未知资源类型为 'unknown'（保留 name/id 快照），避免在 DAL 边界提前剥离。
 const StoredAuditResourcesReadSchema = z
   .array(z.record(z.string(), z.unknown()))
   .nullish()
-  .transform((raw): AuditResourceType[] | undefined => normalizeStoredAuditResources(raw));
+  .transform((raw): AuditListResourceType[] | undefined => normalizeAuditListResources(raw));
 
 const TeamAuditReadBaseFields = {
   _id: EntityIdSchema,

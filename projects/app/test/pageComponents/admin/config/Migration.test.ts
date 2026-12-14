@@ -1,4 +1,7 @@
 import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
@@ -16,6 +19,8 @@ import type {
 const mocks = vi.hoisted(() => ({
   data: undefined as SystemMigrationListResponse | undefined,
   get: vi.fn(),
+  post: vi.fn(),
+  confirm: vi.fn(),
   queryFn: undefined as (() => Promise<SystemMigrationListResponse>) | undefined
 }));
 const i18n = createInstance();
@@ -32,7 +37,13 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: i18n.t.bind(i18n) })
 }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ runAsync: vi.fn(), loading: false })
+  useRequest: (runAsync: unknown) => ({ runAsync, loading: false })
+}));
+vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
+  useConfirm: () => ({
+    openConfirm: (options: unknown) => () => mocks.confirm(options),
+    ConfirmModal: () => null
+  })
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
@@ -40,7 +51,7 @@ vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({ default: () => nul
 vi.mock('@fastgpt/web/components/common/Textarea/JsonEditor', () => ({ default: () => null }));
 vi.mock('@/web/common/api/request', () => ({
   GET: mocks.get,
-  POST: vi.fn()
+  POST: mocks.post
 }));
 
 import SystemMigrationsPage from '@/pageComponents/admin/config/Migration';
@@ -388,6 +399,118 @@ describe('migration stage progress', () => {
       ).toBeLessThan(text.indexOf(testMigrationsI18n['migrations.20260903_sample_manual.name']));
     } finally {
       dom.window.close();
+    }
+  });
+
+  it('renders chat interactive checkpoints migration result summary with scalar counts', () => {
+    mocks.data = {
+      serverTime: new Date('2026-12-10T05:00:00.000Z'),
+      migrations: [
+        {
+          id: '20261210_migrate_chat_interactive_checkpoints',
+          version: '4.19.0',
+          order: 15,
+          nameKey: 'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name',
+          descriptionKey:
+            'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.description',
+          blockStartup: false,
+          independent: false,
+          status: SystemMigrationStatusEnum.succeeded,
+          failedRecordCount: 0,
+          result: {
+            key: 'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.result',
+            params: {
+              scannedItems: 120,
+              migratedCheckpoints: 7,
+              expiredTails: 3,
+              shrunkItems: 42,
+              prunedMemoryItems: 15
+            }
+          },
+          progress: []
+        }
+      ]
+    };
+
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      )
+    );
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      expect(text).toContain(
+        zhMigration['migrations.20261210_migrate_chat_interactive_checkpoints.name']
+      );
+      expect(text).toContain('已扫描 120 条消息');
+      expect(text).toContain('迁移活跃断点 7 条');
+      expect(text).toContain('过期归档末尾交互 3 条');
+      expect(text).toContain('瘦身交互卡片消息 42 条');
+      expect(text).toContain('清理旧断点记忆 15 条');
+    } finally {
+      dom.window.close();
+    }
+  });
+});
+
+describe('storage reconciliation confirmation', () => {
+  it.each([
+    [SystemMigrationStatusEnum.waiting, zhMigration.start_migration, 'start'],
+    [SystemMigrationStatusEnum.failed, zhMigration.retry_migration, 'retry']
+  ] as const)('waits for confirmation before the %s action', async (status, label, action) => {
+    const id = DATASET_STORAGE_MIGRATION_ID;
+    mocks.data = {
+      serverTime: new Date(),
+      migrations: [
+        {
+          id,
+          status,
+          order: 1,
+          version: '4.19.0',
+          nameKey: `system_migration:migrations.${id}.name`,
+          descriptionKey: `system_migration:migrations.${id}.description`,
+          blockStartup: false,
+          independent: false,
+          failedRecordCount: 0,
+          progress: []
+        }
+      ]
+    } as SystemMigrationListResponse;
+    const dom = new JSDOM('<!doctype html><html><body><main></main></body></html>', {
+      pretendToBeVisual: true,
+      url: 'http://localhost'
+    });
+    vi.stubGlobal('requestAnimationFrame', dom.window.requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('Element', dom.window.Element);
+    vi.stubGlobal('React', React);
+    const root = createRoot(dom.window.document.querySelector('main')!);
+    try {
+      flushSync(() =>
+        root.render(
+          React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+        )
+      );
+      const button = Array.from(dom.window.document.querySelectorAll('button')).find(
+        (item) => item.textContent === label
+      );
+      button!.click();
+      expect(mocks.post).not.toHaveBeenCalled();
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      const options = mocks.confirm.mock.calls[0][0];
+      expect(options.customContent).toContain('直接删除');
+      await options.onConfirm();
+      expect(mocks.post).toHaveBeenCalledExactlyOnceWith({
+        url: '/admin/migrations/' + action,
+        data: { migrationId: id }
+      });
+    } finally {
+      root.unmount();
+      dom.window.close();
+      vi.unstubAllGlobals();
     }
   });
 });

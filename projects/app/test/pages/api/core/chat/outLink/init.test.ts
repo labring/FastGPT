@@ -1,4 +1,5 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   chatRepoOverrides: {} as Partial<ChatRepository>,
   chat: vi.fn<ChatRepository['findInitDetailBySourceChatId']>(),
   updateChat: vi.fn<ChatRepository['markAsRead']>(),
-  app: vi.fn()
+  app: vi.fn<AppRepository['findById']>()
 }));
 vi.mock('@fastgpt/service/env', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
@@ -51,15 +52,17 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     tokenName: 'OutLinkRepository',
     overrides: mocks.outLinkRepoOverrides
   });
-  return createDalRepoContainerMock({
+  const withChat = createDalRepoContainerMock({
     actual: withOutLink,
     tokenName: 'ChatRepository',
     overrides: mocks.chatRepoOverrides
   });
+  return createDalRepoContainerMock({
+    actual: withChat,
+    tokenName: 'AppRepository',
+    overrides: { findById: mocks.app }
+  });
 });
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: { findById: () => ({ lean: mocks.app }) }
-}));
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: vi.fn(async () => ({ nodes: [], chatConfig: {} }))
 }));
@@ -107,7 +110,24 @@ beforeEach(() => {
   mocks.correction.mockResolvedValue({ shareId: 'share' });
   mocks.chat.mockResolvedValue(null);
   mocks.updateChat.mockResolvedValue(true);
-  mocks.app.mockResolvedValue({ _id: id, name: 'App', type: AppTypeEnum.workflow });
+  mocks.app.mockResolvedValue({
+    _id: id,
+    parentId: null,
+    teamId: id,
+    tmbId: id,
+    name: 'App',
+    avatar: undefined,
+    intro: '',
+    templateId: undefined,
+    type: AppTypeEnum.workflow,
+    modules: [],
+    edges: [],
+    chatConfig: {},
+    resourceRefs: {},
+    pluginData: undefined,
+    scheduledTriggerConfig: undefined,
+    publishedVersionId: undefined
+  });
 });
 afterEach(async () => {
   await leaseCache.release({ params: leaseParams, token: leaseToken });

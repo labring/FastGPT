@@ -19,7 +19,7 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import healthApi, { handler } from '@/pages/api/support/openapi/health';
 import { jsonRes } from '@fastgpt/service/common/response';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getRootUser } from '@test/datas/users';
 import { createOpenApiKey, insertRawOpenApiDoc } from '@test/utils/openApiFixture';
@@ -36,7 +36,7 @@ describe('support/openapi/health', () => {
     { label: 'explicit App key', type: ApiKeyTypeEnum.app, expectedType: 'app' }
   ])('reports the actual scope for a $label', async ({ type, expectedType }) => {
     const user = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: user.teamId,
       tmbId: user.tmbId,
       name: 'legacy app',

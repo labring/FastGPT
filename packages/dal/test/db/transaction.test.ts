@@ -353,7 +353,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     expect(isDbTransientConflictError(preCommitTimeoutWith6002Cause)).toBe(false);
     expect(isDbTransactionOutcomeUnknownError(preCommitTimeoutWith4012Cause)).toBe(false);
 
-    // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性选项必须 fail-closed，避免被静默忽略；
+    // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性/仅提交限时选项必须 fail-closed，避免被静默忽略；
     // 通过 repos 自动路由到 fallbackMongo 的 Mongo-only 仓储仍可正常使用
     obRunner.mockClear();
     mongoRunner.mockClear();
@@ -363,11 +363,15 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     await expect(
       runInTransaction(async () => 'ob-majority', { writeDurability: 'majority' })
     ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async () => 'ob-commit-scope', { timeoutScope: 'commit' })
+    ).rejects.toThrow(DbConfigurationError);
     expect(obRunner).not.toHaveBeenCalled();
 
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
         repos: [dualRepoToken],
+        timeoutScope: 'transaction',
         readConsistency: 'default',
         writeDurability: 'default'
       })
@@ -377,12 +381,14 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
         repos: [mongoRepoToken],
+        timeoutScope: 'commit',
         readConsistency: 'snapshot',
         writeDurability: 'majority'
       })
     ).resolves.toBe('mongo');
     expect(mongoRunner).toHaveBeenCalledWith(
       expect.objectContaining({
+        timeoutScope: 'commit',
         readConsistency: 'snapshot',
         writeDurability: 'majority'
       })
@@ -416,6 +422,125 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
 
       expect(Date.now() - startedAt).toBeLessThan(3000);
       expect(await model.countDocuments({ key: 'slow-before-commit' })).toBe(0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('forwards maxCommitTimeMS only when timeoutScope=commit and maps commit writeConcern MaxTimeMSExpired to DbTransactionOutcomeUnknownError', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    const seenWithTxOptions: Array<NonNullable<Parameters<ClientSession['withTransaction']>[1]>> =
+      [];
+    let simulateCommitWriteConcernTimeout = false;
+
+    try {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/test',
+        transactionRunner: createMongoTransactionRunner({
+          getMainClient: () => ({
+            startSession: async () => {
+              const session = await harness.client.startSession();
+              const origWithTransaction = session.withTransaction.bind(session);
+              vi.spyOn(session, 'withTransaction').mockImplementation(async (fn, options) => {
+                if (options !== undefined) {
+                  seenWithTxOptions.push(options);
+                }
+                if (simulateCommitWriteConcernTimeout) {
+                  await fn(session);
+                  throw Object.assign(new Error('commit exceeded maxCommitTimeMS'), {
+                    ok: 1,
+                    writeConcernError: {
+                      code: 50,
+                      codeName: 'MaxTimeMSExpired'
+                    }
+                  });
+                }
+                return origWithTransaction(fn, options);
+              });
+              return session;
+            }
+          })
+        })
+      });
+
+      await expect(runInTransaction(async () => 'default-scope', { timeoutMs: 250 })).resolves.toBe(
+        'default-scope'
+      );
+      await expect(
+        runInTransaction(async () => 'commit-scope', { timeoutMs: 250, timeoutScope: 'commit' })
+      ).resolves.toBe('commit-scope');
+
+      expect(seenWithTxOptions).toHaveLength(2);
+      expect(seenWithTxOptions[0]).toEqual({
+        timeoutMS: 250,
+        readPreference: 'primary'
+      });
+      expect('maxCommitTimeMS' in seenWithTxOptions[0]).toBe(false);
+
+      expect(seenWithTxOptions[1]).toEqual({
+        maxCommitTimeMS: 250,
+        readPreference: 'primary'
+      });
+      expect('timeoutMS' in seenWithTxOptions[1]).toBe(false);
+
+      simulateCommitWriteConcernTimeout = true;
+      await expect(
+        runInTransaction(async () => 'commit-write-concern-timeout', {
+          timeoutMs: 250,
+          timeoutScope: 'commit'
+        })
+      ).rejects.toThrow(DbTransactionOutcomeUnknownError);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('allows pre-commit work past timeoutMs when timeoutScope=commit while aborting default transaction-scoped budgets on a real replica set', async () => {
+    const scopeCollection = defineMongoCollection<{ batch: string; seq: number }>({
+      name: 'tx_timeout_scope_items',
+      datasource: 'main',
+      schema: new Schema(
+        {
+          batch: { type: String, required: true },
+          seq: { type: Number, required: true }
+        },
+        { versionKey: false }
+      ),
+      indexes: []
+    });
+    const harness = await createMongoTestHarness({ collections: [scopeCollection] });
+    try {
+      const model = harness.getModel(scopeCollection);
+      const budgetMs = 250;
+      const preCommitGapMs = 400;
+
+      // 1. timeoutScope='commit'：仅约束提交阶段（maxCommitTimeMS），事务内间隔超过预算仍可正常提交全部写入
+      await runInTransaction(
+        async (tx) => {
+          const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
+          await model.create([{ batch: 'commit-scope', seq: 1 }], { session });
+          await new Promise((resolve) => setTimeout(resolve, preCommitGapMs));
+          await model.create([{ batch: 'commit-scope', seq: 2 }], { session });
+        },
+        { timeoutMs: budgetMs, timeoutScope: 'commit' }
+      );
+      expect(await model.countDocuments({ batch: 'commit-scope' })).toBe(2);
+
+      // 2. 默认 timeoutScope='transaction'：同一预算覆盖全程，超时后抛出 MongoOperationTimeoutError 并全部回滚
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
+            await model.create([{ batch: 'tx-scope', seq: 1 }], { session });
+            await new Promise((resolve) => setTimeout(resolve, preCommitGapMs));
+            await model.create([{ batch: 'tx-scope', seq: 2 }], { session });
+          },
+          { timeoutMs: budgetMs }
+        )
+      ).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
+      expect(await model.countDocuments({ batch: 'tx-scope' })).toBe(0);
     } finally {
       await harness.close();
     }
@@ -568,6 +693,34 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         expect(Date.now() - t1).toBeLessThan(900);
         expect(commitRetryAttempts).toBe(1);
         expect(await model.countDocuments({ key: 'commit-retry-timeout' })).toBe(0);
+      } finally {
+        await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });
+      }
+
+      // 3. timeoutScope='commit' 下 commitTransaction 命中 MaxTimeMSExpired (code 50)：
+      //    服务端提交状态未知，须映射为 DbTransactionOutcomeUnknownError 且禁止盲目重放业务回调
+      let commitMaxTimeAttempts = 0;
+      await adminDb.command({
+        configureFailPoint: 'failCommand',
+        mode: { times: 1 },
+        data: {
+          failCommands: ['commitTransaction'],
+          errorCode: 50
+        }
+      });
+      try {
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              commitMaxTimeAttempts += 1;
+              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
+              await model.create([{ key: 'commit-max-time-expired' }], { session });
+            },
+            { timeoutMs: 300, timeoutScope: 'commit' }
+          )
+        ).rejects.toThrow(DbTransactionOutcomeUnknownError);
+        expect(commitMaxTimeAttempts).toBe(1);
+        expect(await model.countDocuments({ key: 'commit-max-time-expired' })).toBe(0);
       } finally {
         await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });
       }

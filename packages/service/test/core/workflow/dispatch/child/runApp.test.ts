@@ -305,9 +305,9 @@ describe('dispatchRunAppNode', () => {
     const answeringInterrupt = {
       interruptId: 'int_select_node',
       scopePath: 'root/child',
+      rootEntryNodeId: 'child-node',
       sourceNodeId: 'select_node',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userSelect' as const,
         params: { description: 'Choose', userSelectOptions: [] }
@@ -367,9 +367,9 @@ describe('dispatchRunAppNode', () => {
     const formInterrupt = {
       interruptId: 'int_form',
       scopePath: 'root/child',
+      rootEntryNodeId: 'child-node',
       sourceNodeId: 'Form',
       priority: 1 as const,
-      continuationMode: 'submit' as const,
       prompt: {
         type: 'userInput' as const,
         params: { description: '', inputForm: [] }
@@ -518,5 +518,51 @@ describe('dispatchRunAppNode', () => {
       'before ask | resumed turn bubble'
     );
     expect(result.assistantResponses).toEqual([{ text: { content: 'resumed turn bubble' } }]);
+
+    // 跨应用环路拦截（画布子应用入口）：祖先调用栈已含目标 appId 时直接报错且不启动子流程
+    mocks.runWorkflow.mockClear();
+    mocks.loadChildWorkflowWithResource.mockResolvedValueOnce({
+      appData: {
+        _id: 'child-chat-agent-id',
+        name: 'Child ChatAgent',
+        type: AppTypeEnum.chatAgent,
+        avatar: 'agent-avatar',
+        teamId: 'child-team-id',
+        tmbId: 'child-owner-tmb'
+      },
+      childVersion: { nodes: [], edges: [], chatConfig: { variables: [] }, resources: [] },
+      resourceContext: {}
+    });
+    const cycleRes = await dispatchRunAppNode({
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'middle-app-id',
+        teamId: 'parent-team',
+        tmbId: 'parent-owner-tmb',
+        name: 'Middle App'
+      },
+      runningUserInfo: { teamId: 'caller-team-id', tmbId: 'caller-tmb-id' },
+      histories: [],
+      query: [{ type: 'text', text: { content: 'loop' } }],
+      node: { nodeId: 'nested_agent_node', pluginId: 'child-chat-agent-id', version: 'v1' },
+      params: { userChatInput: 'loop' },
+      variableState: parentVariableState,
+      timezone: 'Asia/Shanghai',
+      uid: 'caller-uid',
+      chatId: 'chat-1',
+      responseChatItemId: 'resp-1',
+      usagePush: vi.fn(),
+      nodeSummary,
+      runtimeControl: {
+        callStack: [
+          { kind: 'root', appId: 'child-chat-agent-id' },
+          { kind: 'workflow', appId: 'middle-app-id' }
+        ]
+      }
+    } as any);
+    expect(cycleRes.error?.[NodeOutputKeyEnum.errorText]).toContain(
+      'Recursive workflow invocation'
+    );
+    expect(mocks.runWorkflow).not.toHaveBeenCalled();
   });
 });

@@ -222,7 +222,7 @@ type AppsLogsSearchResListItemSourceMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
 	Status string `json:"status"`
 }
 
@@ -232,7 +232,7 @@ type AppsLogsSearchResListItemAuthMember struct {
 	// 成员头像
 	Avatar *string `json:"avatar,omitempty"`
 	// 成员状态
-	// Allowed values: "active", "pendingLeave", "leave", "forbidden".
+	// Allowed values: "active", "pendingLeave", "leave", "forbidden", "waiting", "unknown".
 	Status string `json:"status"`
 }
 
@@ -770,7 +770,9 @@ type ChatAssistantMessage struct {
 	Content Opt[ChatAssistantContent] `json:"content,omitzero"`
 	// 工具调用
 	ToolCalls Opt[[]ChatAssistantMessageToolCallsItem] `json:"tool_calls,omitzero"`
-	// 交互式响应（FastGPT 自定义扩展）
+	// 已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	Interactive Opt[map[string]any]            `json:"interactive,omitzero"`
 	Audio       Opt[ChatAssistantMessageAudio] `json:"audio,omitzero"`
 	// 函数调用
@@ -890,6 +892,11 @@ type ChatCompletionsV2Params struct {
 	RetainDatasetCite Opt[bool] `json:"retainDatasetCite,omitzero"`
 	// 是否显示技能引用
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
+	// 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
+	InterruptID Opt[string] `json:"interruptId,omitzero"`
+	// 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）
+	// Fixed literal value: "cancel".
+	InterruptAction Opt[string] `json:"interruptAction,omitzero"`
 	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -908,7 +915,7 @@ type ChatCompletionsV2ResUsage struct {
 	TotalTokens int `json:"total_tokens"`
 }
 
-// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段
+// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
 type ChatCompletionsV2ResChoicesItemMessageContent struct {
 	text    string
 	parts   []map[string]any
@@ -994,7 +1001,7 @@ type ChatCompletionsV2ResChoicesItemMessage struct {
 	// 消息角色
 	// Fixed literal value: "assistant".
 	Role string `json:"role"`
-	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段
+	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
 	Content ChatCompletionsV2ResChoicesItemMessageContent `json:"content"`
 	// 思考过程内容（仅推理模型有）
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
@@ -2548,15 +2555,15 @@ type ChatRecordsGetResponseDataResItemModerationRecordsItemHitsItem struct {
 
 type ChatRecordsGetResponseDataResItemModerationRecordsItem struct {
 	// 审核环节：entry(用户输入) | model_input(传入模型) | output(展示给用户)
-	// Allowed values: "entry", "model_input", "output".
+	// Allowed values: "entry", "model_input", "output", "unknown".
 	Stage string `json:"stage"`
 	// 具体被审字段
 	TargetField *string `json:"targetField,omitempty"`
 	// 裁决结果
-	// Allowed values: "pass", "suspected", "block", "error".
+	// Allowed values: "pass", "suspected", "block", "error", "unknown".
 	Verdict string `json:"verdict"`
 	// 执行动作
-	// Allowed values: "pass", "block", "replace".
+	// Allowed values: "pass", "block", "replace", "unknown".
 	ActionTaken string                                                           `json:"actionTaken"`
 	Hits        []ChatRecordsGetResponseDataResItemModerationRecordsItemHitsItem `json:"hits,omitempty"`
 	Keywords    []string                                                         `json:"keywords,omitempty"`
@@ -2588,41 +2595,79 @@ type ChatQuoteItem struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
-	// 评分列表
+	// 评分列表（兼容历史数值评分）
 	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
-	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	RetrievalRank  *float64 `json:"retrievalRank,omitempty"`
+	legacyScore    float64
+	hasLegacyScore bool
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
 
-func (u *ChatQuoteItem) UnmarshalJSON(data []byte) error {
-	if u == nil {
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItem) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItem) UnmarshalJSON(data []byte) error {
+	if v == nil {
 		return errors.New("fastgpt.ChatQuoteItem: UnmarshalJSON on nil pointer")
 	}
-	u.RawJSON = bytes.Clone(data)
+	rawCopy := bytes.Clone(data)
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItem{RawJSON: rawCopy}
 		return nil
 	}
 	type rawChatQuoteItem ChatQuoteItem
-	var plain rawChatQuoteItem
-	if err := json.Unmarshal(data, &plain); err != nil {
+	var aux struct {
+		rawChatQuoteItem
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
 		if json.Valid(data) {
+			*v = ChatQuoteItem{RawJSON: rawCopy}
 			return nil
 		}
 		return err
 	}
-	plain.RawJSON = u.RawJSON
-	*u = ChatQuoteItem(plain)
+	plain := ChatQuoteItem(aux.rawChatQuoteItem)
+	plain.RawJSON = rawCopy
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
 	return nil
 }
 
-func (u ChatQuoteItem) MarshalJSON() ([]byte, error) {
-	if len(u.RawJSON) > 0 {
-		return u.RawJSON, nil
+func (v ChatQuoteItem) MarshalJSON() ([]byte, error) {
+	if len(v.RawJSON) > 0 {
+		return v.RawJSON, nil
 	}
 	type rawChatQuoteItem ChatQuoteItem
-	return json.Marshal(rawChatQuoteItem(u))
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItem
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItem: rawChatQuoteItem(v),
+			Score:            v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItem(v))
 }
 
 // 搜索数据响应项
@@ -2656,7 +2701,7 @@ type ChatQuoteItemFull struct {
 	IndexErrorMsg *string `json:"indexErrorMsg,omitempty"`
 	// 图片描述映射
 	ImageDescMap map[string]string `json:"imageDescMap,omitempty"`
-	// 评分列表
+	// 评分列表（兼容历史数值评分）
 	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 自定义元数据
 	Metadata map[string]any `json:"metadata,omitempty"`
@@ -2664,6 +2709,64 @@ type ChatQuoteItemFull struct {
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
+	legacyScore     float64
+	hasLegacyScore  bool
+}
+
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItemFull) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItemFull) UnmarshalJSON(data []byte) error {
+	if v == nil {
+		return errors.New("fastgpt.ChatQuoteItemFull: UnmarshalJSON on nil pointer")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItemFull{}
+		return nil
+	}
+	type rawChatQuoteItemFull ChatQuoteItemFull
+	var aux struct {
+		rawChatQuoteItemFull
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	plain := ChatQuoteItemFull(aux.rawChatQuoteItemFull)
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
+	return nil
+}
+
+func (v ChatQuoteItemFull) MarshalJSON() ([]byte, error) {
+	type rawChatQuoteItemFull ChatQuoteItemFull
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItemFull
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItemFull: rawChatQuoteItemFull(v),
+			Score:                v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItemFull(v))
 }
 
 // AsFull decodes the payload as ChatQuoteItemFull when it matches that variant.
@@ -2705,10 +2808,68 @@ type ChatQuoteItemBrief struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
-	// 评分列表
-	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
+	// 评分列表（兼容历史数值评分）
+	Score          []ChatQuoteItemScoreItem `json:"score"`
+	legacyScore    float64
+	hasLegacyScore bool
+}
+
+// LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
+func (v ChatQuoteItemBrief) LegacyScore() (float64, bool) {
+	if !v.hasLegacyScore {
+		return 0, false
+	}
+	return v.legacyScore, true
+}
+
+func (v *ChatQuoteItemBrief) UnmarshalJSON(data []byte) error {
+	if v == nil {
+		return errors.New("fastgpt.ChatQuoteItemBrief: UnmarshalJSON on nil pointer")
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*v = ChatQuoteItemBrief{}
+		return nil
+	}
+	type rawChatQuoteItemBrief ChatQuoteItemBrief
+	var aux struct {
+		rawChatQuoteItemBrief
+		Score json.RawMessage `json:"score"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	plain := ChatQuoteItemBrief(aux.rawChatQuoteItemBrief)
+	rawScore := bytes.TrimSpace(aux.Score)
+	if len(rawScore) > 0 && !bytes.Equal(rawScore, []byte("null")) {
+		var decArrScore []ChatQuoteItemScoreItem
+		if err := json.Unmarshal(rawScore, &decArrScore); err == nil {
+			plain.Score = decArrScore
+		} else {
+			var decNumScore float64
+			if err := json.Unmarshal(rawScore, &decNumScore); err == nil {
+				plain.legacyScore = decNumScore
+				plain.hasLegacyScore = true
+			}
+		}
+	}
+	*v = plain
+	return nil
+}
+
+func (v ChatQuoteItemBrief) MarshalJSON() ([]byte, error) {
+	type rawChatQuoteItemBrief ChatQuoteItemBrief
+	if v.hasLegacyScore && len(v.Score) == 0 {
+		return json.Marshal(struct {
+			rawChatQuoteItemBrief
+			Score float64 `json:"score"`
+		}{
+			rawChatQuoteItemBrief: rawChatQuoteItemBrief(v),
+			Score:                 v.legacyScore,
+		})
+	}
+	return json.Marshal(rawChatQuoteItemBrief(v))
 }
 
 // AsBrief decodes the payload as ChatQuoteItemBrief when it matches that variant.
@@ -4013,41 +4174,22 @@ type ChatRecordsListByAnchorResListItemAIValueItemSkillsItem struct {
 	SkillMdPath string `json:"skillMdPath"`
 }
 
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem struct {
-	// 连线起点节点 ID
-	Source string `json:"source"`
-	// 连线起点输出桩 ID
-	SourceHandle string `json:"sourceHandle"`
-	// 连线终点节点 ID
-	Target string `json:"target"`
-	// 连线终点输入桩 ID
-	TargetHandle string `json:"targetHandle"`
-	// Allowed values: "waiting", "active", "skipped".
-	Status string `json:"status"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem struct {
-	NodeID string `json:"nodeId"`
-	// 节点输出键名，用于被下游节点引用
-	Key string `json:"key"`
-	// 节点输出值
-	Value any `json:"value"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem struct {
-	ID                string   `json:"id"`
-	SkippedNodeIDList []string `json:"skippedNodeIdList"`
-}
-
 type ChatRecordsListByAnchorResListItemAIValueItemInteractive struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
-	Type           string                                                                      `json:"type"`
+	Type string `json:"type"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -4093,16 +4235,23 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelectParams st
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
 	// Fixed literal value: "userSelect".
 	Type   string                                                                   `json:"type"`
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelectParams `json:"params"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserSelect decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect when it matches that variant.
@@ -4180,16 +4329,23 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams str
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
 	// Fixed literal value: "userInput".
 	Type   string                                                                  `json:"type"`
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams `json:"params"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserInput decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput when it matches that variant.
@@ -4213,188 +4369,29 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsUserInput() 
 	return &out, true
 }
 
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractiveParams struct {
-	// 子工作流交互响应
-	ChildrenResponse map[string]any `json:"childrenResponse"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractive struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
-	// Fixed literal value: "childrenInteractive".
-	Type   string                                                                            `json:"type"`
-	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractiveParams `json:"params"`
-}
-
-// AsChildrenInteractive decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractive when it matches that variant.
-func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsChildrenInteractive() (*ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractive, bool) {
-	raw := u.RawJSON
-	if len(raw) == 0 {
-		type rawChatRecordsListByAnchorResListItemAIValueItemInteractive ChatRecordsListByAnchorResListItemAIValueItemInteractive
-		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemInteractive(u))
-		if err != nil {
-			return nil, false
-		}
-		raw = encoded
-	}
-	if !(u.Type == "childrenInteractive") {
-		return nil, false
-	}
-	var out ChatRecordsListByAnchorResListItemAIValueItemInteractiveChildrenInteractive
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, false
-	}
-	return &out, true
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractiveParams struct {
-	// 父模型的原始工具调用 ID，子流程续跑结果回填到此调用
-	ToolCallID string `json:"toolCallId"`
-	// 子工作流交互响应
-	ChildrenResponse map[string]any `json:"childrenResponse"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractive struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
-	// Fixed literal value: "toolChildrenInteractive".
-	Type   string                                                                                `json:"type"`
-	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractiveParams `json:"params"`
-}
-
-// AsToolChildrenInteractive decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractive when it matches that variant.
-func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsToolChildrenInteractive() (*ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractive, bool) {
-	raw := u.RawJSON
-	if len(raw) == 0 {
-		type rawChatRecordsListByAnchorResListItemAIValueItemInteractive ChatRecordsListByAnchorResListItemAIValueItemInteractive
-		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemInteractive(u))
-		if err != nil {
-			return nil, false
-		}
-		raw = encoded
-	}
-	if !(u.Type == "toolChildrenInteractive") {
-		return nil, false
-	}
-	var out ChatRecordsListByAnchorResListItemAIValueItemInteractiveToolChildrenInteractive
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, false
-	}
-	return &out, true
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractiveParams struct {
-	// 各轮响应
-	LoopResult []any `json:"loopResult"`
-	// 子工作流交互响应
-	ChildrenResponse map[string]any `json:"childrenResponse"`
-	CurrentIndex     float64        `json:"currentIndex"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractive struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
-	// Fixed literal value: "loopInteractive".
-	Type   string                                                                        `json:"type"`
-	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractiveParams `json:"params"`
-}
-
-// AsLoopInteractive decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractive when it matches that variant.
-func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsLoopInteractive() (*ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractive, bool) {
-	raw := u.RawJSON
-	if len(raw) == 0 {
-		type rawChatRecordsListByAnchorResListItemAIValueItemInteractive ChatRecordsListByAnchorResListItemAIValueItemInteractive
-		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemInteractive(u))
-		if err != nil {
-			return nil, false
-		}
-		raw = encoded
-	}
-	if !(u.Type == "loopInteractive") {
-		return nil, false
-	}
-	var out ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopInteractive
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, false
-	}
-	return &out, true
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractiveParams struct {
-	// 各轮快照
-	LoopHistory []map[string]any `json:"loopHistory"`
-	// 子工作流交互响应
-	ChildrenResponse map[string]any `json:"childrenResponse"`
-	Iteration        float64        `json:"iteration"`
-	// 待执行轮次的摘要
-	PendingIterationSummary map[string]any `json:"pendingIterationSummary,omitempty"`
-}
-
-type ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractive struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
-	// Fixed literal value: "loopRunInteractive".
-	Type   string                                                                           `json:"type"`
-	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractiveParams `json:"params"`
-}
-
-// AsLoopRunInteractive decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractive when it matches that variant.
-func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsLoopRunInteractive() (*ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractive, bool) {
-	raw := u.RawJSON
-	if len(raw) == 0 {
-		type rawChatRecordsListByAnchorResListItemAIValueItemInteractive ChatRecordsListByAnchorResListItemAIValueItemInteractive
-		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemInteractive(u))
-		if err != nil {
-			return nil, false
-		}
-		raw = encoded
-	}
-	if !(u.Type == "loopRunInteractive") {
-		return nil, false
-	}
-	var out ChatRecordsListByAnchorResListItemAIValueItemInteractiveLoopRunInteractive
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, false
-	}
-	return &out, true
-}
-
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams struct {
 	Description *string `json:"description,omitempty"`
 	Continue    *bool   `json:"continue,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
 	// Fixed literal value: "paymentPause".
 	Type   string                                                                     `json:"type"`
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams `json:"params"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsPaymentPause decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause when it matches that variant.
@@ -4426,16 +4423,23 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams stru
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
 	// Fixed literal value: "agentAsk".
 	Type   string                                                                 `json:"type"`
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsAgentAsk decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk when it matches that variant.
@@ -4460,16 +4464,23 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsAgentAsk() (
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview struct {
-	EntryNodeIDs   []string                                                                    `json:"entryNodeIds"`
-	InteractiveID  *string                                                                     `json:"interactiveId,omitempty"`
-	NodeResponseID *string                                                                     `json:"nodeResponseId,omitempty"`
-	MemoryEdges    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveMemoryEdgesItem   `json:"memoryEdges"`
-	NodeOutputs    []ChatRecordsListByAnchorResListItemAIValueItemInteractiveNodeOutputsItem   `json:"nodeOutputs"`
-	SkipNodeQueue  []ChatRecordsListByAnchorResListItemAIValueItemInteractiveSkipNodeQueueItem `json:"skipNodeQueue,omitempty"`
-	UsageID        *string                                                                     `json:"usageId,omitempty"`
 	// Fixed literal value: "workflowBuilderPreview".
 	Type   string                                                                 `json:"type"`
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
+	// 服务端签发的不透明交互 ID
+	InterruptID string `json:"interruptId"`
+	// 续跑模式：submit 原位合并 / query 新建轮次
+	// Allowed values: "submit", "query".
+	ContinuationMode string `json:"continuationMode"`
+	// 卡片展示状态
+	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	Status string `json:"status"`
+	// 仅用于前端表单结果回填展示，服务端绝不信任
+	SourceNodeID *string `json:"sourceNodeId,omitempty"`
+	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
+	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
+	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
+	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsWorkflowBuilderPreview decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview when it matches that variant.
@@ -4515,6 +4526,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemPlan struct {
 	Steps []ChatRecordsListByAnchorResListItemAIValueItemPlanStepsItem `json:"steps"`
 }
 
+// 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+//
+// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 type ChatRecordsListByAnchorResListItemAIValueItemPlanStatus struct {
 	// 计划状态：generating 生成计划中，updating 更新计划中
 	// Allowed values: "generating", "updating".
@@ -4605,13 +4619,16 @@ type ChatRecordsListByAnchorResListItemAIValueItem struct {
 	// 旧版 Ask 关联字段，新消息停止写入
 	//
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
-	AskID           *string                                                       `json:"askId,omitempty"`
-	Text            *ChatRecordsListByAnchorResListItemHumanValueItemText         `json:"text,omitempty"`
-	Reasoning       *ChatRecordsListByAnchorResListItemAIValueItemReasoning       `json:"reasoning,omitempty"`
-	Tools           []ChatRecordsListByAnchorResListItemAIValueItemToolsItem      `json:"tools,omitempty"`
-	Skills          []ChatRecordsListByAnchorResListItemAIValueItemSkillsItem     `json:"skills,omitempty"`
-	Interactive     *ChatRecordsListByAnchorResListItemAIValueItemInteractive     `json:"interactive,omitempty"`
-	Plan            *ChatRecordsListByAnchorResListItemAIValueItemPlan            `json:"plan,omitempty"`
+	AskID       *string                                                   `json:"askId,omitempty"`
+	Text        *ChatRecordsListByAnchorResListItemHumanValueItemText     `json:"text,omitempty"`
+	Reasoning   *ChatRecordsListByAnchorResListItemAIValueItemReasoning   `json:"reasoning,omitempty"`
+	Tools       []ChatRecordsListByAnchorResListItemAIValueItemToolsItem  `json:"tools,omitempty"`
+	Skills      []ChatRecordsListByAnchorResListItemAIValueItemSkillsItem `json:"skills,omitempty"`
+	Interactive *ChatRecordsListByAnchorResListItemAIValueItemInteractive `json:"interactive,omitempty"`
+	Plan        *ChatRecordsListByAnchorResListItemAIValueItemPlan        `json:"plan,omitempty"`
+	// 已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	PlanStatus      *ChatRecordsListByAnchorResListItemAIValueItemPlanStatus      `json:"planStatus,omitempty"`
 	AgentPlanUpdate *ChatRecordsListByAnchorResListItemAIValueItemAgentPlanUpdate `json:"agentPlanUpdate,omitempty"`
 	// 旧版 Ask 副本，新消息仅保存 interactive
@@ -6487,12 +6504,15 @@ type DatasetsDetailResAgentModelConfig struct {
 	ShowTopP           *bool    `json:"showTopP,omitempty"`
 	ResponseFormatList []string `json:"responseFormatList,omitempty"`
 	ShowStopSign       *bool    `json:"showStopSign,omitempty"`
-	Censor             *bool    `json:"censor,omitempty"`
-	Vision             *bool    `json:"vision,omitempty"`
-	Audio              *bool    `json:"audio,omitempty"`
-	Video              *bool    `json:"video,omitempty"`
-	Reasoning          *bool    `json:"reasoning,omitempty"`
-	ReasoningEffort    *bool    `json:"reasoningEffort,omitempty"`
+	// 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Censor          *bool `json:"censor,omitempty"`
+	Vision          *bool `json:"vision,omitempty"`
+	Audio           *bool `json:"audio,omitempty"`
+	Video           *bool `json:"video,omitempty"`
+	Reasoning       *bool `json:"reasoning,omitempty"`
+	ReasoningEffort *bool `json:"reasoningEffort,omitempty"`
 	// 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
 	ReasoningEffortList     []string          `json:"reasoningEffortList,omitempty"`
 	FunctionCall            *bool             `json:"functionCall,omitempty"`
@@ -7325,12 +7345,15 @@ type ModelsCatalogResDataModelsItemLLMConfig struct {
 	ShowTopP           *bool    `json:"showTopP,omitempty"`
 	ResponseFormatList []string `json:"responseFormatList,omitempty"`
 	ShowStopSign       *bool    `json:"showStopSign,omitempty"`
-	Censor             *bool    `json:"censor,omitempty"`
-	Vision             *bool    `json:"vision,omitempty"`
-	Audio              *bool    `json:"audio,omitempty"`
-	Video              *bool    `json:"video,omitempty"`
-	Reasoning          *bool    `json:"reasoning,omitempty"`
-	ReasoningEffort    *bool    `json:"reasoningEffort,omitempty"`
+	// 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Censor          *bool `json:"censor,omitempty"`
+	Vision          *bool `json:"vision,omitempty"`
+	Audio           *bool `json:"audio,omitempty"`
+	Video           *bool `json:"video,omitempty"`
+	Reasoning       *bool `json:"reasoning,omitempty"`
+	ReasoningEffort *bool `json:"reasoningEffort,omitempty"`
 	// 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
 	ReasoningEffortList []string `json:"reasoningEffortList,omitempty"`
 	FunctionCall        *bool    `json:"functionCall,omitempty"`

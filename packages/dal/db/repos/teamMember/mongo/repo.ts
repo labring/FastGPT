@@ -337,62 +337,6 @@ export class MongoTeamMemberRepository
     });
   }
 
-  private async hasUnmigratedSortKey({
-    teamOid,
-    effectiveStatuses,
-    readOpts
-  }: {
-    teamOid: Types.ObjectId;
-    effectiveStatuses?: readonly TeamMemberStoredStatus[];
-    readOpts: MongoReadOpts;
-  }): Promise<boolean> {
-    if (effectiveStatuses !== undefined) {
-      if (effectiveStatuses.length === 0) {
-        return false;
-      }
-      const probes = await this.runReadTasks(
-        readOpts,
-        effectiveStatuses.map(
-          (statusItem) => () =>
-            this.model
-              .findOne(
-                { teamId: teamOid, status: statusItem, nameSortKey: null },
-                TEAM_MEMBER_ID_PROJECTION,
-                readOpts
-              )
-              .lean()
-        )
-      );
-      return probes.some((doc) => doc !== null);
-    }
-
-    const probes = await this.runReadTasks(readOpts, [
-      ...ORDERED_TEAM_MEMBER_STATUSES.map(
-        (statusItem) => () =>
-          this.model
-            .findOne(
-              { teamId: teamOid, status: statusItem, nameSortKey: null },
-              TEAM_MEMBER_ID_PROJECTION,
-              readOpts
-            )
-            .lean()
-      ),
-      () =>
-        this.model
-          .findOne(
-            {
-              teamId: teamOid,
-              status: { $nin: [...ORDERED_TEAM_MEMBER_STATUSES] },
-              nameSortKey: null
-            },
-            TEAM_MEMBER_ID_PROJECTION,
-            readOpts
-          )
-          .lean()
-    ]);
-    return probes.some((doc) => doc !== null);
-  }
-
   async findActiveTeamMemberIdsByUserIds({
     teamId,
     userIds,
@@ -1718,33 +1662,24 @@ export class MongoTeamMemberRepository
     const pinnedStatusFilter: FilterQuery<TeamMemberMongoDoc> =
       effectiveStatuses !== undefined ? { status: buildEqOrInFilter(effectiveStatuses) } : {};
 
-    const [unmigrated, rawPinnedMember] = await this.runReadPair({
-      tx,
-      runFirst: () =>
-        this.hasUnmigratedSortKey({
-          teamOid,
-          effectiveStatuses,
-          readOpts
-        }),
-      runSecond: () =>
-        canMatchPinned && normalizedPinnedId !== undefined
-          ? this.model
-              .findOne(
-                {
-                  ...sharedFilter,
-                  ...pinnedStatusFilter,
-                  _id: this.oid(normalizedPinnedId)
-                },
-                TEAM_MEMBER_LIST_PROJECTION,
-                readOpts
-              )
-              .lean()
-          : Promise.resolve(null)
-    });
+    const rawPinnedMember =
+      canMatchPinned && normalizedPinnedId !== undefined
+        ? await this.model
+            .findOne(
+              {
+                ...sharedFilter,
+                ...pinnedStatusFilter,
+                _id: this.oid(normalizedPinnedId)
+              },
+              TEAM_MEMBER_LIST_PROJECTION,
+              readOpts
+            )
+            .lean()
+        : null;
 
     const pinnedMember = this.parseNullable(rawPinnedMember, TeamMemberListItemReadSchema);
     const pinnedIdHex = pinnedMember?._id;
-    const sortSpec: Record<string, 1> = unmigrated ? { _id: 1 } : { nameSortKey: 1, _id: 1 };
+    const sortSpec: Record<string, 1> = { nameSortKey: 1, _id: 1 };
     const safeOffset = clampQueryOffset(offset);
     const safePageSize = pageSize > 0 ? Math.trunc(pageSize) : 0;
     const pinnedPrefix =

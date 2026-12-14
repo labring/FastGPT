@@ -20,6 +20,7 @@ import {
   delLeaveTeam,
   delRemoveMember,
   getTeamMembers,
+  type TeamMemberReadItemType,
   postForbidMember,
   postRestoreMember,
   putUpdateMemberNameByManager
@@ -42,10 +43,10 @@ import OrgTags from '@/components/support/user/team/OrgTags';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { useCallback, useState, useMemo } from 'react';
 import { downloadFetch, getIsMemberSyncMode } from '@/web/common/system/utils';
-import { type TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
+import { getInactiveTeamMemberStatusBadge } from '@fastgpt/web/support/user/team/status';
 import { type PaginationResponse } from '@fastgpt/global/openapi/api';
 import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useEditTitle } from '@/web/common/hooks/useEditTitle';
@@ -118,7 +119,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
     ScrollData: MemberScrollData
   } = useScrollPagination<
     any,
-    PaginationResponse<TeamMemberItemType<{ withOrgs: true; withPermission: true }>>
+    PaginationResponse<TeamMemberReadItemType<{ withOrgs: true; withPermission: true }>>
   >(getTeamMembers, {
     pageSize: 20,
     params: {
@@ -425,13 +426,15 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                       <Avatar src={member.avatar} w={['18px', '22px']} borderRadius={'50%'} />
                       <Box className={'textEllipsis'}>
                         {member.memberName}
-                        {member.status !== TeamMemberStatusEnum.active && (
-                          <Tag ml="2" colorSchema="gray" bg={'myGray.100'} color={'myGray.700'}>
-                            {member.status === TeamMemberStatusEnum.forbidden
-                              ? t('account_team:forbidden')
-                              : t('account_team:leave')}
-                          </Tag>
-                        )}
+                        {(() => {
+                          const statusBadge = getInactiveTeamMemberStatusBadge(member.status);
+                          if (!statusBadge) return null;
+                          return (
+                            <Tag ml="2" colorSchema="gray" bg={'myGray.100'} color={'myGray.700'}>
+                              {t(statusBadge.labelKey)}
+                            </Tag>
+                          );
+                        })()}
                       </Box>
                     </HStack>
                   </Td>

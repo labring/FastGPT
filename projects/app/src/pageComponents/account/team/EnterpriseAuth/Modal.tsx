@@ -80,6 +80,7 @@ const EnterpriseAuthModal = ({
             <Button
               variant={'whiteBase'}
               mr={'auto'}
+              isDisabled={!flow.canOperateTaskDetail}
               isLoading={flow.resetting}
               onClick={flow.handleReset}
               {...enterpriseAuthFooterButtonStyles}
@@ -89,7 +90,7 @@ const EnterpriseAuthModal = ({
             <Button
               isDisabled={
                 !flow.canSubmitAmount ||
-                !flow.hasLoadedTaskDetail ||
+                !flow.canOperateTaskDetail ||
                 (flow.taskDetail?.amountErrorTimes ?? 0) >= EnterpriseAuthAmountMaxErrorTimes
               }
               isLoading={flow.verifying || flow.loadingTaskDetail}

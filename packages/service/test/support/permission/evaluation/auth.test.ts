@@ -14,13 +14,13 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { authEval } from '@fastgpt/service/support/permission/evaluation/auth';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 
 describe('authEval', () => {
   const createReq = ({
@@ -58,7 +58,9 @@ describe('authEval', () => {
         { username: `eval-colleague-${suffix}`, password: 'pwd' }
       ]
     });
-    const team = await MongoTeam.create({ name: 'Eval Auth Team', ownerId: ownerUser._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Eval Auth Team', ownerId: ownerUser._id }
+    });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const [creatorTmb, colleagueTmb] = await teamMemberRepo.createMany({
       items: [

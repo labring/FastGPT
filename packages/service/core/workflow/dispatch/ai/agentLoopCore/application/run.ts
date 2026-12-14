@@ -68,7 +68,7 @@ export const runAgentLoopCore = async <TChildrenResponse = unknown>({
   const currentInput = input.messages.at(-1);
   if (assistantResponses?.persistInputContext && currentInput?.role === 'user') {
     const target = eventAssistantResponses.find(
-      (value) => !value.displayOnly && !value.contextCheckpoint
+      (value) => !value.displayOnly && !value.contextCheckpoint && !value.contextPrunedToolCalls
     );
     const inputContext = {
       content: currentInput.content,

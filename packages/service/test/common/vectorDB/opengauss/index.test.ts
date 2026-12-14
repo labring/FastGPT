@@ -4,7 +4,12 @@ import { OgClient } from '@fastgpt/service/common/vectorDB/opengauss/controller'
 vi.unmock('@fastgpt/service/common/vectorDB/opengauss');
 import { OpenGaussVectorCtrl } from '@fastgpt/service/common/vectorDB/opengauss';
 
-const txClient = vi.hoisted(() => ({ query: vi.fn(), release: vi.fn() }));
+const txClient = vi.hoisted(() => ({
+  query: vi.fn(),
+  release: vi.fn(),
+  on: vi.fn(),
+  off: vi.fn()
+}));
 vi.mock('@fastgpt/service/common/vectorDB/opengauss/controller', () => ({
   connectOg: vi.fn(async () => ({ connect: async () => txClient })),
   OgClient: { query: vi.fn() }
@@ -92,43 +97,38 @@ describe('OpenGaussVectorCtrl.embRecall', () => {
   });
 });
 
-describe('OpenGaussVectorCtrl.refreshCreateTime', () => {
+describe('OpenGaussVectorCtrl.collection scope', () => {
   beforeEach(() => {
     vi.mocked(OgClient.query)
       .mockReset()
       .mockResolvedValue({ rows: [], rowCount: 0, command: 'UPDATE', oid: 0, fields: [] });
   });
 
-  it('updates only the selected team and IDs through bound parameters', async () => {
-    await new OpenGaussVectorCtrl().refreshCreateTime({ teamId: "team'", idList: ['1', '2'] });
-    expect(OgClient.query).toHaveBeenCalledWith(
-      'UPDATE modeldata SET createtime = CURRENT_TIMESTAMP WHERE team_id = $1 AND id = ANY($2::bigint[])',
-      ["team'", ['1', '2']]
-    );
-  });
-
-  it('skips empty lists and propagates database errors', async () => {
+  it('pages and deletes with all ownership predicates', async () => {
     const ctrl = new OpenGaussVectorCtrl();
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(OgClient.query).not.toHaveBeenCalled();
-    vi.mocked(OgClient.query).mockRejectedValue(new Error('offline'));
-    await expect(ctrl.refreshCreateTime({ teamId: 'team', idList: ['1'] })).rejects.toThrow(
-      'offline'
-    );
+    const scope = { teamId: "team'", datasetId: 'dataset', collectionId: 'one' };
+
+    await ctrl.listVectorIds({ ...scope, after: '123', limit: 50 });
+    expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '123',
+      50
+    ]);
+    await ctrl.delete({ ...scope, idList: ['456'] });
+    expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      ['456']
+    ]);
   });
 });
 
 describe('OpenGaussVectorCtrl native text writes', () => {
   it('writes analyzed tokens and vector in the same bound insert with stable ID order', async () => {
-    vi.mocked(OgClient.query)
-      .mockReset()
-      .mockResolvedValue({
-        rows: [{ id: '1' }, { id: '2' }],
-        rowCount: 2,
-        command: 'INSERT',
-        oid: 0,
-        fields: []
-      });
+    txClient.query.mockReset().mockResolvedValueOnce({ rows: [{ id: '1' }, { id: '2' }] });
     const props = {
       teamId: 't',
       datasetId: 'd',
@@ -139,8 +139,13 @@ describe('OpenGaussVectorCtrl native text writes', () => {
       ],
       texts: ["O'Reilly 中文", '']
     };
-    expect(await new OpenGaussVectorCtrl().insert(props)).toEqual({ insertIds: ['1', '2'] });
-    const [sql, values] = vi.mocked(OgClient.query).mock.calls[0];
+    const beforeInsert = vi.fn(async () => {});
+    expect(await new OpenGaussVectorCtrl().insert(props, beforeInsert)).toEqual({
+      insertIds: ['1', '2']
+    });
+    expect(beforeInsert).toHaveBeenCalledOnce();
+    expect(beforeInsert).toHaveBeenCalledBefore(txClient.query);
+    const [sql, values] = txClient.query.mock.calls[0];
     expect(sql).not.toContain(props.texts[0]);
     expect(sql).toContain('(vector,team_id,dataset_id,collection_id,fulltext_tokens)');
     // 外置分析器输出：jieba 搜索模式 + 小写 + 停用词过滤
@@ -153,7 +158,6 @@ describe('OpenGaussVectorCtrl native text writes', () => {
     });
 
     let nextId = 1;
-    txClient.release.mockReset();
     txClient.query.mockReset().mockImplementation(async (sql: string) => {
       if (sql.includes('INSERT INTO')) {
         const tupleCount = sql.split('VALUES')[1].split('($').length - 1;
@@ -163,16 +167,57 @@ describe('OpenGaussVectorCtrl native text writes', () => {
       }
       return { rows: [] };
     });
-    const batchResult = await new OpenGaussVectorCtrl().insert({
-      teamId: 't',
-      datasetId: 'd',
-      collectionId: 'c',
-      vectors: Array.from({ length: 502 }, () => [1, 0]),
-      texts: Array.from({ length: 502 }, () => '')
-    });
+    beforeInsert.mockClear();
+    txClient.release.mockClear();
+    const batchResult = await new OpenGaussVectorCtrl().insert(
+      {
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        vectors: Array.from({ length: 502 }, () => [1, 0]),
+        texts: Array.from({ length: 502 }, () => '')
+      },
+      beforeInsert
+    );
+    expect(beforeInsert).toHaveBeenCalledOnce();
     expect(batchResult.insertIds).toHaveLength(502);
     expect(txClient.query.mock.calls.map(([sql]) => String(sql))[0]).toBe('BEGIN');
     expect(txClient.query.mock.calls.map(([sql]) => String(sql)).at(-1)).toBe('COMMIT');
     expect(txClient.release).toHaveBeenCalledOnce();
   });
+});
+
+it('binds reconciliation IDs and the keyset cursor without narrowing bigints', async () => {
+  const ctrl = new OpenGaussVectorCtrl();
+  const id = '9007199254740993';
+  const before = new Date();
+  vi.mocked(OgClient.query)
+    .mockReset()
+    .mockResolvedValueOnce({
+      rows: [{ id, teamId: 't', datasetId: 'd', collectionId: 'c' }],
+      rowCount: 1,
+      command: 'SELECT',
+      oid: 0,
+      fields: []
+    });
+  const nextId = '9007199254740994';
+  vi.mocked(OgClient.query).mockResolvedValueOnce({
+    rows: [{ vector_id: nextId, team_id: 't', dataset_id: 'd', collection_id: 'c' }],
+    rowCount: 1,
+    command: 'SELECT',
+    oid: 0,
+    fields: []
+  });
+  expect(await ctrl.listVectorRows({ ids: [id] })).toEqual([
+    { id, teamId: 't', datasetId: 'd', collectionId: 'c' }
+  ]);
+  expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ANY($1::bigint[])'), [[id]]);
+  expect(await ctrl.listVectorRows({ after: id, before, limit: 4 })).toEqual([
+    { id: nextId, teamId: 't', datasetId: 'd', collectionId: 'c' }
+  ]);
+  expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY id LIMIT $3'), [
+    id,
+    before,
+    4
+  ]);
 });

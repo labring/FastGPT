@@ -1,5 +1,10 @@
 import { POST } from '@/web/common/api/request';
-import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
+import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import type {
   GetUsageBodyType,
   GetUsageDashboardBodyType,
@@ -8,20 +13,38 @@ import type {
   UsageFilterOptionsBody,
   UsageFilterOptionsResponse
 } from '@fastgpt/global/openapi/support/wallet/usage/api';
+import type { UsageFilterContext } from '@fastgpt/global/support/wallet/usage/filter';
 import { UsageSourceReadSchema } from '@fastgpt/global/support/wallet/usage/type';
 
-/** 用量列表只保留最新请求，翻页或切换筛选时取消上一次读取，并在前端读边界归一化来源枚举。 */
+const normalizeUsageFilterContext = (context: UsageFilterContext): UsageFilterContext => {
+  const valid = assertResponseObject(context, 'usage filter context');
+  return {
+    ...valid,
+    selectedItems: normalizeArrayResponse(valid.selectedItems, (item) =>
+      normalizeSourceMember(item, 'usage selectedItem')
+    )
+  };
+};
+
+/** 用量列表只保留最新请求，翻页或切换筛选时取消上一次读取，并在前端读边界归一化来源枚举与成员状态。 */
 export const getUserUsages = (data: GetUsageBodyType) =>
   POST<GetUsageResponseType>({
     url: `/proApi/support/wallet/usage/getUsage`,
     data,
     config: { maxQuantity: 1 }
-  }).then((res) =>
-    normalizeListResponse(res, (item) => ({
+  }).then((res) => {
+    const normalized = normalizeListResponse(res, (item) => ({
       ...item,
-      source: UsageSourceReadSchema.parse(item.source)
-    }))
-  );
+      source: UsageSourceReadSchema.parse(item.source),
+      sourceMember: normalizeSourceMember(item.sourceMember, 'usage sourceMember')
+    }));
+    return {
+      ...normalized,
+      ...(normalized.context !== undefined
+        ? { context: normalizeUsageFilterContext(normalized.context) }
+        : {})
+    };
+  });
 
 /** 趋势查询独立保留最新请求，避免快速切换筛选时累积读取。 */
 export const getDashboardData = (data: GetUsageDashboardBodyType) =>
@@ -31,6 +54,13 @@ export const getDashboardData = (data: GetUsageDashboardBodyType) =>
     config: {
       maxQuantity: 1
     }
+  }).then((res) => {
+    if (Array.isArray(res)) return res;
+    const valid = assertResponseObject(res, 'usage dashboard');
+    return {
+      ...valid,
+      context: normalizeUsageFilterContext(valid.context)
+    };
   });
 
 export const getUsageFilterOptions = (body: UsageFilterOptionsBody, controller?: AbortController) =>
@@ -40,4 +70,13 @@ export const getUsageFilterOptions = (body: UsageFilterOptionsBody, controller?:
     config: {
       cancelToken: controller
     }
+  }).then((res) => {
+    const valid = assertResponseObject(res, 'usage filter options');
+    return {
+      ...valid,
+      context: normalizeUsageFilterContext(valid.context),
+      options: normalizeArrayResponse(valid.options, (option) =>
+        normalizeSourceMember(option, 'usage filter option')
+      )
+    };
   });

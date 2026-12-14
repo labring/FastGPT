@@ -1,7 +1,7 @@
 import handler from '@/pages/api/core/app/update';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -15,7 +15,7 @@ describe('app update audit resources', () => {
     'records structured resource snapshot and baseline metadata for %s',
     async (type) => {
       const { owner } = await getFakeUsers(1);
-      const app = await MongoApp.create({
+      const app = await insertAppDoc({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
         type,
@@ -53,7 +53,7 @@ describe('app update audit resources', () => {
 
   it('records only modified app profile fields and marks avatar update with empty value', async () => {
     const { owner } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       type: AppTypeEnum.simple,

@@ -4,6 +4,11 @@ import type {
 } from '../../../../../../ai/llm/agentLoop/domain/tool';
 import type { SandboxClient } from '../../../../../../ai/sandbox/application/runtime/client';
 import type { AgentLoopDatasetSearchExecutor } from '../../../../../../ai/llm/agentLoop/domain/systemTool/datasetSearch';
+import type { AgentToolOutputSpillStore } from '../../../../../../ai/llm/agentLoop/domain/systemTool/toolOutput/store';
+import {
+  createScopedToolOutputSpillStore,
+  type CreateScopedToolOutputSpillStoreParams
+} from '../../../../../../../common/s3/sources/toolOutputSpill';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   isModerationBlockErrorMessage,
@@ -33,7 +38,21 @@ export type CreateAgentLoopCoreSystemToolsParams = {
     execute: AgentLoopDatasetSearchExecutor;
     currentInputFiles?: string[];
   };
+  toolOutputSpill?: {
+    enabled: boolean;
+    store: AgentToolOutputSpillStore;
+  };
 };
+
+/**
+ * 为 agent-loop 调用方统一创建双轨工具输出外置快照配置（有持久化 chatId 走 S3，无 chatId 走内存）。
+ */
+export const createAgentLoopCoreToolOutputSpill = (
+  params: CreateScopedToolOutputSpillStoreParams
+): NonNullable<AgentLoopSystemTools['toolOutputSpill']> => ({
+  enabled: true,
+  store: createScopedToolOutputSpillStore(params)
+});
 
 /**
  * 统一拼装 agent-loop systemTools。
@@ -47,7 +66,8 @@ export const createAgentLoopCoreSystemTools = (
     askEnabled,
     sandboxClient,
     readFile,
-    datasetSearch
+    datasetSearch,
+    toolOutputSpill
   }: CreateAgentLoopCoreSystemToolsParams,
   context?: CheckContentByPolicyParams['context']
 ): AgentLoopSystemTools => {
@@ -129,6 +149,14 @@ export const createAgentLoopCoreSystemTools = (
             enabled: true,
             currentInputFiles: datasetSearch.currentInputFiles,
             execute: async (params) => moderateSystemToolResult(await datasetSearch.execute(params))
+          }
+        }
+      : {}),
+    ...(toolOutputSpill?.enabled
+      ? {
+          toolOutputSpill: {
+            enabled: true,
+            store: toolOutputSpill.store
           }
         }
       : {})

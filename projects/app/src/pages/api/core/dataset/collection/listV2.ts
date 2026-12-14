@@ -43,7 +43,6 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { LEGACY_SYSTEM_ROOT_API_FILE_ID } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { isDisableSuperAdmin } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
 import { CollectionPermission } from '@fastgpt/global/support/permission/collection/controller';
@@ -65,21 +64,16 @@ const defaultCollectionTrainingStatus = getCollectionTrainingStatusFromCounts({}
 const buildCollectionListParentScope = ({
   parentId,
   searchText,
-  subtreeFolderIds,
-  legacySystemRootIds = []
+  subtreeFolderIds
 }: {
   parentId?: string | null;
   searchText?: string;
   subtreeFolderIds: string[];
-  legacySystemRootIds?: string[];
 }): DatasetCollectionListParentScope | undefined => {
   if (!searchText) {
     if (parentId) return { kind: 'parent', parentId: String(parentId) };
-    // 升级过渡期兼容：挂在历史 SYSTEM_ROOT 哨兵下的直接子节点在根目录透明展示。
-    return {
-      kind: 'root',
-      ...(legacySystemRootIds.length > 0 ? { legacySystemRootIds } : {})
-    };
+    // 根目录仅展示 parentId 为 null 的集合。
+    return { kind: 'root' };
   }
 
   // 根目录：范围就是整个 dataset，不需要枚举子树
@@ -179,17 +173,6 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
   const scopeTeamId = String(dataset.teamId);
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 
-  // 升级过渡期兼容：未执行手动清理迁移前，历史 SYSTEM_ROOT 哨兵不对外暴露，其直接子节点透明展示在根目录。
-  const legacySystemRootIds = dataset.apiDatasetServer
-    ? await datasetCollectionRepo.listIdsByApiFileId({
-        teamId: String(teamId),
-        datasetId: String(datasetId),
-        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-        useReadReplica: true
-      })
-    : [];
-  const legacySystemRootIdSet = new Set(legacySystemRootIds);
-
   // 搜索范围限定在当前路径及其子树，先枚举子树内的文件夹 ID（根目录搜索无需枚举）。
   const subtreeFolderIds =
     searchText && parentId
@@ -198,8 +181,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
   const parentScope = buildCollectionListParentScope({
     parentId,
     searchText,
-    subtreeFolderIds,
-    legacySystemRootIds
+    subtreeFolderIds
   });
   const baseFilter: DatasetCollectionListFilter = {
     teamId: scopeTeamId,
@@ -207,7 +189,6 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     ...(selectFolder ? { selectFolder: true } : {}),
     ...(parentScope ? { parentScope } : {}),
     ...(searchText ? { nameContains: searchText } : {}),
-    ...(legacySystemRootIds.length > 0 ? { excludeApiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID } : {}),
     ...(tagFilters ? { tagFilters } : {})
   };
 
@@ -286,27 +267,12 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
         datasetPermission: permission.role,
         collectionPermissionEnabled: dataset.collectionPermissionEnabled
       });
-      // 权限解析使用原始树（保留独立权限哨兵的继承链路）；可见性展示则隐藏哨兵并将直接子节点上提至根。
-      const visibleCollections =
-        legacySystemRootIdSet.size > 0
-          ? allCollections
-              .filter((col) => !legacySystemRootIdSet.has(String(col._id)))
-              .map((col) =>
-                col.parentId && legacySystemRootIdSet.has(String(col.parentId))
-                  ? { ...col, parentId: null }
-                  : col
-              )
-          : allCollections;
-      const effectiveReadableIds =
-        legacySystemRootIdSet.size > 0
-          ? readableIds.filter((id) => !legacySystemRootIdSet.has(id))
-          : readableIds;
       if (
         parentRequiresNavigation &&
         !isCollectionFolderNavigable({
           folderId: String(parentId),
-          collections: visibleCollections,
-          readableIds: effectiveReadableIds
+          collections: allCollections,
+          readableIds
         })
       ) {
         return Promise.reject(DatasetErrEnum.unAuthDatasetCollection);
@@ -314,8 +280,8 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
 
       const visibleChildren = getCollectionVisibleChildren({
         currentFolderId: parentId || null,
-        collections: visibleCollections,
-        readableIds: effectiveReadableIds
+        collections: allCollections,
+        readableIds
       });
       // 选择目录（如移动目标）只接受真实可读的目录，导航目录不能作为目标。
       const listedChildren = selectFolder
@@ -419,12 +385,10 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     const folderAccessMode = folderAccessModeMap.get(collectionId);
     const isNavigateFolder = folderAccessMode === 'navigate';
     const { apiFileId: _apiFileId, syncChildren: _syncChildren, ...baseItem } = item;
-    const normalizedParentId =
-      item.parentId && legacySystemRootIdSet.has(String(item.parentId)) ? null : item.parentId;
 
     return {
       ...(isNavigateFolder ? baseItem : item),
-      parentId: normalizedParentId,
+      parentId: item.parentId,
       tags: isNavigateFolder ? [] : tags,
       dataAmount,
       ...trainingStatus,

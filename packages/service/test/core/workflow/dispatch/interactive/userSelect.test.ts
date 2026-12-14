@@ -28,9 +28,9 @@ const createUserSelectResumeContext = (
   const interrupt = {
     interruptId: `int_${nodeId}`,
     scopePath: 'root',
+    rootEntryNodeId: nodeId,
     sourceNodeId: nodeId,
     priority: 1 as const,
-    continuationMode: 'submit' as const,
     prompt: {
       type: 'userSelect' as const,
       params
@@ -257,10 +257,11 @@ describe('dispatchUserSelect', () => {
         query: []
       } as Parameters<typeof dispatchUserSelect>[0]);
 
+      const interactive = result[DispatchNodeResponseKeyEnum.interactive];
       expect(
-        result[DispatchNodeResponseKeyEnum.interactive]?.params.userSelectOptions.map(
-          ({ value }) => value
-        )
+        interactive?.type === 'userSelect'
+          ? interactive.params.userSelectOptions.map(({ value }) => value)
+          : undefined
       ).toEqual(expected);
     }
   );
@@ -488,7 +489,9 @@ describe('dispatchUserSelect', () => {
       query: []
     } as any);
 
-    const dynamicOptions = res[DispatchNodeResponseKeyEnum.interactive]?.params?.userSelectOptions;
+    const interactive = res[DispatchNodeResponseKeyEnum.interactive];
+    const dynamicOptions =
+      interactive?.type === 'userSelect' ? interactive.params.userSelectOptions : undefined;
     expect(dynamicOptions).toHaveLength(200);
     expect(dynamicOptions?.[0]).toEqual({
       key: 'option_1',
@@ -555,8 +558,9 @@ describe('dispatchUserSelect', () => {
       query: []
     });
 
-    expect(result[DispatchNodeResponseKeyEnum.interactive]?.params?.userSelectOptions).toEqual(
-      key === 'removed' ? undefined : [{ key: 'option_1', value: 'Upstream option' }]
-    );
+    const interactive = result[DispatchNodeResponseKeyEnum.interactive];
+    expect(
+      interactive?.type === 'userSelect' ? interactive.params.userSelectOptions : undefined
+    ).toEqual(key === 'removed' ? undefined : [{ key: 'option_1', value: 'Upstream option' }]);
   });
 });

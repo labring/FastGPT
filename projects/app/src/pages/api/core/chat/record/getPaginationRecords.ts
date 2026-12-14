@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -6,10 +8,8 @@ import {
 } from '@/global/core/chat/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import {
   ChatRoleEnum,
@@ -66,16 +66,15 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
   const resolvedSourceType = authRes.sourceType;
   const resolvedSourceId = authRes.sourceId;
 
-  const [app] = await Promise.all([
+  const appType =
     resolvedSourceType === ChatSourceTypeEnum.app
-      ? MongoApp.findById(resolvedSourceId, 'type').lean()
-      : null
-  ]);
+      ? await injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
+      : null;
 
-  if (resolvedSourceType === ChatSourceTypeEnum.app && !app) {
+  if (resolvedSourceType === ChatSourceTypeEnum.app && !appType) {
     return Promise.reject(AppErrEnum.unExist);
   }
-  const isPlugin = app?.type === AppTypeEnum.workflowTool;
+  const isPlugin = appType === AppTypeEnum.workflowTool;
   const isOutLink = authRes.authType === GetChatTypeEnum.outLink;
 
   const commonField =
@@ -102,17 +101,7 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
     nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
-  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 轻量队首 interruptId 对账，非尾页零查询投影。
-  const sourceHistories = await reconcilePendingInteractiveCards({
-    histories: rawHistories,
-    hasMoreNext,
-    loadActiveInterruptId: () =>
-      workflowCheckpointService.findActiveHeadInterruptIdByChat({
-        sourceType: resolvedSourceType,
-        sourceId: resolvedSourceId,
-        chatId
-      })
-  });
+  const sourceHistories = stripInternalInteractiveFields(rawHistories);
 
   // Presign file urls
   const histories = (
@@ -123,7 +112,7 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
   ).map((rawItem) => {
     let item = rawItem;
     // Remove important information
-    if (isOutLink && app?.type !== AppTypeEnum.workflowTool) {
+    if (isOutLink && appType !== AppTypeEnum.workflowTool) {
       if (item.obj === ChatRoleEnum.AI) {
         item = sanitizeOutLinkChatHistoryItem(item, authRes.showCite);
 

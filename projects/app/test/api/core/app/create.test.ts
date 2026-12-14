@@ -24,7 +24,13 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import {
+  countAppDocs,
+  findAppById,
+  findOneAppDoc,
+  getAppCollection,
+  insertAppDoc
+} from '@test/utils/appFixture';
 import { findOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -33,7 +39,7 @@ import {
   insertResourcePermissionDocs,
   updateOneResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
@@ -167,7 +173,7 @@ describe('create api', () => {
       body: { name, nodes, edges, type: AppTypeEnum.workflow }
     });
     expect(result.error).toMatchObject({ name: 'UserConfigError', message });
-    expect(await MongoApp.exists({ name, teamId: owner.teamId })).toBeNull();
+    expect(await findOneAppDoc({ name, teamId: owner.teamId })).toBeNull();
   });
 
   it('creates an app from a legacy template with dangling edges', async () => {
@@ -309,7 +315,7 @@ describe('create api', () => {
 
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
-    const app = await MongoApp.findById(res.data).lean();
+    const app = await findAppById(res.data);
     expect(app?.avatar).toBe('/plugin-avatar.png');
   });
 
@@ -346,7 +352,7 @@ describe('create api', () => {
     });
 
     const version = await findOneAppVersionDoc({ appId });
-    const rawApp = await MongoApp.collection.findOne(
+    const rawApp = await getAppCollection().findOne(
       { _id: new Types.ObjectId(appId) },
       { projection: { modules: 1, edges: 1, chatConfig: 1 } }
     );
@@ -369,13 +375,13 @@ describe('create api', () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
 
-    const appFolder = await MongoApp.create({
+    const appFolder = await insertAppDoc({
       name: 'app-folder',
       type: AppTypeEnum.folder,
       teamId: member.teamId,
       tmbId: member.tmbId
     });
-    const toolFolder = await MongoApp.create({
+    const toolFolder = await insertAppDoc({
       name: 'tool-folder',
       type: AppTypeEnum.toolFolder,
       teamId: member.teamId,
@@ -501,7 +507,7 @@ describe('app creation inheritPermission', () => {
       update: { permission: TeamAppCreatePermissionVal },
       upsert: true
     });
-    const parent = await MongoApp.create({
+    const parent = await insertAppDoc({
       name: 'permission-parent-folder',
       type: AppTypeEnum.folder,
       teamId,
@@ -561,9 +567,9 @@ describe('app creation inheritPermission', () => {
     const res = await createChild({ owner, parentId: String(parent._id) });
 
     expect(res.code).toBe(200);
-    const app = await MongoApp.findById(res.data).lean();
+    const app = await findAppById(res.data);
     expect(app?.inheritPermission).toBe(true);
-    await expect(appPermissions({ teamId, appId: String(app._id) })).resolves.toEqual(
+    await expect(appPermissions({ teamId, appId: String(app?._id) })).resolves.toEqual(
       [
         `${String(owner.tmbId)}:${OwnerRoleVal}`,
         `${String(collaborator.tmbId)}:${ReadRoleVal}`
@@ -581,9 +587,9 @@ describe('app creation inheritPermission', () => {
     });
 
     expect(res.code).toBe(200);
-    const app = await MongoApp.findById(res.data).lean();
+    const app = await findAppById(res.data);
     expect(app?.inheritPermission).toBe(false);
-    await expect(appPermissions({ teamId, appId: String(app._id) })).resolves.toEqual([
+    await expect(appPermissions({ teamId, appId: String(app?._id) })).resolves.toEqual([
       `${String(owner.tmbId)}:${OwnerRoleVal}`
     ]);
   });
@@ -595,7 +601,7 @@ describe('generic app creation folder depth', () => {
     const props = { teamId: owner.teamId, tmbId: owner.tmbId, type: AppTypeEnum.folder };
     const parentId = await createapi.onCreateApp({ ...props, name: 'parent' });
     const childId = await createapi.onCreateApp({ ...props, name: 'child', parentId });
-    expect((await MongoApp.findById(childId).lean())?.ancestorIds.map(String)).toEqual([parentId]);
+    expect((await findAppById(childId))?.ancestorIds?.map(String)).toEqual([parentId]);
   });
 
   it('holds the quota lock through transaction commit and skips post-commit side effects when lease is lost', async () => {
@@ -606,16 +612,14 @@ describe('generic app creation folder depth', () => {
       name: 'parent-folder',
       type: AppTypeEnum.folder
     });
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
     const events: string[] = [];
     let inQuotaLock = false;
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
       .mockImplementation(async (fn, options) => {
         const startedInLock = inQuotaLock;
-        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        const result = await origRunInTransaction(fn, options);
         if (startedInLock) {
           events.push('committed');
         }
@@ -668,7 +672,7 @@ describe('generic app creation folder depth', () => {
         name: 'committed-app',
         type: AppTypeEnum.simple
       });
-      expect(await MongoApp.findById(committedId).lean()).not.toBeNull();
+      expect(await findAppById(committedId)).not.toBeNull();
       // 锁必须覆盖完整事务提交；父目录时间更新与审计日志只在锁退出（事务提交）后触发。
       expect(events.indexOf('lock-enter')).toBe(0);
       expect(events.indexOf('assert-valid')).toBeGreaterThan(0);
@@ -687,10 +691,10 @@ describe('generic app creation folder depth', () => {
           type: AppTypeEnum.simple
         })
       ).rejects.toThrow('lease lost before commit');
-      expect(await MongoApp.countDocuments({ name: 'aborted-on-lease-loss' })).toBe(0);
+      expect(await countAppDocs({ name: 'aborted-on-lease-loss' })).toBe(0);
       expect(events).toEqual([]);
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       lockSpy.mockRestore();
       updateParentSpy.mockRestore();
       auditSpy.mockRestore();
@@ -703,7 +707,7 @@ describe('generic app creation folder depth', () => {
       const { owner } = await getFakeUsers(1);
       const ids: string[] = [];
       for (let i = 0; i < getTestInstanceConfig().resource.maxFolderDepth - 1; i++) {
-        const folder = await MongoApp.create({
+        const folder = await insertAppDoc({
           name: `level-${i}`,
           type,
           parentId: ids.at(-1) ?? null,
@@ -717,15 +721,13 @@ describe('generic app creation folder depth', () => {
         body: { name: 'last-folder', type, parentId: ids.at(-1) }
       });
       expect(lastFolder.code).toBe(200);
-      expect((await MongoApp.findById(lastFolder.data).lean())?.ancestorIds.map(String)).toEqual(
-        ids
-      );
+      expect((await findAppById(lastFolder.data))?.ancestorIds?.map(String)).toEqual(ids);
       const overflow = await Call(createapi.default, {
         auth: owner,
         body: { name: 'overflow', type, parentId: lastFolder.data }
       });
       expect(overflow.error).toBe(CommonErrEnum.folderDepthLimit);
-      expect(await MongoApp.countDocuments({ name: 'overflow' })).toBe(0);
+      expect(await countAppDocs({ name: 'overflow' })).toBe(0);
       const leaf = await Call(createapi.default, {
         auth: owner,
         body: {
@@ -735,7 +737,7 @@ describe('generic app creation folder depth', () => {
         }
       });
       expect(leaf.code).toBe(200);
-      const historical = await MongoApp.create({
+      const historical = await insertAppDoc({
         name: 'historical-deep-folder',
         type,
         parentId: lastFolder.data,
@@ -751,7 +753,7 @@ describe('generic app creation folder depth', () => {
         }
       });
       expect(deepLeaf.error).toBe(CommonErrEnum.folderDepthLimit);
-      expect(await MongoApp.countDocuments({ name: 'invalid-deep-leaf' })).toBe(0);
+      expect(await countAppDocs({ name: 'invalid-deep-leaf' })).toBe(0);
     }
   );
 });
@@ -788,9 +790,7 @@ describe('commercial template app creation avatar lifecycle', () => {
       copyAvatar: copyAvatarSpy,
       refreshAvatar: refreshAvatarSpy
     }));
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
     let inQuotaLock = false;
     const lockSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
@@ -805,12 +805,12 @@ describe('commercial template app creation avatar lifecycle', () => {
           inQuotaLock = false;
         }
       });
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
       .mockImplementation(async (fn, options) => {
         const startedInLock = inQuotaLock;
         if (startedInLock) order.push('tx:start');
-        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        const result = await origRunInTransaction(fn, options);
         if (startedInLock) order.push('tx:end');
         return result;
       });
@@ -825,7 +825,7 @@ describe('commercial template app creation avatar lifecycle', () => {
         nodes: []
       });
 
-      const createdApp = await MongoApp.findById(appId).lean();
+      const createdApp = await findAppById(appId);
       expect(createdApp?.avatar).toBe(copiedAvatar);
       expect(order).toEqual(['copyAvatar', 'tx:start', 'refreshAvatar', 'tx:end']);
       expect(copyAvatarSpy).toHaveBeenCalledWith(
@@ -837,7 +837,7 @@ describe('commercial template app creation avatar lifecycle', () => {
       );
       expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedAvatar, undefined, expect.anything());
     } finally {
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       lockSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }

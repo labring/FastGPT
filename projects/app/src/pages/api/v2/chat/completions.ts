@@ -19,7 +19,6 @@ import {
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
@@ -49,8 +48,9 @@ import {
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { type AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
@@ -111,8 +111,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     responseChatItemId,
     metadata,
     authProxy,
-    interruptId,
-    interruptAction
+    interruptId
   } = completionBody;
   const { retainDatasetCite } = completionBody;
   let { detail, variables } = completionBody;
@@ -335,7 +334,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
       interruptId,
-      interruptAction,
       fixedTitle: pluginFixedTitle,
       locale: getLocale(req)
     });
@@ -402,12 +400,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           }
         : undefined
     );
-    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: newHistories,
-      hasMoreNext: false,
-      activeCheckpoint: preparedRound.activeCheckpoint ?? null
-    });
 
     /* start flow controller */
     const {
@@ -459,7 +451,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         resources,
         teamId
       }),
-      histories: reconciledHistories,
+      histories: newHistories,
       stream,
       retainDatasetCite: workflowRetainDatasetCite,
       workflowStreamResponse: createModerationFilteredWorkflowResponse({
@@ -666,7 +658,7 @@ const authShareChat = async ({
   shareId: string;
   chatId?: string;
   req: NextApiRequest;
-}): Promise<AuthResponseType> => {
+}): Promise<Omit<AuthResponseType, 'app'> & { app: AppEntityType }> => {
   const {
     teamId,
     tmbId,
@@ -680,7 +672,7 @@ const authShareChat = async ({
     publishSource,
     sourceName
   } = await authOutLinkChatStart({ ...data, req });
-  const app = await MongoApp.findById(appId).lean();
+  const app = await injectRepo(AppRepoToken).findById({ id: appId });
 
   if (!app) {
     return Promise.reject('app is empty');

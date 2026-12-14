@@ -22,7 +22,7 @@ import {
   type GetDatasetListResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
-import { Types } from '@fastgpt/service/common/mongo';
+import { getEntityIdTimestamp } from '@fastgpt/global/common/string/entityId';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   isDisableSuperAdmin,
@@ -158,7 +158,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
         vectorModel: vectorModel ? desensitizeModel(vectorModel) : undefined,
         inheritPermission: dataset.inheritPermission,
         tmbId: dataset.tmbId,
-        createTime: dataset.createTime ?? new Types.ObjectId(String(dataset._id)).getTimestamp(),
+        createTime: dataset.createTime ?? getEntityIdTimestamp(String(dataset._id)),
         updateTime: dataset.updateTime,
         permission: Per,
         private: privateDataset

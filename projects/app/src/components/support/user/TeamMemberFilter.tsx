@@ -10,7 +10,7 @@ import {
 import { syncSelectedFilterValuesForRequest } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTeamMembers } from '@/web/support/user/team/api';
+import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import type { PaginationResponse } from '@fastgpt/global/openapi/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -72,7 +72,7 @@ const TeamMemberFilter = ({
     isEmpty,
     error,
     refreshList
-  } = useScrollPagination<any, PaginationResponse<TeamMemberItemType>>(getTeamMembers, {
+  } = useScrollPagination<any, PaginationResponse<TeamMemberReadItemType>>(getTeamMembers, {
     pageSize: 20,
     disabled: !hasOpened,
     ready: hasOpened,

@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
@@ -9,7 +10,6 @@ import {
   type StreamNoNeedToBeResumeType
 } from '@fastgpt/global/openapi/core/ai/api';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import {
@@ -31,8 +31,7 @@ import {
   getStreamResumeUnavailableState
 } from '@fastgpt/service/core/chat/resume';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import {
   sanitizeOutLinkChatHistoryItem,
@@ -157,13 +156,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   const findCompletedChat = async (): Promise<StreamNoNeedToBeResumeType> => {
-    const [leaseState, app] = await Promise.all([
+    const [leaseState, appType] = await Promise.all([
       readLeaseState(),
       sourceType === ChatSourceTypeEnum.app
-        ? (authRes.app ?? MongoApp.findById(resolvedSourceId, 'type').lean())
+        ? authRes.app
+          ? Promise.resolve(authRes.app.type)
+          : injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
         : null
     ]);
-    const isPlugin = app?.type === AppTypeEnum.workflowTool;
+    const isPlugin = appType === AppTypeEnum.workflowTool;
     const result = await getChatItems({
       sourceType,
       sourceId: resolvedSourceId,
@@ -174,19 +175,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeResponseMode: isPlugin ? 'full' : 'preview'
     });
 
-    const reconciledHistories = await reconcilePendingInteractiveCards({
-      histories: result.histories,
-      hasMoreNext: result.hasMoreNext,
-      loadActiveInterruptId: () =>
-        workflowCheckpointService.findActiveHeadInterruptIdByChat({
-          sourceType,
-          sourceId: resolvedSourceId,
-          chatId
-        })
-    });
+    const publicHistories = stripInternalInteractiveFields(result.histories);
 
     const previewHistories = await addPreviewUrlToChatItems({
-      histories: reconciledHistories,
+      histories: publicHistories,
       type: isPlugin ? 'workflowTool' : 'chatFlow'
     });
     const histories =

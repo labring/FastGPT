@@ -13,6 +13,7 @@ import { dispatchFormInput as dispatchFormInputWithoutContext } from '@fastgpt/s
 import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import {
   UserInputInteractiveSchema,
+  type FormInputConfigItemType,
   type UserInputFormItemType
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
@@ -27,9 +28,9 @@ const createFormInputResumeContext = (
   const interrupt = {
     interruptId: `int_${nodeId}`,
     scopePath: 'root',
+    rootEntryNodeId: nodeId,
     sourceNodeId: nodeId,
     priority: 1 as const,
-    continuationMode: 'submit' as const,
     prompt: {
       type: 'userInput' as const,
       params
@@ -100,6 +101,7 @@ describe('dispatchFormInput', () => {
     );
     expect(interactive.params.inputForm[0]).toMatchObject({ key: 'name', defaultValue: 'Alice' });
     expect(interactive.params.inputForm[0]).not.toHaveProperty('value');
+    expect(interactive.params.inputForm[0]).not.toHaveProperty('valueType');
 
     const resumed = await dispatchFormInput({
       ...props,
@@ -111,7 +113,10 @@ describe('dispatchFormInput', () => {
       name: 'Bob',
       [NodeOutputKeyEnum.formInputResult]: { name: 'Bob' }
     });
-    expect(params.userInputForms[0]).toEqual(interactive.params.inputForm[0]);
+    expect(params.userInputForms[0]).toEqual({
+      ...interactive.params.inputForm[0],
+      valueType: WorkflowIOValueTypeEnum.string
+    });
   });
 
   /** 用全局变量模拟动态选项来源，保留真实选项解析与交互生成逻辑。 */
@@ -136,7 +141,7 @@ describe('dispatchFormInput', () => {
       defaultValue: 'LegacyDefault',
       listInputType: FlowNodeInputTypeEnum.reference,
       listReference
-    } satisfies Omit<UserInputFormItemType, 'listReference'> & { listReference: unknown };
+    } satisfies Omit<FormInputConfigItemType, 'listReference'> & { listReference: unknown };
 
     return dispatchFormInput({
       histories: [],
@@ -188,9 +193,9 @@ describe('dispatchFormInput', () => {
       const saved = UserInputInteractiveSchema.parse(JSON.parse(JSON.stringify(interactive)));
       expect(saved.params.description).toBe('Fill form');
       expect(saved.params.inputForm[0]).toMatchObject({
-        listReference: [[VARIABLE_NODE_ID, 'cities']],
         list: ['Beijing', 'Shanghai'].map((city) => ({ label: city, value: city }))
       });
+      expect(saved.params.inputForm[0]).not.toHaveProperty('listReference');
     }
   );
 
@@ -592,12 +597,7 @@ describe('dispatchFormInput', () => {
     const interactive = UserInputInteractiveSchema.parse(
       result[DispatchNodeResponseKeyEnum.interactive]
     );
-    expect(interactive.params.inputForm.map((item) => item.valueType)).toEqual([
-      WorkflowIOValueTypeEnum.number,
-      WorkflowIOValueTypeEnum.arrayString,
-      WorkflowIOValueTypeEnum.string,
-      WorkflowIOValueTypeEnum.string
-    ]);
+    expect(interactive.params.inputForm.every((item) => !('valueType' in item))).toBe(true);
     expect(interactive.params.inputForm[0].min).toBeUndefined();
     expect(interactive.params.inputForm[0].max).toBe(0);
     expect(interactive.params.inputForm[2].maxLength).toBeUndefined();

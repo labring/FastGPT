@@ -2,7 +2,7 @@ import type { Model, Schema } from 'mongoose';
 import { Mongoose } from 'mongoose';
 import { getLogger, LogCategories } from '../logger';
 import { marketplaceEnv } from '../../env';
-import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
+import { syncMarketplaceModelIndexes } from './indexes';
 
 export const MONGO_URL = marketplaceEnv.MONGODB_URI;
 const maxConnecting = Math.max(30, marketplaceEnv.DB_MAX_LINK);
@@ -31,7 +31,7 @@ export const getMongoModel = <T extends Schema>(name: string, schema: T) => {
   return model;
 };
 
-/** 启动时固定复用共享索引管理器；测试、构建阶段及未配置数据库时跳过。 */
+/** 启动时同步当前模型索引；测试、构建阶段及未配置数据库时跳过。 */
 const ensureMongoIndexes = async (model: Model<any>) => {
   if (
     process.env.NODE_ENV === 'test' ||
@@ -42,7 +42,7 @@ const ensureMongoIndexes = async (model: Model<any>) => {
   }
 
   try {
-    await MongoIndexManager.syncModelIndexes({
+    await syncMarketplaceModelIndexes({
       model,
       logger
     });

@@ -2,7 +2,7 @@ import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getChatSourceByPublishChannel } from '@fastgpt/global/core/chat/utils';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
-import { Types } from '../../../common/mongo';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
@@ -21,7 +21,7 @@ export const getChatPublishSourceNames = async ({
   const ids = (types: ChatSourceEnum[]) =>
     [
       ...new Set(sources.filter((s) => s.type && types.includes(s.type)).map((s) => String(s.id)))
-    ].filter((id) => Types.ObjectId.isValid(id));
+    ].filter((id) => isValidEntityId(id));
   const apiIds = ids([ChatSourceEnum.api]);
   const mcpIds = ids([ChatSourceEnum.mcp]);
   const outLinkIds = ids([

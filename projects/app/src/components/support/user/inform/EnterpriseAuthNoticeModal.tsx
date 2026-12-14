@@ -9,8 +9,11 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useQuery } from '@tanstack/react-query';
 import { getEnterpriseAuthStatus } from '@/web/support/user/team/enterpriseAuth/api';
 import { TeamEnterpriseAuthStatusEnum } from '@fastgpt/global/support/user/team/enterpriseAuth/constant';
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { canManageEnterpriseAuth } from '@/pageComponents/account/team/EnterpriseAuth/utils';
+import { isActiveAccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/utils';
+import {
+  canManageEnterpriseAuth,
+  isEnterpriseAuthUnknownStatus
+} from '@/pageComponents/account/team/EnterpriseAuth/utils';
 
 const certificationHref = '/account/info#certification';
 
@@ -63,9 +66,8 @@ const EnterpriseAuthNoticeModal = ({
   const [isClosed, setIsClosed] = useState(false);
 
   const teamId = userInfo?.team?.teamId;
-  const isAccountCancellationPending = accountCancellationActiveStatuses.includes(
-    userInfo?.team?.accountCancellation
-      ?.status as (typeof accountCancellationActiveStatuses)[number]
+  const isAccountCancellationPending = isActiveAccountCancellationStatus(
+    userInfo?.team?.accountCancellation?.status
   );
   const canCheckEnterpriseAuthNotice = canManageEnterpriseAuth({
     isTeamOwner: userInfo?.team?.permission?.isOwner,
@@ -97,13 +99,12 @@ const EnterpriseAuthNoticeModal = ({
       canShowEnterpriseAuthNotice &&
       enterpriseAuthStatus?.enabled !== false &&
       !!enterpriseAuthStatus?.status &&
-      enterpriseAuthStatus.status !== TeamEnterpriseAuthStatusEnum.verified,
-    [
-      canShowEnterpriseAuthNotice,
-      enterpriseAuthStatus?.enabled,
-      enterpriseAuthStatus?.status,
-      shouldCheckEnterpriseAuthNotice
-    ]
+      enterpriseAuthStatus.status !== TeamEnterpriseAuthStatusEnum.verified &&
+      !isEnterpriseAuthUnknownStatus({
+        status: enterpriseAuthStatus.status,
+        taskStatus: enterpriseAuthStatus.currentTask?.status
+      }),
+    [canShowEnterpriseAuthNotice, enterpriseAuthStatus, shouldCheckEnterpriseAuthNotice]
   );
 
   useEffect(() => {

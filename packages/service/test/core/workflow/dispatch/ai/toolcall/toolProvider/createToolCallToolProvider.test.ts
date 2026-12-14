@@ -18,7 +18,10 @@ import {
   graphEdge
 } from '@fastgpt/service/test/core/workflow/dispatch/testUtils/workflowGraph';
 import { createToolCallToolProvider } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/toolProvider/createToolCallToolProvider';
-import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  getWorkflowContext,
+  isInsideToolCall
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
@@ -176,7 +179,7 @@ describe('createToolCallToolProvider', () => {
         nested: { items: [1] }
       });
       runWorkflowMock.mockImplementation(async () => {
-        expect(getWorkflowContext().runtimeControl.isToolCall).toBe(true);
+        expect(isInsideToolCall(getWorkflowContext().runtimeControl)).toBe(true);
         const child = getWorkflowContext().variableContext;
         expect(child).not.toBe(parent);
         await child.set('changed', 0);
@@ -928,5 +931,85 @@ describe('createToolCallToolProvider', () => {
         memory: 'ok-search'
       }
     });
+  });
+
+  it('tags toolCall SSE frames from legacy ToolCall child workflows as displayOnly', async () => {
+    const parentStream = vi.fn();
+    runWorkflowMock.mockImplementation(async () => {
+      const childStream = getWorkflowContext().workflowStreamResponse;
+      childStream?.({
+        event: SseResponseEventEnum.toolCall,
+        data: {
+          tool: {
+            id: 'child_tool_1',
+            toolName: 'Child Tool',
+            toolAvatar: '',
+            functionName: 'child_tool',
+            params: '{}'
+          }
+        }
+      });
+      return {
+        toolResponse: 'ok',
+        assistantResponses: [],
+        flowUsages: [],
+        flatNodeResponses: [],
+        runTimes: 1,
+        system_memories: {},
+        workflowRuntimeSummary: { hasToolStop: false, runningTime: 0 },
+        workflowInteractiveResponse: undefined
+      };
+    });
+
+    const provider = await createProvider({
+      workflowProps: {
+        workflowStreamResponse: parentStream,
+        stream: true,
+        node: { nodeId: 'toolCall1' },
+        runningAppInfo: { id: 'app_1', sourceType: 'app', sourceId: 'app_1' },
+        runningUserInfo: { teamId: 'team_1', tmbId: 'tmb_1' },
+        uid: 'user_1',
+        chatId: 'chat_1',
+        chatConfig: {},
+        usageId: 'usage_1'
+      } as any,
+      toolNodes: [createToolNode({ nodeId: 'search' })],
+      runtimeNodes: [
+        {
+          nodeId: 'search',
+          inputs: [
+            {
+              key: 'q',
+              value: '',
+              renderTypeList: [FlowNodeInputTypeEnum.agentGenerated],
+              selectedType: FlowNodeInputTypeEnum.agentGenerated
+            }
+          ]
+        }
+      ] as any,
+      runtimeEdges: [{ target: 'search' }] as any
+    });
+
+    await provider.executeTool({
+      messages: [],
+      call: {
+        id: 'call_search',
+        type: 'function',
+        function: {
+          name: 'search',
+          arguments: JSON.stringify({ q: 'FastGPT' })
+        }
+      } as any
+    });
+
+    expect(parentStream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: SseResponseEventEnum.toolCall,
+        data: expect.objectContaining({
+          displayOnly: true,
+          tool: expect.objectContaining({ id: 'child_tool_1' })
+        })
+      })
+    );
   });
 });

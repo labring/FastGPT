@@ -10,12 +10,15 @@ import {
   ChatRoleEnum,
   ChatStatusEnum
 } from '@fastgpt/global/core/chat/constants';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { mergeNodeResponseDataByIdAndParent } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { streamResumeFetch, type ResumeStreamErrorType } from '@/web/common/api/fetch';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
 import { ChatBoxContext } from '../Provider';
+import { getChatValueTools } from '../components/AIChatBubble/utils';
+import { isTerminalToolWithoutSubAgentRef } from '../utils/subAgentStreamStore';
 import {
   getLastAiDataId,
   hasMeaningfulAiOutput,
@@ -123,6 +126,7 @@ export const useChatResume = ({
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
   const chatBoxSourceKey = useContextSelector(ChatItemContext, (v) => v.chatBoxData.sourceKey);
   const chatBoxChatId = useContextSelector(ChatItemContext, (v) => v.chatBoxData.chatId);
+  const subAgentStreamStore = useContextSelector(ChatBoxContext, (v) => v.subAgentStreamStore);
   const chatGenerateStatus = useContextSelector(
     ChatItemContext,
     (v) => v.chatBoxData.chatGenerateStatus
@@ -498,6 +502,10 @@ export const useChatResume = ({
               })
             )
               return;
+            if (message.event === SseResponseEventEnum.subAgentEvent) {
+              generatingMessage(message);
+              return;
+            }
             if (shouldCreateResumeAiPlaceholder(message.event)) {
               upsertResumeAiPlaceholder(responseChatId, '', ChatStatusEnum.loading, {
                 resetExistingValue: shouldResetResumeAiPlaceholder({
@@ -524,15 +532,27 @@ export const useChatResume = ({
 
         if (completedChat) {
           resumeFinalStatus = completedChat.chatGenerateStatus;
+          const completedRecords: ChatSiteItemType[] = completedChat.records.list.map(
+            ({ id: _deprecatedId, ...item }) => ({
+              ...item,
+              status: ChatStatusEnum.finish
+            })
+          );
+          // 断流期间若服务端已完成且审核拦截了子 Agent，需同步撤回断流前缓存在本地的实时轨迹。
+          for (const record of completedRecords) {
+            if (record.obj !== ChatRoleEnum.AI || !Array.isArray(record.value)) continue;
+            for (const value of record.value) {
+              for (const tool of getChatValueTools(value)) {
+                if (isTerminalToolWithoutSubAgentRef(tool)) {
+                  subAgentStreamStore.clearPath([tool.id]);
+                }
+              }
+            }
+          }
           setChatRecords((state) =>
             mergeResumeCompletedChatRecords({
               currentRecords: state,
-              completedRecords: completedChat.records.list.map(
-                ({ id: _deprecatedId, ...item }) => ({
-                  ...item,
-                  status: ChatStatusEnum.finish
-                })
-              ),
+              completedRecords,
               responseChatId
             })
           );
@@ -643,7 +663,8 @@ export const useChatResume = ({
     activeChatIdRef,
     resumedChatTargetRef,
     resumeControllerRef,
-    resumeRequestVersion
+    resumeRequestVersion,
+    subAgentStreamStore
   ]);
 
   /** 获取点击停止瞬间正在执行的恢复请求控制器与收敛 Promise，避免切会话后误读新会话 ref。 */

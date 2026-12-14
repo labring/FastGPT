@@ -21,6 +21,8 @@ export type SubAppInitType = {
   toolConfig?: RuntimeNodeItemType['toolConfig'];
   inputs: RuntimeNodeItemType['inputs'];
   agentGeneratedInputKeys: string[];
+  /** 是否由系统为 Tool 模式 chatAgent 注入了 `resumeAgentId` 控制参数（用于与业务同名变量隔离）。 */
+  supportsResumeAgentId?: boolean;
   requestSchema: ChatCompletionTool;
   childPromptReference?: SubAppPromptReferenceType;
   promptReference?: SubAppPromptReferenceType;

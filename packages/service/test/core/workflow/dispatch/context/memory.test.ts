@@ -141,24 +141,15 @@ describe('WorkflowMemoryContext & unified node memory helpers', () => {
   });
 
   describe('legacy key compatibility & migration', () => {
-    it('reads legacy unscoped child key and legacy agentLoopMemory key, and cleans them up once superseded', () => {
+    it('reads legacy unscoped child key and cleans it up once superseded', () => {
       const rootState = WorkflowMemoryContext.fromHistories(
         createAiHistory({
-          'app:shared_child_app:extract_1': { legacyChild: true },
-          'agentLoopMemory-agent_1': { providerState: { step: 2 } }
+          'app:shared_child_app:extract_1': { legacyChild: true }
         }),
         { rootSource: rootAppInfo }
       );
 
-      // 1. Legacy agentLoopMemory key is readable via unified readNodeMemory
-      expect(
-        rootState.readNodeMemory({
-          runningAppInfo: rootAppInfo,
-          nodeId: 'agent_1'
-        })
-      ).toEqual({ providerState: { step: 2 } });
-
-      // 2. Legacy unscoped child key is readable when no scoped key exists yet
+      // 1. Legacy unscoped child key is readable when no scoped key exists yet
       const childState = rootState.fork('node:runApp_1');
       expect(
         childState.readNodeMemory({
@@ -167,7 +158,7 @@ describe('WorkflowMemoryContext & unified node memory helpers', () => {
         })
       ).toEqual({ legacyChild: true });
 
-      // 3. Once new canonical keys are written, toRecord() cleans up the superseded legacy keys
+      // 2. Once the new canonical key is written, toRecord() cleans up the superseded legacy key
       const childCanonicalKey = childState.getNodeMemoryKey({
         runningAppInfo: sharedChildAppInfo,
         nodeId: 'extract_1'
@@ -177,21 +168,11 @@ describe('WorkflowMemoryContext & unified node memory helpers', () => {
       });
       rootState.merge(childState.getDelta());
 
-      const agentCanonicalKey = rootState.getNodeMemoryKey({
-        runningAppInfo: rootAppInfo,
-        nodeId: 'agent_1'
-      });
-      rootState.merge({
-        [agentCanonicalKey]: undefined
-      });
-
       const finalRecord = rootState.toRecord();
       expect(finalRecord).toEqual({
-        'node:runApp_1/app:shared_child_app:extract_1': { legacyChild: false, migrated: true },
-        'app:root_app:agent_1': undefined
+        'node:runApp_1/app:shared_child_app:extract_1': { legacyChild: false, migrated: true }
       });
       expect(Object.hasOwn(finalRecord, 'app:shared_child_app:extract_1')).toBe(false);
-      expect(Object.hasOwn(finalRecord, 'agentLoopMemory-agent_1')).toBe(false);
     });
 
     it('does not fall back to legacy unscoped child key if another scoped instance already exists in baseline', () => {
@@ -214,13 +195,9 @@ describe('WorkflowMemoryContext & unified node memory helpers', () => {
 
     it('keeps root memories isolated and intact when the same app is entered recursively', () => {
       const rootMemory = { city: 'root-city' };
-      const legacyAgentMemory = {
-        providerState: { pendingMainContext: { askToolCallId: 'root-ask' } }
-      };
       const rootState = WorkflowMemoryContext.fromRecord(
         {
-          'app:root_app:extract_1': rootMemory,
-          'agentLoopMemory-agent_1': legacyAgentMemory
+          'app:root_app:extract_1': rootMemory
         },
         { rootSource: rootAppInfo }
       );
@@ -229,28 +206,18 @@ describe('WorkflowMemoryContext & unified node memory helpers', () => {
       expect(
         recursiveState.readNodeMemory({ runningAppInfo: rootAppInfo, nodeId: 'extract_1' })
       ).toBeUndefined();
-      expect(
-        recursiveState.readNodeMemory({ runningAppInfo: rootAppInfo, nodeId: 'agent_1' })
-      ).toBeUndefined();
 
       const recursiveKey = recursiveState.getNodeMemoryKey({
         runningAppInfo: rootAppInfo,
         nodeId: 'extract_1'
       });
-      const recursiveAgentKey = recursiveState.getNodeMemoryKey({
-        runningAppInfo: rootAppInfo,
-        nodeId: 'agent_1'
-      });
       recursiveState.merge({
-        [recursiveKey]: { city: 'child-city' },
-        [recursiveAgentKey]: undefined
+        [recursiveKey]: { city: 'child-city' }
       });
       rootState.merge(recursiveState.getDelta());
       expect(rootState.toRecord()).toEqual({
         'app:root_app:extract_1': rootMemory,
-        'agentLoopMemory-agent_1': legacyAgentMemory,
-        [recursiveKey]: { city: 'child-city' },
-        [recursiveAgentKey]: undefined
+        [recursiveKey]: { city: 'child-city' }
       });
 
       const reloaded = WorkflowMemoryContext.fromHistories(createAiHistory(rootState.toRecord()), {

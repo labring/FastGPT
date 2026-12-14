@@ -9,7 +9,7 @@ import {
   GetSkillDetailQuerySchema,
   GetSkillDetailResponseSchema
 } from '@fastgpt/global/openapi/core/ai/skill/api';
-import { isValidObjectId } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -20,7 +20,7 @@ async function handler(
 ): Promise<GetSkillDetailResponse> {
   const { skillId } = parseApiInput({ req, querySchema: GetSkillDetailQuerySchema }).query;
 
-  if (!skillId || !isValidObjectId(skillId)) {
+  if (!skillId || !isValidEntityId(skillId)) {
     return Promise.reject(SkillErrEnum.invalidSkillId);
   }
 

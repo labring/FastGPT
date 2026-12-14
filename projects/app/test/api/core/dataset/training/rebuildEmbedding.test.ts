@@ -82,7 +82,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testRoot = await getRootUser();
-    getSystemInstanceConfig().performance.dataset.vectorMaxProcess = 1;
+    getSystemInstanceConfig().performance.dataset.documentMaxProcess = 1;
     const { llm, embedding: defaultEmbeddingModel } = getModelTestDefaults();
     if (!llm || !defaultEmbeddingModel) throw new Error('Default test models are not initialized');
     agentModel = llm;

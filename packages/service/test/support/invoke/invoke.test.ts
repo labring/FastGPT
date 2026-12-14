@@ -15,11 +15,11 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { addDays } from 'date-fns';
 
 const mockGetToolFilePrefix = vi.hoisted(() => vi.fn());
@@ -677,9 +677,11 @@ describe('InvokeProcessor.handleGetUserInfo', () => {
         status: UserStatusEnum.active
       }
     });
-    const team = await MongoTeam.create({
-      name: 'Invoke UserInfo Team',
-      ownerId: user._id
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Invoke UserInfo Team',
+        ownerId: user._id
+      }
     });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {

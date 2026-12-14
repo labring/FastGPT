@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
-import { ChatSourceSchema } from '../schema';
+import { ChatSourceReadSchema } from '../schema';
 
 export const ChatPublishSourceSchema = z.object({
-  type: ChatSourceSchema.meta({
+  type: ChatSourceReadSchema.meta({
     description: '最近一次运行的调用渠道类型；无法识别时归为 unknown',
     example: 'api'
   }),

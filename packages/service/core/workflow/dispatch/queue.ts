@@ -31,19 +31,27 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { hasVisibleAIChatValueContent } from '@fastgpt/global/core/chat/adapt';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
+import type {
+  DagCursor,
+  PausedNodeCursor,
+  PendingInterruptEntry,
+  SparseEdgeStateMap
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   encodeEdgeStateKey,
-  encodeScopeSegment,
-  type DagCursor,
-  type PausedNodeCursor,
-  type PendingInterruptEntry,
-  type SparseEdgeStateMap
-} from '@fastgpt/global/core/workflow/checkpoint/type';
+  encodeScopeSegment
+} from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
-import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  ClientInteractiveCard,
+  PersistedInteractiveCard
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { WorkflowCheckpointContext, WorkflowSuspendResult } from '../checkpoint/type';
 import { sortPendingInterrupts } from '../checkpoint/context';
-import { buildClientInteractiveCardFromInterrupt } from '../../chat/interactiveCard';
+import {
+  buildClientInteractiveCardFromInterrupt,
+  buildPersistedInteractiveCardFromInterrupt
+} from '../../chat/interactiveCard';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -60,8 +68,14 @@ import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../uti
 import { observeWorkflowStep } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowNodeEnd, onWorkflowNodeStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
-import type { WorkflowRuntimeControl } from './context';
+import {
+  consumeWorkflowBudgetStep,
+  getWorkflowContext,
+  isInsideToolCall,
+  isRootWorkflow,
+  runWithContext,
+  type WorkflowRuntimeControl
+} from './context';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
@@ -248,7 +262,7 @@ export class WorkflowQueue {
     this.data = data;
     const workflowContext = getWorkflowContext();
     this.runtimeControl = workflowContext.runtimeControl;
-    this.isRootRuntime = this.runtimeControl.workflowDispatchDeep === 1;
+    this.isRootRuntime = isRootWorkflow(this.runtimeControl);
     this.checkpointContext = checkpointContext;
     this.maxConcurrency = maxConcurrency;
     this.leafStopGraceMs = this.runtimeControl.leafStopGraceMs ?? LEAF_STOP_GRACE_MS;
@@ -451,8 +465,7 @@ export class WorkflowQueue {
           nodeId,
           type: 'run',
           interactiveResponse: buildClientInteractiveCardFromInterrupt({
-            entry: sortedNodeInterrupts[0],
-            pendingInterruptCount: sortedNodeInterrupts.length
+            entry: sortedNodeInterrupts[0]
           })
         };
       }
@@ -997,13 +1010,15 @@ export class WorkflowQueue {
 
     const executeNode = async (stepSpan?: Span): Promise<WorkflowObservedStepResult> => {
       const priorPaused = this.dispatchedPausedNodes.get(node.nodeId);
+      const answeringPromptType = this.checkpointContext.answeringInterrupt?.prompt.type;
       const isSubmitResume =
         this.checkpointContext.isResuming &&
-        this.checkpointContext.answeringInterrupt?.continuationMode === 'submit';
+        answeringPromptType !== undefined &&
+        getInteractiveContinuationMode(answeringPromptType) === 'submit';
       const nodeResponseId =
         isSubmitResume && priorPaused?.nodeResponseId ? priorPaused.nodeResponseId : getNanoid();
       // push run status messages
-      if (node.showStatus && !this.runtimeControl.isToolCall) {
+      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
       }
       const startTime = Date.now();
@@ -1303,7 +1318,7 @@ export class WorkflowQueue {
 
       // 工具调用子流程内若节点命中内容审核或产出敏感工具返回值，不将其作为工作流错误上报，
       // 而是隐藏原始敏感值并转为统一工具审核占位文本交由上层 Agent Loop 继续推理。
-      if (this.runtimeControl.isToolCall) {
+      if (isInsideToolCall(this.runtimeControl)) {
         const preCheckNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
         const applyModeratedToolResult = () => {
           dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] = MODERATION_BLOCKED_REPLACE_TEXT;
@@ -1397,7 +1412,7 @@ export class WorkflowQueue {
           // 工具类型也能作为画布普通节点执行，不能仅凭类型把错误当成模型可恢复的工具结果。
           ...(node.flowNodeType === FlowNodeTypeEnum.tool ||
           node.flowNodeType === FlowNodeTypeEnum.toolSet
-            ? { isToolCall: this.runtimeControl.isToolCall === true }
+            ? { isToolCall: isInsideToolCall(this.runtimeControl) }
             : {}),
           ...(mergedModerationRecords.length > 0
             ? { moderationRecords: mergedModerationRecords }
@@ -1646,7 +1661,6 @@ export class WorkflowQueue {
     }: NodeResponseCompleteType) => {
       // Add run times
       this.workflowRunTimes += runTimes;
-      this.runtimeControl.maxRunTimes -= runTimes;
 
       if (newMemories) {
         this.memoryContext.merge(newMemories);
@@ -1765,13 +1779,6 @@ export class WorkflowQueue {
       return;
     }
 
-    // Check queue status
-    if (this.runtimeControl.maxRunTimes <= 0) {
-      logger.error('Workflow max run times reached', {
-        ...getWorkflowSource(this.data.runningAppInfo)
-      });
-      return;
-    }
     if (this.isStopping()) {
       logger.warn('Workflow stopped', {
         ...getWorkflowSource(this.data.runningAppInfo),
@@ -1780,6 +1787,19 @@ export class WorkflowQueue {
       });
       return;
     }
+
+    /** 在确定执行或跳过时同步校验并按实际成本扣减一次共享预算，阻断并发分支共享最后一步或跳过节点双扣。 */
+    const tryConsumeStep = (cost: number): boolean => {
+      if (consumeWorkflowBudgetStep(this.runtimeControl, cost)) return true;
+      logger.error('Workflow max run times reached', {
+        ...getWorkflowSource(this.data.runningAppInfo)
+      });
+      this.workflowRuntimeSummary.errorCount += 1;
+      if (!this.workflowRuntimeSummary.errorText) {
+        this.workflowRuntimeSummary.errorText = 'Workflow execution step budget exhausted';
+      }
+      return false;
+    };
 
     // 恢复派发或调试续跑节点已在暂停时就绪；并行回路更新的边不应阻止这一次续跑。
     const isResumedNode = this.resumedNodeIds.delete(node.nodeId);
@@ -1825,6 +1845,7 @@ export class WorkflowQueue {
 
     const nodeRunResult = await (async () => {
       if (status === 'run') {
+        if (!tryConsumeStep(1)) return;
         // All source edges status to waiting
         this.data.runtimeEdges.forEach((item) => {
           if (item.target === node.nodeId) {
@@ -1845,6 +1866,7 @@ export class WorkflowQueue {
         return this.nodeRunWithActive(node, { allowResumeScope });
       }
       if (status === 'skip' && !skippedNodeIdList.has(node.nodeId)) {
+        if (!tryConsumeStep(0.1)) return;
         // All skip source edges status to waiting
         this.data.runtimeEdges.forEach((item) => {
           if (item.target === node.nodeId) {
@@ -1852,7 +1874,6 @@ export class WorkflowQueue {
           }
         });
 
-        this.runtimeControl.maxRunTimes -= 0.1;
         skippedNodeIdList.add(node.nodeId);
         logger.debug('dispatchWorkFlow node run with skip', { nodeName: node.name });
         return this.nodeRunWithSkip(node);
@@ -1936,7 +1957,6 @@ export class WorkflowQueue {
           const paymentInterrupt: PendingInterruptEntry = {
             interruptId: this.getPreExecutePaymentInterruptId(),
             scopePath: this.checkpointContext.scopePath,
-            continuationMode: 'submit',
             priority: 0,
             rootEntryNodeId: node.nodeId,
             sourceNodeId: node.nodeId,
@@ -1971,7 +1991,6 @@ export class WorkflowQueue {
         const entry: PendingInterruptEntry = {
           interruptId: getNanoid(),
           scopePath: `${this.checkpointContext.scopePath}/${encodeScopeSegment(node.nodeId)}`,
-          continuationMode: getInteractiveContinuationMode(interactiveResponse.type),
           priority: interactiveResponse.type === 'paymentPause' ? 0 : 1,
           rootEntryNodeId: node.nodeId,
           sourceNodeId: node.nodeId,
@@ -1990,8 +2009,7 @@ export class WorkflowQueue {
         if (sortedNodeInterrupts[0] && this.debugNodeResponses[node.nodeId]) {
           this.debugNodeResponses[node.nodeId].interactiveResponse =
             buildClientInteractiveCardFromInterrupt({
-              entry: sortedNodeInterrupts[0],
-              pendingInterruptCount: sortedNodeInterrupts.length
+              entry: sortedNodeInterrupts[0]
             });
         }
       }
@@ -2081,7 +2099,6 @@ export class WorkflowQueue {
         existingSelfPaymentCarryover ?? {
           interruptId: this.getPreExecutePaymentInterruptId(),
           scopePath: currentScope,
-          continuationMode: 'submit',
           priority: 0,
           rootEntryNodeId: primaryNodeId,
           sourceNodeId: primaryNodeId,
@@ -2152,16 +2169,18 @@ export class WorkflowQueue {
     }
 
     const clientCard: ClientInteractiveCard = buildClientInteractiveCardFromInterrupt({
-      entry: finalInterrupts[0],
-      pendingInterruptCount: finalInterrupts.length
+      entry: finalInterrupts[0]
+    });
+    const persistedCard: PersistedInteractiveCard = buildPersistedInteractiveCardFromInterrupt({
+      entry: finalInterrupts[0]
     });
 
     if (this.isRootRuntime) {
-      this.stripProvisionalInteractiveCards(clientCard);
-      if (!this.runtimeControl.isToolCall) {
+      this.stripProvisionalInteractiveCards(persistedCard);
+      if (!isInsideToolCall(this.runtimeControl)) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.interactive(clientCard));
       }
-      attachClientInteractiveCard(this.chatAssistantResponse, clientCard);
+      attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);
     }
 
     return {
@@ -2178,7 +2197,7 @@ export class WorkflowQueue {
    * - 其余未胜出的临时卡片连同其悬挂 toolCallId 一并剔除，若分组已无有效载荷则整条移除；
    * - 全程浅拷贝不原地修改对象，避免污染已写入 checkpoint nodeState 的 Agent transcript 引用。
    */
-  private stripProvisionalInteractiveCards(clientCard: ClientInteractiveCard) {
+  private stripProvisionalInteractiveCards(persistedCard: PersistedInteractiveCard) {
     const hasAssistantValuePayload = (value: AIChatItemValueItemType): boolean =>
       Boolean(
         value.text ||
@@ -2199,9 +2218,9 @@ export class WorkflowQueue {
         value.chatAgentBuilderVersion
       );
     const winningDirectAskToolCallId =
-      !clientCard.parentToolCallId &&
-      (clientCard.type === 'agentAsk' || clientCard.type === 'workflowBuilderPreview')
-        ? clientCard.params.toolCallId
+      !persistedCard.parentToolCallId &&
+      (persistedCard.type === 'agentAsk' || persistedCard.type === 'workflowBuilderPreview')
+        ? persistedCard.params.toolCallId
         : undefined;
 
     const cleaned: AIChatItemValueItemType[] = [];

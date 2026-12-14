@@ -4,6 +4,7 @@ import {
   READ_FILES_TOOL_NAME,
   DATASET_SEARCH_TOOL_NAME
 } from '../../../../../../ai/llm/agentLoop/interface';
+import { READ_TOOL_OUTPUT_TOOL_NAME } from '../../../../../../ai/llm/agentLoop/domain/systemTool/toolOutput';
 import type {
   AgentLoopCoreSystemToolInfo,
   GetAgentLoopCoreToolInfoParams
@@ -29,10 +30,20 @@ export const getAgentLoopCoreSystemToolInfo = ({
     };
   }
 
-  if (name === READ_FILES_TOOL_NAME || name === DATASET_SEARCH_TOOL_NAME) {
+  if (
+    name === READ_FILES_TOOL_NAME ||
+    name === DATASET_SEARCH_TOOL_NAME ||
+    name === READ_TOOL_OUTPUT_TOOL_NAME
+  ) {
     const info = getSystemToolInfo(name, lang);
+    const type =
+      name === READ_FILES_TOOL_NAME
+        ? 'file'
+        : name === DATASET_SEARCH_TOOL_NAME
+          ? 'datasetSearch'
+          : 'toolOutput';
     return {
-      type: name === READ_FILES_TOOL_NAME ? 'file' : 'datasetSearch',
+      type,
       name: info?.name || name,
       avatar: info?.avatar,
       toolDescription: info?.toolDescription || info?.name || name

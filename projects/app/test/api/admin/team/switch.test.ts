@@ -14,11 +14,12 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -29,7 +30,6 @@ import { authOutLinkCrud } from '@fastgpt/service/support/permission/publish/aut
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Call } from '@test/utils/request';
 
 vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => ({
@@ -61,15 +61,20 @@ describe('PUT /api/admin/team/switch', () => {
       ]
     });
 
-    [rootOwnTeam, tenantTeam] = await MongoTeam.create([
-      {
-        name: 'Root Default Team',
-        ownerId: rootUser._id
-      },
-      {
-        name: 'Customer Production Team',
-        ownerId: tenantUser._id
-      }
+    const teamRepo = injectRepo(TeamRepoToken);
+    [rootOwnTeam, tenantTeam] = await Promise.all([
+      teamRepo.create({
+        data: {
+          name: 'Root Default Team',
+          ownerId: rootUser._id
+        }
+      }),
+      teamRepo.create({
+        data: {
+          name: 'Customer Production Team',
+          ownerId: tenantUser._id
+        }
+      })
     ]);
 
     [rootOwnTmb, tenantOwnerTmb] = await injectRepo(TeamMemberRepoToken).createMany({
@@ -189,7 +194,7 @@ describe('PUT /api/admin/team/switch', () => {
     expect(switchRes.code).toBe(200);
 
     // 租户成员创建的私有应用、私有知识库、外链与 MCP 发布记录（无 root ACL 记录）
-    const privateApp = await MongoApp.create({
+    const privateApp = await insertAppDoc({
       teamId: tenantTeam._id,
       tmbId: tenantOwnerTmb._id,
       name: 'Private Tenant Workflow',

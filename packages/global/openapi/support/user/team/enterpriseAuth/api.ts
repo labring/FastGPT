@@ -1,8 +1,8 @@
 import z from 'zod';
 import {
   EnterpriseAuthAmountMaxErrorTimes,
-  TeamEnterpriseAuthStatusSchema,
-  TeamEnterpriseAuthTaskStatusSchema
+  TeamEnterpriseAuthStatusReadSchema,
+  TeamEnterpriseAuthTaskStatusReadSchema
 } from '../../../../../support/user/team/enterpriseAuth/constant';
 import {
   isBankAccount,
@@ -20,7 +20,7 @@ import {
  * ============================================================================ */
 
 export const EnterpriseAuthLightTaskSchema = z.object({
-  status: TeamEnterpriseAuthTaskStatusSchema.meta({ description: '当前任务状态' }),
+  status: TeamEnterpriseAuthTaskStatusReadSchema.meta({ description: '当前任务状态' }),
   amountErrorTimes: z.number().int().meta({
     description: '当前任务金额填写错误次数',
     example: 0
@@ -29,7 +29,7 @@ export const EnterpriseAuthLightTaskSchema = z.object({
 
 export const GetEnterpriseAuthStatusResponseSchema = z.object({
   enabled: z.boolean().meta({ description: '企业认证入口是否开启' }),
-  status: TeamEnterpriseAuthStatusSchema.optional().meta({ description: '团队认证状态' }),
+  status: TeamEnterpriseAuthStatusReadSchema.optional().meta({ description: '团队认证状态' }),
   hasRemainingAuthTimes: z.boolean().optional().meta({
     description: '是否还有可发起新企业认证的次数；已有金额验证任务仍可继续完成'
   }),
@@ -54,7 +54,7 @@ export type GetEnterpriseAuthStatusResponseType = z.infer<
  * ============================================================================ */
 
 export const GetEnterpriseAuthCurrentTaskDetailResponseSchema = z.object({
-  status: TeamEnterpriseAuthTaskStatusSchema.meta({ description: '当前任务状态' }),
+  status: TeamEnterpriseAuthTaskStatusReadSchema.meta({ description: '当前任务状态' }),
   enterpriseName: z.string().meta({ description: '企业名称' }),
   unifiedCreditCode: z.string().meta({ description: '统一社会信用代码' }),
   legalPersonName: z.string().meta({ description: '法人姓名' }),
@@ -148,7 +148,7 @@ export type StartEnterpriseAuthBodyType = z.infer<typeof StartEnterpriseAuthBody
  * ============================================================================ */
 
 export const StartEnterpriseAuthResponseSchema = z.object({
-  status: TeamEnterpriseAuthStatusSchema.meta({ description: '团队认证状态' }),
+  status: TeamEnterpriseAuthStatusReadSchema.meta({ description: '团队认证状态' }),
   currentTask: EnterpriseAuthLightTaskSchema.optional().meta({
     description: '未完成认证任务；仅 pending_amount/amount_failed 可进入金额验证页'
   }),
@@ -175,7 +175,7 @@ export type VerifyEnterpriseAuthAmountBodyType = z.infer<
  * ============================================================================ */
 
 export const VerifyEnterpriseAuthAmountResponseSchema = z.object({
-  status: TeamEnterpriseAuthStatusSchema.meta({ description: '团队认证状态' }),
+  status: TeamEnterpriseAuthStatusReadSchema.meta({ description: '团队认证状态' }),
   verifiedEnterpriseName: z.string().optional().meta({ description: '认证通过企业名称' }),
   amountMaxErrorTimes: z.literal(EnterpriseAuthAmountMaxErrorTimes).meta({
     description: '金额最大错误次数'

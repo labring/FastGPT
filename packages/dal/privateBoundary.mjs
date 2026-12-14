@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const PRIVATE_DAL_REPO_ALIAS_RE =
   /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:(?:_catalog|_shared)(?:\/|[?#]|$)|.+\/(?:mongo|oceanbase)(?:\/|[?#]|$))/;
@@ -11,16 +13,143 @@ const DAL_KERNEL_BACKEND_ALIAS_RE = /^@fastgpt\/dal\/db\/(?:mongo|oceanbase)(?:\
 const DAL_TESTING_ALIAS_RE = /^@fastgpt\/dal\/(?:db\/)?testing(?:\/|\.[cm]?[jt]sx?$|$)/;
 const RESOLVED_DAL_TESTING_PATH_RE = /(?:^|\/)packages\/dal\/(?:db\/)?testing(?:\/|\.[cm]?[jt]sx?$|$)/;
 const AUTHORIZED_DAL_KERNEL_IMPORTER_RE =
-  /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo|vectorDB\/mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
+  /^(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo|vectorDB\/mongo)\/|projects\/app\/src\/migration\/)|(?:^|\/)(?:test\/|[^/]+\.test\.tsx?$)/;
 const AUTHORIZED_DAL_TESTING_IMPORTER_RE =
-  /(?:^|\/)(?:packages\/dal\/testing\/|test\/|tests\/|scripts\/test\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
-const DAL_REPO_IMPORTER_RE = /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+)$/;
-const CORE_CONTRACT_TEST_RE = /(?:^|\/)packages\/dal\/test\/db\/repos\//;
-const PRO_CONTRACT_TEST_RE = /(?:^|\/)pro\/admin\/test\/dal\/db\/repos\//;
+  /^(?:packages\/dal\/testing\/|scripts\/test\/)|(?:^|\/)(?:(?:test|tests)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
+const DAL_REPO_IMPORTER_RE = /^(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+)$/;
+const CORE_CONTRACT_TEST_RE = /^packages\/dal\/test\/db\/repos\//;
+const PRO_CONTRACT_TEST_RE = /^pro\/admin\/test\/dal\/db\/repos\//;
 const SUBPATH_IN_BACKEND_DIR_RE = /^(.+?)\/(?:mongo|oceanbase)(?:\/|$)/;
 const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:\//;
+const LEGACY_COMMON_MONGO_ALIAS_RE = /^@fastgpt\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
+const RESOLVED_LEGACY_COMMON_MONGO_PATH_RE =
+  /(?:^|\/)packages\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
+const AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE =
+  /^(?:packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/(?:20261210_migrate_chat_interactive_checkpoints|20261213_reconcile_dataset_storage)\/|packages\/service\/common\/system\/config\/schema\.ts$|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)|(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
+const LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE = /\\(?:u|x|[\r\n\u2028\u2029])/;
 
 const stripQueryAndHash = (value) => value.replace(/[?#].*$/, '').replaceAll('\\', '/');
+const trimTrailingSlash = (value) => (value.length > 1 ? value.replace(/\/+$/, '') : value);
+const isAbsolutePosixOrWinPath = (value) => value.startsWith('/') || WINDOWS_ABS_PATH_RE.test(value);
+
+const REPO_ROOT_FROM_MODULE = trimTrailingSlash(
+  stripQueryAndHash(path.posix.normalize(fileURLToPath(new URL('../..', import.meta.url)).replaceAll('\\', '/')))
+);
+const REAL_REPO_ROOT_FROM_MODULE = (() => {
+  try {
+    return trimTrailingSlash(
+      stripQueryAndHash(
+        path.posix.normalize(fs.realpathSync(fileURLToPath(new URL('../..', import.meta.url))).replaceAll('\\', '/'))
+      )
+    );
+  } catch {
+    return REPO_ROOT_FROM_MODULE;
+  }
+})();
+const DEFAULT_REPO_ROOTS = Array.from(
+  new Set([REPO_ROOT_FROM_MODULE, REAL_REPO_ROOT_FROM_MODULE])
+);
+
+const normalizeRepoRoot = (repoRoot) => {
+  if (repoRoot === undefined) {
+    return undefined;
+  }
+  const cleanRoot = stripQueryAndHash(repoRoot);
+  const absRoot = isAbsolutePosixOrWinPath(cleanRoot)
+    ? cleanRoot
+    : stripQueryAndHash(path.resolve(cleanRoot));
+  return trimTrailingSlash(path.posix.normalize(absRoot));
+};
+
+const isWithinRoot = (candidate, root) =>
+  candidate === root || candidate.startsWith(`${root}/`);
+
+const relativeWithinRoot = (candidate, root) => {
+  if (!isWithinRoot(candidate, root)) {
+    return undefined;
+  }
+  const rel = candidate.slice(root.length).replace(/^\/+/, '');
+  return rel.length === 0 ? undefined : rel;
+};
+
+/**
+ * 将调用方文件路径统一归一化为仓库相对 POSIX 路径，防止仓外上级目录（如 `/work/tests/FastGPT`）
+ * 误命中 `test/`/`tests/` 或包路径白名单；仓根之外且无法归属给定 `repoRoot` 的路径按未知路径 fail-closed 处理。
+ *
+ * @param {string | undefined} filePath
+ * @param {string | undefined} repoRoot
+ * @returns {string | undefined}
+ */
+const toRepoRelativePath = (filePath, repoRoot) => {
+  if (filePath === undefined) {
+    return undefined;
+  }
+  const cleanPath = stripQueryAndHash(filePath);
+  if (cleanPath.length === 0) {
+    return undefined;
+  }
+  if (!isAbsolutePosixOrWinPath(cleanPath)) {
+    const normalizedRel = path.posix.normalize(cleanPath).replace(/^\.\//, '');
+    if (
+      normalizedRel.length === 0 ||
+      normalizedRel === '.' ||
+      normalizedRel === '..' ||
+      normalizedRel.startsWith('../')
+    ) {
+      return undefined;
+    }
+    return normalizedRel;
+  }
+
+  const normalizedPath = trimTrailingSlash(path.posix.normalize(cleanPath));
+  const normalizedRepoRoot = normalizeRepoRoot(repoRoot);
+
+  if (normalizedRepoRoot === undefined) {
+    for (const defaultRoot of DEFAULT_REPO_ROOTS) {
+      const rel = relativeWithinRoot(normalizedPath, defaultRoot);
+      if (rel !== undefined) {
+        return rel;
+      }
+    }
+    return undefined;
+  }
+
+  // 当 ESLint 从子包目录（如 `projects/app`、`pro/admin`）启动时，`context.cwd` 位于仓根之内；
+  // 此时仍须以真实仓根计算相对路径，避免截掉 `projects/app/` 等前缀使白名单失效。
+  for (const defaultRoot of DEFAULT_REPO_ROOTS) {
+    if (isWithinRoot(normalizedRepoRoot, defaultRoot)) {
+      const rel = relativeWithinRoot(normalizedPath, defaultRoot);
+      if (rel !== undefined) {
+        return rel;
+      }
+    }
+  }
+
+  return relativeWithinRoot(normalizedPath, normalizedRepoRoot);
+};
+
+const isAuthorizedLegacyCommonMongoImporter = (repoRelativeImporter) =>
+  repoRelativeImporter !== undefined &&
+  AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE.test(repoRelativeImporter);
+
+/**
+ * 将相对路径或绝对路径说明符按调用方路径归一化，用于跨边界路径判定。
+ *
+ * @param {{ cleanSource: string; cleanImporter: string | undefined }} params
+ * @returns {string | undefined}
+ */
+const resolveSourceTargetPath = ({ cleanSource, cleanImporter }) => {
+  if (cleanSource.startsWith('./') || cleanSource.startsWith('../')) {
+    if (cleanImporter === undefined) {
+      return undefined;
+    }
+    return path.posix.normalize(path.posix.join(path.posix.dirname(cleanImporter), cleanSource));
+  }
+  if (cleanSource.startsWith('/') || WINDOWS_ABS_PATH_RE.test(cleanSource)) {
+    return path.posix.normalize(cleanSource);
+  }
+  return undefined;
+};
 
 /**
  * 从 `db/repos/<domain>/...` 子路径中提取精确的仓储根路径（如 `app` 或 `app/version`）。
@@ -40,25 +169,29 @@ const getRepoRootFromSubpath = (subpath) => {
 };
 
 /**
- * 判定给定 `cleanImporter` 是否有权导入目标作用域下的私有仓储实现。
+ * 判定给定仓库相对路径 `repoRelativeImporter` 是否有权导入目标作用域下的私有仓储实现。
  *
- * @param {{ cleanImporter: string | undefined; targetScope: string; targetDomain: string }} params
+ * @param {{ repoRelativeImporter: string | undefined; targetScope: string; targetDomain: string }} params
  * @returns {boolean}
  */
-const isAuthorizedPrivateDalRepoImporter = ({ cleanImporter, targetScope, targetDomain }) => {
-  if (cleanImporter === undefined) {
+const isAuthorizedPrivateDalRepoImporter = ({
+  repoRelativeImporter,
+  targetScope,
+  targetDomain
+}) => {
+  if (repoRelativeImporter === undefined) {
     return false;
   }
 
-  if (targetScope === 'packages/dal' && CORE_CONTRACT_TEST_RE.test(cleanImporter)) {
+  if (targetScope === 'packages/dal' && CORE_CONTRACT_TEST_RE.test(repoRelativeImporter)) {
     return true;
   }
 
-  if (targetScope === 'pro/admin/src/dal' && PRO_CONTRACT_TEST_RE.test(cleanImporter)) {
+  if (targetScope === 'pro/admin/src/dal' && PRO_CONTRACT_TEST_RE.test(repoRelativeImporter)) {
     return true;
   }
 
-  const importerMatch = cleanImporter.match(DAL_REPO_IMPORTER_RE);
+  const importerMatch = repoRelativeImporter.match(DAL_REPO_IMPORTER_RE);
   if (importerMatch === null) {
     return false;
   }
@@ -81,15 +214,16 @@ const isAuthorizedPrivateDalRepoImporter = ({ cleanImporter, targetScope, target
  * 统一判定模块说明符是否构成越界导入 DAL 仓储私有 `mongo/*` 或 `oceanbase/*` 实现。
  * 供 Vitest Resolver 插件、根 `eslint.config.mjs` 与 CI 静态 AST 门禁共享同一规则。
  *
- * @param {{ source: string; importer?: string }} params
+ * @param {{ source: string; importer?: string; repoRoot?: string }} params
  * @returns {boolean}
  */
-export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
+export const isBlockedPrivateDalRepoImport = ({ source, importer, repoRoot }) => {
   const cleanSource = stripQueryAndHash(source);
 
   // 1. `@fastgpt/*` 与 `@/*` 别名路径一律不允许访问私有 `mongo`/`oceanbase`/`_catalog` 实现（含路径回溯逃逸），
   //    且禁止业务层直接导入 `@fastgpt/dal/db/{mongo,oceanbase}/*` 内核引擎子路径。
   const cleanImporter = importer !== undefined ? stripQueryAndHash(importer) : undefined;
+  const repoRelativeImporter = toRepoRelativePath(cleanImporter, repoRoot);
   if (cleanSource.startsWith('@fastgpt/') || cleanSource.startsWith('@/')) {
     const normalizedAlias = path.posix.normalize(cleanSource);
     if (normalizedAlias.startsWith('@fastgpt/') || normalizedAlias.startsWith('@/')) {
@@ -99,14 +233,16 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
       if (
         DAL_TESTING_ALIAS_RE.test(normalizedAlias) &&
         cleanImporter !== undefined &&
-        !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+        (repoRelativeImporter === undefined ||
+          !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(repoRelativeImporter))
       ) {
         return true;
       }
       if (
         DAL_KERNEL_BACKEND_ALIAS_RE.test(normalizedAlias) &&
         cleanImporter !== undefined &&
-        !AUTHORIZED_DAL_KERNEL_IMPORTER_RE.test(cleanImporter)
+        (repoRelativeImporter === undefined ||
+          !AUTHORIZED_DAL_KERNEL_IMPORTER_RE.test(repoRelativeImporter))
       ) {
         return true;
       }
@@ -115,7 +251,8 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
     if (
       RESOLVED_DAL_TESTING_PATH_RE.test(normalizedAlias) &&
       cleanImporter !== undefined &&
-      !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+      (repoRelativeImporter === undefined ||
+        !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(repoRelativeImporter))
     ) {
       return true;
     }
@@ -123,18 +260,7 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   }
 
   // 2. 相对路径与绝对路径按调用方文件归一化到真实路径后再校验同域根与作用域隔离。
-  const resolvedTarget = (() => {
-    if (cleanSource.startsWith('./') || cleanSource.startsWith('../')) {
-      if (cleanImporter === undefined) {
-        return undefined;
-      }
-      return path.posix.normalize(path.posix.join(path.posix.dirname(cleanImporter), cleanSource));
-    }
-    if (cleanSource.startsWith('/') || WINDOWS_ABS_PATH_RE.test(cleanSource)) {
-      return path.posix.normalize(cleanSource);
-    }
-    return undefined;
-  })();
+  const resolvedTarget = resolveSourceTargetPath({ cleanSource, cleanImporter });
 
   if (resolvedTarget === undefined) {
     return false;
@@ -143,7 +269,8 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   if (
     RESOLVED_DAL_TESTING_PATH_RE.test(resolvedTarget) &&
     cleanImporter !== undefined &&
-    !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+    (repoRelativeImporter === undefined ||
+      !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(repoRelativeImporter))
   ) {
     return true;
   }
@@ -156,10 +283,45 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   const targetScope = targetMatch[1];
   const targetDomain = targetMatch[2] ?? targetMatch[3];
   return !isAuthorizedPrivateDalRepoImporter({
-    cleanImporter,
+    repoRelativeImporter,
     targetScope,
     targetDomain
   });
+};
+
+/**
+ * 判定模块说明符是否属于生产源码违规回流导入存量 `@fastgpt/service/common/mongo` 兼容层。
+ * 仅允许测试文件、`common/mongo` 内部、DAL runtime/instrumentation 启动入口、
+ * 历史冻结迁移任务及冻结未迁出模块导入。
+ *
+ * @param {{ source: string; importer?: string; repoRoot?: string }} params
+ * @returns {boolean}
+ */
+export const isBlockedLegacyCommonMongoImport = ({ source, importer, repoRoot }) => {
+  const cleanSource = stripQueryAndHash(source);
+  const cleanImporter = importer !== undefined ? stripQueryAndHash(importer) : undefined;
+  const repoRelativeImporter = toRepoRelativePath(cleanImporter, repoRoot);
+
+  const targetsLegacyCommonMongo = (() => {
+    if (cleanSource.startsWith('@fastgpt/') || cleanSource.startsWith('@/')) {
+      const normalizedAlias = path.posix.normalize(cleanSource);
+      return (
+        LEGACY_COMMON_MONGO_ALIAS_RE.test(normalizedAlias) ||
+        RESOLVED_LEGACY_COMMON_MONGO_PATH_RE.test(normalizedAlias)
+      );
+    }
+
+    const resolvedTarget = resolveSourceTargetPath({ cleanSource, cleanImporter });
+    return (
+      resolvedTarget !== undefined && RESOLVED_LEGACY_COMMON_MONGO_PATH_RE.test(resolvedTarget)
+    );
+  })();
+
+  if (!targetsLegacyCommonMongo) {
+    return false;
+  }
+
+  return !isAuthorizedLegacyCommonMongoImporter(repoRelativeImporter);
 };
 
 /**
@@ -220,14 +382,7 @@ export const extractStaticModuleSpecifierNodes = ({ sourceFile, ts }) => {
   return literalNodes;
 };
 
-/**
- * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
- * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
- *
- * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
- * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
- */
-export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) => {
+const findBlockedSpecifiersInSource = ({ filePath, content, ts, repoRoot, isBlocked }) => {
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(
     filePath,
@@ -240,7 +395,7 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
 
   const violations = [];
   for (const literalNode of literalNodes) {
-    if (!isBlockedPrivateDalRepoImport({ source: literalNode.text, importer: filePath })) {
+    if (!isBlocked({ source: literalNode.text, importer: filePath, repoRoot })) {
       continue;
     }
     const startPos = sourceFile.getLineAndCharacterOfPosition(literalNode.getStart(sourceFile));
@@ -255,6 +410,50 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
   }
 
   return violations;
+};
+
+/**
+ * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
+ * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
+ *
+ * @param {{ filePath: string; content: string; ts: typeof import('typescript'); repoRoot?: string }} params
+ * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ */
+export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts, repoRoot }) =>
+  findBlockedSpecifiersInSource({
+    filePath,
+    content,
+    ts,
+    repoRoot,
+    isBlocked: isBlockedPrivateDalRepoImport
+  });
+
+/**
+ * 使用 TypeScript AST 扫描单份源码中违规回流导入存量 `@fastgpt/service/common/mongo` 的语句，
+ * 返回违规说明符及 1-based 行列范围，供根 `eslint.config.mjs` 与 CI 门禁共享。
+ *
+ * @param {{ filePath: string; content: string; ts: typeof import('typescript'); repoRoot?: string }} params
+ * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ */
+export const findBlockedLegacyCommonMongoImportsInSource = ({
+  filePath,
+  content,
+  ts,
+  repoRoot
+}) => {
+  if (isAuthorizedLegacyCommonMongoImporter(toRepoRelativePath(filePath, repoRoot))) {
+    return [];
+  }
+  if (!content.includes('mongo') && !LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE.test(content)) {
+    return [];
+  }
+  return findBlockedSpecifiersInSource({
+    filePath,
+    content,
+    ts,
+    repoRoot,
+    isBlocked: isBlockedLegacyCommonMongoImport
+  });
 };
 
 /**

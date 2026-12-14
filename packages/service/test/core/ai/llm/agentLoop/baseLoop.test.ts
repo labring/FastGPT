@@ -561,7 +561,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         toolCall({
           id: `call_search_${index}`,
           name: 'search',
-          args: { q: `query ${index}` }
+          args: { q: 'identical query' }
         })
       ),
       text({ requestId: 'req_forced_answer', content: 'forced answer' })
@@ -695,6 +695,50 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
     expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
       Array.from({ length: 10 }, () => 'auto')
+    );
+  });
+
+  it('does not disable tools for equal-length paginated calls with different arguments', async () => {
+    const onRunTool = vi.fn(async () => ({
+      response: 'page result',
+      assistantMessages: [],
+      usages: []
+    }));
+
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      ...Array.from({ length: 8 }, (_, index) =>
+        toolCall({
+          id: `call_page_${index}`,
+          name: 'read_tool_output',
+          args: `{"spillId":"sp_123456","startLine":${10 + index},"lineCount":50}`
+        })
+      ),
+      text({ requestId: 'req_paginated_final', content: 'done reading all pages' })
+    ]);
+
+    const result = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 10,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'read paginated output'
+          }
+        ],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool,
+      onRunInteractiveTool: vi.fn()
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(9);
+    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
+      Array.from({ length: 9 }, () => 'auto')
     );
   });
 
@@ -1633,5 +1677,96 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         attachedMediaUrls
       })
     );
+  });
+
+  it('aborts with budget error when consumeStep returns false and reports error when maxRunAgentTimes is reached', async () => {
+    const consumeStep = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_1', name: 'search', args: { q: 'a' } }),
+      text({ requestId: 'req_never', content: 'never' })
+    ]);
+    const budgetRes = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 5,
+      consumeStep,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'go' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool: vi.fn(async () => ({ response: 'ok', assistantMessages: [], usages: [] })),
+      onRunInteractiveTool: vi.fn()
+    });
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+    expect(budgetRes.error?.message).toBe('Workflow execution step budget exhausted');
+
+    createLLMResponseMock.mockClear();
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_max_1', name: 'search', args: { q: '1' } })
+    ]);
+    const maxRunRes = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 1,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'loop' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool: vi.fn(async () => ({ response: 'ok', assistantMessages: [], usages: [] })),
+      onRunInteractiveTool: vi.fn()
+    });
+    expect(maxRunRes.error?.message).toBe('Agent loop reached max run times: 1');
+  });
+
+  it('applies formatModelResponse after compressToolResponse while keeping onToolRunEnd response pure', async () => {
+    compressToolResponseMock.mockImplementationOnce(async ({ response }) => ({
+      compressed: `compressed:${response}`
+    }));
+    const onToolRunEnd = vi.fn();
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_sub', name: 'search', args: { q: 'x' } }),
+      text({ requestId: 'req_done', content: 'done' })
+    ]);
+
+    const result = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 5,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'delegate' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool: vi.fn(async () => ({
+        response: 'raw answer',
+        assistantMessages: [],
+        usages: [],
+        formatModelResponse: (finalText: string) => `<wrapped>${finalText}</wrapped>`
+      })),
+      onRunInteractiveTool: vi.fn(),
+      onToolRunEnd
+    });
+
+    expect(onToolRunEnd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        response: 'compressed:raw answer',
+        content: 'compressed:raw answer'
+      })
+    );
+    expect(createLLMResponseMock.mock.calls[1][0].body.messages).toContainEqual({
+      role: 'tool',
+      tool_call_id: 'call_sub',
+      content: '<wrapped>compressed:raw answer</wrapped>'
+    });
+    expect(result.assistantMessages).toContainEqual({
+      role: 'tool',
+      tool_call_id: 'call_sub',
+      content: '<wrapped>compressed:raw answer</wrapped>'
+    });
   });
 });

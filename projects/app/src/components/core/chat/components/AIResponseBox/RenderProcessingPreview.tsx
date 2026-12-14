@@ -2,6 +2,7 @@ import { Box } from '@chakra-ui/react';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { getWorkflowBuilderToolDisplayName } from './WorkflowBuilder/utils';
+import { getVisibleChatValueTools } from '../../ChatContainer/ChatBox/components/AIChatBubble/utils';
 
 const PROCESSING_PREVIEW_MAX_LENGTH = 8192;
 
@@ -21,7 +22,7 @@ const getProcessingPreview = (content: string) => content.slice(-PROCESSING_PREV
 export const getProcessingPreviewTarget = (
   value: AIChatItemValueItemType
 ): ProcessingPreviewTarget | undefined => {
-  const tool = value.tools?.[value.tools.length - 1] ?? value.tool;
+  const tool = getVisibleChatValueTools(value).at(-1);
   if (tool?.params && !tool.hideDetails) {
     return {
       type: 'tool',
@@ -99,7 +100,7 @@ export const getProcessingPreviewLabel = (
   value: AIChatItemValueItemType,
   t: (key: string) => string
 ) => {
-  const tool = value.tools?.[value.tools.length - 1] ?? value.tool;
+  const tool = getVisibleChatValueTools(value).at(-1);
   if (tool) {
     return getWorkflowBuilderToolDisplayName({ ...tool, t });
   }
@@ -117,7 +118,7 @@ const RenderProcessingPreview = React.memo(function RenderProcessingPreview({
   value: AIChatItemValueItemType;
   showAnimation: boolean;
 }) {
-  const tool = value.tools?.[value.tools.length - 1] ?? value.tool;
+  const tool = getVisibleChatValueTools(value).at(-1);
   const reasoningContent = value.reasoning?.content ?? '';
   const previewContent = useMemo(
     () => getProcessingPreview(tool ? (tool.hideDetails ? '' : tool.params) : reasoningContent),

@@ -33,7 +33,7 @@ import { validateNodeIO } from './io';
 import { checkWorkflowModels } from './model';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import { isReferenceOptionFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
-import type { UserInputFormItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { FormInputConfigItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 /** 多个入口共享一次图遍历；嵌套起点与工具输入节点遵循 Web 的入口语义。 */
 const getReachableNodeIds = (document: WorkflowDocument, startNodeIds: string[]) => {
@@ -368,7 +368,7 @@ const validateSpecialNode = ({
       });
       forms.forEach((form, index) => {
         if (!form || typeof form !== 'object' || Array.isArray(form)) return;
-        const field = form as Partial<UserInputFormItemType>;
+        const field = form as Partial<FormInputConfigItemType>;
         if (
           !field.type ||
           !isReferenceOptionFormItem({ type: field.type, listInputType: field.listInputType })

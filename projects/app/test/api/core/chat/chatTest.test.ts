@@ -203,8 +203,7 @@ describe('chatTest API permission', () => {
               interactive: {
                 type: 'userSelect',
                 interruptId: 'int-expired-chat-test',
-                continuationMode: 'submit',
-                status: 'pending',
+                status: 'expired',
                 params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
               }
             }

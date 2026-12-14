@@ -2,6 +2,7 @@ import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils'
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { hasContextCheckpoint } from '@fastgpt/global/core/chat/utils';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { DispatchFlowResponse } from '../type';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -116,7 +117,8 @@ export const getWorkflowResponseWrite = ({
       [SseResponseEventEnum.flowNodeStatus]: 1,
       [SseResponseEventEnum.toolCall]: 1,
       [SseResponseEventEnum.toolParams]: 1,
-      [SseResponseEventEnum.toolResponse]: 1
+      [SseResponseEventEnum.toolResponse]: 1,
+      [SseResponseEventEnum.subAgentEvent]: 1
     };
     if (!showNodeStatus && statusEvent[event]) return;
 
@@ -276,7 +278,7 @@ const hasQueryInteractiveCard = (item?: ChatItemMiniType): boolean => {
     (value) =>
       !value.displayOnly &&
       value.interactive &&
-      value.interactive.continuationMode === 'query' &&
+      getInteractiveContinuationMode(value.interactive.type) === 'query' &&
       (value.interactive.status === 'pending' || value.interactive.status === 'submitted')
   );
 };

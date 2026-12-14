@@ -13,10 +13,10 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound, updateInteractiveChat } from '@fastgpt/service/core/chat/saveChat';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
-import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 
-it('resumes persisted form and select in one round via WorkflowCheckpoint', async () => {
+it('resumes persisted form and select in one round via ChatCheckpoint', async () => {
   // 对应用户导出的“回复 → 表单 → 用户选择 → 回复”：两个交互均未填写说明文字。
   const nodes = [
     graphNode({
@@ -161,7 +161,7 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
   };
 
   const awaitingForm = await runRound('1');
-  const cpAfterForm = await workflowCheckpointService.findActiveByChat(source);
+  const cpAfterForm = await chatCheckpointService.findByChat(source);
   expect(cpAfterForm?.pendingInterrupts[0]?.prompt.type).toBe('userInput');
   expect(awaitingForm.at(-1)?.value.at(-1)?.interactive).toMatchObject({
     type: 'userInput',
@@ -169,7 +169,7 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
   });
 
   const awaitingChoice = await runRound(JSON.stringify({ 表单: '22' }), awaitingForm);
-  const cpAfterSelect = await workflowCheckpointService.findActiveByChat(source);
+  const cpAfterSelect = await chatCheckpointService.findByChat(source);
   expect(cpAfterSelect?.pendingInterrupts[0]?.prompt.type).toBe('userSelect');
   expect(awaitingChoice.at(-1)?.value.at(-1)?.interactive).toMatchObject({
     type: 'userSelect',
@@ -177,7 +177,7 @@ it('resumes persisted form and select in one round via WorkflowCheckpoint', asyn
   });
 
   const completed = await runRound('Confirm', awaitingChoice);
-  expect(await workflowCheckpointService.findActiveByChat(source)).toBeNull();
+  expect(await chatCheckpointService.findByChat(source)).toBeNull();
   expect(completed.at(-1)?.value).toContainEqual({ text: { content: '\n子工作流结束' } });
   expect(await countChatItemDocs({ appId: source.sourceId, chatId: source.chatId })).toBe(2);
 }, 40_000); // 三轮交互均执行真实 Mongo 读写，为冷启动和并发套件留出余量。

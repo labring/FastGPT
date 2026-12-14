@@ -1,15 +1,18 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { type SourceMemberType } from '@fastgpt/global/support/user/type';
-import { MongoTeam } from './team/teamSchema';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getTeamMemberMap } from './team/utils';
-import { type ClientSession } from '../../common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import {
+  TeamMemberStatusReadSchema,
+  type TeamMemberStatusReadType
+} from '@fastgpt/global/support/user/team/type';
 
 /* export dataset limit */
 export const updateExportDatasetLimit = async (teamId: string) => {
   try {
-    await MongoTeam.findByIdAndUpdate(teamId, {
-      'limit.lastExportDatasetTime': new Date()
-    });
+    await injectRepo(TeamRepoToken).touchExportDatasetLimitById({ id: teamId });
   } catch {}
 };
 export const checkExportDatasetLimit = async ({
@@ -22,18 +25,12 @@ export const checkExportDatasetLimit = async ({
   const limitMinutesAgo = new Date(Date.now() - limitMinutes * 60 * 1000);
 
   // auth export times
-  const authTimes = await MongoTeam.findOne(
-    {
-      _id: teamId,
-      $or: [
-        { 'limit.lastExportDatasetTime': { $exists: false } },
-        { 'limit.lastExportDatasetTime': { $lte: limitMinutesAgo } }
-      ]
-    },
-    '_id limit'
-  );
+  const allowed = await injectRepo(TeamRepoToken).isExportDatasetLimitAllowed({
+    id: teamId,
+    cutoff: limitMinutesAgo
+  });
 
-  if (!authTimes) {
+  if (!allowed) {
     return Promise.reject(`每个团队，每 ${limitMinutes} 分钟仅可导出一次。`);
   }
 };
@@ -41,9 +38,7 @@ export const checkExportDatasetLimit = async ({
 /* web sync limit */
 export const updateWebSyncLimit = async (teamId: string) => {
   try {
-    await MongoTeam.findByIdAndUpdate(teamId, {
-      'limit.lastWebsiteSyncTime': new Date()
-    });
+    await injectRepo(TeamRepoToken).touchWebSyncLimitById({ id: teamId });
   } catch {}
 };
 
@@ -55,11 +50,7 @@ export const updateWebSyncLimit = async (teamId: string) => {
  */
 export const clearWebSyncLimit = async (teamId: string) => {
   try {
-    await MongoTeam.findByIdAndUpdate(teamId, {
-      $unset: {
-        'limit.lastWebsiteSyncTime': 1
-      }
-    });
+    await injectRepo(TeamRepoToken).clearWebSyncLimitById({ id: teamId });
   } catch {}
 };
 
@@ -73,18 +64,12 @@ export const checkWebSyncLimit = async ({
   const limitMinutesAgo = new Date(Date.now() - limitMinutes * 60 * 1000);
 
   // auth export times
-  const authTimes = await MongoTeam.findOne(
-    {
-      _id: teamId,
-      $or: [
-        { 'limit.lastWebsiteSyncTime': { $exists: false } },
-        { 'limit.lastWebsiteSyncTime': { $lte: limitMinutesAgo } }
-      ]
-    },
-    '_id limit'
-  );
+  const allowed = await injectRepo(TeamRepoToken).isWebSyncLimitAllowed({
+    id: teamId,
+    cutoff: limitMinutesAgo
+  });
 
-  if (!authTimes) {
+  if (!allowed) {
     return Promise.reject(`每个团队，每 ${limitMinutes} 分钟仅使用一次同步功能。`);
   }
 };
@@ -97,10 +82,10 @@ export const checkWebSyncLimit = async ({
  */
 export async function addSourceMember<T extends { tmbId?: string }>({
   list,
-  session
+  tx
 }: {
   list: T[];
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<Array<T & { sourceMember: SourceMemberType }>> {
   if (!Array.isArray(list)) return [];
 
@@ -110,7 +95,7 @@ export async function addSourceMember<T extends { tmbId?: string }>({
   const tmbMap = await getTeamMemberMap({
     memberIds: tmbIdList,
     fields: '_id name avatar status',
-    session
+    tx
   });
 
   const hasToObject = <R>(doc: unknown): doc is { toObject: () => R } =>
@@ -139,9 +124,13 @@ export async function addSourceMember<T extends { tmbId?: string }>({
 export const formatSourceMember = (member: {
   name?: string | null;
   avatar?: string | null;
-  status?: TeamMemberStatusEnum | null;
+  status?: TeamMemberStatusReadType | null;
 }): SourceMemberType => ({
   name: member.name?.trim() ? member.name : 'unknown',
   avatar: member.avatar,
-  status: member.status ?? TeamMemberStatusEnum.active
+  // 仅历史缺省 undefined 按默认 active 处理；显式 null / 'unknown' / 'waiting' 经读契约保留，绝不误提权为 active。
+  status:
+    member.status === undefined
+      ? TeamMemberStatusEnum.active
+      : TeamMemberStatusReadSchema.parse(member.status)
 });

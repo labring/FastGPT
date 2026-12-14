@@ -5,7 +5,7 @@ import {
   MarketplacePluginTypeStrictSchema
 } from '@fastgpt/global/core/plugin/marketplace/type';
 import { getMongoModel } from '..';
-import { defineIndex } from '@fastgpt/service/common/mongo/schemaIndexes';
+import { defineIndex } from '../indexes';
 
 export const PluginZodSchema = z.object({
   type: MarketplacePluginTypeStrictSchema,

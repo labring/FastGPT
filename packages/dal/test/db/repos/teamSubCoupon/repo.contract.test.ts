@@ -307,7 +307,7 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
       expect(await repo.listActive()).toEqual([]);
     });
 
-    it('keeps ReadSchema, listActive, and CAS symmetric for legacy nullable/fractional rows and isolates corrupted rows', async () => {
+    it('preserves legacy listing scope and allows atomic redemption of nullable historical coupons', async () => {
       const teamId = createEntityId();
       const now = await getCurrentMongoServerTime(teamSubCouponMongoCollection);
       const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
@@ -409,9 +409,9 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         ]
       });
 
-      // listActive 必须覆盖 redeemedAt: null 与带非对象 customConfig 的历史券，同时过滤损坏字符串 expiredAt
+      // 管理列表只展示未写入 redeemedAt 的券，核销仍兼容历史显式 null
       const activeKeys = (await repo.listActive()).map((item) => item.key);
-      expect(activeKeys).toContain('legacy-null-redeemed');
+      expect(activeKeys).not.toContain('legacy-null-redeemed');
       expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
       expect(activeKeys).not.toContain('corrupted-date-coupon');
 

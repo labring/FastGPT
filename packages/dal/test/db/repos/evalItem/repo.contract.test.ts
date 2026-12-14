@@ -424,6 +424,20 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBe(false);
 
+        // 无租约的 evaluating 也可能仍在旧 Worker 中执行。首次发现只设置一次宽限期，不消耗重试。
+        const legacyFilter = { _id: new Types.ObjectId(legacyCrashId) };
+        const waiting = await Promise.all([
+          repo.claimNextRunnableItem({ evalId }),
+          repo.claimNextRunnableItem({ evalId })
+        ]);
+        expect(waiting.map((result) => result.status)).toEqual(['leased', 'leased']);
+        const legacy = await model.collection.findOne(legacyFilter);
+        expect(legacy?.claimToken).toBeUndefined();
+        expect(legacy?.claimExpiredAt).toBeInstanceOf(Date);
+        expect(legacy?.retry).toBe(2);
+        await model.collection.updateOne(legacyFilter, {
+          $set: { claimExpiredAt: new Date(0) }
+        });
         const recoveredLegacy = await repo.claimNextRunnableItem({ evalId });
         expect(recoveredLegacy.status).toBe('claimed');
         if (recoveredLegacy.status !== 'claimed') {
@@ -454,7 +468,7 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterError?.retry).toBe(1);
         expect(afterError?.errorMessage).toBe(injectionMessage);
 
-        // release 了 claimExpiredAt 与 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
+        // 本轮租约立即到期且移除 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
         expect(
           await repo.completeItem({
             id: recoveredLegacy.item._id,
@@ -950,6 +964,13 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         const byId = new Map(page.list.map((item) => [item._id, item]));
         expect(byId.get(unknownStatusId)?.status).toBeUndefined();
         expect(byId.get(legacyNullStatusId)?.status).toBe(EvaluationStatusEnum.queuing);
+
+        // 导出读契约与列表保持一致：未知数字状态不丢行且归一为 undefined
+        const exportBatch = await repo.findExportBatchByEvalId({ evalId });
+        expect(exportBatch.items).toHaveLength(2);
+        const exportById = new Map(exportBatch.items.map((item) => [item._id, item]));
+        expect(exportById.get(unknownStatusId)?.status).toBeUndefined();
+        expect(exportById.get(legacyNullStatusId)?.status).toBe(EvaluationStatusEnum.queuing);
 
         // 单行 findById 仍对未知状态 Fail-Fast，同时兼容历史 null 归约为 queuing
         await expect(repo.findById({ id: unknownStatusId })).rejects.toBeInstanceOf(

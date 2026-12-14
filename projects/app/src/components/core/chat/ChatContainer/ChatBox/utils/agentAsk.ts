@@ -1,6 +1,7 @@
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { isAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
 import {
+  type AiContentVisibilityOptions,
   groupAIChatResponseValues,
   hasAiAnswerContent,
   hasAiProcessingContent
@@ -17,12 +18,15 @@ export type AIChatDisplayGroup = { type: 'ai'; values: AIChatItemValueItemType[]
 export const getAIChatDisplayGroups = ({
   chatValue,
   isLastChild,
-  isChatting
+  isChatting,
+  showRunningStatus = true,
+  showSkillReferences = true
 }: {
   chatValue: AIChatItemValueItemType[];
   isLastChild: boolean;
   isChatting: boolean;
-}): AIChatDisplayGroup[] => {
+} & AiContentVisibilityOptions): AIChatDisplayGroup[] => {
+  const visibility = { showRunningStatus, showSkillReferences };
   /** 只隐藏问答交互本身，混合 value 的正文、思考和工具输出仍按原样展示。 */
   const isReplyInteractive = (value: AIChatItemValueItemType) =>
     Boolean(value.interactive && isAskInteractive(value.interactive));
@@ -36,13 +40,14 @@ export const getAIChatDisplayGroups = ({
     groupAIChatResponseValues({
       chatValue: segment,
       isLastChild: isLastSegment && isLastChild,
-      isChatting
+      isChatting,
+      ...visibility
     }).forEach((values) => {
       const hasVisibleContent = values.some(
         (value) =>
           (!value.hideInUI &&
             (hasAiAnswerContent(value) ||
-              hasAiProcessingContent(value) ||
+              hasAiProcessingContent(value, visibility) ||
               value.workflowBuilderVersion ||
               value.chatAgentBuilderVersion)) ||
           (value.interactive &&

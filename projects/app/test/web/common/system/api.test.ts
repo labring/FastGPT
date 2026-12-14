@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 const requestMocks = vi.hoisted(() => ({ GET: vi.fn() }));
 
@@ -14,12 +15,13 @@ import { getUserModelCatalog } from '@/web/core/ai/model/catalogApi';
 describe('getUserModelCatalog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requestMocks.GET.mockResolvedValue({ version: 'version-1' });
   });
 
-  it('serializes outlink auth as one JSON query field', () => {
+  it('serializes outlink auth as one JSON query field', async () => {
     const outLinkAuthData = { shareId: 'share-id', outLinkUid: 'outlink-user' };
 
-    getUserModelCatalog({ version: 'version-1', outLinkAuthData });
+    await getUserModelCatalog({ version: 'version-1', outLinkAuthData });
 
     expect(requestMocks.GET).toHaveBeenCalledWith({
       url: '/core/ai/model/catalog',
@@ -31,13 +33,28 @@ describe('getUserModelCatalog', () => {
     });
   });
 
-  it('forwards explicit creator expansion for member display requests', () => {
-    getUserModelCatalog({ includeSourceMember: true, orderBy: 'custom' });
+  it('forwards explicit creator expansion and normalizes unknown sourceMember status', async () => {
+    requestMocks.GET.mockResolvedValueOnce({
+      version: 'version-2',
+      data: {
+        models: [
+          {
+            modelId: 'm1',
+            sourceMember: { name: 'Creator', avatar: null, status: 'future_status' }
+          }
+        ],
+        providers: [],
+        defaultModelIds: {}
+      }
+    });
+
+    const result = await getUserModelCatalog({ includeSourceMember: true, orderBy: 'custom' });
 
     expect(requestMocks.GET).toHaveBeenCalledWith({
       url: '/core/ai/model/catalog',
       params: { includeSourceMember: true, orderBy: 'custom', outLinkAuthData: undefined },
       config: { deduplicate: true }
     });
+    expect(result.data?.models[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

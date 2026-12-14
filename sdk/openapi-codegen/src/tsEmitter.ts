@@ -1,4 +1,5 @@
 import type { IrOperation, IrProperty, IrResourceNode, IrSchema, SdkIrDocument } from './irTypes';
+import { splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
 
 const VALID_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
@@ -130,6 +131,25 @@ export const renderTsType = ({
   }
 };
 
+const isLegacyFullQuoteCompatObject = (properties: IrProperty[]): boolean => {
+  const hasLegacyUnion = properties.some(
+    (p) => splitArrayAndLegacyNumberUnion(p.schema) !== undefined
+  );
+  if (!hasLegacyUnion) return false;
+  const hasRequiredQ = properties.some(
+    (p) =>
+      p.name === 'q' && p.required && p.schema.kind === 'primitive' && p.schema.type === 'string'
+  );
+  const hasOptionalUpdateTime = properties.some(
+    (p) =>
+      p.name === 'updateTime' &&
+      !p.required &&
+      p.schema.kind === 'primitive' &&
+      p.schema.type === 'string'
+  );
+  return hasRequiredQ && hasOptionalUpdateTime;
+};
+
 const renderTsObjectLiteral = ({
   properties,
   additionalProperties,
@@ -164,9 +184,24 @@ const renderTsObjectLiteral = ({
   const nextIndent = `${indent}  `;
   const lines: string[] = ['{'];
 
+  const existingPropNames = new Set(properties.map((p) => p.name));
+  const preserveLegacyUpdateTime =
+    direction === 'output' && isLegacyFullQuoteCompatObject(properties);
+
   for (const prop of properties) {
+    const legacyUnion =
+      direction === 'output' ? splitArrayAndLegacyNumberUnion(prop.schema) : undefined;
+    const legacyFieldName = `legacy${capitalize(prop.name)}`;
+    const preserveLegacyArray =
+      legacyUnion !== undefined && !existingPropNames.has(legacyFieldName);
+    const forceRequiredString = preserveLegacyUpdateTime && prop.name === 'updateTime';
+
     const doc = formatJsDoc({
-      lines: [prop.description],
+      lines: [
+        forceRequiredString
+          ? `${prop.description ?? '更新时间'}（历史记录缺失时在 SDK 响应边界归一化为空字符串）`
+          : prop.description
+      ],
       deprecated: prop.deprecated === true,
       indent: nextIndent
     });
@@ -174,13 +209,26 @@ const renderTsObjectLiteral = ({
       lines.push(doc.trimEnd());
     }
     const propType = renderTsType({
-      schema: prop.schema,
+      schema: preserveLegacyArray ? legacyUnion.arraySchema : prop.schema,
       direction,
       isOctetStreamInput: isOctetStreamInput && prop.name === 'file',
       indent: nextIndent
     });
-    const optMark = prop.required ? '' : '?';
+    const optMark = prop.required || forceRequiredString ? '' : '?';
     lines.push(`${nextIndent}${formatPropertyKey(prop.name)}${optMark}: ${propType};`);
+
+    if (preserveLegacyArray) {
+      const legacyDoc = formatJsDoc({
+        lines: [
+          `历史标量评分（当服务端返回历史数值型 ${prop.name} 时填充，此时 ${prop.name} 为空数组）`
+        ],
+        indent: nextIndent
+      });
+      if (legacyDoc.length > 0) {
+        lines.push(legacyDoc.trimEnd());
+      }
+      lines.push(`${nextIndent}${formatPropertyKey(legacyFieldName)}?: number;`);
+    }
   }
 
   if (additionalProperties === true) {
@@ -283,6 +331,86 @@ export const emitTypeScriptTypesFile = (ir: SdkIrDocument): string => {
   return `${blocks.join('\n\n')}\n`;
 };
 
+type LegacyScalarArrayFieldPath = {
+  parentPath: string[];
+  field: string;
+  legacyField: string;
+  defaultEmptyStringFields?: Array<{ field: string; whenPresent: string }>;
+};
+
+/**
+ * 收集响应 Schema 中所有「数组 | 历史标量数值」兼容字段路径，供运行时在 TS SDK 边界统一归一化。
+ */
+const collectLegacyScalarArrayFields = (
+  schema: IrSchema | undefined
+): LegacyScalarArrayFieldPath[] => {
+  if (schema === undefined) return [];
+  const ruleMap = new Map<string, LegacyScalarArrayFieldPath>();
+
+  const visit = (node: IrSchema, parentPath: string[]): void => {
+    switch (node.kind) {
+      case 'array':
+        visit(node.items, [...parentPath, '*']);
+        return;
+      case 'tuple':
+        for (const item of node.items) {
+          visit(item, [...parentPath, '*']);
+        }
+        return;
+      case 'record':
+        visit(node.valueType, [...parentPath, '*']);
+        return;
+      case 'union':
+        for (const variant of node.variants) {
+          visit(variant, parentPath);
+        }
+        return;
+      case 'object': {
+        const propNames = new Set(node.properties.map((p) => p.name));
+        const hasLegacyUpdateTime = isLegacyFullQuoteCompatObject(node.properties);
+        for (const prop of node.properties) {
+          const legacyUnion = splitArrayAndLegacyNumberUnion(prop.schema);
+          const legacyField = `legacy${capitalize(prop.name)}`;
+          if (legacyUnion !== undefined && !propNames.has(legacyField)) {
+            const key = `${parentPath.join('.')}|${prop.name}|${legacyField}`;
+            const existing = ruleMap.get(key);
+            if (existing === undefined) {
+              ruleMap.set(key, {
+                parentPath,
+                field: prop.name,
+                legacyField,
+                ...(hasLegacyUpdateTime
+                  ? { defaultEmptyStringFields: [{ field: 'updateTime', whenPresent: 'q' }] }
+                  : {})
+              });
+            } else if (hasLegacyUpdateTime) {
+              const defs = existing.defaultEmptyStringFields ?? [];
+              if (!defs.some((d) => d.field === 'updateTime' && d.whenPresent === 'q')) {
+                existing.defaultEmptyStringFields = [
+                  ...defs,
+                  { field: 'updateTime', whenPresent: 'q' }
+                ];
+              }
+            }
+            visit(legacyUnion.arraySchema, [...parentPath, prop.name]);
+          } else {
+            visit(prop.schema, [...parentPath, prop.name]);
+          }
+        }
+        if (typeof node.additionalProperties === 'object') {
+          visit(node.additionalProperties, [...parentPath, '*']);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  visit(schema, []);
+  return [...ruleMap.values()];
+};
+
 /**
  * 生成 sdk/client/src/generated/resources.ts 源码字符串。
  */
@@ -314,6 +442,7 @@ export const emitTypeScriptResourcesFile = (ir: SdkIrDocument): string => {
   // 1. 生成每个操作的静态元数据常量（避免每次调用重新分配对象）
   const specConsts: string[] = ir.operations.map((op) => {
     const constName = toSpecConstName(op.id);
+    const legacyScalarArrayFields = collectLegacyScalarArrayFields(op.responseSchema);
     const specObj = {
       id: op.id,
       httpMethod: op.httpMethod,
@@ -327,7 +456,8 @@ export const emitTypeScriptResourcesFile = (ir: SdkIrDocument): string => {
       queryParams: op.queryParams,
       bodyParams: op.bodyParams,
       ...(op.binaryBodyField !== undefined ? { binaryBodyField: op.binaryBodyField } : {}),
-      ...(op.retryable !== undefined ? { retryable: op.retryable } : {})
+      ...(op.retryable !== undefined ? { retryable: op.retryable } : {}),
+      ...(legacyScalarArrayFields.length > 0 ? { legacyScalarArrayFields } : {})
     };
     return `const ${constName}: OperationSpec = ${JSON.stringify(specObj, null, 2)};`;
   });

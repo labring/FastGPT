@@ -23,7 +23,7 @@ import type {
   GetRecordsV2BodyType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import { insertChatItemDocs } from '@test/utils/chatItemFixture';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
@@ -56,7 +56,7 @@ describe('system openapi chat auth', () => {
     vi.clearAllMocks();
     user = await getUser(`system-openapi-chat-${getNanoid(6)}`);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'System OpenAPI Chat App',
       type: AppTypeEnum.simple,
       teamId: user.teamId,

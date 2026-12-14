@@ -228,7 +228,7 @@ export const ChatCompletionAssistantMessageParamSchema = z.object({
   tool_calls: z.array(ChatCompletionMessageToolCallSchema).optional().meta({
     description: '工具调用'
   }),
-  // 已弃用：服务端断点由 workflow_checkpoints 独占管理，入站 messages[].interactive 会被统一忽略。
+  // 已弃用：服务端断点由 chat_checkpoints 独占管理，入站 messages[].interactive 会被统一忽略。
   interactive: z
     .any()
     .optional()

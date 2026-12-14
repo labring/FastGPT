@@ -24,7 +24,8 @@ import {
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
-import { connectionMongo } from '../../../../common/mongo';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { MongoSystemConfigs } from '../../../../common/system/config/schema';
 import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/schema';
 import { GetSystemInitDataResponseSchema } from '@fastgpt/global/openapi/common/system/api';
@@ -877,11 +878,10 @@ describe('systemInstanceConfig controller', () => {
         actor: { actor: 'admin' }
       });
       const before = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
-      const session = await connectionMongo.startSession();
-      try {
-        // 两次 site 都以 revision 1 预检；第二次写入时第一个 site 更新已使 revision 变为 2。
-        await expect(
-          session.withTransaction(() =>
+      // 两次 site 都以 revision 1 预检；第二次写入时第一个 site 更新已使 revision 变为 2。
+      await expect(
+        runInTransaction(
+          (tx) =>
             batchUpdateDomainConfigs(
               {
                 items: [
@@ -895,13 +895,11 @@ describe('systemInstanceConfig controller', () => {
                 ],
                 actor: { actor: 'admin' }
               },
-              session
-            )
-          )
-        ).rejects.toThrow(/Revision conflict/);
-      } finally {
-        await session.endSession();
-      }
+              tx
+            ),
+          { repos: [SystemInstanceConfigRepoToken] }
+        )
+      ).rejects.toThrow(/Revision conflict/);
 
       expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
         revision: 1,
@@ -1030,7 +1028,7 @@ describe('systemInstanceConfig controller', () => {
             {
               domain: 'performance',
               expectedRevision: 1,
-              overrides: { dataset: { parseMaxProcess: 3 } }
+              overrides: { dataset: { documentMaxProcess: 3 } }
             }
           ],
           actor: { actor: 'admin' }
@@ -1514,6 +1512,87 @@ describe('systemInstanceConfig controller', () => {
         overrides: { publicUrl: 'https://updated-site.test', name: 'Legacy Site' }
       });
       expect(Array.isArray(stored?.explicitDefaultPaths)).toBe(true);
+    });
+
+    it('rejects explicit writes to read-only deprecated fields while preserving existing DB values when updating active fields', async () => {
+      await seedSystemInstanceConfigDocs([
+        {
+          domain: 'auth',
+          schemaVersion: 1,
+          revision: 1,
+          overrides: {
+            teamMode: 'multi',
+            loginProviders: { sms: { register: { zh: 'LEGACY_REG' } } }
+          },
+          updatedBy: { actor: 'system' }
+        },
+        {
+          domain: 'performance',
+          schemaVersion: 1,
+          revision: 1,
+          overrides: { dataset: { parseMaxProcess: 7 } },
+          updatedBy: { actor: 'system' }
+        }
+      ]);
+
+      for (const item of [
+        { domain: 'auth' as const, overrides: { teamMode: 'single' } },
+        {
+          domain: 'auth' as const,
+          overrides: { loginProviders: { sms: { register: { zh: 'NEW_REG' } } } }
+        },
+        { domain: 'performance' as const, overrides: { dataset: { parseMaxProcess: 3 } } }
+      ]) {
+        await expect(
+          batchUpdateDomainConfigs({
+            items: [{ domain: item.domain, expectedRevision: 1, overrides: item.overrides }],
+            actor: { actor: 'admin' }
+          })
+        ).rejects.toMatchObject({ name: 'ApiRequestInputParseError' });
+      }
+
+      const updatedResults = await batchUpdateDomainConfigs({
+        items: [
+          { domain: 'auth', expectedRevision: 1, overrides: { openApiKeyMaxCount: 250 } },
+          {
+            domain: 'performance',
+            expectedRevision: 1,
+            overrides: { dataset: { documentMaxProcess: 6 } }
+          }
+        ],
+        actor: { actor: 'admin' }
+      });
+      expect(updatedResults).toEqual([
+        expect.objectContaining({
+          domain: 'auth',
+          effectiveConfig: expect.objectContaining({
+            openApiKeyMaxCount: 250,
+            teamMode: 'multi',
+            loginProviders: expect.objectContaining({
+              sms: expect.objectContaining({
+                register: expect.objectContaining({ zh: 'LEGACY_REG' })
+              })
+            })
+          })
+        }),
+        expect.objectContaining({
+          domain: 'performance',
+          effectiveConfig: expect.objectContaining({
+            dataset: expect.objectContaining({
+              documentMaxProcess: 6,
+              parseMaxProcess: 7
+            })
+          })
+        })
+      ]);
+
+      const persistedAuth = await getDomainConfig('auth');
+      const persistedPerf = await getDomainConfig('performance');
+      expect(persistedAuth.effectiveConfig.openApiKeyMaxCount).toBe(250);
+      expect(persistedAuth.effectiveConfig.teamMode).toBe('multi');
+      expect(persistedAuth.effectiveConfig.loginProviders.sms.register.zh).toBe('LEGACY_REG');
+      expect(persistedPerf.effectiveConfig.dataset.documentMaxProcess).toBe(6);
+      expect(persistedPerf.effectiveConfig.dataset.parseMaxProcess).toBe(7);
     });
   });
 });

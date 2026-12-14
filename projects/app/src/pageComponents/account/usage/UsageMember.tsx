@@ -2,24 +2,18 @@ import React from 'react';
 import { Box, type BoxProps, Flex, type FlexProps } from '@chakra-ui/react';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { getInactiveTeamMemberStatusBadge } from '@fastgpt/web/support/user/team/status';
 import type { UsageSourceMember } from '@fastgpt/global/support/wallet/usage/filter';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 
-/** 解析成员异常状态文案（物理缺失、离职、停用），待交接按离职展示，正常在职返回空字符串。 */
+/** 解析成员异常状态文案（物理缺失、离职、停用、未知），待交接按离职展示，正常在职返回空字符串。 */
 export const getUsageMemberStatusLabel = (
   member: Pick<UsageSourceMember, 'status' | 'unavailable'>,
   t: ReturnType<typeof useSafeTranslation>['t']
 ) => {
   if (member.unavailable) return t('account_usage:member_unavailable');
-  if (
-    member.status === TeamMemberStatusEnum.pendingLeave ||
-    member.status === TeamMemberStatusEnum.leave
-  ) {
-    return t('account_team:leave');
-  }
-  if (member.status === TeamMemberStatusEnum.forbidden) return t('account_team:forbidden');
-  return '';
+  const badge = getInactiveTeamMemberStatusBadge(member.status);
+  return badge ? t(badge.labelKey) : '';
 };
 
 export const UsageMemberStatusTag = ({ status, ...props }: { status: string } & BoxProps) => (

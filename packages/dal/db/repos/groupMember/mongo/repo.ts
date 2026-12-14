@@ -1,17 +1,23 @@
 import type { FilterQuery } from 'mongoose';
+import type z from 'zod';
 import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
-import { DbConfigurationError } from '../../../errors';
+import {
+  GROUP_MEMBER_ROLE_VALUES,
+  GroupMemberRoleWriteSchema
+} from '@fastgpt/global/support/permission/memberGroup/type';
+import { DbConfigurationError, DbError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CreateGroupMemberWriteSchema,
+  GroupMemberDisplayReadSchema,
   GroupMemberReadSchema,
-  GroupMemberRoleSchema,
   ReplaceGroupMemberItemWriteSchema,
   type CreateGroupMemberWriteInput,
+  type GroupMemberDisplayDTO,
   type GroupMemberDTO,
   type GroupMemberRepository,
   type GroupMemberRoleValue,
@@ -39,12 +45,17 @@ export class MongoGroupMemberRepository
     });
   }
 
-  async findByGroupAndTmb({
+  private async findOneByGroupAndTmbWithSchema<TSchema extends z.ZodTypeAny>({
     groupId,
     tmbId,
+    readSchema,
     tx,
     useReadReplica
-  }: { groupId: string; tmbId: string } & DbReadOptions): Promise<GroupMemberDTO | null> {
+  }: {
+    groupId: string;
+    tmbId: string;
+    readSchema: TSchema;
+  } & DbReadOptions): Promise<z.output<TSchema> | null> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -59,7 +70,72 @@ export class MongoGroupMemberRepository
     const doc = await this.model
       .findOne({ groupId: groupOid, tmbId: tmbOid }, GROUP_MEMBER_PROJECTION, readOpts)
       .lean();
-    return this.parseNullable(doc);
+    return this.parseNullable(doc, readSchema);
+  }
+
+  private async listByGroupIdsWithSchema<TSchema extends z.ZodTypeAny>({
+    groupIds,
+    tmbIds,
+    readSchema,
+    tx,
+    useReadReplica
+  }: {
+    groupIds: readonly string[];
+    tmbIds?: readonly string[];
+    readSchema: TSchema;
+  } & DbReadOptions): Promise<z.output<TSchema>[]> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const groupOids = this.validUniqueOids(groupIds);
+    if (groupOids.length === 0) {
+      return [];
+    }
+
+    if (tmbIds === undefined) {
+      return this.findManyByInChunks({
+        values: groupOids,
+        buildFilter: (groupIdFilter) => ({ groupId: groupIdFilter }),
+        projection: GROUP_MEMBER_PROJECTION,
+        readOpts,
+        readSchema
+      });
+    }
+
+    const tmbOids = this.validUniqueOids(tmbIds);
+    if (tmbOids.length === 0) {
+      return [];
+    }
+
+    const parsedRows: z.output<TSchema>[] = [];
+    for (const groupChunk of this.chunkBatch(groupOids)) {
+      const groupIdFilter = buildEqOrInFilter(groupChunk);
+      const chunkRows = await this.findManyByInChunks({
+        values: tmbOids,
+        buildFilter: (tmbIdFilter) => ({
+          groupId: groupIdFilter,
+          tmbId: tmbIdFilter
+        }),
+        projection: GROUP_MEMBER_PROJECTION,
+        readOpts,
+        readSchema
+      });
+      for (const row of chunkRows) {
+        parsedRows.push(row);
+      }
+    }
+    return parsedRows;
+  }
+
+  async findByGroupAndTmb(
+    params: { groupId: string; tmbId: string } & DbReadOptions
+  ): Promise<GroupMemberDTO | null> {
+    return this.findOneByGroupAndTmbWithSchema({
+      ...params,
+      readSchema: GroupMemberReadSchema
+    });
   }
 
   async listByTmb({
@@ -88,71 +164,65 @@ export class MongoGroupMemberRepository
 
     if (roles !== undefined) {
       const uniqueRoles = Array.from(
-        new Set(roles.map((role) => GroupMemberRoleSchema.parse(role)))
+        new Set(roles.map((role) => GroupMemberRoleWriteSchema.parse(role)))
       );
       if (uniqueRoles.length === 0) {
         return [];
       }
-      // 读契约将缺失或 null 的 role 归约为 member，筛选包含 member 时同步匹配 null/缺失以保证对称。
-      filter.role = uniqueRoles.includes(GroupMemberRole.member)
-        ? { $in: [...uniqueRoles, null] }
-        : buildEqOrInFilter(uniqueRoles);
+      // 展示默认值不参与显式角色匹配。
+      filter.role = buildEqOrInFilter(uniqueRoles);
     }
 
     const docs = await this.model.find(filter, GROUP_MEMBER_PROJECTION, readOpts).lean();
     return this.parseList(docs);
   }
 
-  async listByGroupIds({
+  async listByGroupIds(
+    params: {
+      groupIds: readonly string[];
+      tmbIds?: readonly string[];
+    } & DbReadOptions
+  ): Promise<GroupMemberDTO[]> {
+    return this.listByGroupIdsWithSchema({
+      ...params,
+      readSchema: GroupMemberReadSchema
+    });
+  }
+
+  async findDisplayByGroupAndTmb(
+    params: { groupId: string; tmbId: string } & DbReadOptions
+  ): Promise<GroupMemberDisplayDTO | null> {
+    return this.findOneByGroupAndTmbWithSchema({
+      ...params,
+      readSchema: GroupMemberDisplayReadSchema
+    });
+  }
+
+  async listDisplayByGroupIds({
     groupIds,
-    tmbIds,
     tx,
     useReadReplica
   }: {
     groupIds: readonly string[];
-    tmbIds?: readonly string[];
-  } & DbReadOptions): Promise<GroupMemberDTO[]> {
-    const readOpts = this.readOpts({
+  } & DbReadOptions): Promise<GroupMemberDisplayDTO[]> {
+    return this.listByGroupIdsWithSchema({
+      groupIds,
       tx,
       useReadReplica,
-      forcePrimary: useReadReplica === false
+      readSchema: GroupMemberDisplayReadSchema
     });
-    const groupOids = this.validUniqueOids(groupIds);
-    if (groupOids.length === 0) {
-      return [];
-    }
+  }
 
-    if (tmbIds === undefined) {
-      return this.findManyByInChunks({
-        values: groupOids,
-        buildFilter: (groupIdFilter) => ({ groupId: groupIdFilter }),
-        projection: GROUP_MEMBER_PROJECTION,
-        readOpts
-      });
-    }
-
-    const tmbOids = this.validUniqueOids(tmbIds);
-    if (tmbOids.length === 0) {
-      return [];
-    }
-
-    const parsedRows: GroupMemberDTO[] = [];
-    for (const groupChunk of this.chunkBatch(groupOids)) {
-      const groupIdFilter = buildEqOrInFilter(groupChunk);
-      const chunkRows = await this.findManyByInChunks({
-        values: tmbOids,
-        buildFilter: (tmbIdFilter) => ({
-          groupId: groupIdFilter,
-          tmbId: tmbIdFilter
-        }),
-        projection: GROUP_MEMBER_PROJECTION,
-        readOpts
-      });
-      for (const row of chunkRows) {
-        parsedRows.push(row);
-      }
-    }
-    return parsedRows;
+  async listDisplayByGroupId({
+    groupId,
+    tx,
+    useReadReplica
+  }: { groupId: string } & DbReadOptions): Promise<GroupMemberDisplayDTO[]> {
+    return this.listDisplayByGroupIds({
+      groupIds: [groupId],
+      tx,
+      useReadReplica
+    });
   }
 
   async create({
@@ -191,6 +261,24 @@ export class MongoGroupMemberRepository
     const normalizedGroupId = EntityIdStringSchema.parse(groupId);
     const parsedMembers = members.map((item) => ReplaceGroupMemberItemWriteSchema.parse(item));
     const groupOid = this.oid(normalizedGroupId);
+
+    // 滚动升级期间若群组内存在旧实例不识别的跨版本角色，禁止全量删库重建，避免静默删除未识别角色的成员关系。
+    const unsupportedRoleRow = await this.model
+      .findOne(
+        {
+          groupId: groupOid,
+          role: { $nin: [...GROUP_MEMBER_ROLE_VALUES, null] }
+        },
+        { _id: 1 },
+        txOpts
+      )
+      .lean();
+    if (unsupportedRoleRow) {
+      throw new DbError({
+        code: 'DB_OPERATION_FAILED',
+        message: 'Group contains unsupported member role; full member replacement is blocked'
+      });
+    }
 
     await this.deleteManyCount({ groupId: groupOid }, txOpts);
     if (parsedMembers.length === 0) {
