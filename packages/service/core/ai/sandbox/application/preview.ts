@@ -68,13 +68,12 @@ export class SandboxPreviewSessionInvalidError extends Error {
   override name = 'SandboxPreviewSessionInvalidError';
 }
 
-/** 跨 chunk 识别无效或已过期预览会话错误；Redis 等基础设施异常返回 false。 */
+/** 跨 chunk 识别无效或已过期预览会话错误；非 Error 对象及 Redis 等基础设施异常返回 false。 */
 export const isSandboxPreviewSessionInvalidError = (
   error: unknown
 ): error is SandboxPreviewSessionInvalidError =>
   error instanceof SandboxPreviewSessionInvalidError ||
-  (typeof error === 'object' &&
-    error !== null &&
+  (error instanceof Error &&
     sandboxPreviewSessionInvalidErrorBrand in error &&
     error[sandboxPreviewSessionInvalidErrorBrand] === true);
 

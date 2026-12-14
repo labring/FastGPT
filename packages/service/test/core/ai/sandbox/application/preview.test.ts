@@ -145,6 +145,8 @@ describe('sandbox preview application', () => {
       [Symbol.for('fastgpt.SandboxPreviewSessionInvalidError')]: true
     });
     expect(isSandboxPreviewSessionInvalidError(crossChunkErr)).toBe(true);
+    // 仅展开保留 Symbol 标记但丢失 Error 原型与 message 的普通对象不得通过守卫
+    expect(isSandboxPreviewSessionInvalidError({ ...expiredErr })).toBe(false);
 
     const outageErr = await resolveSandboxPreviewSession(sessionId).catch((err) => err);
     expect(outageErr).not.toBeInstanceOf(SandboxPreviewSessionInvalidError);

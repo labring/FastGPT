@@ -53,10 +53,12 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', async (importOri
   resolveSandboxPreviewSession: mocks.resolveSandboxPreviewSession
 }));
 
+import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SandboxVerifyTicketResponse } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import { SandboxPreviewSessionInvalidError } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import apiHandler from '@/pages/api/core/ai/sandbox/verifyTicket';
 
@@ -242,75 +244,42 @@ describe('sandbox verifyTicket API', () => {
     const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
     getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
 
-    const createMockRes = () => {
-      const headers = new Map<string, unknown>();
-      return {
-        statusCode: 200,
-        headersSent: false,
-        writableEnded: false,
-        destroyed: false,
-        body: undefined as unknown,
-        setHeader(name: string, value: unknown) {
-          headers.set(name.toLowerCase(), value);
-        },
-        getHeader(name: string) {
-          return headers.get(name.toLowerCase());
-        },
-        once: vi.fn(),
-        status(code: number) {
-          this.statusCode = code;
-          return this;
-        },
-        json(payload: unknown) {
-          this.headersSent = true;
-          this.writableEnded = true;
-          this.body = payload;
-        },
-        destroy: vi.fn()
-      };
-    };
+    const createVerifyTicketContext = () =>
+      createNextHttpContext({
+        method: 'GET',
+        url: '/api/core/ai/sandbox/verifyTicket',
+        headers: { 'x-sandbox-preview-session': previewSessionId }
+      });
 
     try {
       const { apiI18n } = await import('@/service/middleware/i18n');
-      const wrapped = createApiEntry({ requestI18n: apiI18n })(handler as any);
+      const wrapped = createApiEntry<NextApiRequest, NextApiResponse>({ requestI18n: apiI18n })(
+        apiHandler
+      );
 
       mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(
         new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session')
       );
-      const expiredRes = createMockRes();
-      await wrapped(
-        {
-          method: 'GET',
-          url: '/api/core/ai/sandbox/verifyTicket',
-          query: {},
-          headers: { 'x-sandbox-preview-session': previewSessionId }
-        } as any,
-        expiredRes as any
-      );
-      expect(expiredRes.statusCode).toBe(401);
-      expect(expiredRes.getHeader('x-preview-error-url')).toBe(
+      const expiredCtx = createVerifyTicketContext();
+      await wrapped(expiredCtx.req, expiredCtx.res);
+      expect(expiredCtx.res.statusCode).toBe(401);
+      expect(expiredCtx.res.getHeader('x-preview-error-url')).toBe(
         'https://app.example.com/error/link'
       );
-      expect(expiredRes.body).toMatchObject({
-        code: 401,
-        message: 'Invalid or expired sandbox preview session'
-      });
+      expect(expiredCtx.res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 401,
+          message: 'Invalid or expired sandbox preview session'
+        })
+      );
       expect(mocks.loggerError).not.toHaveBeenCalled();
 
       // Redis 真实异常仍走 500 并记录 System unexpected error
       mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis down'));
-      const outageRes = createMockRes();
-      await wrapped(
-        {
-          method: 'GET',
-          url: '/api/core/ai/sandbox/verifyTicket',
-          query: {},
-          headers: { 'x-sandbox-preview-session': previewSessionId }
-        } as any,
-        outageRes as any
-      );
-      expect(outageRes.statusCode).toBe(500);
-      expect(outageRes.getHeader('x-preview-error-url')).toBeUndefined();
+      const outageCtx = createVerifyTicketContext();
+      await wrapped(outageCtx.req, outageCtx.res);
+      expect(outageCtx.res.statusCode).toBe(500);
+      expect(outageCtx.res.getHeader('x-preview-error-url')).toBeUndefined();
       expect(mocks.loggerError).toHaveBeenCalledWith('System unexpected error', expect.anything());
     } finally {
       getTestInstanceConfig().site.publicUrl = prevPublicUrl;
