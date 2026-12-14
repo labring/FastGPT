@@ -1,20 +1,41 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  encodeExpiresAtMinute,
+  S3AccessLinkErrCode,
+  S3AccessLinkError
+} from '@fastgpt-sdk/storage/access-link';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  uploadChatFile: vi.fn()
+  uploadChatFile: vi.fn(),
+  verifyS3DownloadAccess: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
-  getS3ChatSource: () => mocks
+  getS3ChatSource: () => ({ uploadChatFile: mocks.uploadChatFile })
+}));
+vi.mock('@fastgpt/service/common/s3/accessLink/downloadAlias/service', () => ({
+  verifyS3DownloadAccess: (...args: unknown[]) => mocks.verifyS3DownloadAccess(...args)
 }));
 
 import {
   getCompletionStartHookText,
   normalizeCompletionMessages
 } from '@fastgpt/service/core/chat/completionMessage';
+
+const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
+const createV2SignedUrl = (
+  expiresAt: Date,
+  aliasId = 'q7aJkh7F0FB2FI3C',
+  origin = 'https://cloud.fastgpt.cn'
+) => {
+  const expMinute36 = encodeExpiresAtMinute(expiresAt);
+  return `${origin}/api/system/file/d/v2-${aliasId}-${expMinute36}-6JjpblHZ0hOyMbEq4frV0A.png`;
+};
 
 const normalize = (
   messages: ChatCompletionMessageParam[],
@@ -65,6 +86,7 @@ describe('normalizeCompletionMessages', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().feature.multipleDataToBase64 = false;
+    getTestInstanceConfig().site.publicUrl = 'https://cloud.fastgpt.cn';
     mocks.uploadChatFile.mockResolvedValue({
       key: 'chat/app/507f1f77bcf86cd799439011/user-1/chat-1/image_123456.jpg',
       accessUrl: {
@@ -73,6 +95,10 @@ describe('normalizeCompletionMessages', () => {
         url: 'https://s3.example.com/image.jpg'
       }
     });
+  });
+
+  afterEach(() => {
+    getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
   });
 
   it('uploads base64 images once and rewrites every matching message part', async () => {
@@ -280,5 +306,150 @@ describe('normalizeCompletionMessages', () => {
       )
     ).rejects.toThrow('Image size exceeds limit');
     expect(mocks.uploadChatFile).not.toHaveBeenCalled();
+  });
+
+  it('binds S3 key for same-chat local signed image_url and file_url without reading or uploading files', async () => {
+    const imageUrl = createV2SignedUrl(new Date(Date.now() + 30 * 60 * 1000), 'sameImgAlias0001');
+    const fileUrl = createV2SignedUrl(new Date(Date.now() + 30 * 60 * 1000), 'sameDocAlias0002');
+    const sameImageKey = 'chat/app/507f1f77bcf86cd799439011/user-1/chat-1/photo.png';
+    const sameFileKey = 'chat/app/507f1f77bcf86cd799439011/user-1/chat-1/spec.pdf';
+
+    mocks.verifyS3DownloadAccess.mockImplementation(async (alias: string) => ({
+      bucketName: S3Buckets.private,
+      objectKey: alias.includes('sameImgAlias0001') ? sameImageKey : sameFileKey,
+      filename: alias.includes('sameImgAlias0001') ? 'photo.png' : 'spec.pdf',
+      responseContentType: alias.includes('sameImgAlias0001') ? 'image/png' : 'application/pdf',
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000)
+    }));
+
+    const result = await normalize([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'check files' },
+          { type: 'image_url', image_url: { url: imageUrl } },
+          { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
+          { type: 'file_url', name: 'spec.pdf', url: fileUrl }
+        ]
+      }
+    ]);
+
+    expect(result).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'check files' },
+          { type: 'image_url', key: sameImageKey, image_url: { url: imageUrl } },
+          { type: 'image_url', key: sameImageKey, image_url: { url: imageUrl, detail: 'high' } },
+          { type: 'file_url', key: sameFileKey, name: 'spec.pdf', url: fileUrl }
+        ]
+      }
+    ]);
+    // 相同签名别名去重，仅验签 2 次且不触发任何上传
+    expect(mocks.verifyS3DownloadAccess).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadChatFile).not.toHaveBeenCalled();
+  });
+
+  it('skips key binding for cross-chat, expired, revoked, missing, and external URLs without mutating content', async () => {
+    const crossChatUrl = createV2SignedUrl(
+      new Date(Date.now() + 30 * 60 * 1000),
+      'foreignAlias0001'
+    );
+    const expiredUrl = createV2SignedUrl(new Date(Date.now() - 10 * 60 * 1000), 'expiredAlias0002');
+    const revokedUrl = createV2SignedUrl(new Date(Date.now() + 30 * 60 * 1000), 'revokedAlias0003');
+    const missingUrl = createV2SignedUrl(new Date(Date.now() + 30 * 60 * 1000), 'missingAlias0004');
+    const externalUrl = 'https://example.com/public-photo.png';
+
+    mocks.verifyS3DownloadAccess.mockImplementation(async (alias: string) => {
+      if (alias.includes('revokedAlias0003')) {
+        throw new S3AccessLinkError(S3AccessLinkErrCode.downloadAliasRevoked);
+      }
+      if (alias.includes('missingAlias0004')) {
+        throw CommonErrEnum.fileNotFound;
+      }
+      return {
+        bucketName: S3Buckets.private,
+        objectKey: 'chat/app/507f1f77bcf86cd799439011/user-2/other-chat/photo.png',
+        filename: 'photo.png',
+        responseContentType: 'image/png',
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000)
+      };
+    });
+
+    const input: ChatCompletionMessageParam[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: crossChatUrl } },
+          { type: 'image_url', image_url: { url: expiredUrl } },
+          { type: 'image_url', image_url: { url: revokedUrl } },
+          { type: 'image_url', image_url: { url: missingUrl } },
+          { type: 'image_url', image_url: { url: externalUrl } }
+        ]
+      }
+    ];
+
+    const result = await normalize(input);
+
+    expect(result).toEqual(input);
+    // 已过期与外链不查库，仅对跨会话/吊销/缺失 3 个未过期本地短链验签
+    expect(mocks.verifyS3DownloadAccess).toHaveBeenCalledTimes(3);
+    expect(mocks.uploadChatFile).not.toHaveBeenCalled();
+  });
+
+  it('bounds concurrent alias verifications and fails fast on infrastructure error', async () => {
+    const urls = Array.from({ length: 10 }, (_, idx) =>
+      createV2SignedUrl(
+        new Date(Date.now() + 30 * 60 * 1000),
+        `alias${String(idx).padStart(11, '0')}`
+      )
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    mocks.verifyS3DownloadAccess.mockImplementation(async (alias: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return {
+        bucketName: S3Buckets.private,
+        objectKey: `chat/app/507f1f77bcf86cd799439011/user-1/chat-1/${alias}.png`,
+        filename: `${alias}.png`,
+        responseContentType: 'image/png',
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000)
+      };
+    });
+
+    const result = await normalize([
+      {
+        role: 'user',
+        content: urls.map((url) => ({ type: 'image_url', image_url: { url } }))
+      }
+    ]);
+
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(mocks.verifyS3DownloadAccess).toHaveBeenCalledTimes(10);
+    expect(result[0].role === 'user' && Array.isArray(result[0].content)).toBe(true);
+
+    // 基础设施异常触发 batchRun fail-fast 并向上抛出
+    mocks.verifyS3DownloadAccess.mockReset();
+    let started = 0;
+    const infraError = new Error('Mongo down');
+    mocks.verifyS3DownloadAccess.mockImplementation(async () => {
+      started += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      throw infraError;
+    });
+
+    await expect(
+      normalize([
+        {
+          role: 'user',
+          content: urls.map((url) => ({ type: 'image_url', image_url: { url } }))
+        }
+      ])
+    ).rejects.toBe(infraError);
+    expect(started).toBeLessThan(urls.length);
   });
 });
