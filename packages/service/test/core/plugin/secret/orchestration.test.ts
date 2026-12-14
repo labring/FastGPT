@@ -5,6 +5,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   decryptSystemToolSecrets,
   encryptSystemToolSecrets
@@ -23,7 +24,8 @@ const mocks = vi.hoisted(() => ({
   replaceResource: vi.fn(),
   deleteByResource: vi.fn(),
   runInTransaction: vi.fn(),
-  assertTeamPluginSourceAccess: vi.fn()
+  assertTeamPluginSourceAccess: vi.fn(),
+  addAuditLog: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -32,6 +34,9 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
       getSystemToolDetail: mocks.getSystemToolDetail
     })
   }
+}));
+vi.mock('@fastgpt/service/support/user/audit/util', () => ({
+  addAuditLog: mocks.addAuditLog
 }));
 vi.mock('@fastgpt/service/support/permission/toolSecret/auth', async () => {
   const actual = await vi.importActual<
@@ -1176,5 +1181,153 @@ describe('PluginToolSecret orchestration', () => {
     });
     expect(mocks.replaceResource).not.toHaveBeenCalled();
     expect(updated.isShared).toBe(false);
+  });
+
+  it('records team audit logs after commit without secret values, skips failures/rollbacks, and deduplicates transaction retries', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const secretId = createEntityId();
+    const secretPlaintext = 'sk-audit-never-leak-123';
+
+    mocks.getSystemToolDetail.mockResolvedValue({
+      secretSchema: {
+        type: 'object',
+        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        required: ['apiKey']
+      }
+    });
+    const repo = createMockPluginToolSecretRepo();
+    const now = new Date();
+    const storedDoc: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Audit Key',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: secretPlaintext },
+        secretKeys: new Set(['apiKey'])
+      }),
+      createTime: now,
+      updateTime: now
+    };
+    repo.create.mockResolvedValue(storedDoc);
+    repo.findById.mockResolvedValue(storedDoc);
+    repo.updateByOwner.mockResolvedValue({ ...storedDoc, name: 'Audit Key v2' });
+    repo.deleteByOwner.mockResolvedValue(true);
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+    const loadTeamMemberMap: LoadTeamMemberMapFn = async () =>
+      new Map([[ownerA, { name: 'Owner A', avatar: '' }]]);
+
+    // 1. 事务重试 2 次最终提交：审计只记录 1 次且不含凭据明文
+    let attempts = 0;
+    mocks.runInTransaction.mockImplementationOnce(async (fn: (tx: unknown) => Promise<unknown>) => {
+      attempts += 1;
+      await fn({});
+      attempts += 1;
+      return fn({});
+    });
+    await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      name: 'Audit Key',
+      collaborators: [{ tmbId: memberB }],
+      secretsVal: { apiKey: secretPlaintext },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(attempts).toBe(2);
+    expect(mocks.addAuditLog).toHaveBeenCalledTimes(1);
+    expect(mocks.addAuditLog).toHaveBeenLastCalledWith({
+      tmbId: ownerA,
+      teamId,
+      event: AuditEventEnum.CREATE_TOOL_SECRET,
+      params: {
+        secretId,
+        secretName: 'Audit Key',
+        pluginId: 'dalle3',
+        source: 'system',
+        sharedCount: 1
+      }
+    });
+    expect(JSON.stringify(mocks.addAuditLog.mock.calls)).not.toContain(secretPlaintext);
+
+    // 2. 更新（轮换密钥 + 撤销分享）记录 UPDATE_TOOL_SECRET
+    mocks.addAuditLog.mockClear();
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      name: 'Audit Key v2',
+      collaborators: [],
+      secretsVal: { apiKey: 'sk-rotated-never-leak' },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.addAuditLog).toHaveBeenCalledTimes(1);
+    expect(mocks.addAuditLog).toHaveBeenLastCalledWith({
+      tmbId: ownerA,
+      teamId,
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      params: {
+        secretId,
+        secretName: 'Audit Key v2',
+        pluginId: 'dalle3',
+        source: 'system',
+        rotatedSecret: true,
+        collaboratorsUpdated: true,
+        sharedCount: 0
+      }
+    });
+    expect(JSON.stringify(mocks.addAuditLog.mock.calls)).not.toContain('sk-rotated-never-leak');
+
+    // 3. 删除记录 DELETE_TOOL_SECRET
+    mocks.addAuditLog.mockClear();
+    await deletePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+    expect(mocks.addAuditLog).toHaveBeenCalledTimes(1);
+    expect(mocks.addAuditLog).toHaveBeenLastCalledWith({
+      tmbId: ownerA,
+      teamId,
+      event: AuditEventEnum.DELETE_TOOL_SECRET,
+      params: {
+        secretId,
+        secretName: 'Audit Key',
+        pluginId: 'dalle3',
+        source: 'system'
+      }
+    });
+
+    // 4. 拒绝（非创建者删除）与事务回滚（重名冲突）均不记录成功审计事件
+    mocks.addAuditLog.mockClear();
+    await expect(
+      deletePluginToolSecret({
+        teamId,
+        tmbId: memberB,
+        id: secretId,
+        secretService
+      })
+    ).rejects.toThrow(/No permission/i);
+    repo.create.mockRejectedValueOnce(new DbUniqueConflictError('duplicate'));
+    await expect(
+      createPluginToolSecret({
+        teamId,
+        tmbId: ownerA,
+        toolId: 'systemTool-dalle3',
+        name: 'Audit Key',
+        collaborators: [],
+        secretsVal: { apiKey: secretPlaintext },
+        secretService,
+        loadTeamMemberMap
+      })
+    ).rejects.toThrow(/already exists/i);
+    expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });
 });

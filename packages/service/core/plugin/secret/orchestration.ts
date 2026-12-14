@@ -31,6 +31,8 @@ import type {
   SelectedPluginToolSecretStatusType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { addAuditLog } from '../../../support/user/audit/util';
 import {
   getClbsInfo,
   getResourceOwnedClbs,
@@ -551,6 +553,20 @@ export const createPluginToolSecret = async ({
     }
   })();
 
+  // 事务提交后、补充展示信息前记录审计，避免事务重试重复写日志且不记录任何凭据值。
+  addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.CREATE_TOOL_SECRET,
+    params: {
+      secretId: created._id,
+      secretName: created.name,
+      pluginId: created.pluginId,
+      source: created.source,
+      sharedCount: dedupedClbs.length
+    }
+  });
+
   const ownerMap = await getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap });
   return toSecretListItem({
     secret: created,
@@ -680,6 +696,21 @@ export const updatePluginToolSecret = async ({
     });
   }
 
+  addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.UPDATE_TOOL_SECRET,
+    params: {
+      secretId: updated._id,
+      secretName: updated.name,
+      pluginId: updated.pluginId,
+      source: updated.source,
+      rotatedSecret: secretsVal !== undefined,
+      collaboratorsUpdated: dedupedClbs !== undefined,
+      ...(dedupedClbs !== undefined ? { sharedCount: dedupedClbs.length } : {})
+    }
+  });
+
   const [ownerMap, currentClbs] = await Promise.all([
     getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap }),
     !proVersion
@@ -747,4 +778,16 @@ export const deletePluginToolSecret = async ({
       displayKey: i18nT('app:tool_secret_error_no_delete_permission')
     });
   }
+
+  addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.DELETE_TOOL_SECRET,
+    params: {
+      secretId: existing._id,
+      secretName: existing.name,
+      pluginId: existing.pluginId,
+      source: existing.source
+    }
+  });
 };

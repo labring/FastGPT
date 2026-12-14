@@ -1049,6 +1049,15 @@ export const formatAuditSummary = ({
       return targetLines.join('\n');
     }
 
+    case AuditEventEnum.CREATE_TOOL_SECRET:
+    case AuditEventEnum.UPDATE_TOOL_SECRET:
+    case AuditEventEnum.DELETE_TOOL_SECRET: {
+      const secretName = typeof metadata?.secretName === 'string' ? metadata.secretName : '';
+      const pluginId = typeof metadata?.pluginId === 'string' ? metadata.pluginId : '';
+      const parts = [secretName, pluginId].filter(Boolean);
+      return parts.length > 0 ? parts.join(' · ') : '-';
+    }
+
     default:
       return (
         formatSharedModelAuditSummary({
