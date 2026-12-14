@@ -32,8 +32,8 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
-  resolveSandboxPreviewSession,
-  SandboxPreviewSessionInvalidError
+  isSandboxPreviewSessionInvalidError,
+  resolveSandboxPreviewSession
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
 
 const SANDBOX_PREVIEW_SESSION_HEADER = 'x-sandbox-preview-session';
@@ -83,12 +83,16 @@ async function handler(
           forceRefresh
         };
       } catch (error) {
-        // 仅在确认 preview session 无效/过期时附带错误页跳转头，避免将 Redis/沙盒故障误报为链接过期。
-        if (error instanceof SandboxPreviewSessionInvalidError && res) {
-          const errorUrl = getLinkErrorPageUrl(true);
-          if (errorUrl) {
-            res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+        // 仅在确认 preview session 无效/过期时附带错误页跳转头并映射为 401，
+        // 避免将正常过期打成 500 System unexpected error；Redis/沙盒故障继续按 500 告警。
+        if (isSandboxPreviewSessionInvalidError(error)) {
+          if (res) {
+            const errorUrl = getLinkErrorPageUrl(true);
+            if (errorUrl) {
+              res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+            }
           }
+          throw new ApiHttpError(401, error.message);
         }
         throw error;
       }
