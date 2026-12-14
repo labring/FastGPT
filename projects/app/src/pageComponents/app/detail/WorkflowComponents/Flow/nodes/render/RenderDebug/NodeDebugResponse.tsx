@@ -10,7 +10,10 @@ import {
   FormInputComponent,
   SelectOptionsComponent
 } from '@/components/core/chat/components/Interactive/InteractiveComponents';
-import { type UserInputInteractive } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  InteractiveBasicType,
+  UserInputInteractive
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
   type ChatItemMiniType,
   type UserChatItemValueItemType
@@ -29,7 +32,7 @@ const RenderUserFormInteractive = function RenderFormInput({
   interactive,
   onNext
 }: {
-  interactive: UserInputInteractive;
+  interactive: UserInputInteractive & Partial<Pick<InteractiveBasicType, 'interactiveId'>>;
   onNext: (val: string) => void;
 }) {
   const { t } = useTranslation();
@@ -44,6 +47,7 @@ const RenderUserFormInteractive = function RenderFormInput({
   return (
     <Box className="nodrag" px={4} py={4} bg="white" borderRadius="md">
       <FormInputComponent
+        key={interactive.interactiveId}
         defaultValues={defaultValues}
         interactiveParams={interactive.params}
         SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (

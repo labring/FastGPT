@@ -1,7 +1,10 @@
 import { Button, Flex } from '@chakra-ui/react';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { UserInputInteractive } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  InteractiveBasicType,
+  UserInputInteractive
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useMemo } from 'react';
 import { resolveFormInputFileValues } from '../FormInputResult';
@@ -44,8 +47,11 @@ const getInputFormValueFromResponseData = ({
   return (formInputResult as Record<string, unknown>)[inputKey];
 };
 
+type RenderUserFormInteractiveCard = UserInputInteractive &
+  Partial<Pick<InteractiveBasicType, 'interactiveId' | 'entryNodeIds'>>;
+
 type RenderUserFormInteractiveProps = {
-  interactive: UserInputInteractive;
+  interactive: RenderUserFormInteractiveCard;
   responseData?: ChatHistoryItemResType[];
   isLastChild: boolean;
 };
@@ -109,6 +115,7 @@ const RenderStandardUserFormInteractive = ({
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
         <FormInputComponent
+          key={interactive.interactiveId}
           interactiveParams={{
             ...interactive.params,
             // 如果不是最后一条消息，此时不能再提交了。

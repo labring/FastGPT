@@ -1,6 +1,6 @@
 import React from 'react';
 import { Box, Flex, FormControl, FormErrorMessage } from '@chakra-ui/react';
-import { Controller, useForm, type UseFormHandleSubmit } from 'react-hook-form';
+import { Controller, useForm, type FieldErrors, type UseFormHandleSubmit } from 'react-hook-form';
 import Markdown from '@/components/Markdown';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
@@ -78,9 +78,11 @@ export const SelectOptionsComponent = React.memo(function SelectOptionsComponent
   );
 });
 
+const EMPTY_DEFAULT_VALUES: Record<string, any> = {};
+
 export const FormInputComponent = React.memo(function FormInputComponent({
   interactiveParams: { description, inputForm, submitted },
-  defaultValues = {},
+  defaultValues = EMPTY_DEFAULT_VALUES,
   SubmitButton
 }: {
   interactiveParams: UserInputInteractive['params'];
@@ -93,8 +95,36 @@ export const FormInputComponent = React.memo(function FormInputComponent({
 }) {
   const { t } = useTranslation();
 
+  // react-hook-form 会对非 /^\w*$/ 的字段名做路径解析（剥离 " ' | ] 并按 . [ , 拆分），
+  // 内部按索引与业务键码点编码为纯 \w 唯一键，既规避路径解析也避免同实例换字段时异名字段共用键名。
+  const fieldEntries = React.useMemo(
+    () =>
+      inputForm.map((input, index) => {
+        const encodedKey = Array.from(
+          input.key,
+          (char) => char.codePointAt(0)?.toString(16) ?? '0'
+        ).join('_');
+        return {
+          input,
+          fieldName: `field_${index}_${encodedKey}`
+        };
+      }),
+    [inputForm]
+  );
+
+  const mappedDefaultValues = React.useMemo(
+    () =>
+      Object.fromEntries(
+        fieldEntries.map(({ input, fieldName }) => [
+          fieldName,
+          Object.hasOwn(defaultValues, input.key) ? defaultValues[input.key] : undefined
+        ])
+      ),
+    [fieldEntries, defaultValues]
+  );
+
   const { handleSubmit, control, watch, reset } = useForm({
-    defaultValues
+    defaultValues: mappedDefaultValues
   });
 
   const runtimeFileUploading = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploading);
@@ -103,22 +133,22 @@ export const FormInputComponent = React.memo(function FormInputComponent({
   const [fileErrorKeys, setFileErrorKeys] = React.useState<Set<string>>(() => new Set());
 
   React.useEffect(() => {
-    reset(defaultValues);
-  }, [defaultValues, reset]);
+    reset(mappedDefaultValues);
+  }, [mappedDefaultValues, reset]);
 
   const isFileUploading = React.useMemo(() => {
     if (runtimeFileUploading) return true;
 
-    return inputForm.some((input) => {
+    return fieldEntries.some(({ input, fieldName }) => {
       if (input.type === 'fileSelect') {
-        const files = formValues[input.key];
+        const files = formValues[fieldName];
         if (Array.isArray(files)) {
           return files.some(isPendingFileValue);
         }
       }
       return false;
     });
-  }, [inputForm, formValues, runtimeFileUploading]);
+  }, [fieldEntries, formValues, runtimeFileUploading]);
 
   const updateFileError = React.useCallback((key: string, hasError: boolean) => {
     setFileErrorKeys((currentKeys) => {
@@ -134,18 +164,65 @@ export const FormInputComponent = React.memo(function FormInputComponent({
     });
   }, []);
 
+  const wrappedHandleSubmit = React.useCallback<UseFormHandleSubmit<Record<string, any>>>(
+    (onValid, onInvalid) =>
+      handleSubmit(
+        (internalData, event) => {
+          const mappedData = Object.fromEntries(
+            fieldEntries
+              .filter(({ fieldName }) => Object.hasOwn(internalData, fieldName))
+              .map(({ input, fieldName }) => [input.key, internalData[fieldName]])
+          );
+          return onValid(mappedData, event);
+        },
+        onInvalid
+          ? (internalErrors, event) => {
+              const mappedErrors: FieldErrors<Record<string, any>> = Object.fromEntries(
+                fieldEntries
+                  .filter(({ fieldName }) => Object.hasOwn(internalErrors, fieldName))
+                  .map(({ input, fieldName }) => {
+                    const fieldError = internalErrors[fieldName];
+                    if (
+                      fieldError &&
+                      typeof fieldError === 'object' &&
+                      'ref' in fieldError &&
+                      fieldError.ref &&
+                      typeof fieldError.ref === 'object' &&
+                      !('nodeType' in fieldError.ref)
+                    ) {
+                      return [
+                        input.key,
+                        {
+                          ...fieldError,
+                          ref: {
+                            ...fieldError.ref,
+                            name: input.key
+                          }
+                        }
+                      ];
+                    }
+                    return [input.key, fieldError];
+                  })
+              );
+              return onInvalid(mappedErrors, event);
+            }
+          : undefined
+      ),
+    [fieldEntries, handleSubmit]
+  );
+
   return (
     <Box>
       <DescriptionBox description={description} />
       <Flex flexDirection={'column'} gap={3}>
-        {inputForm.map((input) => {
+        {fieldEntries.map(({ input, fieldName }, index) => {
           const inputType = nodeInputTypeToInputType([input.type]);
 
           return (
             <Controller
-              key={input.key}
+              key={`${index}-${input.key}`}
               control={control}
-              name={input.key}
+              name={fieldName}
               rules={{
                 required: input.required,
                 validate: (value) => {
@@ -209,7 +286,7 @@ export const FormInputComponent = React.memo(function FormInputComponent({
       {!submitted && (
         <Flex justifyContent={'flex-end'} mt={4}>
           <SubmitButton
-            onSubmit={handleSubmit}
+            onSubmit={wrappedHandleSubmit}
             isFileUploading={isFileUploading}
             hasFileError={fileErrorKeys.size > 0}
           />
