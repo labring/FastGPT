@@ -498,6 +498,21 @@ const DataCard = () => {
                       )}
                     </Flex>
 
+                    {/* 原始文件页码（IPD 1154869）：无值不渲染 */}
+                    {item.pageStart != null && item.pageEnd != null && (
+                      <Box ml={3} color={'myGray.500'} fontSize={'xs'} fontWeight={500}>
+                        {item.pageStart === item.pageEnd
+                          ? t('dataset:chunk_page', {
+                              pageStart: item.pageStart,
+                              pageEnd: item.pageEnd
+                            })
+                          : t('dataset:chunk_page_range', {
+                              pageStart: item.pageStart,
+                              pageEnd: item.pageEnd
+                            })}
+                      </Box>
+                    )}
+
                     {canWrite && canModify && (
                       <PopoverConfirm
                         Trigger={

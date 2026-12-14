@@ -48,6 +48,27 @@ describe('chunkByIultmzh', () => {
     );
   });
 
+  it('keeps both char and line units in metadata when the service returns them', async () => {
+    mockPost.mockResolvedValue({
+      data: {
+        chunks: [
+          { index: 0, text: 'chunk one', start_line: 1, end_line: 3, start_char: 0, end_char: 120 },
+          { index: 1, text: 'chunk two', start_line: 4, end_line: 6 }
+        ],
+        count: 2
+      }
+    });
+
+    const result = await chunkByIultmzh({ text: 'content', chunkSize, timeoutMs, url });
+    expect(result[0].metadata).toEqual({
+      startChar: 0,
+      endChar: 120,
+      startLine: 1,
+      endLine: 3
+    });
+    expect(result[1].metadata).toEqual({ startLine: 4, endLine: 6 });
+  });
+
   it('rejects with externalChunkNotConfigured when no url is configured', async () => {
     await expect(chunkByIultmzh({ text: 'content', chunkSize, timeoutMs })).rejects.toBe(
       DatasetErrEnum.externalChunkNotConfigured

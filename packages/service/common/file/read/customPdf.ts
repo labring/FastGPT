@@ -7,8 +7,14 @@ import { appendIultmzhFileParseFields } from '../../../thirdProvider/sangfor/par
 
 export const CustomPdfParseResponseSchema = z.object({
   pages: z.number().int().nonnegative(),
-  markdown: z.string()
+  markdown: z.string(),
+  /** 每页在 markdown 中的起始位置（行号 1-based 或字符偏移 0-based）；缺省时不产出页码。
+   *  这里只做 number 级校验，元素合法性（整数、严格递增、首元素 0/1）交给 normalizePageBoundaries 整体判定：
+   *  不能让一个非法元素触发 ZodError 把整次解析打挂。 */
+  page_boundaries: z.array(z.number()).nullish()
 });
+
+export { normalizePageBoundaries } from '../../../core/dataset/pageRange';
 
 export type CustomPdfParseResponse = z.infer<typeof CustomPdfParseResponseSchema>;
 

@@ -322,7 +322,8 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
   imageId: true,
   indexStatus: true,
   indexError: true,
-  indexErrorMsg: true
+  indexErrorMsg: true,
+  metadata: true
 }).transform((row) => ({
   _id: row._id,
   datasetId: row.datasetId,
@@ -335,7 +336,8 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
     imageId: row.imageId,
     indexStatus: row.indexStatus,
     indexError: row.indexError,
-    indexErrorMsg: row.indexErrorMsg
+    indexErrorMsg: row.indexErrorMsg,
+    metadata: row.metadata
   })
 }));
 export type DatasetDataListItemDTO = z.infer<typeof DatasetDataListItemReadSchema>;

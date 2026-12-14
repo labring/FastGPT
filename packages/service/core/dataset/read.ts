@@ -292,6 +292,8 @@ export const readDatasetSourceRawText = async ({
   title?: string;
   rawText: string;
   importedTable?: DatasetImportTable;
+  /** 每页在 rawText 中的起始行号（1-based）；仅本次解析可用，缓存命中/无页信息时为 undefined */
+  pageBoundaries?: number[];
 }> => {
   if (type === DatasetSourceReadTypeEnum.fileLocal) {
     if (!datasetId || !isS3ObjectKey(sourceId, 'dataset')) {
@@ -329,7 +331,7 @@ export const readDatasetSourceRawText = async ({
         rawText
       };
     }
-    const { filename, rawText } = await datasetSource.getDatasetFileRawText({
+    const { filename, rawText, pageBoundaries } = await datasetSource.getDatasetFileRawText({
       teamId,
       tmbId,
       fileId: sourceId,
@@ -342,7 +344,8 @@ export const readDatasetSourceRawText = async ({
 
     return {
       title: filename,
-      rawText
+      rawText,
+      pageBoundaries
     };
   } else if (type === DatasetSourceReadTypeEnum.link) {
     const result = await urlsFetch({

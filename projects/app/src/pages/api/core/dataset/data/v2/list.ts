@@ -22,6 +22,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { createS3DownloadAccessUrl } from '@fastgpt/service/common/s3/accessLink';
 import {
+  getCollectionPageBoundaries,
+  getDataPageLines,
+  resolvePageRange
+} from '@fastgpt/service/core/dataset/pageRange';
+import {
   createDatasetFileS3KeyFilter,
   isAuthorizedDatasetFileS3Key
 } from '@fastgpt/service/common/s3/sources/dataset/key';
@@ -130,9 +135,21 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
     })
   );
 
+  // IPD 1154869：按 collection.metadata.pageBoundaries 给每个分块补原始文件页码
+  const pageBoundaries = getCollectionPageBoundaries(collection.metadata);
+  const listWithPages = pageBoundaries
+    ? formatList.map((item) => {
+        const range = resolvePageRange({
+          pageBoundaries,
+          ...getDataPageLines(item.metadata)
+        });
+        return { ...item, pageStart: range?.pageStart ?? null, pageEnd: range?.pageEnd ?? null };
+      })
+    : formatList;
+
   return GetDatasetDataListResponseSchema.parse({
     total,
-    list: formatList
+    list: listWithPages
   });
 }
 

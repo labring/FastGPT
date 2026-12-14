@@ -174,7 +174,8 @@ const DATASET_DATA_LIST_ITEM_PROJECTION = {
   imageId: 1,
   indexStatus: 1,
   indexError: 1,
-  indexErrorMsg: 1
+  indexErrorMsg: 1,
+  metadata: 1
 } as const;
 
 const DATASET_DATA_SYNONYM_SNAPSHOT_PROJECTION = {

@@ -3876,6 +3876,8 @@ export class MongoDatasetCollectionRepository
       rawTextLength?: number;
       hashRawText?: string;
       updateTime?: Date;
+      'metadata.pageBoundaries'?: number[] | null;
+      'metadata.pagingStatus'?: string;
     }
   ): Record<string, unknown> {
     const setFields: Record<string, unknown> = {};
@@ -3892,6 +3894,14 @@ export class MongoDatasetCollectionRepository
       }
       if (update.updateTime !== undefined) {
         setFields.updateTime = PersistedDateSchema.parse(update.updateTime);
+      }
+      if (update['metadata.pageBoundaries'] === null) {
+        // null = 显式清掉旧页码边界（重新解析未产出边界时），见 datasetParse collectionUpdate
+      } else if (update['metadata.pageBoundaries'] !== undefined) {
+        setFields['metadata.pageBoundaries'] = update['metadata.pageBoundaries'];
+      }
+      if (update['metadata.pagingStatus'] !== undefined) {
+        setFields['metadata.pagingStatus'] = update['metadata.pagingStatus'];
       }
     }
     return setFields;
@@ -3916,6 +3926,8 @@ export class MongoDatasetCollectionRepository
       rawTextLength?: number;
       hashRawText?: string;
       updateTime?: Date;
+      'metadata.pageBoundaries'?: number[] | null;
+      'metadata.pagingStatus'?: string;
     };
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -4160,6 +4172,8 @@ export class MongoDatasetCollectionRepository
       rawTextLength?: number;
       hashRawText?: string;
       updateTime?: Date;
+      'metadata.pageBoundaries'?: number[] | null;
+      'metadata.pagingStatus'?: string;
     };
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -4184,7 +4198,13 @@ export class MongoDatasetCollectionRepository
       },
       {
         ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
-        $unset: { 'training.parse': '', parseIncomplete: '' }
+        $unset: {
+          'training.parse': '',
+          parseIncomplete: '',
+          ...(update?.['metadata.pageBoundaries'] === null
+            ? { 'metadata.pageBoundaries': '' }
+            : {})
+        }
       },
       txOpts
     );

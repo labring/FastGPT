@@ -166,11 +166,11 @@ export const prepareDatasetCollectionParse = async ({
     collection.trainingType === DatasetCollectionDataProcessModeEnum.backup ||
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
-  // 1. Parse rawtext（同步/爬虫已将预拉取正文存入临时 S3 时直接读取，避免二次抓取远端源站）
   const sourceResult = await (async (): Promise<{
     title?: string;
     rawText: string;
     importedTable?: Awaited<ReturnType<typeof readDatasetSourceRawText>>['importedTable'];
+    pageBoundaries?: number[];
   } | null> => {
     if (rawTextS3Key) {
       const cachedRawText = await getS3DatasetSource().getDatasetRawTextObject({
@@ -260,6 +260,13 @@ export const prepareDatasetCollectionParse = async ({
       paragraphUsage: undefined
     };
   }
+  if (!sourceResult) return null;
+  const {
+    title,
+    rawText,
+    importedTable,
+    pageBoundaries: rawPageBoundaries
+  } = sourceResult;
 
   // 3. LLM Pargraph
   const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
@@ -326,6 +333,17 @@ export const prepareDatasetCollectionParse = async ({
     insertLen: estimatedNewLen - existingCollectionVectorCount
   });
 
+  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界
+  const textRewritten = totalInputTokens > 0 || resultText !== rawText;
+  const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
+  // 'done'：边界可用；'stale'：解析侧有边界但文本被改写后行区间失效；'skipped'：解析未产出边界。
+  // 消费方只判非 'done'，取值名不进对外契约。
+  const pagingStatus: 'done' | 'stale' | 'skipped' = pageBoundaries
+    ? 'done'
+    : rawPageBoundaries
+      ? 'stale'
+      : 'skipped';
+
   const trainingData = chunks.map((item, index) => ({
     ...item,
     indexes: item.indexes?.map((text) => ({
@@ -341,7 +359,12 @@ export const prepareDatasetCollectionParse = async ({
       rawTextLength: importedTable?.rawTextLength ?? resultText.length,
       // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
       ...(importedTable ? {} : { hashRawText: hashStr(rawText) }),
-      ...(clearBeforePromote ? { updateTime: new Date() } : {})
+      ...(clearBeforePromote ? { updateTime: new Date() } : {}),
+      // 重新解析未产出边界时显式清掉旧值，避免旧 pageBoundaries 与新内容（hashRawText 已更新）错位
+      ...(pageBoundaries
+        ? { 'metadata.pageBoundaries': pageBoundaries }
+        : { 'metadata.pageBoundaries': null }),
+      'metadata.pagingStatus': pagingStatus
     },
     trainingMode,
     streamCsvRawText: undefined,
