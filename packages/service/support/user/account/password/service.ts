@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
 import { randomBytes } from 'node:crypto';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
@@ -104,7 +105,7 @@ export const getUsersPasswordPolicyMap = async (
   if (users.length === 0) return result;
 
   const normalizedUsers = users.map((user) => ({
-    id: String(user._id),
+    id: normalizeEntityId(user._id),
     username: user.username
   }));
 

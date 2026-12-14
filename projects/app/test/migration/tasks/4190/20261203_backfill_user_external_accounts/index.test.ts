@@ -10,8 +10,8 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 import type { SystemMigrationContext } from '@/migration/registry';
-import { backfillUserExternalAccounts } from '@/migration/tasks/4180/20261203_backfill_user_external_accounts';
-import { classifyLegacyUsernameForBackfill } from '@/migration/tasks/4180/20261203_backfill_user_external_accounts/service';
+import { backfillUserExternalAccounts } from '@/migration/tasks/4190/20261203_backfill_user_external_accounts';
+import { classifyLegacyUsernameForBackfill } from '@/migration/tasks/4190/20261203_backfill_user_external_accounts/service';
 
 vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
 
