@@ -33,6 +33,7 @@ type EntityIdLike = string | { toString(): string };
 
 type UserIdentityContext = {
   userId?: EntityIdLike;
+  tx?: DbSession;
   session?: ClientSession;
   bindings?: ReadonlyArray<Pick<UserAccountDTO, 'type'>>;
 };
@@ -77,7 +78,11 @@ export const isSsoUserByUsername = async (username: string, options?: UserIdenti
     (options?.userId
       ? await injectRepo(UserAccountRepoToken).listByUserId({
           userId: String(options.userId),
-          tx: bridgeClientSessionToDbSession(options.session, 'main')
+          tx: resolveBridgedDbSession({
+            tx: options.tx,
+            session: options.session,
+            operationName: 'isSsoUserByUsername'
+          })
         })
       : undefined);
   if (bindings && bindings.length > 0) {
@@ -93,7 +98,7 @@ export const isSsoUserByUsername = async (username: string, options?: UserIdenti
  */
 export const getUsersPasswordPolicyMap = async (
   users: ReadonlyArray<{ _id: EntityIdLike; username: string }>,
-  options?: { session?: ClientSession }
+  options?: { tx?: DbSession; session?: ClientSession }
 ): Promise<Map<string, UserPasswordPolicySummary>> => {
   const result = new Map<string, UserPasswordPolicySummary>();
   if (users.length === 0) return result;
@@ -105,7 +110,11 @@ export const getUsersPasswordPolicyMap = async (
 
   const bindings = await injectRepo(UserAccountRepoToken).listByUserIds({
     userIds: normalizedUsers.map((user) => user.id),
-    tx: bridgeClientSessionToDbSession(options?.session, 'main')
+    tx: resolveBridgedDbSession({
+      tx: options?.tx,
+      session: options?.session,
+      operationName: 'getUsersPasswordPolicyMap'
+    })
   });
   const bindingsByUserId = new Map<string, Array<Pick<UserAccountDTO, 'type'>>>();
   for (const binding of bindings) {
@@ -165,7 +174,11 @@ export const resolveUserPasswordAvailability = async (
     (options?.userId
       ? await injectRepo(UserAccountRepoToken).listByUserId({
           userId: String(options.userId),
-          tx: bridgeClientSessionToDbSession(options.session, 'main')
+          tx: resolveBridgedDbSession({
+            tx: options.tx,
+            session: options.session,
+            operationName: 'resolveUserPasswordAvailability'
+          })
         })
       : undefined);
 

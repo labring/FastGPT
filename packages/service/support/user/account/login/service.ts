@@ -38,10 +38,10 @@ export type PasswordLoginUser = Omit<PasswordVerificationUser, 'password'>;
  */
 export const assertPasswordLoginUser = async ({
   user,
-  session
+  tx
 }: {
   user: PasswordLoginUser;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   if (!isUserStatusAllowedForAuth(user.status)) {
     return Promise.reject('Invalid account!');
@@ -50,7 +50,7 @@ export const assertPasswordLoginUser = async ({
   // 复用统一的 SaaS 企业微信判定（绑定表优先，避免把自建 wecom- SSO 用户误判为 SaaS 企微；未迁移存量回退 wecom- 前缀）。
   const bindings = await injectRepo(UserAccountRepoToken).listByUserId({
     userId: String(user._id),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   if (isWecomExternalAccount({ username: user.username, bindings })) {
     return Promise.reject(new UserError('Wecom user can not login with password'));
@@ -100,7 +100,7 @@ export const completePasswordLogin = async ({
   fastgpt_sem?: FastGPTSemType;
   tx: DbSession;
 }) => {
-  await assertPasswordLoginUser({ user, session });
+  await assertPasswordLoginUser({ user, tx });
 
   const userDetail = await getUserDetail({
     tmbId: user.lastLoginTmbId,
