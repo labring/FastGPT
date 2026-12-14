@@ -58,9 +58,24 @@ export class SandboxPreviewSessionLimitError extends Error {
   }
 }
 
+// Next.js/Turbopack 按需拆包可能多次加载模块，使用进程内共享 Symbol 保持错误身份。
+const sandboxPreviewSessionInvalidErrorBrand = Symbol.for(
+  'fastgpt.SandboxPreviewSessionInvalidError'
+);
+
 export class SandboxPreviewSessionInvalidError extends Error {
+  readonly [sandboxPreviewSessionInvalidErrorBrand] = true;
   override name = 'SandboxPreviewSessionInvalidError';
 }
+
+/** 跨 chunk 识别无效或已过期预览会话错误；非 Error 对象及 Redis 等基础设施异常返回 false。 */
+export const isSandboxPreviewSessionInvalidError = (
+  error: unknown
+): error is SandboxPreviewSessionInvalidError =>
+  error instanceof SandboxPreviewSessionInvalidError ||
+  (error instanceof Error &&
+    sandboxPreviewSessionInvalidErrorBrand in error &&
+    error[sandboxPreviewSessionInvalidErrorBrand] === true);
 
 /**
  * 创建短期 Preview session。

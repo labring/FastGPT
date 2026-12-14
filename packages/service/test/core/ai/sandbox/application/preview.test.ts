@@ -18,6 +18,7 @@ import {
   buildSandboxPreviewFileUrl,
   createSandboxPreviewFileUrl,
   createSandboxPreviewSession,
+  isSandboxPreviewSessionInvalidError,
   resolveSandboxPreviewPath,
   resolveSandboxPreviewSession,
   SandboxPreviewSessionInvalidError,
@@ -137,10 +138,19 @@ describe('sandbox preview application', () => {
     await expect(resolveSandboxPreviewSession(sessionId)).resolves.toEqual(sessionContext);
     const expiredErr = await resolveSandboxPreviewSession(sessionId).catch((err) => err);
     expect(expiredErr).toBeInstanceOf(SandboxPreviewSessionInvalidError);
+    expect(isSandboxPreviewSessionInvalidError(expiredErr)).toBe(true);
     expect(expiredErr.message).toBe('Invalid or expired sandbox preview session');
+
+    const crossChunkErr = Object.assign(new Error('Invalid or expired sandbox preview session'), {
+      [Symbol.for('fastgpt.SandboxPreviewSessionInvalidError')]: true
+    });
+    expect(isSandboxPreviewSessionInvalidError(crossChunkErr)).toBe(true);
+    // 仅展开保留 Symbol 标记但丢失 Error 原型与 message 的普通对象不得通过守卫
+    expect(isSandboxPreviewSessionInvalidError({ ...expiredErr })).toBe(false);
 
     const outageErr = await resolveSandboxPreviewSession(sessionId).catch((err) => err);
     expect(outageErr).not.toBeInstanceOf(SandboxPreviewSessionInvalidError);
+    expect(isSandboxPreviewSessionInvalidError(outageErr)).toBe(false);
     expect(outageErr.message).toBe('redis down');
   });
 

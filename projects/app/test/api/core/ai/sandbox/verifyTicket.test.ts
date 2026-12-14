@@ -10,9 +10,26 @@ const mocks = vi.hoisted(() => ({
   exec: vi.fn(),
   getEndpoint: vi.fn(),
   getSandboxClient: vi.fn(),
+  loggerError: vi.fn(),
   readFiles: vi.fn(),
   resolveSandboxPreviewSession: vi.fn()
 }));
+
+vi.unmock('@fastgpt/service/common/http/entry');
+vi.unmock('@fastgpt/service/common/response');
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => ({
+      log: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: mocks.loggerError
+    })
+  };
+});
 
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: vi.fn((handler) => handler)
@@ -36,8 +53,12 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', async (importOri
   resolveSandboxPreviewSession: mocks.resolveSandboxPreviewSession
 }));
 
+import type { NextApiRequest, NextApiResponse } from 'next';
+import type { SandboxVerifyTicketResponse } from '@fastgpt/global/openapi/core/ai/sandbox/api';
+import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import { SandboxPreviewSessionInvalidError } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import apiHandler from '@/pages/api/core/ai/sandbox/verifyTicket';
 
@@ -45,7 +66,16 @@ import apiHandler from '@/pages/api/core/ai/sandbox/verifyTicket';
 const handler = apiHandler as (
   req: Parameters<typeof apiHandler>[0],
   res?: { setHeader: (name: string, value: string) => void }
-) => ReturnType<typeof apiHandler>;
+) => Promise<SandboxVerifyTicketResponse>;
+
+const getRejectedError = async (promise: Promise<unknown>): Promise<unknown> => {
+  try {
+    await promise;
+    throw new Error('Expected promise to reject');
+  } catch (error: unknown) {
+    return error;
+  }
+};
 
 const secret = 'preview-secret-1234567890-1234567890';
 
@@ -159,7 +189,7 @@ describe('sandbox verifyTicket API', () => {
     expect(mocks.getEndpoint).toHaveBeenCalledWith(1319);
   });
 
-  it('attaches ASCII-serialized x-preview-error-url only when preview session is invalid/expired', async () => {
+  it('attaches ASCII-serialized x-preview-error-url and maps invalid/expired preview session to 401 ApiHttpError', async () => {
     const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
     getTestInstanceConfig().site.publicUrl = 'https://示例.test/站点/';
     const setHeader = vi.fn();
@@ -168,21 +198,89 @@ describe('sandbox verifyTicket API', () => {
       mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(
         new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session')
       );
-      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
-        'Invalid or expired'
-      );
+      const invalidErr = await getRejectedError(handler(createPreviewReq(), { setHeader }));
+      expect(invalidErr).toBeInstanceOf(ApiHttpError);
+      expect(invalidErr).toMatchObject({
+        statusCode: 401,
+        message: 'Invalid or expired sandbox preview session'
+      });
       const expectedUrl = 'https://xn--fsq092h.test/%E7%AB%99%E7%82%B9/error/link';
       expect(() => validateHeaderValue('x-preview-error-url', expectedUrl)).not.toThrow();
       expect(setHeader).toHaveBeenCalledWith('x-preview-error-url', expectedUrl);
       expect(mocks.getSandboxClient).not.toHaveBeenCalled();
 
-      // Redis 故障与有效会话端点故障均不附加过期跳转头
+      // 未传入 res 或跨 chunk Symbol 标识的过期错误同样映射为 401，不退化为 500。
+      const crossChunkErr = Object.assign(new Error('Invalid or expired sandbox preview session'), {
+        [Symbol.for('fastgpt.SandboxPreviewSessionInvalidError')]: true
+      });
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(crossChunkErr);
+      const errWithoutRes = await getRejectedError(handler(createPreviewReq()));
+      expect(isApiHttpError(errWithoutRes)).toBe(true);
+      expect(errWithoutRes).toMatchObject({
+        statusCode: 401,
+        message: 'Invalid or expired sandbox preview session'
+      });
+
+      // Redis 故障与有效会话端点故障保持原始异常并按 500 处理，不附加过期跳转头
       setHeader.mockClear();
       mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis down'));
-      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow('Redis down');
+      const redisErr = await getRejectedError(handler(createPreviewReq(), { setHeader }));
+      expect(isApiHttpError(redisErr)).toBe(false);
+      expect(redisErr).toBeInstanceOf(Error);
+      expect((redisErr as Error).message).toBe('Redis down');
       mocks.getEndpoint.mockRejectedValueOnce(new Error('IDE Agent unavailable'));
-      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow('IDE Agent');
+      const endpointErr = await getRejectedError(handler(createPreviewReq(), { setHeader }));
+      expect(isApiHttpError(endpointErr)).toBe(false);
+      expect(endpointErr).toBeInstanceOf(Error);
+      expect((endpointErr as Error).message).toContain('IDE Agent');
       expect(setHeader).not.toHaveBeenCalled();
+    } finally {
+      getTestInstanceConfig().site.publicUrl = prevPublicUrl;
+    }
+  });
+
+  it('responds 401 with x-preview-error-url and without System unexpected error log through createApiEntry', async () => {
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+
+    const createVerifyTicketContext = () =>
+      createNextHttpContext({
+        method: 'GET',
+        url: '/api/core/ai/sandbox/verifyTicket',
+        headers: { 'x-sandbox-preview-session': previewSessionId }
+      });
+
+    try {
+      const { apiI18n } = await import('@/service/middleware/i18n');
+      const wrapped = createApiEntry<NextApiRequest, NextApiResponse>({ requestI18n: apiI18n })(
+        apiHandler
+      );
+
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(
+        new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session')
+      );
+      const expiredCtx = createVerifyTicketContext();
+      await wrapped(expiredCtx.req, expiredCtx.res);
+      expect(expiredCtx.res.statusCode).toBe(401);
+      expect(expiredCtx.res.getHeader('x-preview-error-url')).toBe(
+        'https://app.example.com/error/link'
+      );
+      expect(expiredCtx.res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 401,
+          message: 'Invalid or expired sandbox preview session'
+        })
+      );
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+
+      // Redis 真实异常仍走 500 并记录 System unexpected error
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis down'));
+      const outageCtx = createVerifyTicketContext();
+      await wrapped(outageCtx.req, outageCtx.res);
+      expect(outageCtx.res.statusCode).toBe(500);
+      expect(outageCtx.res.getHeader('x-preview-error-url')).toBeUndefined();
+      expect(mocks.loggerError).toHaveBeenCalledWith('System unexpected error', expect.anything());
     } finally {
       getTestInstanceConfig().site.publicUrl = prevPublicUrl;
     }
