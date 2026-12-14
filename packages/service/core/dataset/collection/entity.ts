@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { type ApiFileUpdateTimeMetadata } from '../apiDataset/utils';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
 
 /**
@@ -106,7 +106,7 @@ export const updateApiFileCollectionSyncMetadata = async ({
   datasetId: string;
   name?: string;
   /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
-  apiFileUpdateTime?: ApiFileUpdateTimeMetadata;
+  apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
   /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
   tx?: DbSession;
 }) => {

@@ -1,6 +1,7 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toApiFileDirId, type ApiFileRecord } from './tree';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 
 /** 本地 collection 的身份与父级快照；兼容 lean 字符串和 Mongoose ObjectId。 */
 export type ApiFileLocalCollection = {
@@ -99,11 +100,6 @@ export const API_FILE_UPDATE_TIME_METADATA_KEY = 'apiFileUpdateTime';
 /** 产生上面时间的来源指纹，与时间成对写入/删除；缺任一键的标记都不可信。 */
 export const API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY = 'apiFileUpdateTimeSource';
 
-export type ApiFileUpdateTimeMetadata = {
-  updateTimeMs: number;
-  sourceKey: string;
-};
-
 const readStoredApiFileUpdateTime = (metadata?: Record<string, unknown>) => {
   const value = metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY];
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -128,7 +124,7 @@ export const getApiFileUpdateTimeSourceKey = (apiDatasetServer?: ApiDatasetServe
 export const buildApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined,
   remoteUpdateTime: Date | undefined
-): ApiFileUpdateTimeMetadata | undefined => {
+): ApiFileUpdateTimeStateRepo | undefined => {
   const updateTimeMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
   if (updateTimeMs === undefined) return undefined;
   return { updateTimeMs, sourceKey: getApiFileUpdateTimeSourceKey(apiDatasetServer) };
@@ -137,7 +133,7 @@ export const buildApiFileUpdateTimeMetadata = (
 /** 重建集合用的 metadata：剔除旧标记；本轮有有效标记才成对写回，其余键原样保留。 */
 export const buildApiFileSyncMetadata = (
   metadata: Record<string, unknown> | undefined,
-  marker: ApiFileUpdateTimeMetadata | undefined
+  marker: ApiFileUpdateTimeStateRepo | undefined
 ) => {
   const rest = { ...(metadata ?? {}) };
   delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];

@@ -944,7 +944,7 @@ describe('createApiFileCollectionsBatch', () => {
         }
       ],
       createCollectionParams: collectionParams,
-      session: {} as ClientSession
+      tx: createMockTx()
     });
 
     const { items: docs } = mockCreateMany.mock.calls[0][0];
@@ -969,7 +969,7 @@ describe('createApiFileCollectionsBatch', () => {
         }
       ],
       createCollectionParams: collectionParams,
-      session: {} as ClientSession
+      tx: createMockTx()
     });
 
     expect(mockCreateMany.mock.calls[0][0].items[0].metadata).toEqual({ other: 'keep' });
