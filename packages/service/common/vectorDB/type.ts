@@ -116,10 +116,11 @@ export type VectorControllerType = {
    */
   init(): Promise<boolean | void>;
 
-  /**
-   * Insert vectors into the database
-   */
-  insert(props: InsertVectorControllerPropsType): Promise<InsertVectorResponseType>;
+  /** 业务写入在准备完成、首条写请求发出前等待登记，每批仅一次。独立探测可省略。 */
+  insert(
+    props: InsertVectorControllerPropsType,
+    beforeInsert?: () => Promise<void>
+  ): Promise<InsertVectorResponseType>;
 
   /**
    * Delete vectors from the database

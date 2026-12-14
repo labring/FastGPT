@@ -168,11 +168,14 @@ export const insertDatasetDataVector = async ({
     type: 'db'
   });
   if (vectors.length !== inputs.length) throw new Error('Embedding count mismatch');
-  await beforeInsert();
-  // 非幂等插入丢失应答时不能盲重试，否则第一次落盘的行会失去登记。
+  // 适配器先校验、分词和准备写入。只有完成登记后的错误才可能涉及已落盘的向量。
+  let registered = false;
   let insertIds: string[];
   try {
-    ({ insertIds } = await Vector.insert({ ...props, vectors }));
+    ({ insertIds } = await Vector.insert({ ...props, vectors }, async () => {
+      await beforeInsert();
+      registered = true;
+    }));
     if (
       !Array.isArray(insertIds) ||
       insertIds.length !== inputs.length ||
@@ -181,6 +184,7 @@ export const insertDatasetDataVector = async ({
     )
       throw new Error('Invalid vector insert receipt');
   } catch (cause) {
+    if (!registered) throw cause;
     throw new VectorInsertOutcomeUnknownError(cause);
   }
 

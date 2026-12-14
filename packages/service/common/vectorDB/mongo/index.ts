@@ -15,13 +15,10 @@ export class MongoVectorCtrl implements VectorControllerType {
 
   init = initEmbeddingMongo;
 
-  insert: VectorControllerType['insert'] = async ({
-    teamId,
-    datasetId,
-    collectionId,
-    vectors,
-    texts
-  }) => {
+  insert: VectorControllerType['insert'] = async (
+    { teamId, datasetId, collectionId, vectors, texts },
+    beforeInsert
+  ) => {
     if (vectors.length === 0) return { insertIds: [] };
     vectors.forEach(assertMongoEmbeddingVector);
     if (texts && texts.length !== vectors.length)
@@ -38,6 +35,7 @@ export class MongoVectorCtrl implements VectorControllerType {
       createTime,
       ...(tokens && { fulltextTokens: tokens[i] })
     }));
+    await beforeInsert?.();
     await this.model.insertMany(documents);
     return { insertIds: documents.map(({ _id }) => _id) };
   };

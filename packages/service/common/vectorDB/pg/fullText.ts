@@ -1,3 +1,4 @@
+import { insertPgProtocolVectors } from '../fullText/pgInsert';
 import {
   SQL_FULL_TEXT_ANALYZER_VERSION,
   SQL_FULL_TEXT_SCHEMA_VERSION
@@ -32,8 +33,6 @@ const tsvColumn = 'fulltext_tsv';
 const lenColumn = 'fulltext_len';
 const expectedIndexDefinition = `gin (team_id, dataset_id, ${tsvColumn})`;
 const FULL_TEXT_STATS_TARGET = 1000;
-// 单条 INSERT 最多绑定 500 行（3000 个参数），避免大批量写入触及 PG 协议参数数量上限。
-const FULL_TEXT_INSERT_BATCH_SIZE = 500;
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
 
 const BM25_K1 = 1.2;
@@ -340,7 +339,8 @@ export const preparePgFullText = async ({
  * 不冗余落盘原词串，超 500 行在同一事务中分批写入。
  */
 export const insertPgVectorFullTextRows = async (
-  props: InsertVectorControllerPropsType
+  props: InsertVectorControllerPropsType,
+  beforeInsert?: () => Promise<void>
 ): Promise<{ insertIds: string[] }> => {
   const { teamId, datasetId, collectionId, vectors } = props;
   if (props.texts?.length !== vectors.length) {
@@ -373,29 +373,12 @@ export const insertPgVectorFullTextRows = async (
     };
   };
 
-  if (vectors.length <= FULL_TEXT_INSERT_BATCH_SIZE) {
-    const { sql, values } = buildBatchInsert(0, vectors.length);
-    const { rows } = await PgClient.query<{ id: string }>(sql, values);
-    return { insertIds: rows.map(({ id }) => id) };
-  }
-
-  const client = await (await connectPg()).connect();
-  try {
-    await client.query('BEGIN');
-    const insertIds: string[] = [];
-    for (let start = 0; start < vectors.length; start += FULL_TEXT_INSERT_BATCH_SIZE) {
-      const { sql, values } = buildBatchInsert(start, start + FULL_TEXT_INSERT_BATCH_SIZE);
-      const { rows } = await client.query<{ id: string }>(sql, values);
-      insertIds.push(...rows.map(({ id }) => id));
-    }
-    await client.query('COMMIT');
-    return { insertIds };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  return insertPgProtocolVectors({
+    pool: await connectPg(),
+    count: vectors.length,
+    buildBatchInsert,
+    beforeInsert
+  });
 };
 
 // 单条 UNNEST SQL 仅固定绑定 6 个数组参数，单块放大至 250 行（仍受 1 MiB 字节上限约束），降低 RTT 与事务提交次数。

@@ -143,19 +143,24 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
   });
 
   it('writes vector-aligned analyzed tokens through the bound ID-preserving path', async () => {
+    const beforeInsert = vi.fn(async () => {});
     expect(
-      await new ObVectorCtrl({ type }).insert({
-        teamId: 't',
-        datasetId: 'd',
-        collectionId: 'c',
-        vectors: [
-          [1, 0],
-          [0, 1]
-        ],
-        texts: ["O'Reilly 中文", '']
-      })
+      await new ObVectorCtrl({ type }).insert(
+        {
+          teamId: 't',
+          datasetId: 'd',
+          collectionId: 'c',
+          vectors: [
+            [1, 0],
+            [0, 1]
+          ],
+          texts: ["O'Reilly 中文", '']
+        },
+        beforeInsert
+      )
     ).toEqual({ insertIds: ['9007199254740993', '9007199254740998'] });
     expect(insertBoundRows).toHaveBeenCalledWith('modeldata', {
+      beforeInsert,
       values: [
         [
           { key: 'vector', value: '[1,0]' },

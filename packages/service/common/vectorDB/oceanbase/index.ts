@@ -81,7 +81,7 @@ export class ObVectorCtrl implements VectorControllerType {
     }
   };
 
-  insert: VectorControllerType['insert'] = async (props) => {
+  insert: VectorControllerType['insert'] = async (props, beforeInsert) => {
     const { teamId, datasetId, collectionId, vectors } = props;
 
     // 原文先经外置分析器转成词串，与向量同一事务写入，数据库不保存原文。
@@ -90,6 +90,7 @@ export class ObVectorCtrl implements VectorControllerType {
     }
     const tokens = await Promise.all(props.texts.map(toSqlFullTextTokens));
     const result = await this.obClient.insertBoundRows(DatasetVectorTableName, {
+      beforeInsert,
       values: vectors.map((vector, index) => [
         { key: 'vector', value: `[${vector.join(',')}]` },
         { key: 'team_id', value: String(teamId) },

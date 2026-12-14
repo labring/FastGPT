@@ -132,7 +132,7 @@ export async function scheduleScopeVectorDeletion({
 }
 
 /** 超时登记自身已被认领，不能再发布。先取物理页，再检查其它在途登记，最后回查主库。 */
-async function reconcileCollection(task: VectorTask, scope: VectorScope) {
+async function reconcileCollection(tasks: VectorTask[], scope: VectorScope) {
   const repo = injectRepo(VectorTaskRepoToken);
   const data = injectRepo(DatasetDataRepoToken);
   const { teamId, datasetId, collectionId } = scope;
@@ -150,7 +150,7 @@ async function reconcileCollection(task: VectorTask, scope: VectorScope) {
     if (await repo.hasPublisher(scope)) return;
     const live = new Set(await data.listReferencedVectorIds({ ...scope, vectorIds: ids }));
     const vectorIds = ids.filter((id) => !live.has(id));
-    await repo.renew(task);
+    await repo.renew(tasks);
     if (vectorIds.length) {
       await runInTransaction(
         async (tx) => {
@@ -163,30 +163,40 @@ async function reconcileCollection(task: VectorTask, scope: VectorScope) {
     if (last === after) throw new Error('Vector scan did not advance');
     after = last;
   }
-  if (task.type === 'writing' && !task.writeCompleted) {
-    // 进程崩溃、丢回执或请求仍在飞行中时，查空无法排除迟到写入，保留登记供复查。
-    await repo.renew(task, true);
-    logger.warn('Vector write outcome unknown, retaining registration for reconciliation', {
-      id: task._id,
+  // 以领取时的回执为准。扫描期间才确认的写入可能落在已扫过的区间，仍需再核对一轮。
+  const confirmed = tasks.filter((task) => task.type === 'writing' && task.writeCompleted);
+  const unknown = tasks.filter((task) => task.type === 'writing' && !task.writeCompleted);
+  await repo.complete(confirmed);
+  if (unknown.length) {
+    await repo.renew(unknown, true);
+    logger.warn('Vector write outcome unknown, retaining registrations for reconciliation', {
+      id: unknown[0]._id,
+      count: unknown.length,
       teamId,
       datasetId,
       collectionId
     });
-    return;
   }
-  await repo.complete(task);
 }
 
 /** 投递成功不等于删除成功。执行失败时 Mongo 记录保留至下次租约到期。 */
 async function processVectorTask(id?: string): Promise<boolean> {
   const repo = injectRepo(VectorTaskRepoToken);
   try {
-    const task = await repo.claim({ storeKey: getStoreKey(), id });
+    const storeKey = getStoreKey();
+    const tasks =
+      id !== undefined
+        ? await repo.claim({ storeKey, id })
+        : await runInTransaction((tx) => repo.claim({ storeKey, tx }), {
+            repos: [VectorTaskRepoToken],
+            timeoutScope: 'commit'
+          });
+    const [task] = tasks;
     if (!task) return false;
     id = task._id;
     const scope = scoped(task);
     if (task.type === 'writing') {
-      await reconcileCollection(task, scope);
+      await reconcileCollection(tasks, scope);
     } else {
       const live = new Set(
         await injectRepo(DatasetDataRepoToken).listReferencedVectorIds({
@@ -199,7 +209,7 @@ async function processVectorTask(id?: string): Promise<boolean> {
         const { teamId, datasetId, collectionId } = scope;
         await deleteScopedVectors({ teamId, datasetId, collectionId, idList });
       }
-      await repo.complete(task);
+      await repo.complete(tasks);
     }
     return true;
   } catch (error) {

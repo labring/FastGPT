@@ -136,7 +136,7 @@ export class MilvusCtrl implements VectorControllerType {
     logger.info('Milvus full-text capability verified');
   };
 
-  insert: VectorControllerType['insert'] = async (props) => {
+  insert: VectorControllerType['insert'] = async (props, beforeInsert) => {
     const client = await this.getClient();
     const { teamId, datasetId, collectionId, vectors, texts } = props;
 
@@ -163,20 +163,19 @@ export class MilvusCtrl implements VectorControllerType {
 
     const collectionName = getDatasetVectorTableName();
 
-    const result = await client.insert({
-      collection_name: collectionName,
-      data: vectors.map((vector, index) => ({
-        id: generateId(),
-        vector,
-        teamId: String(teamId),
-        datasetId: String(datasetId),
-        collectionId: String(collectionId),
-        createTime: Date.now(),
-        // 单表方案:provider=milvus 时全文 text 随向量一并写入 modeldata_v2。
-        // VarChar max_length 按 UTF-8 字节计,写入前按字节截断,避免中文等多字节文本超限导致插入失败
-        text: truncateFullTextByBytes(texts[index] ?? '', MILVUS_TEXT_MAX_LENGTH)
-      }))
-    });
+    const data = vectors.map((vector, index) => ({
+      id: generateId(),
+      vector,
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      collectionId: String(collectionId),
+      createTime: Date.now(),
+      // 单表方案:provider=milvus 时全文 text 随向量一并写入 modeldata_v2。
+      // VarChar max_length 按 UTF-8 字节计,写入前按字节截断,避免中文等多字节文本超限导致插入失败
+      text: truncateFullTextByBytes(texts[index] ?? '', MILVUS_TEXT_MAX_LENGTH)
+    }));
+    await beforeInsert?.();
+    const result = await client.insert({ collection_name: collectionName, data });
 
     // SDK 的 insert 不校验 status.error_code:服务端失败可能 resolve 而非 reject。
     // 部分失败时抛错并保留写入登记，返回子集会与原输入错位映射 dataId。

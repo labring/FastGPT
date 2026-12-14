@@ -52,7 +52,7 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
       return false;
     }
   };
-  insert: VectorControllerType['insert'] = (props) => insertOpenGaussVectorFullTextRows(props);
+  insert: VectorControllerType['insert'] = insertOpenGaussVectorFullTextRows;
   delete: VectorControllerType['delete'] = async (props) => {
     if ('collectionId' in props) {
       assertNumericVectorIds(props.idList);

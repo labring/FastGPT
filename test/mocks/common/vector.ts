@@ -1,4 +1,7 @@
-import type { VectorCollectionScope } from '@fastgpt/service/common/vectorDB/type';
+import type {
+  VectorCollectionScope,
+  VectorControllerType
+} from '@fastgpt/service/common/vectorDB/type';
 import { vi } from 'vitest';
 
 /**
@@ -32,10 +35,15 @@ export const mockGetVectorCountByTeamId = vi.fn().mockResolvedValue(100);
 
 export const mockGetVectorCount = vi.fn().mockResolvedValue(50);
 
+const insert: VectorControllerType['insert'] = async (props, beforeInsert) => {
+  await beforeInsert?.();
+  return mockVectorInsert(props);
+};
+
 const MockVectorCtrl = vi.fn().mockImplementation(function () {
   return {
     init: mockVectorInit,
-    insert: mockVectorInsert,
+    insert,
     delete: mockVectorDelete,
     embRecall: mockVectorEmbRecall,
     fullTextRecall: mockVectorFullTextRecall,

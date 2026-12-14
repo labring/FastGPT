@@ -27,13 +27,20 @@ describe('MongoVectorCtrl CRUD', () => {
       await controller.insert({ teamId: 'a', datasetId: 'd', collectionId: 'c', vectors: [] })
     ).toEqual({ insertIds: [] });
 
-    const { insertIds } = await controller.insert({
-      teamId: 'a',
-      datasetId: 'd',
-      collectionId: 'c',
-      vectors: [vector, vector],
-      texts: ['one', 'two']
+    const beforeInsert = vi.fn(async () => {
+      expect(await model.countDocuments()).toBe(0);
     });
+    const { insertIds } = await controller.insert(
+      {
+        teamId: 'a',
+        datasetId: 'd',
+        collectionId: 'c',
+        vectors: [vector, vector],
+        texts: ['one', 'two']
+      },
+      beforeInsert
+    );
+    expect(beforeInsert).toHaveBeenCalledOnce();
     expect(new Set(insertIds).size).toBe(2);
     expect(insertIds[0]).toMatch(/^[a-f0-9]{24}$/);
     expect(

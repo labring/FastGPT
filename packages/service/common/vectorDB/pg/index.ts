@@ -75,7 +75,7 @@ export class PgVectorCtrl implements VectorControllerType {
       return false;
     }
   };
-  insert: VectorControllerType['insert'] = (props) => insertPgVectorFullTextRows(props);
+  insert: VectorControllerType['insert'] = insertPgVectorFullTextRows;
   delete: VectorControllerType['delete'] = async (props) => {
     if ('collectionId' in props) {
       assertNumericVectorIds(props.idList);

@@ -262,13 +262,17 @@ export class ObClass {
    * 原生全文使用绑定参数保留原文，逐行取得同一连接的精确自增 ID。
    * 不推算连续 ID，兼容自增步长、多副本及超过 JS 安全整数范围的 ID；整批 DML 原子提交。
    */
-  async insertBoundRows(table: string, props: InsertProps) {
+  async insertBoundRows(
+    table: string,
+    props: InsertProps & { beforeInsert?: () => Promise<void> }
+  ) {
     if (!props.values.length) return { rowCount: 0, insertIds: [] as string[] };
     const fields = props.values[0].map((item) => item.key);
     const connection = await (await this.getClient()).getConnection();
     const insertIds: string[] = [];
     try {
       await connection.beginTransaction();
+      await props.beforeInsert?.();
       for (const row of props.values) {
         const [result] = await connection.query<ResultSetHeader>(
           `INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`,
