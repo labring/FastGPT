@@ -1,3 +1,4 @@
+import { insertPgProtocolVectors } from '../fullText/pgInsert';
 import {
   SQL_FULL_TEXT_ANALYZER_VERSION,
   SQL_FULL_TEXT_SCHEMA_VERSION
@@ -27,8 +28,6 @@ import {
 const metadataTable = 'fastgpt_fulltext_metadata';
 const indexName = SQL_FULL_TEXT_INDEX;
 const column = SQL_FULL_TEXT_COLUMN;
-// 单条 INSERT 最多绑定 500 行（2500 个参数），避免大批量写入触及协议参数上限。
-const FULL_TEXT_INSERT_BATCH_SIZE = 500;
 
 /** DataVec BM25 自 7.0.0 RC2 引入，RC1 与未知大版本不能误判为兼容（支持标准版及 openGauss-lite 镜像）。 */
 export const assertOpenGaussFullTextVersion = (version: string) => {
@@ -197,7 +196,8 @@ export const prepareOpenGaussFullText = (): Promise<SqlFullTextMetadata> => {
  * openGauss 向量与全文词串同写：原文经外置分析器转成词串，超 500 行在同一事务中分批写入。
  */
 export const insertOpenGaussVectorFullTextRows = async (
-  props: InsertVectorControllerPropsType
+  props: InsertVectorControllerPropsType,
+  beforeInsert?: () => Promise<void>
 ): Promise<{ insertIds: string[] }> => {
   const { teamId, datasetId, collectionId, vectors } = props;
   if (props.texts?.length !== vectors.length) {
@@ -228,29 +228,12 @@ export const insertOpenGaussVectorFullTextRows = async (
     };
   };
 
-  if (vectors.length <= FULL_TEXT_INSERT_BATCH_SIZE) {
-    const { sql, values } = buildBatchInsert(0, vectors.length);
-    const { rows } = await OgClient.query<{ id: string }>(sql, values);
-    return { insertIds: rows.map(({ id }) => id) };
-  }
-
-  const client = await (await connectOg()).connect();
-  try {
-    await client.query('BEGIN');
-    const insertIds: string[] = [];
-    for (let start = 0; start < vectors.length; start += FULL_TEXT_INSERT_BATCH_SIZE) {
-      const { sql, values } = buildBatchInsert(start, start + FULL_TEXT_INSERT_BATCH_SIZE);
-      const { rows } = await client.query<{ id: string }>(sql, values);
-      insertIds.push(...rows.map(({ id }) => id));
-    }
-    await client.query('COMMIT');
-    return { insertIds };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  return insertPgProtocolVectors({
+    pool: await connectOg(),
+    count: vectors.length,
+    buildBatchInsert,
+    beforeInsert
+  });
 };
 
 /** 仅补同归属已有行的 NULL，不覆盖非空冲突；写后通过 UPDATE RETURNING 跳过已回填行，其余行按主键精确校验，验收模式只读。 */

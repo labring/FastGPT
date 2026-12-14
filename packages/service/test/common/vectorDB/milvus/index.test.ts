@@ -175,13 +175,19 @@ describe('MilvusCtrl', () => {
   // (正常场景) 带 texts, 期望: client.insert 收到 modeldata_v2、text 字段、id 为 Number(Int64)
   it('TC-8.3 insert carries text into modeldata_v2', async () => {
     const ctrl = new MilvusCtrl();
-    await ctrl.insert({
-      teamId: 't',
-      datasetId: 'd',
-      collectionId: 'c',
-      vectors: [[0.1], [0.2]],
-      texts: ['hello', 'world']
-    });
+    const beforeInsert = vi.fn(async () => {});
+    await ctrl.insert(
+      {
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        vectors: [[0.1], [0.2]],
+        texts: ['hello', 'world']
+      },
+      beforeInsert
+    );
+    expect(beforeInsert).toHaveBeenCalledOnce();
+    expect(beforeInsert).toHaveBeenCalledBefore(mockInsert);
     const arg = mockInsert.mock.calls[0][0];
     expect(arg.collection_name).toBe('modeldata_v2');
     expect(arg.data[0]).toMatchObject({
