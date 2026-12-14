@@ -260,6 +260,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         throw new ApiRequestInputParseError(parsed.error, { inputSource: 'body' });
       }
     }
+
+    // 远端来源变化不需要整库清标记：标记自带来源指纹，旧来源的标记在下一轮预筛中因来源不符失效并按需重读。
+    // 这里刻意不做全库 updateMany —— 它会在配置更新事务里对数十万文档写入，而清理并不减少任何一次正文请求。
     const needsEnableCollectionPermission =
       lockedApiDatasetServer?.permissionSync === true &&
       // folder 类型 dataset 永远不开启 collection 权限（它只承载子知识库，没有自己的 collection）

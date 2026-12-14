@@ -206,6 +206,8 @@ export const prepareDatasetCollectionParse = async ({
       : undefined,
     usageId,
     datasetId: String(dataset._id),
+    // API 文件首轮解析必须读最新正文：存下的 hash 若对应旧缓存，后续增量同步会永久跳过已换版文件
+    allowRawTextCache: collection.type === DatasetCollectionTypeEnum.apiFile ? false : undefined,
     ...sourceReadType
   });
 

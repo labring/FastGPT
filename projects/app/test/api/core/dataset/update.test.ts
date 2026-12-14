@@ -26,6 +26,10 @@ import type { CreateDatasetCollectionWriteInput } from '@fastgpt/dal/db/repos/da
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
+} from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
@@ -1346,6 +1350,171 @@ describe('dataset permission sync switch', () => {
 
     expect(res.code).toBe(200);
     expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('dataset api file updateTime source invalidation', () => {
+  const createApiFileCollection = async ({
+    teamId,
+    tmbId,
+    datasetId,
+    type = DatasetCollectionTypeEnum.apiFile,
+    metadata
+  }: {
+    teamId: string;
+    tmbId: string;
+    datasetId: string;
+    type?: DatasetCollectionTypeEnum;
+    metadata: Record<string, unknown>;
+  }) => {
+    const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'doc',
+          nameSortKey: buildDatasetCollectionNameSortKey('doc'),
+          type,
+          metadata
+        }
+      ]
+    });
+    return created;
+  };
+
+  const readApiFileCollection = (datasetId: string, collectionId: string) =>
+    injectRepo(DatasetCollectionRepoToken).findById({
+      id: String(collectionId),
+      datasetId
+    });
+
+  it('changes the API address: does not rewrite collection time markers', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'source-change',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer: { apiServer: { baseUrl: 'https://old.example.com' } }
+      }
+    });
+    // 标记自带来源指纹：来源变化后由下一轮预筛判失效，配置更新本身不再写全库
+    const metadata = {
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://old.example.com|',
+      other: 'keep'
+    };
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata
+    });
+
+    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(dataset._id),
+        apiDatasetServer: { apiServer: { baseUrl: 'https://new.example.com' } }
+      }
+    });
+    expect(res.code).toBe(200);
+
+    const updated = await readApiFileCollection(String(dataset._id), collection._id);
+    expect(updated?.metadata).toEqual(metadata);
+  });
+
+  it('rotating only the authorization keeps time markers untouched', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'token-rotation',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer old' }
+        }
+      }
+    });
+    // token 不参与来源身份，轮换凭据不应触发全库重读
+    const metadata = {
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
+    };
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata
+    });
+
+    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(dataset._id),
+        // baseUrl 不变（patch schema 要求提交完整 apiServer），只轮换凭据
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer new' }
+        }
+      }
+    });
+    expect(res.code).toBe(200);
+
+    const updated = await readApiFileCollection(String(dataset._id), collection._id);
+    expect(updated?.metadata).toEqual(metadata);
+  });
+
+  it('keeps confirmed times when only the name or permissionSync changes', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'same-source',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
+      }
+    });
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata: {
+        [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+        [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
+      }
+    });
+
+    const renamed = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: { id: String(dataset._id), name: 'renamed' }
+    });
+    expect(renamed.code).toBe(200);
+    expect(
+      (await readApiFileCollection(String(dataset._id), collection._id))?.metadata?.[
+        API_FILE_UPDATE_TIME_METADATA_KEY
+      ]
+    ).toBe(1700000000000);
+
+    const enabled = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: { id: String(dataset._id), apiDatasetServer: { permissionSync: true } }
+    });
+    expect(enabled.code).toBe(200);
+    const enabledCollection = await readApiFileCollection(String(dataset._id), collection._id);
+    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(1700000000000);
+    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(
+      'https://example.com|'
+    );
   });
 });
 

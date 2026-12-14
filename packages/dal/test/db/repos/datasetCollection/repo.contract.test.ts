@@ -163,6 +163,80 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     ).toEqual({ exists: false });
   });
 
+  it('writes API file sync state (name + paired remote time marker) scoped by team/dataset and skips empty updates', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const otherDatasetId = createEntityId();
+
+    const [target, other] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.apiFile,
+          name: 'Doc',
+          nameSortKey: '0:d:1:doc',
+          apiFileId: 'file-1',
+          metadata: { other: 'keep' }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId: otherDatasetId,
+          type: DatasetCollectionTypeEnum.apiFile,
+          name: 'Doc',
+          nameSortKey: '0:d:1:doc',
+          apiFileId: 'file-1',
+          metadata: { other: 'keep' }
+        }
+      ]
+    });
+
+    // 名称与时间/来源同批 $set；条件限定 teamId + datasetId
+    await repo.updateApiFileSyncStateById({
+      teamId,
+      datasetId,
+      collectionId: target._id,
+      name: 'Renamed',
+      nameSortKey: '0:r:1:renamed',
+      apiFileUpdateTime: { updateTimeMs: 1_700_000_000_000, sourceKey: 'https://a|' }
+    });
+
+    const updated = await repo.findById({ id: target._id, teamId, datasetId });
+    expect(updated?.name).toBe('Renamed');
+    expect(updated?.metadata).toEqual({
+      other: 'keep',
+      apiFileUpdateTime: 1_700_000_000_000,
+      apiFileUpdateTimeSource: 'https://a|'
+    });
+    // 另一 dataset 下的记录不受影响
+    const otherAfter = await repo.findById({ id: other._id, teamId, datasetId: otherDatasetId });
+    expect(otherAfter?.name).toBe('Doc');
+    expect(otherAfter?.metadata).toEqual({ other: 'keep' });
+
+    // 空更新不发写；跨 dataset / 非法 ID 静默返回
+    await repo.updateApiFileSyncStateById({ teamId, datasetId, collectionId: target._id });
+    await repo.updateApiFileSyncStateById({
+      teamId,
+      datasetId: otherDatasetId,
+      collectionId: target._id,
+      apiFileUpdateTime: { updateTimeMs: 1, sourceKey: 'x' }
+    });
+    await repo.updateApiFileSyncStateById({
+      teamId,
+      datasetId,
+      collectionId: 'invalid-id',
+      apiFileUpdateTime: { updateTimeMs: 1, sourceKey: 'x' }
+    });
+    expect((await repo.findById({ id: target._id }))?.metadata).toEqual({
+      other: 'keep',
+      apiFileUpdateTime: 1_700_000_000_000,
+      apiFileUpdateTimeSource: 'https://a|'
+    });
+  });
+
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

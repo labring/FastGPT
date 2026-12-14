@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APIFileItemSchema,
   APIFileServerSchema,
   ApiDatasetPermissionItemSchema,
   ApiDatasetServerSchema
@@ -144,5 +145,29 @@ describe('ApiDatasetPermissionItemSchema', () => {
       );
     }
     expect(ApiDatasetPermissionItemSchema.safeParse({ tmbId: 'tmb' }).success).toBe(false);
+  });
+});
+
+describe('APIFileItemSchema remote time', () => {
+  const base = { id: '1', rawId: '1', name: 'Doc', type: 'file' as const };
+
+  it('接受 ISO 字符串、毫秒时间戳和 Date', () => {
+    expect(
+      APIFileItemSchema.parse({ ...base, updateTime: '2024-11-26T03:05:24.759Z' }).updateTime
+    ).toEqual(new Date('2024-11-26T03:05:24.759Z'));
+    expect(APIFileItemSchema.parse({ ...base, updateTime: 1700000000000 }).updateTime).toEqual(
+      new Date(1700000000000)
+    );
+    expect(
+      APIFileItemSchema.parse({ ...base, updateTime: new Date('2024-11-26T03:05:24.759Z') })
+        .updateTime
+    ).toEqual(new Date('2024-11-26T03:05:24.759Z'));
+  });
+
+  it('缺失或非法时间一律归一为 undefined，而不是报错或宽松转换', () => {
+    for (const updateTime of [undefined, null, '', true, 1.5, 'not-a-date']) {
+      const parsed = APIFileItemSchema.parse({ ...base, updateTime });
+      expect(parsed.updateTime).toBeUndefined();
+    }
   });
 });

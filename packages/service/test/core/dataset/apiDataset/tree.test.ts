@@ -211,6 +211,36 @@ describe('buildApiFileTree', () => {
       buildApiFileTree({ request, seeds: [file('l1', 'folder', true)] })
     ).rejects.toThrow('list files failed');
   });
+  it('列表返回的 updateTime 透传到正文记录，目录记录不携带', async () => {
+    const updateTime = new Date('2024-11-26T03:05:24.759Z');
+    listFiles.mockResolvedValueOnce([{ ...file('doc', 'file'), updateTime }]);
+
+    const records = buildApiFileRecords(
+      await buildApiFileTree({ request, seeds: [file('root', 'folder', true)] })
+    );
+
+    expect(records.find((record) => record.type === 'file')).toMatchObject({
+      apiFileId: 'doc',
+      updateTime
+    });
+    expect(records.find((record) => record.type === 'folder')).not.toHaveProperty('updateTime');
+  });
+  it('自动祖先占位被显式种子升级后补齐远端时间', async () => {
+    const updateTime = new Date('2024-11-26T03:05:24.759Z');
+    listFiles.mockResolvedValue([]);
+
+    const records = buildApiFileRecords(
+      await buildApiFileTree({
+        request,
+        seeds: [
+          { ...file('doc', 'file', true), isAutoAncestor: true, expandChildren: false },
+          { ...file('doc', 'file'), updateTime }
+        ]
+      })
+    );
+
+    expect(records.find((record) => record.type === 'file')?.updateTime).toBe(updateTime);
+  });
   it('4 万文件无遗漏、无重复，所有父目录都先于子记录生成', async () => {
     const tree = createRemoteTree(
       generateRemoteTree({ folderCounts: [4, 10, 10], filesPerLeaf: 100 })

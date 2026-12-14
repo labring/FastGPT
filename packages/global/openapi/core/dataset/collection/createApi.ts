@@ -177,11 +177,10 @@ export const CreateApiCollectionV2BodySchema = ApiCreateCollectionRequestBaseSch
     description:
       '是否开启整库全量同步（导入远端全部文件及后续新增内容，并恢复库内已暂停同步的子目录）'
   }),
-  apiFiles: z
-    .array(APIFileItemSchema)
-    .optional()
-    .default([])
-    .meta({ description: 'API 文件列表（支持文件夹递归导入）；syncAll=true 时可为空数组' }),
+  apiFiles: z.array(APIFileItemSchema).optional().default([]).meta({
+    description:
+      'API 文件列表（支持文件夹递归导入）；syncAll=true 时可为空数组。服务端会重新校验远端结构与时间，客户端传入的 updateTime/createTime 不作为同步依据'
+  }),
   ancestorPaths: z
     .record(z.string(), z.array(z.string().min(1)))
     .optional()

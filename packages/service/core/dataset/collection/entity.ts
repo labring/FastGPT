@@ -1,7 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import type { ApiFileUpdateTimeStateRepo } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { buildDatasetCollectionNameSortKey } from './sortKey';
 
 /**
  * 批量统计指定团队知识库内所有层级的非目录 collection 数量，不按文件权限过滤。
@@ -84,4 +86,42 @@ export const readChunkImagePrefixIdForRebuild = async ({
   });
   if (!res.exists) throw new UserError('Collection no longer exists');
   return res.chunkImagePrefixId;
+};
+
+/**
+ * 同步收敛时更新单个 collection 的名称与已确认的远端标记。
+ * 走专用仓储方法（同 metadata.apiFileSourceId 的写入通道），条件固定 `_id + teamId + datasetId`，
+ * 防止跨团队/跨库误写；两者都没有可写值时不发空更新。
+ */
+export const updateApiFileCollectionSyncMetadata = async ({
+  collectionId,
+  teamId,
+  datasetId,
+  name,
+  apiFileUpdateTime,
+  tx
+}: {
+  collectionId: string;
+  teamId: string;
+  datasetId: string;
+  name?: string;
+  /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
+  apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
+  /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
+  tx?: DbSession;
+}) => {
+  if (name === undefined && apiFileUpdateTime === undefined) return;
+
+  const state = {
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    apiFileUpdateTime,
+    tx
+  };
+  await injectRepo(DatasetCollectionRepoToken).updateApiFileSyncStateById(
+    name !== undefined
+      ? { ...state, name, nameSortKey: buildDatasetCollectionNameSortKey(name) }
+      : state
+  );
 };

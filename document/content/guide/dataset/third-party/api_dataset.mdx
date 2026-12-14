@@ -46,11 +46,20 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // 可选，远端修改时间；缺失或非法时同步退回逐文件正文比对
+  createTime?: Date; // 可选
   hasChild?: boolean; // 可选，是否有子节点，默认 folder 类型为 true
 }
 ```
+
+<Alert icon=" " context="success">
+- 一次请求必须返回该目录下**完整的直属子节点数组**，同步会以「远端缺失」判断删除，不要截断或遗漏。
+- `id` 只需在配置的 `baseURL` + `basePath` 内唯一且稳定。`Authorization` 仅用于鉴权，不得改变 `id` 对应的文件；如果不同 token 会选中不同的文件空间，请分别配置成多个知识库。
+- `updateTime` 表示文件**当前版本**的修改时间（不是同步或推送时间），同一版本的列表与详情必须返回相同值，**正文变化时必须变化**。时间未变但正文实际已变的，FastGPT 无法发现。
+- 时间格式：ISO 8601 字符串或整数毫秒时间戳。字符串推荐带 `Z` 或时区偏移（如 `2024-11-26T03:05:24.759Z`）；不带时区时按服务器本地时区解析。精度为毫秒，秒小数超过 3 位时其余位必须为零：`03:05:24.759000Z` 合法，`03:05:24.7591Z` 视为未提供。
+- `null`、布尔值、非法字符串等视为未提供 `updateTime`：FastGPT 退回逐文件正文比对，结果仍然正确，只是请求量变大。
+- 修改知识库配置中的 `baseURL` / `basePath` 视为切换来源，旧时间记录会失效并触发一次全量正文重新比对。
+</Alert>
 
 
 ### 1. 获取文件树
@@ -62,6 +71,7 @@ type FileListItem = {
 <Alert icon=" " context="success">
 - parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录
 - searchKey - 检索词，可选
+- 返回的 `data` 是该目录的完整子节点数组；同步时缺失的节点会被删除
 </Alert>
 
 ```bash
@@ -225,7 +235,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - name - 文件名称
 - parentId - 父级 id，null 表示根目录
 - type - 文件类型，file 或 folder
-- updateTime - 更新时间
+- updateTime - 文件的当前版本修改时间（与列表接口保持一致）；用于判断是否需要重新拉取正文
 - createTime - 创建时间
 </Alert>
 

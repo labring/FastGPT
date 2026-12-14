@@ -3,12 +3,14 @@ import type {
   APIFileReadResponseType,
   ApiDatasetDetailResponse,
   ApiDatasetResult,
+  APIFileItemType,
   APIFileServerType
 } from '@fastgpt/global/core/dataset/apiDataset/type';
 import {
   classifyApiDatasetError,
   toApiDatasetError,
-  toApiDatasetSuccess
+  toApiDatasetSuccess,
+  toValidApiFileDate
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';
 import { type Method } from 'axios';
@@ -27,14 +29,39 @@ type ResponseDataType = {
   data: any;
 };
 
-type APIFileListResponse = {
+/** 元素守卫已校验的形状；时间字段未经校验，统一在归一化阶段收窄。 */
+type ApiFileRawItem = {
   id: string;
   parentId: ParentIdType;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
   hasChild?: boolean;
+  updateTime?: unknown;
+  createTime?: unknown;
+};
+
+/**
+ * 文件条目类型守卫：列表归一化前逐项校验，未知 type 直接拒绝。
+ * 非 file/folder 的节点没有本地记录，其子树会因父记录不存在被整棵跳过，不能放行进建树。
+ * 时间字段不在守卫内校验：缺时间/非法时间由归一化阶段按「无时间」处理。
+ */
+const isApiFileItem = (value: unknown): value is ApiFileRawItem => {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    'id' in value &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    'name' in value &&
+    typeof value.name === 'string' &&
+    value.name.length > 0 &&
+    'type' in value &&
+    (value.type === 'file' || value.type === 'folder') &&
+    (!('parentId' in value) ||
+      value.parentId === undefined ||
+      value.parentId === null ||
+      typeof value.parentId === 'string') &&
+    (!('hasChild' in value) || value.hasChild === undefined || typeof value.hasChild === 'boolean')
+  );
 };
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
@@ -142,7 +169,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     searchKey?: string;
     parentId?: ParentIdType;
   }) => {
-    const files = await request<APIFileListResponse>(
+    // 协议约定：一次请求返回该目录的完整列表，缺项会被同步侧当作删除
+    const files = await request<unknown>(
       `/v1/file/list`,
       {
         searchKey,
@@ -150,21 +178,29 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       },
       'POST'
     );
+    if (!Array.isArray(files)) return Promise.reject('Invalid file list format');
 
-    if (!Array.isArray(files)) {
-      return Promise.reject('Invalid file list format');
+    // 先用元素守卫收窄，再剔除非法时间，避免守卫声称未校验的字段
+    const formattedFiles: APIFileItemType[] = [];
+    for (const file of files) {
+      if (!isApiFileItem(file)) {
+        return Promise.reject('Invalid file data format');
+      }
+      // 非法时间直接剔除（含 null/'' 这类仅在展开时才露出的已剔除字段），由下游按「无时间」走全量 MD5
+      const { hasChild, updateTime, createTime, ...rest } = file;
+      const validUpdateTime = toValidApiFileDate(updateTime);
+      const validCreateTime = toValidApiFileDate(createTime);
+      formattedFiles.push({
+        ...rest,
+        rawId: file.id,
+        // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
+        // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
+        hasChild: typeof hasChild === 'boolean' ? hasChild : file.type === 'folder',
+        // 不能写成 updateTime: undefined：键存在会让 APIFileItemSchema 的可选字段被当作「有值」再校验
+        ...(validUpdateTime ? { updateTime: validUpdateTime } : {}),
+        ...(validCreateTime ? { createTime: validCreateTime } : {})
+      });
     }
-    if (files.some((file) => !file.id || !file.name || typeof file.type === 'undefined')) {
-      return Promise.reject('Invalid file data format');
-    }
-
-    const formattedFiles = files.map((file) => ({
-      ...file,
-      rawId: file.id,
-      // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
-      // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
-      hasChild: file.hasChild ?? file.type === 'folder'
-    }));
 
     return formattedFiles;
   };
@@ -176,7 +212,9 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     customPdfParse,
     sangforFileParseConfig,
     datasetId,
-    usageId
+    usageId,
+    // 默认读缓存；同步必须传 false，预览链接不变但内容可能已换，命中旧缓存会把新版本当成未变化
+    allowRawTextCache = true
   }: {
     teamId: string;
     tmbId: string;
@@ -185,6 +223,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     sangforFileParseConfig?: IultmzhFileParseConfigType;
     datasetId: string;
     usageId?: string;
+    allowRawTextCache?: boolean;
   }): Promise<ApiFileReadContentResponseType> => {
     const data = await request<
       {
@@ -208,11 +247,13 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       const fallbackTitle = title || (await getFallbackTitle({ apiFileId, previewUrl }));
 
       // Get from buffer
-      const rawTextBuffer = await getS3RawTextSource().getRawTextBuffer({
-        sourceId: previewUrl,
-        customPdfParse,
-        sangforFileParseConfig
-      });
+      const rawTextBuffer = allowRawTextCache
+        ? await getS3RawTextSource().getRawTextBuffer({
+            sourceId: previewUrl,
+            customPdfParse,
+            sangforFileParseConfig
+          })
+        : undefined;
       if (rawTextBuffer) {
         return {
           title: title || rawTextBuffer.filename || fallbackTitle,
@@ -279,6 +320,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       );
 
       if (fileData) {
+        const updateTime = toValidApiFileDate(fileData.updateTime);
+        const createTime = toValidApiFileDate(fileData.createTime);
         return toApiDatasetSuccess({
           id: fileData.id,
           rawId: apiFileId,
@@ -287,9 +330,11 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           type: fileData.type,
           // 与 listFiles 同一口径。同步拿它当根种子：漏了 hasChild 会退化为 false，
           // 子树不再被遍历 → 后代全部落入删除集，整棵删掉
-          hasChild: fileData.hasChild ?? fileData.type === 'folder',
-          updateTime: fileData.updateTime,
-          createTime: fileData.createTime,
+          hasChild:
+            typeof fileData.hasChild === 'boolean' ? fileData.hasChild : fileData.type === 'folder',
+          // 非法/缺失时间直接省略，调用方按「无时间」处理
+          ...(updateTime ? { updateTime } : {}),
+          ...(createTime ? { createTime } : {}),
           // 原样透出，由权限同步层做逐项校验；缺失即外部未提供权限
           ...(Array.isArray(fileData.permissions) ? { permissions: fileData.permissions } : {})
         });
