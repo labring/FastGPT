@@ -142,6 +142,9 @@ const createForm = () => {
       config: {
         priority: 'low',
         business: { value: 'ordinary' },
+        businessList: [{ label: 'ordinary' }],
+        dataset: [{ datasetId: dataset.datasetId }],
+        datasetReference,
         savedPassword: { secret: 'saved-password' },
         legacyPassword: legacySecret,
         passwordReference: reference,
@@ -215,7 +218,10 @@ describe('Agent V2 export', () => {
     expect(getAgentInput(workflow, NodeInputKeyEnum.selectedTools)).toMatchObject([
       { config: { dataset: [dataset], password: 'password-raw', legacy: legacySecret } },
       {
-        config: { [NodeInputKeyEnum.headerSecret]: headers },
+        config: {
+          dataset: [{ datasetId: dataset.datasetId }],
+          [NodeInputKeyEnum.headerSecret]: headers
+        },
         toolConfig: { httpToolSet: { headerSecret: headers } }
       }
     ]);
@@ -267,6 +273,9 @@ describe('Agent V2 export', () => {
         config: {
           priority: 'low',
           business: { value: 'ordinary' },
+          businessList: [{ label: 'ordinary' }],
+          dataset: [],
+          datasetReference,
           passwordReference: reference,
           [NodeInputKeyEnum.systemInputConfig]: { type: 'manual', value: { reference } },
           [NodeInputKeyEnum.headerSecret]: { reference }

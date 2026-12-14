@@ -161,6 +161,7 @@
   "empty_tool_tips": "Please add tools on the left side",
   "enable_agent_sandbox": "Enable virtual machine",
   "execute_time": "Run time",
+  "export_agent_filter_sensitive_info_tip": "Filtering clears static knowledge base selections and identifiable static credentials, including static defaults for password variables. Tools, skills, and variable references are kept.",
   "export_config_successful": "Configuration copied, sensitive information retained. Please note the security of the configuration information.",
   "export_configs": "Export",
   "export_filtered_sensitive_config_successful": "Configuration copied, some sensitive information automatically filtered. Please check for any remaining sensitive data.",

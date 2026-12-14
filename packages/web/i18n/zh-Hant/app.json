@@ -161,6 +161,7 @@
   "empty_tool_tips": "請在左側添加工具",
   "enable_agent_sandbox": "啟用虛擬機",
   "execute_time": "執行時間",
+  "export_agent_filter_sensitive_info_tip": "開啟後會清除靜態知識庫選擇和可識別的靜態憑證，包括密碼變數中的靜態預設值。工具、技能及變數引用會保留。",
   "export_config_successful": "已複製設定，保留敏感資訊，請自行注意設定資訊的安全保護",
   "export_configs": "匯出設定",
   "export_filtered_sensitive_config_successful": "已複製設定，自動過濾部分敏感資訊，請注意檢查是否仍有敏感資料",

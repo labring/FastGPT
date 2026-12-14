@@ -161,6 +161,7 @@
   "empty_tool_tips": "왼쪽에서 도구를 추가해 주세요",
   "enable_agent_sandbox": "가상 머신 활성화",
   "execute_time": "실행 시간",
+  "export_agent_filter_sensitive_info_tip": "필터링을 켜면 정적으로 선택한 지식 베이스와 식별 가능한 정적 인증 정보가 제거됩니다. 비밀번호 변수의 정적 기본값도 제거되며, 도구, 스킬 및 변수 참조는 유지됩니다.",
   "export_config_successful": "설정이 복사되었습니다. 민감한 정보가 포함되어 있습니다. 설정 정보의 보안에 유의해 주세요.",
   "export_configs": "내보내기",
   "export_filtered_sensitive_config_successful": "설정이 복사되었습니다. 일부 민감한 정보는 자동으로 필터링되었습니다. 남아있는 민감한 데이터가 없는지 확인해 주세요.",

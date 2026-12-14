@@ -37,10 +37,9 @@ const supportedImportAppTypes = [
 type SupportedImportAppType = (typeof supportedImportAppTypes)[number];
 type WorkflowImportAppType = Exclude<SupportedImportAppType, AppTypeEnum.simple>;
 
-const requiredWorkflowImportNodes: Record<WorkflowImportAppType, readonly FlowNodeTypeEnum[]> = {
-  [AppTypeEnum.chatAgent]: [FlowNodeTypeEnum.workflowStart, FlowNodeTypeEnum.agent],
-  [AppTypeEnum.workflow]: [FlowNodeTypeEnum.workflowStart],
-  [AppTypeEnum.workflowTool]: [FlowNodeTypeEnum.pluginInput]
+const workflowImportEntryNodeTypes = {
+  [AppTypeEnum.workflow]: FlowNodeTypeEnum.workflowStart,
+  [AppTypeEnum.workflowTool]: FlowNodeTypeEnum.pluginInput
 };
 
 type ParsedImportConfig = {
@@ -304,12 +303,12 @@ const parseWorkflowLikeImportConfig = async ({
   t: any;
 }): Promise<ImportWorkflowConfig> => {
   const { nodes } = config;
-  const requiredNodeTypes = requiredWorkflowImportNodes[appType];
   if (
     !Array.isArray(nodes) ||
-    !requiredNodeTypes.every((type) =>
-      nodes.some((node) => isPlainRecord(node) && node.flowNodeType === type)
-    )
+    (appType !== AppTypeEnum.chatAgent &&
+      !nodes.some(
+        (node) => isPlainRecord(node) && node.flowNodeType === workflowImportEntryNodeTypes[appType]
+      ))
   ) {
     throw new Error(t('app:type_not_recognized'));
   }
@@ -424,7 +423,7 @@ export const parseDashboardImportConfig = async ({
   const { workflow, appType } = result;
   // 保留无效结构供创建接口拒绝，只清理端点 ID 合法但对应节点已不存在的边。
   if (
-    appType !== AppTypeEnum.simple &&
+    (appType === AppTypeEnum.workflow || appType === AppTypeEnum.workflowTool) &&
     workflow.nodes.every((node) => typeof node?.nodeId === 'string') &&
     workflow.edges.every(
       (edge) => typeof edge?.source === 'string' && typeof edge?.target === 'string'

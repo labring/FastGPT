@@ -19,6 +19,10 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import {
+  filterWorkflowEdges,
+  storeEdges2RuntimeEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
 import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/workflowStart';
 import { userFilesInput } from '@fastgpt/global/core/workflow/template/output';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -66,29 +70,41 @@ const agentImportFormSchema = AppFormEditFormV1TypeSchema.pick({ aiSettings: tru
   })
 });
 
-/** 导入首版前验证 V2 编辑器能回填表单，以及图内不存在调试工具引用。 */
+/** 导入首版前，验证运行时可从 Start 到达 Agent，且 V2 编辑器能回填表单。 */
 export const validateAgentImportWorkflow = (
-  { nodes, chatConfig }: Pick<CanonicalWorkflowData, 'nodes' | 'chatConfig'>,
+  { nodes, edges, chatConfig }: Pick<CanonicalWorkflowData, 'nodes' | 'edges' | 'chatConfig'>,
   t: TFunction
 ) => {
-  for (const node of nodes) {
-    if (node.flowNodeType !== FlowNodeTypeEnum.agent) continue;
+  const start = nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.workflowStart);
+  const agent = nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.agent);
+  const [edge] = edges;
+  if (
+    nodes.length !== 2 ||
+    !start ||
+    !agent ||
+    start.nodeId === agent.nodeId ||
+    edges.length !== 1 ||
+    edge.source !== start.nodeId ||
+    edge.target !== agent.nodeId ||
+    filterWorkflowEdges(storeEdges2RuntimeEdges(edges)).length === 0
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
 
-    // 通用工作流允许用变量引用工具列表，V2 表单要求静态列表。
-    if (
-      node.inputs.some(
-        ({ key, value }) =>
-          key === NodeInputKeyEnum.selectedTools && !agentImportToolsSchema.safeParse(value).success
-      )
-    ) {
-      throw new Error(t('app:type_not_recognized'));
-    }
+  // 通用工作流允许用变量引用工具列表，V2 表单要求静态列表。
+  if (
+    agent.inputs.some(
+      ({ key, value }) =>
+        key === NodeInputKeyEnum.selectedTools && !agentImportToolsSchema.safeParse(value).success
+    )
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
 
-    // 只检验表单读取的设置。工具和知识库展示数据由目标环境按权限回填。
-    const form = appWorkflow2AgentForm({ nodes: [node], chatConfig });
-    if (!agentImportFormSchema.safeParse(form).success) {
-      throw new Error(t('app:type_not_recognized'));
-    }
+  // 只检验表单读取的设置。工具和知识库展示数据由目标环境按权限回填。
+  const form = appWorkflow2AgentForm({ nodes, chatConfig });
+  if (!agentImportFormSchema.safeParse(form).success) {
+    throw new Error(t('app:type_not_recognized'));
   }
 
   if (hasDebugToolInNodes(nodes)) {

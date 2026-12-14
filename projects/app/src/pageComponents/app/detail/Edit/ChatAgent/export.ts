@@ -9,8 +9,15 @@ import type {
 } from '@fastgpt/global/core/app/formEdit/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
+import {
+  StoredSelectedDatasetSchema,
+  type InputConfigType
+} from '@fastgpt/global/core/workflow/type/io';
 import { agentForm2AppWorkflow } from './utils';
+
+const storedDatasetSelectionsSchema = StoredSelectedDatasetSchema.pick({ datasetId: true })
+  .array()
+  .nonempty();
 
 /** 在工具投影丢弃完整输入定义前，从表单副本生成可导出的节点图。 */
 export const buildAgentExportWorkflow = ({
@@ -102,6 +109,8 @@ const filterToolForExport = (tool: SelectedToolItemType) => {
       } else if (isPlainRecord(value) && 'secret' in value && parseSecretValue(value)) {
         // 加密包装能确认凭据身份。缺少输入定义时，单独的 { value } 也可能是业务参数。
         delete config[key];
+      } else if (storedDatasetSelectionsSchema.safeParse(value).success) {
+        config[key] = [];
       }
     }
     return;

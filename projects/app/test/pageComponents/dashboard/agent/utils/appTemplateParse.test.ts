@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 
@@ -561,6 +561,7 @@ describe('Agent V2 JSON import', () => {
   const config = createAgentV2Config();
   const [startNode, agentNode] = config.nodes;
   const [edge] = config.edges;
+  const answerNode = createWorkflowNode('answerNode', 'after-agent');
 
   it('migrates and imports the graph and matches system models by name across environments', async () => {
     const input = createAgentV2Config([
@@ -619,50 +620,30 @@ describe('Agent V2 JSON import', () => {
     { name: 'missing Agent node', change: { nodes: [startNode] } },
     {
       name: 'missing Start node',
-      change: { nodes: [agentNode, createWorkflowNode('answerNode')] }
+      change: { nodes: [agentNode, answerNode] }
+    },
+    { name: 'an extra node', change: { nodes: [...config.nodes, answerNode] } },
+    { name: 'no edges', change: { edges: [] } },
+    { name: 'an extra edge', change: { edges: [edge, { ...edge, source: agentNode.nodeId }] } },
+    {
+      name: 'a reversed edge',
+      change: { edges: [{ ...edge, source: agentNode.nodeId, target: startNode.nodeId }] }
+    },
+    {
+      name: 'a tool connection instead of an execution edge',
+      change: { edges: [{ ...edge, targetHandle: NodeOutputKeyEnum.selectedTools }] }
+    },
+    {
+      name: 'duplicate node IDs',
+      change: {
+        nodes: [startNode, { ...agentNode, nodeId: startNode.nodeId }],
+        edges: [{ ...edge, target: startNode.nodeId }]
+      }
     }
   ])('rejects an Agent V2 graph with $name', async ({ change }) => {
     await expect(
       parseDashboardImportConfig({ config: { ...config, ...change }, scene: 'agent', t })
     ).rejects.toThrow('app:type_not_recognized');
-  });
-
-  it('retains additional nodes and valid edges through shared workflow normalization', async () => {
-    const answer = createWorkflowNode('answerNode', 'after-agent');
-    const nextEdge = {
-      source: agentNode.nodeId,
-      sourceHandle: `${agentNode.nodeId}-source-right`,
-      target: answer.nodeId,
-      targetHandle: `${answer.nodeId}-target-left`
-    };
-    const result = await parseDashboardImportConfig({
-      config: {
-        ...config,
-        nodes: [...config.nodes, answer],
-        edges: [edge, nextEdge, { ...nextEdge, target: 'missing' }]
-      },
-      scene: 'agent',
-      t
-    });
-
-    expect(result.appType).toBe(AppTypeEnum.chatAgent);
-    expect(result.workflow.nodes.map((node) => node.nodeId)).toEqual([
-      startNode.nodeId,
-      agentNode.nodeId,
-      answer.nodeId
-    ]);
-    expect(result.workflow.edges).toEqual([edge, nextEdge]);
-  });
-
-  it('accepts the required nodes without an edge', async () => {
-    const result = await parseDashboardImportConfig({
-      config: { ...config, edges: [] },
-      scene: 'agent',
-      t
-    });
-
-    expect(result.appType).toBe(AppTypeEnum.chatAgent);
-    expect(result.workflow.edges).toEqual([]);
   });
 
   it('rejects a valid V2 graph in the tool list and workflow details', async () => {

@@ -2,9 +2,9 @@ import { fileDownload } from '@/web/common/file/utils';
 import { getModelList } from '@/web/core/ai/model/modelData';
 import { addModelNamesToAppForm, filterSensitiveFormData } from '@/web/core/app/utils';
 import { filterSensitiveChatConfig } from '@/web/core/workflow/utils';
-import { Box, Button, Checkbox, Divider, Flex } from '@chakra-ui/react';
+import { Box, Button, Checkbox, Divider, Flex, useDisclosure } from '@chakra-ui/react';
 import { type RequireOnlyOne } from '@fastgpt/global/common/type/utils';
-import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { type StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
@@ -55,6 +55,7 @@ const ExportConfigPopover = ({
   const { t } = useTranslation();
   const { copyData } = useCopyData();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const { isOpen, onOpen, onClose } = useDisclosure();
 
   const [localFilterSensitiveInfo, setLocalFilterSensitiveInfo] = useState<boolean>(true);
   const filterSensitiveInfo = filterSensitiveInfoProp ?? localFilterSensitiveInfo;
@@ -177,6 +178,7 @@ const ExportConfigPopover = ({
       data-my-menu-ignore-outside-click
       w={'8.8rem'}
       aria-label={trigger === 'click' ? t('app:export_configs') : undefined}
+      {...(trigger === 'click' ? { isOpen, onOpenFunc: onOpen, onCloseFunc: onClose } : {})}
       onKeyDown={(event) => {
         // 浮层内切换过焦点后，按 Escape 关闭仍应回到导出按钮。
         if (trigger === 'click' && event.key === 'Escape') triggerRef.current?.focus();
@@ -191,6 +193,12 @@ const ExportConfigPopover = ({
             px={2}
             textAlign={'left'}
             _focusVisible={{ boxShadow: 'focus' }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || !isOpen) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onClose();
+            }}
           >
             {triggerLabel}
           </Button>
@@ -295,7 +303,11 @@ const ExportConfigPopover = ({
               <QuestionTip
                 color={'inherit'}
                 maxW={'320px'}
-                label={t('common:filter_sensitive_info_tip')}
+                label={
+                  appType === AppTypeEnum.chatAgent
+                    ? t('app:export_agent_filter_sensitive_info_tip')
+                    : t('common:filter_sensitive_info_tip')
+                }
               />
             </Box>
           </Flex>
