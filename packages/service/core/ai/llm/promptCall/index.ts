@@ -10,37 +10,42 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { getPromptToolCallPrompt } from './prompt';
 import { maskImagePlaceholderUrl } from '../utils';
-import { cloneDeep } from 'lodash-es';
 
 export const promptToolCallMessageRewrite = (
   messages: ChatCompletionMessageParam[],
   tools: ChatCompletionTool[]
 ): ChatCompletionMessageParam[] => {
-  const cloneMessages = cloneDeep(messages);
+  // 仅浅拷贝被修改的系统消息与外层列表，保留用户消息 content part 对象引用，避免破坏按来源追踪（如 WeakSet 附件锚点）及重复拷贝大体积媒体。
+  const nextMessages: ChatCompletionMessageParam[] = [...messages];
+  const toolPrompt = getPromptToolCallPrompt(tools.map((tool) => tool.function));
+  const systemIndex = nextMessages.findIndex((item) => item.role === 'system');
 
-  // Add system prompt too messages
-  let systemMessage = cloneMessages.find(
-    (item) => item.role === 'system'
-  ) as ChatCompletionSystemMessageParam;
-
-  if (!systemMessage) {
-    systemMessage = {
+  if (systemIndex === -1) {
+    nextMessages.unshift({
       role: 'system',
-      content: ''
-    };
-    cloneMessages.unshift(systemMessage);
-  }
-
-  if (typeof systemMessage?.content === 'string') {
-    systemMessage.content =
-      `${systemMessage.content}\n\n${getPromptToolCallPrompt(tools.map((tool) => tool.function))}`.trim();
-  } else if (Array.isArray(systemMessage.content)) {
-    systemMessage.content.push({
-      type: 'text',
-      text: getPromptToolCallPrompt(tools.map((tool) => tool.function))
+      content: toolPrompt.trim()
     });
   } else {
-    throw new Error('Prompt call invalid input');
+    const systemMessage = nextMessages[systemIndex] as ChatCompletionSystemMessageParam;
+    if (typeof systemMessage.content === 'string') {
+      nextMessages[systemIndex] = {
+        ...systemMessage,
+        content: `${systemMessage.content}\n\n${toolPrompt}`.trim()
+      };
+    } else if (Array.isArray(systemMessage.content)) {
+      nextMessages[systemIndex] = {
+        ...systemMessage,
+        content: [
+          ...systemMessage.content,
+          {
+            type: 'text',
+            text: toolPrompt
+          }
+        ]
+      };
+    } else {
+      throw new Error('Prompt call invalid input');
+    }
   }
 
   // 工具内容可能包含图片占位。将每个结果紧跟对应的文本工具调用。
@@ -66,8 +71,8 @@ export const promptToolCallMessageRewrite = (
   };
 
   const rewritten: ChatCompletionMessageParam[] = [];
-  for (let index = 0; index < cloneMessages.length; ) {
-    const message = cloneMessages[index++];
+  for (let index = 0; index < nextMessages.length; ) {
+    const message = nextMessages[index++];
     if (message.role !== 'assistant') {
       rewritten.push(message.role === 'tool' ? encodeToolResult(message) : message);
       continue;
@@ -75,18 +80,14 @@ export const promptToolCallMessageRewrite = (
 
     // 相邻 assistant 可能是同一轮的拆分片段，后面的连续结果按调用 ID 归组。
     const assistants = [message];
-    for (
-      let next = cloneMessages[index];
-      next?.role === 'assistant';
-      next = cloneMessages[++index]
-    ) {
+    for (let next = nextMessages[index]; next?.role === 'assistant'; next = nextMessages[++index]) {
       assistants.push(next);
     }
     const pendingResults = new Map<string, ChatCompletionToolMessageParam>();
     for (
-      let result = cloneMessages[index];
+      let result = nextMessages[index];
       result?.role === 'tool';
-      result = cloneMessages[++index]
+      result = nextMessages[++index]
     ) {
       pendingResults.set(result.tool_call_id, result);
     }

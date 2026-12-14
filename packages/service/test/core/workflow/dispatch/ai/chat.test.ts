@@ -141,6 +141,10 @@ describe('getInputFiles', () => {
 
     expect(requestMessages[0]?.content).toEqual([
       {
+        type: 'text',
+        text: '[Attached audio: meeting.mp3]'
+      },
+      {
         type: 'input_audio',
         input_audio: {
           data: url,

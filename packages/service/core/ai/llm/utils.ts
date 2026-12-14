@@ -27,6 +27,7 @@ import {
   parseFilenameExtension
 } from '@fastgpt/global/common/string/tools';
 import type { LLMAttachedMediaType } from './request/types';
+import { buildMediaAttachmentAnchorPart } from './mediaAttachmentAnchor';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import {
@@ -637,19 +638,19 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 将 FastGPT 内部 file_url 按统一分类规则转成模型可消费的多模态 content part。
+   * 将 FastGPT 内部 file_url 按统一分类规则转成模型可消费的多模态 content part 列表。
    * 普通文档文件不会进入 LLM 多模态消息，文档内容由上游读取后以文本提供。
    */
-  const normalizeFileUrlContentPart = async (
+  const normalizeFileUrlContentParts = async (
     item: Extract<ChatCompletionContentPart, { type: 'file_url' }>
-  ): Promise<ChatCompletionContentPart | undefined> => {
+  ): Promise<ChatCompletionContentPart[]> => {
     const { key: _key, ...fileItem } = item;
-    if (!useVision && !useAudio && !useVideo) return;
+    if (!useVision && !useAudio && !useVideo) return [];
     if (
       isExpiredLocalMediaUrl(fileItem.url, 'file_url') ||
       isInvalidPassthroughMediaUrl(fileItem.url)
     ) {
-      return;
+      return [];
     }
 
     const parsed = await classifyUrlMediaType({
@@ -658,36 +659,54 @@ export const loadRequestMessages = async ({
       type: fileItem.fileType as FileClassificationMediaType | undefined,
       fileContext
     });
-    if (!parsed) return;
+    if (!parsed) return [];
 
     // 上传文件会先以 FastGPT 内部的 file_url 存在，发给模型前需要转成供应商支持的
     // image_url / input_audio / video_url。文档和无法识别的文件不直接透传给 LLM。
     if (parsed.type === 'image' && useVision) {
-      return normalizeImageContentPart(createImageContentPart(fileItem.url));
+      const imagePart = await normalizeImageContentPart(createImageContentPart(fileItem.url));
+      return imagePart ? [imagePart] : [];
     }
 
     if (parsed.type === 'audio' && useAudio) {
-      return normalizeAudioContentPart(
+      const audioPart = await normalizeAudioContentPart(
         createAudioContentPart(fileItem.url, parsed.filename || fileItem.name)
       );
+      if (!audioPart) return [];
+      return [buildMediaAttachmentAnchorPart('audio', fileItem.name || parsed.filename), audioPart];
     }
 
     if (parsed.type === 'video' && useVideo) {
-      return normalizeVideoContentPart(createVideoContentPart(fileItem.url));
+      const videoPart = await normalizeVideoContentPart(createVideoContentPart(fileItem.url));
+      if (!videoPart) return [];
+      return [buildMediaAttachmentAnchorPart('video', fileItem.name || parsed.filename), videoPart];
     }
+
+    return [];
   };
 
   /**
    * 单个 content part 的协议归一化入口。
    * 文本和已支持的非媒体 part 直接透传，媒体 part 按类型分派处理。
    */
-  const normalizeMediaContentPart = async (item: ChatCompletionContentPart) => {
-    if (item.type === 'image_url') return normalizeImageContentPart(item);
-    if (item.type === 'input_audio') return normalizeAudioContentPart(item);
-    if (item.type === 'video_url') return normalizeVideoContentPart(item);
-    if (item.type === 'file_url') return normalizeFileUrlContentPart(item);
+  const normalizeMediaContentPart = async (
+    item: ChatCompletionContentPart
+  ): Promise<ChatCompletionContentPart[]> => {
+    if (item.type === 'image_url') {
+      const part = await normalizeImageContentPart(item);
+      return part ? [part] : [];
+    }
+    if (item.type === 'input_audio') {
+      const part = await normalizeAudioContentPart(item);
+      return part ? [part] : [];
+    }
+    if (item.type === 'video_url') {
+      const part = await normalizeVideoContentPart(item);
+      return part ? [part] : [];
+    }
+    if (item.type === 'file_url') return normalizeFileUrlContentParts(item);
 
-    return item;
+    return [item];
   };
 
   /**
@@ -697,7 +716,7 @@ export const loadRequestMessages = async ({
   const normalizeMediaContentParts = async (content: ChatCompletionContentPart[]) => {
     const normalized = await Promise.all(content.map((item) => normalizeMediaContentPart(item)));
 
-    return normalized.filter(Boolean) as ChatCompletionContentPart[];
+    return normalized.flat();
   };
 
   /**
@@ -712,42 +731,43 @@ export const loadRequestMessages = async ({
     toolCallId: string
   ) => {
     const normalized = await Promise.all(
-      content.map(async (item) => {
+      content.map(async (item): Promise<ChatCompletionContentPart[]> => {
         if (item.type === 'image_url') {
           const { key: _key, ...imageItem } = item;
           const inlinePart = normalizeInlineImageDataPart(imageItem);
           if (inlinePart) {
-            return inlinePart;
+            return [inlinePart];
           }
           if (isExpiredLocalMediaUrl(imageItem.image_url.url, 'tool_image_url')) {
-            return undefined;
+            return [];
           }
 
           const base64 = await loadCachedToolImageDataUri(toolCallId, imageItem.image_url.url);
-          if (!base64) return undefined;
+          if (!base64) return [];
           recordAttachedMedia(imageItem.image_url.url, ChatFileTypeEnum.image);
-          return {
-            ...imageItem,
-            image_url: {
-              ...imageItem.image_url,
-              url: base64
+          return [
+            {
+              ...imageItem,
+              image_url: {
+                ...imageItem.image_url,
+                url: base64
+              }
             }
-          };
+          ];
         }
 
         try {
-          const [result] = await normalizeMediaContentParts([item]);
-          return result;
+          return await normalizeMediaContentParts([item]);
         } catch (error) {
           logger.warn('Drop tool image part after normalization failure', {
             error: getErrText(error)
           });
-          return undefined;
+          return [];
         }
       })
     );
 
-    return normalized.filter(Boolean) as ChatCompletionContentPart[];
+    return normalized.flat();
   };
 
   /**
@@ -1122,4 +1142,61 @@ export const loadRequestMessages = async ({
   };
 
   return appendToolMediaAfterToolRun(loadMessages);
+};
+
+/**
+ * 仅对消息列表末尾的本轮 User 消息执行与 `loadRequestMessages` 一致的媒体归一化，
+ * 返回可直接用于模型输入审核并复用到 `createLLMResponse` 的消息列表。
+ *
+ * - 仅当启用音频或视频能力且末尾 User 消息包含 `file_url` 时触发；
+ * - 不触碰历史消息，保证历史上下文与被过滤附件免审；
+ * - 仅在归一化后仍保留数组内容（即至少含真实媒体块）时替换末尾消息，避免单文本折叠或 `'null'` 兜底影响审核与后续请求。
+ */
+export const prepareLastUserMessageMediaForRequest = async ({
+  messages,
+  useVision = false,
+  useAudio = false,
+  useVideo = false,
+  fileContext
+}: {
+  messages: ChatCompletionMessageParam[];
+  useVision?: boolean;
+  useAudio?: boolean;
+  useVideo?: boolean;
+  fileContext?: FileClassificationContext;
+}): Promise<ChatCompletionMessageParam[]> => {
+  if (!useAudio && !useVideo) return messages;
+
+  const lastMessage = messages.at(-1);
+  if (
+    !lastMessage ||
+    lastMessage.role !== ChatCompletionRequestMessageRoleEnum.User ||
+    !Array.isArray(lastMessage.content) ||
+    !lastMessage.content.some((part) => part.type === 'file_url')
+  ) {
+    return messages;
+  }
+
+  const [normalizedLastMessage] = await loadRequestMessages({
+    messages: [lastMessage],
+    useVision,
+    useAudio,
+    useVideo,
+    fileContext
+  });
+  if (
+    !normalizedLastMessage ||
+    normalizedLastMessage.role !== ChatCompletionRequestMessageRoleEnum.User ||
+    !Array.isArray(normalizedLastMessage.content)
+  ) {
+    return messages;
+  }
+
+  return [
+    ...messages.slice(0, -1),
+    {
+      ...lastMessage,
+      content: normalizedLastMessage.content
+    }
+  ];
 };
