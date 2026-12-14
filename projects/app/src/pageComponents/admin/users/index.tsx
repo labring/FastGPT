@@ -199,6 +199,10 @@ export default UserTable;
 
 function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () => void }) {
   const { t } = useSafeTranslation();
+  const statusTag = resolveAdminUserStatusTag({
+    username: user.username,
+    status: user.status
+  });
   return (
     <MyModal isOpen={true} onClose={onClose} title={'用户详情'} maxW={['90vw', '700px']}>
       <Flex alignItems={'center'} pb={4}>
@@ -215,7 +219,7 @@ function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () =>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:status_2')}</Box>
-        <Box>{user.status}</Box>
+        <Tag colorSchema={statusTag.colorSchema}>{t(statusTag.labelKey)}</Tag>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>账号来源:</Box>
