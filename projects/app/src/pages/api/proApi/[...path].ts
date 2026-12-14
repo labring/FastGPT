@@ -40,7 +40,8 @@ const enforceProFilePreviewHeaders = ({
   const contentType = upstreamHeaders.get('content-type') ?? undefined;
   const upstreamDisposition = upstreamHeaders.get('content-disposition') ?? undefined;
   const pathFilename = decodePathSegment(pathSegments[pathSegments.length - 1]);
-  const filename = parseContentDispositionFilename(upstreamDisposition) || pathFilename || 'file';
+  const dispositionFilename = parseContentDispositionFilename(upstreamDisposition);
+  const filename = dispositionFilename || pathFilename || 'file';
   const defaultDisposition = /^\s*attachment\b/i.test(upstreamDisposition ?? '')
     ? 'attachment'
     : 'inline';
@@ -48,7 +49,7 @@ const enforceProFilePreviewHeaders = ({
   const { isActive, disposition, securityHeaders } = resolveFilePreviewHeaders({
     req,
     contentType,
-    filename,
+    filenames: [dispositionFilename, pathFilename],
     defaultDisposition
   });
 
@@ -101,7 +102,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       }
     }
 
-    const isFileRoute = path[0] === 'system' && (path[1] === 'img' || path[1] === 'file');
+    const isFileRoute =
+      (path[0] === 'system' && (path[1] === 'img' || path[1] === 'file')) ||
+      (path[0] === 'common' && path[1] === 'file' && path[2] === 'read');
     const request = new Request(targetUrl, {
       // @ts-expect-error Node fetch RequestInit requires duplex for streamed bodies
       duplex: 'half',

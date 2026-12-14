@@ -1,18 +1,18 @@
-import type { IncomingHttpHeaders } from 'node:http';
 import path from 'node:path';
 import { serviceEnv } from '../../env';
-import { isRequestFromTrustedProxy } from '../security/clientIp';
+import {
+  getHeaderValue,
+  isRequestFromTrustedProxy,
+  type RequestWithClientIp
+} from '../security/clientIp';
 import { getSystemInstanceConfig } from '../system/systemInstanceConfig/runtime';
 import { normalizeMimeType } from './utils/mime';
 
-export type FilePreviewOriginRequest = {
-  headers?: IncomingHttpHeaders;
-  socket?: {
-    remoteAddress?: string | null;
-  };
-  connection?: {
-    remoteAddress?: string | null;
-  };
+export type FilePreviewCandidate = {
+  contentType?: string;
+  contentTypes?: Array<string | undefined>;
+  filename?: string;
+  filenames?: Array<string | undefined>;
 };
 
 type ParsedUrlEndpoint = {
@@ -27,16 +27,16 @@ type ParsedHostHeader = {
 };
 
 const SAFE_HOST_HEADER_REGEX = /^[^/\s\\?#@,]+$/;
-
-const getRawHeaderValue = (headers: IncomingHttpHeaders, name: string): string | undefined => {
-  const value =
-    headers[name] ??
-    Object.entries(headers).find(([headerKey]) => headerKey.toLowerCase() === name)?.[1];
-  if (Array.isArray(value)) {
-    return value.length === 1 ? value[0] : value.join(',');
-  }
-  return typeof value === 'string' ? value : undefined;
-};
+const ACTIVE_FILE_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.svgz',
+  '.xml',
+  '.xsl',
+  '.xslt'
+]);
 
 const parseUrlEndpoint = (rawUrl?: string): ParsedUrlEndpoint | undefined => {
   const normalized = rawUrl?.trim();
@@ -92,47 +92,61 @@ const hostMatchesEndpoint = (candidate: ParsedHostHeader, endpoint: ParsedUrlEnd
   return candidate.port === expectedPort;
 };
 
-/** 识别浏览器可作为文档打开的内容，兼容旧对象的后缀和 MIME。 */
+/** 识别浏览器可作为文档打开的内容，兼容多文件名/多 MIME 候选与历史对象。 */
 export const isActiveFilePreview = ({
   contentType,
-  filename
-}: {
-  contentType?: string;
-  filename?: string;
-}): boolean => {
-  const mime = normalizeMimeType(contentType, '');
-  const extension = path.extname(filename ?? '').toLowerCase();
-  return (
-    mime === 'text/html' ||
-    mime === 'text/xml' ||
-    mime === 'application/xml' ||
-    mime.endsWith('+xml') ||
-    ['.html', '.htm', '.xhtml', '.svg', '.svgz', '.xml', '.xsl', '.xslt'].includes(extension)
-  );
+  contentTypes,
+  filename,
+  filenames
+}: FilePreviewCandidate): boolean => {
+  for (const candidateType of [contentType, ...(contentTypes ?? [])]) {
+    const mime = normalizeMimeType(candidateType, '');
+    if (
+      mime === 'text/html' ||
+      mime === 'text/xml' ||
+      mime === 'application/xml' ||
+      mime.endsWith('+xml')
+    ) {
+      return true;
+    }
+  }
+
+  for (const candidateName of [filename, ...(filenames ?? [])]) {
+    if (!candidateName) continue;
+    const extension = path.extname(candidateName).toLowerCase();
+    if (ACTIVE_FILE_EXTENSIONS.has(extension)) {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 /**
  * 校验当前请求是否真实命中已配置的独立文件域名（且与主站域名隔离）。
  *
  * 必须同时满足：
- * 1. 已配置独立的 `storage.fileDomain` 或 `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`，且其 hostname 不与主站重叠；
- * 2. 当前请求实际 Host（及可信代理透传的 X-Forwarded-Host）精确命中该独立文件域，而非主站域名或未知 Host。
+ * 1. 已显式配置合法主站 `site.publicUrl`，无法确认主站时不认定隔离；
+ * 2. 已配置独立的 `storage.fileDomain` 或 `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`，且其 hostname 不与主站重叠；
+ * 3. 当前请求实际 Host（仅在受信代理链路下采信 X-Forwarded-Host）精确命中该独立文件域。
  *
- * 无法确认时一律按同源保守降级，防止同实例双域名部署下通过改写 URL Host 绕过同源强制下载。
+ * 无法确认时一律按同源保守降级，防止同实例双域名或默认空配置下通过 Sec-Fetch-Site/转发头绕过强下载。
  */
-export const isIndependentFileDomainRequest = (req?: FilePreviewOriginRequest): boolean => {
+export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boolean => {
   if (!req?.headers) return false;
 
-  const secFetchSite = getRawHeaderValue(req.headers, 'sec-fetch-site')
+  const secFetchSite = getHeaderValue(req.headers, 'sec-fetch-site')
     ?.split(',')[0]
     ?.trim()
     .toLowerCase();
   if (secFetchSite === 'same-origin') return false;
 
   const instanceConfig = getSystemInstanceConfig();
-  const mainHostnames = new Set<string>();
+  const publicSiteEndpoint = parseUrlEndpoint(instanceConfig.site.publicUrl);
+  if (!publicSiteEndpoint) return false;
+
+  const mainHostnames = new Set<string>([publicSiteEndpoint.hostname]);
   for (const rawMainUrl of [
-    instanceConfig.site.publicUrl,
     instanceConfig.site.customSharePageDomain,
     instanceConfig.site.customApiDomain
   ]) {
@@ -155,16 +169,15 @@ export const isIndependentFileDomainRequest = (req?: FilePreviewOriginRequest): 
 
   if (independentFileEndpoints.length === 0) return false;
 
-  const rawHost = getRawHeaderValue(req.headers, 'host');
+  const rawHost = getHeaderValue(req.headers, 'host');
   const parsedHost = parseHostHeader(rawHost);
   if (rawHost !== undefined && !parsedHost) return false;
   if (parsedHost && mainHostnames.has(parsedHost.hostname)) return false;
 
-  const rawForwardedHost = getRawHeaderValue(req.headers, 'x-forwarded-host');
-  const canTrustForwardedHost = !serviceEnv.TRUSTED_PROXY_ENABLE || isRequestFromTrustedProxy(req);
+  const rawForwardedHost = getHeaderValue(req.headers, 'x-forwarded-host');
   let forwardedHostCandidate: ParsedHostHeader | undefined;
 
-  if (canTrustForwardedHost && rawForwardedHost?.trim()) {
+  if (isRequestFromTrustedProxy(req) && rawForwardedHost?.trim()) {
     const hops = rawForwardedHost
       .split(',')
       .map((item) => item.trim())
@@ -191,14 +204,10 @@ export const isIndependentFileDomainRequest = (req?: FilePreviewOriginRequest): 
  * 禁止被嵌入并隔离 opener，避免文件通过现有页面消息通道间接调用主站。
  * MIME 与文件名任一表明主动内容即启用，覆盖历史对象和 MIME/后缀不一致的情况。
  */
-export const getFilePreviewSecurityHeaders = ({
-  contentType,
-  filename
-}: {
-  contentType?: string;
-  filename?: string;
-}): Record<string, string> => {
-  if (!isActiveFilePreview({ contentType, filename })) return {};
+export const getFilePreviewSecurityHeaders = (
+  file: FilePreviewCandidate
+): Record<string, string> => {
+  if (!isActiveFilePreview(file)) return {};
 
   return {
     'Content-Security-Policy':
@@ -213,27 +222,28 @@ export const getFilePreviewSecurityHeaders = ({
 /**
  * 统一裁决文件下载响应的 Content-Disposition 与隔离安全头：
  * 同源（或无法验证命中独立文件域名）下主动文件强制 `attachment` 下载；
- * 已验证的独立文件域名保留 `defaultDisposition` 并叠加纵深隔离头。
+ * 已验证的独立文件域名下主动文件返回 `inline` 并叠加纵深隔离头；
+ * 非主动普通文件保持调用方传入的 `defaultDisposition`。
  */
 export const resolveFilePreviewHeaders = ({
   req,
-  contentType,
-  filename,
-  defaultDisposition = 'inline'
+  defaultDisposition = 'inline',
+  ...file
 }: {
-  req?: FilePreviewOriginRequest;
-  contentType?: string;
-  filename?: string;
+  req?: RequestWithClientIp;
   defaultDisposition?: 'inline' | 'attachment';
-}): {
+} & FilePreviewCandidate): {
   isActive: boolean;
   disposition: 'inline' | 'attachment';
   securityHeaders: Record<string, string>;
 } => {
-  const isActive = isActiveFilePreview({ contentType, filename });
-  const securityHeaders = isActive ? getFilePreviewSecurityHeaders({ contentType, filename }) : {};
-  const disposition: 'inline' | 'attachment' =
-    isActive && !isIndependentFileDomainRequest(req) ? 'attachment' : defaultDisposition;
+  const isActive = isActiveFilePreview(file);
+  const securityHeaders = isActive ? getFilePreviewSecurityHeaders(file) : {};
+  const disposition: 'inline' | 'attachment' = isActive
+    ? isIndependentFileDomainRequest(req)
+      ? 'inline'
+      : 'attachment'
+    : defaultDisposition;
 
   return {
     isActive,

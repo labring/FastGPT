@@ -11,7 +11,7 @@ import { createS3ProxyAbortContext } from '@/service/common/s3/proxy';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ReadCommonFileRequestQuerySchema } from '@fastgpt/global/openapi/common/file/api';
 import { NextAPI } from '@/service/middleware/entry';
-import { isActiveFilePreview, resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
+import { resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 
 const previewableExtensions = [
   'jpg',
@@ -47,17 +47,10 @@ const setReadFileResponseHeaders = ({
   contentLength?: number;
 }) => {
   const defaultDisposition = previewableExtensions.includes(extension) ? 'inline' : 'attachment';
-  const isActive =
-    isActiveFilePreview({ contentType: rawContentType, filename: storedFilename }) ||
-    isActiveFilePreview({ contentType: rawContentType, filename: downloadFilename });
   const { disposition, securityHeaders } = resolveFilePreviewHeaders({
     req,
-    contentType: isActive ? rawContentType : undefined,
-    filename: isActive
-      ? isActiveFilePreview({ filename: storedFilename })
-        ? storedFilename
-        : downloadFilename
-      : storedFilename,
+    contentType: rawContentType,
+    filenames: [storedFilename, downloadFilename],
     defaultDisposition
   });
 

@@ -230,6 +230,110 @@ describe('proApi response forwarding', () => {
     }
   });
 
+  it.each(['GET', 'HEAD'])(
+    'enforces active-file headers on /api/proApi/common/file/read/* for %s while keeping non-active attachments unchanged',
+    async (method) => {
+      const config = getTestInstanceConfig();
+      const originalPublicUrl = config.site.publicUrl;
+      const originalFileDomain = config.storage.fileDomain;
+
+      try {
+        config.site.publicUrl = 'https://app.example.com';
+        config.storage.fileDomain = 'https://files.example.com';
+
+        fetchUpstream.mockResolvedValueOnce(
+          new Response(method === 'HEAD' ? null : '<script>1</script>', {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Content-Disposition': 'inline; filename="misleading.txt"',
+              'Cache-Control': 'public, max-age=31536000'
+            }
+          })
+        );
+        const sameOriginDisguised = await sendRequest({
+          method,
+          path: '/api/proApi/common/file/read/misleading.txt?token=t',
+          headers: { host: 'app.example.com' }
+        });
+        expect(sameOriginDisguised.contentDisposition).toMatch(/^attachment;/);
+        expect(sameOriginDisguised.contentSecurityPolicy).toContain('sandbox allow-scripts');
+        expect(sameOriginDisguised.cacheControl).toBe('private, no-store');
+
+        fetchUpstream.mockResolvedValueOnce(
+          new Response(method === 'HEAD' ? null : '<html><body>ok</body></html>', {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="report.html"',
+              'Cache-Control': 'public, max-age=31536000'
+            }
+          })
+        );
+        const sameOriginHtml = await sendRequest({
+          method,
+          path: '/api/proApi/common/file/read/report.html?token=t',
+          headers: { host: 'app.example.com' }
+        });
+        expect(sameOriginHtml.contentDisposition).toMatch(/^attachment;/);
+        expect(sameOriginHtml.contentSecurityPolicy).toContain('sandbox allow-scripts');
+        expect(sameOriginHtml.cacheControl).toBe('private, no-store');
+
+        fetchUpstream.mockResolvedValueOnce(
+          new Response(method === 'HEAD' ? null : '<html><body>ok</body></html>', {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="report.html"',
+              'Cache-Control': 'public, max-age=31536000'
+            }
+          })
+        );
+        const fileDomainHtml = await sendRequest({
+          method,
+          path: '/api/proApi/common/file/read/report.html?token=t',
+          headers: { host: 'files.example.com' }
+        });
+        expect(fileDomainHtml.contentDisposition).toMatch(/^inline;/);
+        expect(fileDomainHtml.contentSecurityPolicy).toContain('sandbox allow-scripts');
+        expect(fileDomainHtml.cacheControl).toBe('private, no-store');
+
+        fetchUpstream.mockResolvedValueOnce(
+          new Response(method === 'HEAD' ? null : 'zip-data', {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/zip',
+              'Content-Disposition': 'attachment; filename="archive.zip"',
+              'Cache-Control': 'public, max-age=31536000'
+            }
+          })
+        );
+        const nonActiveZip = await sendRequest({
+          method,
+          path: '/api/proApi/common/file/read/archive.zip?token=t',
+          headers: { host: 'files.example.com' }
+        });
+        expect(nonActiveZip.contentDisposition).toMatch(/^attachment;/);
+        expect(nonActiveZip.contentSecurityPolicy).toBeUndefined();
+        expect(nonActiveZip.cacheControl).toBe('public, max-age=31536000');
+
+        fetchUpstream.mockResolvedValueOnce(
+          new Response(null, { status: 302, headers: { Location: 'https://files.example.com/a' } })
+        );
+        const redirectRes = await sendRequest({
+          method,
+          path: '/api/proApi/common/file/read/notes.txt?token=t',
+          headers: { host: 'app.example.com' }
+        });
+        expect(redirectRes.status).toBe(302);
+        expect(redirectRes.location).toBe('https://files.example.com/a');
+      } finally {
+        config.site.publicUrl = originalPublicUrl;
+        config.storage.fileDomain = originalFileDomain;
+      }
+    }
+  );
+
   it('waits for every delayed chunk before completing the response', async () => {
     let release: () => void = () => {};
     const released = new Promise<void>((resolve) => {

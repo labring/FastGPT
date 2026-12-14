@@ -22,7 +22,9 @@ import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type'
 import {
   openS3DownloadStream,
   parseObjectKeyFilename,
-  resolveS3DownloadMeta
+  resolveS3DownloadMeta,
+  resolveS3DownloadPreviewHints,
+  type S3DownloadPreviewHints
 } from '@fastgpt/service/common/s3/download';
 import {
   canUseStorageDownloadRedirect,
@@ -290,16 +292,18 @@ export const handleS3ProxyDownload = async ({
   const setResponseHeaders = ({
     filename,
     contentType,
-    contentLength
+    contentLength,
+    previewHints
   }: {
     filename: string;
     contentType: string;
     contentLength?: number;
+    previewHints?: S3DownloadPreviewHints;
   }) => {
     const { disposition, securityHeaders } = resolveFilePreviewHeaders({
       req,
-      contentType,
-      filename
+      contentTypes: [contentType, ...(previewHints?.contentTypes ?? [])],
+      filenames: [filename, ...(previewHints?.filenames ?? [])]
     });
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -316,7 +320,10 @@ export const handleS3ProxyDownload = async ({
   try {
     if (req.method === 'HEAD') {
       const metadata = await bucket.getFileMetadata(objectKey);
-      setResponseHeaders(resolveS3DownloadMeta({ payload, metadata }));
+      setResponseHeaders({
+        ...resolveS3DownloadMeta({ payload, metadata }),
+        previewHints: resolveS3DownloadPreviewHints({ payload, metadata })
+      });
       res.status(200).end();
       return;
     }
@@ -389,9 +396,7 @@ export const handleS3RedirectDownload = async ({
   const metadata = await bucket.getFileMetadata(objectKey);
   if (
     !metadata?.contentType ||
-    isActiveFilePreview(metadata) ||
-    isActiveFilePreview({ contentType: payload.responseContentType, filename: payload.filename }) ||
-    isActiveFilePreview({ filename: parseObjectKeyFilename(objectKey) })
+    isActiveFilePreview(resolveS3DownloadPreviewHints({ payload, metadata }))
   ) {
     resolveS3RedirectExpiresSeconds({ expiresAt });
     return handleS3ProxyDownload({ req, res, payload });

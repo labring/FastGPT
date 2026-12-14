@@ -57,8 +57,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       const metadata = await avatarSource.getFileMetadata(resolvedKey);
       if (
         metadata?.contentType &&
-        !isActiveFilePreview(metadata) &&
-        !isActiveFilePreview({ filename: joined })
+        !isActiveFilePreview({
+          contentType: metadata.contentType,
+          filenames: [metadata.filename, joined]
+        })
       ) {
         res.redirect(301, avatarSource.createPublicUrl(resolvedKey));
         return;
