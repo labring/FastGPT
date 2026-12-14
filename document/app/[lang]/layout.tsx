@@ -160,6 +160,7 @@ export async function generateMetadata({
           }
         },
     ...(verification !== undefined ? { verification } : {}),
+    ...(locale === 'zh-CN' ? { other: { 'applicable-device': 'pc,mobile' } } : {}),
     icons: {
       icon: [
         { url: '/favicon/favicon.ico' },
