@@ -326,6 +326,7 @@ export async function listAgentSandboxOpsEventsData(params: {
   teamId?: string;
   sandboxId?: string;
   keyword?: string;
+  matchedUserIds?: readonly string[];
   offset: number;
   pageSize: number;
   now?: Date;
@@ -346,6 +347,7 @@ export async function listAgentSandboxOpsEventsData(params: {
     teamId: params.teamId,
     sandboxId: params.sandboxId,
     keyword: params.keyword,
+    matchedUserIds: params.matchedUserIds,
     offset: params.offset,
     pageSize: params.pageSize
   });
@@ -363,6 +365,7 @@ export async function listAgentSandboxOpsInstancesData(params: {
   sourceType?: SandboxSourceType;
   teamId?: string;
   keyword?: string;
+  matchedUserIds?: readonly string[];
   onlyError?: boolean;
   onlyOutdatedImage?: boolean;
   offset: number;
@@ -380,6 +383,7 @@ export async function listAgentSandboxOpsInstancesData(params: {
     sourceType: params.sourceType,
     teamId: params.teamId,
     keyword: params.keyword,
+    matchedUserIds: params.matchedUserIds,
     onlyError: params.onlyError,
     onlyOutdatedImage: params.onlyOutdatedImage,
     currentImageForms,

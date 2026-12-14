@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   getAgentSandboxOpsArchiveRun: vi.fn(),
   getTeamNameMap: vi.fn(),
   enrichSandboxOpsInstances: vi.fn(),
-  enrichSandboxOpsEvents: vi.fn()
+  enrichSandboxOpsEvents: vi.fn(),
+  resolveSandboxOpsKeywordUserIds: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
@@ -39,7 +40,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/ops', () => ({
 }));
 vi.mock('@/service/admin/agentSandboxOps', () => ({
   enrichSandboxOpsInstances: mocks.enrichSandboxOpsInstances,
-  enrichSandboxOpsEvents: mocks.enrichSandboxOpsEvents
+  enrichSandboxOpsEvents: mocks.enrichSandboxOpsEvents,
+  resolveSandboxOpsKeywordUserIds: mocks.resolveSandboxOpsKeywordUserIds
 }));
 
 import overviewHandler from '@/pages/api/admin/ops/agentSandbox/overview';
@@ -147,7 +149,7 @@ describe('Admin Agent Sandbox Ops API routes', () => {
     ],
     [
       eventsHandler,
-      { method: 'GET' as const, query: { keyword: 'k'.repeat(129) } },
+      { method: 'GET' as const, query: { keyword: 'k'.repeat(201) } },
       () => mocks.listAgentSandboxOpsEventsData
     ],
     [
@@ -221,6 +223,7 @@ describe('Admin Agent Sandbox Ops API routes', () => {
     ]);
     expect(overviewRes.data?.recentEvents24hCount).toBe(12);
 
+    mocks.resolveSandboxOpsKeywordUserIds.mockResolvedValueOnce(['68ad85a7463006c963799a02']);
     mocks.listAgentSandboxOpsInstancesData.mockResolvedValueOnce({
       total: 1,
       list: [sampleRawItem]
@@ -237,16 +240,22 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       }
     });
     expect(listRes.code).toBe(200);
+    expect(mocks.resolveSandboxOpsKeywordUserIds).toHaveBeenCalledWith({
+      keyword: 'app-0123',
+      teamId: undefined
+    });
     expect(mocks.listAgentSandboxOpsInstancesData).toHaveBeenCalledWith(
       expect.objectContaining({
         status: 'transitional',
         onlyError: true,
         keyword: 'app-0123',
+        matchedUserIds: ['68ad85a7463006c963799a02'],
         offset: 10,
         pageSize: 10
       })
     );
 
+    mocks.resolveSandboxOpsKeywordUserIds.mockResolvedValueOnce(['68ad85a7463006c963799a02']);
     mocks.listAgentSandboxOpsEventsData.mockResolvedValueOnce({
       total: 1,
       list: [sampleRawEvent],
@@ -264,12 +273,17 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       }
     });
     expect(eventsRes.code).toBe(200);
+    expect(mocks.resolveSandboxOpsKeywordUserIds).toHaveBeenCalledWith({
+      keyword: 'TIMEOUT',
+      teamId: undefined
+    });
     expect(mocks.listAgentSandboxOpsEventsData).toHaveBeenCalledWith(
       expect.objectContaining({
         range: '24h',
         level: 'error',
         errorCategory: 'pod_ready_timeout',
         keyword: 'TIMEOUT',
+        matchedUserIds: ['68ad85a7463006c963799a02'],
         offset: 0,
         pageSize: 20
       })

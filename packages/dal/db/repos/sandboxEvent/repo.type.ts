@@ -24,8 +24,6 @@ export const DEFAULT_SANDBOX_EVENT_PAGE_SIZE = 20;
 export const DEFAULT_SANDBOX_EVENT_RECENT_LIMIT = 20;
 /** 单沙盒近期异常事件最大返回条数。 */
 export const MAX_SANDBOX_EVENT_RECENT_LIMIT = 100;
-/** 异常事件关键词查询最大长度上限（超出截断，防止正则过长）。 */
-export const MAX_SANDBOX_EVENT_KEYWORD_LENGTH = 128;
 
 const optionalNonNegativeInt = z.preprocess(
   (value) =>
@@ -141,6 +139,8 @@ export type FindSandboxOpsEventsPageInput = {
   teamId?: string;
   sandboxId?: string;
   keyword?: string;
+  /** 由上层按用户名解析出的候选用户/成员 ID 列表，纳入关键词 `$or` 精确匹配 `userId`。 */
+  matchedUserIds?: readonly string[];
   offset: number;
   pageSize: number;
 };

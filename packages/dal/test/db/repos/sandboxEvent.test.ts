@@ -1,6 +1,9 @@
 import type { Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SANDBOX_EVENT_RETENTION_DAYS } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
+  SANDBOX_EVENT_RETENTION_DAYS
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   GetAgentSandboxOpsDetailResponseSchema,
@@ -24,7 +27,6 @@ import {
 import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
 import {
   CreateSandboxEventWriteSchema,
-  MAX_SANDBOX_EVENT_KEYWORD_LENGTH,
   SandboxEventReadSchema,
   type CreateSandboxEventWriteInput
 } from '@fastgpt/dal/db/repos/sandboxEvent/repo.type';
@@ -448,23 +450,32 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
           { category: 'volume_error', count: 1 }
         ]);
 
-        // 正则特殊字符转义 + 8 字段全覆盖检索
-        for (const keyword of [
-          '[ns-4gabgrbc] (pods=20/20)',
-          'KUBERNETES::POD_READY_TIMEOUT',
-          'inst-alpha',
-          'pvc-claim-alpha',
-          'src-alpha',
-          'user-alpha',
-          'app-sbx-1',
-          'team-1'
-        ]) {
+        // 正则特殊字符转义 + 仅匹配 sandboxId/sourceId/message 与 matchedUserIds（屏蔽底层 instanceId/claimName/teamId/upstreamCode）
+        for (const keyword of ['[ns-4gabgrbc] (pods=20/20)', 'src-alpha', 'app-sbx-1']) {
           const res = await repo.findOpsEventsPage({ since, keyword, offset: 0, pageSize: 10 });
           expect(res.total, `keyword=${keyword}`).toBeGreaterThanOrEqual(1);
         }
+        for (const excluded of ['KUBERNETES::POD_READY_TIMEOUT', 'inst-alpha', 'pvc-claim-alpha']) {
+          const res = await repo.findOpsEventsPage({
+            since,
+            keyword: excluded,
+            offset: 0,
+            pageSize: 10
+          });
+          expect(res.total, `excluded=${excluded}`).toBe(0);
+        }
+        const byMatchedUser = await repo.findOpsEventsPage({
+          since,
+          keyword: 'unmatched-username',
+          matchedUserIds: ['user-alpha'],
+          offset: 0,
+          pageSize: 10
+        });
+        expect(byMatchedUser.total).toBe(1);
+        expect(byMatchedUser.list[0]?.userId).toBe('user-alpha');
 
-        // 超长 keyword 自动截断至 128 字符，不抛错且精确匹配前缀
-        const longPrefix = 'A'.repeat(MAX_SANDBOX_EVENT_KEYWORD_LENGTH);
+        // 超长 keyword 自动截断至 200 字符，不抛错且精确匹配前缀
+        const longPrefix = 'A'.repeat(MAX_SANDBOX_OPS_KEYWORD_LENGTH);
         await seed({
           createdAt: new Date(dbNow.getTime() - 10_000),
           expireAt: futureExpireAt,
@@ -476,7 +487,7 @@ describe('SandboxEventRepository live contract (MongoDB)', () => {
           (
             await repo.findOpsEventsPage({
               since,
-              keyword: `${longPrefix}-different-suffix-beyond-128-chars`,
+              keyword: `${longPrefix}-different-suffix-beyond-200-chars`,
               offset: 0,
               pageSize: 10
             })

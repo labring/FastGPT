@@ -467,6 +467,8 @@ export type FindSandboxOpsInstancesPageInput = {
   sourceType?: SandboxSourceType;
   teamId?: string;
   keyword?: string;
+  /** 由上层按用户名解析出的候选用户/成员 ID 列表，纳入关键词 `$or` 精确匹配 `userId`。 */
+  matchedUserIds?: readonly string[];
   onlyError?: boolean;
   onlyOutdatedImage?: boolean;
   currentImageForms?: readonly SandboxImageStoredForm[];

@@ -132,6 +132,8 @@ export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
 
 // ---- 沙盒异常事件观测 ----
 export const SANDBOX_EVENT_RETENTION_DAYS = 14;
+/** 沙盒运维看板（实例列表 / 异常事件）关键词搜索统一长度上限。 */
+export const MAX_SANDBOX_OPS_KEYWORD_LENGTH = 200;
 
 export const SandboxEventLevelValues = ['error', 'warn'] as const;
 

@@ -184,7 +184,7 @@
    - 默认 `useReadReplica: true` 调用 `countRecent`（直接命中 `fg_sandbox_evt_ct_id`）；`log` 库异常或不可用时服务层 fail-open 返回 `0`。
 2. **`GET /api/admin/ops/agentSandbox/events`（新增）**：
    - **有界时间范围**：必选 `range ∈ ['1h', '24h', '7d', '14d']`（默认 `'24h'`），转换为 `createdAt >= since`（天然屏蔽 TTL 60s 清理延迟残留，严禁无下界全表扫）；
-   - **筛选参数**：`level?`、`operation?`、`errorCategory?`、`teamId?`、`sandboxId?`、`keyword?`（`replaceRegChars` 转义、限长 `<= 128`，匹配 `sandboxId/instanceId/sourceId/claimName/teamId/userId/upstreamCode/message`）+ 标准分页参数；
+   - **筛选参数**：`level?`、`operation?`、`errorCategory?`、`teamId?`、`sandboxId?`、`keyword?`（`replaceRegChars` 转义、统一限长 `<= 200`，匹配 `sandboxId/sourceId/message` 及经精确登录用户名反查解析出的 `userId`）+ 标准分页参数；
    - **读从库与并发聚合**：默认 `useReadReplica: true`，通过 `runMongoReadPair` 并发执行分页列表（`{ createdAt: -1, _id: -1 }`）与 `total` / `summaryByCategory`（禁止将列表文档塞进 `$facet` 防 16MB BSON 上限）；
    - **分类汇总口径**：`summaryByCategory` 聚合应用**除 `errorCategory` 外的全部当前筛选条件**，供错误分类下拉框展示各分类实时计数且选中某分类时其余分类计数不归零；
    - **安全回表**：新增专用 `enrichSandboxOpsEvents`，对可选的 `sourceType`/`sourceId`/`teamId`/`userId` 安全判空后批量补充 `sourceName`、`sourceDeleted`、`teamName`、`userName`。

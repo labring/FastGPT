@@ -11,7 +11,10 @@ import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { listAgentSandboxOpsEventsData } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { enrichSandboxOpsEvents } from '@/service/admin/agentSandboxOps';
+import {
+  enrichSandboxOpsEvents,
+  resolveSandboxOpsKeywordUserIds
+} from '@/service/admin/agentSandboxOps';
 
 /**
  * Admin Ops API - 分页查询 Agent 沙盒异常事件列表并返回当前筛选口径下的错误分类计数汇总。
@@ -32,6 +35,13 @@ async function handler(
   });
   const { offset, pageSize } = normalizePagination(query);
 
+  const matchedUserIds = query.keyword
+    ? await resolveSandboxOpsKeywordUserIds({
+        keyword: query.keyword,
+        teamId: query.teamId
+      })
+    : [];
+
   const page = await listAgentSandboxOpsEventsData({
     range: query.range,
     level: query.level,
@@ -40,6 +50,7 @@ async function handler(
     teamId: query.teamId,
     sandboxId: query.sandboxId,
     keyword: query.keyword,
+    matchedUserIds,
     offset,
     pageSize
   });

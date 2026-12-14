@@ -1,28 +1,46 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { connectionLogMongo, connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import type {
-  RawSandboxOpsEventItem,
-  RawSandboxOpsInstanceItem
+import {
+  listAgentSandboxOpsEventsData,
+  listAgentSandboxOpsInstancesData,
+  type RawSandboxOpsEventItem,
+  type RawSandboxOpsInstanceItem
 } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { deleteAppDocs, insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxEventRepoToken } from '@fastgpt/dal/db/repos/sandboxEvent/repo';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
-import { enrichSandboxOpsEvents, enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
+import {
+  enrichSandboxOpsEvents,
+  enrichSandboxOpsInstances,
+  resolveSandboxOpsKeywordUserIds
+} from '@/service/admin/agentSandboxOps';
 
-const createdIds = {
-  teams: [] as Types.ObjectId[],
-  users: [] as Types.ObjectId[],
-  tmbs: [] as Types.ObjectId[],
-  apps: [] as Types.ObjectId[],
-  skills: [] as Types.ObjectId[]
+const createdIds: {
+  teams: Types.ObjectId[];
+  users: Types.ObjectId[];
+  tmbs: Types.ObjectId[];
+  apps: Types.ObjectId[];
+  skills: Types.ObjectId[];
+  sandboxIds: string[];
+  eventIds: Types.ObjectId[];
+} = {
+  teams: [],
+  users: [],
+  tmbs: [],
+  apps: [],
+  skills: [],
+  sandboxIds: [],
+  eventIds: []
 };
 
 const cleanup = async () => {
@@ -36,7 +54,15 @@ const cleanup = async () => {
         .collection(TeamMemberCollectionName)
         .deleteMany({ _id: { $in: createdIds.tmbs } }),
     createdIds.apps.length && deleteAppDocs({ _id: { $in: createdIds.apps } }),
-    createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
+    createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } }),
+    createdIds.sandboxIds.length &&
+      connectionMongo.connection
+        .collection('agent_sandbox_instances_v3')
+        .deleteMany({ sandboxId: { $in: createdIds.sandboxIds } }),
+    createdIds.eventIds.length &&
+      connectionLogMongo.connection
+        .collection('agent_sandbox_events')
+        .deleteMany({ _id: { $in: createdIds.eventIds } })
   ]);
   Object.values(createdIds).forEach((arr) => {
     arr.length = 0;
@@ -250,5 +276,84 @@ describe('admin agentSandboxOps enrichment service', () => {
       sourceDeleted: false,
       userName: null
     });
+
+    // resolveSandboxOpsKeywordUserIds：仅精确匹配完整登录用户名，支持团队隔离并拒绝模糊/非法 teamId
+    expect(await resolveSandboxOpsKeywordUserIds({ keyword: '   ' })).toEqual([]);
+    expect(await resolveSandboxOpsKeywordUserIds({ keyword: user.username.slice(0, -2) })).toEqual(
+      []
+    );
+    expect(
+      await resolveSandboxOpsKeywordUserIds({
+        keyword: user.username,
+        teamId: 'not-a-valid-object-id'
+      })
+    ).toEqual([]);
+    expect(
+      await resolveSandboxOpsKeywordUserIds({
+        keyword: user.username,
+        teamId: new Types.ObjectId().toString()
+      })
+    ).toEqual([]);
+
+    const sandboxId = `sb-exact-username-${Date.now()}`;
+    await injectRepo(SandboxInstanceRepoToken).createProvisioning({
+      data: {
+        sandboxId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: new Types.ObjectId().toString(),
+        teamId: String(team._id),
+        userId: String(member._id),
+        image: 'registry.local/sandbox:v1',
+        limit: { cpuCount: 1, memoryMiB: 512 },
+        storage: { mountPath: '/workspace', volumes: [] }
+      }
+    });
+    const createdEvent = await injectRepo(SandboxEventRepoToken).create({
+      data: {
+        sandboxId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: new Types.ObjectId().toString(),
+        teamId: String(team._id),
+        userId: String(member._id),
+        level: 'error',
+        operation: 'provision',
+        errorCategory: 'pod_ready_timeout',
+        message: 'Pod ready timeout'
+      }
+    });
+    createdIds.sandboxIds.push(sandboxId);
+    createdIds.eventIds.push(new Types.ObjectId(createdEvent._id));
+
+    for (const teamId of [undefined, String(team._id)]) {
+      const matchedUserIds = await resolveSandboxOpsKeywordUserIds({
+        keyword: user.username,
+        teamId
+      });
+      expect(matchedUserIds).toEqual([String(member._id), String(user._id)]);
+
+      const [instancesPage, eventsPage] = await Promise.all([
+        listAgentSandboxOpsInstancesData({
+          teamId,
+          keyword: user.username,
+          matchedUserIds,
+          offset: 0,
+          pageSize: 20
+        }),
+        listAgentSandboxOpsEventsData({
+          range: '24h',
+          teamId,
+          keyword: user.username,
+          matchedUserIds,
+          offset: 0,
+          pageSize: 20
+        })
+      ]);
+
+      expect(instancesPage.total).toBe(1);
+      expect(instancesPage.list[0]?.sandboxId).toBe(sandboxId);
+      expect(eventsPage.total).toBe(1);
+      expect(eventsPage.list[0]?.sandboxId).toBe(sandboxId);
+      expect(eventsPage.summaryByCategory).toEqual([{ category: 'pod_ready_timeout', count: 1 }]);
+    }
   });
 });

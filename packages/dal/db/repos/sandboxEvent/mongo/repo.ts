@@ -3,6 +3,7 @@ import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
+  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
   SANDBOX_EVENT_RETENTION_DAYS,
   SandboxErrorCategoryValues
 } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -15,14 +16,14 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { buildEqOrInFilter } from '../../../mongo/query';
+import { clampQueryLimit, dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateSandboxEventWriteSchema,
   DEFAULT_SANDBOX_EVENT_PAGE_SIZE,
   DEFAULT_SANDBOX_EVENT_RECENT_LIMIT,
-  MAX_SANDBOX_EVENT_KEYWORD_LENGTH,
   MAX_SANDBOX_EVENT_RECENT_LIMIT,
   SandboxEventReadSchema,
   type CreateSandboxEventWriteInput,
@@ -155,6 +156,7 @@ export class MongoSandboxEventRepository
     teamId,
     sandboxId,
     keyword,
+    matchedUserIds,
     offset,
     pageSize,
     tx,
@@ -185,19 +187,18 @@ export class MongoSandboxEventRepository
     if (trimmedSandboxId !== undefined && trimmedSandboxId.length > 0) {
       baseFilter.sandboxId = trimmedSandboxId;
     }
-    const trimmedKeyword = keyword?.trim().slice(0, MAX_SANDBOX_EVENT_KEYWORD_LENGTH);
+    const trimmedKeyword = keyword?.trim().slice(0, MAX_SANDBOX_OPS_KEYWORD_LENGTH);
+    const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
+    const keywordBranches: FilterQuery<SandboxEventMongoDoc>[] = [];
     if (trimmedKeyword !== undefined && trimmedKeyword.length > 0) {
       const regex = new RegExp(replaceRegChars(trimmedKeyword), 'i');
-      baseFilter.$or = [
-        { sandboxId: regex },
-        { instanceId: regex },
-        { sourceId: regex },
-        { claimName: regex },
-        { teamId: regex },
-        { userId: regex },
-        { upstreamCode: regex },
-        { message: regex }
-      ];
+      keywordBranches.push({ sandboxId: regex }, { sourceId: regex }, { message: regex });
+    }
+    if (normalizedMatchedUserIds.length > 0) {
+      keywordBranches.push({ userId: buildEqOrInFilter(normalizedMatchedUserIds) });
+    }
+    if (keywordBranches.length > 0) {
+      baseFilter.$or = keywordBranches;
     }
 
     const pageFilter: FilterQuery<SandboxEventMongoDoc> =

@@ -6,6 +6,7 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   expectedOperationByStatus,
+  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
   SANDBOX_PROVIDER,
   sandboxActiveStatusList,
   SandboxInstanceStatusEnum,
@@ -1467,6 +1468,7 @@ export class MongoSandboxInstanceRepository
     sourceType,
     teamId,
     keyword,
+    matchedUserIds,
     onlyError,
     onlyOutdatedImage,
     currentImageForms,
@@ -1498,18 +1500,18 @@ export class MongoSandboxInstanceRepository
       conditions.push({ teamId });
     }
 
-    if (keyword) {
-      const regex = new RegExp(replaceRegChars(keyword), 'i');
-      conditions.push({
-        $or: [
-          { sandboxId: regex },
-          { instanceId: regex },
-          { sourceId: regex },
-          { teamId: regex },
-          { userId: regex },
-          { 'storage.volumes.claimName': regex }
-        ]
-      });
+    const trimmedKeyword = keyword?.trim().slice(0, MAX_SANDBOX_OPS_KEYWORD_LENGTH);
+    const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
+    const keywordBranches: FilterQuery<SandboxInstanceMongoDoc>[] = [];
+    if (trimmedKeyword) {
+      const regex = new RegExp(replaceRegChars(trimmedKeyword), 'i');
+      keywordBranches.push({ sandboxId: regex }, { sourceId: regex });
+    }
+    if (normalizedMatchedUserIds.length > 0) {
+      keywordBranches.push({ userId: buildEqOrInFilter(normalizedMatchedUserIds) });
+    }
+    if (keywordBranches.length > 0) {
+      conditions.push(keywordBranches.length === 1 ? keywordBranches[0] : { $or: keywordBranches });
     }
 
     if (onlyError) {

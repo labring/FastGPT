@@ -3,8 +3,16 @@
  * 通过各业务域提供的窄投影批量读取接口补充 Team / App / Skill / User 展示名称，
  * 避免编排层直接依赖其他域的底层持久化 Model。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
-import { normalizeEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import {
+  isValidEntityId,
+  normalizeEntityId,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
+import { MAX_SANDBOX_OPS_KEYWORD_LENGTH } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
@@ -110,6 +118,42 @@ function resolveSandboxOpsOwnershipDisplay(
     teamName,
     userName
   };
+}
+
+/** 按精确登录用户名反查匹配沙盒记录的 `tmbId` / `userId`（传入 `teamId` 时限定团队内成员）。 */
+export async function resolveSandboxOpsKeywordUserIds(params: {
+  keyword?: string;
+  teamId?: string;
+}): Promise<string[]> {
+  const trimmedKeyword = params.keyword?.trim().slice(0, MAX_SANDBOX_OPS_KEYWORD_LENGTH);
+  if (!trimmedKeyword) return [];
+
+  const trimmedTeamId = params.teamId?.trim();
+  if (trimmedTeamId && !isValidEntityId(trimmedTeamId)) {
+    return [];
+  }
+
+  const userId = await injectRepo(UserRepoToken).findIdByUsername({
+    username: trimmedKeyword,
+    useReadReplica: true
+  });
+  if (!userId) return [];
+
+  const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+  if (trimmedTeamId) {
+    const tmbIds = await teamMemberRepo.listIdsByTeamAndUserIds({
+      teamId: trimmedTeamId,
+      userIds: [userId],
+      useReadReplica: true
+    });
+    return tmbIds.length > 0 ? [...tmbIds, userId] : [];
+  }
+
+  const tmbIds = await teamMemberRepo.listIdsByUserIds({
+    userIds: [userId],
+    useReadReplica: true
+  });
+  return [...tmbIds, userId];
 }
 
 /** 批量回表补充沙盒列表或详情中的团队名、应用/技能名与用户名。 */

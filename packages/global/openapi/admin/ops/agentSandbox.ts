@@ -1,7 +1,10 @@
 import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
 import { createPaginationSchema, PaginationResponseSchema } from '../../api';
-import { sandboxInstanceStatusList } from '../../../core/ai/sandbox/constants';
+import {
+  MAX_SANDBOX_OPS_KEYWORD_LENGTH,
+  sandboxInstanceStatusList
+} from '../../../core/ai/sandbox/constants';
 import {
   OpenSandboxRuntimeSchema,
   SandboxArchiveRunSchema,
@@ -139,8 +142,8 @@ export const GetAgentSandboxOpsListQuerySchema = createPaginationSchema({
     description: '团队 ID 精确筛选',
     example: '68ad85a7463006c963799a01'
   }),
-  keyword: z.string().trim().min(1).max(200).optional().meta({
-    description: '关键词（sandboxId/instanceId/sourceId/claimName/teamId/userId）',
+  keyword: z.string().trim().min(1).max(MAX_SANDBOX_OPS_KEYWORD_LENGTH).optional().meta({
+    description: '关键词（sandboxId/sourceId/精确登录用户名）',
     example: 'app-a1b2c3d4'
   }),
   onlyError: BoolSchema.optional().meta({ description: '仅筛选异常过渡态实例', example: false }),
@@ -353,9 +356,8 @@ export const GetAgentSandboxOpsEventsQuerySchema = createPaginationSchema({
     example: '68ad85a7463006c963799a01'
   }),
   sandboxId: SandboxIdInputSchema.optional(),
-  keyword: z.string().trim().min(1).max(128).optional().meta({
-    description:
-      '关键词（sandboxId/instanceId/sourceId/claimName/teamId/userId/upstreamCode/message）',
+  keyword: z.string().trim().min(1).max(MAX_SANDBOX_OPS_KEYWORD_LENGTH).optional().meta({
+    description: '关键词（sandboxId/sourceId/精确登录用户名/message）',
     example: 'POD_READY_TIMEOUT'
   })
 });
