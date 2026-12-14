@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockLiteParseInit, mockLiteParseParse, mockLiteParseFree, mockLiteParseConstructor } =
@@ -95,5 +96,119 @@ describe('readPdfByLiteParse', () => {
     ).rejects.toThrow(error);
 
     expect(mockLiteParseFree).toHaveBeenCalledTimes(1);
+  });
+
+  it('WASM 运行时 trap 时跳过 free 且后续调用直接短路报错以回退 PDF.js', async () => {
+    const trapError = new WebAssembly.RuntimeError('unreachable');
+    mockLiteParseParse.mockRejectedValueOnce(trapError);
+
+    await expect(
+      readPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('corrupt pdf')
+      })
+    ).rejects.toBe(trapError);
+
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+
+    // 同一 worker 内的后续解析不再调用已污染的 WASM 实例
+    await expect(
+      readPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('next pdf')
+      })
+    ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+
+    expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
+    expect(mockLiteParseParse).toHaveBeenCalledTimes(1);
+  });
+
+  it('跨 realm WASM trap 与序列化对象同样跳过 free 并短路后续调用', async () => {
+    const crossRealmTrap: unknown = vm.runInNewContext(`(() => {
+      const bytes = new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 4, 1, 96, 0, 0,
+        3, 2, 1, 0,
+        7, 5, 1, 1, 102, 0, 0,
+        10, 5, 1, 3, 0, 0, 11
+      ]);
+      try {
+        new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.f();
+      } catch (error) {
+        return error;
+      }
+    })()`);
+
+    for (const trapError of [
+      crossRealmTrap,
+      JSON.parse(
+        JSON.stringify({
+          name: 'RuntimeError',
+          message: 'unreachable',
+          stack: 'RuntimeError: unreachable\n    at wasm://wasm/00f8e1a2:wasm-function[1]'
+        })
+      )
+    ]) {
+      vi.resetModules();
+      vi.clearAllMocks();
+      const { readPdfByLiteParse: freshReadPdfByLiteParse } =
+        await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+      mockLiteParseParse.mockRejectedValueOnce(trapError);
+
+      await expect(
+        freshReadPdfByLiteParse({
+          extension: 'pdf',
+          encoding: 'utf-8',
+          buffer: Buffer.from('corrupt pdf')
+        })
+      ).rejects.toBe(trapError);
+
+      expect(mockLiteParseFree).not.toHaveBeenCalled();
+
+      await expect(
+        freshReadPdfByLiteParse({
+          extension: 'pdf',
+          encoding: 'utf-8',
+          buffer: Buffer.from('next pdf')
+        })
+      ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+
+      expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
+      expect(mockLiteParseParse).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('构造阶段触发 WASM trap 时无需 parser 实例也能标记污染并短路后续调用', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const { readPdfByLiteParse: freshReadPdfByLiteParse } =
+      await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+    const ctorTrap = new WebAssembly.RuntimeError('unreachable');
+    mockLiteParseConstructor.mockImplementationOnce(() => {
+      throw ctorTrap;
+    });
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('corrupt pdf')
+      })
+    ).rejects.toBe(ctorTrap);
+
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('next pdf')
+      })
+    ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+
+    expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
   });
 });
