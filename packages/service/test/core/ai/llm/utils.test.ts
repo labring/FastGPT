@@ -756,12 +756,13 @@ describe('loadRequestMessages function tests', () => {
           useAudio: true
         });
         expect(result[0].content).toEqual([
+          { type: 'text', text: name ? `[Attached audio: ${name}]` : '[Attached audio]' },
           { type: 'input_audio', input_audio: { data: url, ...(format ? { format } : {}) } },
           { type: 'text', text: '识别录音' }
         ]);
         const content = result[0].content;
         if (Array.isArray(content)) {
-          expect(() => ChatCompletionContentPartInputAudioSchema.parse(content[0])).not.toThrow();
+          expect(() => ChatCompletionContentPartInputAudioSchema.parse(content[1])).not.toThrow();
         }
         expect(mockAxiosGet).not.toHaveBeenCalled();
       }
@@ -784,6 +785,7 @@ describe('loadRequestMessages function tests', () => {
       });
 
       expect(result[0].content).toEqual([
+        { type: 'text', text: '[Attached audio]' },
         { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
       ]);
       expect(mockAxiosGet).toHaveBeenCalledTimes(1);
@@ -812,6 +814,7 @@ describe('loadRequestMessages function tests', () => {
       });
 
       expect(result[0].content).toEqual([
+        { type: 'text', text: '[Attached audio]' },
         { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
       ]);
       expect(mockOpenS3DownloadAliasByUrl).toHaveBeenCalledWith({
@@ -865,6 +868,7 @@ describe('loadRequestMessages function tests', () => {
         });
 
         expect(result[0].content).toEqual([
+          { type: 'text', text: fileType === 'audio' ? '[Attached audio]' : '[Attached video]' },
           fileType === 'audio'
             ? { type: 'input_audio', input_audio: { data: url } }
             : { type: 'video_url', video_url: { url } }
@@ -899,6 +903,9 @@ describe('loadRequestMessages function tests', () => {
       });
 
       expect(result[0].content).toEqual([
+        ...(type === 'file_url'
+          ? [{ type: 'text', text: '[Attached video: misleading.wav]' }]
+          : []),
         {
           type: 'video_url',
           video_url: { url: base64 ? `data:;base64,${buffer.toString('base64')}` : url }
@@ -1010,15 +1017,91 @@ describe('loadRequestMessages function tests', () => {
         });
         expect(result[0].content).toEqual([
           { type: 'image_url', image_url: { url: 'https://example.com/image.php' } },
+          { type: 'text', text: '[Attached audio: voice.mp3]' },
           {
             type: 'input_audio',
             input_audio: { data: 'https://example.com/audio.php', format: 'mp3' }
           },
+          { type: 'text', text: '[Attached video: movie.mp4]' },
           { type: 'video_url', video_url: { url: 'https://example.com/video.php' } }
         ]);
         expect(mockAxiosHead).not.toHaveBeenCalled();
       }
     );
+
+    it('按文件名就地绑定多个音视频附件并清洗非法字符，未出站媒体不生成空锚点', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+
+      const supported = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [
+              {
+                type: 'file_url',
+                fileType: ChatFileTypeEnum.audio,
+                name: 'line1]\ninjected.mp3',
+                url: 'https://cdn.example.com/a.mp3'
+              },
+              {
+                type: 'file_url',
+                fileType: ChatFileTypeEnum.audio,
+                name: 'https://cdn.example.com/raw-url-name.mp3',
+                url: 'https://cdn.example.com/b.mp3'
+              },
+              {
+                type: 'file_url',
+                fileType: ChatFileTypeEnum.audio,
+                name: 'dropped-relative.mp3',
+                url: '/api/system/file/d/relative-only.mp3'
+              },
+              {
+                type: 'text',
+                text: '对比两段音频'
+              }
+            ]
+          }
+        ],
+        useAudio: true
+      });
+
+      expect(supported[0].content).toEqual([
+        { type: 'text', text: '[Attached audio: line1 injected.mp3]' },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'https://cdn.example.com/a.mp3', format: 'mp3' }
+        },
+        { type: 'text', text: '[Attached audio]' },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'https://cdn.example.com/b.mp3', format: 'mp3' }
+        },
+        { type: 'text', text: '对比两段音频' }
+      ]);
+
+      const unsupported = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [
+              {
+                type: 'file_url',
+                fileType: ChatFileTypeEnum.audio,
+                name: 'passphrase.mp3',
+                url: 'https://cdn.example.com/a.mp3'
+              },
+              {
+                type: 'text',
+                text: '这是什么内容'
+              }
+            ]
+          }
+        ],
+        useAudio: false
+      });
+
+      expect(unsupported[0].content).toBe('这是什么内容');
+    });
 
     it('显式文档不会因名称或链接的媒体后缀进入多模态通道', async () => {
       const result = await loadRequestMessages({
