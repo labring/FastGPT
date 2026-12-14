@@ -57,6 +57,7 @@ type JsonResResponse = Parameters<typeof jsonRes>[0];
 const createMockJsonResponse = (): JsonResResponse => {
   const partial: Partial<JsonResResponse> = {
     status: vi.fn<JsonResResponse['status']>().mockReturnThis(),
+    setHeader: vi.fn<JsonResResponse['setHeader']>().mockReturnThis(),
     json: vi.fn<JsonResResponse['json']>()
   };
   return partial as JsonResResponse;
