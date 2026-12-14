@@ -14,8 +14,6 @@ const LANGFUSE_MAX_OBJECT_KEYS = 100;
 const LANGFUSE_MAX_DEPTH = 8;
 const LANGFUSE_MAX_SERIALIZED_LENGTH = 100000;
 
-const LANGFUSE_TRACE_NAME = 'message';
-
 /**
  * 不上报的历史上下文与内部推理对象。
  * 推理文本默认过滤；仅当调用方确认字段属于上报契约时（generation 输出），通过
@@ -55,6 +53,13 @@ export const serializeLangfuseValue = (
   const seen = new WeakSet<object>();
 
   const normalize = (current: unknown, depth: number, key?: string): unknown => {
+    if (
+      key &&
+      /^(?:authorization|proxy-authorization|bearer|cookie|set-cookie|headers?|headerSecret|secret|password|token|access[_-]?token|refresh[_-]?token|(?:x-)?api[_-]?key|authProxy)$/i.test(
+        key
+      )
+    )
+      return undefined;
     if (key && langfuseExcludedKeys.has(key) && !keepExcludedKeys?.has(key)) return undefined;
     if (current === null) return null;
 
@@ -340,20 +345,25 @@ export const getLangfuseTraceAttributes = ({
 }: LangfuseTraceAttributesProps) => {
   const serializedInput = serializeLangfuseValue(input);
   return {
-    'langfuse.trace.name': LANGFUSE_TRACE_NAME,
+    'langfuse.trace.name': appName,
     'langfuse.session.id': sessionId,
     'langfuse.user.id': userId,
     'langfuse.trace.metadata.app_id': appId,
     'langfuse.trace.metadata.appName': appName,
     // workflow.run 既是根 trace 也是 observation，两个维度都带 app_id，便于下游按 observation 过滤。
     'langfuse.observation.metadata.app_id': appId,
-    ...(serializedInput !== undefined ? { 'langfuse.trace.input': serializedInput } : {})
+    ...(serializedInput !== undefined
+      ? {
+          'langfuse.trace.input': serializedInput,
+          'langfuse.observation.input': serializedInput
+        }
+      : {})
   };
 };
 
 /**
  * 构造节点 span 的初始标记，确保 processor 从 span 启动时就跟踪该节点。
- * nodeId/nodeName 用于区分同类型节点；trace.name 挂在每个 step 上，便于下游按 trace 名过滤。
+ * nodeId/nodeName 用于区分同类型节点，trace.name 由实际运行的根传递。
  */
 export const getLangfuseStepStartAttributes = ({
   appId,
@@ -366,6 +376,5 @@ export const getLangfuseStepStartAttributes = ({
 }) => ({
   'langfuse.observation.metadata.app_id': appId,
   'langfuse.observation.metadata.nodeId': nodeId,
-  ...(nodeName ? { 'langfuse.observation.metadata.nodeName': nodeName } : {}),
-  'langfuse.trace.name': LANGFUSE_TRACE_NAME
+  ...(nodeName ? { 'langfuse.observation.metadata.nodeName': nodeName } : {})
 });

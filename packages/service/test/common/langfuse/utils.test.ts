@@ -4,7 +4,6 @@ import type {
   ToolModuleResponseItemType
 } from '@fastgpt/global/core/chat/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   getLangfuseStepStartAttributes,
@@ -350,6 +349,15 @@ describe('serializeLangfuseValue', () => {
     ).toEqual({ reasoningText: 'think' });
   });
 
+  it('strips credentials from tool parameters at all depths', () => {
+    expect(
+      serializeLangfuseValue({
+        headers: { Authorization: 'private' },
+        nested: [{ apiKey: 'sensitive', token: 'hidden', inputTokens: 2, value: 0 }]
+      })
+    ).toBe('{"nested":[{"inputTokens":2,"value":0}]}');
+  });
+
   it('bounds strings, arrays, object keys and nesting depth', () => {
     const serialized = serializeLangfuseValue({
       longText: 'a'.repeat(10001),
@@ -428,7 +436,7 @@ describe('Langfuse initial attributes', () => {
         input: [{ text: 'hello' }]
       })
     ).toMatchObject({
-      'langfuse.trace.name': 'message',
+      'langfuse.trace.name': 'Assistant',
       'langfuse.session.id': 'chat-1',
       'langfuse.user.id': 'user-1',
       'langfuse.trace.metadata.app_id': 'app-1',
@@ -439,13 +447,11 @@ describe('Langfuse initial attributes', () => {
     ).toEqual({
       'langfuse.observation.metadata.app_id': 'app-1',
       'langfuse.observation.metadata.nodeId': 'node-1',
-      'langfuse.observation.metadata.nodeName': 'Node',
-      'langfuse.trace.name': 'message'
+      'langfuse.observation.metadata.nodeName': 'Node'
     });
     expect(getLangfuseStepStartAttributes({ appId: 'app-1', nodeId: 'node-1' })).toEqual({
       'langfuse.observation.metadata.app_id': 'app-1',
-      'langfuse.observation.metadata.nodeId': 'node-1',
-      'langfuse.trace.name': 'message'
+      'langfuse.observation.metadata.nodeId': 'node-1'
     });
   });
 });

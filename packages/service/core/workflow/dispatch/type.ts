@@ -17,6 +17,8 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
   agentSandboxPrepareActions?: ModuleDispatchProps<unknown>['agentSandboxPrepareActions'];
   /** 仅供运行内核记录协议版本 tracing 属性，不传给节点。 */
   apiVersion?: 'v1' | 'v2';
+  /** 只描述本层循环或并行任务。由容器提供实际序号和输入，不从响应 ID 猜测。 */
+  traceIteration?: { name: string; input: unknown; responseId?: string };
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
   defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];

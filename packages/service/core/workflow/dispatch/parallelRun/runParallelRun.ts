@@ -140,6 +140,11 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
               ...props,
               checkpointContext: taskCheckpointContext,
               nodeResponseParentId: taskResponseId,
+              traceIteration: {
+                name: '并行任务 ' + (index + 1) + (attempt ? ' · 重试 ' + attempt : ''),
+                input: item,
+                responseId: taskResponseId
+              },
               runtimeNodes: taskRuntimeNodes,
               runtimeEdges: taskRuntimeEdges
             })

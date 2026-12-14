@@ -36,10 +36,9 @@ describe('Langfuse workflow lifecycle callbacks', () => {
   });
 
   it.each([
-    { isRootRuntime: false, mode: 'chat', configured: true },
-    { isRootRuntime: true, mode: 'test', configured: true },
+    { isRootRuntime: true, mode: 'debug', configured: true },
     { isRootRuntime: true, mode: 'chat', configured: false }
-  ])('skips non-root, debug and unconfigured runs: %j', ({ configured, ...props }) => {
+  ])('skips debug and unconfigured runs: %j', ({ configured, ...props }) => {
     mocks.enabled = configured;
     onWorkflowStart({ ...traceProps, ...props });
     onWorkflowNodeStart({ ...props, appId: 'app', nodeId: 'node', nodeName: 'Chat' });
@@ -50,8 +49,8 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       output: 'world'
     });
     onWorkflowEnd({ ...props, output: [{ text: { content: 'world' } }] });
-    expect(mocks.prepareSpan).toHaveBeenNthCalledWith(1, undefined, 'trace');
-    expect(mocks.prepareSpan).toHaveBeenNthCalledWith(2, undefined, 'observation');
+    expect(mocks.prepareSpan).toHaveBeenNthCalledWith(1, undefined, { kind: 'trace' });
+    expect(mocks.prepareSpan).toHaveBeenNthCalledWith(2, undefined, { kind: 'observation' });
     expect(mocks.setAttributes).not.toHaveBeenCalled();
     expect(mocks.setTraceAttributes).not.toHaveBeenCalled();
   });
@@ -62,20 +61,72 @@ describe('Langfuse workflow lifecycle callbacks', () => {
     expect(mocks.prepareSpan).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        'langfuse.trace.name': 'message',
+        'langfuse.trace.name': 'Assistant',
         'langfuse.observation.metadata.app_id': 'app'
       }),
-      'trace'
+      { kind: 'trace', run: { id: undefined, resume: false } }
     );
     expect(mocks.prepareSpan).toHaveBeenNthCalledWith(
       2,
       {
         'langfuse.observation.metadata.app_id': 'app',
         'langfuse.observation.metadata.nodeId': 'node',
-        'langfuse.observation.metadata.nodeName': 'Chat',
-        'langfuse.trace.name': 'message'
+        'langfuse.observation.metadata.nodeName': 'Chat'
       },
-      'observation'
+      { kind: 'observation' }
+    );
+  });
+
+  it('records a nested test workflow and its failed node without replacing the root', () => {
+    const child = { isRootRuntime: false, mode: 'test' };
+    onWorkflowStart({ ...traceProps, ...child, appName: '子流程' });
+    onWorkflowNodeStart({ ...child, appId: 'app', nodeId: 'node', nodeName: '校验' });
+    onWorkflowNodeEnd({
+      ...child,
+      nodeType: FlowNodeTypeEnum.code,
+      input: { token: 'private' },
+      output: {},
+      failed: true,
+      responseId: 'execution-1'
+    });
+    onWorkflowEnd({ ...child, output: [], toolResponse: { result: false } });
+    expect(mocks.prepareSpan).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        'langfuse.observation.metadata.appName': '子流程',
+        'langfuse.observation.type': 'chain'
+      }),
+      { kind: 'observation' }
+    );
+    expect(mocks.setAttributes).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        'langfuse.observation.level': 'ERROR',
+        'langfuse.observation.metadata.responseId': 'execution-1',
+        'langfuse.observation.input': '{}'
+      })
+    );
+    expect(mocks.setAttributes).toHaveBeenLastCalledWith({
+      'langfuse.observation.output': '{"result":false}'
+    });
+    expect(mocks.setTraceAttributes).not.toHaveBeenCalled();
+  });
+
+  it('reports the actual task input and persisted iteration id on a parallel subtree', () => {
+    onWorkflowStart({
+      ...traceProps,
+      isRootRuntime: false,
+      iterationName: '并行任务 2 · 重试 1',
+      responseId: 'task-2',
+      input: { state: 'completed', headerSecret: { Bearer: 'private' } }
+    });
+    expect(mocks.prepareSpan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'langfuse.observation.metadata.responseId': 'task-2',
+        'langfuse.observation.metadata.nodeName': '并行任务 2 · 重试 1',
+        'langfuse.observation.input': '{"state":"completed"}'
+      }),
+      { kind: 'observation' }
     );
   });
 
@@ -85,6 +136,8 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       output: [{ reasoning: { content: 'private' } }, { text: { content: 'world' } }]
     });
     expect(mocks.setTraceAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.output':
+        '[{"reasoning":{"content":"private"}},{"text":{"content":"world"}}]',
       'langfuse.trace.output': '[{"reasoning":{"content":"private"}},{"text":{"content":"world"}}]'
     });
     expect(mocks.setAttributes).not.toHaveBeenCalled();
@@ -99,6 +152,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       response: { model: 'gpt-4', inputTokens: 0, outputTokens: 10 }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode,
       'langfuse.observation.input': '{"text":"hello"}',
       'langfuse.observation.output': '{"answer":"world"}',
       'langfuse.observation.type': 'generation',
@@ -116,6 +170,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       response: { model: 'gpt-4' }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode,
       'langfuse.observation.input': '{"userChatInput":"hello"}',
       'langfuse.observation.output': '{"answerText":"world","reasoningText":"think"}',
       'langfuse.observation.type': 'generation',
@@ -133,6 +188,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       response: { model: 'gpt-4' }
     });
     expect(mocks.setAttributes).toHaveBeenLastCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode,
       'langfuse.observation.input': '{"userChatInput":"hello"}',
       'langfuse.observation.output': '{"answerText":"world"}',
       'langfuse.observation.type': 'generation',
@@ -147,6 +203,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       output: { answer: 'world', rawResponse: { reasoningText: 'leak' } }
     });
     expect(mocks.setAttributes).toHaveBeenLastCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.code,
       'langfuse.observation.input': '{}',
       'langfuse.observation.output': '{"answer":"world","rawResponse":{}}'
     });
@@ -159,6 +216,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       output: { answerText: 'world', reasoningText: 'think' }
     });
     expect(mocks.setAttributes).toHaveBeenLastCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode,
       'langfuse.observation.input': '{"userChatInput":"hello"}',
       'langfuse.observation.output': '{"answerText":"world"}'
     });
@@ -172,10 +230,13 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       output: Symbol()
     };
     onWorkflowNodeEnd(props);
-    expect(mocks.setAttributes).toHaveBeenCalledWith({});
+    expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode
+    });
 
     onWorkflowNodeEnd({ ...props, output: undefined, response: { model: 'gpt-4' } });
     expect(mocks.setAttributes).toHaveBeenLastCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.chatNode,
       'langfuse.observation.output': '{}',
       'langfuse.observation.type': 'generation',
       'langfuse.observation.model.name': 'gpt-4'
@@ -191,6 +252,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       usage: { inputTokens: 100, outputTokens: 200 }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.agent,
       'langfuse.observation.input': '{"model":"agent-model","userChatInput":"hello"}',
       'langfuse.observation.output': '{"answerText":"world"}',
       'langfuse.observation.type': 'generation',
@@ -209,6 +271,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       usage: { inputTokens: 100, outputTokens: 200 }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.agent,
       'langfuse.observation.input': '{"model":"input-model"}',
       'langfuse.observation.output': '{"answerText":"world"}',
       'langfuse.observation.type': 'generation',
@@ -226,6 +289,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       usage: { inputTokens: 0, outputTokens: 0 }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.agent,
       'langfuse.observation.input': '{"model":"agent-model"}',
       'langfuse.observation.output': '{"answerText":"world"}',
       'langfuse.observation.type': 'generation',
@@ -242,6 +306,7 @@ describe('Langfuse workflow lifecycle callbacks', () => {
       response: { model: 'gpt-4' }
     });
     expect(mocks.setAttributes).toHaveBeenCalledWith({
+      'langfuse.observation.metadata.nodeType': FlowNodeTypeEnum.httpRequest468,
       'langfuse.observation.input': '{}',
       'langfuse.observation.output': '{}'
     });

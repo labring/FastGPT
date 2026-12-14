@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { runWorkflow as runWorkflowWithoutContext } from '@fastgpt/service/core/workflow/dispatch';
@@ -14,6 +15,7 @@ const langfuseMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@fastgpt/service/common/langfuse/workflow', () => ({
+  shouldTraceWorkflow: () => false,
   onWorkflowStart: vi.fn(),
   onWorkflowNodeStart: vi.fn(),
   onWorkflowNodeEnd: langfuseMocks.onWorkflowNodeEnd,
@@ -72,7 +74,8 @@ const runWorkflowWithConcurrentAgents = async () => {
   const variableState = await WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: appId,
+      sourceId: appId,
+      sourceType: ChatSourceTypeEnum.app,
       name: 'Concurrent agent app',
       teamId: '654a4107c32f3bf5f998452f',
       tmbId: '65ab7007462ada7dbb899948'

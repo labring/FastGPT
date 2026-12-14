@@ -67,7 +67,11 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../utils/tarjan';
 import { observeWorkflowStep } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
-import { onWorkflowNodeEnd, onWorkflowNodeStart } from '../../../common/langfuse/workflow';
+import {
+  onWorkflowNodeEnd,
+  onWorkflowNodeStart,
+  shouldTraceWorkflow
+} from '../../../common/langfuse/workflow';
 import {
   consumeWorkflowBudgetStep,
   getWorkflowContext,
@@ -1486,10 +1490,12 @@ export class WorkflowQueue {
 
       onWorkflowNodeEnd({
         isRootRuntime: this.isRootRuntime,
-        mode,
+        mode: this.runtimeControl.mode,
         nodeType: node.flowNodeType,
+        responseId: nodeResponseId,
+        failed: currentNodeError !== undefined,
         input: params,
-        output: dispatchRes.data,
+        output: dispatchRes.data ?? dispatchRes.error,
         response: formatCurrentNodeResponse,
         // agent 等节点的自身响应不带 token，用本次节点执行期间收到的 usage 兜底。
         usage: nodeUsage
@@ -1545,13 +1551,16 @@ export class WorkflowQueue {
       };
     };
 
-    if (shouldTraceWorkflowStep(node.flowNodeType)) {
+    if (
+      shouldTraceWorkflowStep(node.flowNodeType) ||
+      shouldTraceWorkflow(this.runtimeControl.mode)
+    ) {
       return observeWorkflowStep({
         attributes: stepMetricAttributes,
         fn: () => {
           onWorkflowNodeStart({
             isRootRuntime: this.isRootRuntime,
-            mode,
+            mode: this.runtimeControl.mode,
             appId: String(this.data.runningAppInfo.sourceId),
             nodeId: node.nodeId,
             nodeName: node.name

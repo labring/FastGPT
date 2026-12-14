@@ -113,6 +113,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       runWorkflow({
         ...props,
         histories: iterationHistories,
+        traceIteration: { name: '循环 ' + (currentIterationIndex + 1), input: item },
         checkpointContext: bodyCheckpointContext,
         runtimeNodes,
         runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(runtimeEdges))
