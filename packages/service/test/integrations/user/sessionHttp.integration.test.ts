@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,6 +38,12 @@ import {
 import { createApiEntry } from '@fastgpt/service/common/http/entry';
 import { apiI18n } from '@/service/middleware/i18n';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
+import { oauthService } from '@fastgpt/service/support/user/oauth';
+import {
+  OAUTH_CLI_CLIENT_ID,
+  OAUTH_CODE_CHALLENGE_METHOD_S256
+} from '@fastgpt/global/support/user/oauth/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
@@ -52,6 +58,7 @@ import {
   createPasswordChangeSession,
   updatePassword
 } from '@fastgpt/service/support/user/account/password/service';
+import { rekeyAfterPasswordChange } from '@fastgpt/service/support/user/session/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { UserSessionTokenService } from '@fastgpt/service/support/user/session/tokenService';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
@@ -403,14 +410,17 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(response.status).toBe(200);
     const refreshed = (await response.json()).data;
     const next = await withUserLock(userId, async () => {
-      await updatePassword({
+      const passwordUpdateTime = await updatePassword({
         sessionId: authorization.sessionId,
         userId,
         loginSessionId: refreshed.session.sessionId,
         newPassword: `password-${runId}`
       });
-      await delUserAllSession(userId, [refreshed.session.sessionId]);
-      return rekeyUserSession({ sessionId: refreshed.session.sessionId });
+      return rekeyAfterPasswordChange({
+        userId,
+        sessionId: refreshed.session.sessionId,
+        passwordUpdateTime
+      });
     });
     expect(next.session.sessionId).toBe(original.session.sessionId);
     expect(next.session.createdAt).toBe(original.session.createdAt);
@@ -431,6 +441,111 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       })
     ).rejects.toBeDefined();
     expect(await getUserSessionCount(userId)).toBe(1);
+  });
+
+  it('keeps the rekeyed device renewable when revoking other sessions fails', async () => {
+    const current = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const other = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const sessionId = current.session.sessionId;
+    const authorization = await createPasswordChangeSession({ userId, loginSessionId: sessionId });
+    const next = await withUserLock(userId, async () => {
+      const passwordUpdateTime = await updatePassword({
+        sessionId: authorization.sessionId,
+        userId,
+        loginSessionId: sessionId,
+        newPassword: 'rekey-' + runId
+      });
+      const scan = vi
+        .spyOn(sessionTokenCache, 'listSessionIdsByUser')
+        .mockRejectedValueOnce(new Error('Redis scan failed'));
+      try {
+        return await rekeyAfterPasswordChange({ userId, sessionId, passwordUpdateTime });
+      } finally {
+        scan.mockRestore();
+      }
+    });
+    expect(next.session.createdAt).toBe(current.session.createdAt);
+    expect(next.session.absoluteExpiresAt).toBe(current.session.absoluteExpiresAt);
+    const refresh = (pair: SessionCredentials) =>
+      request('/refresh', {
+        method: 'POST',
+        body: '{}',
+        headers: { cookie: cookie(pair, false) }
+      });
+    await expect(authUserSession(other.token)).resolves.toMatchObject({ userId });
+    expect((await refresh(other)).body.statusText).toBe(SessionErrEnum.revoked);
+    expect((await refresh(next)).response.status).toBe(200);
+    const switched = await withUserLock(userId, () =>
+      rekeyUserSession({ sessionId, teamId, tmbId })
+    );
+    expect((await refresh(switched)).response.status).toBe(200);
+  });
+
+  it('blocks refresh and team rekey after a password commit misses Redis revocation', async () => {
+    const first = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const second = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const authorization = await createPasswordChangeSession({
+      userId,
+      loginSessionId: first.session.sessionId
+    });
+    // 模拟事务已提交、进程在撤销 Redis 会话前中断。两台设备的旧凭证仍在 Redis。
+    await updatePassword({
+      sessionId: authorization.sessionId,
+      userId,
+      loginSessionId: first.session.sessionId,
+      newPassword: 'lost-revocation-' + runId
+    });
+
+    await expect(authUserSession(first.token)).resolves.toMatchObject({ userId });
+    const result = await request('/refresh', {
+      method: 'POST',
+      body: '{}',
+      headers: { cookie: cookie(first, false) }
+    });
+    expect(result.response.status).toBe(401);
+    expect(result.body.statusText).toBe(SessionErrEnum.revoked);
+    await expect(authUserSession(first.token)).rejects.toThrow(SessionErrEnum.revoked);
+    await expect(
+      withUserLock(userId, () =>
+        rekeyUserSession({ sessionId: second.session.sessionId, teamId, tmbId })
+      )
+    ).rejects.toThrow(SessionErrEnum.revoked);
+    expect(await getUserSessionCount(userId)).toBe(0);
+  });
+
+  it('rejects OAuth approval and exchange across a password change', async () => {
+    const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const codeVerifier = 'v'.repeat(64);
+    const input = {
+      clientId: OAUTH_CLI_CLIENT_ID,
+      redirectUri: 'http://127.0.0.1:49220/callback',
+      state: 'session-change-' + runId,
+      codeChallenge: createHash('sha256').update(codeVerifier).digest('base64url'),
+      codeChallengeMethod: OAUTH_CODE_CHALLENGE_METHOD_S256,
+      identity: { userId, teamId, tmbId, isRoot: false, credentialTime: pair.session.createdAt }
+    } as const;
+    const { redirectTo } = await oauthService.approveAuthorization(input);
+    const authorization = await createPasswordChangeSession({
+      userId,
+      loginSessionId: pair.session.sessionId
+    });
+    await updatePassword({
+      sessionId: authorization.sessionId,
+      userId,
+      loginSessionId: pair.session.sessionId,
+      newPassword: 'oauth-' + runId
+    });
+    await expect(oauthService.approveAuthorization(input)).rejects.toThrow(
+      OAuthErrEnum.accessDenied
+    );
+    await expect(
+      oauthService.exchangeAuthorizationCode({
+        clientId: input.clientId,
+        redirectUri: input.redirectUri,
+        code: new URL(redirectTo).searchParams.get('code')!,
+        codeVerifier
+      })
+    ).rejects.toThrow(OAuthErrEnum.accessDenied);
   });
 
   it('rejects stale credentials after contextVersion rekey with 409 contextChanged', async () => {
@@ -472,9 +587,11 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
   });
 
   it('evicts the oldest stable device without leaving a Refresh capable of reviving it', async () => {
-    const originalLimit = global.systemInstanceConfig.security.maxLoginSession;
+    if (!global.systemInstanceConfig) throw new Error('Missing test instance configuration');
+    const { security } = global.systemInstanceConfig;
+    const originalLimit = security.maxLoginSession;
     try {
-      global.systemInstanceConfig.security.maxLoginSession = 2;
+      security.maxLoginSession = 2;
       const first = await createUserSession({ userId, teamId, tmbId, isRoot: false });
       const second = await createUserSession({ userId, teamId, tmbId, isRoot: false });
       const third = await createUserSession({ userId, teamId, tmbId, isRoot: false });
@@ -495,7 +612,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       expect(retry.body.statusText).toBe(SessionErrEnum.revoked);
       expect(await getUserSessionCount(userId)).toBe(2);
     } finally {
-      global.systemInstanceConfig.security.maxLoginSession = originalLimit;
+      security.maxLoginSession = originalLimit;
     }
   });
 

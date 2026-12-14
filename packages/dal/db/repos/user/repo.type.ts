@@ -208,6 +208,7 @@ export type UserStatusDTO = z.infer<typeof UserStatusReadSchema>;
 /** 身份与状态校验窄 Read Schema（供会话、Whoami、团队切主与管理员改密/匿名化使用）。 */
 export const UserIdentityStatusReadSchema = UserBaseReadSchema.pick({
   _id: true,
+  passwordUpdateTime: true,
   username: true,
   status: true
 });

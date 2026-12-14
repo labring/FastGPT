@@ -115,10 +115,11 @@ export const updatePassword = async ({
 
       if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
+      const passwordUpdateTime = new Date();
       const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         excludeStatus: UserStatusEnum.forbidden,
         nextStatus: UserStatusEnum.active,
         tx
@@ -133,6 +134,7 @@ export const updatePassword = async ({
       if (deletedCount !== 1) {
         throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
       }
+      return passwordUpdateTime;
     },
     { repos: [TmpDataRepoToken, UserRepoToken], timeoutScope: 'commit' }
   );
@@ -156,16 +158,18 @@ export const updateRootPassword = async ({
         await assertOldPasswordMatches({ userId, oldPassword, tx });
       }
 
+      const passwordUpdateTime = new Date();
       const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         requireUsername: 'root',
         excludeStatus: UserStatusEnum.forbidden,
         nextStatus: UserStatusEnum.active,
         tx
       });
       if (!updated) throw new Error('Failed to update password');
+      return passwordUpdateTime;
     },
     { repos: [UserRepoToken], timeoutScope: 'commit' }
   );
@@ -190,15 +194,17 @@ export const activateAccount = async ({
         throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
       }
 
+      const passwordUpdateTime = new Date();
       const updated = await userRepo.updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         expectedStatus: UserStatusEnum.inactive,
         nextStatus: UserStatusEnum.active,
         tx
       });
       if (!updated) throw new Error('Failed to update password');
+      return passwordUpdateTime;
     },
     { repos: [UserRepoToken], timeoutScope: 'commit' }
   );

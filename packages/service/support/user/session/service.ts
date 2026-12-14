@@ -6,10 +6,14 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { getLogger, LogCategories } from '../../../common/logger';
 import { withUserLock } from '../lock';
 import {
   delUserAllSession,
   delUserSession,
+  getSessionCredentialTime,
+  isSessionPasswordStale,
+  rekeyUserSession,
   sessionTokenCache,
   userSessionTokenService
 } from './index';
@@ -32,17 +36,14 @@ export const readSessionCredentials = (req: NodeHttpRequest) => {
 };
 
 /** 复核账号、活跃团队成员及团队状态；供会话续约与 OAuth 授权复用单一事实源。 */
-export const findActiveSessionAccount = async ({
-  userId,
-  teamId,
-  tmbId,
-  isRoot
-}: {
+export const findActiveSessionAccount = async (identity: {
   userId: string;
   teamId: string;
   tmbId: string;
   isRoot: boolean;
+  credentialTime?: number;
 }) => {
+  const { userId, teamId, tmbId, isRoot, credentialTime } = identity;
   const [user, member, team] = await Promise.all([
     injectRepo(UserRepoToken).findIdentityStatusById({ id: userId }),
     injectRepo(TeamMemberRepoToken).findActiveAvatarByIdentity({
@@ -55,6 +56,8 @@ export const findActiveSessionAccount = async ({
 
   if (
     !user ||
+    (credentialTime !== undefined &&
+      isSessionPasswordStale(credentialTime, user.passwordUpdateTime)) ||
     !isUserStatusAllowedForAuth(user.status) ||
     !member ||
     !team ||
@@ -80,7 +83,10 @@ export const refreshUserSession = async ({
   const identity = await userSessionTokenService.verifyRefresh(refreshToken);
   return withUserLock(identity.userId, async ({ assertValid }) => {
     const data = await userSessionTokenService.verifyRefresh(refreshToken);
-    const account = await findActiveSessionAccount(data);
+    const account = await findActiveSessionAccount({
+      ...data,
+      credentialTime: getSessionCredentialTime(data)
+    });
     if (!account) {
       await sessionTokenCache.delete(data.sessionId);
       throw new Error(SessionErrEnum.revoked);
@@ -89,6 +95,27 @@ export const refreshUserSession = async ({
     assertValid();
     return userSessionTokenService.refresh({ refreshToken, accessToken, currentData: data });
   });
+};
+
+/** 持有用户锁时调用。其他设备撤销失败时由续期和换签兜底，当前设备换签失败仍须上抛。 */
+export const rekeyAfterPasswordChange = async ({
+  userId,
+  sessionId,
+  passwordUpdateTime
+}: {
+  userId: string;
+  sessionId: string;
+  passwordUpdateTime: Date;
+}) => {
+  try {
+    await delUserAllSession(userId, [sessionId]);
+  } catch (error) {
+    getLogger(LogCategories.MODULE.USER.ACCOUNT).warn(
+      'Could not revoke all sessions after password change',
+      { userId, error }
+    );
+  }
+  return rekeyUserSession({ sessionId, passwordUpdateTime });
 };
 
 /** 退出登录在用户锁内重新认证；默认仅撤销当前设备会话（scope='current'），传 'all' 时全设备下线。 */

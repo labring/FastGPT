@@ -21,7 +21,7 @@ import { authCert } from '../../permission/auth/common';
 import { assertUserCanLogin } from '../account/cancellation/guard';
 import { addAuditLog } from '../audit/util';
 import { withUserLock } from '../lock';
-import { createUserSession, userSessionTokenService } from '../session';
+import { createUserSession, getSessionCredentialTime, userSessionTokenService } from '../session';
 import { assertBrowserCookieSessionRequest, readRequestSessionCredentials } from '../session/http';
 import { findActiveSessionAccount, refreshUserSession } from '../session/service';
 import { BuiltInOAuthClientRegistry } from './clients';
@@ -383,6 +383,8 @@ type VerifyRefreshForApprovalFn = (refreshToken: string) => Promise<{
   teamId: string;
   tmbId: string;
   contextVersion: number;
+  createdAt: number;
+  passwordVerifiedAt?: number;
   oauth?: unknown;
 }>;
 
@@ -428,5 +430,11 @@ export const authOAuthBrowserApproval = async (
     throw new Error(OAuthErrEnum.accessDenied);
   }
 
-  return { userId, teamId, tmbId, isRoot };
+  return {
+    userId,
+    teamId,
+    tmbId,
+    isRoot,
+    credentialTime: getSessionCredentialTime(refreshSession)
+  };
 };

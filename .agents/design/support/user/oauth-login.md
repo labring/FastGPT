@@ -8,7 +8,7 @@
 - **零重复令牌引擎**：OAuth 换票直接签发独立设备双令牌 Session，与浏览器会话隔离，CLI 零续约改造成本。
 - **双模式覆盖全终端**：桌面本机默认 RFC 8252 Loopback + RFC 7636 PKCE (`S256`)；SSH / 容器 / 无 GUI 环境或 `--device` 自动切换 RFC 8628 Device Code Flow。
 - **整账号平级权限**：一期默认且仅授予 `account:full`（与密码登录平级），登录页不设团队下拉，CLI 登录后可按需 `switch-team`。
-- **单会话默认退出**：`POST /api/support/user/account/session/logout` 新增可选 `{ scope?: 'current' | 'all' }`，默认 `'current'` 仅撤销当前设备会话（浏览器与 CLI 互不踢出）；`scope: 'all'` 或改密/禁用仍全设备踢人。
+- **单会话默认退出**：`POST /api/support/user/account/session/logout` 新增可选 `{ scope?: 'current' | 'all' }`，默认 `'current'` 仅撤销当前设备会话（浏览器与 CLI 互不踢出）；`scope: 'all'` 或禁用会撤销全部设备。用户主动改密时撤销其他设备，并为当前设备换签。
 
 ## 2. 生态扩展预留（一期仅注册 `fastgpt-cli`）
 
@@ -28,6 +28,12 @@
 3. **强制 PKCE S256 & 严格回环校验**：拒绝 `plain` 与空 `code_challenge`，恒时比对 `S256` 摘要；回环模式拒绝 `localhost`（防 DNS 重绑定）、特权端口、query/hash 与外部域名。
 4. **通道隔离与主会话证明**：浏览器授权批准路由归位 `/api/support/user/account/session/oauth/{authorize,device}/approve`，单步校验浏览器同源 `fastgpt_token` 与窄路径 `HttpOnly` `fastgpt_refresh_token` 归属同一活跃且非 OAuth 派生（`!session.oauth`）的主会话，阻断仅持 15m Access Token 升权签发 30d 会话及 OAuth 客户端横向自签；`/api/oauth/token` 拒绝浏览器 `Cookie` / `Origin`，设置 `Cache-Control: no-store` / `Pragma: no-cache`，绝不下发 `Set-Cookie`；`grant_type=refresh_token` 强绑定 `session.oauth.clientId === client_id`。
 5. **窗口期账号复核**：批准与换票两阶段均在 `withUserLock` 内复核 `MongoUser` / `MongoTeamMember` / `MongoTeam` 与 `assertUserCanLogin`。
+
+### 改密后会话失效
+
+普通 AT 请求沿用 Redis 校验。即使 Mongo 改密已提交、Redis 撤销失败，旧 AT 也只能用到本次到期。RT 续期、团队切换和 OAuth 批准时，若会话凭证时间早于 Mongo 的 `passwordUpdateTime`，拒绝换签。OAuth 兑换时同样检查授权码签发时间或设备码批准时间。
+
+会话默认使用 `createdAt`。只有改密成功后保留的设备用本次事务的 `passwordUpdateTime` 写入 `passwordVerifiedAt`，不延长原会话绝对寿命。滚动升级期间旧实例尚无此检查，全部实例升级后才完全生效。旧版本改密后保留的会话缺少该字段，续期时可能需要重新登录。
 
 ## 4. 关键验证场景
 

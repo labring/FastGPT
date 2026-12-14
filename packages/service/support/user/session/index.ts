@@ -1,8 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
-import type { SessionData } from '@fastgpt/dal/redis/session/account/schema';
+import type { SessionData, SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
 import { UserSessionTokenService } from './tokenService';
 import type {
   SessionCredentials,
@@ -112,16 +115,46 @@ export const delUserSession = async (sessionId?: string) => {
   await sessionTokenCache.delete(sessionId);
 };
 
+/** 普通续期和切团队不得推进凭证时间。历史会话以及未改过密码的设备使用原登录时间。 */
+export const getSessionCredentialTime = (
+  session: Pick<SessionTokenData, 'createdAt' | 'passwordVerifiedAt'>
+) => session.passwordVerifiedAt ?? session.createdAt;
+
+/** 比较由服务端签发的认证时间；无密码更新时间的历史账号没有改密失效边界。 */
+export const isSessionPasswordStale = (credentialTime: number, passwordUpdateTime?: Date) =>
+  passwordUpdateTime !== undefined && credentialTime < passwordUpdateTime.getTime();
+
 /**
  * 认证后的改密 / 切团队复用稳定会话并递增上下文版本。
  * 调用方需持有用户锁并先验证当前会话与目标成员，避免跨数据库安全操作交错。
  */
-export const rekeyUserSession = ({
+export const rekeyUserSession = async ({
   sessionId,
   teamId,
-  tmbId
+  tmbId,
+  passwordUpdateTime
 }: {
   sessionId: string;
   teamId?: string;
   tmbId?: string;
-}): Promise<SessionCredentials> => userSessionTokenService.rekey({ sessionId, teamId, tmbId });
+  passwordUpdateTime?: Date;
+}): Promise<SessionCredentials> => {
+  const data = await sessionTokenCache.get(sessionId);
+  if (!data) throw new Error(SessionErrEnum.revoked);
+
+  // 只有刚提交改密的设备可以推进凭证时间。团队切换须先校验，避免旧 AT 换发新凭证。
+  if (!passwordUpdateTime) {
+    const user = await injectRepo(UserRepoToken).findIdentityStatusById({ id: data.userId });
+    if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
+      await sessionTokenCache.delete(sessionId);
+      throw new Error(SessionErrEnum.revoked);
+    }
+  }
+
+  return userSessionTokenService.rekey({
+    sessionId,
+    data: passwordUpdateTime ? { ...data, passwordVerifiedAt: passwordUpdateTime.getTime() } : data,
+    teamId,
+    tmbId
+  });
+};

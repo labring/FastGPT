@@ -74,7 +74,12 @@ import { userMongoCollection, type UserMongoDoc } from './schema';
 const USER_ID_PROJECTION = { _id: 1 } as const;
 const USER_USERNAME_PROJECTION = { _id: 1, username: 1 } as const;
 const USER_STATUS_PROJECTION = { _id: 1, status: 1 } as const;
-const USER_IDENTITY_STATUS_PROJECTION = { _id: 1, username: 1, status: 1 } as const;
+const USER_IDENTITY_STATUS_PROJECTION = {
+  _id: 1,
+  username: 1,
+  status: 1,
+  passwordUpdateTime: 1
+} as const;
 const USER_CANCELLATION_PROFILE_PROJECTION = {
   _id: 1,
   username: 1,

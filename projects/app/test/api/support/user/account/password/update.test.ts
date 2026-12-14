@@ -138,7 +138,10 @@ describe('password/update API', () => {
       session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
     });
     expect(response.data).not.toHaveProperty('refreshToken');
-    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
+    expect(rekeyUserSession).toHaveBeenCalledWith({
+      sessionId: 'current-session',
+      passwordUpdateTime: expect.any(Date)
+    });
     expect(mocks.assertPasswordUpdateRateLimit).toHaveBeenCalledWith({
       account: String(testUser._id),
       limit: expect.any(Number)
