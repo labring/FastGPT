@@ -54,7 +54,7 @@ type Chunk = {
   teamId: Types.ObjectId;
   datasetId: Types.ObjectId;
   collectionId: Types.ObjectId;
-  indexes?: { dataId: string }[];
+  indexes?: { dataId?: string | null }[];
 };
 
 const scopeOf = (row: Chunk | VectorRow, storeKey: string) =>
@@ -231,10 +231,14 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     .toArray()) as Chunk[];
   if (!rows.length) return { ...state, chunksDone: true };
 
-  const ids = new Set<string>();
+  const references: { row: Chunk; ids: string[] }[] = [];
   for (const row of rows) {
     try {
-      for (const index of row.indexes ?? []) ids.add(validVectorId(index.dataId));
+      // 历史索引可能没有 ID。保留同分块的有效引用，非空非法值仍须拦截。
+      const ids = (row.indexes ?? []).flatMap(({ dataId }) =>
+        dataId === undefined || dataId === null || dataId === '' ? [] : [validVectorId(dataId)]
+      );
+      references.push({ row, ids });
       if (row.indexes?.length) {
         if (
           [row.teamId, row.datasetId, row.collectionId].some(
@@ -258,7 +262,7 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
     }
   }
   const found = new Map<string, VectorRow>();
-  const keys = [...ids];
+  const keys = [...new Set(references.flatMap(({ ids }) => ids))];
   for (let i = 0; i < keys.length; i += VECTOR_TASK_BATCH_SIZE) {
     context.signal.throwIfAborted();
     const batch = keys.slice(i, i + VECTOR_TASK_BATCH_SIZE);
@@ -272,8 +276,8 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
   }
 
   // 同一 ID 指向其他归属可能是接错库。整批先核验，再决定是否允许任何写入。
-  for (const row of rows) {
-    for (const { dataId } of row.indexes ?? []) {
+  for (const { row, ids } of references) {
+    for (const dataId of ids) {
       const item = found.get(dataId);
       if (
         item &&
@@ -297,16 +301,25 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
 
   const next = { ...state };
   const matched = new Set<string>();
-  for (const row of rows) {
+  const skip = (id: string) => {
+    next.skipped++;
+    if (next.skippedIds.length < 10) next.skippedIds = [...next.skippedIds, id];
+  };
+  for (const { row, ids } of references) {
     next.chunks++;
     next.lastId = String(row._id);
     const missing: string[] = [];
-    for (const { dataId } of row.indexes ?? []) {
+    for (const dataId of ids) {
       if (found.has(dataId)) matched.add(dataId);
       else missing.push(dataId);
     }
     // 只计入已处理范围的匹配证据，避免中途接管时依赖尚未扫描的分块。
     next.matched = state.matched + matched.size;
+    // 缺少原 ID 时不能可靠地按位置替换。沿用待核查统计，不改写该分块。
+    if (ids.length !== (row.indexes?.length ?? 0)) {
+      skip(next.lastId);
+      continue;
+    }
     if (!missing.length) continue;
     const done = await repairMissingVectors({
       context,
@@ -337,10 +350,7 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
       });
     });
     if (done) next.repaired++;
-    else {
-      next.skipped++;
-      if (next.skippedIds.length < 10) next.skippedIds = [...next.skippedIds, next.lastId];
-    }
+    else skip(next.lastId);
   }
   return next;
 }

@@ -248,6 +248,32 @@ describe('dataset storage migration', () => {
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
   });
 
+  it('keeps valid references on a legacy chunk without IDs and continues repairing later chunks', async () => {
+    const legacy = { _id: oid(), ...scope, indexes: [{ text: 'legacy' }, index('1'), index('2')] };
+    rows.push(physical('4'));
+    await chunks().insertMany([legacy, { ...scope, indexes: [index('3')] }]);
+    const { context, state } = createContext();
+    expect(await reconcileDatasetStorage(context)).toMatchObject({
+      chunks: 2,
+      repaired: 1,
+      skipped: 1,
+      skippedIds: String(legacy._id),
+      retired: 1
+    });
+    expect(state()?.matched).toBe(1);
+    expect(await chunks().findOne({ _id: legacy._id })).toEqual(legacy);
+    expect(await tasks().findOne({ type: 'deleting' })).toMatchObject({ vectorIds: ['4'] });
+    expect(mockVectorInsert).toHaveBeenCalledOnce();
+  });
+
+  it('rejects malformed nonempty IDs even alongside absent legacy IDs', async () => {
+    await chunks().insertOne({ ...scope, indexes: [{ text: 'legacy' }, index('1.2')] });
+    await expect(reconcileDatasetStorage(createContext().context)).rejects.toThrow(
+      'Invalid chunk reference'
+    );
+    expect(await tasks().countDocuments()).toBe(0);
+  });
+
   it('stops the bad batch before changing its chunks, then resumes at its starting cursor', async () => {
     const { context, state } = createContext();
     const good = { _id: oid(), ...scope, indexes: [index('1')] };
