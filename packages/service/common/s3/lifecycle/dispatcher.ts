@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { S3TtlDomainDTO } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { getLogger, LogCategories } from '../../logger';
+import { isLegacyChatDeletionPrefix, listLegacyChatDeletionKeys } from '../sources/chat/deletion';
 import { addS3DelJob } from '../queue/delete';
 import { getCurrentSiteAvatarKeys, isSiteAvatarObject } from '../siteAvatarReferences';
 
@@ -135,7 +136,21 @@ export async function dispatchS3TtlRecord(
   }
 
   if (file.prefixKey) {
-    await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
+    if (isLegacyChatDeletionPrefix(file.prefixKey)) {
+      // 升级前的存量登记不能再向混部的旧 Worker 投递会话前缀。
+      const keys = await listLegacyChatDeletionKeys({
+        bucketName,
+        prefix: file.prefixKey,
+        before: file.expiredTime.getTime()
+      });
+      if (!keys.length) {
+        await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
+        return 'skipped';
+      }
+      await addS3DelJob({ bucketName, keys, ttlId: file._id });
+    } else {
+      await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
+    }
     return 'queued';
   }
 

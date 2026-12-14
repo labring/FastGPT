@@ -572,7 +572,8 @@ describe('deleteChatResourcesBySource', () => {
           sourceType: ChatSourceTypeEnum.skillEdit,
           sourceId,
           chatId,
-          uId: tmbId
+          uId: tmbId,
+          keys: { private: [], public: [] }
         }
       ],
       tx: expect.anything()
@@ -609,7 +610,8 @@ describe('deleteChatResourcesBySource', () => {
           sourceType: ChatSourceTypeEnum.workflowBuilder,
           sourceId,
           chatId,
-          uId: tmbId
+          uId: tmbId,
+          keys: { private: [], public: [] }
         }
       ],
       tx: expect.anything()
@@ -628,12 +630,20 @@ describe('deleteChatResourcesBySource', () => {
       ]
     });
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledExactlyOnceWith({
-      items: [{ sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'valid', uId }],
+      items: [
+        {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'valid',
+          uId,
+          keys: { private: [], public: [] }
+        }
+      ],
       tx: expect.anything()
     });
   });
 
-  it('splits large batch chat deletions (>100 chats) into bounded transactions with batch prefix scheduling', async () => {
+  it('splits large batch chat deletions (>100 chats) into bounded transactions with batch file snapshots', async () => {
     const sourceId = '65f000000000000000000015';
     const teamId = '65f000000000000000000001';
     const tmbId = '65f000000000000000000002';
@@ -696,7 +706,7 @@ describe('deleteChatResourcesBySource', () => {
     expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
   });
 
-  it('rolls back all chat DB deletions when scheduling S3 prefix outbox fails inside transaction', async () => {
+  it('rolls back all chat DB deletions when scheduling S3 file outbox fails inside transaction', async () => {
     const sourceId = '65f000000000000000000012';
     const { chatId, teamId, tmbId } = await createChatTree({
       sourceType: ChatSourceTypeEnum.workflowBuilder,
@@ -1048,7 +1058,13 @@ describe('deleteChatResourcesBySource', () => {
     expect(await readRuns(batchTree.chatId)).toEqual([]);
     expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledWith({
       items: [
-        { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: batchTree.chatId, uId: tmbId }
+        {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: batchTree.chatId,
+          uId: tmbId,
+          keys: { private: [], public: [] }
+        }
       ],
       tx: expect.anything()
     });

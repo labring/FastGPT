@@ -188,6 +188,13 @@ describe('S3 TTL cleanup', () => {
       minioKey: 'dataset/ds1/unrelated.txt',
       expiredTime: past
     });
+    const oldKey = 'chat/app/a1/u1/c1/old.png';
+    const newKey = 'chat/app/a1/u1/c1/new.png';
+    storage.__putObject(oldKey, {
+      body: Buffer.from('old'),
+      lastModified: new Date(past.getTime() - 5000)
+    });
+    storage.__putObject(newKey, { body: Buffer.from('new'), lastModified: past });
     const targetPrefix = await repo.createPrefix({
       bucketName,
       prefixKey: 'chat/app/a1/u1/c1/',
@@ -211,9 +218,13 @@ describe('S3 TTL cleanup', () => {
     expect(addDeleteJob).toHaveBeenLastCalledWith({
       bucketName,
       ttlId: targetPrefix._id,
-      prefix: 'chat/app/a1/u1/c1/'
+      keys: [oldKey]
     });
     expect(await findTtlById(targetPrefix._id)).toBeTruthy();
+    // 已经在旧版 MQ 中的前缀任务也不能误删同秒写入的新文件。
+    await executeS3DeleteJob({ bucketName, prefix: 'chat/app/a1/u1/c1/' }, past.getTime());
+    expect(await storage.checkObjectExists({ key: oldKey })).toMatchObject({ exists: false });
+    expect(await storage.checkObjectExists({ key: newKey })).toMatchObject({ exists: true });
     expect(await findTtlById(unrelated._id)).toBeTruthy();
   });
 

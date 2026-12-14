@@ -11,6 +11,7 @@ import {
   type InvalidStorageObjectKeyReason
 } from '@fastgpt-sdk/storage';
 import { getS3ParsedPrefix, isOpaqueS3ParsedObjectKey } from '../opaqueKey';
+import { isLegacyChatDeletionPrefix, listLegacyChatDeletionKeys } from '../sources/chat/deletion';
 import { getCurrentSiteAvatarKeys, isSiteAvatarObject } from '../siteAvatarReferences';
 
 export type { S3MQJobData } from '@fastgpt/dal/redis/bullmq';
@@ -71,8 +72,19 @@ const assertAllKeysLegacyRawEligible = (keys: string[]) => {
 };
 
 /** 物理清理（含派生文件）或确认头像仍被引用后才结清登记。任一步失败都留给队列和定时扫描重试。 */
-export const executeS3DeleteJob = async (data: S3MQJobData) => {
-  await deleteS3Objects(data);
+export const executeS3DeleteJob = async (data: S3MQJobData, queuedAt?: number) => {
+  if (data.prefix && isLegacyChatDeletionPrefix(data.prefix)) {
+    // 已在旧队列中的任务只能使用首次入队时间，不能按重试时间扩大删除范围。
+    if (!queuedAt) throw new Error('Missing original enqueue time for legacy chat deletion');
+    const keys = await listLegacyChatDeletionKeys({
+      bucketName: data.bucketName,
+      prefix: data.prefix,
+      before: queuedAt
+    });
+    if (keys.length) await deleteS3Objects({ bucketName: data.bucketName, keys });
+  } else {
+    await deleteS3Objects(data);
+  }
   if (data.ttlId) {
     await injectRepo(S3TtlRepoToken).deleteById({ id: data.ttlId });
   }
@@ -175,5 +187,7 @@ const deleteS3Objects = async ({ prefix, bucketName, key, keys }: S3MQJobData) =
 };
 
 export const startS3DelWorker = async () => {
-  return s3FileDeleteMQService.getWorker(async (job) => executeS3DeleteJob(job.data));
+  return s3FileDeleteMQService.getWorker(async (job) =>
+    executeS3DeleteJob(job.data, job.timestamp)
+  );
 };

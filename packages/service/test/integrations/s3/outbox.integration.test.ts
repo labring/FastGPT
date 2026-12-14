@@ -28,7 +28,10 @@ import {
   findOneChatItemDoc
 } from '@test/utils/chatItemFixture';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
+import { deleteChatResourcesBySource, rebindChatId } from '@fastgpt/service/core/chat/delete';
 import { prepareChatRound } from '@fastgpt/service/core/chat/utils/prepare';
+
+vi.unmock('@fastgpt/service/common/s3/sources/chat');
 
 const { mongoSessionRun: realMongoSessionRun } = await vi.importActual<
   typeof import('@fastgpt/service/common/mongo/sessionRun')
@@ -171,6 +174,88 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     for (const key of [singleKey, batchKey, prefixKey, delayedKey]) {
       expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
     }
+  });
+
+  it('replays a lost chat deletion and failed acknowledgement without deleting new attachments for the same chatId', async () => {
+    const sourceId = new Types.ObjectId().toString();
+    const tmbId = new Types.ObjectId().toString();
+    const chatId = 'wechat_same_user';
+    const chat = {
+      appId: sourceId,
+      tmbId,
+      teamId: new Types.ObjectId().toString(),
+      sourceType: ChatSourceTypeEnum.app,
+      chatId,
+      source: ChatSourceEnum.online,
+      title: 'old'
+    };
+    const scope = { sourceId, sourceType: chat.sourceType, chatIds: [chatId] };
+    const prefix = `chat/app/${sourceId}/${tmbId}/${chatId}/file/`;
+    const oldKey = prefix + 'old.png';
+    const legacyKey = `chat/${sourceId}/${tmbId}/${chatId}/legacy.png`;
+    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
+    global.s3BucketMap = {
+      [privateBucketName]: bucket,
+      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
+    };
+    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
+    await insertChatDoc(chat);
+    await storage.uploadObject({ key: oldKey, body: Buffer.from('old') });
+    await publicStorage.uploadObject({ key: legacyKey, body: Buffer.from('legacy') });
+    const pendingKey = prefix + 'pending.png';
+    await bucket.uploadFileByBody({
+      key: pendingKey,
+      filename: 'pending.png',
+      body: Buffer.from('pending')
+    });
+
+    // 列举失败必须保留整条会话，不能先提交 Mongo 或回退为前缀任务。
+    vi.mocked(publicStorage.listObjects).mockRejectedValueOnce(new Error('list unavailable'));
+    await expect(deleteChatResourcesBySource(scope)).rejects.toThrow('list unavailable');
+    expect(enqueue).not.toHaveBeenCalled();
+    await deleteChatResourcesBySource(scope);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    await removeS3TTL({ key: pendingKey, bucketName: 'private' });
+    await insertChatDoc({ ...chat, title: 'new' });
+    const newKey = prefix + 'new.png';
+    storage.__putObject(newKey, {
+      body: Buffer.from('new'),
+      lastModified: new Date(Date.now() - 5000)
+    });
+    // 升级前遗留任务可能比新会话上传时间更晚入队，发现会话已重建要跳过。
+    await executeS3DeleteJob(
+      { bucketName: privateBucketName, prefix: `chat/app/${sourceId}/${tmbId}/${chatId}/` },
+      Date.now()
+    );
+    expect(await storage.checkObjectExists({ key: newKey })).toMatchObject({ exists: true });
+    enqueue.mockClear();
+    // /reset 只改绑对话历史。新上传图片还在原目录，旧任务丢失后由扫描补投。
+    await rebindChatId({
+      sourceType: chat.sourceType,
+      sourceId,
+      oldChatId: chatId,
+      newChatId: 'archived'
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    await clearExpiredMinioFiles();
+    const ack = vi
+      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
+      .mockRejectedValueOnce(new Error('ack failed'));
+    const jobs = enqueue.mock.calls.map(([job]) => job);
+    await expect(executeS3DeleteJob(jobs[0])).rejects.toThrow('ack failed');
+    ack.mockRestore();
+    const newerKey = prefix + 'newer.png';
+    await storage.uploadObject({ key: newerKey, body: Buffer.from('newer') });
+    for (const job of jobs) await executeS3DeleteJob(job);
+    expect(await storage.checkObjectExists({ key: oldKey })).toMatchObject({ exists: false });
+    expect(await publicStorage.checkObjectExists({ key: legacyKey })).toMatchObject({
+      exists: false
+    });
+    for (const key of [pendingKey, newKey, newerKey]) {
+      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
+    }
+    expect(await s3TtlCollection().countDocuments()).toBe(0);
+    await clearChatCollection();
   });
 
   it('persists 0s Outbox records through Redis/MQ outage and recovers cleanly via Cron fallback', async () => {

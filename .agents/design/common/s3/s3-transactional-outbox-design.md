@@ -91,8 +91,9 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/service/support/invoke/invoke.ts`：`handleFileUpload` 传 `expiredTime: null` 并删除无用的 `removeS3TTL`。
 
 ### Phase 3 · Chat / Dataset / Skill 域迁移
-- `packages/service/common/s3/sources/chat/index.ts`：内部封装 `getChatDeletePrefixes`（规范末尾 `/`、涵盖 `private`/`public` 与 `legacyPrefix`），提供单条与批量 `scheduleChatFilesDeletionByPrefix(es)`，清理直投队列方法 `deleteChatFilesByPrefix` / `deleteChatFileByKey`。
-- `packages/service/core/chat/delete.ts`：单/批量删会话按有界批次（100）包入 `runInTransaction`，同事务批量写 `prefixes(0s)`；整源删（App/Skill 删除）先删子表再在最终删 `MongoChat` 同事务写整源 `prefixKey(0s)`，提交后立即冲刷。
+- 单会话和批量会话硬删除每批最多处理 100 条。事务外并发列举公私桶中的新旧路径，按会话固定对象清单。列举失败时当前批次不提交，调用方可重试。过期清理在事务内复核会话身份、版本与附件归属，跳过已经变化的候选。
+- 在删除会话的同一事务中排除尚有临时 TTL 的对象，按确切 key 登记批量删除。提交后投递，丢失或确认失败时仍按原清单重放。只有不可复用的整源 ID（App、Skill）保留前缀删除。
+- 升级前遗留的会话前缀任务没有清单。新版调度器按原登记到期时间筛选，已入队的旧任务由新版 Worker 按首次入队时间筛选。复用该 ID 的会话仍存在时跳过旧任务。否则只处理此前已写入且不带临时 TTL 的文件，同秒或修改时间缺失的文件保留待对账。旧版 Worker 尚未退出时仍可能按原前缀清理。
 - `packages/service/core/dataset/controller.ts` & `packages/service/core/dataset/collection/controller.ts`：`delDatasetRelevantData` 与 `delCollection` 事务内直接 `scheduleS3Deletion(keys/prefix, 0s, tx)`，彻底删除 `cleanupJobs` 返回值与 `dispatchDatasetStorageCleanup`。
 - `packages/service/core/dataset/delete/processor.ts` & `projects/app/src/pages/api/core/dataset/collection/delete.ts` & `projects/app/src/pages/api/core/dataset/update.ts`：移除事务外 `dispatchDatasetStorageCleanup`；同步清理 `S3DatasetSource` 直投方法 `deleteDatasetFile*`。
 - `packages/service/core/ai/skill/delete/processor.ts` & `packages/service/core/ai/skill/package/storage.ts` & `packages/service/common/s3/sources/skill/index.ts`：删除 Worker 移入最终硬删事务内写 `prefixKey(0s)`；清理 `deleteSkillAllPackages` / `deleteSkillPackagesByPrefix` / `deleteSkillPackage`。

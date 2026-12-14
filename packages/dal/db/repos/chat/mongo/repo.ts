@@ -1778,6 +1778,8 @@ export class MongoChatRepository
         candidate?.chatId === row.chatId &&
         candidate.sourceId === row.sourceId &&
         candidate.sourceType === row.sourceType &&
+        candidate.tmbId === row.tmbId &&
+        candidate.outLinkUid === row.outLinkUid &&
         candidate.updateTime.getTime() === row.updateTime.getTime()
       );
     });
@@ -1842,7 +1844,9 @@ export class MongoChatRepository
           updateTime: 1,
           appId: 1,
           sourceType: 1,
-          chatId: 1
+          chatId: 1,
+          tmbId: 1,
+          outLinkUid: 1
         },
         readOpts
       )

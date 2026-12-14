@@ -595,7 +595,9 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           teamId,
           before: new Date(now.getTime() + 1000)
         });
-        expect(candidates.map((item) => item.chatId)).toContain('legacy-app-chat');
+        expect(candidates).toContainEqual(
+          expect.objectContaining({ chatId: 'legacy-app-chat', tmbId })
+        );
         expect(candidates.map((item) => item.chatId)).not.toContain('null-source-chat');
 
         expect(
