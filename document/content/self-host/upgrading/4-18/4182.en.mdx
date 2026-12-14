@@ -1,6 +1,6 @@
 ---
 title: V4.18.2
-description: FastGPT V4.18.2 release notes improving upstream model error handling, proxy disconnect and Sandbox auth logging, and Workflow node placeholders, plus fixing expired download links, PDF Wasm fallback, and Dataset splitting/query rewriting issues.
+description: FastGPT V4.18.2 improves model error handling and fixes expired download links, PDF parsing, and Dataset processing.
 upgradeTags:
   - In dev
 ---
@@ -13,8 +13,8 @@ This update requires no new environment variables or app upgrade scripts.
 
 ## ⚙️ Improvements
 
-1. Improved classification, logging, and retry handling for fixed upstream model errors (such as invalid image dimensions or aspect ratios, unreachable image download URLs, input too long, content moderation blocks, and auth, quota, or unavailable-model failures): these errors are now normalized to `ModelErrEnum` business errors, logged at warn level, excluded from unnecessary retries, and propagated with retryability metadata on internal responses.
-2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing 500 server error log noise.
+1. Improved classification, logging, and retry handling for non-retryable upstream model business errors (content moderation blocks, invalid image dimensions or aspect ratios, permanent image download URL failures, and input-too-long rejections): these errors are normalized to `ModelErrEnum` business errors, downgraded to warn-level logs, and excluded from unnecessary retries, while timeouts and 5xx errors remain retryable and auth, quota, and unavailable-model failures continue to log at error level. For authenticated internal Pro RPC model requests, retryability metadata is propagated via an internal response header.
+2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing streaming error log and alert noise caused by client disconnects.
 3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
 4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
 
