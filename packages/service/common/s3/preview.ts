@@ -171,8 +171,7 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
 
   const rawHost = getHeaderValue(req.headers, 'host');
   const parsedHost = parseHostHeader(rawHost);
-  if (rawHost !== undefined && !parsedHost) return false;
-  if (parsedHost && mainHostnames.has(parsedHost.hostname)) return false;
+  if (!parsedHost || mainHostnames.has(parsedHost.hostname)) return false;
 
   const rawForwardedHost = getHeaderValue(req.headers, 'x-forwarded-host');
   let forwardedHostCandidate: ParsedHostHeader | undefined;

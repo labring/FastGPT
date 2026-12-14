@@ -11,6 +11,7 @@ import { createS3ProxyAbortContext } from '@/service/common/s3/proxy';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { ReadCommonFileRequestQuerySchema } from '@fastgpt/global/openapi/common/file/api';
 import { NextAPI } from '@/service/middleware/entry';
+import { parseObjectKeyFilename } from '@fastgpt/service/common/s3/download';
 import { resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 
 const previewableExtensions = [
@@ -34,6 +35,7 @@ const setReadFileResponseHeaders = ({
   rawContentType,
   extension,
   storedFilename,
+  objectKeyFilename,
   downloadFilename,
   contentLength
 }: {
@@ -43,6 +45,7 @@ const setReadFileResponseHeaders = ({
   rawContentType?: string;
   extension: string;
   storedFilename?: string;
+  objectKeyFilename?: string;
   downloadFilename: string;
   contentLength?: number;
 }) => {
@@ -50,7 +53,7 @@ const setReadFileResponseHeaders = ({
   const { disposition, securityHeaders } = resolveFilePreviewHeaders({
     req,
     contentType: rawContentType,
-    filenames: [storedFilename, downloadFilename],
+    filenames: [storedFilename, downloadFilename, objectKeyFilename],
     defaultDisposition
   });
 
@@ -85,6 +88,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
       throw new Error('Invalid fileId');
     }
 
+    const objectKeyFilename = parseObjectKeyFilename(fileId);
     const datasetSource = getS3DatasetSource();
     if (req.method === 'HEAD') {
       const file = await datasetSource.getFileMetadata(fileId);
@@ -97,6 +101,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
         rawContentType: file.contentType,
         extension: file.extension,
         storedFilename: file.filename,
+        objectKeyFilename,
         downloadFilename: filename,
         contentLength: file.contentLength
       });
@@ -125,6 +130,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse<any>) {
       rawContentType: file.contentType,
       extension: file.extension,
       storedFilename: file.filename,
+      objectKeyFilename,
       downloadFilename: filename,
       contentLength: file.contentLength
     });

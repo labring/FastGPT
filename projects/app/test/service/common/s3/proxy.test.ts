@@ -1,9 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { Socket } from 'node:net';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
-import { createNextHttpContext } from '@test/utils/httpFixture';
+import { createStreamingNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import {
@@ -15,10 +14,10 @@ import {
   resolveS3ProxyErrorResponse
 } from '@/service/common/s3/proxy';
 
-const createRequest = (method = 'GET', headers: Record<string, string> = {}) =>
+const createRequest = (method = 'GET') =>
   Object.assign(new EventEmitter(), {
     method,
-    headers,
+    headers: {},
     aborted: false
   }) as any;
 
@@ -70,33 +69,6 @@ const resetDomainConfig = () => {
   getTestInstanceConfig().storage.fileDomain = originalStorageFileDomain;
 };
 
-class MemoryResponseSocket extends Socket {
-  override _write(
-    _chunk: Buffer | string,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void
-  ) {
-    callback();
-  }
-
-  override _writev(
-    _chunks: Array<{ chunk: Buffer | string; encoding: BufferEncoding }>,
-    callback: (error?: Error | null) => void
-  ) {
-    callback();
-  }
-
-  override _destroy(_error: Error | null, callback: (error: Error | null) => void) {
-    callback(null);
-  }
-}
-
-const createStreamingHttpContext = (options: Parameters<typeof createNextHttpContext>[0]) => {
-  const ctx = createNextHttpContext(options);
-  ctx.res.assignSocket(new MemoryResponseSocket());
-  return ctx;
-};
-
 const createTypedPrivateBucket = async ({
   metadata,
   body = '<script>test()</script>'
@@ -146,7 +118,7 @@ describe('handleS3RedirectDownload', () => {
   it.each(['GET', 'HEAD'])(
     'forces attachment for active documents on same-origin for %s in redirect mode',
     async (method) => {
-      const { req, res } = createStreamingHttpContext({
+      const { req, res } = createStreamingNextHttpContext({
         method,
         headers: { host: 'app.example.com' }
       });
@@ -176,7 +148,7 @@ describe('handleS3RedirectDownload', () => {
   it.each(['GET', 'HEAD'])(
     'stays proxied on %s when display filename is txt but stored filename is active HTML',
     async (method) => {
-      const { req, res } = createStreamingHttpContext({
+      const { req, res } = createStreamingNextHttpContext({
         method,
         headers: { host: 'app.example.com' }
       });
@@ -212,7 +184,7 @@ describe('handleS3RedirectDownload', () => {
 
   it('keeps active documents inline with sandbox headers when hitting an independent fileDomain', async () => {
     getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
-    const { req, res } = createStreamingHttpContext({
+    const { req, res } = createStreamingNextHttpContext({
       method: 'GET',
       headers: { host: 'files.example.com' }
     });
@@ -255,7 +227,7 @@ describe('handleS3ProxyDownload', () => {
   it.each(['GET', 'HEAD'])(
     'forces attachment with defense-in-depth headers for same-origin active HTML on %s, including misleading filenames',
     async (method) => {
-      const { req, res } = createStreamingHttpContext({
+      const { req, res } = createStreamingNextHttpContext({
         method,
         headers: { host: 'app.example.com' }
       });
@@ -289,7 +261,7 @@ describe('handleS3ProxyDownload', () => {
       });
       global.s3BucketMap = { 'fastgpt-private': bucket };
 
-      const storedMetaCtx = createStreamingHttpContext({
+      const storedMetaCtx = createStreamingNextHttpContext({
         method,
         headers: { host: 'app.example.com' }
       });
@@ -313,7 +285,7 @@ describe('handleS3ProxyDownload', () => {
 
       const { bucket: keyOnlyBucket } = await createTypedPrivateBucket();
       global.s3BucketMap = { 'fastgpt-private': keyOnlyBucket };
-      const objectKeyCtx = createStreamingHttpContext({
+      const objectKeyCtx = createStreamingNextHttpContext({
         method,
         headers: { host: 'app.example.com' }
       });
@@ -338,7 +310,7 @@ describe('handleS3ProxyDownload', () => {
     'keeps HTML inline with browser isolation on independent fileDomain for %s',
     async (method) => {
       getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
-      const { req, res } = createStreamingHttpContext({
+      const { req, res } = createStreamingNextHttpContext({
         method,
         headers: { host: 'files.example.com' }
       });

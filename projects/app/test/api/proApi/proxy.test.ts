@@ -1,6 +1,7 @@
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 // 这里需要真实的响应管线；全局 API/JSON mock 会隐藏代理被追加 JSON 的回归。
@@ -213,7 +214,8 @@ describe('proApi response forwarding', () => {
           status: 200,
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'Content-Disposition': 'inline; filename="report.html"'
+            'Content-Disposition':
+              'inline; filename="report.html"; filename*=UTF-8\'\'%E4%B8%AD%E6%96%87%20report.html'
           }
         })
       );
@@ -223,6 +225,9 @@ describe('proApi response forwarding', () => {
         headers: { host: 'files.example.com' }
       });
       expect(independentOrigin.contentDisposition).toMatch(/^inline;/);
+      expect(parseContentDispositionFilename(independentOrigin.contentDisposition)).toBe(
+        '中文 report.html'
+      );
       expect(independentOrigin.contentSecurityPolicy).toContain('sandbox allow-scripts');
     } finally {
       config.site.publicUrl = originalPublicUrl;
@@ -327,6 +332,29 @@ describe('proApi response forwarding', () => {
         });
         expect(redirectRes.status).toBe(302);
         expect(redirectRes.location).toBe('https://files.example.com/a');
+
+        for (const decodedFilename of ['report 1.html', '中文 1.html']) {
+          const encodedFilename = encodeURIComponent(decodedFilename);
+          fetchUpstream.mockResolvedValueOnce(
+            new Response(method === 'HEAD' ? null : '<html><body>ok</body></html>', {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Content-Disposition': `attachment; filename="${encodedFilename}"`,
+                'Cache-Control': 'public, max-age=31536000'
+              }
+            })
+          );
+          const legacyEncodedRes = await sendRequest({
+            method,
+            path: `/api/proApi/common/file/read/${encodedFilename}?token=t`,
+            headers: { host: 'app.example.com' }
+          });
+          expect(legacyEncodedRes.contentDisposition).not.toContain('%25');
+          expect(parseContentDispositionFilename(legacyEncodedRes.contentDisposition)).toBe(
+            decodedFilename
+          );
+        }
       } finally {
         config.site.publicUrl = originalPublicUrl;
         config.storage.fileDomain = originalFileDomain;

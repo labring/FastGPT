@@ -241,6 +241,13 @@ describe('isIndependentFileDomainRequest and resolveFilePreviewHeaders', () => {
     expect(
       isIndependentFileDomainRequest({
         headers: {
+          'x-forwarded-host': 'dl.example.com'
+        }
+      })
+    ).toBe(false);
+    expect(
+      isIndependentFileDomainRequest({
+        headers: {
           host: 'internal-app:3000',
           'x-forwarded-host': 'dl.example.com, internal-proxy'
         }

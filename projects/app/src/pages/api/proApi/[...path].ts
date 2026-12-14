@@ -41,16 +41,18 @@ const enforceProFilePreviewHeaders = ({
   const upstreamDisposition = upstreamHeaders.get('content-disposition') ?? undefined;
   const pathFilename = decodePathSegment(pathSegments[pathSegments.length - 1]);
   const dispositionFilename = parseContentDispositionFilename(upstreamDisposition);
-  const filename = dispositionFilename || pathFilename || 'file';
-  const defaultDisposition = /^\s*attachment\b/i.test(upstreamDisposition ?? '')
-    ? 'attachment'
-    : 'inline';
+  // Pro common/file/read/[filename] 将 encodeURIComponent(filename) 直接写入普通 filename 参数，
+  // 复用已解码的 URL 路径文件名可避免 getContentDisposition 生成 filename* 时二次编码。
+  const isCommonFileReadRoute =
+    pathSegments[0] === 'common' && pathSegments[1] === 'file' && pathSegments[2] === 'read';
+  const filename = isCommonFileReadRoute
+    ? pathFilename || dispositionFilename || 'file'
+    : dispositionFilename || pathFilename || 'file';
 
   const { isActive, disposition, securityHeaders } = resolveFilePreviewHeaders({
     req,
     contentType,
-    filenames: [dispositionFilename, pathFilename],
-    defaultDisposition
+    filenames: [dispositionFilename, pathFilename]
   });
 
   if (!isActive) return;
