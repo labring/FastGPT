@@ -1,5 +1,4 @@
 import { Readable } from 'node:stream';
-import pLimit from 'p-limit';
 import type {
   ChatCompletionContentPart,
   ChatCompletionMessageParam
@@ -7,8 +6,10 @@ import type {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { batchRun } from '@fastgpt/global/common/system/utils';
 import { isS3AccessLinkError } from '@fastgpt-sdk/storage/access-link';
 import { detectImageTypeFromBuffer, isValidImageContentType } from '../../common/file/image/utils';
+import { createSizeLimitedStream } from '../../common/file/stream';
 import { getLogger, LogCategories } from '../../common/logger';
 import { verifyS3DownloadAccess } from '../../common/s3/accessLink/downloadAlias/service';
 import type { VerifiedS3DownloadAccess } from '../../common/s3/accessLink/type';
@@ -162,78 +163,37 @@ const sniffImageStreamHeader = async ({
   };
 };
 
-/**
- * 构造带累计字节上限的透传流：先回放嗅探阶段读取的头块，再按背压拉取剩余 S3 流；
- * 任一分片超限或下游销毁时立即销毁源流，保证内存有界与连接释放。
- */
-const createBoundedImageUploadStream = ({
+/** 无损回放已嗅探头块与源流剩余分片，退出时确保底层源流被释放。 */
+async function* replaySniffedStream({
   sourceStream,
   iterator,
   initialChunks,
-  initialBytes,
-  ended,
-  maxBytesPerFile
+  ended
 }: {
   sourceStream: Readable;
   iterator: AsyncIterator<unknown>;
   initialChunks: Buffer[];
-  initialBytes: number;
   ended: boolean;
-  maxBytesPerFile: number;
-}): Readable => {
-  let chunkIndex = 0;
-  let totalBytes = initialBytes;
-  let sourceDone = ended;
-  let reading = false;
-
-  return new Readable({
-    async read() {
-      if (reading) return;
-      reading = true;
-      try {
-        while (chunkIndex < initialChunks.length) {
-          const chunk = initialChunks[chunkIndex++];
-          if (!this.push(chunk)) return;
-        }
-        if (sourceDone) {
-          this.push(null);
-          return;
-        }
-        while (true) {
-          const next = await iterator.next();
-          if (next.done) {
-            sourceDone = true;
-            this.push(null);
-            return;
-          }
-          const chunk = toBufferChunk(next.value);
-          if (chunk.length === 0) continue;
-          totalBytes += chunk.length;
-          if (totalBytes > maxBytesPerFile) {
-            const sizeError = new UserError(
-              `Image size exceeds limit: ${totalBytes} bytes, maximum ${maxBytesPerFile} bytes`
-            );
-            sourceStream.destroy();
-            this.destroy(sizeError);
-            return;
-          }
-          if (!this.push(chunk)) return;
-        }
-      } catch (error) {
-        sourceStream.destroy();
-        this.destroy(error instanceof Error ? error : new Error(String(error)));
-      } finally {
-        reading = false;
-      }
-    },
-    destroy(error, callback) {
-      if (!sourceStream.destroyed) {
-        sourceStream.destroy();
-      }
-      callback(error);
+}): AsyncGenerator<Buffer> {
+  try {
+    for (const chunk of initialChunks) {
+      yield chunk;
     }
-  });
-};
+    if (ended) return;
+    while (true) {
+      const next = await iterator.next();
+      if (next.done) return;
+      const chunk = toBufferChunk(next.value);
+      if (chunk.length > 0) {
+        yield chunk;
+      }
+    }
+  } finally {
+    if (!sourceStream.destroyed && !sourceStream.readableEnded) {
+      sourceStream.destroy();
+    }
+  }
+}
 
 /** 纵深剥离外部入站 messages 中的伪造/历史 interactive 字段，避免信任客户端交互载荷。 */
 const stripInboundInteractive = (
@@ -249,10 +209,11 @@ const stripInboundInteractive = (
  * 规范化 completions 消息中的 base64 图片与本实例签名下载短链，并纵深剥离客户端传入的 interactive 字段。
  *
  * - Data URL 先校验数量与大小，再上传到当前会话的私有 S3 路径并附带稳定 key；
- * - 未携带 key 的本实例签名下载短链按签名别名去重并限并发验签：
- *   - 已确认失效（已过期、被吊销或对象不存在）的本地短链在入站直接移除该媒体 part（保留文本，不影响普通外链）；
+ * - 未携带 key 的本实例签名下载短链按签名别名去重并通过 batchRun 限并发验签：
+ *   - 已确认失效（已过期、被吊销或对象不存在）的本地短链在入站直接移除该媒体 part；若移除导致本轮
+ *     用户消息为空，则保留 `'null'` 文本占位，避免 GPTMessages2Chats 删掉用户轮次；
  *   - 已归属当前会话私有路径的直接绑定 key；
- *   - 跨会话/跨资源图片以有限文件头嗅探类型后流式校验字节上限并转存至当前会话私有 S3 路径。
+ *   - 跨会话/跨资源图片以有限文件头嗅探类型后经 createSizeLimitedStream 流式校验字节上限并转存至当前会话私有 S3 路径。
  */
 export const normalizeCompletionMessages = async ({
   messages,
@@ -306,8 +267,8 @@ export const normalizeCompletionMessages = async ({
     }
   }
 
-  // 按签名别名去重并限制并发验签；已确认失效的本地短链记入 invalidLocalAliases 供入站移除，
-  // 基础设施异常立即中止后续排队任务并向上抛出。
+  // 按签名别名去重并复用 batchRun 限制并发验签；已确认失效的本地短链记入 invalidLocalAliases 供入站移除，
+  // 基础设施异常触发 batchRun 停止派发并向上抛出。
   const verifiedAccessByAlias = new Map<string, VerifiedS3DownloadAccess>();
   const uniqueLocalAliases = Array.from(
     new Set([
@@ -316,31 +277,26 @@ export const normalizeCompletionMessages = async ({
     ])
   );
 
-  const verifyLimit = pLimit(LOCAL_SIGNED_URL_CONCURRENCY);
-  let verifyAbortError: unknown;
-
-  await Promise.all(
-    uniqueLocalAliases.map((signedAlias) =>
-      verifyLimit(async () => {
-        if (verifyAbortError !== undefined) return;
-        try {
-          const access = await verifyS3DownloadAccess(signedAlias);
-          verifiedAccessByAlias.set(signedAlias, access);
-        } catch (error) {
-          if (isS3AccessLinkError(error) || error === CommonErrEnum.fileNotFound) {
-            logger.warn(
-              'Drop unverifiable local signed URL during completion message normalization',
-              { error }
-            );
-            invalidLocalAliases.add(signedAlias);
-            return;
-          }
-          verifyAbortError = verifyAbortError ?? error;
-          throw error;
+  await batchRun({
+    arr: uniqueLocalAliases,
+    batchSize: LOCAL_SIGNED_URL_CONCURRENCY,
+    fn: async (signedAlias) => {
+      try {
+        const access = await verifyS3DownloadAccess(signedAlias);
+        verifiedAccessByAlias.set(signedAlias, access);
+      } catch (error) {
+        if (isS3AccessLinkError(error) || error === CommonErrEnum.fileNotFound) {
+          logger.warn(
+            'Drop unverifiable local signed URL during completion message normalization',
+            { error }
+          );
+          invalidLocalAliases.add(signedAlias);
+          return;
         }
-      })
-    )
-  );
+        throw error;
+      }
+    }
+  });
 
   const isSameChatPrivateAccess = (access: VerifiedS3DownloadAccess) =>
     access.bucketName === S3Buckets.private &&
@@ -420,13 +376,27 @@ export const normalizeCompletionMessages = async ({
     const filename =
       download.filename && download.filename !== 'file' ? download.filename : `image.${extension}`;
 
-    const boundedStream = createBoundedImageUploadStream({
-      sourceStream: download.stream,
-      iterator,
-      initialChunks,
-      initialBytes,
-      ended,
-      maxBytesPerFile
+    const replaySource = Readable.from(
+      replaySniffedStream({
+        sourceStream: download.stream,
+        iterator,
+        initialChunks,
+        ended
+      })
+    );
+    replaySource.once('close', () => {
+      if (!download.stream.destroyed && !download.stream.readableEnded) {
+        download.stream.destroy();
+      }
+    });
+
+    const boundedStream = createSizeLimitedStream({
+      stream: replaySource,
+      maxBytes: maxBytesPerFile,
+      createExceededError: (bytesRead) =>
+        new UserError(
+          `Image size exceeds limit: ${bytesRead} bytes, maximum ${maxBytesPerFile} bytes`
+        )
     });
 
     try {
@@ -450,32 +420,24 @@ export const normalizeCompletionMessages = async ({
     }
   };
 
-  // 按签名别名去重并限制并发执行跨会话图片流式转存；任一任务失败后立即停止派发剩余任务。
+  // 按签名别名去重并复用 batchRun 限并发执行跨会话图片流式转存；任一任务失败后自动停止派发剩余任务。
   const copiedImageByAlias = new Map<string, { key: string; url: string }>();
   const uniqueCrossPrefixAliases = Array.from(
     new Set(crossPrefixLocalImageParts.map(({ signedAlias }) => signedAlias))
   );
-  const transferLimit = pLimit(LOCAL_SIGNED_URL_CONCURRENCY);
-  let transferAbortError: unknown;
 
-  await Promise.all(
-    uniqueCrossPrefixAliases.map((signedAlias) =>
-      transferLimit(async () => {
-        if (transferAbortError !== undefined) return;
-        const access = verifiedAccessByAlias.get(signedAlias);
-        if (!access) return;
-        try {
-          const copied = await copyLocalSignedImageToChat(signedAlias, access);
-          if (copied) {
-            copiedImageByAlias.set(signedAlias, copied);
-          }
-        } catch (error) {
-          transferAbortError = transferAbortError ?? error;
-          throw error;
-        }
-      })
-    )
-  );
+  await batchRun({
+    arr: uniqueCrossPrefixAliases,
+    batchSize: LOCAL_SIGNED_URL_CONCURRENCY,
+    fn: async (signedAlias) => {
+      const access = verifiedAccessByAlias.get(signedAlias);
+      if (!access) return;
+      const copied = await copyLocalSignedImageToChat(signedAlias, access);
+      if (copied) {
+        copiedImageByAlias.set(signedAlias, copied);
+      }
+    }
+  });
 
   const normalizeImagePart = async (part: ImageUrlPart): Promise<ImageUrlPart | undefined> => {
     const imgUrl = part.image_url.url;
@@ -570,19 +532,34 @@ export const normalizeCompletionMessages = async ({
       const message = stripInboundInteractive(rawMessage);
       if (message.role !== 'user' || !Array.isArray(message.content)) return message;
 
-      const content = (
-        await Promise.all(
-          message.content.map((part) => {
-            if (part.type === 'image_url') return normalizeImagePart(part);
-            if (part.type === 'file_url') return Promise.resolve(normalizeFilePart(part));
-            return Promise.resolve(part);
-          })
-        )
-      ).filter((part): part is ChatCompletionContentPart => part !== undefined);
+      let droppedInvalidLocalMedia = false;
+      const normalizedParts = await Promise.all(
+        message.content.map(async (part) => {
+          if (part.type === 'image_url') {
+            const next = await normalizeImagePart(part);
+            if (next === undefined) droppedInvalidLocalMedia = true;
+            return next;
+          }
+          if (part.type === 'file_url') {
+            const next = normalizeFilePart(part);
+            if (next === undefined) droppedInvalidLocalMedia = true;
+            return next;
+          }
+          return part;
+        })
+      );
+      const content = normalizedParts.filter(
+        (part): part is ChatCompletionContentPart => part !== undefined
+      );
 
+      // 仅当移除失效本地媒体导致本轮用户消息变空时保留文本占位，
+      // 防止 GPTMessages2Chats 过滤掉整条 Human 轮次并让 completions.ts pop 错位。
       return {
         ...message,
-        content
+        content:
+          droppedInvalidLocalMedia && content.length === 0
+            ? [{ type: 'text' as const, text: 'null' }]
+            : content
       };
     })
   );

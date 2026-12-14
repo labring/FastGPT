@@ -2,7 +2,8 @@ import { Readable } from 'node:stream';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   encodeExpiresAtMinute,
   S3AccessLinkErrCode,
@@ -659,14 +660,32 @@ describe('normalizeCompletionMessages', () => {
       },
       {
         role: 'user',
-        content: []
+        content: [{ type: 'text', text: 'null' }]
       }
     ]);
     // 已过期短链纯本地跳过不查库；吊销与缺失对象各验签一次（跨消息按别名去重）
     expect(mocks.verifyS3DownloadAccess).toHaveBeenCalledTimes(2);
     expect(mocks.uploadChatFile).not.toHaveBeenCalled();
 
-    // 透传模式与 base64 模式下经 loadRequestMessages 出站：失效本地短链均已清除，纯图空消息退化为 'null'
+    // 经真实 API 转换 GPTMessages2Chats：带历史多轮与单轮纯失效图请求均保留最后的 Human 轮次，不会 pop 错位
+    const multiTurnChats = GPTMessages2Chats({ messages: normalized });
+    expect(multiTurnChats).toHaveLength(3);
+    expect(multiTurnChats.at(-1)?.obj).toBe(ChatRoleEnum.Human);
+
+    mocks.verifyS3DownloadAccess.mockRejectedValueOnce(
+      new S3AccessLinkError(S3AccessLinkErrCode.downloadAliasRevoked)
+    );
+    const singleTurnNormalized = await normalize([
+      {
+        role: 'user',
+        content: [{ type: 'image_url', image_url: { url: revokedUrl } }]
+      }
+    ]);
+    const singleTurnChats = GPTMessages2Chats({ messages: singleTurnNormalized });
+    expect(singleTurnChats).toHaveLength(1);
+    expect(singleTurnChats.at(-1)?.obj).toBe(ChatRoleEnum.Human);
+
+    // 透传模式与 base64 模式下经 loadRequestMessages 出站：失效本地短链均已清除，纯图占位退化为 'null'
     getTestInstanceConfig().feature.multipleDataToBase64 = false;
     const passthroughOutbound = await loadRequestMessages({
       messages: normalized,

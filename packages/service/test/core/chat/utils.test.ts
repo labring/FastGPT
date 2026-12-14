@@ -218,17 +218,22 @@ describe('addPreviewUrlToChatItems', () => {
       url: 'https://preview.example.com/image.png'
     });
 
-    const histories = [
+    const histories: HistoricalChatItemType[] = [
       {
-        obj: 'AI',
+        obj: ChatRoleEnum.AI,
         value: [
           {
             interactive: {
               type: 'userInput',
+              interruptId: 'interrupt-1',
+              status: 'submitted',
               params: {
+                description: '',
                 inputForm: [
                   {
                     key: 'upload',
+                    label: 'upload',
+                    required: false,
                     type: FlowNodeInputTypeEnum.fileSelect,
                     value: [
                       {
@@ -247,19 +252,27 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems<any>({
+    const result = await addPreviewUrlToChatItems({
       histories,
       type: 'chatFlow'
     });
 
-    expect(result[0].value[0].interactive.params.inputForm[0].value).toEqual([
-      {
-        key: 'chat/files/image.png',
-        name: 'image.png',
-        type: ChatFileTypeEnum.image,
-        url: 'https://preview.example.com/image.png'
+    const aiItem = result[0];
+    expect(aiItem.obj).toBe(ChatRoleEnum.AI);
+    if (aiItem.obj === ChatRoleEnum.AI) {
+      const interactive = aiItem.value[0]?.interactive;
+      expect(interactive?.type).toBe('userInput');
+      if (interactive?.type === 'userInput') {
+        expect(interactive.params.inputForm[0]?.value).toEqual([
+          {
+            key: 'chat/files/image.png',
+            name: 'image.png',
+            type: ChatFileTypeEnum.image,
+            url: 'https://preview.example.com/image.png'
+          }
+        ]);
       }
-    ]);
+    }
     expect(mockCreateGetChatFileURL).toHaveBeenCalledWith({
       key: 'chat/files/image.png',
       filename: 'image.png',
@@ -269,17 +282,22 @@ describe('addPreviewUrlToChatItems', () => {
   });
 
   it('清理无法重新签发的历史 interactive fileSelect 文件', async () => {
-    const histories = [
+    const histories: HistoricalChatItemType[] = [
       {
-        obj: 'AI',
+        obj: ChatRoleEnum.AI,
         value: [
           {
             interactive: {
               type: 'userInput',
+              interruptId: 'interrupt-2',
+              status: 'submitted',
               params: {
+                description: '',
                 inputForm: [
                   {
                     key: 'upload',
+                    label: 'upload',
+                    required: false,
                     type: FlowNodeInputTypeEnum.fileSelect,
                     value: [
                       {
@@ -299,13 +317,21 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems<any>({
+    const result = await addPreviewUrlToChatItems({
       histories,
       type: 'chatFlow',
       getPreviewUrl: async () => undefined
     });
 
-    expect(result[0].value[0].interactive.params.inputForm[0].value).toEqual([]);
+    const aiItem = result[0];
+    expect(aiItem.obj).toBe(ChatRoleEnum.AI);
+    if (aiItem.obj === ChatRoleEnum.AI) {
+      const interactive = aiItem.value[0]?.interactive;
+      expect(interactive?.type).toBe('userInput');
+      if (interactive?.type === 'userInput') {
+        expect(interactive.params.inputForm[0]?.value).toEqual([]);
+      }
+    }
     expect(histories).toEqual(originalHistories);
   });
 
@@ -314,9 +340,9 @@ describe('addPreviewUrlToChatItems', () => {
       url: 'https://preview.example.com/doc.pdf'
     });
 
-    const histories = [
+    const histories: HistoricalChatItemType[] = [
       {
-        obj: 'Human',
+        obj: ChatRoleEnum.Human,
         value: [
           {
             text: {
@@ -339,24 +365,28 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems<any>({
+    const result = await addPreviewUrlToChatItems({
       histories,
       type: 'workflowTool'
     });
 
-    expect(JSON.parse(result[0].value[0].text.content)).toEqual([
-      {
-        renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
-        value: [
-          {
-            key: 'chat/files/doc.pdf',
-            name: 'doc.pdf',
-            type: ChatFileTypeEnum.file,
-            url: 'https://preview.example.com/doc.pdf'
-          }
-        ]
-      }
-    ]);
+    const humanItem = result[0];
+    expect(humanItem.obj).toBe(ChatRoleEnum.Human);
+    if (humanItem.obj === ChatRoleEnum.Human) {
+      expect(JSON.parse(humanItem.value[0]?.text?.content ?? '')).toEqual([
+        {
+          renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
+          value: [
+            {
+              key: 'chat/files/doc.pdf',
+              name: 'doc.pdf',
+              type: ChatFileTypeEnum.file,
+              url: 'https://preview.example.com/doc.pdf'
+            }
+          ]
+        }
+      ]);
+    }
     expect(mockCreateGetChatFileURL).toHaveBeenCalledWith({
       key: 'chat/files/doc.pdf',
       filename: 'doc.pdf',
@@ -366,9 +396,9 @@ describe('addPreviewUrlToChatItems', () => {
   });
 
   it('清理 workflowTool 历史中无法重新签发的 fileSelect 文件', async () => {
-    const histories = [
+    const histories: HistoricalChatItemType[] = [
       {
-        obj: 'Human',
+        obj: ChatRoleEnum.Human,
         value: [
           {
             text: {
@@ -392,18 +422,22 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems<any>({
+    const result = await addPreviewUrlToChatItems({
       histories,
       type: 'workflowTool',
       getPreviewUrl: async () => undefined
     });
 
-    expect(JSON.parse(result[0].value[0].text.content)).toEqual([
-      {
-        renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
-        value: []
-      }
-    ]);
+    const humanItem = result[0];
+    expect(humanItem.obj).toBe(ChatRoleEnum.Human);
+    if (humanItem.obj === ChatRoleEnum.Human) {
+      expect(JSON.parse(humanItem.value[0]?.text?.content ?? '')).toEqual([
+        {
+          renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
+          value: []
+        }
+      ]);
+    }
     expect(histories).toEqual(originalHistories);
   });
 
