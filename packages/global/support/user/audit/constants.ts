@@ -564,6 +564,9 @@ export type AuditEventParamsType = {
     pluginId: string;
     source: string;
     sharedCount: number;
+    tmbList?: string[];
+    groupList?: string[];
+    orgList?: string[];
   };
   [AuditEventEnum.UPDATE_TOOL_SECRET]: {
     secretId: string;
@@ -573,6 +576,9 @@ export type AuditEventParamsType = {
     rotatedSecret: boolean;
     collaboratorsUpdated: boolean;
     sharedCount?: number;
+    tmbList?: string[];
+    groupList?: string[];
+    orgList?: string[];
   };
   [AuditEventEnum.DELETE_TOOL_SECRET]: {
     secretId: string;

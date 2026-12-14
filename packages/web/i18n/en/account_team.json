@@ -621,6 +621,8 @@
   "create_tool_secret": "Create Tool Secret",
   "update_tool_secret": "Update Tool Secret",
   "delete_tool_secret": "Delete Tool Secret",
+  "audit_detail_tool_secret_rotated": "Credentials rotated",
+  "audit_detail_tool_secret_share_cleared": "Sharing cleared",
   "create_model_channel": "Add Channel",
   "update_model_channel": "Edit Channel",
   "update_model_channel_status": "Toggle Channel Status",

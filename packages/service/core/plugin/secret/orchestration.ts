@@ -553,6 +553,19 @@ export const createPluginToolSecret = async ({
     }
   })();
 
+  const buildCollaboratorAuditSummary = (
+    clbs: Array<{ tmbId?: string; groupId?: string; orgId?: string }>
+  ) => {
+    const tmbList = clbs.flatMap((c) => (c.tmbId ? [c.tmbId] : []));
+    const groupList = clbs.flatMap((c) => (c.groupId ? [c.groupId] : []));
+    const orgList = clbs.flatMap((c) => (c.orgId ? [c.orgId] : []));
+    return {
+      ...(tmbList.length > 0 ? { tmbList } : {}),
+      ...(groupList.length > 0 ? { groupList } : {}),
+      ...(orgList.length > 0 ? { orgList } : {})
+    };
+  };
+
   // 事务提交后、补充展示信息前记录审计，避免事务重试重复写日志且不记录任何凭据值。
   addAuditLog({
     tmbId,
@@ -563,7 +576,8 @@ export const createPluginToolSecret = async ({
       secretName: created.name,
       pluginId: created.pluginId,
       source: created.source,
-      sharedCount: dedupedClbs.length
+      sharedCount: dedupedClbs.length,
+      ...buildCollaboratorAuditSummary(dedupedClbs)
     }
   });
 
@@ -627,7 +641,10 @@ export const updatePluginToolSecret = async ({
       ? dedupeCollaboratorTargets({ collaborators, ownerTmbId: tmbId })
       : undefined;
 
-  const updated = await (async (): Promise<PluginToolSecretDomainDTO | null> => {
+  const updateResult = await (async (): Promise<{
+    doc: PluginToolSecretDomainDTO;
+    rotatedSecret: boolean;
+  } | null> => {
     try {
       return await runInTransaction(
         async (tx) => {
@@ -674,7 +691,18 @@ export const updatePluginToolSecret = async ({
             });
           }
 
-          return doc;
+          // 仅在当前版本密文字段的有效值真实发生变化时标记为轮换，排除普通字段与保留原值的掩码回传。
+          let rotatedSecret = false;
+          if (nextEncryptedSecretsVal !== undefined) {
+            const prevDecrypted = decryptSystemToolSecrets(current.secretsVal);
+            const nextDecrypted = decryptSystemToolSecrets(nextEncryptedSecretsVal);
+            const secretKeys = inputList
+              .filter((item) => item.inputType === 'secret')
+              .map((item) => item.key);
+            rotatedSecret = secretKeys.some((key) => prevDecrypted[key] !== nextDecrypted[key]);
+          }
+
+          return { doc, rotatedSecret };
         },
         { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
       );
@@ -689,12 +717,29 @@ export const updatePluginToolSecret = async ({
     }
   })();
 
-  if (!updated) {
+  if (!updateResult) {
     throw createToolSecretUserError({
       message: 'No permission to update this tool secret',
       displayKey: i18nT('app:tool_secret_error_no_update_permission')
     });
   }
+
+  const { doc: updated, rotatedSecret } = updateResult;
+  const updatedClbAudit =
+    dedupedClbs !== undefined
+      ? {
+          sharedCount: dedupedClbs.length,
+          ...(dedupedClbs.some((c) => c.tmbId)
+            ? { tmbList: dedupedClbs.flatMap((c) => (c.tmbId ? [c.tmbId] : [])) }
+            : {}),
+          ...(dedupedClbs.some((c) => c.groupId)
+            ? { groupList: dedupedClbs.flatMap((c) => (c.groupId ? [c.groupId] : [])) }
+            : {}),
+          ...(dedupedClbs.some((c) => c.orgId)
+            ? { orgList: dedupedClbs.flatMap((c) => (c.orgId ? [c.orgId] : [])) }
+            : {})
+        }
+      : {};
 
   addAuditLog({
     tmbId,
@@ -705,9 +750,9 @@ export const updatePluginToolSecret = async ({
       secretName: updated.name,
       pluginId: updated.pluginId,
       source: updated.source,
-      rotatedSecret: secretsVal !== undefined,
+      rotatedSecret,
       collaboratorsUpdated: dedupedClbs !== undefined,
-      ...(dedupedClbs !== undefined ? { sharedCount: dedupedClbs.length } : {})
+      ...updatedClbAudit
     }
   });
 
@@ -748,26 +793,24 @@ export const deletePluginToolSecret = async ({
   id: string;
   secretService?: PluginToolSecretService;
 }): Promise<void> => {
-  const existing = await secretService.findById({ id, teamId });
-  if (!existing || !isToolSecretOwner({ secret: existing, teamId, tmbId })) {
-    throw createToolSecretUserError({
-      message: 'No permission to delete this tool secret',
-      displayKey: i18nT('app:tool_secret_error_no_delete_permission')
-    });
-  }
-
   const deleted = await runInTransaction(
     async (tx) => {
-      const ok = await secretService.deleteByOwner({ id, teamId, tmbId, tx });
-      if (ok) {
-        await injectRepo(ResourcePermissionRepoToken).deleteByResource({
-          teamId,
-          resourceType: PerResourceTypeEnum.toolSecret,
-          resourceId: id,
-          tx
-        });
+      // 事务内读取被删除记录的最新快照，避免并发改名后审计记录旧名称。
+      const current = await secretService.findById({ id, teamId, tx });
+      if (!current || !isToolSecretOwner({ secret: current, teamId, tmbId })) {
+        return null;
       }
-      return ok;
+      const ok = await secretService.deleteByOwner({ id, teamId, tmbId, tx });
+      if (!ok) {
+        return null;
+      }
+      await injectRepo(ResourcePermissionRepoToken).deleteByResource({
+        teamId,
+        resourceType: PerResourceTypeEnum.toolSecret,
+        resourceId: id,
+        tx
+      });
+      return current;
     },
     { repos: [PluginToolSecretRepoToken, ResourcePermissionRepoToken] }
   );
@@ -784,10 +827,10 @@ export const deletePluginToolSecret = async ({
     teamId,
     event: AuditEventEnum.DELETE_TOOL_SECRET,
     params: {
-      secretId: existing._id,
-      secretName: existing.name,
-      pluginId: existing.pluginId,
-      source: existing.source
+      secretId: deleted._id,
+      secretName: deleted.name,
+      pluginId: deleted.pluginId,
+      source: deleted.source
     }
   });
 };

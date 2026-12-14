@@ -1193,12 +1193,20 @@ describe('PluginToolSecret orchestration', () => {
     mocks.getSystemToolDetail.mockResolvedValue({
       secretSchema: {
         type: 'object',
-        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        properties: {
+          apiKey: { type: 'string', isSecret: true },
+          baseUrl: { type: 'string' }
+        },
         required: ['apiKey']
       }
     });
     const repo = createMockPluginToolSecretRepo();
     const now = new Date();
+    const encryptedInitial =
+      encryptSystemToolSecrets({
+        secretsVal: { apiKey: secretPlaintext, baseUrl: 'https://v1.example.com' },
+        secretKeys: new Set(['apiKey'])
+      }) ?? {};
     const storedDoc: PluginToolSecretDomainDTO = {
       _id: secretId,
       teamId,
@@ -1206,10 +1214,7 @@ describe('PluginToolSecret orchestration', () => {
       pluginId: 'dalle3',
       source: 'system',
       name: 'Audit Key',
-      secretsVal: encryptSystemToolSecrets({
-        secretsVal: { apiKey: secretPlaintext },
-        secretKeys: new Set(['apiKey'])
-      }),
+      secretsVal: encryptedInitial,
       createTime: now,
       updateTime: now
     };
@@ -1250,12 +1255,40 @@ describe('PluginToolSecret orchestration', () => {
         secretName: 'Audit Key',
         pluginId: 'dalle3',
         source: 'system',
-        sharedCount: 1
+        sharedCount: 1,
+        tmbList: [memberB]
       }
     });
     expect(JSON.stringify(mocks.addAuditLog.mock.calls)).not.toContain(secretPlaintext);
 
-    // 2. 更新（轮换密钥 + 撤销分享）记录 UPDATE_TOOL_SECRET
+    // 2a. 仅改普通字段 + 回传密钥掩码：rotatedSecret 必须为 false
+    mocks.addAuditLog.mockClear();
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        baseUrl: 'https://v2.example.com'
+      },
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(mocks.addAuditLog).toHaveBeenLastCalledWith({
+      tmbId: ownerA,
+      teamId,
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      params: {
+        secretId,
+        secretName: 'Audit Key v2',
+        pluginId: 'dalle3',
+        source: 'system',
+        rotatedSecret: false,
+        collaboratorsUpdated: false
+      }
+    });
+
+    // 2b. 真正轮换密钥 + 撤销分享：rotatedSecret 为 true 且记录清空分享
     mocks.addAuditLog.mockClear();
     await updatePluginToolSecret({
       teamId,
@@ -1315,7 +1348,7 @@ describe('PluginToolSecret orchestration', () => {
         secretService
       })
     ).rejects.toThrow(/No permission/i);
-    repo.create.mockRejectedValueOnce(new DbUniqueConflictError('duplicate'));
+    repo.create.mockRejectedValueOnce(new DbUniqueConflictError({ message: 'duplicate' }));
     await expect(
       createPluginToolSecret({
         teamId,

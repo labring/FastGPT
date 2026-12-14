@@ -621,6 +621,8 @@
   "create_tool_secret": "도구 키 생성",
   "update_tool_secret": "도구 키 업데이트",
   "delete_tool_secret": "도구 키 삭제",
+  "audit_detail_tool_secret_rotated": "자격 증명 교체됨",
+  "audit_detail_tool_secret_share_cleared": "공유 범위 초기화됨",
   "create_model_channel": "채널 추가",
   "update_model_channel": "채널 편집",
   "update_model_channel_status": "채널 상태 변경",

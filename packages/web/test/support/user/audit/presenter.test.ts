@@ -1067,4 +1067,58 @@ describe('audit presenter summary', () => {
       })
     ).toBe('account_team:audit_detail_inherit_parent(parentResource=Root)');
   });
+
+  it('distinguishes tool secret rotation, collaborator replacement, and share clearing in audit summary', () => {
+    const shareB = formatAuditSummary({
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretName: 'review',
+        pluginId: 'searxng',
+        rotatedSecret: false,
+        collaboratorsUpdated: true,
+        sharedCount: 1,
+        tmbList: ['member-b']
+      },
+      t
+    });
+    const shareC = formatAuditSummary({
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretName: 'review',
+        pluginId: 'searxng',
+        rotatedSecret: false,
+        collaboratorsUpdated: true,
+        sharedCount: 1,
+        tmbList: ['member-c']
+      },
+      t
+    });
+    const cleared = formatAuditSummary({
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretName: 'review',
+        pluginId: 'searxng',
+        rotatedSecret: false,
+        collaboratorsUpdated: true,
+        sharedCount: 0
+      },
+      t
+    });
+    const rotated = formatAuditSummary({
+      event: AuditEventEnum.UPDATE_TOOL_SECRET,
+      metadata: {
+        secretName: 'review',
+        pluginId: 'searxng',
+        rotatedSecret: true,
+        collaboratorsUpdated: false
+      },
+      t
+    });
+
+    expect(shareB).not.toBe(shareC);
+    expect(shareB).toContain('member-b');
+    expect(shareC).toContain('member-c');
+    expect(cleared).toContain('account_team:audit_detail_tool_secret_share_cleared');
+    expect(rotated).toContain('account_team:audit_detail_tool_secret_rotated');
+  });
 });
