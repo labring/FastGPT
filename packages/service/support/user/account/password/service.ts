@@ -105,7 +105,7 @@ export const getUsersPasswordPolicyMap = async (
   if (users.length === 0) return result;
 
   const normalizedUsers = users.map((user) => ({
-    id: normalizeEntityId(user._id),
+    id: normalizeEntityId(String(user._id)),
     username: user.username
   }));
 
