@@ -21,6 +21,7 @@ import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/co
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
+import { encodeExpiresAtMinute } from '@fastgpt-sdk/storage/access-link';
 
 // Mock external dependencies
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -790,7 +791,8 @@ describe('loadRequestMessages function tests', () => {
 
     it('强制 base64 时本实例音频短链直读存储，不走 HTTP 自取', async () => {
       getTestInstanceConfig().feature.multipleDataToBase64 = true;
-      const url = '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
+      const activeExp = encodeExpiresAtMinute(new Date(Date.now() + 30 * 60 * 1000));
+      const url = `/api/system/file/d/a8bKli8G1GC3GJ4D.${activeExp}.7KkqcmI01iPzNcFr5gsW1B`;
       const buffer = Buffer.from('audio bytes');
       mockOpenS3DownloadAliasByUrl.mockResolvedValueOnce({
         stream: Readable.from([buffer]),
@@ -1324,6 +1326,7 @@ describe('loadRequestMessages function tests', () => {
         ...createFileClassificationContext(),
         resolveFile
       };
+      const activeExp = encodeExpiresAtMinute(new Date(Date.now() + 30 * 60 * 1000));
       const messages: ChatCompletionMessageParam[] = [
         {
           role: ChatCompletionRequestMessageRoleEnum.User,
@@ -1333,19 +1336,19 @@ describe('loadRequestMessages function tests', () => {
             {
               type: 'input_audio',
               input_audio: {
-                data: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B',
+                data: `/api/system/file/d/a8bKli8G1GC3GJ4D.${activeExp}.7KkqcmI01iPzNcFr5gsW1B`,
                 format: 'mp3'
               }
             },
             {
               type: 'video_url',
               video_url: {
-                url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+                url: `/api/system/file/d/d9cLmJ9H2HD4HK5E.${activeExp}.8LlrdnJ12jQaOdGs6htX2C`
               }
             },
             {
               type: 'file_url',
-              url: '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A'
+              url: `/api/system/file/d/q7aJkh7F0FB2FI3C.${activeExp}.6JjpblHZ0hOyMbEq4frV0A`
             }
           ]
         }
@@ -2435,6 +2438,104 @@ describe('loadRequestMessages function tests', () => {
       });
       expect(attachedMediaUrls).toEqual(new Map([[okUrl, ChatFileTypeEnum.image]]));
       expect(attachedMediaUrls.has(failedUrl)).toBe(false);
+    });
+
+    it('drops expired local signed download URLs in history while keeping valid local and external URLs', async () => {
+      const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
+      getTestInstanceConfig().site.publicUrl = 'https://cloud.fastgpt.cn';
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+
+      try {
+        const expiredExp = encodeExpiresAtMinute(new Date(Date.now() - 10 * 60 * 1000));
+        const activeExp = encodeExpiresAtMinute(new Date(Date.now() + 30 * 60 * 1000));
+        const expiredLocalUrl = `https://cloud.fastgpt.cn/api/system/file/d/v2-q7aJkh7F0FB2FI3C-${expiredExp}-6JjpblHZ0hOyMbEq4frV0A.png`;
+        const activeLocalUrl = `https://cloud.fastgpt.cn/api/system/file/d/v2-q7aJkh7F0FB2FI3C-${activeExp}-6JjpblHZ0hOyMbEq4frV0A.png`;
+        const externalExpiredLookalikeUrl = `https://other.example.com/api/system/file/d/v2-q7aJkh7F0FB2FI3C-${expiredExp}-6JjpblHZ0hOyMbEq4frV0A.png`;
+
+        const result = await loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'text', text: 'history with expired image' },
+                { type: 'image_url', image_url: { url: expiredLocalUrl } }
+              ]
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.Assistant,
+              content: 'ack'
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [{ type: 'image_url', image_url: { url: expiredLocalUrl } }]
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.Assistant,
+              content: 'ack 2'
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'image_url', image_url: { url: activeLocalUrl } },
+                { type: 'image_url', image_url: { url: externalExpiredLookalikeUrl } }
+              ]
+            }
+          ],
+          useVision: true
+        });
+
+        expect(result).toEqual([
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'history with expired image'
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: 'ack'
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'null'
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: 'ack 2'
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [
+              { type: 'image_url', image_url: { url: activeLocalUrl } },
+              { type: 'image_url', image_url: { url: externalExpiredLookalikeUrl } }
+            ]
+          }
+        ]);
+
+        // 开启 multipleDataToBase64 时同样在本地直接丢弃过期短链，不触发拉图报错
+        getTestInstanceConfig().feature.multipleDataToBase64 = true;
+        const base64ModeResult = await loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'text', text: 'still works' },
+                { type: 'image_url', image_url: { url: expiredLocalUrl } }
+              ]
+            }
+          ],
+          useVision: true
+        });
+
+        expect(base64ModeResult).toEqual([
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'still works'
+          }
+        ]);
+        expect(mockGetImageBase64).not.toHaveBeenCalled();
+      } finally {
+        getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
+        getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
+      }
     });
   });
 });

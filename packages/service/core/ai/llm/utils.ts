@@ -34,6 +34,7 @@ import {
   getServiceAxiosMaxContentLength
 } from '../../../common/system/constants';
 import { openS3DownloadAliasByUrl } from '../../../common/s3/download';
+import { isExpiredLocalSignedDownloadUrl } from '../../../common/s3/accessLink/url';
 import { readStreamToBuffer } from '../../../common/s3/utils';
 import {
   classifyUrlMediaType,
@@ -380,6 +381,16 @@ export const loadRequestMessages = async ({
     !multipleDataToBase64 && url.startsWith('/');
 
   /**
+   * 丢弃已过期的本实例签名下载短链（纯本地时间戳判定，不触碰外部链接或未过期短链）。
+   * 避免历史消息中未绑定 S3 key 的过期短链被继续透传给上游模型，导致整条会话持续报 403 / 400 fetch object failed。
+   */
+  const isExpiredLocalMediaUrl = (url: string, mediaType: string) => {
+    if (!isExpiredLocalSignedDownloadUrl(url)) return false;
+    logger.warn('Drop expired local signed media URL from LLM request', { mediaType });
+    return true;
+  };
+
+  /**
    * 剥离系统自动注入的 <system-reminder> 块，仅对用户原始输入做长度判断与链接提取。
    * 避免挂载技能、知识库或对话文件后 reminder 长度超过 500 字符导致提取失效，或误提取 reminder 内的链接。
    */
@@ -413,6 +424,7 @@ export const loadRequestMessages = async ({
   const createMediaContentPartFromUrl = async (
     url: string
   ): Promise<ChatCompletionContentPart | undefined> => {
+    if (isExpiredLocalMediaUrl(url, 'text_url')) return;
     const parsed = await classifyUrlMediaType({ url, fileContext });
     if (!parsed) return;
 
@@ -535,7 +547,7 @@ export const loadRequestMessages = async ({
     }
 
     const imgUrl = imageItem.image_url.url;
-    if (isInvalidPassthroughMediaUrl(imgUrl)) {
+    if (isExpiredLocalMediaUrl(imgUrl, 'image_url') || isInvalidPassthroughMediaUrl(imgUrl)) {
       return;
     }
     if (multipleDataToBase64) {
@@ -570,7 +582,10 @@ export const loadRequestMessages = async ({
     if (audioData.startsWith('data:')) {
       return audioItem;
     }
-    if (isInvalidPassthroughMediaUrl(audioData)) {
+    if (
+      isExpiredLocalMediaUrl(audioData, 'input_audio') ||
+      isInvalidPassthroughMediaUrl(audioData)
+    ) {
       return;
     }
 
@@ -602,7 +617,7 @@ export const loadRequestMessages = async ({
     if (videoUrl.startsWith('data:')) {
       return videoItem;
     }
-    if (isInvalidPassthroughMediaUrl(videoUrl)) {
+    if (isExpiredLocalMediaUrl(videoUrl, 'video_url') || isInvalidPassthroughMediaUrl(videoUrl)) {
       return;
     }
 
@@ -630,7 +645,12 @@ export const loadRequestMessages = async ({
   ): Promise<ChatCompletionContentPart | undefined> => {
     const { key: _key, ...fileItem } = item;
     if (!useVision && !useAudio && !useVideo) return;
-    if (isInvalidPassthroughMediaUrl(fileItem.url)) return;
+    if (
+      isExpiredLocalMediaUrl(fileItem.url, 'file_url') ||
+      isInvalidPassthroughMediaUrl(fileItem.url)
+    ) {
+      return;
+    }
 
     const parsed = await classifyUrlMediaType({
       url: fileItem.url,
@@ -698,6 +718,9 @@ export const loadRequestMessages = async ({
           const inlinePart = normalizeInlineImageDataPart(imageItem);
           if (inlinePart) {
             return inlinePart;
+          }
+          if (isExpiredLocalMediaUrl(imageItem.image_url.url, 'tool_image_url')) {
+            return undefined;
           }
 
           const base64 = await loadCachedToolImageDataUri(toolCallId, imageItem.image_url.url);
