@@ -45,7 +45,7 @@ export const findActiveSessionAccount = async (identity: {
 }) => {
   const { userId, teamId, tmbId, isRoot, credentialTime } = identity;
   const [user, member, team] = await Promise.all([
-    injectRepo(UserRepoToken).findIdentityStatusById({ id: userId }),
+    injectRepo(UserRepoToken).findSessionIdentityById({ id: userId }),
     injectRepo(TeamMemberRepoToken).findActiveAvatarByIdentity({
       id: String(tmbId),
       userId: String(userId),

@@ -208,11 +208,16 @@ export type UserStatusDTO = z.infer<typeof UserStatusReadSchema>;
 /** 身份与状态校验窄 Read Schema（供会话、Whoami、团队切主与管理员改密/匿名化使用）。 */
 export const UserIdentityStatusReadSchema = UserBaseReadSchema.pick({
   _id: true,
-  passwordUpdateTime: true,
   username: true,
   status: true
 });
 export type UserIdentityStatusDTO = z.infer<typeof UserIdentityStatusReadSchema>;
+
+/** 仅续期、切换团队和凭证复核读取改密时间，不扩大成员同步的身份投影。 */
+export const UserSessionIdentityReadSchema = UserIdentityStatusReadSchema.extend({
+  passwordUpdateTime: UserBaseReadSchema.shape.passwordUpdateTime
+});
+export type UserSessionIdentityDTO = z.infer<typeof UserSessionIdentityReadSchema>;
 
 /** 账号注销流程用户基础资料窄 Read Schema（仅投影 `_id`/`username`/`status`/`language`）。 */
 export const UserCancellationProfileReadSchema = UserBaseReadSchema.pick({
@@ -395,6 +400,11 @@ export type UserRepository = {
   findIdentityStatusById: (
     params: { id: string } & DbReadOptions
   ) => Promise<UserIdentityStatusDTO | null>;
+
+  /** 复核会话身份、账号状态与密码更新时间。 */
+  findSessionIdentityById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<UserSessionIdentityDTO | null>;
 
   /** 按主键查询账号注销流程所需窄资料（仅投影 `_id`/`username`/`status`/`language`）。 */
   findCancellationProfileById: (

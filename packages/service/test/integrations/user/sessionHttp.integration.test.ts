@@ -18,6 +18,7 @@ import {
   getUserSessionCount,
   authUserSession,
   rekeyUserSession,
+  getTeamSwitchSession,
   userSessionTokenService
 } from '@fastgpt/service/support/user/session';
 import {
@@ -475,8 +476,13 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await expect(authUserSession(other.token)).resolves.toMatchObject({ userId });
     expect((await refresh(other)).body.statusText).toBe(SessionErrEnum.revoked);
     expect((await refresh(next)).response.status).toBe(200);
-    const switched = await withUserLock(userId, () =>
-      rekeyUserSession({ sessionId, teamId, tmbId })
+    const switched = await withUserLock(userId, async () =>
+      rekeyUserSession({
+        sessionId,
+        data: await getTeamSwitchSession({ userId, sessionId }),
+        teamId,
+        tmbId
+      })
     );
     expect((await refresh(switched)).response.status).toBe(200);
   });
@@ -507,7 +513,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await expect(authUserSession(first.token)).rejects.toThrow(SessionErrEnum.revoked);
     await expect(
       withUserLock(userId, () =>
-        rekeyUserSession({ sessionId: second.session.sessionId, teamId, tmbId })
+        getTeamSwitchSession({ userId, sessionId: second.session.sessionId })
       )
     ).rejects.toThrow(SessionErrEnum.revoked);
     expect(await getUserSessionCount(userId)).toBe(0);
@@ -550,9 +556,11 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
 
   it('rejects stale credentials after contextVersion rekey with 409 contextChanged', async () => {
     const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    const next = await withUserLock(userId, async () =>
-      rekeyUserSession({ sessionId: original.session.sessionId })
-    );
+    const next = await withUserLock(userId, async () => {
+      const sessionId = original.session.sessionId;
+      const data = await getTeamSwitchSession({ userId, sessionId });
+      return rekeyUserSession({ sessionId, data, teamId, tmbId });
+    });
     for (const path of ['/business', '/refresh']) {
       const result = await request(path, {
         method: path === '/refresh' ? 'POST' : 'GET',

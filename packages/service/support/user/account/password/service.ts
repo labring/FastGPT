@@ -115,6 +115,14 @@ export const updatePassword = async ({
 
       if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
+      // 一次性授权的期限固定且不可续期。由服务端到期时间还原签发时刻，兼容已发出的授权。
+      const issuedAt =
+        record.expireAt.getTime() - TmpDataExpireTime[TmpDataEnum.PasswordChangeSession];
+      const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: userId, tx });
+      if (!user || (user.passwordUpdateTime && issuedAt < user.passwordUpdateTime.getTime())) {
+        throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
+      }
+
       const passwordUpdateTime = new Date();
       const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
         id: userId,

@@ -125,36 +125,37 @@ export const isSessionPasswordStale = (credentialTime: number, passwordUpdateTim
   passwordUpdateTime !== undefined && credentialTime < passwordUpdateTime.getTime();
 
 /**
- * 认证后的改密 / 切团队复用稳定会话并递增上下文版本。
- * 调用方需持有用户锁并先验证当前会话与目标成员，避免跨数据库安全操作交错。
+ * 切团队时在用户锁内、首次业务写入前复核凭证。换签沿用同一快照，避免校验与 CAS 使用不同版本。
  */
-export const rekeyUserSession = async ({
-  sessionId,
-  teamId,
-  tmbId,
-  passwordUpdateTime
+export const getTeamSwitchSession = async ({
+  userId,
+  sessionId
 }: {
+  userId: string;
   sessionId: string;
-  teamId?: string;
-  tmbId?: string;
-  passwordUpdateTime?: Date;
-}): Promise<SessionCredentials> => {
+}) => {
+  const data = await sessionTokenCache.get(sessionId);
+  if (!data || data.userId !== userId) throw new Error(SessionErrEnum.revoked);
+  const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: userId });
+  if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
+    await sessionTokenCache.delete(sessionId);
+    throw new Error(SessionErrEnum.revoked);
+  }
+  return data;
+};
+
+/** 只有刚提交改密的设备可以推进凭证时间，切团队必须传入写前复核过的快照。 */
+export const rekeyUserSession = async (
+  params:
+    | { sessionId: string; passwordUpdateTime: Date }
+    | { sessionId: string; data: SessionTokenData; teamId: string; tmbId: string }
+): Promise<SessionCredentials> => {
+  if ('data' in params) return userSessionTokenService.rekey(params);
+  const { sessionId, passwordUpdateTime } = params;
   const data = await sessionTokenCache.get(sessionId);
   if (!data) throw new Error(SessionErrEnum.revoked);
-
-  // 只有刚提交改密的设备可以推进凭证时间。团队切换须先校验，避免旧 AT 换发新凭证。
-  if (!passwordUpdateTime) {
-    const user = await injectRepo(UserRepoToken).findIdentityStatusById({ id: data.userId });
-    if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
-      await sessionTokenCache.delete(sessionId);
-      throw new Error(SessionErrEnum.revoked);
-    }
-  }
-
   return userSessionTokenService.rekey({
     sessionId,
-    data: passwordUpdateTime ? { ...data, passwordVerifiedAt: passwordUpdateTime.getTime() } : data,
-    teamId,
-    tmbId
+    data: { ...data, passwordVerifiedAt: passwordUpdateTime.getTime() }
   });
 };
