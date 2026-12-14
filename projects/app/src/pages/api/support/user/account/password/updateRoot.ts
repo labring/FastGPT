@@ -18,7 +18,7 @@ import { assertPasswordUpdateRateLimit } from '@fastgpt/service/common/rateLimit
 import { authCert, setCookie } from '@fastgpt/service/support/permission/auth/common';
 import { updateRootPassword } from '@fastgpt/service/support/user/account/password/service';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
+import { rekeyAfterPasswordChange } from '@fastgpt/service/support/user/session/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
   IssuedSessionCredentialsSchema,
@@ -61,14 +61,13 @@ async function handler(
       throw new UserError(UserErrEnum.oldPasswordError);
     }
 
-    await updateRootPassword({
+    const passwordUpdateTime = await updateRootPassword({
       userId,
       oldPassword: needsOldPassword ? body.oldPsw : undefined,
       newPassword: body.newPsw
     });
 
-    await delUserAllSession(userId, [sessionId]);
-    const credentials = await rekeyUserSession({ sessionId });
+    const credentials = await rekeyAfterPasswordChange({ userId, sessionId, passwordUpdateTime });
     setCookie({ res, credentials, req });
     return credentials;
   });

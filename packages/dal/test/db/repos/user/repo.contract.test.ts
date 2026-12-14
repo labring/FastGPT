@@ -141,6 +141,21 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     const dirtyId = createEntityId();
 
     if (ctx.dialect === 'mongo') {
+      const syncId = createEntityId();
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(syncId),
+          username: 'sync-old-date',
+          status: UserStatusEnum.active,
+          passwordUpdateTime: '2025-01-01'
+        }
+      });
+      const identity = { _id: syncId, username: 'sync-old-date', status: UserStatusEnum.active };
+      expect(await repo.findIdentityStatusById({ id: syncId })).toEqual(identity);
+      expect(
+        await repo.listSyncCandidatesByIdsAndPrefix({ ids: [syncId], prefix: 'sync-' })
+      ).toEqual([identity]);
       await ctx.insertRawRow({
         table: UserCollectionName,
         row: {

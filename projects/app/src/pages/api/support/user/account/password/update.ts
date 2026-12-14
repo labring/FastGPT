@@ -16,7 +16,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
+import { rekeyAfterPasswordChange } from '@fastgpt/service/support/user/session/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
   IssuedSessionCredentialsSchema,
@@ -49,15 +49,14 @@ async function handler(
     if (!user) throw new Error('Failed to update password');
     await assertUserPasswordAvailable(user.username);
 
-    await updatePassword({
+    const passwordUpdateTime = await updatePassword({
       sessionId: body.passwordChangeSession,
       userId,
       loginSessionId: sessionId,
       newPassword: body.newPsw
     });
 
-    await delUserAllSession(userId, [sessionId]);
-    const credentials = await rekeyUserSession({ sessionId });
+    const credentials = await rekeyAfterPasswordChange({ userId, sessionId, passwordUpdateTime });
     setCookie({ res, credentials, req });
     return credentials;
   });
