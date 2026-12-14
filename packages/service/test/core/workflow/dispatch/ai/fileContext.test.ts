@@ -208,6 +208,135 @@ describe('rewriteWorkflowAIUserMessageWithFiles', () => {
     expect(text).toContain('<url>https://files.example.com/chart.png</url>');
     expect(text).not.toContain('<id>');
   });
+
+  it('preserves authorized chatObject key into persisted AI.inputContext and refreshes expired URL on next turn', async () => {
+    const { encodeExpiresAtMinute } = await import('@fastgpt-sdk/storage/access-link');
+    const { serviceEnv } = await import('@fastgpt/service/env');
+    const { chats2GPTMessages } = await import('@fastgpt/global/core/chat/adapt');
+    const { ChatSourceTypeEnum } = await import('@fastgpt/global/core/chat/constants');
+    const { addPreviewUrlToChatItems } = await import('@fastgpt/service/core/chat/utils');
+    const { loadRequestMessages } = await import('@fastgpt/service/core/ai/llm/utils');
+    const { prepareWorkflowFileContext } =
+      await import('@fastgpt/service/core/workflow/utils/fileContext');
+
+    const prevFeDomain = serviceEnv.FE_DOMAIN;
+    const prevBase64 = serviceEnv.MULTIPLE_DATA_TO_BASE64;
+    serviceEnv.FE_DOMAIN = 'https://cloud.fastgpt.cn';
+    serviceEnv.MULTIPLE_DATA_TO_BASE64 = false;
+
+    try {
+      const chatKey = 'chat/app/507f1f77bcf86cd799439011/user-1/chat-1/chart.png';
+      // 模拟首轮签发的短链在第二轮时已过期，第二轮重新签发未过期新短链
+      const expiredTurn1Url = `https://cloud.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.${encodeExpiresAtMinute(new Date(Date.now() - 3 * 60 * 60 * 1000))}.6JjpblHZ0hOyMbEq4frV0A`;
+      const freshTurn2Url = `https://cloud.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.${encodeExpiresAtMinute(new Date(Date.now() + 60 * 60 * 1000))}.6JjpblHZ0hOyMbEq4frV0A`;
+
+      const scope = {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        uid: 'user-1',
+        chatId: 'chat-1'
+      };
+
+      // Turn 1: 走真实 prepareWorkflowFileContext -> rewriteWorkflowAIUserMessageWithFiles -> chats2GPTMessages 写入 AI.inputContext
+      const turn1Prepared = await prepareWorkflowFileContext({
+        query: [
+          {
+            file: {
+              type: ChatFileTypeEnum.image,
+              name: 'chart.png',
+              key: chatKey,
+              url: expiredTurn1Url
+            }
+          },
+          { text: { content: 'describe this chart' } }
+        ],
+        histories: [],
+        scope,
+        maxFileAmount: 20,
+        getPreviewUrl: async () => expiredTurn1Url
+      });
+
+      const turn1Human: ChatItemMiniType = {
+        obj: ChatRoleEnum.Human,
+        value: turn1Prepared.query
+      };
+      const turn1Rewritten = await runWithContext(
+        {
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          fileContext: turn1Prepared.fileContext
+        },
+        () =>
+          rewriteWorkflowAIUserMessageWithFiles({
+            message: turn1Human,
+            maxFileAmount: 20
+          })
+      );
+      const [turn1GptUser] = chats2GPTMessages({
+        messages: [turn1Rewritten.message],
+        reserveId: false,
+        reserveTool: true
+      });
+      if (turn1GptUser.role !== 'user' || !Array.isArray(turn1GptUser.content)) {
+        throw new Error('Expected rewritten turn 1 user message with array content');
+      }
+      // 验证真实改写后的快照已自动保留受授权的 chatObject key（无需手工填写）
+      expect(turn1GptUser.content).toContainEqual({
+        type: 'image_url',
+        key: chatKey,
+        image_url: { url: expiredTurn1Url }
+      });
+
+      const persistedHistories: ChatItemMiniType[] = [
+        turn1Human,
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: { content: turn1GptUser.content },
+              text: { content: 'It shows a bar chart.' }
+            }
+          ]
+        }
+      ];
+
+      // Turn 2（3 小时后）：经真实 prepareWorkflowFileContext + addPreviewUrlToChatItems 续签并回放给模型
+      const turn2Prepared = await prepareWorkflowFileContext({
+        query: [{ text: { content: 'what is the max value?' } }],
+        histories: persistedHistories,
+        scope,
+        maxFileAmount: 20,
+        getPreviewUrl: async () => freshTurn2Url
+      });
+      const runtimeHistories = await addPreviewUrlToChatItems(
+        turn2Prepared.histories,
+        'chatFlow',
+        turn2Prepared.getPreviewUrl
+      );
+      const replayedGptMessages = chats2GPTMessages({
+        messages: runtimeHistories,
+        reserveId: false,
+        reserveTool: true
+      });
+      const outbound = await loadRequestMessages({
+        messages: replayedGptMessages,
+        useVision: true
+      });
+
+      expect(outbound[0].role).toBe('user');
+      expect(outbound[0].content).toEqual(
+        expect.arrayContaining([
+          {
+            type: 'image_url',
+            image_url: { url: freshTurn2Url }
+          }
+        ])
+      );
+    } finally {
+      serviceEnv.FE_DOMAIN = prevFeDomain;
+      serviceEnv.MULTIPLE_DATA_TO_BASE64 = prevBase64;
+    }
+  });
 });
 
 describe('asynchronous classification ordering', () => {

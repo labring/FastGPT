@@ -57,6 +57,7 @@ export const parseWorkflowAIInputFiles = async ({
   return parsedFiles.map((file, index) => ({
     name: getSafeSandboxInputFilename(file.name || file.url, index, usedNames),
     ...(file.filename ? { filename: file.filename } : {}),
+    ...(file.key ? { key: file.key } : {}),
     type: file.type,
     url: file.url
   }));

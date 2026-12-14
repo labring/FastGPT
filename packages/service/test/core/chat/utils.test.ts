@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -421,5 +422,106 @@ describe('addPreviewUrlToChatItems', () => {
         throw systemError;
       })
     ).rejects.toBe(systemError);
+  });
+
+  it('刷新 AI.inputContext.content 中带 S3 key 的媒体短链，并与 Human.file 复用签发结果', async () => {
+    const getPreviewUrl = vi.fn(async (key: string) => {
+      if (key === 'chat/app/app-1/u-1/c-1/deleted.png') return undefined;
+      return `https://fresh.example.com/${key}`;
+    });
+
+    const histories: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            file: {
+              type: ChatFileTypeEnum.image,
+              name: '',
+              key: 'chat/app/app-1/u-1/c-1/chart.png',
+              url: 'https://old.example.com/expired.png'
+            }
+          },
+          { text: { content: 'describe chart' } }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            inputContext: {
+              content: [
+                {
+                  type: 'image_url',
+                  key: 'chat/app/app-1/u-1/c-1/chart.png',
+                  image_url: { url: 'https://old.example.com/expired.png', detail: 'high' }
+                },
+                {
+                  type: 'file_url',
+                  key: 'chat/app/app-1/u-1/c-1/report.pdf',
+                  name: 'report.pdf',
+                  url: 'https://old.example.com/expired.pdf',
+                  fileType: ChatFileTypeEnum.file
+                },
+                {
+                  type: 'image_url',
+                  key: 'chat/app/app-1/u-1/c-1/deleted.png',
+                  image_url: { url: 'https://old.example.com/deleted.png' }
+                },
+                {
+                  type: 'image_url',
+                  image_url: { url: 'https://external.example.com/keep.png' }
+                },
+                { type: 'text', text: '<system-reminder>ctx</system-reminder>\ndescribe chart' }
+              ]
+            },
+            text: { content: 'It is a bar chart.' }
+          }
+        ]
+      }
+    ];
+
+    const originalHistories = structuredClone(histories);
+    const result = await addPreviewUrlToChatItems(histories, 'chatFlow', getPreviewUrl);
+
+    const refreshedHuman = result[0];
+    const refreshedAi = result[1];
+    expect(refreshedHuman.obj).toBe(ChatRoleEnum.Human);
+    expect(refreshedAi.obj).toBe(ChatRoleEnum.AI);
+    if (refreshedHuman.obj === ChatRoleEnum.Human) {
+      expect(refreshedHuman.value[0]?.file?.url).toBe(
+        'https://fresh.example.com/chat/app/app-1/u-1/c-1/chart.png'
+      );
+    }
+    if (refreshedAi.obj === ChatRoleEnum.AI) {
+      expect(refreshedAi.value[0]?.inputContext).toEqual({
+        content: [
+          {
+            type: 'image_url',
+            key: 'chat/app/app-1/u-1/c-1/chart.png',
+            image_url: {
+              url: 'https://fresh.example.com/chat/app/app-1/u-1/c-1/chart.png',
+              detail: 'high'
+            }
+          },
+          {
+            type: 'file_url',
+            key: 'chat/app/app-1/u-1/c-1/report.pdf',
+            name: 'report.pdf',
+            url: 'https://fresh.example.com/chat/app/app-1/u-1/c-1/report.pdf',
+            fileType: ChatFileTypeEnum.file
+          },
+          {
+            type: 'image_url',
+            image_url: { url: 'https://external.example.com/keep.png' }
+          },
+          { type: 'text', text: '<system-reminder>ctx</system-reminder>\ndescribe chart' }
+        ]
+      });
+    }
+    expect(
+      getPreviewUrl.mock.calls.filter(([key]) => key === 'chat/app/app-1/u-1/c-1/chart.png')
+    ).toHaveLength(1);
+    expect(histories).toEqual(originalHistories);
   });
 });

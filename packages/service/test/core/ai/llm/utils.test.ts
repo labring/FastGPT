@@ -9,6 +9,7 @@ import {
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { encodeExpiresAtMinute } from '@fastgpt-sdk/storage/access-link';
 
 // Mock external dependencies
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -1602,6 +1603,104 @@ describe('loadRequestMessages function tests', () => {
           image_url: { url: imageUrl }
         }
       ]);
+    });
+
+    it('drops expired local signed download URLs in history while keeping valid local and external URLs', async () => {
+      const originalFeDomain = serviceEnv.FE_DOMAIN;
+      serviceEnv.FE_DOMAIN = 'https://cloud.fastgpt.cn';
+      multimediaEnv.MULTIPLE_DATA_TO_BASE64 = false;
+
+      try {
+        const expiredExp = encodeExpiresAtMinute(new Date(Date.now() - 10 * 60 * 1000));
+        const activeExp = encodeExpiresAtMinute(new Date(Date.now() + 30 * 60 * 1000));
+        const expiredLocalUrl = `https://cloud.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.${expiredExp}.6JjpblHZ0hOyMbEq4frV0A`;
+        const activeLocalUrl = `https://cloud.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.${activeExp}.6JjpblHZ0hOyMbEq4frV0A`;
+        const externalExpiredLookalikeUrl = `https://other.example.com/api/system/file/d/q7aJkh7F0FB2FI3C.${expiredExp}.6JjpblHZ0hOyMbEq4frV0A`;
+
+        const result = await loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'text', text: 'history with expired image' },
+                { type: 'image_url', image_url: { url: expiredLocalUrl } }
+              ]
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.Assistant,
+              content: 'ack'
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [{ type: 'image_url', image_url: { url: expiredLocalUrl } }]
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.Assistant,
+              content: 'ack 2'
+            },
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'image_url', image_url: { url: activeLocalUrl } },
+                { type: 'image_url', image_url: { url: externalExpiredLookalikeUrl } }
+              ]
+            }
+          ],
+          useVision: true
+        });
+
+        expect(result).toEqual([
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'history with expired image'
+          },
+          expect.objectContaining({
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: 'ack'
+          }),
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'null'
+          },
+          expect.objectContaining({
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: 'ack 2'
+          }),
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [
+              { type: 'image_url', image_url: { url: activeLocalUrl } },
+              { type: 'image_url', image_url: { url: externalExpiredLookalikeUrl } }
+            ]
+          }
+        ]);
+
+        // 开启 MULTIPLE_DATA_TO_BASE64 时同样在本地直接丢弃过期短链，不触发拉图报错
+        multimediaEnv.MULTIPLE_DATA_TO_BASE64 = true;
+        const base64ModeResult = await loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [
+                { type: 'text', text: 'still works' },
+                { type: 'image_url', image_url: { url: expiredLocalUrl } }
+              ]
+            }
+          ],
+          useVision: true
+        });
+
+        expect(base64ModeResult).toEqual([
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'still works'
+          }
+        ]);
+        expect(mockGetImageBase64).not.toHaveBeenCalled();
+      } finally {
+        serviceEnv.FE_DOMAIN = originalFeDomain;
+        multimediaEnv.MULTIPLE_DATA_TO_BASE64 = originalMultipleDataToBase64;
+      }
     });
   });
 });
