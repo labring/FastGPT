@@ -7,12 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   filterReferenceListByInputType,
   normalizeInputValue,
+  parseToolParamsFormValue,
   SecretInputForm,
   type SecretReferenceList,
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
+import { getBoundTeamSecretId } from '@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap';
+import { sanitizeImportedWorkflowSecrets } from '@/pageComponents/app/tool/ToolSecret/sanitizeImportedSecrets';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -24,8 +28,7 @@ import {
   valueMatchesSchema
 } from '@fastgpt/workflow-core/template/valueSchema';
 import { createWorkflowDocument } from '@fastgpt/workflow-core/domain/document';
-import { validateNodeIO } from '@fastgpt/workflow-core/validation/io';
-import type { WorkflowDiagnostic } from '@fastgpt/workflow-core/domain/diagnostic';
+import { validateWorkflow } from '@fastgpt/workflow-core/validation';
 import commonZh from '@fastgpt/web/i18n/zh-CN/common.json';
 import appZh from '@fastgpt/web/i18n/zh-CN/app.json';
 import workflowZh from '@fastgpt/web/i18n/zh-CN/workflow.json';
@@ -44,12 +47,35 @@ vi.mock('next-i18next', () => ({
 }));
 vi.mock('@chakra-ui/react', async () => {
   const { createElement, forwardRef } = await import('react');
-  const box = ({ as = 'div', children, id, onSubmit, onClick }: any) =>
-    createElement(as, { id, onSubmit, onClick }, children);
+  const box = ({
+    as = 'div',
+    children,
+    id,
+    onSubmit,
+    onClick,
+    'data-mode': dataMode,
+    'aria-disabled': ariaDisabled,
+    'aria-pressed': ariaPressed
+  }: any) =>
+    createElement(
+      as,
+      {
+        id,
+        onSubmit,
+        onClick,
+        'data-mode': dataMode,
+        'aria-disabled': ariaDisabled,
+        'aria-pressed': ariaPressed
+      },
+      children
+    );
   return {
     Box: box,
     Flex: box,
     HStack: box,
+    VStack: box,
+    Tag: box,
+    Skeleton: () => null,
     IconButton: ({ onClick, 'aria-label': label }: any) =>
       createElement('button', { type: 'button', onClick, 'aria-label': label }),
     Button: ({ children, onClick }: any) =>
@@ -102,8 +128,100 @@ vi.mock('@fastgpt/web/components/core/workflow/NodeInputSelect', async () => {
   };
 });
 
-vi.mock('@fastgpt/web/hooks/useRequest', () => ({ useRequest: () => ({ data: [] }) }));
+const requestMocks = vi.hoisted(() => ({
+  getPluginToolSecretList: vi.fn(),
+  deletePluginToolSecret: vi.fn(),
+  isPlus: true,
+  secretListResult: undefined as
+    | {
+        mySecrets: Array<{
+          id: string;
+          name: string;
+          isShared: boolean;
+          isOwner: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          owner: { tmbId: string; name: string; avatar: string };
+          createTime: string;
+          updateTime: string;
+        }>;
+        teamSecrets: Array<{
+          id: string;
+          name: string;
+          isShared: boolean;
+          isOwner: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          owner: { tmbId: string; name: string; avatar: string };
+          createTime: string;
+          updateTime: string;
+        }>;
+        selectedSecretStatus?: {
+          id: string;
+          exists: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          name?: string;
+          isShared?: boolean;
+          isOwner?: boolean;
+          owner?: { tmbId: string; name: string; avatar: string };
+        };
+      }
+    | undefined
+}));
+
+vi.mock('@fastgpt/web/hooks/useRequest', async () => {
+  const React = await import('react');
+  return {
+    useRequest: (
+      fn: () => Promise<unknown>,
+      opts?: { onSuccess?: (data: any) => void; refreshDeps?: unknown[] }
+    ) => {
+      const [data, setData] = React.useState<unknown>(undefined);
+      const ranRef = React.useRef(false);
+      React.useEffect(() => {
+        if (ranRef.current || requestMocks.secretListResult === undefined) return;
+        ranRef.current = true;
+        void Promise.resolve(fn()).then((res) => {
+          setData(res);
+          opts?.onSuccess?.(res);
+        });
+      });
+      return { data, loading: false, run: vi.fn(), runAsync: vi.fn() };
+    }
+  };
+});
 vi.mock('@/web/core/app/api/tool', () => ({ getAppToolTemplates: vi.fn() }));
+vi.mock('@/web/common/system/useSystemStore', () => ({
+  useSystemStore: () => ({ feConfigs: { isPlus: requestMocks.isPlus } })
+}));
+vi.mock('@/web/core/plugin/team/api', () => ({
+  getPluginToolSecretList: requestMocks.getPluginToolSecretList,
+  deletePluginToolSecret: requestMocks.deletePluginToolSecret
+}));
+vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
+  useConfirm: () => ({
+    ConfirmModal: () => null,
+    openConfirm:
+      ({ onConfirm }: { onConfirm?: () => void }) =>
+      () =>
+        onConfirm?.()
+  })
+}));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({
+  useToast: () => ({ toast: vi.fn() })
+}));
+vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
+  useSafeTranslation: () => ({ t: translation.t, i18n: translation })
+}));
+vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: any) => children
+}));
+vi.mock('@/pageComponents/app/tool/ToolSecret/InlineSecretForm', () => ({
+  default: () => null
+}));
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({
   default: ({ children }: any) => children
 }));
@@ -130,6 +248,11 @@ describe('SecretInputForm authorization output', () => {
   const onSubmit = vi.fn();
   beforeEach(() => {
     vi.clearAllMocks();
+    requestMocks.isPlus = true;
+    requestMocks.secretListResult = undefined;
+    requestMocks.getPluginToolSecretList.mockImplementation(
+      async () => requestMocks.secretListResult
+    );
     dom = new JSDOM('<div id="root"></div>');
     for (const name of ['window', 'document', 'HTMLElement', 'FileList', 'Blob'] as const)
       vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name]);
@@ -147,7 +270,7 @@ describe('SecretInputForm authorization output', () => {
     hasSystemSecret = true,
     inputConfig = input
   }: {
-    value?: ToolParamsFormType;
+    value?: FlowNodeInputItemType['value'];
     hasSystemSecret?: boolean;
     inputConfig?: typeof input;
   } = {}) => {
@@ -178,9 +301,14 @@ describe('SecretInputForm authorization output', () => {
       inputs: [{ ...input, value }],
       outputs: []
     };
-    const document = createWorkflowDocument({ nodes: [node], edges: [] });
-    const diagnostics: WorkflowDiagnostic[] = [];
-    validateNodeIO({ document, node, diagnostics });
+    const document = createWorkflowDocument({ nodes: [node], executionEdges: [] });
+    const diagnostics = validateWorkflow(document, {
+      invalidReferencePolicy: 'error'
+    }).filter(
+      (diagnostic) =>
+        diagnostic.nodeId === node.nodeId &&
+        diagnostic.code !== WorkflowDiagnosticCodeEnum.nodeNotReachable
+    );
     expect(diagnostics).toEqual([]);
     return value;
   };
@@ -196,6 +324,66 @@ describe('SecretInputForm authorization output', () => {
     await render({ value });
     expect(onChange).toHaveBeenLastCalledWith({ type: 'system' });
     expect(await submit()).toEqual({ type: 'system' });
+  });
+
+  it('emits only type and secretId for team secret authorization', async () => {
+    const value = {
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: '68ad85a7463006c963799a10',
+      value: { apiKey: { value: 'stale-manual' } }
+    };
+    await render({ value });
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: 'team',
+      secretId: '68ad85a7463006c963799a10'
+    });
+    expect(await submit()).toEqual({
+      type: 'team',
+      secretId: '68ad85a7463006c963799a10'
+    });
+  });
+
+  it('preserves explicit unconfigured state in inline mode without auto-emitting system or team secret until user selects', async () => {
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: []
+    };
+    await act(async () =>
+      root.render(
+        React.createElement(SecretInputForm, {
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: {
+            ...input,
+            value: {
+              type: SystemToolSecretInputTypeEnum.manual,
+              value: {}
+            }
+          },
+          hasSystemSecret: true,
+          onChange
+        })
+      )
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 未操作密钥控件时绝不自动回写 { type: 'system' }，避免编辑普通参数保存时意外启用计费
+    expect(onChange).not.toHaveBeenCalled();
+
+    const systemButton = dom.window.document.querySelector(
+      '[data-mode="system"]'
+    ) as HTMLButtonElement | null;
+    expect(systemButton).not.toBeNull();
+    expect(systemButton?.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      systemButton!.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.system
+    });
   });
 
   it('normalizes legacy manual credentials and removes value when switching to platform authorization', async () => {
@@ -301,6 +489,236 @@ describe('SecretInputForm authorization output', () => {
       expect((await submit()).value?.apiKey).toBeUndefined();
     }
   );
+
+  it('auto-selects mySecrets over teamSecrets on unconfigured mount even after inline parent echoes onChange, and forwards appId', async () => {
+    const teamSecretId = '68ad85a7463006c963799a11';
+    const mySecretId = '68ad85a7463006c963799a12';
+    requestMocks.secretListResult = {
+      mySecrets: [
+        {
+          id: mySecretId,
+          name: 'My Key',
+          isShared: false,
+          isOwner: true,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-1', name: 'Me', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ],
+      teamSecrets: [
+        {
+          id: teamSecretId,
+          name: 'Team Key',
+          isShared: true,
+          isOwner: false,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-2', name: 'Alice', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ]
+    };
+
+    // 模拟 ConfigToolModal 内联受控父组件：挂载时首次 onChange 立刻把 inputConfig.value 写回为 { type: 'system' }，同时故意使用未 memo 的内联回调防止重渲染死循环回归
+    const ControlledWrapper = () => {
+      const [val, setVal] = React.useState<ToolParamsFormType | undefined>(undefined);
+      return React.createElement(SecretInputForm, {
+        appId: 'app-123',
+        parentId: 'systemTool-dalle3',
+        source: 'system',
+        inputConfig: { ...input, value: val },
+        hasSystemSecret: true,
+        onChange: (next) => {
+          setVal(next);
+          onChange(next);
+        },
+        onSubmit,
+        formId: 'authorization'
+      });
+    };
+
+    await act(async () => {
+      root.render(React.createElement(ControlledWrapper));
+    });
+
+    expect(requestMocks.getPluginToolSecretList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'systemTool-dalle3',
+        appId: 'app-123'
+      })
+    );
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: mySecretId
+    });
+  });
+
+  it('hides teamSecrets in OSS mode (isPlus=false) and hides system secret for team plugins', async () => {
+    const teamSecretId = '68ad85a7463006c963799a13';
+    requestMocks.isPlus = false;
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: [
+        {
+          id: teamSecretId,
+          name: 'Shared Key',
+          isShared: true,
+          isOwner: false,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-2', name: 'Alice', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ]
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(SecretInputForm, {
+          parentId: 'systemTool-teamPlugin',
+          source: 'teamId:team-1',
+          inputConfig: { ...input, value: undefined },
+          hasSystemSecret: true,
+          onChange,
+          onSubmit,
+          formId: 'authorization'
+        })
+      );
+    });
+
+    // 开源版不展示也不自动选中 teamSecrets，团队插件不展示也不选中 system，直接落到 manual
+    expect(dom.window.document.body.textContent).not.toContain('Shared Key');
+    expect(dom.window.document.querySelector('[data-mode="system"]')).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: '' } }
+    });
+  });
+
+  it('renders unavailable team secrets as grayed-out and disabled instead of hiding them in Plus mode', async () => {
+    const unavailableTeamSecretId = '68ad85a7463006c963799a14';
+    requestMocks.isPlus = true;
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: [
+        {
+          id: unavailableTeamSecretId,
+          name: 'Incomplete Team Key',
+          isShared: true,
+          isOwner: false,
+          available: false,
+          missingRequiredKeys: ['apiKey'],
+          owner: { tmbId: 'tmb-2', name: 'Alice', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ]
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(SecretInputForm, {
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: { ...input, value: undefined },
+          hasSystemSecret: false,
+          onChange,
+          onSubmit,
+          formId: 'authorization'
+        })
+      );
+    });
+
+    const disabledCard = Array.from(dom.window.document.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Incomplete Team Key')
+    );
+    expect(disabledCard).toBeDefined();
+    expect(disabledCard?.getAttribute('aria-disabled')).toBe('true');
+
+    // 不可用的团队密钥不应被自动选中，点击也不会触发切换
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: '' } }
+    });
+    const callCountBeforeClick = onChange.mock.calls.length;
+    await act(async () => {
+      disabledCard?.click();
+    });
+    expect(onChange.mock.calls.length).toBe(callCountBeforeClick);
+  });
+
+  it('shows invalid banner and falls back when previously bound system secret was reset', async () => {
+    await render({
+      value: { type: SystemToolSecretInputTypeEnum.system },
+      hasSystemSecret: false
+    });
+
+    expect(dom.window.document.querySelector('[data-mode="system"]')).toBeNull();
+    expect(dom.window.document.body.textContent).toContain(
+      translation.t('app:tool_secret_selected_invalid')
+    );
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: '' } }
+    });
+  });
+
+  it('reports invalid team secret via onTeamSecretValidityChange when bound secret is deleted', async () => {
+    const deletedSecretId = '68ad85a7463006c963799a99';
+    const onTeamSecretValidityChange = vi.fn();
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: [],
+      selectedSecretStatus: {
+        id: deletedSecretId,
+        exists: false,
+        available: false,
+        missingRequiredKeys: []
+      }
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(SecretInputForm, {
+          appId: 'app-123',
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: {
+            ...input,
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: deletedSecretId
+            }
+          },
+          hasSystemSecret: true,
+          onChange,
+          onTeamSecretValidityChange,
+          onSubmit,
+          formId: 'authorization'
+        })
+      );
+    });
+
+    expect(onTeamSecretValidityChange).toHaveBeenLastCalledWith(false);
+
+    // 失效托管密钥状态下直接提交表单必须被拦截
+    await act(async () =>
+      dom.window.document
+        .querySelector('form')!
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // 切换到 system 后恢复有效
+    await act(async () =>
+      (dom.window.document.querySelector('[data-mode="system"]') as HTMLButtonElement).click()
+    );
+    expect(onTeamSecretValidityChange).toHaveBeenLastCalledWith(true);
+  });
 });
 
 const referenceList: SecretReferenceList = [
@@ -320,6 +738,51 @@ describe('normalizeInputValue', () => {
   it('initializes unsupported or missing values as an editable empty wrapper', () => {
     expect(normalizeInputValue(undefined)).toEqual({ value: '' });
     expect(normalizeInputValue({ business: true })).toEqual({ value: '' });
+  });
+});
+
+describe('parseToolParamsFormValue & getBoundTeamSecretId', () => {
+  it('parses valid system, team, and manual configs while rejecting malformed payloads', () => {
+    expect(parseToolParamsFormValue(undefined)).toBeUndefined();
+    expect(parseToolParamsFormValue('not-an-object')).toBeUndefined();
+    expect(parseToolParamsFormValue({ type: 'unknown' })).toBeUndefined();
+    expect(parseToolParamsFormValue({ type: SystemToolSecretInputTypeEnum.system })).toEqual({
+      type: SystemToolSecretInputTypeEnum.system
+    });
+    expect(
+      parseToolParamsFormValue({
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: '68ad85a7463006c963799a11'
+      })
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: '68ad85a7463006c963799a11'
+    });
+    expect(
+      parseToolParamsFormValue(
+        { type: SystemToolSecretInputTypeEnum.manual, value: { apiKey: { value: 'sk-1' } } },
+        [{ key: 'apiKey', label: 'API Key', inputType: 'secret' }]
+      )
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: 'sk-1' } }
+    });
+  });
+
+  it('extracts team secretId only for valid team bindings', () => {
+    expect(
+      getBoundTeamSecretId({
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: '68ad85a7463006c963799a11'
+      })
+    ).toBe('68ad85a7463006c963799a11');
+    expect(
+      getBoundTeamSecretId({ type: SystemToolSecretInputTypeEnum.team, secretId: '' })
+    ).toBeUndefined();
+    expect(
+      getBoundTeamSecretId({ type: SystemToolSecretInputTypeEnum.manual, value: {} })
+    ).toBeUndefined();
+    expect(getBoundTeamSecretId(null)).toBeUndefined();
   });
 });
 
@@ -459,5 +922,165 @@ describe('SecretInputForm', () => {
       focus.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('sanitizeImportedWorkflowSecrets', () => {
+  it('clears unauthorized team secretIds and team-plugin system bindings while keeping accessible ones', async () => {
+    const allowedSecretId = '68ad85a7463006c963799a21';
+    const foreignSecretId = '68ad85a7463006c963799a22';
+    const fetchSecretList = vi.fn().mockResolvedValue({
+      mySecrets: [
+        {
+          id: allowedSecretId,
+          name: 'My Key',
+          isShared: false,
+          isOwner: true,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-1', name: 'Me', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ],
+      teamSecrets: []
+    });
+
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'tool-foreign',
+        name: 'Tool Foreign',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Config',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: foreignSecretId
+            }
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'tool-allowed',
+        name: 'Tool Allowed',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Config',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: allowedSecretId
+            }
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'agent-node',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                id: 'systemTool-dalle3',
+                source: 'system',
+                config: {
+                  [NodeInputKeyEnum.systemInputConfig]: {
+                    type: SystemToolSecretInputTypeEnum.team,
+                    secretId: foreignSecretId
+                  }
+                }
+              },
+              {
+                id: 'systemTool-teamPlugin',
+                source: 'teamId:team-1',
+                config: {
+                  [NodeInputKeyEnum.systemInputConfig]: {
+                    type: SystemToolSecretInputTypeEnum.system
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const sanitized = await sanitizeImportedWorkflowSecrets({ nodes, fetchSecretList });
+
+    // 同 (pluginId, source, version) 合并去重仅请求一次
+    expect(fetchSecretList).toHaveBeenCalledTimes(1);
+    expect(fetchSecretList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'systemTool-dalle3',
+        source: 'system'
+      })
+    );
+    // 无权访问的跨团队 secretId 降级为显式未激活态
+    expect(sanitized[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
+    expect(parseToolParamsFormValue(sanitized[0].inputs[0].value)).toBeUndefined();
+    // 有权访问的 secretId 保留
+    expect(sanitized[1].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: allowedSecretId
+    });
+    // Agent 子工具中的无权引用与团队插件 system 绑定均被降级为显式未激活态
+    const agentTools = sanitized[2].inputs[0].value as Array<{ config: Record<string, unknown> }>;
+    expect(agentTools[0].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
+    expect(agentTools[1].config[NodeInputKeyEnum.systemInputConfig]).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
+  });
+
+  it('rejects import fail-closed when fetchSecretList fails instead of silently clearing user secrets', async () => {
+    const ownedSecretId = '68ad85a7463006c963799a12';
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'n-owned',
+        name: 'Dalle3',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Config',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: ownedSecretId
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const fetchSecretList = vi.fn().mockRejectedValue(new Error('network timeout'));
+
+    await expect(sanitizeImportedWorkflowSecrets({ nodes, fetchSecretList })).rejects.toThrow(
+      'network timeout'
+    );
   });
 });

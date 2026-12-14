@@ -1049,6 +1049,25 @@ export const formatAuditSummary = ({
       return targetLines.join('\n');
     }
 
+    case AuditEventEnum.CREATE_TOOL_SECRET:
+    case AuditEventEnum.UPDATE_TOOL_SECRET:
+    case AuditEventEnum.DELETE_TOOL_SECRET: {
+      const secretName = typeof metadata?.secretName === 'string' ? metadata.secretName : '';
+      const pluginId = typeof metadata?.pluginId === 'string' ? metadata.pluginId : '';
+      const header = [secretName, pluginId].filter(Boolean).join(' · ');
+      const lines: string[] = header ? [header] : [];
+      if (metadata?.rotatedSecret === true) {
+        lines.push(t('account_team:audit_detail_tool_secret_rotated'));
+      }
+      const targetLines = formatCollaboratorTargetLines(metadata, t);
+      if (targetLines.length > 0) {
+        lines.push(...targetLines);
+      } else if (metadata?.collaboratorsUpdated === true && metadata?.sharedCount === 0) {
+        lines.push(t('account_team:audit_detail_tool_secret_share_cleared'));
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
     default:
       return (
         formatSharedModelAuditSummary({

@@ -150,6 +150,12 @@ describe('builtinTemplateProvider', () => {
             { properties: { type: { const: 'system' } } },
             {
               properties: {
+                type: { const: 'team' },
+                secretId: { type: 'string', minLength: 1 }
+              }
+            },
+            {
+              properties: {
                 type: { const: 'manual' },
                 value: { properties: { apiKey: { title: 'API Key', type: 'object' } } }
               }

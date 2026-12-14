@@ -28,6 +28,7 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { calculatePermissionByRole } from '@fastgpt/global/support/permission/controller';
+import { ToolSecretRolePerMap } from '@fastgpt/global/support/permission/toolSecret/constant';
 import type { PermissionValueType, RolePerMapType } from '@fastgpt/global/support/permission/type';
 import { TeamRolePerMap } from '@fastgpt/global/support/permission/user/constant';
 import {
@@ -198,7 +199,9 @@ const getRolePerMapForType = (type: PerResourceTypeEnum): RolePerMapType =>
     ? AppRolePerMap
     : type === PerResourceTypeEnum.team
       ? TeamRolePerMap
-      : CommonRolePerMap;
+      : type === PerResourceTypeEnum.toolSecret
+        ? ToolSecretRolePerMap
+        : CommonRolePerMap;
 
 const getUnknownRoleBits = (
   roleValue: PermissionValueType,
@@ -286,7 +289,8 @@ export class ResourcePermissionService {
         PerResourceTypeEnum.dataset,
         PerResourceTypeEnum.agentSkill,
         // 模型权限已切换到稳定 ID；4163 前旧 resourceName 暂时失效是已接受的迁移窗口语义。
-        PerResourceTypeEnum.model
+        PerResourceTypeEnum.model,
+        PerResourceTypeEnum.toolSecret
       ].includes(resourceType)
     ) {
       throw new Error(`Resource type ${resourceType} does not support resource list queries`);
@@ -305,7 +309,12 @@ export class ResourcePermissionService {
     }
 
     const effectiveRolePerMap =
-      rolePerMap ?? (resourceType === PerResourceTypeEnum.app ? AppRolePerMap : CommonRolePerMap);
+      rolePerMap ??
+      (resourceType === PerResourceTypeEnum.app
+        ? AppRolePerMap
+        : resourceType === PerResourceTypeEnum.toolSecret
+          ? ToolSecretRolePerMap
+          : CommonRolePerMap);
     const roleMasks = permissionBits.map((permissionBit) => {
       const roleMask = Array.from(effectiveRolePerMap.entries()).reduce(
         (mask, [role, rolePermission]) =>

@@ -71,13 +71,20 @@ describe('formatToolInputSecrets', () => {
         key: NodeInputKeyEnum.systemInputConfig,
         label: 'System',
         renderTypeList: [],
-        value: { type: 'system', value: { token: { value: 'unused' } } }
+        value: { type: 'system', value: { token: { value: 'unused' } }, secretId: 'stale' }
+      },
+      {
+        key: NodeInputKeyEnum.systemInputConfig,
+        label: 'Team',
+        renderTypeList: [],
+        value: { type: 'team', secretId: ' 68ad85a7463006c963799a10 ', value: { token: 'stale' } }
       }
     ];
     formatToolInputSecrets({ flowNodeType: FlowNodeTypeEnum.tool, inputs });
     expect(inputs.map((input) => input.value)).toEqual([
       { type: 'manual', value: { token: { secret: expect.any(String) }, reference, count: 0 } },
-      { type: 'system' }
+      { type: 'system' },
+      { type: 'team', secretId: '68ad85a7463006c963799a10' }
     ]);
   });
 

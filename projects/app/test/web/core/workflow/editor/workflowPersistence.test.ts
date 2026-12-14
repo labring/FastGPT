@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { AgentNode } from '@fastgpt/global/core/workflow/template/system/agent';
 import { FormInputNode } from '@fastgpt/global/core/workflow/template/system/interactive/formInput';
 import { VariableUpdateNode } from '@fastgpt/global/core/workflow/template/system/variableUpdate';
@@ -735,6 +736,65 @@ describe('serializeWorkflowAndCheckData', () => {
       title: 'common:model_catalog_load_failed'
     });
   });
+
+  it.each([
+    { required: false, shouldAllow: true },
+    { required: true, shouldAllow: false }
+  ])(
+    'handles unconfigured system tool secret (required=$required) consistently in serializeWorkflowAndCheckData and runWorkflowTest',
+    async ({ required, shouldAllow }) => {
+      const runtime = hydrateWorkflowEditor({
+        nodes: [
+          { ...WorkflowStart, nodeId: 'start', position: { x: 0, y: 0 } },
+          {
+            nodeId: 'tool-1',
+            name: 'Search Tool',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            position: { x: 240, y: 0 },
+            inputs: [
+              {
+                key: NodeInputKeyEnum.systemInputConfig,
+                label: 'Secret',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required }],
+                value: createUnconfiguredSystemToolInputConfig()
+              }
+            ],
+            outputs: []
+          }
+        ],
+        edges: [
+          {
+            source: 'start',
+            target: 'tool-1',
+            sourceHandle: 'start-source-right',
+            targetHandle: 'tool-1-target-left'
+          }
+        ],
+        chatConfig: {}
+      });
+      const gate = createGate(runtime);
+
+      const serialized = await serializeWorkflowAndCheckData(gate);
+      const open = vi.fn();
+      const started = await runWorkflowTest({
+        serializeWorkflowAndCheck: () => serializeWorkflowAndCheckData(gate),
+        open
+      });
+
+      if (shouldAllow) {
+        expect(serialized).toBeDefined();
+        expect(started).toBe(true);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(gate.toast).not.toHaveBeenCalled();
+      } else {
+        expect(serialized).toBeUndefined();
+        expect(started).toBe(false);
+        expect(open).not.toHaveBeenCalled();
+        expect(gate.focusIssueNode).toHaveBeenCalledWith('tool-1');
+      }
+    }
+  );
 });
 
 describe('dedupeWorkflowIssueMessages', () => {

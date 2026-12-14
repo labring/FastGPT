@@ -9,7 +9,8 @@ import type {
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type {
   FlowNodeInputItemType,
-  FlowNodeOutputItemType
+  FlowNodeOutputItemType,
+  InputConfigType
 } from '@fastgpt/global/core/workflow/type/io';
 
 export type ToolDetailVersionType = {
@@ -35,8 +36,8 @@ export type ToolDetailExtendedType = {
   systemKeyCost?: number;
   hasSystemSecret?: boolean;
   secrets?: unknown[];
-  secretInputConfig?: unknown[];
-  inputList?: unknown[];
+  secretInputConfig?: InputConfigType[];
+  inputList?: InputConfigType[];
   inputSchema?: JSONSchemaInputType;
   outputSchema?: JSONSchemaOutputType;
   secretSchema?: JSONSchemaInputType;

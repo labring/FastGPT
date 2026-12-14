@@ -1200,6 +1200,25 @@ describe('checkWorkflowNodeIssues', () => {
   it.each([
     { name: 'system secret', config: { value: { type: SystemToolSecretInputTypeEnum.system } } },
     {
+      name: 'team secret',
+      config: {
+        value: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10'
+        }
+      }
+    },
+    {
+      name: 'team secret with an empty manual placeholder',
+      config: {
+        value: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10',
+          value: { apiKey: { secret: '', value: '' } }
+        }
+      }
+    },
+    {
       name: 'legacy system secret with an empty manual placeholder',
       config: {
         value: {

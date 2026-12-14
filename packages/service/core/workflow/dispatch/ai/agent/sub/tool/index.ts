@@ -1,8 +1,6 @@
-import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { DispatchSubAppResponse } from '../../type';
 import {
   getToolNameCandidates,
@@ -11,7 +9,8 @@ import {
   parseToolsetToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { getSecretValue } from '../../../../../../../common/secret/utils';
-import { resolveToolInputValues } from '../../../../../../app/tool/secretConfig';
+import { resolveSystemToolInputConfig } from '../../../../../../plugin/secret/service';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '../../../../../types/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -57,10 +56,6 @@ import {
   maskToolImagePayload
 } from '../../../agentLoopCore/domain/toolContent';
 
-type SystemInputConfigType = {
-  type: SystemToolSecretInputTypeEnum;
-  value: StoreSecretValueType;
-};
 export type Props = {
   tool: {
     name: string;
@@ -69,7 +64,7 @@ export type Props = {
     toolConfig: RuntimeNodeItemType['toolConfig'];
   };
   params: {
-    [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
+    [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
     [key: string]: any;
   };
   /** 当前 Agent 工具持久化的静态手动绑定参数（排除 AI 生成参数），用于反向调用快照授权校验。 */
@@ -191,22 +186,15 @@ export const dispatchTool = async ({
           })
         : undefined;
       const inputList = jsonSchema2SecretInput({ jsonSchema: toolDetail?.secretSchema });
-      const inputConfigParams = await (async () => {
-        switch (system_input_config?.type) {
-          case SystemToolSecretInputTypeEnum.team:
-            return Promise.reject('This is not supported yet');
-          case SystemToolSecretInputTypeEnum.manual:
-            return resolveToolInputValues({
-              value: system_input_config.value || {},
-              inputList,
-              resolveReference
-            });
-          case SystemToolSecretInputTypeEnum.system:
-          default:
-            if (isDebugToolSource(runtimeToolSource)) return {};
-            return tool.secretsVal ?? {};
-        }
-      })();
+      const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
+        systemInputConfig: system_input_config,
+        teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
+        toolId: toolConfig.systemTool.toolId,
+        runtimeToolSource,
+        toolSecretsVal: tool.secretsVal,
+        inputList,
+        resolveReference
+      });
 
       const { parentId: pluginId, toolName: childId } = parseToolsetToolId(
         toolConfig.systemTool.toolId
@@ -298,9 +286,7 @@ export const dispatchTool = async ({
 
       const usagePoints = computedSystemToolUsage({
         tool,
-        useSystemKey:
-          system_input_config?.type !== SystemToolSecretInputTypeEnum.team &&
-          system_input_config?.type !== SystemToolSecretInputTypeEnum.manual
+        useSystemKey
       });
       pushTrack.runSystemTool({
         teamId: runningUserInfo.teamId,

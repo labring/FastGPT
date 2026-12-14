@@ -156,7 +156,9 @@ describe('createApiI18n and translateApiMessage', () => {
       en: { common: load },
       'zh-CN': { common: async () => ({ default: {} }) },
       'zh-Hant': { common: load },
-      'ko-KR': { common: load }
+      'ko-KR': { common: load },
+      'tr-TR': { common: load },
+      ar: { common: load }
     };
     const run = createApiI18n(loaders);
     const http = httpObjects({ 'x-fastgpt-language': 'zh-CN' });
@@ -171,5 +173,69 @@ describe('createApiI18n and translateApiMessage', () => {
   it('defaults requests without language preferences to English', async () => {
     const http = httpObjects();
     await withI18n(http, () => expect(translateApiMessage(key)).toBe('Unauthorized'));
+  });
+
+  it('interpolates params in translateApiMessageWithParams and createToolSecretUserError safely', async () => {
+    const { createToolSecretUserError } = await import('@fastgpt/service/core/plugin/secret/utils');
+    const { translateApiMessageWithParams } = await import('@fastgpt/service/common/i18n/request');
+    const { i18nT } = await import('@fastgpt/global/common/i18n/utils');
+    const { ERROR_ENUM } = await import('@fastgpt/global/common/error/errorCode');
+    void ERROR_ENUM;
+
+    const appZh = {
+      tool_secret_error_not_configured: '工具密钥尚未配置',
+      tool_secret_error_missing_fields: '缺少必填密钥字段：{{fields}}'
+    };
+    const appEn = {
+      tool_secret_error_not_configured: 'Tool secret is not configured',
+      tool_secret_error_missing_fields: 'Missing required secret fields: {{fields}}'
+    };
+    const emptyLoader = async () => ({ default: {} });
+    const run = createApiI18n({
+      en: { common: emptyLoader, app: async () => ({ default: appEn }) },
+      'zh-CN': { common: emptyLoader, app: async () => ({ default: appZh }) },
+      'zh-Hant': { common: emptyLoader },
+      'ko-KR': { common: emptyLoader },
+      'tr-TR': { common: emptyLoader },
+      ar: { common: emptyLoader }
+    });
+
+    // 非 HTTP 上下文下，无参数错误保留静态 displayKey，带参数错误回退 displayMessage=undefined 不泄露 {{fields}}
+    const outsideStatic = createToolSecretUserError({
+      message: 'Tool secret is not configured',
+      displayKey: i18nT('app:tool_secret_error_not_configured')
+    });
+    expect(outsideStatic.displayMessage).toBe('app:tool_secret_error_not_configured');
+    const outsideParam = createToolSecretUserError({
+      message: 'Missing required secret fields: apiKey',
+      displayKey: i18nT('app:tool_secret_error_missing_fields'),
+      params: { fields: 'apiKey' }
+    });
+    expect(outsideParam.displayMessage).toBeUndefined();
+
+    // zh-CN 请求上下文下按语言请求头翻译并正确插值
+    const zhHttp = httpObjects({ 'x-fastgpt-language': 'zh-CN' });
+    await run(zhHttp, () => {
+      expect(
+        translateApiMessageWithParams({
+          message: 'app:tool_secret_error_missing_fields',
+          res: zhHttp.res,
+          params: {
+            fields: 'apiKey, token'
+          }
+        })
+      ).toBe('缺少必填密钥字段：apiKey, token');
+      const err = createToolSecretUserError({
+        message: 'Missing required secret fields: apiKey, token',
+        displayKey: i18nT('app:tool_secret_error_missing_fields'),
+        params: { fields: 'apiKey, token' }
+      });
+      jsonRes(zhHttp.res, { error: err });
+      expect(zhHttp.res.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          message: '缺少必填密钥字段：apiKey, token'
+        })
+      );
+    });
   });
 });

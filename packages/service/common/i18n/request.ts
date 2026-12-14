@@ -29,13 +29,25 @@ export const getRequestLocale = (): localeType | undefined => requestI18n.getSto
  * 只翻译完整、已存在的 namespace:key，原文、未知 key 和加载失败均原样返回。
  * 优先使用响应绑定的语言，保证异步回调和 SSE 在缓存入队前得到稳定文案。
  */
-export const translateApiMessage = (message: string, res?: NodeHttpResponse): string => {
+export const translateApiMessage = (message: string, res?: NodeHttpResponse): string =>
+  translateApiMessageWithParams({ message, res });
+
+/** 带插值参数的服务端文案翻译（用于需要 `{{fields}}` 等动态变量的业务错误）。 */
+export const translateApiMessageWithParams = ({
+  message,
+  res,
+  params
+}: {
+  message: string;
+  res?: NodeHttpResponse;
+  params?: Record<string, unknown>;
+}): string => {
   const context = (res && responseI18n.get(res)) || requestI18n.getStore();
   if (!context?.translator || !/^[A-Za-z][A-Za-z0-9_]*:/.test(message)) return message;
 
   try {
     return context.translator.exists(message)
-      ? context.translator.t(message, { returnEmptyString: false })
+      ? context.translator.t(message, { returnEmptyString: false, ...params })
       : message;
   } catch {
     // 展示层失败不能覆盖业务异常或中断已开始的流。

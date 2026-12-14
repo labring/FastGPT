@@ -1,4 +1,5 @@
 import { parseWorkflowImportConfig } from '@/pageComponents/dashboard/agent/utils/appTemplateParse';
+import { sanitizeImportedWorkflowSecrets } from '@/pageComponents/app/tool/ToolSecret/sanitizeImportedSecrets';
 import { getModelList } from '@/web/core/ai/model/modelData';
 import { Box, Button } from '@chakra-ui/react';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -54,7 +55,7 @@ const ImportSettings = ({ onClose }: Props) => {
             setModelsLoading(true);
             try {
               const modelList = await getModelList();
-              const workflowConfig = await parseWorkflowImportConfig({
+              const parsedWorkflowConfig = await parseWorkflowImportConfig({
                 config: JSON.parse(value),
                 appType:
                   appType === AppTypeEnum.workflowTool
@@ -64,6 +65,12 @@ const ImportSettings = ({ onClose }: Props) => {
                 models: modelList,
                 modelCatalogLoaded: true
               });
+              const workflowConfig = {
+                ...parsedWorkflowConfig,
+                nodes: await sanitizeImportedWorkflowSecrets({
+                  nodes: parsedWorkflowConfig.nodes
+                })
+              };
               const result = loadDocument(
                 materializeWorkflow({
                   input: workflowConfig,
