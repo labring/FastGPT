@@ -1,79 +1,81 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import type { SystemMigrationContext } from '@/migration/registry';
 import {
-  buildChatItemCompactUpdate,
+  buildChatItemCompactOperations,
   buildChatSourceAggregateMatch,
-  findLastVisibleInteractiveIndex,
-  inspectLegacyUnstatusedInteractive,
+  buildMemoryMongoUpdate,
   isLegacyInteractiveValue,
   isPlainObject,
-  parseChatItemScopeIdentity,
+  needsNextVisibleItemLookup,
+  parseChatItemChatScope,
+  parseChatItemVersion,
   parseRequiredDataId,
   pruneLegacyMemories,
-  tryReconstructActiveTailCheckpoint,
   type ChatInteractiveBatchStats,
-  type ChatItemMongoUpdate,
-  type ChatItemScopeIdentity,
+  type ChatItemCardCompactOp,
+  type ChatItemMemoryCompactOp,
   type RawProjectedChatItem
 } from './utils';
 
-const EMPTY_BATCH_STATS: ChatInteractiveBatchStats = {
-  migratedCheckpoints: 0,
-  expiredTails: 0,
-  shrunkItems: 0,
-  prunedMemoryItems: 0
-};
-
-/** 仅投影判定、尾部重建与原地瘦身所需的最小字段，跳过正文/思考/工具输出等大字段。 */
+/**
+ * 仅投影瘦身所需的最小字段，跳过正文/思考/工具输出等大字段。
+ * 使用 `$map` 保留 `value` 原始数组下标：MongoDB 点路径投影（`'value.interactive': 1`）会跳过 `null`/非对象元素导致下标前移错写。
+ */
 const CHAT_ITEM_MIGRATION_PROJECTION = {
   _id: 1,
-  teamId: 1,
+  __v: 1,
   sourceType: 1,
   appId: 1,
   chatId: 1,
   dataId: 1,
   obj: 1,
-  deleteTime: 1,
-  'value.interactive': 1,
-  'value.displayOnly': 1,
-  memories: 1
+  memories: 1,
+  value: {
+    $cond: {
+      if: { $isArray: '$value' },
+      then: {
+        $map: {
+          input: '$value',
+          as: 'slot',
+          in: {
+            $cond: {
+              if: { $eq: [{ $type: '$$slot' }, 'object'] },
+              then: {
+                displayOnly: '$$slot.displayOnly',
+                interactive: '$$slot.interactive'
+              },
+              else: null
+            }
+          }
+        }
+      },
+      else: '$value'
+    }
+  }
 } as const;
 
-export type ChatInteractiveBatchResult = ChatInteractiveBatchStats & {
+type PreparedChatInteractiveBatch = {
+  cardOps: ChatItemCardCompactOp[];
+  memoryOps: ChatItemMemoryCompactOp[];
   failures: Map<string, string>;
 };
 
-export type ChatInteractiveValidationIssue = {
-  id: string;
-  message: string;
+const getChatItemCollection = () => connectionMongo.connection.collection('chatitems');
+
+/** 锁定启动瞬间的 `_id` 上界作为固定扫描终点；不做全表 `countDocuments`，避免大表启动阻塞或超租约。 */
+export const readChatItemMigrationEndId = async (): Promise<string | null> => {
+  const last = await getChatItemCollection().findOne(
+    {},
+    { projection: { _id: 1 }, sort: { _id: -1 } }
+  );
+  return last ? String(last._id) : null;
 };
 
-const CHAT_ITEM_COLLECTION_NAME = 'chatitems';
-
-const getChatItemCollection = () =>
-  connectionMongo.connection.collection(CHAT_ITEM_COLLECTION_NAME);
-
-/** 锁定启动瞬间的 `_id` 上界与总文档数，作为固定扫描边界。 */
-export const readChatItemMigrationBounds = async (): Promise<{
-  endId: string | null;
-  total: number;
-}> => {
-  const collection = getChatItemCollection();
-  const last = await collection.findOne({}, { projection: { _id: 1 }, sort: { _id: -1 } });
-  if (!last) return { endId: null, total: 0 };
-
-  const endObjectId = new Types.ObjectId(String(last._id));
-  const total = await collection.countDocuments({ _id: { $lte: endObjectId } });
-  return { endId: String(endObjectId), total };
-};
-
-/** 按固定 `_id` 升序游标读取单批投影记录。 */
+/** 按固定 `_id` 升序游标读取单批保序投影记录。 */
 export const readChatItemMigrationCursorBatch = async ({
   endId,
   lastId,
@@ -83,8 +85,8 @@ export const readChatItemMigrationCursorBatch = async ({
   lastId: string | null;
   limit: number;
 }): Promise<RawProjectedChatItem[]> =>
-  (await getChatItemCollection()
-    .find(
+  getChatItemCollection()
+    .find<RawProjectedChatItem>(
       {
         _id: {
           $lte: new Types.ObjectId(endId),
@@ -96,219 +98,20 @@ export const readChatItemMigrationCursorBatch = async ({
     .sort({ _id: 1 })
     .hint({ _id: 1 })
     .limit(limit)
-    .toArray()) as RawProjectedChatItem[];
-
-/** 在单个 MongoDB 事务与 CAS 内原子迁移活跃未回答尾项至 `chat_checkpoints`，不可重建则安全定格。 */
-const migrateActiveTailCandidateInTx = async ({
-  rawId,
-  chatIdentity
-}: {
-  rawId: Types.ObjectId;
-  chatIdentity: ChatItemScopeIdentity;
-}): Promise<ChatInteractiveBatchStats> =>
-  runInTransaction(
-    async (tx) => {
-      const mongoSession = bridgeDbSessionToClientSession(tx);
-      const collection = getChatItemCollection();
-      const currentDoc = (await collection.findOne(
-        { _id: rawId },
-        { projection: CHAT_ITEM_MIGRATION_PROJECTION, session: mongoSession }
-      )) as RawProjectedChatItem | null;
-
-      if (!currentDoc || currentDoc.obj !== ChatRoleEnum.AI) {
-        return EMPTY_BATCH_STATS;
-      }
-
-      const currentValues = Array.isArray(currentDoc.value) ? currentDoc.value : [];
-      const currentHasLegacy = currentValues.some(
-        (slot) =>
-          isPlainObject(slot) &&
-          slot.interactive !== undefined &&
-          isLegacyInteractiveValue(slot.interactive)
-      );
-      const currentMemoriesCheck = pruneLegacyMemories(currentDoc.memories);
-      if (!currentHasLegacy && !currentMemoriesCheck.hasLegacyMemories) {
-        return EMPTY_BATCH_STATS;
-      }
-
-      const rawSourceFilter = buildChatSourceAggregateMatch({
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId
-      });
-      const newerVisibleItem = await collection.findOne(
-        {
-          ...rawSourceFilter,
-          chatId: chatIdentity.chatId,
-          deleteTime: null,
-          _id: { $gt: rawId }
-        },
-        { projection: { _id: 1, obj: 1 }, sort: { _id: 1 }, session: mongoSession }
-      );
-
-      const currentTailIdx = findLastVisibleInteractiveIndex(currentValues);
-      const currentTailRaw =
-        currentTailIdx >= 0 && isPlainObject(currentValues[currentTailIdx])
-          ? (currentValues[currentTailIdx] as Record<string, unknown>).interactive
-          : undefined;
-      const currentTailInfo = inspectLegacyUnstatusedInteractive(currentTailRaw);
-      const isDocDeleted = currentDoc.deleteTime !== null && currentDoc.deleteTime !== undefined;
-
-      if (isDocDeleted || newerVisibleItem || !currentTailInfo?.isLeafUnanswered) {
-        const { update, hasCardMutation } = buildChatItemCompactUpdate({
-          rawValues: currentValues,
-          memoriesCheck: currentMemoriesCheck,
-          chatItemDataId: chatIdentity.dataId,
-          // 已软删且无后续可见消息的未答尾卡仍按尾项投影为 expired，避免误落盘为 submitted。
-          isTailMessage: !newerVisibleItem,
-          hasMoreNext: Boolean(newerVisibleItem),
-          hasFollowingHuman: newerVisibleItem?.obj === ChatRoleEnum.Human
-        });
-        if (!update) return EMPTY_BATCH_STATS;
-        const res = await collection.updateOne({ _id: rawId }, update, {
-          session: mongoSession
-        });
-        const applied = res.matchedCount > 0;
-        return {
-          migratedCheckpoints: 0,
-          expiredTails:
-            applied &&
-            isDocDeleted &&
-            !newerVisibleItem &&
-            Boolean(currentTailInfo?.isLeafUnanswered)
-              ? 1
-              : 0,
-          shrunkItems: applied && hasCardMutation ? 1 : 0,
-          prunedMemoryItems: applied && currentMemoriesCheck.hasLegacyMemories ? 1 : 0
-        };
-      }
-
-      const applyExpireUpdate = async (): Promise<ChatInteractiveBatchStats> => {
-        const { update, hasCardMutation } = buildChatItemCompactUpdate({
-          rawValues: currentValues,
-          memoriesCheck: currentMemoriesCheck,
-          chatItemDataId: chatIdentity.dataId,
-          isTailMessage: true,
-          hasMoreNext: false,
-          hasFollowingHuman: false
-        });
-        if (!update) return EMPTY_BATCH_STATS;
-        const casRes = await collection.updateOne(
-          {
-            _id: rawId,
-            [`value.${currentTailIdx}.interactive.status`]: { $exists: false }
-          },
-          update,
-          { session: mongoSession }
-        );
-        if (casRes.matchedCount === 0) return EMPTY_BATCH_STATS;
-        return {
-          migratedCheckpoints: 0,
-          expiredTails: 1,
-          shrunkItems: hasCardMutation ? 1 : 0,
-          prunedMemoryItems: currentMemoriesCheck.hasLegacyMemories ? 1 : 0
-        };
-      };
-
-      const activeChatExists = await injectRepo(ChatRepoToken).existsByScope({
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId,
-        chatId: chatIdentity.chatId,
-        activeOnly: true,
-        tx
-      });
-      if (!activeChatExists) return applyExpireUpdate();
-
-      const existingCheckpoint = await chatCheckpointService.findByChat({
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId,
-        chatId: chatIdentity.chatId,
-        tx
-      });
-      // 同一事务内原子写入 ChatItem 与 chat_checkpoints；若已存在活跃断点说明会话已推进到更新轮次，安全定格旧尾卡。
-      if (existingCheckpoint) {
-        return applyExpireUpdate();
-      }
-
-      if (chatIdentity.dataId.length > 256) {
-        throw new Error('ChatItem dataId exceeds 256 characters for chat_checkpoints');
-      }
-
-      const reconstructed = tryReconstructActiveTailCheckpoint({
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId,
-        chatItemDataId: chatIdentity.dataId,
-        valueIndex: currentTailIdx,
-        rawInteractive: currentTailRaw,
-        rawMemories: currentDoc.memories
-      });
-      if (reconstructed.kind === 'expire') return applyExpireUpdate();
-
-      const { update } = buildChatItemCompactUpdate({
-        rawValues: currentValues,
-        memoriesCheck: currentMemoriesCheck,
-        chatItemDataId: chatIdentity.dataId,
-        isTailMessage: true,
-        hasMoreNext: false,
-        hasFollowingHuman: false,
-        tailPendingOverride: { index: currentTailIdx, card: reconstructed.persistedCard }
-      });
-      if (!update) return EMPTY_BATCH_STATS;
-
-      const casRes = await collection.updateOne(
-        {
-          _id: rawId,
-          deleteTime: null,
-          [`value.${currentTailIdx}.interactive.status`]: { $exists: false }
-        },
-        update,
-        { session: mongoSession }
-      );
-      if (casRes.matchedCount === 0) return EMPTY_BATCH_STATS;
-
-      await chatCheckpointService.saveSuspendedCheckpoint({
-        teamId: chatIdentity.teamId,
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId,
-        chatId: chatIdentity.chatId,
-        aiChatItemDataId: chatIdentity.dataId,
-        ...(reconstructed.usageId ? { usageId: reconstructed.usageId } : {}),
-        scopes: reconstructed.scopes,
-        pendingInterrupts: reconstructed.pendingInterrupts,
-        tx
-      });
-
-      return {
-        migratedCheckpoints: 1,
-        expiredTails: 0,
-        shrunkItems: 1,
-        prunedMemoryItems: currentMemoriesCheck.hasLegacyMemories ? 1 : 0
-      };
-    },
-    { dialect: 'mongo' }
-  );
+    .toArray();
 
 /**
- * 批量迁移一组 `ChatItem` 投影记录：
- * - 单文档边界内完成全部旧卡片与旧记忆判定（避免单条损坏记忆导致整批中断无失败 ID）；
- * - 活跃未回答尾项走单文档事务与 CAS 原子迁入 `chat_checkpoints`；
- * - 其余历史已完成/已过期交互卡片与旧断点记忆合并为一次 `bulkWrite(..., { ordered: false })`。
+ * 事务外只读计算单批 `ChatItem` 的卡片瘦身与记忆清理写计划：
+ * - 逐文档隔离解析异常，坏文档原样保留并记录至 `failures` 供修复后重试；
+ * - 仅在尾槽为无 `submitted` 的旧 `userInput` 或 `agentAsk` / `workflowBuilderPreview` 时点查后续可见消息。
  */
-export const migrateChatInteractiveDocs = async (
+export const prepareChatInteractiveBatch = async (
   rawDocs: readonly RawProjectedChatItem[]
-): Promise<ChatInteractiveBatchResult> => {
-  let migratedCheckpoints = 0;
-  let expiredTails = 0;
-  let shrunkItems = 0;
-  let prunedMemoryItems = 0;
+): Promise<PreparedChatInteractiveBatch> => {
   const failures = new Map<string, string>();
-
-  const bulkEntries: Array<{
-    filter: { _id: Types.ObjectId };
-    update: ChatItemMongoUpdate;
-    shrunkDelta: number;
-    prunedDelta: number;
-    expiredTailDelta: number;
-  }> = [];
+  const cardOps: ChatItemCardCompactOp[] = [];
+  const memoryOps: ChatItemMemoryCompactOp[] = [];
+  const collection = getChatItemCollection();
 
   for (const rawDoc of rawDocs) {
     if (rawDoc.obj !== ChatRoleEnum.AI) continue;
@@ -324,115 +127,51 @@ export const migrateChatInteractiveDocs = async (
       const memoriesCheck = pruneLegacyMemories(rawDoc.memories);
       if (!hasLegacyInteractive && !memoriesCheck.hasLegacyMemories) continue;
 
-      if (!hasLegacyInteractive && memoriesCheck.hasLegacyMemories) {
-        bulkEntries.push({
-          filter: { _id: rawDoc._id },
-          update: memoriesCheck.nextMemories
-            ? { $set: { memories: memoriesCheck.nextMemories } }
-            : { $unset: { memories: '' } },
-          shrunkDelta: 0,
-          prunedDelta: 1,
-          expiredTailDelta: 0
-        });
-        continue;
+      const chatItemDataId = hasLegacyInteractive ? parseRequiredDataId(rawDoc.dataId) : undefined;
+      let nextVisibleItem: { obj?: unknown } | null = null;
+      if (hasLegacyInteractive && needsNextVisibleItemLookup(rawValues)) {
+        const chatScope = parseChatItemChatScope(rawDoc);
+        nextVisibleItem = await collection.findOne<{ obj?: unknown }>(
+          {
+            ...buildChatSourceAggregateMatch({
+              sourceType: chatScope.sourceType,
+              sourceId: chatScope.sourceId
+            }),
+            chatId: chatScope.chatId,
+            deleteTime: null,
+            _id: { $gt: rawDoc._id }
+          },
+          { projection: { _id: 1, obj: 1 }, sort: { _id: 1 } }
+        );
       }
 
-      const chatItemDataId = parseRequiredDataId(rawDoc.dataId);
-      const lastVisibleIdx = findLastVisibleInteractiveIndex(rawValues);
-      const tailRaw =
-        lastVisibleIdx >= 0 && isPlainObject(rawValues[lastVisibleIdx])
-          ? (rawValues[lastVisibleIdx] as Record<string, unknown>).interactive
-          : undefined;
-      const tailInfo = inspectLegacyUnstatusedInteractive(tailRaw);
-
-      const needsNextItemLookup = rawValues.some(
-        (slot) =>
-          isPlainObject(slot) &&
-          slot.interactive !== undefined &&
-          isLegacyInteractiveValue(slot.interactive) &&
-          Boolean(inspectLegacyUnstatusedInteractive(slot.interactive)?.isLeafUnanswered)
-      );
-
-      const chatIdentity = needsNextItemLookup ? parseChatItemScopeIdentity(rawDoc) : undefined;
-      const nextVisibleItem = chatIdentity
-        ? await getChatItemCollection().findOne(
-            {
-              ...buildChatSourceAggregateMatch({
-                sourceType: chatIdentity.sourceType,
-                sourceId: chatIdentity.sourceId
-              }),
-              chatId: chatIdentity.chatId,
-              deleteTime: null,
-              _id: { $gt: rawDoc._id }
-            },
-            { projection: { _id: 1, obj: 1 }, sort: { _id: 1 } }
-          )
-        : null;
-
-      const isDocDeleted = rawDoc.deleteTime !== null && rawDoc.deleteTime !== undefined;
-
-      if (!isDocDeleted && !nextVisibleItem && tailInfo?.isLeafUnanswered) {
-        const txStats = await migrateActiveTailCandidateInTx({
-          rawId: rawDoc._id,
-          chatIdentity: chatIdentity ?? parseChatItemScopeIdentity(rawDoc)
-        });
-        migratedCheckpoints += txStats.migratedCheckpoints;
-        expiredTails += txStats.expiredTails;
-        shrunkItems += txStats.shrunkItems;
-        prunedMemoryItems += txStats.prunedMemoryItems;
-        continue;
-      }
-
-      const { update, hasCardMutation } = buildChatItemCompactUpdate({
+      const { cardOp, memoryOp } = buildChatItemCompactOperations({
+        rawId: rawDoc._id,
+        rawVersion: rawDoc.__v,
         rawValues,
         memoriesCheck,
         chatItemDataId,
-        // 已软删且无后续可见消息的未答尾卡仍按尾项投影为 expired，与 expiredTails 统计口径一致。
-        isTailMessage: !nextVisibleItem,
         hasMoreNext: Boolean(nextVisibleItem),
         hasFollowingHuman: nextVisibleItem?.obj === ChatRoleEnum.Human
       });
-      if (!update) continue;
 
-      const isExpiredTail = isDocDeleted && !nextVisibleItem && Boolean(tailInfo?.isLeafUnanswered);
-
-      bulkEntries.push({
-        filter: { _id: rawDoc._id },
-        update,
-        shrunkDelta: hasCardMutation ? 1 : 0,
-        prunedDelta: memoriesCheck.hasLegacyMemories ? 1 : 0,
-        expiredTailDelta: isExpiredTail ? 1 : 0
-      });
+      if (cardOp) cardOps.push(cardOp);
+      if (memoryOp) memoryOps.push(memoryOp);
     } catch (error) {
-      if (isDbTransactionOutcomeUnknownError(error)) throw error;
       failures.set(
         String(rawDoc._id),
-        error instanceof Error ? error.message : 'Failed to migrate legacy interactive ChatItem'
+        error instanceof Error ? error.message : 'Failed to compact legacy interactive ChatItem'
       );
     }
   }
 
-  if (bulkEntries.length > 0) {
-    await getChatItemCollection().bulkWrite(
-      bulkEntries.map((entry) => ({
-        updateOne: { filter: entry.filter, update: entry.update }
-      })),
-      { ordered: false }
-    );
-    for (const entry of bulkEntries) {
-      shrunkItems += entry.shrunkDelta;
-      prunedMemoryItems += entry.prunedDelta;
-      expiredTails += entry.expiredTailDelta;
-    }
-  }
-
-  return { migratedCheckpoints, expiredTails, shrunkItems, prunedMemoryItems, failures };
+  return { cardOps, memoryOps, failures };
 };
 
-/** 按指定 ID 列表批量重读并迁移历史失败记录（已物理删除记录自动跳过）。 */
-export const migrateChatInteractiveByIds = async (
+/** 按指定 ID 列表以相同的保序投影重读历史失败记录并计算写计划（已物理删除记录自动跳过）。 */
+export const prepareChatInteractiveBatchByIds = async (
   ids: readonly string[]
-): Promise<ChatInteractiveBatchResult> => {
+): Promise<PreparedChatInteractiveBatch> => {
   const preFailures = new Map<string, string>();
   const validObjectIds: Types.ObjectId[] = [];
   for (const id of ids) {
@@ -444,147 +183,110 @@ export const migrateChatInteractiveByIds = async (
   }
 
   if (validObjectIds.length === 0) {
-    return { ...EMPTY_BATCH_STATS, failures: preFailures };
+    return { cardOps: [], memoryOps: [], failures: preFailures };
   }
 
-  const rawDocs = (await getChatItemCollection()
-    .find({ _id: { $in: validObjectIds } }, { projection: CHAT_ITEM_MIGRATION_PROJECTION })
+  const rawDocs = await getChatItemCollection()
+    .find<RawProjectedChatItem>(
+      { _id: { $in: validObjectIds } },
+      { projection: CHAT_ITEM_MIGRATION_PROJECTION }
+    )
     .sort({ _id: 1 })
-    .toArray()) as RawProjectedChatItem[];
+    .toArray();
 
-  const result = await migrateChatInteractiveDocs(rawDocs);
+  const prepared = await prepareChatInteractiveBatch(rawDocs);
   for (const [id, message] of preFailures) {
-    result.failures.set(id, message);
+    prepared.failures.set(id, message);
   }
-  return result;
+  return prepared;
 };
 
 /**
- * 在固定 `_id` 范围内分批复核：零残留 4.18 旧交互卡与旧断点记忆，且活跃尾卡 `pending` 均对应 `chat_checkpoints`。
+ * 在单一 MongoDB 短事务内原子提交卡片瘦身、版本受控的旧记忆清理与带计数的 `checkpoint`：
+ * - 无业务写入时直接推进 fenced `saveCheckpoint`，不开空事务；
+ * - 任一步骤中止或失败时整体回滚，杜绝“卡片已瘦身但记忆失败/计数清零”的分裂状态；
+ * - 记忆更新按 `__v` 校验并发修改，冲突时在当前事务快照内重读最新 `memories` 重新裁剪，保护在线续跑新增记忆。
  */
-export const readChatInteractiveValidationBatch = async ({
-  endId,
-  lastId,
-  limit
+export const commitChatInteractiveBatch = async <TCheckpoint extends Record<string, unknown>>({
+  context,
+  cardOps,
+  memoryOps,
+  buildNextCheckpoint
 }: {
-  endId: string;
-  lastId: string | null;
-  limit: number;
-}): Promise<{
-  lastId: string | null;
-  scanned: number;
-  issues: ChatInteractiveValidationIssue[];
-}> => {
-  const rawDocs = await readChatItemMigrationCursorBatch({ endId, lastId, limit });
-  if (rawDocs.length === 0) {
-    return { lastId: null, scanned: 0, issues: [] };
+  context: SystemMigrationContext;
+  cardOps: readonly ChatItemCardCompactOp[];
+  memoryOps: readonly ChatItemMemoryCompactOp[];
+  buildNextCheckpoint: (stats: ChatInteractiveBatchStats) => TCheckpoint;
+}): Promise<TCheckpoint> => {
+  if (cardOps.length === 0 && memoryOps.length === 0) {
+    const nextCheckpoint = buildNextCheckpoint({ shrunkItems: 0, prunedMemoryItems: 0 });
+    await context.saveCheckpoint(nextCheckpoint);
+    return nextCheckpoint;
   }
 
-  const issues: ChatInteractiveValidationIssue[] = [];
-  for (const rawDoc of rawDocs) {
-    if (rawDoc.obj !== ChatRoleEnum.AI) continue;
+  context.signal.throwIfAborted();
+  await context.assertActive();
 
-    try {
-      const rawValues = Array.isArray(rawDoc.value) ? rawDoc.value : [];
-      if (
-        rawValues.some(
-          (slot) =>
-            isPlainObject(slot) &&
-            slot.interactive !== undefined &&
-            isLegacyInteractiveValue(slot.interactive)
-        )
-      ) {
-        issues.push({
-          id: String(rawDoc._id),
-          message: 'ChatItem still contains uncompacted legacy interactive fields'
-        });
-        continue;
-      }
-
-      if (pruneLegacyMemories(rawDoc.memories).hasLegacyMemories) {
-        issues.push({
-          id: String(rawDoc._id),
-          message: 'ChatItem still contains legacy checkpoint memory keys'
-        });
-        continue;
-      }
-
-      const isDocDeleted = rawDoc.deleteTime !== null && rawDoc.deleteTime !== undefined;
-      const hasPendingVisibleCard =
-        !isDocDeleted &&
-        rawValues.some(
-          (slot) =>
-            isPlainObject(slot) &&
-            !slot.displayOnly &&
-            isPlainObject(slot.interactive) &&
-            slot.interactive.status === 'pending'
-        );
-      if (!hasPendingVisibleCard) continue;
-
-      const chatIdentity = parseChatItemScopeIdentity(rawDoc);
-      const checkpoint = await chatCheckpointService.findByChat({
-        sourceType: chatIdentity.sourceType,
-        sourceId: chatIdentity.sourceId,
-        chatId: chatIdentity.chatId
-      });
-      if (checkpoint) continue;
-
+  let committedCheckpoint: TCheckpoint | undefined;
+  await runInTransaction(
+    async (tx) => {
+      const mongoSession = bridgeDbSessionToClientSession(tx);
       const collection = getChatItemCollection();
-      const [activeChat, newerVisibleItem, latestSelf] = await Promise.all([
-        injectRepo(ChatRepoToken).existsByScope({
-          sourceType: chatIdentity.sourceType,
-          sourceId: chatIdentity.sourceId,
-          chatId: chatIdentity.chatId,
-          activeOnly: true
-        }),
-        collection.findOne(
-          {
-            ...buildChatSourceAggregateMatch({
-              sourceType: chatIdentity.sourceType,
-              sourceId: chatIdentity.sourceId
-            }),
-            chatId: chatIdentity.chatId,
-            deleteTime: null,
-            _id: { $gt: rawDoc._id }
-          },
-          { projection: { _id: 1 }, sort: { _id: 1 } }
-        ),
-        collection.findOne(
-          { _id: rawDoc._id },
-          { projection: { deleteTime: 1, 'value.interactive': 1, 'value.displayOnly': 1 } }
-        )
-      ]);
 
-      const stillPending =
-        Boolean(latestSelf) &&
-        (latestSelf!.deleteTime === null || latestSelf!.deleteTime === undefined) &&
-        Array.isArray(latestSelf!.value) &&
-        latestSelf!.value.some(
-          (slot) =>
-            isPlainObject(slot) &&
-            !slot.displayOnly &&
-            isPlainObject(slot.interactive) &&
-            slot.interactive.status === 'pending'
+      context.signal.throwIfAborted();
+      let shrunkItems = 0;
+      if (cardOps.length > 0) {
+        const cardRes = await collection.bulkWrite(
+          cardOps.map((op) => ({ updateOne: { filter: op.filter, update: op.update } })),
+          { ordered: false, session: mongoSession }
         );
-
-      if (activeChat && !newerVisibleItem && stillPending) {
-        issues.push({
-          id: String(rawDoc._id),
-          message: 'Pending interactive card is missing its active chat_checkpoints record'
-        });
+        shrunkItems = cardRes.matchedCount;
       }
-    } catch (error) {
-      issues.push({
-        id: String(rawDoc._id),
-        message:
-          error instanceof Error ? error.message : 'Failed to validate legacy interactive ChatItem'
-      });
-    }
-  }
 
-  return {
-    lastId: String(rawDocs.at(-1)!._id),
-    scanned: rawDocs.length,
-    issues
-  };
+      context.signal.throwIfAborted();
+      let prunedMemoryItems = 0;
+      for (const op of memoryOps) {
+        context.signal.throwIfAborted();
+        const res = await collection.updateOne({ _id: op.id, __v: op.expectedVersion }, op.update, {
+          session: mongoSession
+        });
+        if (res.matchedCount === 1) {
+          prunedMemoryItems += 1;
+          continue;
+        }
+
+        // 读取后在线续跑按 __v 写入了新记忆（或文档已删除）：重读当前事务快照重新裁剪，绝不用旧快照覆盖新记忆。
+        const latest = await collection.findOne<{
+          _id: Types.ObjectId;
+          __v?: unknown;
+          memories?: unknown;
+        }>({ _id: op.id }, { projection: { _id: 1, __v: 1, memories: 1 }, session: mongoSession });
+        if (!latest) continue;
+
+        const latestMemoriesCheck = pruneLegacyMemories(latest.memories);
+        if (!latestMemoriesCheck.hasLegacyMemories) continue;
+
+        const latestVersion = parseChatItemVersion(latest.__v);
+        const retryRes = await collection.updateOne(
+          { _id: op.id, __v: latestVersion },
+          buildMemoryMongoUpdate(latestMemoriesCheck),
+          { session: mongoSession }
+        );
+        if (retryRes.matchedCount !== 1) {
+          throw new DbTransactionConflictError(
+            new Error(`Concurrent ChatItem memories version conflict: ${String(op.id)}`)
+          );
+        }
+        prunedMemoryItems += 1;
+      }
+
+      context.signal.throwIfAborted();
+      const nextCheckpoint = buildNextCheckpoint({ shrunkItems, prunedMemoryItems });
+      await context.saveCheckpoint(nextCheckpoint, tx);
+      committedCheckpoint = nextCheckpoint;
+    },
+    { dialect: 'mongo' }
+  );
+
+  return committedCheckpoint!;
 };
