@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -21,111 +22,51 @@ import {
 import { findMatchingRolloutRevision, waitForPinnedRollout } from './wait-docs-rollout.mjs';
 
 const require = createRequire(import.meta.url);
-const { DOCS_INDEXNOW_KEYS } = require('../lib/docs-locale.js');
+const { NextRequest, NextResponse } = require('next/server');
+const docsLocale = require('../lib/docs-locale.js');
+const { DOCS_INDEXNOW_KEYS } = docsLocale;
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const documentRoot = path.resolve(scriptDir, '..');
 const repoRoot = path.resolve(documentRoot, '..');
 
-function loadTranspiledTsModule(filePath, extraMocks = {}) {
-  const sourceText = fs.readFileSync(filePath, 'utf8');
-  const transpiled = ts.transpileModule(sourceText, {
+function loadMiddlewareForEnv(env = {}) {
+  const filename = path.join(documentRoot, 'middleware.ts');
+  const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
       jsx: ts.JsxEmit.ReactJSX
     },
-    fileName: filePath
+    fileName: filename
   });
-
-  const mod = { exports: {} };
-  const localRequire = (specifier) => {
-    if (Object.hasOwn(extraMocks, specifier)) {
-      return extraMocks[specifier];
-    }
-    if (specifier.startsWith('@/') || specifier.startsWith('./') || specifier.startsWith('../')) {
-      const targetBase = specifier.startsWith('@/')
-        ? path.join(documentRoot, specifier.slice(2))
-        : path.resolve(path.dirname(filePath), specifier);
-      for (const candidate of [
-        targetBase,
-        `${targetBase}.ts`,
-        `${targetBase}.tsx`,
-        `${targetBase}.js`,
-        `${targetBase}.json`
-      ]) {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          if (candidate.endsWith('.ts') || candidate.endsWith('.tsx')) {
-            return loadTranspiledTsModule(candidate, extraMocks);
-          }
-          return require(candidate);
-        }
-      }
-    }
-    return require(specifier);
-  };
-
-  const factory = new Function(
-    'require',
-    'module',
-    'exports',
-    '__filename',
-    '__dirname',
-    transpiled.outputText
-  );
-  factory(localRequire, mod, mod.exports, filePath, path.dirname(filePath));
-  return mod.exports;
-}
-
-class FakeHeaders {
-  constructor(init = {}) {
-    this.map = new Map();
-    for (const [k, v] of Object.entries(init)) {
-      this.map.set(k.toLowerCase(), String(v));
-    }
-  }
-  get(key) {
-    return this.map.get(String(key).toLowerCase()) ?? null;
-  }
-  set(key, value) {
-    this.map.set(String(key).toLowerCase(), String(value));
-  }
-  append(key, value) {
-    const prev = this.get(key);
-    this.set(key, prev ? `${prev}, ${value}` : String(value));
-  }
-}
-
-class FakeNextResponse {
-  constructor(body, init = {}) {
-    this.body = body;
-    this.status = init.status ?? 200;
-    this.headers = new FakeHeaders(init.headers ?? {});
-    this.cookies = { set() {} };
-  }
-  static next() {
-    return new FakeNextResponse(null, { status: 200 });
-  }
-  static redirect(url, status = 307) {
-    return new FakeNextResponse(null, { status, headers: { location: String(url) } });
-  }
-  static rewrite(url) {
-    return new FakeNextResponse(null, { status: 200, headers: { 'x-rewrite': String(url) } });
-  }
-}
-
-function loadMiddlewareModule() {
-  const middlewarePath = path.join(documentRoot, 'middleware.ts');
-  const mod = loadTranspiledTsModule(middlewarePath, {
-    'fumadocs-core/i18n': {
-      createI18nMiddleware: () => () => FakeNextResponse.next()
+  const imports = {
+    'fumadocs-core/i18n': { createI18nMiddleware: () => () => NextResponse.next() },
+    '@/lib/i18n': {
+      defaultHomePath: '/guide/getting-started',
+      i18n: { defaultLanguage: 'zh-CN', languages: ['zh-CN', 'en'] }
     },
-    'next/server': {
-      NextResponse: FakeNextResponse
-    }
-  });
-  return mod.default;
+    '@/lib/docs-locale': docsLocale,
+    '@/data/doc-last-modified.json': require('../data/doc-last-modified.json'),
+    'next/server': { NextResponse }
+  };
+  const exportsObj = {};
+  vm.runInNewContext(
+    outputText,
+    {
+      exports: exportsObj,
+      require: (id) => {
+        assert.ok(Object.hasOwn(imports, id), `Unexpected middleware import: ${id}`);
+        return imports[id];
+      },
+      process: { env, cwd: () => documentRoot },
+      URL,
+      Headers,
+      Response
+    },
+    { filename }
+  );
+  return exportsObj;
 }
 
 function buildSitemapXml(entries) {
@@ -161,6 +102,11 @@ function createRedirectingFetch(routeTable) {
   };
 }
 
+function globToRegExp(pattern) {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*');
+  return new RegExp(`^${escaped}$`);
+}
+
 test('DOCS_INDEXNOW_KEYS defines distinct 32-hex keys for cn and io', () => {
   assert.match(DOCS_INDEXNOW_KEYS.cn, /^[0-9a-f]{32}$/);
   assert.match(DOCS_INDEXNOW_KEYS.io, /^[0-9a-f]{32}$/);
@@ -178,12 +124,11 @@ test('docs root layout emits applicable-device only for zh-CN locale', () => {
   );
 });
 
-test('middleware enforces strict canonical host + build variant matrix (36 combinations)', () => {
-  const middleware = loadMiddlewareModule();
+test('middleware enforces strict canonical host + build variant matrix with real NextRequest/NextResponse (36 combinations)', async () => {
   const variants = [
     { name: 'cn', env: { DOCS_SITE_VARIANT: 'cn', NEXT_PUBLIC_DOCS_SITE_VARIANT: 'cn' } },
     { name: 'io', env: { DOCS_SITE_VARIANT: 'io', NEXT_PUBLIC_DOCS_SITE_VARIANT: 'io' } },
-    { name: 'preview', env: { DOCS_SITE_VARIANT: '', NEXT_PUBLIC_DOCS_SITE_VARIANT: '' } }
+    { name: 'preview', env: {} }
   ];
   const hosts = [
     'doc.fastgpt.cn',
@@ -198,61 +143,44 @@ test('middleware enforces strict canonical host + build variant matrix (36 combi
     { keyName: 'io', key: DOCS_INDEXNOW_KEYS.io, pathname: `/${DOCS_INDEXNOW_KEYS.io}.txt` }
   ];
 
-  const savedEnv = {
-    DOCS_SITE_VARIANT: process.env.DOCS_SITE_VARIANT,
-    NEXT_PUBLIC_DOCS_SITE_VARIANT: process.env.NEXT_PUBLIC_DOCS_SITE_VARIANT,
-    FASTGPT_HOME_DOMAIN: process.env.FASTGPT_HOME_DOMAIN,
-    NEXT_PUBLIC_FASTGPT_HOME_DOMAIN: process.env.NEXT_PUBLIC_FASTGPT_HOME_DOMAIN
-  };
+  for (const variant of variants) {
+    const { default: middleware, config } = loadMiddlewareForEnv(variant.env);
+    assert.ok(Array.isArray(config?.matcher) && config.matcher.length > 0);
 
-  try {
-    process.env.FASTGPT_HOME_DOMAIN = '';
-    process.env.NEXT_PUBLIC_FASTGPT_HOME_DOMAIN = '';
+    for (const { pathname } of keyPaths) {
+      // Verify Next.js middleware matcher does not exclude /<key>.txt.
+      const matcherRegex = new RegExp(`^${config.matcher[0]}$`);
+      assert.ok(matcherRegex.test(pathname), `matcher must include ${pathname}`);
+    }
 
-    for (const variant of variants) {
-      process.env.DOCS_SITE_VARIANT = variant.env.DOCS_SITE_VARIANT;
-      process.env.NEXT_PUBLIC_DOCS_SITE_VARIANT = variant.env.NEXT_PUBLIC_DOCS_SITE_VARIANT;
+    for (const host of hosts) {
+      for (const { keyName, key, pathname } of keyPaths) {
+        const res = middleware(
+          new NextRequest(`https://${host}${pathname}`, { headers: { host } })
+        );
+        const shouldAllow =
+          (variant.name === 'cn' && host === 'doc.fastgpt.cn' && keyName === 'cn') ||
+          (variant.name === 'io' && host === 'doc.fastgpt.io' && keyName === 'io');
 
-      for (const host of hosts) {
-        for (const { keyName, key, pathname } of keyPaths) {
-          const req = {
-            nextUrl: { pathname, search: '' },
-            url: `https://${host}${pathname}`,
-            headers: new FakeHeaders({ host }),
-            cookies: { get: () => undefined }
-          };
-          const res = middleware(req);
-          const shouldAllow =
-            (variant.name === 'cn' && host === 'doc.fastgpt.cn' && keyName === 'cn') ||
-            (variant.name === 'io' && host === 'doc.fastgpt.io' && keyName === 'io');
-
-          if (shouldAllow) {
-            assert.equal(
-              res.status,
-              200,
-              `Expected 200 for ${variant.name} + ${host} + ${keyName}`
-            );
-            assert.equal(res.body, key);
-          } else {
-            assert.equal(
-              res.status,
-              404,
-              `Expected 404 for ${variant.name} + ${host} + ${keyName}`
-            );
-          }
+        assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
+        if (shouldAllow) {
+          assert.equal(res.status, 200, `Expected 200 for ${variant.name} + ${host} + ${keyName}`);
+          assert.equal(await res.text(), key);
+          assert.equal(
+            res.headers.get('cache-control'),
+            'public, max-age=3600, stale-while-revalidate=86400'
+          );
+        } else {
+          assert.equal(res.status, 404, `Expected 404 for ${variant.name} + ${host} + ${keyName}`);
+          assert.equal(await res.text(), 'Not Found');
+          assert.equal(res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
         }
       }
-    }
-  } finally {
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
     }
   }
 });
 
 test('parseSitemapXml and isValidLastmod enforce strict XML tags and real calendar dates', () => {
-  // Real calendar checks
   assert.equal(isValidLastmod('2024-02-29'), true);
   assert.equal(isValidLastmod('2024-02-29T23:59:59+08:00'), true);
   assert.equal(isValidLastmod('2026-02-30'), false);
@@ -323,17 +251,18 @@ test('parseSitemapXml and isValidLastmod enforce strict XML tags and real calend
   );
 });
 
-test('remote response readers enforce strict byte caps for sitemap GET and IndexNow POST', async () => {
+test('remote response readers enforce strict byte caps and nonRetryable behavior on GET and POST', async () => {
   const chunkSize = 64 * 1024;
   const totalChunks = 256; // 16 MiB total if fully sent
-  let getAttempts = 0;
+  let getHugeAttempts = 0;
+  let get503OversizedAttempts = 0;
   let bytesWrittenOnStream = 0;
   let postAttempts = 0;
 
   await withMockServer(
     (req, res) => {
       if (req.method === 'GET' && req.url.startsWith('/huge-stream.xml')) {
-        getAttempts += 1;
+        getHugeAttempts += 1;
         res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' });
         const chunk = Buffer.alloc(chunkSize, 0x61);
         let sent = 0;
@@ -362,9 +291,16 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
         return;
       }
 
-      if (req.method === 'POST' && req.url === '/indexnow-oversized-200') {
+      if (req.method === 'GET' && req.url.startsWith('/oversized-503.xml')) {
+        get503OversizedAttempts += 1;
+        res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('z'.repeat(MAX_RECEIPT_BYTES + 4096));
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/indexnow-oversized-202') {
         postAttempts += 1;
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.writeHead(202, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('x'.repeat(MAX_RECEIPT_BYTES + 4096));
         return;
       }
@@ -380,7 +316,7 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
       res.end('Not found');
     },
     async (origin) => {
-      // 1. Streaming 16 MiB sitemap aborts on first attempt (no retry) and never consumes full 16 MiB.
+      // 1. Streaming 16 MiB sitemap aborts on attempt 1 without consuming 16 MiB.
       await assert.rejects(
         () =>
           fetchTextWithRetry(`${origin}/huge-stream.xml`, {
@@ -390,7 +326,7 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
           }),
         (err) => err.code === 'RESPONSE_TOO_LARGE' && /exceeds maximum size/.test(err.message)
       );
-      assert.equal(getAttempts, 1, 'oversized sitemap response must not be retried');
+      assert.equal(getHugeAttempts, 1, 'oversized sitemap response must not be retried');
       assert.ok(
         bytesWrittenOnStream < 8 * 1024 * 1024,
         `expected stream to abort well before 16 MiB, wrote ${bytesWrittenOnStream} bytes`
@@ -406,7 +342,22 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
         (err) => err.code === 'RESPONSE_TOO_LARGE' && /content-length/.test(err.message)
       );
 
-      // 3. Oversized 200 receipt on IndexNow POST is rejected explicitly.
+      // 3. GET 503 with >16 KiB error body preserves nonRetryable (1 attempt, not 3).
+      await assert.rejects(
+        () =>
+          fetchTextWithRetry(`${origin}/oversized-503.xml`, {
+            retries: 2,
+            retryDelayMs: 1
+          }),
+        (err) =>
+          err.status === 503 &&
+          err.code === 'RESPONSE_TOO_LARGE' &&
+          err.nonRetryable === true &&
+          /error body exceeded/.test(err.message)
+      );
+      assert.equal(get503OversizedAttempts, 1, 'oversized GET 503 error body must not be retried');
+
+      // 4. Oversized 202 receipt preserves observed HTTP 202 and marks outcome unknown.
       await assert.rejects(
         () =>
           postIndexNow({
@@ -414,12 +365,13 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
             key: DOCS_INDEXNOW_KEYS.cn,
             keyLocation: `https://doc.fastgpt.cn/${DOCS_INDEXNOW_KEYS.cn}.txt`,
             urls: ['https://doc.fastgpt.cn/guide/a'],
-            fetchImpl: (_url, init) => fetch(`${origin}/indexnow-oversized-200`, init)
+            fetchImpl: (_url, init) => fetch(`${origin}/indexnow-oversized-202`, init)
           }),
-        (err) => err.code === 'RESPONSE_TOO_LARGE'
+        (err) =>
+          err.outcome === 'unknown' && err.httpStatus === 202 && err.code === 'RESPONSE_TOO_LARGE'
       );
 
-      // 4. Oversized 503 error body on IndexNow POST is capped cleanly while reporting HTTP 503.
+      // 5. Oversized 503 error body marks outcome failed with HTTP 503.
       await assert.rejects(
         () =>
           postIndexNow({
@@ -430,6 +382,7 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
             fetchImpl: (_url, init) => fetch(`${origin}/indexnow-oversized-503`, init)
           }),
         (err) =>
+          err.outcome === 'failed' &&
           err.httpStatus === 503 &&
           /IndexNow HTTP 503: \(response body exceeded \d+ bytes\)/.test(err.message)
       );
@@ -438,8 +391,24 @@ test('remote response readers enforce strict byte caps for sitemap GET and Index
   );
 });
 
-test('503 push failure -> job re-run recovers changed URLs from preserved baseline -> idempotent rerun and manual replay', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-docs-rerun-'));
+test('Re-run all jobs with changing timestamps recovers after 503 and deduplicates after success via stable run_id', async () => {
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, '.github', 'workflows', 'build-docs.yml'),
+    'utf8'
+  );
+  const uploadNameMatch = workflow.match(/name:\s*(docs-search-push-[^\n]+)/);
+  const downloadPatternMatch = workflow.match(/pattern:\s*(docs-search-push-[^\n]+)/);
+  const releaseMatch = workflow.match(/--release\s+"([^"]+)"/);
+  assert.ok(uploadNameMatch && downloadPatternMatch && releaseMatch);
+
+  const renderTemplate = (template, { suffix, runId, attempt, datetime }) =>
+    template
+      .replaceAll('${{ matrix.domain_config.suffix }}', suffix)
+      .replaceAll('${{ github.run_id }}', String(runId))
+      .replaceAll('${{ github.run_attempt }}', String(attempt))
+      .replaceAll('${{ needs.generate-timestamp.outputs.datetime }}', datetime);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-docs-full-rerun-'));
   let livePhase = 'before';
   let indexNowStatus = 503;
   const indexNowPayloads = [];
@@ -481,10 +450,28 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
           'https://doc.fastgpt.cn': origin,
           'https://api.indexnow.org': origin
         });
-        const release = 'cn-20261212100000';
+        const runId = 48990001;
+        const artifactsRoot = path.join(tmpDir, 'artifacts');
 
-        // --- Attempt 1: capture before, roll out new image, capture after, IndexNow returns 503 ---
-        const attempt1Dir = path.join(tmpDir, 'artifacts', `docs-search-push-${release}-attempt-1`);
+        // Helper mimicking actions/download-artifact@v4 pattern matching across attempts.
+        const downloadMatchingArtifacts = (pattern, destDir) => {
+          fs.mkdirSync(destDir, { recursive: true });
+          const regex = globToRegExp(pattern);
+          const matched = fs.readdirSync(artifactsRoot).filter((name) => regex.test(name));
+          for (const name of matched) {
+            fs.cpSync(path.join(artifactsRoot, name), path.join(destDir, name), {
+              recursive: true
+            });
+          }
+          return matched;
+        };
+
+        // --- Attempt 1 (datetime T1): deploy new image, IndexNow returns explicit 503 ---
+        const attempt1Ctx = { suffix: 'cn', runId, attempt: 1, datetime: '20261212100000' };
+        const attempt1ArtifactName = renderTemplate(uploadNameMatch[1].trim(), attempt1Ctx);
+        const attempt1Release = renderTemplate(releaseMatch[1], attempt1Ctx);
+        const attempt1Dir = path.join(artifactsRoot, attempt1ArtifactName);
+
         assert.equal(
           await runIndexNowCli(
             [
@@ -521,7 +508,7 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
                 '--after',
                 path.join(attempt1Dir, 'after.json'),
                 '--release',
-                release,
+                attempt1Release,
                 '--report',
                 path.join(attempt1Dir, 'indexnow-report.json')
               ],
@@ -529,27 +516,38 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
             ),
           /IndexNow HTTP 503/
         );
-
         assert.equal(indexNowPayloads.length, 1);
-        assert.equal(indexNowPayloads[0].urlList.length, 103); // 101 added + 1 modified + 1 removed
-
+        assert.equal(indexNowPayloads[0].urlList.length, 103);
         const failedReport = readPushReportFile(path.join(attempt1Dir, 'indexnow-report.json'));
-        assert.equal(failedReport.release, release);
-        assert.equal(failedReport.urls.length, 103);
         assert.equal(failedReport.engines.indexnow.status, 'failed');
         assert.equal(failedReport.engines.indexnow.httpStatus, 503);
+        assert.equal(failedReport.engines.indexnow.submitted, 0);
 
-        // --- Attempt 2: job re-run while new image is ALREADY live (livePhase === 'after') ---
+        // --- Attempt 2 ("Re-run all jobs" -> NEW datetime T2, same run_id, new image already live) ---
         indexNowStatus = 202;
+        const attempt2Ctx = { suffix: 'cn', runId, attempt: 2, datetime: '20261212101500' };
+        const attempt2Pattern = renderTemplate(downloadPatternMatch[1].trim(), attempt2Ctx);
+        const attempt2Release = renderTemplate(releaseMatch[1], attempt2Ctx);
+        const attempt2ArtifactName = renderTemplate(uploadNameMatch[1].trim(), attempt2Ctx);
+        const attempt2PrevDir = path.join(tmpDir, 'prev-attempt-2');
         const attempt2WorkDir = path.join(tmpDir, 'work-attempt-2');
-        const restored = restorePriorAttemptState({
-          variant: 'cn',
-          fromDir: path.join(tmpDir, 'artifacts'),
-          outDir: attempt2WorkDir
-        });
-        assert.deepEqual(restored, { restoredBefore: true, restoredReport: true });
 
-        // --keep-existing must preserve attempt-1's pre-deploy before.json instead of fetching live afterXml.
+        const matchedForAttempt2 = downloadMatchingArtifacts(attempt2Pattern, attempt2PrevDir);
+        assert.deepEqual(
+          matchedForAttempt2,
+          [attempt1ArtifactName],
+          'Re-run all jobs with a new datetime must still match attempt-1 artifact by run_id'
+        );
+
+        assert.deepEqual(
+          restorePriorAttemptState({
+            variant: 'cn',
+            fromDir: attempt2PrevDir,
+            outDir: attempt2WorkDir
+          }),
+          { restoredBefore: true, restoredReport: true }
+        );
+
         assert.equal(
           await runIndexNowCli(
             [
@@ -572,7 +570,6 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
           0
         );
 
-        const attempt2ReportPath = path.join(attempt2WorkDir, 'indexnow-report.json');
         assert.equal(
           await runIndexNowCli(
             [
@@ -584,36 +581,42 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
               '--after',
               path.join(attempt2WorkDir, 'after.json'),
               '--release',
-              release,
+              attempt2Release,
               '--prev-report',
               path.join(attempt2WorkDir, 'prev-report.json'),
               '--report',
-              attempt2ReportPath
+              path.join(attempt2WorkDir, 'indexnow-report.json')
             ],
             { fetchImpl }
           ),
           0
         );
-
-        assert.equal(indexNowPayloads.length, 2, 're-run after 503 must recover and submit URLs');
+        assert.equal(indexNowPayloads.length, 2, 'full re-run after 503 must submit all 103 URLs');
         assert.equal(indexNowPayloads[1].urlList.length, 103);
-        const succeededReport = readPushReportFile(attempt2ReportPath);
+        const succeededReport = readPushReportFile(
+          path.join(attempt2WorkDir, 'indexnow-report.json')
+        );
         assert.equal(succeededReport.engines.indexnow.status, 'submitted');
         assert.equal(succeededReport.engines.indexnow.httpStatus, 202);
         assert.equal(succeededReport.engines.indexnow.submitted, 103);
 
-        // Save attempt-2 artifact and verify Attempt 3 re-run is idempotent (no duplicate POST).
-        const attempt2ArtifactDir = path.join(
-          tmpDir,
-          'artifacts',
-          `docs-search-push-${release}-attempt-2`
-        );
+        // Persist attempt-2 artifact.
+        const attempt2ArtifactDir = path.join(artifactsRoot, attempt2ArtifactName);
         fs.mkdirSync(attempt2ArtifactDir, { recursive: true });
         for (const name of ['before.json', 'after.json', 'indexnow-report.json']) {
           fs.copyFileSync(path.join(attempt2WorkDir, name), path.join(attempt2ArtifactDir, name));
         }
 
+        // --- Attempt 3 ("Re-run all jobs" -> NEW datetime T3, same run_id) must deduplicate ---
+        const attempt3Ctx = { suffix: 'cn', runId, attempt: 3, datetime: '20261212103000' };
+        const attempt3Pattern = renderTemplate(downloadPatternMatch[1].trim(), attempt3Ctx);
+        const attempt3Release = renderTemplate(releaseMatch[1], attempt3Ctx);
+        const attempt3PrevDir = path.join(tmpDir, 'prev-attempt-3');
         const attempt3WorkDir = path.join(tmpDir, 'work-attempt-3');
+
+        const matchedForAttempt3 = downloadMatchingArtifacts(attempt3Pattern, attempt3PrevDir);
+        assert.equal(matchedForAttempt3.length, 2);
+
         assert.equal(
           await runIndexNowCli(
             [
@@ -621,7 +624,7 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
               '--variant',
               'cn',
               '--from-dir',
-              path.join(tmpDir, 'artifacts'),
+              attempt3PrevDir,
               '--out-dir',
               attempt3WorkDir
             ],
@@ -640,7 +643,7 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
               '--after',
               path.join(attempt2ArtifactDir, 'after.json'),
               '--release',
-              release,
+              attempt3Release,
               '--prev-report',
               path.join(attempt3WorkDir, 'prev-report.json'),
               '--report',
@@ -653,7 +656,7 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
         assert.equal(
           indexNowPayloads.length,
           2,
-          'already-submitted release must not duplicate POST'
+          'full re-run with new datetime after success must not duplicate POST'
         );
 
         // --- Standalone manual --replay from attempt-1 failed manifest ---
@@ -672,7 +675,6 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
           0
         );
         assert.equal(indexNowPayloads.length, 3);
-        assert.equal(indexNowPayloads[2].urlList.length, 103);
         assert.equal(readPushReportFile(manualReplayReport).engines.indexnow.status, 'submitted');
 
         // Manual --submit --urls dry-run works for io too.
@@ -691,6 +693,202 @@ test('503 push failure -> job re-run recovers changed URLs from preserved baseli
           0
         );
         assert.equal(indexNowPayloads.length, 3);
+      }
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('server disconnect after receiving full POST body records unknown outcome, pauses automatic rerun, and requires --force to replay', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-docs-unknown-'));
+  let mode = 'drop-after-body';
+  const receivedBodies = [];
+
+  try {
+    await withMockServer(
+      async (req, res) => {
+        if (req.method === 'POST' && req.url === '/indexnow') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+
+          if (mode === 'drop-after-body') {
+            // Server received the full POST payload, then dropped the socket without sending a reply.
+            req.socket.destroy();
+            return;
+          }
+          if (mode === 'oversized-202') {
+            res.writeHead(202, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('y'.repeat(MAX_RECEIPT_BYTES + 2048));
+            return;
+          }
+          res.writeHead(202, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('');
+          return;
+        }
+        res.writeHead(404);
+        res.end('Not Found');
+      },
+      async (origin) => {
+        const fetchImpl = createRedirectingFetch({
+          'https://api.indexnow.org': origin
+        });
+        const beforeFile = path.join(tmpDir, 'before.json');
+        const afterFile = path.join(tmpDir, 'after.json');
+        fs.writeFileSync(
+          beforeFile,
+          JSON.stringify({ 'https://doc.fastgpt.cn/guide/a': '2026-12-01T00:00:00Z' })
+        );
+        fs.writeFileSync(
+          afterFile,
+          JSON.stringify({
+            'https://doc.fastgpt.cn/guide/a': '2026-12-01T00:00:00Z',
+            'https://doc.fastgpt.cn/guide/new-doc': '2026-12-12T00:00:00Z'
+          })
+        );
+
+        const release = 'cn-run-777001';
+        const attempt1ReportPath = path.join(tmpDir, 'attempt-1-report.json');
+
+        // 1. Disconnect after body -> recorded as 'unknown' (NOT 'failed'), httpStatus=null, submitted=null.
+        await assert.rejects(
+          () =>
+            runIndexNowCli(
+              [
+                '--diff',
+                '--variant',
+                'cn',
+                '--before',
+                beforeFile,
+                '--after',
+                afterFile,
+                '--release',
+                release,
+                '--report',
+                attempt1ReportPath
+              ],
+              { fetchImpl }
+            ),
+          /outcome unknown/
+        );
+        assert.equal(receivedBodies.length, 1);
+        const unknownReport = readPushReportFile(attempt1ReportPath);
+        assert.equal(unknownReport.engines.indexnow.status, 'unknown');
+        assert.equal(unknownReport.engines.indexnow.httpStatus, null);
+        assert.equal(unknownReport.engines.indexnow.submitted, null);
+        assert.deepEqual(unknownReport.urls, ['https://doc.fastgpt.cn/guide/new-doc']);
+
+        // 2. Automatic re-run with --prev-report MUST PAUSE and NOT send a second POST!
+        mode = 'accept-202';
+        const attempt2ReportPath = path.join(tmpDir, 'attempt-2-report.json');
+        await assert.rejects(
+          () =>
+            runIndexNowCli(
+              [
+                '--diff',
+                '--variant',
+                'cn',
+                '--before',
+                beforeFile,
+                '--after',
+                afterFile,
+                '--release',
+                release,
+                '--prev-report',
+                attempt1ReportPath,
+                '--report',
+                attempt2ReportPath
+              ],
+              { fetchImpl }
+            ),
+          (err) => err.code === 'OUTCOME_UNKNOWN_PAUSED' && /--force/.test(err.message)
+        );
+        assert.equal(
+          receivedBodies.length,
+          1,
+          'automatic rerun must not duplicate POST after unknown outcome'
+        );
+        assert.equal(readPushReportFile(attempt2ReportPath).engines.indexnow.status, 'unknown');
+
+        // 3. Manual --replay without --force also pauses with zero duplicate POST.
+        await assert.rejects(
+          () => runIndexNowCli(['--replay', '--manifest', attempt1ReportPath], { fetchImpl }),
+          (err) => err.code === 'OUTCOME_UNKNOWN_PAUSED'
+        );
+        assert.equal(receivedBodies.length, 1);
+
+        // 4. Explicit operator --replay --force sends the POST and updates report to submitted.
+        const forcedReportPath = path.join(tmpDir, 'forced-replay-report.json');
+        assert.equal(
+          await runIndexNowCli(
+            ['--replay', '--manifest', attempt1ReportPath, '--report', forcedReportPath, '--force'],
+            { fetchImpl }
+          ),
+          0
+        );
+        assert.equal(receivedBodies.length, 2);
+        const forcedReport = readPushReportFile(forcedReportPath);
+        assert.equal(forcedReport.engines.indexnow.status, 'submitted');
+        assert.equal(forcedReport.engines.indexnow.httpStatus, 202);
+        assert.equal(forcedReport.engines.indexnow.submitted, 1);
+
+        // 5. Post-2xx oversized receipt preserves httpStatus=202 with status='unknown' and pauses rerun.
+        mode = 'oversized-202';
+        const oversized202ReportPath = path.join(tmpDir, 'oversized-202-report.json');
+        await assert.rejects(
+          () =>
+            runIndexNowCli(
+              [
+                '--diff',
+                '--variant',
+                'cn',
+                '--before',
+                beforeFile,
+                '--after',
+                afterFile,
+                '--release',
+                'cn-run-777002',
+                '--report',
+                oversized202ReportPath
+              ],
+              { fetchImpl }
+            ),
+          (err) => err.outcome === 'unknown' && err.httpStatus === 202
+        );
+        const persisted202Unknown = readPushReportFile(oversized202ReportPath);
+        assert.equal(persisted202Unknown.engines.indexnow.status, 'unknown');
+        assert.equal(persisted202Unknown.engines.indexnow.httpStatus, 202);
+        assert.equal(persisted202Unknown.engines.indexnow.submitted, null);
+
+        // 6. Local report write failure after remote HTTP 202 does NOT misclassify remote submission as failed.
+        mode = 'accept-202';
+        const unwritableDirAsReport = path.join(tmpDir, 'dir-not-file');
+        fs.mkdirSync(unwritableDirAsReport);
+        await assert.rejects(
+          () =>
+            runIndexNowCli(
+              [
+                '--diff',
+                '--variant',
+                'cn',
+                '--before',
+                beforeFile,
+                '--after',
+                afterFile,
+                '--release',
+                'cn-run-777003',
+                '--report',
+                unwritableDirAsReport
+              ],
+              { fetchImpl }
+            ),
+          (err) =>
+            err.code === 'REPORT_WRITE_FAILED' &&
+            err.httpStatus === 202 &&
+            err.submitted === 1 &&
+            /remote submission succeeded/.test(err.message)
+        );
       }
     );
   } finally {
@@ -733,7 +931,6 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
     }
   });
 
-  // 1. Controller lag -> waiting_generation.
   assert.equal(
     findMatchingRolloutRevision({
       deployment: makeDeployment({
@@ -749,7 +946,6 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
     'waiting_generation'
   );
 
-  // 2. Unrelated deployment's RS with same revision is ignored -> waiting_replicaset.
   assert.equal(
     findMatchingRolloutRevision({
       deployment: makeDeployment({
@@ -765,7 +961,6 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
     'waiting_replicaset'
   );
 
-  // 3. Overlapping release replaced Deployment image -> immediate image_mismatch.
   assert.equal(
     findMatchingRolloutRevision({
       deployment: makeDeployment({
@@ -781,7 +976,6 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
     'image_mismatch'
   );
 
-  // 4. waitForPinnedRollout polls until reconciled, invokes --revision=12, and verifies no post-rollout drift.
   let pollStep = 0;
   const kubectlCalls = [];
   const res = await waitForPinnedRollout({
@@ -825,7 +1019,6 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
     '--timeout=300s'
   ]);
 
-  // 5. Post-rollout drift (another release overwrote deployment while rollout status ran) must fail.
   let getDepCount = 0;
   await assert.rejects(
     () =>
@@ -857,7 +1050,7 @@ test('wait-docs-rollout binds rollout status to the exact target image revision 
   );
 });
 
-test('build-docs workflow enforces concurrency, revision-pinned rollout, replay artifacts, CI doc timestamps, and no plaintext HTTP token push', () => {
+test('build-docs workflow binds artifacts and release dedupe to stable github.run_id while keeping concurrency and revision-pinned rollout', () => {
   const workflow = fs.readFileSync(
     path.join(repoRoot, '.github', 'workflows', 'build-docs.yml'),
     'utf8'
@@ -871,12 +1064,10 @@ test('build-docs workflow enforces concurrency, revision-pinned rollout, replay 
     'initDocTime.js must run before Rewrite image paths'
   );
 
-  // Must-Fix #1: No plaintext HTTP Baidu token push in workflow.
   assert.equal(workflow.includes('submit-baidu.mjs'), false);
   assert.equal(workflow.includes('DOC_BAIDU_PUSH_TOKEN'), false);
   assert.equal(workflow.includes('data.zz.baidu.com'), false);
 
-  // Must-Fix #2: Per-site concurrency serialization and revision-pinned rollout script.
   assert.match(
     workflow,
     /group:\s*fastgpt-docs-deploy-\$\{\{\s*matrix\.domain_config\.suffix\s*\}\}/
@@ -884,10 +1075,22 @@ test('build-docs workflow enforces concurrency, revision-pinned rollout, replay 
   assert.match(workflow, /cancel-in-progress:\s*false/);
   assert.ok(workflow.includes('node document/script/wait-docs-rollout.mjs'));
 
-  // Must-Fix #3: Replayable artifact upload and cross-attempt re-run restoration.
   assert.ok(workflow.includes('actions: read'));
   assert.ok(workflow.includes('actions/download-artifact@v4'));
   assert.ok(workflow.includes('actions/upload-artifact@v4'));
+  assert.ok(
+    workflow.includes(
+      'pattern: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-*'
+    )
+  );
+  assert.ok(
+    workflow.includes(
+      'name: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}'
+    )
+  );
+  assert.ok(
+    workflow.includes('--release "${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}"')
+  );
   assert.ok(workflow.includes('submit-indexnow.mjs --restore'));
   assert.ok(workflow.includes('--keep-existing'));
   assert.ok(workflow.includes('--prev-report'));

@@ -225,7 +225,7 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ github.run_id }}
-          pattern: docs-search-push-${{ matrix.domain_config.suffix }}-${{ needs.generate-timestamp.outputs.datetime }}-attempt-*
+          pattern: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-*
           path: ${{ runner.temp }}/docs-push-prev/${{ matrix.domain_config.suffix }}
 
       - name: Restore prior docs sitemap baseline on re-run
@@ -277,14 +277,14 @@ jobs:
         id: docs_indexnow
         if: steps.docs_snapshot_after.outcome == 'success'
         continue-on-error: true
-        run: node document/script/submit-indexnow.mjs --diff --variant "${{ matrix.domain_config.suffix }}" --before "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json" --after "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json" --release "${{ matrix.domain_config.suffix }}-${{ needs.generate-timestamp.outputs.datetime }}" --prev-report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/prev-report.json" --report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/indexnow-report.json"
+        run: node document/script/submit-indexnow.mjs --diff --variant "${{ matrix.domain_config.suffix }}" --before "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json" --after "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json" --release "${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}" --prev-report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/prev-report.json" --report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/indexnow-report.json"
 
       - name: Upload docs search push artifact
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: docs-search-push-${{ matrix.domain_config.suffix }}-${{ needs.generate-timestamp.outputs.datetime }}-attempt-${{ github.run_attempt }}
+          name: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json
             ${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json

@@ -28,7 +28,14 @@ export const MAX_RECEIPT_BYTES = 16 * 1024;
 export const MAX_LOCAL_JSON_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
 const REPORT_SCHEMA_VERSION = 1;
-const VALID_ENGINE_STATUSES = new Set(['pending', 'skipped', 'dry-run', 'submitted', 'failed']);
+const VALID_ENGINE_STATUSES = new Set([
+  'pending',
+  'skipped',
+  'dry-run',
+  'submitted',
+  'failed',
+  'unknown'
+]);
 
 function sleep(ms) {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -206,16 +213,24 @@ export async function fetchTextWithRetry(
       if (response.ok) {
         return await readResponseTextBounded(response, maxBytes, `GET ${url}`);
       }
+      let errorBodyTooLarge = false;
       const detail = await readResponseTextBounded(response, maxErrorBytes, `GET ${url} error`)
         .then((text) => text.trim().slice(0, 200))
-        .catch((err) =>
-          err?.code === 'RESPONSE_TOO_LARGE' ? `(error body exceeded ${maxErrorBytes} bytes)` : ''
-        );
+        .catch((err) => {
+          if (err?.code === 'RESPONSE_TOO_LARGE') {
+            errorBodyTooLarge = true;
+            return `(error body exceeded ${maxErrorBytes} bytes)`;
+          }
+          return '';
+        });
       const error = new Error(
         `GET ${url} failed with HTTP ${response.status}${detail ? `: ${detail}` : ''}`
       );
       error.status = response.status;
-      if (response.status !== 429 && response.status < 500) {
+      if (errorBodyTooLarge) {
+        error.code = 'RESPONSE_TOO_LARGE';
+        error.nonRetryable = true;
+      } else if (response.status !== 429 && response.status < 500) {
         error.nonRetryable = true;
       }
       throw error;
@@ -463,6 +478,12 @@ export function restorePriorAttemptState({ variant, fromDir, outDir }) {
   return { restoredBefore, restoredReport };
 }
 
+/**
+ * Dispatch a single-shot IndexNow POST and classify errors strictly:
+ * - Explicit non-2xx HTTP status -> `error.outcome = 'failed'`, `error.httpStatus = response.status`
+ * - Transport drop / timeout before headers -> `error.outcome = 'unknown'`, `error.httpStatus = null`
+ * - Post-2xx receipt read error or overflow -> `error.outcome = 'unknown'`, `error.httpStatus = response.status`
+ */
 export async function postIndexNow({
   host,
   key,
@@ -480,15 +501,26 @@ export async function postIndexNow({
   }
 
   // POST is single-shot (no blind retry) to avoid duplicate notifications on ambiguous network timeouts.
-  const response = await fetchImpl(INDEXNOW_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'user-agent': 'FastGPT-Docs-IndexNow-CI/1.0'
-    },
-    body: JSON.stringify({ host, key, keyLocation, urlList: urls }),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  let response;
+  try {
+    response = await fetchImpl(INDEXNOW_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'user-agent': 'FastGPT-Docs-IndexNow-CI/1.0'
+      },
+      body: JSON.stringify({ host, key, keyLocation, urlList: urls }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (transportError) {
+    const error = new Error(
+      `IndexNow POST outcome unknown (transport/timeout error): ${transportError?.message || String(transportError)}`
+    );
+    error.outcome = 'unknown';
+    error.httpStatus = null;
+    error.cause = transportError;
+    throw error;
+  }
 
   if (!response.ok) {
     const detail = await readResponseTextBounded(response, maxReceiptBytes, 'IndexNow POST error')
@@ -499,12 +531,27 @@ export async function postIndexNow({
           : ''
       );
     const error = new Error(`IndexNow HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+    error.outcome = 'failed';
     error.httpStatus = response.status;
     throw error;
   }
 
   // Read bounded receipt to reject abnormal oversized 2xx responses and cleanly close the stream.
-  await readResponseTextBounded(response, maxReceiptBytes, 'IndexNow POST receipt');
+  // Because 2xx headers were already received, any failure here leaves submission outcome unknown
+  // while preserving the observed 2xx HTTP status.
+  try {
+    await readResponseTextBounded(response, maxReceiptBytes, 'IndexNow POST receipt');
+  } catch (receiptError) {
+    const error = new Error(
+      `IndexNow HTTP ${response.status} receipt read failed (outcome unknown): ${receiptError?.message || String(receiptError)}`
+    );
+    error.outcome = 'unknown';
+    error.httpStatus = response.status;
+    if (receiptError?.code) error.code = receiptError.code;
+    error.cause = receiptError;
+    throw error;
+  }
+
   return { httpStatus: response.status, submitted: urls.length };
 }
 
@@ -524,10 +571,10 @@ function buildReport({ variant, host, release, mode, diff, urls, indexnow }) {
   };
 }
 
-function isAlreadySubmittedForRelease(report, variant, release) {
+function matchesReleaseReport(report, variant, release) {
   if (!report || report.variant !== variant) return false;
   if (release && report.release && report.release !== release) return false;
-  return report.engines?.indexnow?.status === 'submitted';
+  return true;
 }
 
 export async function main(argv = process.argv.slice(2), options = {}) {
@@ -642,14 +689,29 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     prevReport = loadedManifest;
   }
 
-  if (!values.force && isAlreadySubmittedForRelease(prevReport, variant, release)) {
-    if (values.report) {
-      writeJsonFile(values.report, prevReport);
+  if (!values.force && matchesReleaseReport(prevReport, variant, release)) {
+    const prevStatus = prevReport.engines?.indexnow?.status;
+    if (prevStatus === 'submitted') {
+      if (values.report) {
+        writeJsonFile(values.report, prevReport);
+      }
+      console.log(
+        `[docs-indexnow] variant=${variant} mode=${mode} status=already-submitted release=${prevReport.release ?? 'unknown'} submitted=${prevReport.engines.indexnow.submitted}`
+      );
+      return 0;
     }
-    console.log(
-      `[docs-indexnow] variant=${variant} mode=${mode} status=already-submitted release=${prevReport.release ?? 'unknown'} submitted=${prevReport.engines.indexnow.submitted}`
-    );
-    return 0;
+    if (prevStatus === 'unknown') {
+      const preservedPath = values.report
+        ? writeJsonFile(values.report, prevReport)
+        : values.manifest
+          ? path.resolve(values.manifest)
+          : path.resolve(values['prev-report']);
+      const error = new Error(
+        `Previous IndexNow submission for release=${prevReport.release ?? 'unknown'} has unknown outcome (http=${prevReport.engines.indexnow.httpStatus ?? 'none'}); pausing automatic retry. Inspect and replay explicitly with: node document/script/submit-indexnow.mjs --replay --manifest "${preservedPath}" --force`
+      );
+      error.code = 'OUTCOME_UNKNOWN_PAUSED';
+      throw error;
+    }
   }
 
   let urls;
@@ -707,9 +769,13 @@ export async function main(argv = process.argv.slice(2), options = {}) {
     return 0;
   }
 
+  // 1. Dispatch the remote POST in its own try/catch so local report persistence failures
+  // never misclassify a confirmed 2xx remote submission as failed or unknown.
   const attemptedAt = new Date().toISOString();
+  let confirmation = null;
+  let postError = null;
   try {
-    const confirmation = await postIndexNow({
+    confirmation = await postIndexNow({
       host,
       key,
       keyLocation,
@@ -717,33 +783,61 @@ export async function main(argv = process.argv.slice(2), options = {}) {
       fetchImpl,
       maxReceiptBytes
     });
-    persistReport({
-      status: 'submitted',
-      httpStatus: confirmation.httpStatus,
-      submitted: confirmation.submitted,
-      error: null,
-      attemptedAt
-    });
+  } catch (error) {
+    postError = error;
+  }
+
+  // 2. On confirmed remote 2xx success, persist the submitted report independently.
+  if (confirmation !== null) {
     console.log(
       `[docs-indexnow] variant=${variant} mode=${mode} status=submitted http=${confirmation.httpStatus} submitted=${confirmation.submitted}`
     );
     for (const sample of urls.slice(0, 10)) console.log(`  - ${sample}`);
+    try {
+      persistReport({
+        status: 'submitted',
+        httpStatus: confirmation.httpStatus,
+        submitted: confirmation.submitted,
+        error: null,
+        attemptedAt
+      });
+    } catch (reportWriteError) {
+      const error = new Error(
+        `IndexNow remote submission succeeded (http=${confirmation.httpStatus} submitted=${confirmation.submitted}), but failed to write local report: ${reportWriteError.message}`
+      );
+      error.code = 'REPORT_WRITE_FAILED';
+      error.httpStatus = confirmation.httpStatus;
+      error.submitted = confirmation.submitted;
+      error.cause = reportWriteError;
+      throw error;
+    }
     return 0;
-  } catch (error) {
-    const savedPath = persistReport({
-      status: 'failed',
-      httpStatus: typeof error.httpStatus === 'number' ? error.httpStatus : null,
-      submitted: 0,
-      error: error.message,
+  }
+
+  // 3. Record definite HTTP rejections as 'failed' and ambiguous transport/receipt errors as 'unknown'.
+  const outcome = postError?.outcome === 'failed' ? 'failed' : 'unknown';
+  const httpStatus = typeof postError?.httpStatus === 'number' ? postError.httpStatus : null;
+  let savedPath = null;
+  try {
+    savedPath = persistReport({
+      status: outcome,
+      httpStatus,
+      submitted: outcome === 'failed' ? 0 : null,
+      error: postError.message,
       attemptedAt
     });
-    if (savedPath) {
-      console.error(
-        `[docs-indexnow] saved failed manifest for replay: ${savedPath} (run: node document/script/submit-indexnow.mjs --replay --manifest "${savedPath}")`
-      );
-    }
-    throw error;
+  } catch (reportWriteError) {
+    console.error(
+      `[docs-indexnow] failed to persist ${outcome} report: ${reportWriteError.message}`
+    );
   }
+  if (savedPath) {
+    const forceFlag = outcome === 'unknown' ? ' --force' : '';
+    console.error(
+      `[docs-indexnow] saved ${outcome} manifest: ${savedPath} (run: node document/script/submit-indexnow.mjs --replay --manifest "${savedPath}"${forceFlag})`
+    );
+  }
+  throw postError;
 }
 
 const isEntrypoint =
