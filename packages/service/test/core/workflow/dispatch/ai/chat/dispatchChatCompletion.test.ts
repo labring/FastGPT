@@ -1,6 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchChatCompletion } from '@fastgpt/service/core/workflow/dispatch/ai/chat/dispatchChatCompletion';
+import type { ChatProps } from '@fastgpt/service/core/workflow/dispatch/ai/chat/type';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,11 +10,17 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { ModerationActionEnum } from '@fastgpt/global/core/plugin/moderation/constants';
+import type { CheckContentByPolicyResult } from '@fastgpt/global/core/plugin/moderation/type';
 import {
   NodeInputKeyEnum,
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { loadRequestMessages } from '@fastgpt/service/core/ai/llm/utils';
 import { stripGeneratedMediaAttachmentAnchors } from '@fastgpt/service/core/ai/llm/mediaAttachmentAnchor';
@@ -330,6 +337,74 @@ describe('dispatchChatCompletion media file inputs', () => {
     }
   );
 
+  const createMediaChatProps = ({
+    nodeName = 'Chat',
+    bindFileUrlInput = true,
+    histories = [],
+    params
+  }: {
+    nodeName?: string;
+    bindFileUrlInput?: boolean;
+    histories?: ChatProps['histories'];
+    params: Partial<ChatProps['params']>;
+  }): ChatProps => {
+    const node: RuntimeNodeItemType = {
+      nodeId: `node-${nodeName}`,
+      name: nodeName,
+      flowNodeType: FlowNodeTypeEnum.chatNode,
+      inputs: bindFileUrlInput
+        ? [
+            {
+              key: NodeInputKeyEnum.fileUrlList,
+              label: 'fileUrlList',
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              valueType: WorkflowIOValueTypeEnum.arrayString,
+              value: ['global', 'file']
+            }
+          ]
+        : [],
+      outputs: []
+    };
+    return {
+      timezone: 'Asia/Shanghai',
+      externalProvider: {},
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        teamId: 'team',
+        tmbId: 'member',
+        name: 'App'
+      },
+      runningUserInfo: {
+        username: 'tester',
+        teamName: 'Team',
+        memberName: 'Member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      uid: 'user-1',
+      chatId: 'chat-1',
+      responseChatItemId: 'resp-1',
+      histories,
+      query: [],
+      stream: false,
+      node,
+      runtimeNodes: [node],
+      runtimeNodesMap: new Map([[node.nodeId, node]]),
+      runtimeEdges: [],
+      params: {
+        modelId: 'gemini-3.8-flash',
+        isResponseAnswerText: true,
+        userChatInput: 'question',
+        history: 6,
+        ...params
+      },
+      nodeSummary: createNodeSummary(),
+      usagePush: vi.fn()
+    };
+  };
+
   it('仅音频文件名命中模型输入审核时在调用模型前拦截，且历史与被过滤附件免审', async () => {
     fixture.useRealFileFlow = true;
     fixture.modelSupportsAudio = true;
@@ -339,21 +414,25 @@ describe('dispatchChatCompletion media file inputs', () => {
     const historyAudioUrl = 'https://samplelib.com/mp3/banned-history.mp3';
     const checkerSpy = vi
       .spyOn(moderationChecker, 'checkContentByPolicy')
-      .mockImplementation(async ({ text }) => {
+      .mockImplementation(async ({ text }): Promise<CheckContentByPolicyResult> => {
         if (text.includes('banned-secret.mp3')) {
           return {
             action: ModerationActionEnum.block,
+            isPass: false,
+            text,
             verdict: 'block',
             hits: [],
             keywords: ['banned-secret.mp3']
-          } as any;
+          };
         }
         return {
           action: ModerationActionEnum.pass,
+          isPass: true,
+          text,
           verdict: 'pass',
           hits: [],
           keywords: []
-        } as any;
+        };
       });
     requestMock.mockClear().mockResolvedValue({
       completeMessages: [],
@@ -374,45 +453,36 @@ describe('dispatchChatCompletion media file inputs', () => {
       },
       maxFileAmount: 5
     });
+    const historiesWithBannedAudio: ChatProps['histories'] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            file: {
+              type: ChatFileTypeEnum.audio,
+              name: 'banned-history.mp3',
+              url: historyAudioUrl
+            }
+          },
+          { text: { content: 'old question' } }
+        ]
+      },
+      { obj: ChatRoleEnum.AI, value: [{ text: { content: 'old answer' } }] }
+    ];
 
     // 1. 开启音频能力时，仅文件名命中审核策略，必须在调用模型前单次审核并拦截。
     const blockedResult = await runWithContext(
       { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
       () =>
-        dispatchChatCompletion({
-          node: {
-            name: 'Chat',
-            inputs: [{ key: NodeInputKeyEnum.fileUrlList, value: ['global', 'file'] }]
-          },
-          histories: [
-            {
-              obj: ChatRoleEnum.Human,
-              value: [
-                {
-                  file: {
-                    type: ChatFileTypeEnum.audio,
-                    name: 'banned-history.mp3',
-                    url: historyAudioUrl
-                  }
-                },
-                { text: { content: 'old question' } }
-              ]
-            },
-            { obj: ChatRoleEnum.AI, value: [{ text: { content: 'old answer' } }] }
-          ],
-          runningUserInfo: { teamId: 'team', tmbId: 'member' },
-          runningAppInfo: { teamId: 'team' },
-          externalProvider: {},
-          params: {
-            model: 'gemini-3.8-flash',
-            userChatInput: 'question',
-            fileUrlList: [bannedAudioUrl],
-            aiChatAudio: true,
-            history: 6
-          },
-          nodeSummary: createNodeSummary(),
-          usagePush: vi.fn()
-        } as any)
+        dispatchChatCompletion(
+          createMediaChatProps({
+            histories: historiesWithBannedAudio,
+            params: {
+              fileUrlList: [bannedAudioUrl],
+              aiChatAudio: true
+            }
+          })
+        )
     );
 
     expect(blockedResult.rawError).toBeDefined();
@@ -428,40 +498,15 @@ describe('dispatchChatCompletion media file inputs', () => {
     const allowedResult = await runWithContext(
       { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
       () =>
-        dispatchChatCompletion({
-          node: {
-            name: 'Chat',
-            inputs: [{ key: NodeInputKeyEnum.fileUrlList, value: ['global', 'file'] }]
-          },
-          histories: [
-            {
-              obj: ChatRoleEnum.Human,
-              value: [
-                {
-                  file: {
-                    type: ChatFileTypeEnum.audio,
-                    name: 'banned-history.mp3',
-                    url: historyAudioUrl
-                  }
-                },
-                { text: { content: 'old question' } }
-              ]
-            },
-            { obj: ChatRoleEnum.AI, value: [{ text: { content: 'old answer' } }] }
-          ],
-          runningUserInfo: { teamId: 'team', tmbId: 'member' },
-          runningAppInfo: { teamId: 'team' },
-          externalProvider: {},
-          params: {
-            model: 'gemini-3.8-flash',
-            userChatInput: 'question',
-            fileUrlList: [bannedAudioUrl],
-            aiChatAudio: false,
-            history: 6
-          },
-          nodeSummary: createNodeSummary(),
-          usagePush: vi.fn()
-        } as any)
+        dispatchChatCompletion(
+          createMediaChatProps({
+            histories: historiesWithBannedAudio,
+            params: {
+              fileUrlList: [bannedAudioUrl],
+              aiChatAudio: false
+            }
+          })
+        )
     );
 
     expect(allowedResult.rawError).toBeUndefined();
@@ -523,27 +568,19 @@ describe('dispatchChatCompletion media file inputs', () => {
     const firstResult = await runWithContext(
       { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
       () =>
-        dispatchChatCompletion({
-          node: {
-            name: 'Chat1',
-            inputs: [{ key: NodeInputKeyEnum.fileUrlList, value: ['global', 'file'] }]
-          },
-          histories: [],
-          runningUserInfo: { teamId: 'team', tmbId: 'member' },
-          runningAppInfo: { teamId: 'team' },
-          externalProvider: {},
-          params: {
-            model: 'gemini-3.8-flash',
-            userChatInput: userLiteralText,
-            fileUrlList: [audioUrl],
-            aiChatAudio: true
-          },
-          nodeSummary: createNodeSummary(),
-          usagePush: vi.fn()
-        } as any)
+        dispatchChatCompletion(
+          createMediaChatProps({
+            nodeName: 'Chat1',
+            params: {
+              userChatInput: userLiteralText,
+              fileUrlList: [audioUrl],
+              aiChatAudio: true
+            }
+          })
+        )
     );
 
-    const exportedHistory = firstResult.data?.history;
+    const exportedHistory = firstResult.data?.history ?? [];
     expect(exportedHistory).toEqual([
       { obj: ChatRoleEnum.Human, value: [{ text: { content: userLiteralText } }] },
       { obj: ChatRoleEnum.AI, value: [{ text: { content: 'first answer' } }] }
@@ -565,22 +602,18 @@ describe('dispatchChatCompletion media file inputs', () => {
     });
 
     await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>
-      dispatchChatCompletion({
-        node: { name: 'Chat2', inputs: [] },
-        histories: exportedHistory,
-        runningUserInfo: { teamId: 'team', tmbId: 'member' },
-        runningAppInfo: { teamId: 'team' },
-        externalProvider: {},
-        params: {
-          model: 'gemini-3.8-flash',
-          userChatInput: 'follow up',
-          aiChatAudio: false,
-          aiChatVideo: false,
-          history: 6
-        },
-        nodeSummary: createNodeSummary(),
-        usagePush: vi.fn()
-      } as any)
+      dispatchChatCompletion(
+        createMediaChatProps({
+          nodeName: 'Chat2',
+          bindFileUrlInput: false,
+          histories: exportedHistory,
+          params: {
+            userChatInput: 'follow up',
+            aiChatAudio: false,
+            aiChatVideo: false
+          }
+        })
+      )
     );
 
     expect(downstreamMessages).toEqual([
