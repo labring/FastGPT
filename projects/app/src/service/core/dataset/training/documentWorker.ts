@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { isModelConfigError } from '@fastgpt/global/common/error/model';
+import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -38,7 +38,6 @@ import {
   onSystemInstanceConfigSnapshot
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
-import { isEmbeddingRequestError } from '@fastgpt/service/core/ai/embedding/error';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
@@ -817,8 +816,7 @@ async function runItem<T>(
           // 物理行可能已写入。保留 writing 并标记分块失败，等待恢复，不能再次调用模型和插入。
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
-          !isModelConfigError(error) &&
-          (!isEmbeddingRequestError(error) || error.retryable)
+          !isNonRetryableModelError(error)
         ) {
           await delay(500);
           continue;

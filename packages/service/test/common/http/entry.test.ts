@@ -8,7 +8,13 @@ import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import {
+  FASTGPT_ERROR_RETRYABLE_HEADER,
+  FASTGPT_PRO_TOKEN_HEADER
+} from '@fastgpt/global/common/system/constants';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ModelRequestError } from '@fastgpt/service/core/ai/error';
+import { serviceEnv } from '@fastgpt/service/env';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -454,6 +460,56 @@ describe('createApiEntry response lifecycle', () => {
       })
     );
     expect(tracingMocks.setSpanError).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits x-fastgpt-error-retryable only for authenticated internal Pro RPC requests and omits it on public responses', async () => {
+    const configuredProToken = serviceEnv.PRO_TOKEN;
+    expect(configuredProToken).toBeTruthy();
+
+    // 1. 公开 API（如 /api/core/dataset/search）遇到不可重试模型错误时，不得返回内部重试头
+    const publicCall = createHttpObjects();
+    publicCall.req.method = 'POST';
+    publicCall.req.url = '/api/core/dataset/search';
+    await createApiEntry({ requestI18n })(async () => {
+      throw new ModelRequestError(ModelErrEnum.inputTooLong, {
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong,
+        upstreamStatus: 400
+      });
+    })(publicCall.req, publicCall.res);
+    expect(publicCall.res.statusCode).toBe(400);
+    expect(publicCall.res.getHeader(FASTGPT_ERROR_RETRYABLE_HEADER)).toBeUndefined();
+
+    // 2. 伪造或错误 PRO_TOKEN 的请求同样不得透出内部重试头
+    const forgedCall = createHttpObjects();
+    forgedCall.req.headers[FASTGPT_PRO_TOKEN_HEADER] = 'invalid_token_value';
+    await createApiEntry({ requestI18n })(async () => {
+      throw new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed,
+        upstreamStatus: 400
+      });
+    })(forgedCall.req, forgedCall.res);
+    expect(forgedCall.res.statusCode).toBe(502);
+    expect(forgedCall.res.getHeader(FASTGPT_ERROR_RETRYABLE_HEADER)).toBeUndefined();
+
+    // 3. 携带合法 PRO_TOKEN 的内部 Pro RPC 请求保留已确认的 retryable 标记头
+    const internalCall = createHttpObjects();
+    internalCall.req.method = 'POST';
+    internalCall.req.url = '/api/core/dataset/training/enhance';
+    internalCall.req.headers[FASTGPT_PRO_TOKEN_HEADER] = configuredProToken;
+    await createApiEntry({ requestI18n })(async () => {
+      throw new ModelRequestError(ModelErrEnum.imageDownloadFailed, {
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed,
+        upstreamStatus: 400
+      });
+    })(internalCall.req, internalCall.res);
+    expect(internalCall.res.statusCode).toBe(502);
+    expect(internalCall.res.getHeader(FASTGPT_ERROR_RETRYABLE_HEADER)).toBe('false');
   });
 
   it('destroys a partial response instead of appending a JSON error', async () => {

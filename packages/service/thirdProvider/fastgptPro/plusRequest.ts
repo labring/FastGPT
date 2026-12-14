@@ -6,6 +6,7 @@ import { getLogger, LogCategories } from '../../common/logger';
 import { assertRelativePath } from '../../common/security/network';
 import { serviceEnv } from '../../env';
 import {
+  FASTGPT_ERROR_RETRYABLE_HEADER,
   FASTGPT_PRO_TOKEN_HEADER,
   FASTGPT_LANGUAGE_HEADER,
   FASTGPT_SHARE_LANGUAGE_HEADER
@@ -61,16 +62,44 @@ function parseProUserError(data: ResponseDataType) {
   });
 }
 
+const readProErrorRetryable = (headers: unknown): boolean | undefined => {
+  if (typeof headers !== 'object' || headers === null) return undefined;
+  const raw = (() => {
+    if ('get' in headers && typeof headers.get === 'function') {
+      return headers.get(FASTGPT_ERROR_RETRYABLE_HEADER);
+    }
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === FASTGPT_ERROR_RETRYABLE_HEADER) {
+        return value;
+      }
+    }
+    return undefined;
+  })();
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : undefined;
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  return undefined;
+};
+
+/** 仅在内部响应显式携带有效重试标记时透传给调用方，缺少标记时保持原载荷结构。 */
+const attachProErrorRetryable = (data: unknown, headers: unknown) => {
+  const retryable = readProErrorRetryable(headers);
+  if (retryable === undefined || typeof data !== 'object' || data === null || Array.isArray(data)) {
+    return data;
+  }
+  return { ...data, retryable };
+};
+
 /**
  * 将 Pro 服务的业务错误转换为 FastGPT 服务端统一可处理的错误类型。
  */
-function checkRes(data: ResponseDataType) {
+function checkRes(data: ResponseDataType, headers?: unknown) {
   if (data === undefined) {
     logger.error('Plus request response is empty', { data });
     return Promise.reject('服务器异常');
   } else if (data?.code && (data.code < 200 || data.code >= 400)) {
     if (data.errorType === 'UserError') return Promise.reject(parseProUserError(data));
-    return Promise.reject(data);
+    return Promise.reject(attachProErrorRetryable(data, headers));
   }
   return data.data;
 }
@@ -90,7 +119,7 @@ function responseError(err: any) {
     if (err.response.data.errorType === 'UserError') {
       return Promise.reject(parseProUserError(err.response.data));
     }
-    return Promise.reject(err?.response?.data);
+    return Promise.reject(attachProErrorRetryable(err.response.data, err.response.headers));
   }
   return Promise.reject(err);
 }
@@ -161,7 +190,7 @@ export function request({
       params: !['POST', 'PUT'].includes(method) ? data : null,
       ...config
     })
-    .then((res) => checkRes(res.data))
+    .then((res) => checkRes(res.data, res.headers))
     .catch((err) => responseError(err));
 }
 
