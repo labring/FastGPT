@@ -20,11 +20,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import type {
-  AppChatConfigType,
-  AppMongoSchemaType,
-  AppResourcesType
-} from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type {
   ReplaceModelReferencesBody,
@@ -75,6 +71,7 @@ import {
   findAppById,
   getAppCollection,
   insertAppDoc,
+  updateManyAppDocs,
   updateOneAppDoc
 } from '@test/utils/appFixture';
 import {
@@ -100,7 +97,6 @@ import {
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
-import type { FilterQuery, QueryOptions, UpdateQuery } from 'mongoose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const appRepoOverrides = vi.hoisted((): Partial<AppRepository> => ({}));
@@ -129,14 +125,6 @@ vi.mock('@fastgpt/dal/redis/bullmq/services/datasetTraining', () => ({
     enqueueBatch: vi.fn().mockResolvedValue([])
   }
 }));
-
-const appUpdates: {
-  updateOne: (
-    filter: FilterQuery<AppMongoSchemaType>,
-    update: UpdateQuery<AppMongoSchemaType>,
-    options?: QueryOptions<AppMongoSchemaType>
-  ) => ReturnType<typeof MongoApp.updateOne>;
-} = MongoApp;
 
 type Actor = Pick<Awaited<ReturnType<typeof getRootUser>>, 'teamId' | 'tmbId' | 'isRoot'>;
 let actor: Actor;
@@ -298,12 +286,10 @@ describe('replace personal model references', () => {
     const input = { nodes: [chatNode('retired', from)], modelIds: [from] };
     const valid = await createPublishedApp(input);
     const denied = await createPublishedApp(input);
-    await MongoApp.updateMany(
-      { _id: { $in: [valid.appId, denied.appId] } },
-      {
-        $set: { modelIssues: [{ modelId: from, status: 'invalid', modelType: ModelTypeEnum.llm }] }
-      }
-    );
+    await updateManyAppDocs({
+      filter: { _id: { $in: [valid.appId, denied.appId] } },
+      update: { modelIssues: [{ modelId: from, status: 'invalid', modelType: ModelTypeEnum.llm }] }
+    });
     await insertResourcePermissionDocs([
       {
         teamId: owner.teamId,
@@ -1678,9 +1664,9 @@ describe('replace team model references', () => {
           tmbId: actor.tmbId,
           versionName: '并发发布版本',
           isPublish: true,
-          nodes: [chatNode('v2-expired', 'concurrent-expired-llm')],
+          nodes: [chatNode('v2-expired', sourceId)],
           edges: [],
-          resources: [{ type: 'model', id: 'concurrent-expired-llm' }]
+          resources: [{ type: 'model', id: sourceId }]
         });
         concurrentV2Id = String(v2._id);
         await updateOneAppDoc({
@@ -1694,7 +1680,7 @@ describe('replace team model references', () => {
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'disabled',
-        replacements: [{ sourceModelId: sourceId, targetModelId: textLlm.modelId }]
+        replacements: [{ sourceModelId: sourceId, targetModelId: activeLlm.modelId }]
       })
     ).resolves.toEqual({ completed: true });
 
@@ -1789,7 +1775,7 @@ describe('replace team model references', () => {
   });
 
   it('heals stale resources snapshots in-place even when app doc misses name and has unknown type or null updateTime', async () => {
-    const { activeLlm, invalidTargets } = createModels();
+    const { activeLlm, disabledLlm } = createModels();
     const app = await insertAppDoc({
       teamId: actor.teamId,
       tmbId: actor.tmbId,
@@ -1806,7 +1792,7 @@ describe('replace team model references', () => {
       edges: [],
       resources: [
         { type: 'model', id: activeLlm.modelId },
-        { type: 'model', id: 'stale-removed-llm' }
+        { type: 'model', id: disabledLlm.modelId }
       ]
     });
     await updateOneAppDoc({
@@ -1823,7 +1809,10 @@ describe('replace team model references', () => {
     expect(await getAppCollection().findOne({ _id: app._id })).not.toHaveProperty('name');
 
     await expect(
-      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
     ).resolves.toEqual({ completed: true });
 
     const saved = await findOneAppVersionDoc({ _id: published._id });
@@ -2369,10 +2358,10 @@ describe('replace team model references', () => {
   });
 
   it('falls back on non-Date legacy updateTime during in-place resource cleanup and heals updateTime to a valid Date', async () => {
-    const { activeLlm, invalidTargets } = createModels();
+    const { activeLlm, disabledLlm } = createModels();
     const { appId, published } = await createPublishedApp({
       nodes: [chatNode('chat-legacy-update-time', activeLlm.modelId)],
-      modelIds: [activeLlm.modelId, 'expired-llm']
+      modelIds: [activeLlm.modelId, disabledLlm.modelId]
     });
 
     await connectionMongo.connection
@@ -2383,7 +2372,10 @@ describe('replace team model references', () => {
       );
 
     await expect(
-      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
     ).resolves.toEqual({ completed: true });
 
     const saved = await readPublished(appId);
@@ -2391,7 +2383,9 @@ describe('replace team model references', () => {
     expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
     const updatedApp = await findAppById(appId);
     expect(updatedApp?.updateTime).toBeInstanceOf(Date);
-    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+    await expect(
+      hasTeamModelImpact({ teamId: actor.teamId, modelIds: [disabledLlm.modelId] })
+    ).resolves.toEqual({ exists: false });
   });
 
   it('accepts uppercase 24-hex expectedVersionId in createPublishedAppVersionIfCurrent and updatePublishedAppVersionResourcesIfCurrent', async () => {
@@ -2409,6 +2403,7 @@ describe('replace team model references', () => {
           appId,
           expectedVersionId: upperInitialId,
           updateResources: () => [{ type: 'model', id: activeLlm.modelId }],
+          computeModelIssues: async () => [],
           tx
         }),
       { repos: [AppRepoToken, AppVersionRepoToken] }
@@ -2431,6 +2426,7 @@ describe('replace team model references', () => {
             versionName: 'Uppercase pointer publish'
           },
           updateResources: () => [{ type: 'model', id: activeLlm.modelId }],
+          computeModelIssues: async () => [],
           tx
         }),
       { repos: [AppRepoToken, AppVersionRepoToken] }
@@ -2448,6 +2444,7 @@ describe('replace team model references', () => {
             appId,
             expectedVersionId: 'not-an-object-id',
             updateResources: () => [],
+            computeModelIssues: async () => [],
             tx
           }),
         { repos: [AppRepoToken, AppVersionRepoToken] }
@@ -2468,6 +2465,7 @@ describe('replace team model references', () => {
               versionName: 'Stale pointer publish'
             },
             updateResources: () => [],
+            computeModelIssues: async () => [],
             tx
           }),
         { repos: [AppRepoToken, AppVersionRepoToken] }

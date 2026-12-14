@@ -19,9 +19,7 @@ import {
   resolveEffectiveModelStatus
 } from '@fastgpt/service/core/ai/model/issue';
 import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
-import {
-  findPublishedVersionModelResources,
-} from '@fastgpt/service/core/app/resourceLookup';
+import { findPublishedVersionModelResources } from '@fastgpt/service/core/app/resourceLookup';
 
 const logger = getLogger(LogCategories.INFRA.QUEUE);
 const PAGE_SIZE = 500;

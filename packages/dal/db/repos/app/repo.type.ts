@@ -400,13 +400,20 @@ export type AppPublishedLookupSummaryDTO = z.infer<typeof AppPublishedLookupSumm
 export const AppModelIssueScanReadSchema = AppReadSchema.pick({
   _id: true,
   teamId: true,
-  publishedVersionId: true,
-  updateTime: true
-}).extend({ modelIssues: optionalNullToUndefined(AppModelIssueSchema.array()) });
+  publishedVersionId: true
+}).extend({
+  // CAS 需要保留旧 BSON 值及字段缺失语义。
+  updateTime: z.unknown().optional(),
+  modelIssues: optionalNullToUndefined(AppModelIssueSchema.array())
+});
 export type AppModelIssueScanRow = z.infer<typeof AppModelIssueScanReadSchema>;
 
 export const AppModelIssueCandidateReadSchema = AppPublishedLookupSummaryReadSchema.extend({
   type: AppTypeWriteSchema,
+  // 工作台兼容历史 ISO 日期字符串，扫描 CAS 仍使用原始 BSON 值。
+  updateTime: PersistedDateSchema.or(
+    z.iso.datetime({ offset: true }).transform((value) => new Date(value))
+  ).nullish(),
   modelIssues: optionalNullToUndefined(AppModelIssueSchema.array())
 });
 export type AppModelIssueCandidateDTO = z.infer<typeof AppModelIssueCandidateReadSchema>;
@@ -946,15 +953,17 @@ export type AppRepository = {
   ) => Promise<AppModelIssueScanRow | null>;
 
   /** 按发布指针和可选更新时间校验，原子替换本批扫描负责的问题。 */
-  updateModelIssuesIfCurrent: (params: {
-    expected: AppModelIssueScanRow;
-    patch: {
-      handledModelIds: readonly string[];
-      issues: readonly AppModelIssue[];
-      existingOnly?: boolean;
-    };
-    matchUpdateTime?: boolean;
-  } & DbWriteOptions) => Promise<boolean>;
+  updateModelIssuesIfCurrent: (
+    params: {
+      expected: AppModelIssueScanRow;
+      patch: {
+        handledModelIds: readonly string[];
+        issues: readonly AppModelIssue[];
+        existingOnly?: boolean;
+      };
+      matchUpdateTime?: boolean;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
 
   /** 扫描当前到期需要执行的定时触发应用列表（保留原始非法配置以便调度器清理）。 */
   listDueScheduledTriggers: (

@@ -1,12 +1,15 @@
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { systemMigrationLimits } from '@fastgpt/global/migration/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
 import { createMigrationTranslator } from '@/migration/i18n';
 import { createMongoIndexCleanupMigration } from '@/migration/mongoIndexCleanup';
 import type { SystemMigrationContext } from '@/migration/registry';
+
+const AI_MODEL_COLLECTION_NAME = 'ai_models';
 
 const messageKeys = {
   replacementBuildFailed: i18nT(
@@ -52,7 +55,7 @@ const cleanup = createMongoIndexCleanupMigration({
       scope: ModelScopeEnum.team
     }
   ].map(({ indexName, key, scope }) => ({
-    collectionName: AIModelCollectionName,
+    collectionName: AI_MODEL_COLLECTION_NAME,
     datasource: 'main',
     indexName,
     key,
@@ -80,9 +83,9 @@ export const cleanupLegacyModelIndexes = async (context: SystemMigrationContext)
 
   await context.assertActive();
   try {
-    const collection = coreMongoCollections.find(({ name }) => name === AIModelCollectionName);
+    const collection = coreMongoCollections.find(({ name }) => name === AI_MODEL_COLLECTION_NAME);
     if (!collection)
-      throw new Error(`Missing MongoDB index declaration for ${AIModelCollectionName}`);
+      throw new Error(`Missing MongoDB index declaration for ${AI_MODEL_COLLECTION_NAME}`);
     const { errors } = await syncMongoCollectionIndexes({
       client: connectionMongo,
       collections: [collection],
@@ -102,5 +105,3 @@ export const cleanupLegacyModelIndexes = async (context: SystemMigrationContext)
   }
   return result;
 };
-import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';

@@ -1,16 +1,21 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import type { AppPublishedLookupSummaryDTO, AppPublishedPointerDTO } from '@fastgpt/dal/db/repos/app/repo.type';
+import type { AppPublishedLookupSummaryDTO } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import {
   type AppVersionResourceMatcher,
   type AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import type { AppResourcesType, AppResourceType } from '@fastgpt/global/core/app/type';
+import type {
+  AppEntityType,
+  AppResourcesType,
+  AppResourceType
+} from '@fastgpt/global/core/app/type';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
+type AppWithPublishedVersion = Pick<AppEntityType, '_id' | 'publishedVersionId'>;
 type MatchedPublishedApp = AppPublishedLookupSummaryDTO & {
   publishedResources?: PublishedAppResource[];
 };
@@ -64,7 +69,7 @@ export const findPublishedAppVersionId = async ({
 /** 补齐当前页应用的展示字段，版本名使用扫描命中时的发布指针。 */
 export const findPublishedAppListInfo = async (
   teamId: string,
-  page: readonly AppPublishedPointerDTO[]
+  page: readonly AppWithPublishedVersion[]
 ) => {
   const [apps, versionNames] = await Promise.all([
     injectRepo(AppRepoToken).listPublishedAppsByTeam({ teamId, ids: page.map(({ _id }) => _id) }),
@@ -80,7 +85,7 @@ export const findPublishedAppListInfo = async (
 
 /** 批量读取已鉴权应用指向的发布版本名。历史未命名版本沿用版本历史的时间显示。 */
 export const findPublishedAppVersionNames = async (
-  apps: readonly AppPublishedPointerDTO[]
+  apps: readonly AppWithPublishedVersion[]
 ): Promise<Map<string, string>> => {
   const versionIdsByApp = new Map(
     apps.flatMap(({ _id, publishedVersionId }) =>

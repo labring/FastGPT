@@ -708,7 +708,7 @@ describe('publish optional model defaults', () => {
       isUpcomingDeprecation: true
     };
     setModelTestSnapshot({ models: [healthy, deprecated] });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'publish-with-model-issues',
       type: AppTypeEnum.workflow,
       teamId: member.teamId,
@@ -722,19 +722,19 @@ describe('publish optional model defaults', () => {
       });
 
     expect((await save(deprecated.modelId, true)).code).toBe(200);
-    const published = await MongoApp.findById(app._id).lean();
+    const published = await findAppById(app._id);
     expect(published?.modelIssues).toEqual([
       { modelId: deprecated.modelId, status: 'upcoming_deprecation' }
     ]);
 
     expect((await save(healthy.modelId, false)).code).toBe(200);
-    expect(await MongoApp.findById(app._id).lean()).toMatchObject({
+    expect(await findAppById(app._id)).toMatchObject({
       publishedVersionId: published?.publishedVersionId,
       modelIssues: published?.modelIssues
     });
 
     expect((await save(healthy.modelId, true)).code).toBe(200);
-    expect(await MongoApp.findById(app._id).lean()).not.toHaveProperty('modelIssues');
+    expect(await findAppById(app._id)).not.toHaveProperty('modelIssues');
   });
 
   const makeBody = (enabled: boolean, value?: string | null): PublishAppBodyType => ({

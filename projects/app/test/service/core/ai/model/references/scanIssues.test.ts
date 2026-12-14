@@ -23,7 +23,7 @@ import * as modelIssue from '@fastgpt/service/core/ai/model/issue';
 import { findAIModelDocById, getAIModelCollection } from '@test/utils/aiModelFixture';
 import { updateModelStatus } from '@fastgpt/service/core/ai/model/service';
 import * as appResources from '@fastgpt/service/core/app/resourceLookup';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { createAppVersionDoc, updateOneAppVersionDoc } from '@test/utils/appVersionFixture';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -106,14 +106,14 @@ const createPublishedApp = async (
   modelIssues?: AppModelIssue[],
   type = AppTypeEnum.workflow
 ) => {
-  const app = await MongoApp.create({ ...actor, name: 'Published app', type, modelIssues });
+  const app = await insertAppDoc({ ...actor, name: 'Published app', type, modelIssues });
   const version = await createAppVersionDoc({
     appId: app._id,
     tmbId: actor.tmbId,
     isPublish: true,
     resources: modelIds.map((id) => ({ type: 'model', id }))
   });
-  await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
+  await updateOneAppDoc({ filter: { _id: app._id }, update: { publishedVersionId: version._id } });
   return { appId: String(app._id), versionId: String(version._id) };
 };
 
@@ -258,7 +258,7 @@ describe('model issue scan with MongoDB', () => {
       ])
     );
     await expect(findAIModelDocById(modelId)).resolves.toMatchObject({ isActive: false });
-    await expect(MongoApp.findById(appId).lean()).resolves.not.toHaveProperty('modelIssues');
+    await expect(findAppById(appId)).resolves.not.toHaveProperty('modelIssues');
 
     await recoverModelIssueScans();
     await expect(readPendingModelIssueScans(scope)).resolves.toEqual([]);
@@ -267,7 +267,7 @@ describe('model issue scan with MongoDB', () => {
     await scanModelIssues({ ...scope, changes: delta.changes }, assertActive);
 
     await expect(findAIModelDocById(modelId)).resolves.toMatchObject({ isActive: false });
-    await expect(MongoApp.findById(appId).lean()).resolves.toMatchObject({
+    await expect(findAppById(appId)).resolves.toMatchObject({
       modelIssues: [{ modelId, status: 'disabled' }]
     });
     await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
@@ -293,10 +293,13 @@ describe('model issue scan with MongoDB', () => {
         data: { ...actor, ...slots, name: 'Dataset' }
       });
 
-      await MongoApp.updateOne(
-        { _id: appId },
-        modelIssuesUpdate({}, modelIssue.computeAppModelIssues({ modelIds: [modelId], lookup }))
-      );
+      await updateOneAppDoc({
+        filter: { _id: appId },
+        update: modelIssuesUpdate(
+          {},
+          modelIssue.computeAppModelIssues({ modelIds: [modelId], lookup })
+        )
+      });
       await getDatasetRawCollection().updateOne(
         { _id: new Types.ObjectId(dataset._id) },
         modelIssuesUpdate(
@@ -324,7 +327,7 @@ describe('model issue scan with MongoDB', () => {
         assertActive
       );
 
-      const storedApp = await MongoApp.findById(appId).lean();
+      const storedApp = await findAppById(appId);
       const storedDataset = await findDatasetRawDoc(dataset._id);
       if (initiallyActive) {
         expect(storedApp).not.toHaveProperty('modelIssues');
@@ -385,11 +388,11 @@ describe('model issue scan with MongoDB', () => {
 
     expect(versions).not.toHaveBeenCalled();
     expect(teamOverrides).not.toHaveBeenCalled();
-    expect((await MongoApp.findById(target.appId).lean())?.modelIssues).toEqual([
+    expect((await findAppById(target.appId))?.modelIssues).toEqual([
       { modelId: other, status: 'disabled' },
       { modelId: deleted, status: 'invalid', modelType: ModelTypeEnum.llm }
     ]);
-    expect(await MongoApp.findById(restoredOnly.appId).lean()).not.toHaveProperty('modelIssues');
+    expect(await findAppById(restoredOnly.appId)).not.toHaveProperty('modelIssues');
     expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toEqual([
       { modelId: deleted, status: 'invalid', slot: 'agent' }
     ]);
@@ -411,6 +414,10 @@ describe('model issue scan with MongoDB', () => {
       [{ modelId: unaffected, status: 'disabled' }],
       AppTypeEnum.workflowTool
     );
+    await updateOneAppDoc({
+      filter: { _id: app.appId },
+      update: { updateTime: '2026-01-01T00:00:00.000Z' }
+    });
     const otherTeamApp = await createPublishedApp(owner(), [teamModel]);
     const appWithoutPublishedModel = await createPublishedApp(actor, []);
     await createAppVersionDoc({
@@ -455,7 +462,7 @@ describe('model issue scan with MongoDB', () => {
       )
     ]);
 
-    const issues = (await MongoApp.findById(app.appId).lean())?.modelIssues;
+    const issues = (await findAppById(app.appId))?.modelIssues;
     expect(issues).toHaveLength(3);
     expect(issues).toEqual(
       expect.arrayContaining([
@@ -464,10 +471,8 @@ describe('model issue scan with MongoDB', () => {
         { modelId: teamModel, status: 'disabled' }
       ])
     );
-    expect(await MongoApp.findById(otherTeamApp.appId).lean()).not.toHaveProperty('modelIssues');
-    expect(await MongoApp.findById(appWithoutPublishedModel.appId).lean()).not.toHaveProperty(
-      'modelIssues'
-    );
+    expect(await findAppById(otherTeamApp.appId)).not.toHaveProperty('modelIssues');
+    expect(await findAppById(appWithoutPublishedModel.appId)).not.toHaveProperty('modelIssues');
     const datasetIssues = (await findDatasetRawDoc(dataset._id))?.modelIssues;
     expect(datasetIssues).toHaveLength(3);
     expect(datasetIssues).toEqual(
@@ -542,16 +547,16 @@ describe('model issue scan with MongoDB', () => {
         const oldResources = await loadVersions(args);
         const later = new Date(Date.now() + 1000);
         await Promise.all([
-          MongoApp.updateOne(
-            { _id: republished.appId },
-            { $set: { publishedVersionId: newVersion._id, updateTime: later } }
-          ),
+          updateOneAppDoc({
+            filter: { _id: republished.appId },
+            update: { $set: { publishedVersionId: newVersion._id, updateTime: later } }
+          }),
           updateOneAppVersionDoc({ _id: changedInPlace.versionId }, { $set: { resources: [] } }),
-          MongoApp.updateOne({ _id: changedInPlace.appId }, { $set: { updateTime: later } }),
-          MongoApp.updateOne(
-            { _id: renamed.appId },
-            { $set: { name: 'Renamed', updateTime: later } }
-          )
+          updateOneAppDoc({ filter: { _id: changedInPlace.appId }, update: { updateTime: later } }),
+          updateOneAppDoc({
+            filter: { _id: renamed.appId },
+            update: { name: 'Renamed', updateTime: later }
+          })
         ]);
         return oldResources;
       }
@@ -577,9 +582,9 @@ describe('model issue scan with MongoDB', () => {
       assertActive
     );
 
-    expect(await MongoApp.findById(republished.appId).lean()).not.toHaveProperty('modelIssues');
-    expect(await MongoApp.findById(changedInPlace.appId).lean()).not.toHaveProperty('modelIssues');
-    expect((await MongoApp.findById(renamed.appId).lean())?.modelIssues).toEqual([
+    expect(await findAppById(republished.appId)).not.toHaveProperty('modelIssues');
+    expect(await findAppById(changedInPlace.appId)).not.toHaveProperty('modelIssues');
+    expect((await findAppById(renamed.appId))?.modelIssues).toEqual([
       { modelId, status: 'disabled' }
     ]);
     expect((await findDatasetRawDoc(dataset._id))?.modelIssues).toEqual([newestIssue]);

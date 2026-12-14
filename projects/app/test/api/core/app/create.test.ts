@@ -74,7 +74,7 @@ describe('create api', () => {
       nodes: [],
       chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
     });
-    expect((await MongoApp.findById(id).lean())?.modelIssues).toEqual([
+    expect((await findAppById(id))?.modelIssues).toEqual([
       { modelId: model.modelId, status: 'upcoming_deprecation' }
     ]);
   });

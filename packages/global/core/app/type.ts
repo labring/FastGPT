@@ -4,7 +4,6 @@ import { DatasetSearchModeEnum } from '../dataset/constants';
 import { DatasetTagFilterValueSchema } from '../dataset/search/tagFilter';
 import { rerankCandidateNumRange } from '../dataset/search/utils';
 import type { ReasoningEffort } from '../ai/llm/type';
-import type { AppModelIssue } from '../ai/model/issue';
 import type { AppPermission } from '../../support/permission/app/controller';
 import {
   ParentIdSchema,

@@ -1,3 +1,4 @@
+import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import { getDatasetRawCollection } from '@test/utils/datasetModelIssueFixture';
 import type { DatasetModelIssueWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -29,7 +30,7 @@ import {
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { insertAIModelRawDoc } from '@test/utils/aiModelFixture';
 import * as catalog from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDocs, updateOneAppDoc, updateManyAppDocs } from '@test/utils/appFixture';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { getTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/controllers';
@@ -140,12 +141,12 @@ describe('GET /api/core/ai/model/references/issues', () => {
       isActive: false,
       deleteTime: new Date()
     });
-    const modelIssues = [
+    const modelIssues: AppModelIssue[] = [
       { modelId: cachedModel.modelId, status: 'disabled' },
       { modelId: retiredId, status: 'invalid', modelType: ModelTypeEnum.llm }
     ];
     const fields = { teamId, tmbId: owner.tmbId, type: AppTypeEnum.workflow, modelIssues };
-    const [self, groupAllowed, orgAllowed, denied, plugin] = await MongoApp.create([
+    const [self, groupAllowed, orgAllowed, denied, plugin] = await insertAppDocs([
       { ...fields, tmbId: member.tmbId, name: 'self', type: AppTypeEnum.simple },
       { ...fields, name: 'group' },
       { ...fields, name: 'org', type: AppTypeEnum.chatAgent },
@@ -163,9 +164,12 @@ describe('GET /api/core/ai/model/references/issues', () => {
       edges: [],
       isPublish: true
     });
-    await MongoApp.updateOne({ _id: plugin._id }, { $set: { publishedVersionId: version._id } });
+    await updateOneAppDoc({
+      filter: { _id: plugin._id },
+      update: { publishedVersionId: version._id }
+    });
     // 相同时间戳的一页按唯一 ID 降序，权限裁剪后再计数分页。
-    await MongoApp.updateMany({ teamId }, { $set: { updateTime: new Date('2026-01-01') } });
+    await updateManyAppDocs({ filter: { teamId }, update: { updateTime: new Date('2026-01-01') } });
     await insertResourcePermissionDocs([
       {
         teamId,

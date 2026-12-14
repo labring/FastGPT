@@ -1900,10 +1900,12 @@ export class MongoAppRepository
     ids,
     tx,
     useReadReplica
-  }: Parameters<AppRepository['listPublishedAppsByTeam']>[0]): Promise<AppPublishedLookupSummaryDTO[]> {
+  }: Parameters<AppRepository['listPublishedAppsByTeam']>[0]): Promise<
+    AppPublishedLookupSummaryDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
-    const appOids = ids === undefined ? undefined : toUniqueEntityIds(ids).map((id) => this.oid(id));
+    const appOids = ids === undefined ? undefined : this.validUniqueOids(ids);
     if (teamOid === null || appOids?.length === 0) {
       return [];
     }
@@ -1927,7 +1929,9 @@ export class MongoAppRepository
     category,
     tx,
     useReadReplica
-  }: Parameters<AppRepository['listModelIssueCandidates']>[0]): Promise<AppModelIssueCandidateDTO[]> {
+  }: Parameters<AppRepository['listModelIssueCandidates']>[0]): Promise<
+    AppModelIssueCandidateDTO[]
+  > {
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) return [];
     const docs = await this.model
@@ -1952,13 +1956,13 @@ export class MongoAppRepository
     existingModelIds,
     limit
   }: Parameters<AppRepository['findModelIssueScanPage']>[0]): Promise<AppModelIssueScanRow[]> {
-    const teamOid = this.parseOptionalOid(teamId);
+    const teamOid = teamId === undefined ? undefined : this.tryOid(teamId);
     const after = this.parseOptionalOid(afterAppId);
-    if (!teamOid.valid || !after.valid) return [];
+    if (teamOid === null || !after.valid) return [];
     const docs = await this.model
       .find(
         {
-          ...(teamOid.oid && { teamId: teamOid.oid }),
+          ...(teamOid && { teamId: teamOid }),
           deleteTime: null,
           type: { $in: PUBLISHED_MODEL_APP_TYPES },
           publishedVersionId: { $exists: true, $ne: null },
@@ -1975,7 +1979,7 @@ export class MongoAppRepository
       .limit(limit)
       .lean();
     // 推进原始游标时不能静默跳过行，否则整页异常会被误判为扫描结束。
-    return this.parseList(docs, AppModelIssueScanReadSchema, { mode: 'strict' });
+    return docs.map((doc) => AppModelIssueScanReadSchema.parse(doc));
   }
 
   async findModelIssueScanRow({
@@ -1984,17 +1988,19 @@ export class MongoAppRepository
     publishedVersionId
   }: Parameters<AppRepository['findModelIssueScanRow']>[0]): Promise<AppModelIssueScanRow | null> {
     if (!publishedVersionId) return null;
-    const doc = await this.model.findOne(
-      {
-        _id: this.oid(_id),
-        teamId: this.oid(teamId),
-        deleteTime: null,
-        type: { $in: PUBLISHED_MODEL_APP_TYPES },
-        publishedVersionId: this.oid(publishedVersionId)
-      },
-      MODEL_ISSUE_SCAN_PROJECTION,
-      this.readOpts({ forcePrimary: true })
-    ).lean();
+    const doc = await this.model
+      .findOne(
+        {
+          _id: this.oid(_id),
+          teamId: this.oid(teamId),
+          deleteTime: null,
+          type: { $in: PUBLISHED_MODEL_APP_TYPES },
+          publishedVersionId: this.oid(publishedVersionId)
+        },
+        MODEL_ISSUE_SCAN_PROJECTION,
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean();
     return this.parseNullable(doc, AppModelIssueScanReadSchema);
   }
 
@@ -2012,10 +2018,10 @@ export class MongoAppRepository
         teamId: this.oid(teamId),
         deleteTime: null,
         publishedVersionId: this.oid(publishedVersionId),
-        ...(matchUpdateTime && {
-          // Mongo 的等值 null 同时匹配缺失，CAS 必须区分旧记录上的这两种状态。
-          updateTime: updateTime === undefined ? { $exists: false } : updateTime === null ? { $type: 10 } : updateTime
-        })
+        ...(matchUpdateTime &&
+          (updateTime === undefined
+            ? { updateTime: { $exists: false } }
+            : { $expr: { $eq: ['$updateTime', { $literal: updateTime }] } }))
       },
       buildModelIssueUpdatePipeline(patch),
       this.txOpts(tx)
@@ -2384,7 +2390,11 @@ export class MongoAppRepository
     const update = parsed.clearScheduledTrigger
       ? {
           ...modelUpdate,
-          $unset: { ...modelUpdate.$unset, scheduledTriggerConfig: '', scheduledTriggerNextTime: '' }
+          $unset: {
+            ...modelUpdate.$unset,
+            scheduledTriggerConfig: '',
+            scheduledTriggerNextTime: ''
+          }
         }
       : modelUpdate;
 

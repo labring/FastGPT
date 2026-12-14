@@ -8,10 +8,11 @@ import { ModelDefaultIdsSchema } from '@fastgpt/global/core/ai/model/default';
 import {
   datasetModelSlotValues,
   deletedEmbeddingModelId,
+  type AppModelIssue,
   type DatasetModelSlot
 } from '@fastgpt/global/core/ai/model/issue';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
-import type { AppMongoSchemaType, AppResourcesType } from '@fastgpt/global/core/app/type';
+import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum, datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetMongoSchemaType } from '@fastgpt/global/core/dataset/type';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
@@ -25,7 +26,6 @@ import {
 } from '@fastgpt/service/core/ai/model/issue';
 import { createSystemToolResourceKeyCache } from '@fastgpt/service/core/app/resource/service';
 import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { isEqual } from 'lodash-es';
 import { modelMigrationError as errorMessage } from './errors';
@@ -51,6 +51,7 @@ const appFilter = {
   publishedVersionId: { $exists: true, $ne: null }
 };
 // 升级任务读取迁移前的原始字段，保留资源快照缺省、旧字段与损坏数据供回填判断。
+const apps = () => connectionMongo.connection.collection<AppMongoRow>('apps');
 const appVersions = () => connectionMongo.connection.collection<VersionMongoRow>('app_versions');
 const aiModels = () => connectionMongo.connection.collection<CatalogMongoRow>('ai_models');
 const datasets = () => connectionMongo.connection.collection<DatasetMongoRow>('datasets');
@@ -64,7 +65,7 @@ const aiModelCatalog = () =>
 const collections = {
   appVersions: { collection: appVersions, filter: {} },
   datasets: { collection: datasets, filter: datasetFilter },
-  appIssues: { collection: () => MongoApp.collection, filter: appFilter }
+  appIssues: { collection: apps, filter: appFilter }
 };
 const batchSizes: Record<WriteStage, number> = { appVersions: 200, datasets: 500, appIssues: 500 };
 const maxWriteAttempts = 3;
@@ -87,7 +88,16 @@ type DatasetMongoRow = Omit<DatasetRow, '_id' | 'teamId'> & {
   type: DatasetTypeEnum;
 };
 type VersionRow = OwnedRow & VersionModelSource & { appId: string; appType?: AppTypeEnum };
-type PublishedAppRow = Pick<AppMongoSchemaType, '_id' | 'teamId' | 'modelIssues'> & {
+type AppMongoRow = {
+  _id: Types.ObjectId;
+  teamId: Types.ObjectId;
+  type: AppTypeEnum;
+  deleteTime?: Date | null;
+  publishedVersionId?: Types.ObjectId | string | null;
+  modelIssues?: AppModelIssue[];
+};
+type PublishedAppRow = OwnedRow & {
+  modelIssues?: AppModelIssue[];
   publishedVersionId: string;
   version?: { appId: string; resources?: AppResourcesType };
 };
@@ -482,18 +492,20 @@ const readVersionRows: ReadRows<VersionRow> = async (ids, session) => {
     )
     .toArray();
   const appIds = toUniqueEntityIds(versions.map(({ appId }) => String(appId)));
-  const apps = await MongoApp.find({ _id: { $in: appIds } })
-    .select('_id teamId type')
-    .session(session ?? null)
-    .lean<Pick<AppMongoSchemaType, '_id' | 'teamId' | 'type'>[]>();
-  const appsById = new Map(apps.map((app) => [app._id, app]));
+  const appRows = await apps()
+    .find(
+      { _id: { $in: appIds.map((id) => new Types.ObjectId(id)) } },
+      { projection: { _id: 1, teamId: 1, type: 1 }, session }
+    )
+    .toArray();
+  const appsById = new Map(appRows.map((app) => [String(app._id), app]));
   return versions.map(({ _id, appId, ...version }) => {
     const app = appsById.get(String(appId));
     return {
       ...version,
       _id: String(_id),
       appId: String(appId),
-      teamId: app?.teamId,
+      teamId: app?.teamId ? String(app.teamId) : undefined,
       appType: app?.type
     };
   });
@@ -527,11 +539,21 @@ const readDatasetRows: ReadRows<DatasetRow> = async (ids, session) => {
 };
 
 const readPublishedAppRows: ReadRows<PublishedAppRow> = async (ids, session) => {
-  const apps = await MongoApp.find({ ...appFilter, _id: { $in: ids } })
-    .select('_id teamId publishedVersionId modelIssues')
-    .session(session ?? null)
-    .lean<Omit<PublishedAppRow, 'version'>[]>();
-  const versionIds = toUniqueEntityIds(apps.map(({ publishedVersionId }) => publishedVersionId));
+  const appRows = await apps()
+    .find(
+      { ...appFilter, _id: { $in: ids.map((id) => new Types.ObjectId(id)) } },
+      { projection: { _id: 1, teamId: 1, publishedVersionId: 1, modelIssues: 1 }, session }
+    )
+    .toArray();
+  const published = appRows.map(({ _id, teamId, publishedVersionId, modelIssues }) => ({
+    _id: String(_id),
+    teamId: teamId ? String(teamId) : undefined,
+    publishedVersionId: String(publishedVersionId),
+    modelIssues
+  }));
+  const versionIds = toUniqueEntityIds(
+    published.map(({ publishedVersionId }) => publishedVersionId)
+  );
   const versions = await appVersions()
     .find(
       { _id: { $in: versionIds.map((id) => new Types.ObjectId(id)) } },
@@ -541,7 +563,7 @@ const readPublishedAppRows: ReadRows<PublishedAppRow> = async (ids, session) => 
   const byId = new Map(
     versions.map(({ _id, appId, resources }) => [String(_id), { appId: String(appId), resources }])
   );
-  return apps.map((app) => {
+  return published.map((app) => {
     const version = byId.get(app.publishedVersionId);
     return { ...app, version: version?.appId === app._id ? version : undefined };
   });

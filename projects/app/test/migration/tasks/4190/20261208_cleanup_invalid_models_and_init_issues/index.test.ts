@@ -18,7 +18,7 @@ import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
-import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types, type ClientSession } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   findAIModelDocById,
@@ -26,7 +26,7 @@ import {
   insertAIModelCatalogRawDoc
 } from '@test/utils/aiModelFixture';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById } from '@test/utils/appFixture';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import {
@@ -226,7 +226,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     const writes = [
       vi.spyOn(getAppVersionCollection(), 'bulkWrite'),
       vi.spyOn(getDatasetRawCollection(), 'bulkWrite'),
-      vi.spyOn(MongoApp.collection, 'bulkWrite')
+      vi.spyOn(connectionMongo.connection.collection('apps'), 'bulkWrite')
     ];
     const message = arabicMessages[
       'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.missingDefaultModel'
@@ -279,7 +279,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       nodes: [chatNode(defaults.llm)],
       resources: [{ type: 'model', id: ghost }]
     });
-    await MongoApp.collection.insertOne({
+    await connectionMongo.connection.collection('apps').insertOne({
       _id: appId,
       publishedVersionId,
       teamId,
@@ -346,8 +346,8 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       ]
     });
     expect(await countAppVersionDocs()).toBe(4);
-    expect(await MongoApp.findById(appId).lean()).toMatchObject({
-      publishedVersionId: String(publishedVersionId),
+    expect(await findAppById(appId)).toMatchObject({
+      publishedVersionId,
       modelIssues: [{ modelId: disabled, status: 'disabled' }]
     });
     expect(await findDatasetRawDoc(datasetId)).toMatchObject({
@@ -395,7 +395,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
 
     const writeVersion = vi.spyOn(getAppVersionCollection(), 'bulkWrite');
     const writeDataset = vi.spyOn(getDatasetRawCollection(), 'bulkWrite');
-    const writeApp = vi.spyOn(MongoApp.collection, 'bulkWrite');
+    const writeApp = vi.spyOn(connectionMongo.connection.collection('apps'), 'bulkWrite');
     const replay = createContext();
     await cleanupInvalidModelsAndInitIssues(replay.context);
     expect(writeVersion).not.toHaveBeenCalled();
@@ -669,7 +669,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       nodes: [chatNode(llm)],
       resources: [{ type: 'model', id: llm }]
     });
-    await MongoApp.collection.insertOne({
+    await connectionMongo.connection.collection('apps').insertOne({
       _id: appId,
       teamId,
       publishedVersionId: versionId,
@@ -727,7 +727,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     const disabled = await seedModel(ModelTypeEnum.llm, { isActive: false });
     const appId = new Types.ObjectId();
     const versionId = await addVersion({ appId, isPublish: true, nodes: null });
-    await MongoApp.collection.insertOne({
+    await connectionMongo.connection.collection('apps').insertOne({
       _id: appId,
       teamId: new Types.ObjectId(),
       tmbId: new Types.ObjectId(),
@@ -759,7 +759,7 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       }
     );
     // 模拟重试已提交版本修复，但尚未写回应用标记时中断。
-    vi.spyOn(MongoApp.collection, 'bulkWrite').mockRejectedValueOnce(
+    vi.spyOn(connectionMongo.connection.collection('apps'), 'bulkWrite').mockRejectedValueOnce(
       new Error('app issue write interrupted')
     );
     await expect(cleanupInvalidModelsAndInitIssues(context)).rejects.toThrow(
@@ -774,7 +774,9 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(failures()).toEqual([expectedFailure]);
 
     await cleanupInvalidModelsAndInitIssues(context);
-    expect(await MongoApp.collection.findOne({ _id: appId })).toMatchObject({
+    expect(
+      await connectionMongo.connection.collection('apps').findOne({ _id: appId })
+    ).toMatchObject({
       modelIssues: [{ modelId: disabled, status: 'disabled' }]
     });
     expect(failures()).toEqual([]);
