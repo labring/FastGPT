@@ -23,6 +23,8 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyModalV2 from '@fastgpt/web/components/v2/common/MyModal';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
+import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { ToastHandledError } from '@fastgpt/global/common/error/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -193,9 +195,9 @@ const MigrationCard = ({
     migration: SystemMigrationListItem,
     progress: SystemMigrationProgressListItem
   ) => void;
-  onRetry: (migrationId: string) => void;
+  onRetry: () => void;
   retrying: boolean;
-  onStart: (migrationId: string) => void;
+  onStart: () => void;
   starting: boolean;
 }) => {
   const { t } = useSafeTranslation();
@@ -274,7 +276,7 @@ const MigrationCard = ({
             size={'sm'}
             variant={'primary'}
             isLoading={starting}
-            onClick={() => onStart(migration.id)}
+            onClick={onStart}
           >
             {t('system_migration:start_migration')}
           </Button>
@@ -285,7 +287,7 @@ const MigrationCard = ({
             size={'sm'}
             variant={'primary'}
             isLoading={retrying}
-            onClick={() => onRetry(migration.id)}
+            onClick={onRetry}
           >
             {t('system_migration:retry_migration')}
           </Button>
@@ -519,6 +521,21 @@ const SystemMigrationsPage = () => {
       onSuccess: () => void refetch()
     }
   );
+  const { openConfirm, ConfirmModal } = useConfirm({ type: 'delete' });
+  // 文件补删不可自动回滚，首次启动和从断点重试都要提醒管理员确认存储归属及备份。
+  const runMigration = (migration: SystemMigrationListItem, action: 'start' | 'retry') => {
+    const run = () =>
+      action === 'start' ? startMigration(migration.id) : retryMigration(migration.id);
+    if (migration.id !== DATASET_STORAGE_MIGRATION_ID) return void run();
+    openConfirm({
+      customContent: t(migration.descriptionKey),
+      confirmText:
+        action === 'start'
+          ? t('system_migration:start_migration')
+          : t('system_migration:retry_migration'),
+      onConfirm: run
+    })();
+  };
   const [failedRecordsTarget, setFailedRecordsTarget] = useState<{
     migration: SystemMigrationListItem;
     progress: SystemMigrationProgressListItem;
@@ -669,9 +686,9 @@ const SystemMigrationsPage = () => {
                     onViewFailedRecords={(migration, progress) =>
                       setFailedRecordsTarget({ migration, progress })
                     }
-                    onRetry={(migrationId) => void retryMigration(migrationId)}
+                    onRetry={() => runMigration(migration, 'retry')}
                     retrying={isRetrying}
-                    onStart={(migrationId) => void startMigration(migrationId)}
+                    onStart={() => runMigration(migration, 'start')}
                     starting={isStarting}
                   />
                 ))
@@ -708,6 +725,7 @@ const SystemMigrationsPage = () => {
           )}
         </Box>
       </Flex>
+      <ConfirmModal />
       {failedRecordsTarget && (
         <FailedRecordsModal
           migration={failedRecordsTarget.migration}

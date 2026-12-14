@@ -27,7 +27,7 @@ import type { VectorCollectionScope } from '../../../common/vectorDB/type';
 const logger = getLogger(LogCategories.INFRA.VECTOR);
 
 /** 任务只能交给创建时的物理存储，地址指纹不落明文。 */
-const getStoreKey = () => {
+export const getStoreKey = () => {
   const type = getVectorType();
   const address = (() => {
     switch (type) {

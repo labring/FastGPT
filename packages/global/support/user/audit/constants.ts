@@ -21,6 +21,8 @@ export enum AdminAuditEventEnum {
   ADMIN_ADD_PLAN = 'ADMIN_ADD_PLAN',
   ADMIN_UPDATE_PLAN = 'ADMIN_UPDATE_PLAN',
   ADMIN_FINISH_INVOICE = 'ADMIN_FINISH_INVOICE',
+  ADMIN_START_SYSTEM_MIGRATION = 'ADMIN_START_SYSTEM_MIGRATION',
+  ADMIN_RETRY_SYSTEM_MIGRATION = 'ADMIN_RETRY_SYSTEM_MIGRATION',
   ADMIN_UPDATE_SYSTEM_CONFIG = 'ADMIN_UPDATE_SYSTEM_CONFIG',
   ADMIN_CREATE_APP_TEMPLATE = 'ADMIN_CREATE_APP_TEMPLATE',
   ADMIN_UPDATE_APP_TEMPLATE = 'ADMIN_UPDATE_APP_TEMPLATE',
@@ -628,6 +630,8 @@ export type AdminAuditEventParamsType = {
     companyName?: string;
     amount?: number | string;
   };
+  [AdminAuditEventEnum.ADMIN_START_SYSTEM_MIGRATION]: { migrationId: string };
+  [AdminAuditEventEnum.ADMIN_RETRY_SYSTEM_MIGRATION]: { migrationId: string };
   [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]: {
     name?: string;
     domains?: string[];

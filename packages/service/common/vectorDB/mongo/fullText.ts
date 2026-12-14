@@ -5,7 +5,11 @@ import {
   SQL_FULL_TEXT_SCHEMA_VERSION
 } from '@fastgpt/global/core/dataset/fullText/constants';
 import { prepareSqlFullTextSearch } from '../fullText/analyzer';
-import type { FullTextRecallHit, NativeFullTextAdapter } from '../fullText/type';
+import type {
+  FullTextRecallHit,
+  NativeFullTextAdapter,
+  SqlFullTextVectorOwner
+} from '../fullText/type';
 import { SqlFullTextDataError } from '../fullText/utils';
 import { connectEmbeddingMongo } from './controller';
 import {
@@ -22,6 +26,27 @@ export const assertMongoFullTextVectorId = (id: string) => {
     throw new SqlFullTextDataError('MongoDB full-text vector ID must be a non-empty string');
   }
 };
+
+/** 全文校验与存量对账共用主库读取和严格字符串匹配。 */
+export async function findMongoVectorOwners(
+  ids: string[],
+  model = MongoDatasetDataEmbedding
+): Promise<Map<string, SqlFullTextVectorOwner>> {
+  ids.forEach(assertMongoFullTextVectorId);
+  if (!ids.length) return new Map();
+  const existing = await model
+    .find({ _id: { $in: ids } })
+    .collation({ locale: 'simple' })
+    .select('_id teamId datasetId collectionId')
+    .read('primary')
+    .lean();
+  return new Map(
+    existing.map(({ _id, teamId, datasetId, collectionId }) => [
+      _id,
+      { teamId, datasetId, collectionId }
+    ])
+  );
+}
 
 /** Mongo 原生全文与向量同行，业务库旧全文集合不参与切读后的查询。 */
 export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
@@ -97,21 +122,7 @@ export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
     }
     return invalid;
   },
-  async findVectorOwners(ids) {
-    ids.forEach(assertMongoFullTextVectorId);
-    if (!ids.length) return new Map();
-    const existing = await MongoDatasetDataEmbedding.find({ _id: { $in: ids } })
-      .collation({ locale: 'simple' })
-      .select('_id teamId datasetId collectionId')
-      .read('primary')
-      .lean();
-    return new Map(
-      existing.map(({ _id, teamId, datasetId, collectionId }) => [
-        _id,
-        { teamId, datasetId, collectionId }
-      ])
-    );
-  },
+  findVectorOwners: findMongoVectorOwners,
   async search(input) {
     const prepared = await prepareSqlFullTextSearch(input);
     if (!prepared) return [];

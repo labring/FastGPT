@@ -37,6 +37,12 @@ export const adminAuditLogMap = {
   [AdminAuditEventEnum.ADMIN_FINISH_INVOICE]: {
     typeLabel: i18nT('account_team:admin_finish_invoice')
   },
+  [AdminAuditEventEnum.ADMIN_START_SYSTEM_MIGRATION]: {
+    typeLabel: i18nT('account_team:admin_start_system_migration')
+  },
+  [AdminAuditEventEnum.ADMIN_RETRY_SYSTEM_MIGRATION]: {
+    typeLabel: i18nT('account_team:admin_retry_system_migration')
+  },
   [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]: {
     typeLabel: i18nT('account_team:admin_update_system_config')
   },

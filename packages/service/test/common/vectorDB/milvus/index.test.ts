@@ -356,6 +356,30 @@ describe('MilvusCtrl', () => {
     expect(mockSearch).toHaveBeenCalledOnce();
   });
 
+  it('keeps exact primary keys and checks the complete time-bounded ownership page', async () => {
+    const ctrl = new MilvusCtrl();
+    const row = { id: '9007199254740993', teamId: 't', datasetId: 'd', collectionId: 'c' };
+    const response = { status: { error_code: 'Success' }, data: [row] };
+    mockQuery
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce({ status: response.status, data: [{ 'count(*)': '1' }] });
+    expect(await ctrl.listVectorRows({ ids: [row.id] })).toEqual([row]);
+    expect(await ctrl.listVectorRows({ before: new Date(100), after: '9', limit: 2 })).toEqual([
+      row
+    ]);
+    expect(mockQuery.mock.calls[2][0].filter).toBe(
+      'createTime <= 100 and id > 9 and id <= 9007199254740993'
+    );
+    mockQuery.mockResolvedValueOnce({
+      status: response.status,
+      data: [{ ...row, id: Number(row.id) }]
+    });
+    await expect(ctrl.listVectorRows({ ids: [row.id] })).rejects.toThrow(
+      'Unsafe Milvus primary key'
+    );
+  });
+
   it('reconciles only a scoped primary key page and rejects ambiguous responses', async () => {
     mockQuery.mockResolvedValueOnce({ status: { error_code: 'Success' }, data: [{ id: '10' }] });
     const ctrl = new MilvusCtrl();

@@ -570,6 +570,9 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
+    case AdminAuditEventEnum.ADMIN_START_SYSTEM_MIGRATION:
+    case AdminAuditEventEnum.ADMIN_RETRY_SYSTEM_MIGRATION:
+      return asNonEmptyString(data.migrationId) ?? '-';
     case AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG: {
       const rawDomains = Array.isArray(data.domains)
         ? data.domains

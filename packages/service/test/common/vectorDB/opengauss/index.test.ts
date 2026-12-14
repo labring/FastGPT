@@ -186,3 +186,38 @@ describe('OpenGaussVectorCtrl native text writes', () => {
     expect(txClient.release).toHaveBeenCalledOnce();
   });
 });
+
+it('binds reconciliation IDs and the keyset cursor without narrowing bigints', async () => {
+  const ctrl = new OpenGaussVectorCtrl();
+  const id = '9007199254740993';
+  const before = new Date();
+  vi.mocked(OgClient.query)
+    .mockReset()
+    .mockResolvedValueOnce({
+      rows: [{ id, teamId: 't', datasetId: 'd', collectionId: 'c' }],
+      rowCount: 1,
+      command: 'SELECT',
+      oid: 0,
+      fields: []
+    });
+  const nextId = '9007199254740994';
+  vi.mocked(OgClient.query).mockResolvedValueOnce({
+    rows: [{ vector_id: nextId, team_id: 't', dataset_id: 'd', collection_id: 'c' }],
+    rowCount: 1,
+    command: 'SELECT',
+    oid: 0,
+    fields: []
+  });
+  expect(await ctrl.listVectorRows({ ids: [id] })).toEqual([
+    { id, teamId: 't', datasetId: 'd', collectionId: 'c' }
+  ]);
+  expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ANY($1::bigint[])'), [[id]]);
+  expect(await ctrl.listVectorRows({ after: id, before, limit: 4 })).toEqual([
+    { id: nextId, teamId: 't', datasetId: 'd', collectionId: 'c' }
+  ]);
+  expect(OgClient.query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY id LIMIT $3'), [
+    id,
+    before,
+    4
+  ]);
+});

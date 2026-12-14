@@ -3,7 +3,7 @@ import type { DatasetDataEmbedding } from '@fastgpt/global/core/dataset/data/emb
 import type { VectorControllerType } from '../type';
 import { MongoDatasetDataEmbedding } from './schema';
 import { initEmbeddingMongo, MongoEmbeddingSearchIndexName } from './controller';
-import { mongoFullTextAdapter } from './fullText';
+import { findMongoVectorOwners, mongoFullTextAdapter } from './fullText';
 import { assertMongoEmbeddingVector, toMongoFullTextTokens } from './utils';
 
 // 以完整预过滤命中的向量规模选择查询方式；阈值是初始策略，不依据返回条数建删索引。
@@ -145,6 +145,28 @@ export class MongoVectorCtrl implements VectorControllerType {
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
     results: await mongoFullTextAdapter.search(props)
   });
+
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    await this.init();
+    if ('ids' in query) {
+      const owners = await findMongoVectorOwners(query.ids, this.model);
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const rows = await this.model
+      .find({ _id: { $gt: query.after ?? '' }, createTime: { $lte: query.before } })
+      .collation({ locale: 'simple' })
+      .select('_id teamId datasetId collectionId')
+      .sort({ _id: 1 })
+      .limit(query.limit)
+      .read('primary')
+      .lean();
+    return rows.map(({ _id, teamId, datasetId, collectionId }) => ({
+      id: _id,
+      teamId,
+      datasetId,
+      collectionId
+    }));
+  };
 
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,

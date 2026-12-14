@@ -19,6 +19,29 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
       .mockResolvedValue({ insertIds: ['9007199254740993', '9007199254740998'] });
   });
 
+  it('binds exact bigint IDs for reconciliation lookups and time-bounded pages', async () => {
+    const ctrl = new ObVectorCtrl({ type });
+    const id = '9007199254740993';
+    const before = new Date();
+    query.mockResolvedValueOnce([[{ id, teamId: 't', datasetId: 'd', collectionId: 'c' }]]);
+    const nextId = '9007199254740994';
+    query.mockResolvedValueOnce([
+      [{ vector_id: nextId, team_id: 't', dataset_id: 'd', collection_id: 'c' }]
+    ]);
+    expect(await ctrl.listVectorRows({ ids: [id] })).toEqual([
+      { id, teamId: 't', datasetId: 'd', collectionId: 'c' }
+    ]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('CAST(? AS SIGNED)'), [id]);
+    expect(await ctrl.listVectorRows({ after: id, before, limit: 4 })).toEqual([
+      { id: nextId, teamId: 't', datasetId: 'd', collectionId: 'c' }
+    ]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY id LIMIT ?'), [
+      id,
+      before.getTime(),
+      4
+    ]);
+  });
+
   it('creates the vector and native full-text column without building FULLTEXT inline', async () => {
     query.mockResolvedValue([[]]);
     expect(await new ObVectorCtrl({ type }).init()).toBe(true);

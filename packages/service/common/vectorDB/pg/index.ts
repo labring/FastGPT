@@ -7,6 +7,7 @@ import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
 import {
+  findPgVectorOwners,
   ensurePgFullTextColumnSql,
   insertPgVectorFullTextRows,
   searchPgFullText
@@ -172,6 +173,29 @@ export class PgVectorCtrl implements VectorControllerType {
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
     results: await searchPgFullText(props)
   });
+
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) {
+      const owners = await findPgVectorOwners(query.ids);
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const { rows } = await PgClient.query<{
+      vector_id: string;
+      team_id: string;
+      dataset_id: string;
+      collection_id: string;
+    }>(
+      `SELECT id::text AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE id > $1::bigint AND createtime <= $2::timestamptz ORDER BY id LIMIT $3`,
+      [query.after ?? '0', query.before, query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
+    }));
+  };
 
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,

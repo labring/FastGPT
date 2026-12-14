@@ -6,7 +6,11 @@ import { OgClient, connectOg } from './controller';
 import type { VectorControllerType } from '../type';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
-import { insertOpenGaussVectorFullTextRows, searchOpenGaussFullText } from './fullText';
+import {
+  findOpenGaussVectorOwners,
+  insertOpenGaussVectorFullTextRows,
+  searchOpenGaussFullText
+} from './fullText';
 import { buildOpenGaussVectorRecallQuery } from './recall';
 
 const logger = getLogger(LogCategories.INFRA.VECTOR);
@@ -137,6 +141,29 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
     results: await searchOpenGaussFullText(props)
   });
+
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) {
+      const owners = await findOpenGaussVectorOwners(query.ids);
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const { rows } = await OgClient.query<{
+      vector_id: string;
+      team_id: string;
+      dataset_id: string;
+      collection_id: string;
+    }>(
+      `SELECT id::text AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE id > $1::bigint AND createtime <= $2::timestamptz ORDER BY id LIMIT $3`,
+      [query.after ?? '0', query.before, query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
+    }));
+  };
 
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,

@@ -224,6 +224,33 @@ export class ObVectorCtrl implements VectorControllerType {
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
     results: await getOceanBaseFullTextAdapter(this.controllerType).search(props)
   });
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) {
+      const owners = await getOceanBaseFullTextAdapter(this.controllerType).findVectorOwners(
+        query.ids
+      );
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const [rows] = await this.obClient.query<
+      (RowDataPacket & {
+        vector_id: string;
+        team_id: string;
+        dataset_id: string;
+        collection_id: string;
+      })[]
+    >(
+      `SELECT CAST(id AS CHAR) AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE id > CAST(? AS SIGNED) AND createtime <= FROM_UNIXTIME(? / 1000) ORDER BY id LIMIT ?`,
+      [query.after ?? '0', query.before.getTime(), query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
+    }));
+  };
+
   listVectorIds: VectorControllerType['listVectorIds'] = async ({
     teamId,
     datasetId,
