@@ -292,6 +292,21 @@ describe('file reconciliation', () => {
     expect(storage.deleteObjectsByPrefix).not.toHaveBeenCalled();
   });
 
+  it('checks dataset references twice per page for 500 eligible files', async () => {
+    const live = prefix + '/live.pdf';
+    const stale = Array.from({ length: 500 }, (_, i) => prefix + '/file/orphan' + i + '.pdf');
+    await db('dataset_collections').insertOne({ ...scope, fileId: live });
+    put([live, ...stale]);
+    const find = vi.spyOn(db('dataset_datas'), 'find');
+    try {
+      expect(await inspect()).toMatchObject({ files: 501, candidates: 500, deletedFiles: 500 });
+      expect(find).toHaveBeenCalledTimes(2);
+      expect([...storage.__objects.keys()]).toEqual([live]);
+    } finally {
+      find.mockRestore();
+    }
+  });
+
   it('rechecks references and TTLs on the primary after scanning and before deletion', async () => {
     const [live, claimed, uploading] = [image(), image(), image()];
     put([live, claimed, uploading]);

@@ -14,7 +14,6 @@ import {
   getChunkImageReferences,
   parseChunkImageKey
 } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
-import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 
 type InspectionContext = Pick<SystemMigrationContext, 'signal' | 'assertActive' | 'reportProgress'>;
@@ -381,29 +380,27 @@ export async function reconcileFiles(context: InspectionContext, before: number)
       return matched;
     };
 
-    const remove = async (items: Candidate[]) => {
-      for (let start = 0; start < items.length; start += systemMigrationBatchSize) {
-        await context.assertActive();
-        const batch = items.slice(start, start + systemMigrationBatchSize);
-        const expected = new Map(batch.map(({ key, kind }) => [key, kind]));
-        // 不沿用跨页缓存，重查主库和上传、删除登记。归属状态有变化时保留。
-        const current = await check([...expected.keys()], emptyCache());
-        const pendingFree = await excludePending(bucketName, current.candidates);
-        const keys = pendingFree
-          .filter(({ key, kind }) => expected.get(key) === kind)
-          .map(({ key }) => key);
-        if (!keys.length) continue;
+    // 每页最多 1000 个对象。整页重新读取主库和进行中的任务，随即按完整键批删。
+    // SDK 按存储后端的删除上限拆批，避免每 100 个文件重复扫描同一知识库。
+    const removePage = async (items: Candidate[]) => {
+      await context.assertActive();
+      const expected = new Map(items.map(({ key, kind }) => [key, kind]));
+      const current = await check([...expected.keys()], emptyCache());
+      const pendingFree = await excludePending(bucketName, current.candidates);
+      const keys = pendingFree
+        .filter(({ key, kind }) => expected.get(key) === kind)
+        .map(({ key }) => key);
+      if (!keys.length) return;
 
-        await context.assertActive();
-        context.signal.throwIfAborted();
-        const result = await bucket.client.deleteObjectsByMultiKeys({ keys });
-        if (!Array.isArray(result.keys)) throw new Error('Missing object deletion result');
-        const failed = new Set(result.keys);
-        const deleted = keys.filter((key) => !failed.has(key));
-        await s3DownloadAliasService.deleteByObjects({ bucketName, objectKeys: deleted });
-        if (failed.size) throw new Error('Incomplete object deletion');
-        stats.deletedFiles += deleted.length;
-      }
+      await context.assertActive();
+      context.signal.throwIfAborted();
+      const result = await bucket.client.deleteObjectsByMultiKeys({ keys });
+      if (!Array.isArray(result.keys)) throw new Error('Missing object deletion result');
+      const failed = new Set(result.keys);
+      const deleted = keys.filter((key) => !failed.has(key));
+      await s3DownloadAliasService.deleteByObjects({ bucketName, objectKeys: deleted });
+      if (failed.size) throw new Error('Incomplete object deletion');
+      stats.deletedFiles += deleted.length;
     };
 
     await bucket.client.listObjects({
@@ -417,7 +414,7 @@ export async function reconcileFiles(context: InspectionContext, before: number)
           const time = modifiedAt?.get(candidate.key);
           return time !== undefined && time > 0 && time < cutoff && isManagedFile(candidate);
         });
-        if (eligible.length && (await verifyScope())) await remove(eligible);
+        if (eligible.length && (await verifyScope())) await removePage(eligible);
         for (const candidate of candidates) {
           stats.candidates++;
           stats[candidate.kind]++;
