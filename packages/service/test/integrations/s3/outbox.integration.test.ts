@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
@@ -226,6 +227,12 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
     const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
     const model = connectionMongo.models.s3_ttls;
+    // 真实清理后模拟临时目录被占用，回滚和成功提交都应保留原结果。
+    const rm = fs.rm;
+    const cleanup = vi.spyOn(fs, 'rm').mockImplementation(async (path, options) => {
+      await rm(path, options);
+      if (String(path).includes('fastgpt-chat-delete-')) throw new Error('EBUSY');
+    });
     const firstInsert = model.insertMany.bind(model);
     const insert = vi
       .spyOn(model, 'insertMany')
@@ -239,7 +246,8 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(enqueue).not.toHaveBeenCalled();
     expect(await s3TtlCollection().countDocuments()).toBe(1);
     expect(await s3TtlCollection().countDocuments({ prefixKey: original.prefixKey })).toBe(1);
-    await dispatchS3TtlRecord(original, async () => new Set());
+    await expect(dispatchS3TtlRecord(original, async () => new Set())).resolves.toBe('converted');
+    expect(cleanup).toHaveBeenCalledTimes(2);
     expect(enqueue.mock.calls.map(([job]) => job.keys?.length)).toEqual([500, 500, 1]);
     expect(new Set(enqueue.mock.calls.map(([job]) => job.ttlId)).size).toBe(3);
     expect(await s3TtlCollection().countDocuments({ prefixKey: original.prefixKey })).toBe(0);

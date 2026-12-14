@@ -58,7 +58,7 @@ async function filterUnreferencedKeys(
 export async function dispatchS3TtlRecord(
   file: S3TtlDomainDTO,
   getSiteAvatarKeys: () => Promise<Set<string> | undefined>
-): Promise<'queued' | 'cleaned' | 'skipped' | 'deferred'> {
+): Promise<'queued' | 'converted' | 'cleaned' | 'skipped' | 'deferred'> {
   const bucketName = file.bucketName;
   const bucket = global.s3BucketMap?.[bucketName];
   const hasMultipartMarker = file.multipart !== undefined;
@@ -160,7 +160,8 @@ export async function dispatchS3TtlRecord(
           )
       );
       if (converted === undefined) await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-      return converted ? 'queued' : 'skipped';
+      // 这里只确认登记已转换，提交后即时投递失败的分片仍会由 Cron 补投。
+      return converted ? 'converted' : 'skipped';
     } else {
       await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
     }

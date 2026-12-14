@@ -17,7 +17,7 @@ const { S3BaseBucket } = await vi.importActual<
 const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
-const { flushS3TtlRecords } = await vi.importActual<
+const { dispatchS3TtlRecord } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
 >('@fastgpt/service/common/s3/lifecycle/dispatcher');
 
@@ -176,7 +176,7 @@ describe('S3 TTL cleanup', () => {
     expect(await findTtlById(prefixRecord._id)).toBeNull();
   });
 
-  it('flushes only the provided outbox records without scanning other expired rows, retaining failed records for cron', async () => {
+  it('converts only the provided legacy prefix and retains its shard when enqueue fails', async () => {
     const storage = createVitestStorageMock({ vi, bucketName });
     const bucket = new S3BaseBucket(storage, undefined);
     global.s3BucketMap = { [bucketName]: bucket };
@@ -204,7 +204,9 @@ describe('S3 TTL cleanup', () => {
     const addDeleteJob = vi
       .spyOn(s3FileDeleteMQService, 'addJob')
       .mockRejectedValueOnce(new Error('redis down'));
-    await flushS3TtlRecords([targetPrefix]);
+    await expect(dispatchS3TtlRecord(targetPrefix, async () => new Set())).resolves.toBe(
+      'converted'
+    );
     expect(addDeleteJob).toHaveBeenCalledExactlyOnceWith({
       bucketName,
       ttlId: expect.any(String),

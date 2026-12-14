@@ -14,6 +14,7 @@ export async function clearExpiredMinioFiles() {
   try {
     let totalFound = 0;
     let queued = 0;
+    let converted = 0;
     let cleaned = 0;
     let fail = 0;
     let cursor: S3TtlExpiredCursor | undefined;
@@ -43,6 +44,7 @@ export async function clearExpiredMinioFiles() {
         try {
           const outcome = await dispatchS3TtlRecord(file, getSiteAvatarKeys);
           if (outcome === 'queued') queued++;
+          if (outcome === 'converted') converted++;
           if (outcome === 'cleaned') cleaned++;
         } catch (error) {
           fail++;
@@ -68,7 +70,7 @@ export async function clearExpiredMinioFiles() {
       return;
     }
 
-    logger.info('S3 TTL scan completed', { totalFound, queued, cleaned, fail });
+    logger.info('S3 TTL scan completed', { totalFound, queued, converted, cleaned, fail });
   } catch (error) {
     logger.error('S3 TTL cleanup failed', {
       error
