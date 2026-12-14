@@ -54,15 +54,13 @@ export const clearMemberModelsCache = async ({
 
 /** 删除全部成员的模型使用权缓存，仅用于批量迁移权限数据。 */
 export const clearAllMemberModelsCache = async ({
-  session,
   tx
 }: {
-  session?: ClientSession;
   tx?: DbSession;
 } = {}): Promise<{ deletedCount: number }> => {
   const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
     prefix: getMemberModelsCachePrefix(),
-    tx: resolveCacheTx({ session, tx })
+    tx
   });
   return { deletedCount };
 };

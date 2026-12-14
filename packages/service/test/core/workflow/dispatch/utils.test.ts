@@ -2,6 +2,7 @@ import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 import {
@@ -55,15 +56,25 @@ vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authAppByTmbId: (...args: any[]) => mockAuthAppByTmbId(...args)
 }));
 
-const mockMongoAppFindOne = vi.fn();
-const mockMongoAppFind = vi.fn(() => ({ lean: vi.fn().mockResolvedValue([]) }));
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  AppCollectionName: 'apps',
-  MongoApp: {
-    findOne: (...args: any[]) => mockMongoAppFindOne(...args),
-    find: (...args: any[]) => mockMongoAppFind(...args)
-  }
-}));
+const mockAppLookupOne = vi.fn();
+const mockAppLookupMany = vi.fn((_query?: unknown) => ({ lean: vi.fn().mockResolvedValue([]) }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: {
+      findActiveById: (async ({ id }) => {
+        const query = mockAppLookupOne({ _id: id });
+        return query?.lean ? ((await query.lean()) ?? null) : null;
+      }) as AppRepository['findActiveById']
+    }
+  });
+});
 
 const mockGetMCPChildren = vi.fn();
 vi.mock('@fastgpt/service/core/app/mcp', () => ({
@@ -1031,17 +1042,17 @@ describe('formatHttpError', () => {
 describe('rewriteRuntimeWorkFlow', () => {
   beforeEach(() => {
     mockAuthAppByTmbId.mockReset();
-    mockMongoAppFindOne.mockReset();
-    mockMongoAppFind.mockReset();
-    mockMongoAppFind.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
+    mockAppLookupOne.mockReset();
+    mockAppLookupMany.mockReset();
+    mockAppLookupMany.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
     mockAuthAppByTmbId.mockImplementation(async ({ appId }: { appId: string }) => {
-      const findOneQuery = mockMongoAppFindOne({ _id: appId });
+      const findOneQuery = mockAppLookupOne({ _id: appId });
       if (findOneQuery) {
         const app = await findOneQuery.lean();
         if (app) return { app };
       }
 
-      const findQuery = mockMongoAppFind({ _id: { $in: [appId] } });
+      const findQuery = mockAppLookupMany({ _id: { $in: [appId] } });
       const [app] = await findQuery.lean();
       if (app) return { app };
       throw new Error('app not found');
@@ -1103,7 +1114,7 @@ describe('rewriteRuntimeWorkFlow', () => {
           [source === 'mcp' ? 'mcpTool' : 'httpTool']: { toolId: `${source}-toolset-1/memberTool` }
         }
       });
-      mockMongoAppFindOne.mockReturnValue({
+      mockAppLookupOne.mockReturnValue({
         lean: vi.fn().mockResolvedValue({
           _id: 'toolset-1',
           modules: [
@@ -1205,7 +1216,7 @@ describe('rewriteRuntimeWorkFlow', () => {
       makeEdge('parent', 'ts2', { sourceHandle: 'out', targetHandle: 'selectedTools' })
     ];
 
-    mockMongoAppFindOne.mockReturnValue({
+    mockAppLookupOne.mockReturnValue({
       lean: vi.fn().mockResolvedValue({
         _id: 'mcp-app-1',
         name: 'TestApp',
@@ -1263,7 +1274,7 @@ describe('rewriteRuntimeWorkFlow', () => {
       type: 'object',
       properties: { city: { type: 'string', isToolParam: false } }
     };
-    mockMongoAppFindOne.mockReturnValue({
+    mockAppLookupOne.mockReturnValue({
       lean: vi.fn().mockResolvedValue({
         _id: 'mcp-app-1',
         name: 'TestApp',
@@ -1319,7 +1330,7 @@ describe('rewriteRuntimeWorkFlow', () => {
     const nodes = [toolSetNode];
     const edges: RuntimeEdgeItemType[] = [];
 
-    mockMongoAppFindOne.mockReturnValue({
+    mockAppLookupOne.mockReturnValue({
       lean: vi.fn().mockResolvedValue(null)
     });
 
@@ -1345,7 +1356,7 @@ describe('rewriteRuntimeWorkFlow', () => {
         makeEdge('parent', 'ts4', { sourceHandle: 'out', targetHandle: 'selectedTools' })
       ];
 
-      mockMongoAppFindOne.mockReturnValue({
+      mockAppLookupOne.mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'http-plugin-1', name: 'HTTPApp' })
       });
       mockGetHTTPToolList.mockResolvedValue([
@@ -1419,7 +1430,7 @@ describe('rewriteRuntimeWorkFlow', () => {
     const nodes = [mcpToolSetNode, httpToolSetNode];
     const edges: RuntimeEdgeItemType[] = [];
 
-    mockMongoAppFindOne.mockImplementation(({ _id }: { _id: string }) => ({
+    mockAppLookupOne.mockImplementation(({ _id }: { _id: string }) => ({
       lean: vi.fn().mockResolvedValue(
         _id === 'mcp-app-1'
           ? {
@@ -1453,10 +1464,10 @@ describe('rewriteRuntimeWorkFlow', () => {
     );
   });
 
-  // Helper: route MongoApp.find responses by the toolsetId it queries, since
-  // parseMcpTool and parseHttpTool may both hit MongoApp.find in parallel.
+  // Helper: route toolset responses by the toolsetId queried by the auth mock, since
+  // parseMcpTool and parseHttpTool may resolve toolsets in parallel.
   const setupFindByIdMap = (idToDoc: Record<string, any>) => {
-    mockMongoAppFind.mockImplementation((query: any) => {
+    mockAppLookupMany.mockImplementation((query: any) => {
       const ids: string[] = query?._id?.$in ?? [];
       const docs = ids.map((id) => idToDoc[id]).filter(Boolean);
       return { lean: vi.fn().mockResolvedValue(docs) };

@@ -8,7 +8,7 @@ import {
   findSandboxInstanceBySandboxId,
   getSandboxInstanceCollection
 } from '@test/utils/sandboxInstanceFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc } from '@test/utils/appFixture';
 
 /** 集成测试单用例 App Sandbox 清理：先解除进行中的 `operation.retryAfter` 冷却，再清理远端容器/卷、Mongo 记录、S3 归档与测试 App。 */
 export const cleanupAppSandbox = async (
@@ -38,5 +38,5 @@ export const cleanupAppSandbox = async (
       prefix: `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(query.sandboxId)}/`
     })
     .catch(() => undefined);
-  await MongoApp.deleteOne({ _id: query.sourceId }).catch(() => undefined);
+  await deleteOneAppDoc({ _id: query.sourceId }).catch(() => undefined);
 };

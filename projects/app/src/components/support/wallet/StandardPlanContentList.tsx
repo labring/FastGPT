@@ -1,7 +1,9 @@
 import ShareBrandFeature from './ShareBrandFeature';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import type { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { SubModeEnum, standardSubLevelMap } from '@fastgpt/global/support/wallet/sub/constants';
+import { getStandardPlanConfigLevel } from '@fastgpt/global/support/wallet/sub/utils';
+import type { UnknownEnumValue } from '@fastgpt/global/common/zod/enum';
+import { SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import React, { useMemo } from 'react';
 import { Box, Flex, Grid, Text } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -27,7 +29,7 @@ const StandardPlanContentList = ({
   highlightShareBrand = false,
   showShareBrandTip = highlightShareBrand
 }: {
-  level: `${StandardSubLevelEnum}`;
+  level: `${StandardSubLevelEnum}` | UnknownEnumValue;
   mode: `${SubModeEnum}`;
   standplan?: TeamPlanStandardType;
   shareBrandPlacement?: 'first' | 'last';
@@ -45,7 +47,7 @@ const StandardPlanContentList = ({
 
     // For wecom teams, free plan should use basic plan config
     const effectiveLevel = isWecomTeam && level === 'free' ? 'basic' : level;
-    const plan = subPlans?.standard?.[effectiveLevel];
+    const plan = subPlans?.standard?.[getStandardPlanConfigLevel(effectiveLevel)];
 
     if (!plan) return;
     const uploadLimits = getFileUploadLimits({
@@ -63,8 +65,6 @@ const StandardPlanContentList = ({
 
     return {
       price: plan.price * (formatMode === SubModeEnum.month ? 1 : 10),
-      level: level as `${StandardSubLevelEnum}`,
-      ...standardSubLevelMap[level as `${StandardSubLevelEnum}`],
       annualBonusPoints:
         formatMode === SubModeEnum.month
           ? 0
@@ -122,7 +122,7 @@ const StandardPlanContentList = ({
     <Grid gap={4} fontSize={'sm'} fontWeight={500}>
       {shareBrandPlacement === 'first' && (
         <ShareBrandFeature
-          level={level}
+          level={getStandardPlanConfigLevel(level)}
           highlight={highlightShareBrand}
           showTip={showShareBrandTip}
           canHideShareBrand={canHideShareBrand}
@@ -250,7 +250,7 @@ const StandardPlanContentList = ({
               </Flex>
             }
           >
-            {({ onClose }) => (
+            {() => (
               <Box maxW="300px" p={3}>
                 <Markdown source={subPlans.communitySupportTip} />
               </Box>
@@ -296,7 +296,7 @@ const StandardPlanContentList = ({
       )}
       {shareBrandPlacement === 'last' && (
         <ShareBrandFeature
-          level={level}
+          level={getStandardPlanConfigLevel(level)}
           highlight={highlightShareBrand}
           showTip={showShareBrandTip}
           canHideShareBrand={canHideShareBrand}

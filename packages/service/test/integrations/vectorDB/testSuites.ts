@@ -38,7 +38,7 @@ const cleanupTestVectors = async (
       teamId,
       datasetIds: [datasetId]
     });
-  } catch (error) {
+  } catch {
     // Ignore cleanup errors
   }
 };
@@ -128,24 +128,33 @@ export const createVectorDBTestSuite = (vectorCtrl: VectorControllerType) => {
       await cleanupTestVectors(vectorCtrl, teamId, datasetId);
     });
 
-    test('getVectorDataByTime returns data', async () => {
+    test('lists one collection only', async () => {
       const { teamId, datasetId } = createTestIds();
       const insertIds = await insertTestVectors(vectorCtrl, teamId, datasetId);
-
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      const start = new Date(0);
-      const end = new Date(Date.now() + 600_000);
-
-      const data = await vectorCtrl.getVectorDataByTime(start, end);
-      const matchedIds = data
-        .filter((item) => item.teamId === teamId && item.datasetId === datasetId)
-        .map((item) => item.id);
-
-      expect(matchedIds.length).toBeGreaterThan(0);
-      expect(matchedIds).toEqual(expect.arrayContaining(insertIds));
-
-      await cleanupTestVectors(vectorCtrl, teamId, datasetId);
+      try {
+        const ids = await vectorCtrl.listVectorIds({
+          teamId,
+          datasetId,
+          collectionId: TEST_COLLECTION_IDS[0],
+          limit: 10
+        });
+        expect(ids).toHaveLength(1);
+        expect(insertIds).toContain(ids[0]);
+        const target = { teamId, datasetId, idList: ids };
+        await vectorCtrl.delete({ ...target, collectionId: TEST_COLLECTION_IDS[1] });
+        expect(await vectorCtrl.getVectorCount({ teamId, datasetId })).toBe(TEST_VECTORS.length);
+        await vectorCtrl.delete({ ...target, collectionId: TEST_COLLECTION_IDS[0] });
+        expect(
+          await vectorCtrl.listVectorIds({
+            teamId,
+            datasetId,
+            collectionId: TEST_COLLECTION_IDS[0],
+            limit: 10
+          })
+        ).toEqual([]);
+      } finally {
+        await cleanupTestVectors(vectorCtrl, teamId, datasetId);
+      }
     });
 
     test('delete by idList removes vectors', async () => {

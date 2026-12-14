@@ -10,9 +10,9 @@ import {
   getLicenseSourceKey,
   publishSystemInstanceConfigSnapshot
 } from './runtime';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { batchUpdateDomainConfigs, getDomainConfigForAdmin } from './controller';
 import type { startSystemConfigPolling } from './polling';
-import type { ClientSession } from '../../mongo';
 
 type UpdateConfigInput = Parameters<typeof batchUpdateDomainConfigs>[0];
 type ReadForEditArgs = Parameters<typeof getDomainConfigForAdmin>;
@@ -74,9 +74,9 @@ export class SystemInstanceConfigManager {
   }
 
   /** 保存结果来自事务提交值；本进程刷新失败不会把已提交的保存误报为失败。 */
-  async update(input: UpdateConfigInput, session?: ClientSession) {
+  async update(input: UpdateConfigInput, tx?: DbSession) {
     const { batchUpdateDomainConfigs } = await import('./controller');
-    return session ? batchUpdateDomainConfigs(input, session) : batchUpdateDomainConfigs(input);
+    return tx ? batchUpdateDomainConfigs(input, tx) : batchUpdateDomainConfigs(input);
   }
 
   /** 管理表单从主库取 overrides 和 revision，业务读取不使用此异步接口。 */

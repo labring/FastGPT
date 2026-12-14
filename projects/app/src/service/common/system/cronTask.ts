@@ -1,12 +1,9 @@
-import { retryFn } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import {
-  deleteDatasetDataVector,
-  getVectorDataByTime
-} from '@fastgpt/service/common/vectorDB/controller';
+import { scheduleScopeVectorDeletion } from '@fastgpt/service/core/dataset/vectorTask/service';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
 
@@ -49,27 +46,23 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
       if (!exists) {
         logger.warn('Dataset collection not found, cleaning related records', { ...item });
 
-        await retryFn(async () => {
-          await datasetQaTrainingService.deleteMany({
-            teamId: String(item.teamId),
-            datasetId: String(item.datasetId),
-            collectionId: String(item.collectionId)
-          });
-
-          await deleteDatasetDataVector({
-            teamId: item.teamId,
-            datasetIds: [item.datasetId],
-            collectionIds: [item.collectionId]
-          });
-
-          await datasetDataRepo.deleteByScope({
-            scope: {
-              teamId: String(item.teamId),
-              datasetId: String(item.datasetId),
-              collectionId: String(item.collectionId)
-            }
-          });
-        });
+        await runInTransaction(
+          async (tx) => {
+            if (
+              await injectRepo(DatasetCollectionRepoToken).existsById({ id: item.collectionId, tx })
+            )
+              return;
+            await datasetQaTrainingService.deleteMany({ ...item, tx });
+            await scheduleScopeVectorDeletion({
+              teamId: item.teamId,
+              datasetIds: [item.datasetId],
+              collectionIds: [item.collectionId],
+              tx
+            });
+            await datasetDataRepo.deleteByScope({ scope: item, tx });
+          },
+          { dialect: 'mongo', timeoutScope: 'commit' }
+        );
       }
     } catch (error) {
       logger.error('Failed to clean invalid dataset data records', { ...item, error });
@@ -81,59 +74,4 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
       });
     }
   }
-}
-
-export async function checkInvalidVector(start: Date, end: Date) {
-  let deletedVectorAmount = 0;
-  // 1. get all vector data
-  const rows = await getVectorDataByTime(start, end);
-  logger.info('Start cleaning invalid vector records', { totalVectors: rows.length, start, end });
-
-  let index = 0;
-
-  for await (const item of rows) {
-    if (!item.teamId || !item.datasetId || !item.id) {
-      logger.error('Invalid vector record encountered', { ...item });
-      continue;
-    }
-    try {
-      // 2. find dataset.data
-      const hasData = await injectRepo(DatasetDataRepoToken).existsByVectorId({
-        teamId: String(item.teamId),
-        datasetId: String(item.datasetId),
-        vectorId: String(item.id)
-      });
-
-      // 3. if not found, delete vector
-      if (!hasData) {
-        await deleteDatasetDataVector({
-          teamId: item.teamId,
-          datasetId: item.datasetId,
-          id: item.id
-        });
-        logger.info('Deleted orphan vector record', {
-          vectorId: item.id,
-          teamId: item.teamId,
-          datasetId: item.datasetId
-        });
-        deletedVectorAmount++;
-      }
-
-      index++;
-      if (index % 100 === 0) {
-        logger.debug('Invalid vector cleaning progress', {
-          processedVectors: index,
-          totalVectors: rows.length,
-          deletedVectorAmount
-        });
-      }
-    } catch (error) {
-      logger.error('Failed to clean invalid vector record', { ...item, error });
-    }
-  }
-
-  logger.info('Finished cleaning invalid vector records', {
-    deletedVectorAmount,
-    totalVectors: rows.length
-  });
 }

@@ -1686,7 +1686,12 @@ describe('compressToolResponse', () => {
       model
     });
 
-    expect(result).toEqual({ compressed: '' });
+    expect(result).toEqual({
+      compressed: '',
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(countPromptTokensMock).not.toHaveBeenCalled();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
@@ -1711,7 +1716,12 @@ describe('compressToolResponse', () => {
       model
     });
 
-    expect(result).toEqual({ compressed: response });
+    expect(result).toEqual({
+      compressed: response,
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(countPromptTokensMock).toHaveBeenCalledTimes(1);
     expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
@@ -1924,7 +1934,12 @@ describe('compressToolResponse', () => {
       model: toolCompressionModel,
       signal: preAborted.signal
     });
-    expect(skipped).toEqual({ compressed: 'large tool response' });
+    expect(skipped).toEqual({
+      compressed: 'large tool response',
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(createLLMResponseMock).not.toHaveBeenCalled();
 
     const midRun = new AbortController();
@@ -1949,5 +1964,65 @@ describe('compressToolResponse', () => {
     expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
     expect(abortedResult.compressed).toBe('large tool response');
     expect(abortedResult.requestIds).toEqual(['req_tool_aborted']);
+  });
+
+  it('strips inline base64 and remote media from actual retry messages in buildEmergencyRecovery', async () => {
+    countGptMessagesTokensMock.mockResolvedValueOnce(9500).mockResolvedValueOnce(220);
+    createLLMResponseMock.mockResolvedValueOnce({
+      answerText: '',
+      usage: { inputTokens: 100, outputTokens: 0 },
+      requestId: 'req_emergency_empty',
+      finish_reason: 'error'
+    });
+
+    const messages: ChatCompletionMessageParam[] = [
+      { role: ChatCompletionRequestMessageRoleEnum.System, content: 'system prompt' },
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'older turn' },
+      { role: ChatCompletionRequestMessageRoleEnum.Assistant, content: 'older answer' },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.User,
+        content: [
+          { type: 'text', text: 'Please analyze these large attachments.' },
+          {
+            type: 'image_url',
+            image_url: { url: `data:image/png;base64,${'A'.repeat(2048)}` }
+          },
+          {
+            type: 'image_url',
+            image_url: { url: 'https://example.com/huge-diagram.png' }
+          },
+          {
+            type: 'input_audio',
+            input_audio: { data: 'B'.repeat(2048), format: 'mp3' }
+          },
+          {
+            type: 'video_url',
+            video_url: { url: 'https://example.com/long-clip.mp4' }
+          }
+        ]
+      }
+    ];
+
+    const result = await compressRequestMessages({
+      teamId: testTeamId,
+      messages,
+      model: toolCompressionModel,
+      force: true,
+      aggressive: true
+    });
+
+    const serializedMessages = JSON.stringify(result.messages);
+    expect(serializedMessages).not.toContain('data:image/png;base64');
+    expect(serializedMessages).not.toContain('huge-diagram.png');
+    expect(serializedMessages).not.toContain('long-clip.mp4');
+    expect(serializedMessages).not.toContain('"type":"image_url"');
+    expect(serializedMessages).not.toContain('"type":"input_audio"');
+    expect(serializedMessages).not.toContain('"type":"video_url"');
+    expect(serializedMessages).toContain('Please analyze these large attachments.');
+    expect(serializedMessages).toContain('[image omitted during emergency overflow recovery]');
+    expect(serializedMessages).toContain('[audio omitted during emergency overflow recovery]');
+    expect(serializedMessages).toContain('[video omitted during emergency overflow recovery]');
+    expect(result.contextCheckpoint).toContain('Please analyze these large attachments.');
+    expect(result.messages.slice(2)).toEqual(result.contextCheckpointTail);
   });
 });

@@ -7,13 +7,13 @@ import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   createSkill,
   updateCurrentVersion,
@@ -113,67 +113,79 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   });
 
   // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs
-  const newSkillId = await mongoSessionRun(async (session) => {
-    const avatar = await copyLegacyMongoAvatar({
-      teamId,
-      imageUrl: preparedAvatar,
-      session
-    });
-
-    // Create the new skill record
-    const newId = await createSkill(
-      {
-        skillId: preassignedSkillId,
-        parentId: skill.parentId ?? null,
-        name: copyName,
-        description: skill.description,
-        category: skill.category,
-        avatar,
+  const newSkillId = await runInTransaction(
+    async (tx) => {
+      const avatar = await copyLegacyMongoAvatar({
         teamId,
-        tmbId
-      },
-      session
-    );
+        imageUrl: preparedAvatar,
+        tx
+      });
 
-    // Point the copied skill to the copied package version.
-    await updateCurrentVersion({
-      skillId: newId,
-      currentVersionId: versionId,
-      runtimeSkills,
-      session
-    });
+      // Create the new skill record
+      const newId = await createSkill(
+        {
+          skillId: preassignedSkillId,
+          parentId: skill.parentId ?? null,
+          name: copyName,
+          description: skill.description,
+          category: skill.category,
+          avatar,
+          teamId,
+          tmbId
+        },
+        tx
+      );
 
-    // Create the initial v0 version record
-    await injectRepo(AgentSkillsVersionRepoToken).create({
-      data: {
-        id: versionId,
+      // Point the copied skill to the copied package version.
+      await updateCurrentVersion({
         skillId: newId,
+        currentVersionId: versionId,
+        runtimeSkills,
+        tx
+      });
+
+      // Create the initial v0 version record
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          id: versionId,
+          skillId: newId,
+          tmbId,
+          versionName: 'Copied from ' + skill.name,
+          storageKey: storageInfo.key,
+          runtimeSkills
+        },
+        tx
+      });
+      await removeSkillPackageTTL(storageInfo.key, tx);
+
+      await resourcePermissionService.createResourcePermissions({
+        resource: {
+          _id: newId,
+          type: skill.type,
+          teamId,
+          ...(skill.parentId ? { parentId: skill.parentId } : {})
+        },
         tmbId,
-        versionName: 'Copied from ' + skill.name,
-        storageKey: storageInfo.key,
-        runtimeSkills
-      },
-      tx: bridgeClientSessionToDbSession(session, 'main')
-    });
-    await removeSkillPackageTTL(storageInfo.key, session);
+        resourceType: PerResourceTypeEnum.agentSkill,
+        tx
+      });
 
-    await resourcePermissionService.createResourcePermissions({
-      resource: {
-        _id: newId,
-        type: skill.type,
-        teamId,
-        ...(skill.parentId ? { parentId: skill.parentId } : {})
-      },
-      tmbId,
-      resourceType: PerResourceTypeEnum.agentSkill,
-      session
-    });
+      // Promote temporary avatar to permanent (remove TTL)
+      await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
 
-    // Promote temporary avatar to permanent (remove TTL)
-    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-    return newId;
-  });
+      return newId;
+    },
+    {
+      repos: [
+        AgentSkillRepoToken,
+        AgentSkillsVersionRepoToken,
+        ResourcePermissionRepoToken,
+        S3TtlRepoToken,
+        ImageRepoToken
+      ],
+      timeoutScope: 'commit'
+    }
+  );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
 

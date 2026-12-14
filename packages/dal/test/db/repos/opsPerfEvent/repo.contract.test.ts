@@ -24,7 +24,10 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
-import { CreateOpsPerfEventWriteSchema } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
+import {
+  CreateOpsPerfEventWriteSchema,
+  type CreateOpsPerfEventWriteInput
+} from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
 import {
   OpsPerfEventCollectionName,
   opsPerfEventMongoCollection,
@@ -59,7 +62,7 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
   it('preserves frozen collection name, log datasource, schema options, 5 legacy indexes, and 3 managed tiebreaker indexes', () => {
     expect(OpsPerfEventCollectionName).toBe('ops_perf_events');
     expect(opsPerfEventMongoCollection.datasource).toBe('log');
-    expect(opsPerfEventMongoCollection.schema.get('minimize')).toBe(false);
+    expect(opsPerfEventMongoCollection.schema.get('minimize')).toBe(true);
     expect(opsPerfEventMongoCollection.schema.get('timestamps')).toBe(false);
     expect(opsPerfEventMongoCollection.schema.get('versionKey')).toBe(false);
     expect(
@@ -257,7 +260,7 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           ]
         });
 
-        // 校验物理落库：teamId 有值时落 ObjectId、缺失时省略；minimize:false 保留空对象 {}；无 __v
+        // 校验物理落库：teamId 有值时落 ObjectId、缺失时省略；无 __v
         const withTeamRaw = await model.collection.findOne({ reason: 'error' });
         expect(withTeamRaw?.teamId).toBeInstanceOf(Types.ObjectId);
         expect(String(withTeamRaw?.teamId)).toBe(teamId);
@@ -265,8 +268,8 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
 
         const withoutTeamRaw = await model.collection.findOne({ reason: 'degraded' });
         expect(Object.hasOwn(withoutTeamRaw!, 'teamId')).toBe(false);
-        expect(withoutTeamRaw?.stages).toEqual({});
-        expect(withoutTeamRaw?.detail).toEqual({});
+        expect(withoutTeamRaw).not.toHaveProperty('stages');
+        expect(withoutTeamRaw).not.toHaveProperty('detail');
 
         // 分页降序排序（createTime: -1）
         const page1 = await repo.findPage({
@@ -404,23 +407,21 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             detail: protoPoisonedEventDetail
           }
         ]) {
+          const validItem: CreateOpsPerfEventWriteInput = {
+            domain: 'dataset.embedding',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: { model: 'valid' },
+            stages: {},
+            detail: {}
+          };
+          const invalidItem = { ...validItem };
+          Object.assign(invalidItem, badEvent);
           await expect(
-            repo.insertManyUnordered({
-              items: [
-                {
-                  domain: 'dataset.embedding',
-                  createTime: baseTime,
-                  expireAt: createFutureExpireAt(baseTime),
-                  reason: 'error',
-                  status: 'error',
-                  totalMs: 50,
-                  dims: { model: 'valid' },
-                  stages: {},
-                  detail: {}
-                },
-                badEvent
-              ]
-            })
+            repo.insertManyUnordered({ items: [validItem, invalidItem] })
           ).rejects.toThrow();
         }
         // 严格域写契约拒绝未知键、非法枚举与跨域字段串写（通过 Schema 直接验证无类型强转）
@@ -627,8 +628,12 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             }))
           });
           expect(insertSpy).toHaveBeenCalledTimes(2);
-          for (const call of insertSpy.mock.calls) {
-            expect(call[1]).toMatchObject({ ordered: false, throwOnValidationError: true });
+          for (const index of [1, 2]) {
+            expect(insertSpy).toHaveBeenNthCalledWith(
+              index,
+              expect.any(Array),
+              expect.objectContaining({ ordered: false, throwOnValidationError: true })
+            );
           }
         } finally {
           insertSpy.mockRestore();
@@ -742,7 +747,7 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           Model<OpsPerfEventMongoDoc>
         >(opsPerfEventMongoCollection);
 
-        const sampleItem = {
+        const sampleItem: CreateOpsPerfEventWriteInput = {
           domain: 'dataset.search' as const,
           createTime: baseTime,
           expireAt: createFutureExpireAt(baseTime),
@@ -777,7 +782,10 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             },
             { datasource: 'log' }
           );
-          expect(insertSpy.mock.calls[0]?.[1]).toMatchObject({ ordered: true });
+          expect(insertSpy).toHaveBeenCalledWith(
+            expect.any(Array),
+            expect.objectContaining({ ordered: true })
+          );
         } finally {
           insertSpy.mockRestore();
         }

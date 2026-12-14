@@ -30,7 +30,7 @@ import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../.
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 知识库类型严格枚举（决定目录树、权限继承与同步分发路径，不可静默降级）。 */
-const DatasetTypeStrictSchema = strictEnum(DatasetTypeEnum, {
+const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
   reason: '知识库类型决定目录树结构、权限继承与同步分发分支，不可静默降级'
 });
 
@@ -41,7 +41,7 @@ export const DatasetVectorIndexFieldSchema = strictEnum(['pgIndex', 'openGaussIn
 export type DatasetVectorIndexField = z.infer<typeof DatasetVectorIndexFieldSchema>;
 
 /** 向量索引生命周期状态严格枚举（写路径状态机，不可静默降级）。 */
-export const DatasetVectorIndexStateStrictSchema = strictEnum(DatasetVectorIndexStateSchema.enum, {
+export const DatasetVectorIndexStateWriteSchema = strictEnum(DatasetVectorIndexStateSchema.enum, {
   reason: '向量局部索引状态机流转决定建图并发门禁，不可静默降级'
 });
 export type DatasetVectorIndexState = NonNullable<DatasetVectorData['pgIndex']>;
@@ -173,7 +173,7 @@ export const DatasetReadSchema = z.object({
   userId: optionalNullToUndefined(EntityIdSchema),
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
-  type: DatasetTypeStrictSchema,
+  type: DatasetTypeWriteSchema,
   avatar: optionalNullToUndefined(z.string()),
   name: z.string(),
   intro: nullishToDefault(z.string(), ''),
@@ -586,7 +586,7 @@ export const CreateDatasetWriteSchema = z.object({
   ancestorIds: z.array(EntityIdStringSchema).optional(),
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
-  type: DatasetTypeStrictSchema.optional(),
+  type: DatasetTypeWriteSchema.optional(),
   name: z.string(),
   avatar: z.string().optional(),
   intro: z.string().optional(),

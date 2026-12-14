@@ -11,12 +11,15 @@ import {
   getSystemPrompt_ChatItemType,
   mergeAssistantFieldMessages,
   normalizeAIChatValue,
-  compactAssistantPlanSnapshots
+  compactAssistantPlanSnapshots,
+  mergeResumedAssistantValues,
+  wrapSubAgentToolMessage
 } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import {
   ChatItemMiniSchema,
+  SubAgentToolRefSchema,
   type AIChatItemValueItemType,
   type ChatItemMiniType
 } from '@fastgpt/global/core/chat/type';
@@ -107,6 +110,77 @@ describe('persisted Agent context boundaries', () => {
     });
     expect(result.filter((item) => item.role === 'user')).toHaveLength(0);
     expect(messages).toEqual(before);
+  });
+
+  it('preserves follow-up user turn after submit-mode child-tool interactive card resumes in place', () => {
+    const messages: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Call subtool and check TAIL_ANCHOR' } }]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'parent-response-1',
+            tools: [
+              {
+                id: 'parent-call',
+                functionName: 'sub_workflow_tool',
+                toolName: 'SubWorkflow',
+                toolAvatar: '',
+                params: '{}',
+                response: 'Waiting for user selection'
+              }
+            ]
+          },
+          {
+            interactive: {
+              type: 'userSelect',
+              interruptId: 'int-user-select',
+              status: 'submitted',
+              parentToolCallId: 'parent-call',
+              params: {
+                description: 'Proceed?',
+                userSelectOptions: [{ key: 'proceed', value: 'Proceed' }],
+                userSelectedVal: 'Proceed'
+              }
+            }
+          },
+          {
+            toolResponses: [
+              { id: 'parent-call', response: 'spilled preview with spillId=sp_subtool123456' }
+            ],
+            hideInUI: true
+          },
+          {
+            modelResponseId: 'parent-response-2',
+            text: { content: 'TAIL=SUBTOOL_TAIL_123' }
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Now query MID_ANCHOR from the snapshot' } }]
+      }
+    ];
+
+    const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+    expect(result.map((item) => item.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'user'
+    ]);
+    expect(result.at(-1)).toMatchObject({
+      role: 'user',
+      content: 'Now query MID_ANCHOR from the snapshot'
+    });
+    expect(result.find((item) => item.role === 'tool')).toMatchObject({
+      tool_call_id: 'parent-call',
+      content: 'spilled preview with spillId=sp_subtool123456'
+    });
   });
 
   it('emits closed synthetic tool response for expired direct agentAsk and preserves next Human message', () => {
@@ -4782,4 +4856,266 @@ describe('filterToolMessages', () => {
       ).toEqual([user, { role: 'assistant', content, reasoning_content: 'Thinking', interactive }]);
     }
   );
+
+  it('wraps sub-agent tool output cleanly with XML metadata envelope', () => {
+    expect(
+      wrapSubAgentToolMessage('Final report line 1\nLine 2', {
+        subSessionId: '68ad85a7463006c963799a05',
+        status: 'completed',
+        runSeq: 2
+      })
+    ).toBe(
+      '<subagent_result agent_id="68ad85a7463006c963799a05" status="completed" run_seq="2">\nFinal report line 1\nLine 2\n</subagent_result>'
+    );
+    expect(
+      wrapSubAgentToolMessage('', {
+        subSessionId: '68ad85a7463006c963799a05',
+        status: 'stopped',
+        runSeq: 1
+      })
+    ).toBe(
+      '<subagent_result agent_id="68ad85a7463006c963799a05" status="stopped" run_seq="1">\n</subagent_result>'
+    );
+  });
+
+  it('wraps tool messages with subAgentRef metadata on history replay and resumed toolResponses', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 2,
+      status: 'completed' as const
+    };
+    const history: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'Delegate to researcher' } }]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'turn-1',
+            tools: [
+              {
+                id: 'call_sub_1',
+                functionName: 'researcher',
+                toolName: 'Researcher',
+                toolAvatar: '',
+                params: '{"userChatInput":"investigate"}',
+                response: 'Initial findings',
+                subAgentRef
+              },
+              {
+                id: 'call_sub_2',
+                functionName: 'researcher',
+                toolName: 'Researcher',
+                toolAvatar: '',
+                params: '{"userChatInput":"follow up"}',
+                response: ''
+              }
+            ]
+          },
+          {
+            toolResponses: [
+              {
+                id: 'call_sub_2',
+                response: 'Resumed findings',
+                subAgentRef: { ...subAgentRef, runSeq: 3 }
+              }
+            ],
+            hideInUI: true
+          }
+        ]
+      }
+    ];
+
+    const gptMessages = chats2GPTMessages({
+      messages: history,
+      reserveTool: true,
+      reserveId: false
+    });
+    const toolMessages = gptMessages.filter(
+      (msg): msg is ChatCompletionToolMessageParam => msg.role === 'tool'
+    );
+
+    expect(toolMessages).toHaveLength(2);
+    expect(toolMessages[0]).toMatchObject({
+      tool_call_id: 'call_sub_1',
+      content: `<subagent_result agent_id="${subAgentRef.subSessionId}" status="completed" run_seq="2">\nInitial findings\n</subagent_result>`
+    });
+    expect(toolMessages[1]).toMatchObject({
+      tool_call_id: 'call_sub_2',
+      content: `<subagent_result agent_id="${subAgentRef.subSessionId}" status="completed" run_seq="3">\nResumed findings\n</subagent_result>`
+    });
+    expect(SubAgentToolRefSchema.parse({ ...subAgentRef, status: 'future_status' }).status).toBe(
+      'unknown'
+    );
+    expect(
+      SubAgentToolRefSchema.safeParse({ subSessionId: subAgentRef.subSessionId, runSeq: 1 }).success
+    ).toBe(false);
+  });
+
+  it('merges resumed tools[] and toolResponses[] purely without undefined keys and compacts plan snapshots', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const existing: AIChatItemValueItemType[] = [
+      {
+        plan: {
+          planId: 'plan-1',
+          name: 'Ship feature',
+          steps: [{ id: 's1', name: 'Draft', status: 'in_progress' }]
+        }
+      },
+      {
+        tools: [
+          {
+            id: 'call_1',
+            functionName: 'sub_agent',
+            toolName: 'SubAgent',
+            toolAvatar: '',
+            params: '{}'
+          },
+          {
+            id: 'call_2',
+            functionName: 'search',
+            toolName: 'Search',
+            toolAvatar: '',
+            params: '{}'
+          }
+        ]
+      },
+      {
+        tool: {
+          id: 'legacy_3',
+          functionName: 'legacy',
+          toolName: '',
+          toolAvatar: '',
+          params: ''
+        }
+      }
+    ];
+    const incoming: AIChatItemValueItemType[] = [
+      {
+        toolResponses: [
+          { id: 'call_1', response: 'approved', subAgentRef },
+          { id: 'call_2', response: 'plain result' }
+        ],
+        hideInUI: true
+      },
+      {
+        tools: [
+          {
+            id: 'legacy_3',
+            functionName: 'legacy',
+            toolName: 'Legacy Tool',
+            toolAvatar: 'a.png',
+            params: '{"q":1}',
+            response: 'legacy ok'
+          }
+        ],
+        text: { content: 'Mixed sibling text' }
+      },
+      {
+        plan: {
+          planId: 'plan-1',
+          name: 'Ship feature',
+          steps: [{ id: 's1', name: 'Draft', status: 'done' }]
+        }
+      }
+    ];
+
+    const merged = mergeResumedAssistantValues({ existing, incoming });
+
+    // Input arrays/items are never mutated in place
+    expect(existing[1].tools?.[0]).not.toHaveProperty('response');
+    expect(existing[2].tool?.response).toBeUndefined();
+
+    // Plan snapshots compacted into first slot
+    expect(merged.filter((item) => item.plan)).toHaveLength(1);
+    expect(merged[0].plan?.steps[0].status).toBe('done');
+
+    // Empty toolResponses wrapper dropped; mixed sibling text preserved
+    expect(merged.some((item) => item.toolResponses?.length)).toBe(false);
+    expect(merged.find((item) => item.text?.content === 'Mixed sibling text')).toEqual({
+      text: { content: 'Mixed sibling text' }
+    });
+
+    // Zero undefined keys assigned (prevents BSON null on Mongoose Mixed)
+    const call1 = merged[1].tools?.[0];
+    const call2 = merged[1].tools?.[1];
+    expect(call1).toMatchObject({ id: 'call_1', response: 'approved', subAgentRef });
+    expect(Object.hasOwn(call1 ?? {}, 'content')).toBe(false);
+    expect(call2).toMatchObject({ id: 'call_2', response: 'plain result' });
+    expect(Object.hasOwn(call2 ?? {}, 'content')).toBe(false);
+    expect(Object.hasOwn(call2 ?? {}, 'subAgentRef')).toBe(false);
+
+    // Legacy single tool merged uniformly
+    expect(merged[2].tool).toMatchObject({
+      id: 'legacy_3',
+      toolName: 'Legacy Tool',
+      toolAvatar: 'a.png',
+      params: '{"q":1}',
+      response: 'legacy ok'
+    });
+  });
+
+  it('overwrites pre-pause response="none" placeholder with toolResponses backfill + subAgentRef and drops empty wrapper', () => {
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
+    const existing: AIChatItemValueItemType[] = [
+      {
+        modelResponseId: 'resp-1',
+        tools: [
+          {
+            id: 'call_sub_pause',
+            functionName: 'researcher',
+            toolName: 'Researcher',
+            toolAvatar: '',
+            params: '{"userChatInput":"check budget"}',
+            response: 'none'
+          }
+        ]
+      }
+    ];
+    const incoming: AIChatItemValueItemType[] = [
+      {
+        toolResponses: [
+          {
+            id: 'call_sub_pause',
+            response: 'Approved budget: $50k',
+            subAgentRef
+          }
+        ],
+        hideInUI: true
+      },
+      { text: { content: 'Summary after resume' } }
+    ];
+    const snapshot = structuredClone({ existing, incoming });
+
+    const merged = mergeResumedAssistantValues({ existing, incoming });
+
+    expect({ existing, incoming }).toEqual(snapshot);
+    expect(merged).toEqual([
+      {
+        modelResponseId: 'resp-1',
+        tools: [
+          {
+            id: 'call_sub_pause',
+            functionName: 'researcher',
+            toolName: 'Researcher',
+            toolAvatar: '',
+            params: '{"userChatInput":"check budget"}',
+            response: 'Approved budget: $50k',
+            subAgentRef
+          }
+        ]
+      },
+      { text: { content: 'Summary after resume' } }
+    ]);
+  });
 });

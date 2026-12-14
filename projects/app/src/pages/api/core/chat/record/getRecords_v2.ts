@@ -1,4 +1,6 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import {
   sanitizeOutLinkChatHistoryItem,
@@ -8,7 +10,6 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import {
   ChatRoleEnum,
@@ -70,15 +71,15 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   const resolvedSourceType = authRes.sourceType;
   const resolvedSourceId = authRes.sourceId;
 
-  const app =
+  const appType =
     resolvedSourceType === ChatSourceTypeEnum.app
-      ? await MongoApp.findById(resolvedSourceId, 'type').lean()
+      ? await injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
       : null;
 
-  if (resolvedSourceType === ChatSourceTypeEnum.app && !app) {
+  if (resolvedSourceType === ChatSourceTypeEnum.app && !appType) {
     return Promise.reject(AppErrEnum.unExist);
   }
-  const isPlugin = app?.type === AppTypeEnum.workflowTool;
+  const isPlugin = appType === AppTypeEnum.workflowTool;
   const isOutLink = authRes.authType === GetChatTypeEnum.outLink;
 
   const commonField =
@@ -114,7 +115,7 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   });
 
   // Remove important information
-  if (isOutLink && app?.type !== AppTypeEnum.workflowTool) {
+  if (isOutLink && appType !== AppTypeEnum.workflowTool) {
     result.histories = result.histories.map((rawItem) => {
       if (rawItem.obj !== ChatRoleEnum.AI) return rawItem;
 

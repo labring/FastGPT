@@ -6,7 +6,8 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import type {
   AIChatItemValueItemType,
-  ChatHistoryItemResType
+  ChatHistoryItemResType,
+  SubAgentToolRefType
 } from '@fastgpt/global/core/chat/type';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type {
@@ -42,6 +43,16 @@ export type AgentLoopCoreToolRunResult<TChildrenResponse = unknown> = {
   errorMessage?: string;
   nodeResponse?: ChatHistoryItemResType;
   nodeSummary?: NodeSummary;
+  subAgentRef?: SubAgentToolRefType;
+  formatModelResponse?: (finalText: string) => string;
+  /** 待父层内容审核的完整候选文本（仅 agentLoopCore 内部消费，缺省回退至 `response`）。 */
+  moderationText?: string;
+  /** 父层审核收口单点句柄（`true` 落库、`false` 放弃并释放占用，仅 agentLoopCore 内部消费）。 */
+  settleAfterModeration?: (shouldCommit: boolean) => Promise<{
+    response: string;
+    errorMessage?: string;
+    nodeResponse?: Omit<ChatHistoryItemResType, 'runningTime' | 'id' | 'nodeId'>;
+  } | void>;
   /** 写入 LLM tool message 的结构化 content（text / image_url parts）。 */
   content?: ChatCompletionToolMessageContentPart[];
 };
@@ -72,6 +83,8 @@ export const normalizeAgentLoopCoreToolRunResult = <TChildrenResponse = unknown>
   stop = false,
   errorMessage,
   nodeResponse,
+  subAgentRef,
+  formatModelResponse,
   content
 }: AgentLoopCoreToolRunResult<TChildrenResponse>): AgentLoopToolExecutionResult<TChildrenResponse> => {
   return {
@@ -83,6 +96,8 @@ export const normalizeAgentLoopCoreToolRunResult = <TChildrenResponse = unknown>
     stop,
     errorMessage,
     metadata: nodeResponse,
+    ...(subAgentRef ? { subAgentRef } : {}),
+    ...(formatModelResponse ? { formatModelResponse } : {}),
     content
   };
 };

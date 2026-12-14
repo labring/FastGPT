@@ -19,7 +19,6 @@ import {
 import type { DatasetTrainingAppendResultType } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
 import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
 import { teamPoint } from '../../../support/wallet/sub/utils';
@@ -51,7 +50,6 @@ export const createPendingDatasetData = async (
     return runInTransaction((tx) => createPendingDatasetData(input, tx), { dialect: 'mongo' });
   }
   const { scope, data, indexStatus, synonymVersion, indexSize } = input;
-  const session = bridgeDbSessionToClientSession(tx);
   const createdData = await injectRepo(DatasetDataRepoToken).createMany({
     items: data.map((item) => ({
       teamId: String(scope.teamId),
@@ -75,7 +73,7 @@ export const createPendingDatasetData = async (
     .map((item) => item.imageId)
     .filter((id): id is string => Boolean(id) && isS3ObjectKey(id, 'dataset'));
   if (imageKeys.length > 0) {
-    await removeS3TTL({ key: imageKeys, bucketName: 'private', session });
+    await removeS3TTL({ key: imageKeys, bucketName: 'private', tx });
   }
 
   return createdData.map(({ _id }) => String(_id));

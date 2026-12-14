@@ -55,3 +55,20 @@ export const bindAbortSignalToReadable = ({
     abortSignal.removeEventListener('abort', abortDownload);
   });
 };
+
+/** 只接受存储服务返回的有效修改时间，缺失时不以零值代替。 */
+export function getObjectModifiedTimes(entries: [string | undefined, Date | string | undefined][]) {
+  const times = new Map<string, number>();
+  for (const [key, value] of entries) {
+    if (!key || !value) continue;
+    // OSS/COS 返回 ISO 时间。拒绝 Date.parse 会猜测为历史日期的残缺值（如 "0"）。
+    if (
+      typeof value === 'string' &&
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/.test(value)
+    )
+      continue;
+    const time = typeof value === 'string' ? Date.parse(value) : value.getTime();
+    if (Number.isFinite(time) && time > 0) times.set(key, time);
+  }
+  return times;
+}

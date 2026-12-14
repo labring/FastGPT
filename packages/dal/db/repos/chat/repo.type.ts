@@ -4,19 +4,21 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { type ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatIdSchema,
   ChatSourceReadSchema,
+  ChatSourceTypeSchema,
   ChatSourceWriteSchema
 } from '@fastgpt/global/core/chat/schema';
 import type {
-  AppChatLogSearchType,
-  getAppChatLogsBody
-} from '@fastgpt/global/openapi/core/app/log/api';
+  AppLogErrorFilter,
+  AppLogFeedbackType,
+  AppLogSearchType
+} from '@fastgpt/global/core/app/logs/type';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 批量删除或按 chatId 分片更新的最大批次大小。 */
 export const CHAT_CHUNK_SIZE = 500;
@@ -31,11 +33,6 @@ export const DEFAULT_APP_LOG_EXPORT_BATCH_SIZE = 1000;
 /** 团队过期会话清理单批最大扫描条数。 */
 export const DEFAULT_EXPIRED_CHAT_CLEANUP_LIMIT = 100_000;
 export const MAX_EXPIRED_CHAT_CLEANUP_LIMIT = 100_000;
-
-/** 会话来源类型严格枚举（决定物理隔离域与唯一索引前缀，不可静默降级）。 */
-export const ChatSourceTypeSchema = strictEnum(ChatSourceTypeEnum, {
-  reason: '会话来源类型决定资源隔离域与索引前缀，读写边界不可静默降级'
-});
 
 /** 兼容历史非字符串 `source` 脏值（如 `['api']`），非字符串归一为 `undefined` 防阻断会话读取。 */
 const OptionalTolerantStringSchema = z
@@ -102,7 +99,8 @@ const TolerantOptionalDateSchema = z
 const ChatPublishSourceReadSchema = z
   .object({
     type: optionalNullToUndefined(ChatSourceReadSchema),
-    id: OptionalStringifiedIdSchema
+    // 对齐 ChatPublishSourceResponseSchema 的 24-hex ObjectId 契约；历史脏 ID 降级为 undefined 防响应 500。
+    id: optionalNullToUndefined(EntityIdSchema).catch(undefined)
   })
   .transform(omitUndefinedFields);
 
@@ -298,9 +296,9 @@ export const ChatAppLogRowReadSchema = z
     chatId: nullishToDefault(z.string(), ''),
     title: z.string().nullish(),
     customTitle: z.string().nullish(),
-    source: nullishToDefault(ChatSourceReadSchema, ChatSourceEnum.unknown),
+    source: ChatSourceReadSchema,
     sourceName: z.string().nullish(),
-    publishSource: ChatPublishSourceReadSchema.nullish(),
+    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
     updateTime: TolerantRequiredDateSchema,
     createTime: TolerantOptionalDateSchema,
     errorCount: z.number().finite().nullish().catch(undefined),
@@ -325,9 +323,9 @@ export const ChatAppLogExportRowReadSchema = z
     chatId: nullishToDefault(z.string(), ''),
     title: z.string().nullish(),
     customTitle: z.string().nullish(),
-    source: nullishToDefault(ChatSourceReadSchema, ChatSourceEnum.unknown),
+    source: ChatSourceReadSchema,
     sourceName: z.string().nullish(),
-    publishSource: ChatPublishSourceReadSchema.nullish(),
+    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
     updateTime: TolerantOptionalDateSchema,
     createTime: TolerantOptionalDateSchema,
     errorCount: z.number().finite().nullish().catch(undefined),
@@ -359,16 +357,20 @@ export const ChatWorkflowBuilderTaskSlotReadSchema = z
   .transform(omitUndefinedFields);
 export type ChatWorkflowBuilderTaskSlotDTO = z.infer<typeof ChatWorkflowBuilderTaskSlotReadSchema>;
 
-/** Pro 团队过期会话清理扫描窄读模型（仅读取源与用户删除所需的 5 个标量字段）。 */
+/** Pro 团队过期会话清理扫描窄读模型，保留物理身份和扫描版本供事务内比对。 */
 export const ChatExpiredCleanupItemReadSchema = z
   .object({
+    _id: EntityIdSchema,
+    updateTime: PersistedDateSchema,
     sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app),
     sourceId: EntityIdSchema,
     chatId: z.string(),
     tmbId: OptionalStringifiedIdSchema,
     outLinkUid: optionalNullToUndefined(z.string())
   })
-  .transform(({ sourceType, sourceId, chatId, ...rest }) => ({
+  .transform(({ _id, updateTime, sourceType, sourceId, chatId, ...rest }) => ({
+    _id,
+    updateTime,
     sourceType,
     sourceId,
     chatId,
@@ -415,10 +417,10 @@ export type ChatAppLogFilter = {
   tmbIds?: readonly string[];
   outLinkUids?: readonly string[];
   chatSearch?: string;
-  searchType?: AppChatLogSearchType;
-  feedbackType?: getAppChatLogsBody['feedbackType'];
+  searchType?: AppLogSearchType;
+  feedbackType?: AppLogFeedbackType;
   unreadOnly?: boolean;
-  errorFilter?: getAppChatLogsBody['errorFilter'];
+  errorFilter?: AppLogErrorFilter;
   cursor?: {
     timestamp: number;
     id: string;
@@ -781,10 +783,21 @@ export type ChatRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
+  /** 在删除事务内确认候选仍过期，且关联表的逻辑键只有唯一物理归属。 */
+  confirmExpiredForCleanup: (
+    params: ChatSourceScope & {
+      teamId: string;
+      before: Date;
+      candidates: readonly ChatExpiredCleanupItemDTO[];
+      tx: DbSession;
+    }
+  ) => Promise<ChatExpiredCleanupItemDTO[]>;
+
   listExpiredForCleanup: (
     params: {
       teamId: string;
       before: Date;
+      after?: Pick<ChatExpiredCleanupItemDTO, '_id' | 'updateTime'>;
       limit?: number;
     } & DbReadOptions
   ) => Promise<ChatExpiredCleanupItemDTO[]>;

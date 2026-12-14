@@ -1,5 +1,9 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
 import { normalizeTeamTmbRead } from './readBoundary';
 import type {
   CollaboratorListType,
@@ -11,15 +15,21 @@ import type {
   UpdateInviteProps,
   UpdateTeamProps
 } from '@fastgpt/global/support/user/team/controller';
-import type {
-  TeamTmbItemType,
-  TeamMemberItemType,
-  TeamMemberSchema,
-  TeamInvoiceHeaderType
+import {
+  TeamMemberRoleReadSchema,
+  type TeamMemberRoleReadType,
+  type TeamTmbItemType,
+  type TeamMemberItemType,
+  type TeamMemberSchema,
+  type TeamInvoiceHeaderType
 } from '@fastgpt/global/support/user/team/type';
-import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
+import {
+  StandardSubLevelReadSchema,
+  type TeamSubSchemaType
+} from '@fastgpt/global/support/wallet/sub/type';
 import type {
   GetTeamPlanStatusResponse,
+  GetTeamPlansResponseType,
   GetTeamPlanEntitlementsResponse,
   SwitchTeamResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
@@ -41,15 +51,16 @@ import {
   type TeamMemberListStatusReadType
 } from '@fastgpt/global/openapi/support/user/team/member/api';
 
-/** 前端成员分页读边界条目类型：状态与群组角色字段宽化为含 `'unknown'` 的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
+/** 前端成员分页读边界条目类型：状态、角色与群组角色字段宽化为含降级语义的读联合，保持服务端 `TeamMemberItemType` 纯净。 */
 export type TeamMemberReadItemType<
   Options extends {
     withPermission?: boolean;
     withOrgs?: boolean;
     withGroupRole?: boolean;
   } = { withPermission: true; withOrgs: true; withGroupRole: false }
-> = Omit<TeamMemberItemType<Options>, 'status' | 'groupRole'> & {
+> = Omit<TeamMemberItemType<Options>, 'status' | 'role' | 'groupRole'> & {
   status: TeamMemberListStatusReadType;
+  role: TeamMemberRoleReadType;
 } & (Options['withGroupRole'] extends true
     ? {
         groupRole?: GroupMemberRoleReadType;
@@ -107,6 +118,7 @@ export const getTeamMembers = async (
     const { groupRole: _rawGroupRole, ...rest } = item;
     return {
       ...rest,
+      role: TeamMemberRoleReadSchema.parse(item.role),
       status: TeamMemberListStatusReadSchema.parse(item.status),
       ...(groupRole !== undefined ? { groupRole } : {})
     };
@@ -206,13 +218,38 @@ export const checkTeamDatasetSizeLimit = (size: number) =>
   GET({ url: `/support/user/team/limit/datasetSizeLimit`, params: { size } });
 
 /* plans */
+// 只转换套餐等级，保留客户端已有日期与积分的传输形态。
+const normalizeSubscriptionLevels = <
+  T extends Partial<Pick<TeamSubSchemaType, 'currentSubLevel' | 'nextSubLevel'>>
+>(
+  item: T
+): T => {
+  const plan = assertResponseObject(item, 'subscription');
+  return {
+    ...plan,
+    ...(plan.currentSubLevel === undefined
+      ? {}
+      : { currentSubLevel: StandardSubLevelReadSchema.parse(plan.currentSubLevel) }),
+    ...(plan.nextSubLevel === undefined
+      ? {}
+      : { nextSubLevel: StandardSubLevelReadSchema.parse(plan.nextSubLevel) })
+  };
+};
+
 export const getTeamPlanStatus = () =>
   // 统一响应会将查询失败时的 undefined 转为 data: null。
   GET<GetTeamPlanStatusResponse | null>({
     url: `/support/user/team/plan/getTeamPlanStatus`,
     params: {
+      levelFormat: 'extended',
       maxQuantity: 1
     }
+  }).then((status) => {
+    if (status === null || status === undefined) return status;
+    const valid = assertResponseObject(status, 'team plan status');
+    return valid.standard
+      ? { ...valid, standard: normalizeSubscriptionLevels(valid.standard) }
+      : valid;
   });
 /** 只读取当前团队权益，不依赖套餐资源用量统计。 */
 export const getTeamPlanEntitlements = () =>
@@ -223,7 +260,10 @@ export const getTeamPlanEntitlements = () =>
     }
   });
 export const getTeamPlans = () =>
-  GET<TeamSubSchemaType[]>({ url: `/proApi/support/user/team/plan/getTeamPlans` });
+  GET<GetTeamPlansResponseType>({
+    url: `/proApi/support/user/team/plan/getTeamPlans`,
+    params: { levelFormat: 'extended' }
+  }).then((plans) => normalizeArrayResponse(plans, normalizeSubscriptionLevels));
 
 export const redeemCoupon = (couponCode: string) =>
   GET({ url: `/proApi/support/wallet/coupon/redeem`, params: { key: couponCode } });

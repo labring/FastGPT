@@ -17,7 +17,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getUser } from '@test/datas/users';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -58,7 +58,7 @@ describe('getChatItems', () => {
     testUser = await getUser('test-user');
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -160,7 +160,9 @@ describe('getChatItems', () => {
                   ]
                 }
               ],
-              inputContext: { content: 'Private prepared input' }
+              inputContext: { content: 'Private prepared input' },
+              contextCheckpointTail: [{ role: 'user', content: 'private retained tail' }],
+              contextPrunedToolCalls: { private: '[Tool output pruned to save context.]' }
             }
           ]
         }
@@ -186,7 +188,9 @@ describe('getChatItems', () => {
           ]
         }
       ],
-      inputContext: { content: 'Private prepared input' }
+      inputContext: { content: 'Private prepared input' },
+      contextCheckpointTail: [{ role: 'user', content: 'private retained tail' }],
+      contextPrunedToolCalls: { private: '[Tool output pruned to save context.]' }
     });
     const displayed = await getChatItems({
       ...chatSource(),
@@ -202,6 +206,8 @@ describe('getChatItems', () => {
     expect(displayedAi.value[0].tools?.[0]).not.toHaveProperty('content');
     expect(displayedAi.value[0].toolResponses?.[0]).not.toHaveProperty('content');
     expect(displayedAi.value[0]).not.toHaveProperty('inputContext');
+    expect(displayedAi.value[0]).not.toHaveProperty('contextCheckpointTail');
+    expect(displayedAi.value[0]).not.toHaveProperty('contextPrunedToolCalls');
   });
 
   it('ignores invalid persisted selects in display and recovery without rewriting stored messages', async () => {
@@ -1749,6 +1755,116 @@ describe('getChatItems', () => {
       expect(item.responseData?.[2].toolRes?.result).toBeUndefined();
     });
   });
+
+  it('keeps prevId and nextId cursor pagination advancing when unknown-role rows sit inside the page or on the limit+1 probe slot', async () => {
+    // 构造 7 条递增 _id 文档：[H1, A1, H2, A2, slot4, H3, A3]
+    // 场景 A：把 slot4 改成未知角色 -> 向前翻页（prevId=H3, limit=2）脏行在页内；向后翻页（nextId=A1, limit=2）脏行恰好落在 limit+1 探针位！
+    const itemsA = await createChatItems(7);
+    const [h1, a1, h2, a2, badA, h3, a3] = itemsA;
+    // 调整后两条角色为完整轮次 [H3, A3]
+    await updateOneChatItemDoc({ _id: h3._id }, { $set: { obj: ChatRoleEnum.Human } });
+    await updateOneChatItemDoc({ _id: a3._id }, { $set: { obj: ChatRoleEnum.AI } });
+    await updateOneChatItemDoc({ _id: badA._id }, { $set: { obj: 'FutureUnknownRole' } });
+
+    const prevPageInsideBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      prevId: h3.dataId,
+      limit: 2
+    });
+    expect(prevPageInsideBad.histories.map((item) => item.dataId)).toEqual([h2.dataId, a2.dataId]);
+    expect(prevPageInsideBad.hasMorePrev).toBe(true);
+
+    const prevPageFurther = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      prevId: prevPageInsideBad.histories[0].dataId,
+      limit: 2
+    });
+    expect(prevPageFurther.histories.map((item) => item.dataId)).toEqual([h1.dataId, a1.dataId]);
+    expect(prevPageFurther.hasMorePrev).toBe(false);
+
+    const nextPageProbeBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      nextId: a1.dataId,
+      limit: 2
+    });
+    expect(nextPageProbeBad.histories.map((item) => item.dataId)).toEqual([h2.dataId, a2.dataId]);
+    expect(nextPageProbeBad.hasMoreNext).toBe(true);
+
+    const nextPageFurther = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      nextId: nextPageProbeBad.histories[nextPageProbeBad.histories.length - 1].dataId,
+      limit: 2
+    });
+    expect(nextPageFurther.histories.map((item) => item.dataId)).toEqual([h3.dataId, a3.dataId]);
+    expect(nextPageFurther.hasMoreNext).toBe(false);
+
+    // 场景 B（对称位置）：新会话 [H1, A1, badB, H2, A2, H3, A3] -> prevId=H3 时 badB 恰好在 limit+1 探针位；nextId=A1 时 badB 在页内！
+    chatId = getNanoid();
+    const itemsB = await createChatItems(7);
+    const [bh1, ba1, badB, bh2, ba2, bh3, ba3] = itemsB;
+    await updateOneChatItemDoc({ _id: badB._id }, { $set: { obj: 'FutureUnknownRole' } });
+    await updateOneChatItemDoc({ _id: bh2._id }, { $set: { obj: ChatRoleEnum.Human } });
+    await updateOneChatItemDoc({ _id: ba2._id }, { $set: { obj: ChatRoleEnum.AI } });
+    await updateOneChatItemDoc({ _id: bh3._id }, { $set: { obj: ChatRoleEnum.Human } });
+    await updateOneChatItemDoc({ _id: ba3._id }, { $set: { obj: ChatRoleEnum.AI } });
+
+    const prevPageProbeBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      prevId: bh3.dataId,
+      limit: 2
+    });
+    expect(prevPageProbeBad.histories.map((item) => item.dataId)).toEqual([bh2.dataId, ba2.dataId]);
+    expect(prevPageProbeBad.hasMorePrev).toBe(true);
+
+    const prevPageAfterProbeBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      prevId: prevPageProbeBad.histories[0].dataId,
+      limit: 2
+    });
+    expect(prevPageAfterProbeBad.histories.map((item) => item.dataId)).toEqual([
+      bh1.dataId,
+      ba1.dataId
+    ]);
+    expect(prevPageAfterProbeBad.hasMorePrev).toBe(false);
+
+    const nextPageInsideBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      nextId: ba1.dataId,
+      limit: 2
+    });
+    expect(nextPageInsideBad.histories.map((item) => item.dataId)).toEqual([
+      bh2.dataId,
+      ba2.dataId
+    ]);
+    expect(nextPageInsideBad.hasMoreNext).toBe(true);
+
+    const nextPageAfterInsideBad = await getChatItems({
+      ...chatSource(),
+      chatId,
+      field: 'obj value',
+      nextId: nextPageInsideBad.histories[nextPageInsideBad.histories.length - 1].dataId,
+      limit: 2
+    });
+    expect(nextPageAfterInsideBad.histories.map((item) => item.dataId)).toEqual([
+      bh3.dataId,
+      ba3.dataId
+    ]);
+    expect(nextPageAfterInsideBad.hasMoreNext).toBe(false);
+  });
 });
 
 describe('updateChatFeedbackCount', () => {
@@ -1765,7 +1881,7 @@ describe('updateChatFeedbackCount', () => {
     testUser = await getUser('test-user-feedback-count');
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -2061,8 +2177,8 @@ describe('updateChatFeedbackCount', () => {
       userGoodFeedback: 'Great response!'
     });
 
-    // Test that it works with session parameter (session will be undefined in this test)
-    await updateChatFeedbackCount({ ...chatSource(), chatId, session: undefined });
+    // Test that it works with tx parameter (tx will be undefined in this test)
+    await updateChatFeedbackCount({ ...chatSource(), chatId, tx: undefined });
 
     const chat = await findOneChatDoc({ appId, chatId });
     expect(chat?.hasGoodFeedback).toBe(true);

@@ -2,8 +2,8 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { setTestProLicense } from '../../../../utils/instanceConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -14,9 +14,9 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { resolveCRMVisitorId } from '@fastgpt/service/support/marketing/attribution';
 import { getUserDetail } from '@fastgpt/service/support/user/controller';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import {
   finishPasswordLogin,
   getPasswordLoginUser
@@ -72,9 +72,11 @@ describe('finishPasswordLogin track uid persistence', () => {
         status: UserStatusEnum.active
       }
     });
-    const createdTeam = await MongoTeam.create({
-      name: 'Track Login Team',
-      ownerId: createdUser._id
+    const createdTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Track Login Team',
+        ownerId: createdUser._id
+      }
     });
     const createdTmb = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -90,10 +92,10 @@ describe('finishPasswordLogin track uid persistence', () => {
     });
 
     // 复现密码登录场景：getPasswordLoginUser 返回归一化后的 string _id，确保 tracks.uid 为 string
-    const loadedUser = await mongoSessionRun((session) =>
+    const loadedUser = await runInTransaction((tx) =>
       getPasswordLoginUser({
         userId: createdUser._id,
-        session
+        tx
       })
     );
     expect(loadedUser._id).toBe(createdUser._id);

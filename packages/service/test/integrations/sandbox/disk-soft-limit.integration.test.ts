@@ -18,7 +18,7 @@ import {
   SANDBOX_WRITE_FILE_TOOL_NAME
 } from '@fastgpt/global/core/ai/sandbox/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { processSandboxDiskCheckJob } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import {
   getAuthenticatedIdeAgentEndpoint,
@@ -113,7 +113,7 @@ describe.skipIf(!integrationProvider)(
         .spyOn(sandboxConfig, 'getAgentSandboxDiskBytes')
         .mockReturnValue(limitBytes);
 
-      const app = await MongoApp.create({
+      const app = await insertAppDoc({
         name: 'Disk Soft Limit E2E',
         type: AppTypeEnum.simple,
         teamId: new Types.ObjectId(),
@@ -371,7 +371,7 @@ describe.skipIf(!integrationProvider)(
           await sandbox.close().catch(() => undefined);
           await deleteSandboxResource({ sandboxId }).catch(() => undefined);
         }
-        await MongoApp.deleteOne({ _id: app._id }).catch(() => undefined);
+        await deleteOneAppDoc({ _id: app._id }).catch(() => undefined);
       }
     }, 180_000);
   }

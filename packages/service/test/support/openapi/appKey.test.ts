@@ -10,7 +10,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { transferAppApiKeys } from '@fastgpt/service/support/openapi/service';
@@ -37,7 +37,7 @@ const fixture = async () => {
     owner,
     members: [member]
   } = await getFakeUsers(1);
-  const app = await MongoApp.create({
+  const app = await insertAppDoc({
     teamId: owner.teamId,
     tmbId: owner.tmbId,
     name: 'app',
@@ -68,13 +68,13 @@ describe('application API key boundaries', () => {
     'legacy default app is a fallback, with member ACLs and dataset access before/after backfill (%s)',
     async (type) => {
       const { owner, member, appId } = await fixture();
-      const otherApp = await MongoApp.create({
+      const otherApp = await insertAppDoc({
         teamId: owner.teamId,
         tmbId: member.tmbId,
         name: 'member app',
         type: AppTypeEnum.simple
       });
-      const alternateApp = await MongoApp.create({
+      const alternateApp = await insertAppDoc({
         teamId: owner.teamId,
         tmbId: member.tmbId,
         name: 'another permitted app',
@@ -261,7 +261,7 @@ describe('application API key boundaries', () => {
     });
     expect(authenticated.appId).toBe(appId);
     expect(String(authenticated.app._id)).toBe(authenticated.appId);
-    await MongoApp.updateOne({ _id: appId }, { $set: { deleteTime: new Date() } });
+    await updateOneAppDoc({ filter: { _id: appId }, update: { $set: { deleteTime: new Date() } } });
     await expect(getAppByApiKey(cert)).rejects.toBeDefined();
   });
   it('application chat access spans authors; draft/editor authentication remains opt-out', async () => {

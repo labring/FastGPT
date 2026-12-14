@@ -6,7 +6,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteAppDocs, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatDocs,
   findChatDocs,
@@ -27,12 +27,10 @@ import {
 } from '@test/utils/chatItemResponseFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   cleanupAppDirectRefs,
   deleteAppDataProcessor,
@@ -40,11 +38,10 @@ import {
   getAppNameAndDeletedMap
 } from '@fastgpt/service/core/app/controller';
 
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
-
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn<() => Promise<void>>(),
   scheduleChatFilesDeletionByPrefix: vi.fn(),
+  scheduleToolOutputSpillDeletionByPrefix: vi.fn(),
   removeImageByPath: vi.fn<() => Promise<void>>(),
   removeEvaluationJob: vi.fn<(evalId: string) => Promise<void>>()
 }));
@@ -55,6 +52,11 @@ vi.mock('@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup', () 
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({
     scheduleChatFilesDeletionByPrefix: mocks.scheduleChatFilesDeletionByPrefix
+  })
+}));
+vi.mock('@fastgpt/service/common/s3/sources/toolOutputSpill', () => ({
+  getS3ToolOutputSpillSource: () => ({
+    scheduleDeletionByPrefix: mocks.scheduleToolOutputSpillDeletionByPrefix
   })
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
@@ -117,11 +119,13 @@ describe('deleteAppDataProcessor', () => {
   it.each([AppTypeEnum.workflow, AppTypeEnum.workflowTool])(
     'deletes all %s app chat sources without touching other resources',
     async (type) => {
-      const app = await MongoApp.create({
-        name: 'target',
-        type,
-        teamId,
-        tmbId
+      const app = await injectRepo(AppRepoToken).create({
+        data: {
+          name: 'target',
+          type,
+          teamId,
+          tmbId
+        }
       });
       const sourceId = String(app._id);
       const otherId = '65f000000000000000000004';
@@ -156,7 +160,7 @@ describe('deleteAppDataProcessor', () => {
       await chatInputGuideService.createMany({ appId: sourceId, textList: ['target-guide'] });
       await chatInputGuideService.createMany({ appId: otherId, textList: ['other-guide'] });
 
-      await deleteAppDataProcessor({ app: app.toObject(), teamId });
+      await deleteAppDataProcessor({ app, teamId });
 
       expect(await chatInputGuideService.countTotal({ appId: sourceId })).toBe(0);
       expect(await chatInputGuideService.countTotal({ appId: otherId })).toBe(1);
@@ -172,7 +176,7 @@ describe('deleteAppDataProcessor', () => {
           'other-helper',
           'skill'
         ]);
-      expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
+      expect(await findAppById(sourceId)).toBeNull();
       expect(mocks.deleteAppSandboxes).toHaveBeenCalledExactlyOnceWith(sourceId);
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(3);
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
@@ -190,6 +194,7 @@ describe('deleteAppDataProcessor', () => {
         sourceId,
         tx: expect.anything()
       });
+      expect(mocks.scheduleToolOutputSpillDeletionByPrefix).toHaveBeenCalledTimes(3);
     }
   );
 
@@ -200,12 +205,14 @@ describe('deleteAppDataProcessor', () => {
     'retries $failedSource file cleanup after an external deletion failure',
     async ({ failedSource, firstAttemptCalls }) => {
       const avatar = `/api/system/img/avatar/${teamId}/retry-app.png`;
-      const app = await MongoApp.create({
-        name: 'target',
-        avatar,
-        type: AppTypeEnum.workflow,
-        teamId,
-        tmbId
+      const app = await injectRepo(AppRepoToken).create({
+        data: {
+          name: 'target',
+          avatar,
+          type: AppTypeEnum.workflow,
+          teamId,
+          tmbId
+        }
       });
       const sourceId = String(app._id);
       for (const sourceType of [
@@ -220,16 +227,14 @@ describe('deleteAppDataProcessor', () => {
         return [];
       });
 
-      await expect(deleteAppDataProcessor({ app: app.toObject(), teamId })).rejects.toThrow(
-        'file cleanup failed'
-      );
-      expect(await MongoApp.exists({ _id: sourceId })).not.toBeNull();
+      await expect(deleteAppDataProcessor({ app, teamId })).rejects.toThrow('file cleanup failed');
+      expect(await findAppById(sourceId)).not.toBeNull();
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
       expect(mocks.removeImageByPath).not.toHaveBeenCalled();
 
       mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue([]);
-      await deleteAppDataProcessor({ app: app.toObject(), teamId });
-      expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
+      await deleteAppDataProcessor({ app, teamId });
+      expect(await findAppById(sourceId)).toBeNull();
       expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await countChatDocs({ appId: sourceId })).toBe(0);
@@ -244,7 +249,7 @@ describe('getAppNameAndDeletedMap', () => {
 
   afterAll(async () => {
     if (createdAppIds.length > 0) {
-      await MongoApp.deleteMany({ _id: { $in: createdAppIds } });
+      await deleteAppDocs({ _id: { $in: createdAppIds } });
     }
   });
 
@@ -254,13 +259,13 @@ describe('getAppNameAndDeletedMap', () => {
   });
 
   it('resolves active and soft-deleted apps across teams and ignores missing ids', async () => {
-    const activeApp = await MongoApp.create({
+    const activeApp = await insertAppDoc({
       name: 'Active App',
       type: AppTypeEnum.simple,
       teamId: new Types.ObjectId(),
       tmbId: new Types.ObjectId()
     });
-    const deletedApp = await MongoApp.create({
+    const deletedApp = await insertAppDoc({
       name: 'Soft Deleted App',
       type: AppTypeEnum.workflow,
       teamId: new Types.ObjectId(),
@@ -311,11 +316,11 @@ describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
     });
 
     await expect(
-      mongoSessionRun(async (session) => {
+      runInTransaction(async (tx) => {
         await cleanupAppDirectRefs({
           teamId: localTeamId,
           appIds: [targetAppId],
-          session
+          tx
         });
         throw new Error('force rollback');
       })
@@ -326,11 +331,11 @@ describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
       retainedAppId
     ]);
 
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await cleanupAppDirectRefs({
         teamId: localTeamId,
         appIds: [targetAppId],
-        session
+        tx
       });
     });
 
@@ -365,8 +370,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       name: 'Retained Eval'
     });
 
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
+    await runInTransaction(async (tx) => {
       const inTxEval = await evaluationRepo.create({
         teamId: localTeamId,
         tmbId: localTmbId,
@@ -379,7 +383,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       await deleteAppsImmediate({
         teamId: localTeamId,
         appIds: [targetAppId],
-        session
+        tx
       });
 
       expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);

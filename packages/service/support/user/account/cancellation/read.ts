@@ -1,9 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { accountCancellationCache } from '@fastgpt/dal/redis/caches';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { Types } from 'mongoose';
-import { MongoTeam } from '../../team/teamSchema';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 /** 读取用户 active 注销记录；inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。 */
 export const getActiveAccountCancellationByUserId = async (userId?: string) => {
@@ -28,12 +27,12 @@ export const getActiveAccountCancellationByUserId = async (userId?: string) => {
  * inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。
  */
 export const getActiveAccountCancellationByTeamId = async (teamId?: string) => {
-  if (!teamId || !Types.ObjectId.isValid(teamId)) return null;
+  if (!teamId || !isValidEntityId(teamId)) return null;
 
   const cachedCancellation = await accountCancellationCache.get('team', teamId);
   if (cachedCancellation === false) return null;
 
-  const team = await MongoTeam.findById(teamId, { ownerId: 1 }).lean();
+  const team = await injectRepo(TeamRepoToken).findOwnerById({ id: teamId });
   if (!team?.ownerId) {
     if (cachedCancellation === undefined) {
       await accountCancellationCache.setIfAbsent('team', teamId, false);
@@ -82,10 +81,7 @@ export const getActiveAccountCancellationsByTeamIds = async (teamIds: string[]) 
   const uniqueTeamIds = Array.from(new Set(teamIds.filter(Boolean)));
   if (uniqueTeamIds.length === 0) return [];
 
-  const teams = await MongoTeam.find(
-    { _id: { $in: uniqueTeamIds } },
-    { _id: 1, ownerId: 1 }
-  ).lean();
+  const teams = await injectRepo(TeamRepoToken).listOwnersByIds({ ids: uniqueTeamIds });
 
   return getActiveAccountCancellationsByTeams(teams);
 };

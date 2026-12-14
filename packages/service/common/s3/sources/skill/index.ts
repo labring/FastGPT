@@ -1,4 +1,4 @@
-import type { ClientSession } from 'mongoose';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { Readable } from 'node:stream';
 import { addHours } from 'date-fns';
 import { S3PrivateBucket } from '../../buckets/private';
@@ -114,12 +114,12 @@ export class S3SkillSource extends S3PrivateBucket {
     return { key, sizeBytes };
   }
 
-  removePackageTTL(key: string, session?: ClientSession): Promise<S3TtlDeleteResult> | undefined {
+  removePackageTTL(key: string, tx?: DbSession): Promise<S3TtlDeleteResult> | undefined {
     // 使用数组键走 deleteMany，确保重试写入的多条同 key TTL 记录一并清除。
     return removeS3TTL({
       key: [key],
       bucketName: 'private',
-      session
+      tx
     });
   }
 }

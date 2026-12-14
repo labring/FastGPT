@@ -252,11 +252,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
           templateId: `${AppToolSourceEnum.commercial}-${getNanoid(12)}`,
           tx: activeTx
         });
-        await getS3AvatarSource().refreshAvatar(
-          data.avatar,
-          undefined,
-          bridgeDbSessionToClientSession(activeTx, 'main')
-        );
+        await getS3AvatarSource().refreshAvatar(data.avatar, undefined, activeTx);
       },
       tx,
       [AppTemplateRepoToken, S3TtlRepoToken]
@@ -293,7 +289,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
           await getS3AvatarSource().refreshAvatar(
             data.avatar === '' ? null : data.avatar,
             previous?.avatar ?? undefined,
-            bridgeDbSessionToClientSession(activeTx, 'main')
+            activeTx
           );
         }
       },
@@ -314,10 +310,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
         });
         deletedMeta = deleted ? { name: deleted.name } : null;
         if (!isPluginSystemTemplate(templateId) && deleted?.avatar) {
-          await getS3AvatarSource().deleteAvatar(
-            deleted.avatar,
-            bridgeDbSessionToClientSession(activeTx, 'main')
-          );
+          await getS3AvatarSource().deleteAvatar(deleted.avatar, activeTx);
         }
       },
       tx,

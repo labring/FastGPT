@@ -1,7 +1,7 @@
 import z from 'zod';
 import { PaginationPageSizeSchema, PaginationResponseSchema } from '../../../../api';
 import { IntSchema, NumSchema, queryArrayParam } from '../../../../../common/zod';
-import { optionalFallbackEnum, strictEnum } from '../../../../../common/zod/enum';
+import { strictEnum } from '../../../../../common/zod/enum';
 import {
   ChannelConfigSchema,
   ChannelInfoSchema,
@@ -286,10 +286,14 @@ export const GetChannelLogsQuerySchema = z.object({
   requestId: z.string().optional().meta({ example: 'req_xxx', description: '请求 ID' }),
   channelId: OptionalIntSchema.meta({ example: 12, description: '渠道 ID；为空表示全部渠道' }),
   modelName: z.string().optional().meta({ example: 'gpt-4o', description: '上游模型名' }),
-  codeType: optionalFallbackEnum(['all', 'success', 'error']).meta({
-    example: 'all',
-    description: '响应状态分类'
-  }),
+  codeType: strictEnum(['all', 'success', 'error'] as const, {
+    reason: '渠道日志响应状态筛选仅接受受支持的枚举值，非法值需返回 400 避免静默放宽为全部日志'
+  })
+    .optional()
+    .meta({
+      example: 'all',
+      description: '响应状态分类'
+    }),
   startTimestamp: IntSchema.meta({
     example: 1787500800000,
     description: '查询开始时间（Unix 毫秒）'

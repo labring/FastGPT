@@ -1,3 +1,4 @@
+import { SYSTEM_ADMIN_AUDIT_TEAM_ID } from '@fastgpt/global/support/user/audit/constants';
 import startHandler from '@/pages/api/admin/migrations/start';
 import { SystemMigrationDependencyError } from '@/migration/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,6 +6,8 @@ import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
+  addAuditLog: vi.fn(),
+  resolvePersistentAdminAuditTmbId: vi.fn(),
   getSystemMigrationFailedRecords: vi.fn(),
   getSystemMigrationList: vi.fn(),
   retrySystemMigration: vi.fn(),
@@ -17,6 +20,10 @@ vi.mock('@/service/middleware/entry', () => ({
 }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authSystemAdmin: mocks.authSystemAdmin
+}));
+vi.mock('@fastgpt/service/support/user/audit/util', () => ({
+  addAuditLog: mocks.addAuditLog,
+  resolvePersistentAdminAuditTmbId: mocks.resolvePersistentAdminAuditTmbId
 }));
 vi.mock('@/migration/service', () => ({
   getSystemMigrationFailedRecords: mocks.getSystemMigrationFailedRecords,
@@ -38,7 +45,12 @@ const unusedResponse = {} as Parameters<typeof listHandler>[1];
 describe('system migration admin APIs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.authSystemAdmin.mockResolvedValue(undefined);
+    mocks.authSystemAdmin.mockResolvedValue({
+      userId: 'root',
+      teamId: 'switched',
+      tmbId: 'operator'
+    });
+    mocks.resolvePersistentAdminAuditTmbId.mockResolvedValue('persistent');
   });
 
   it('authenticates root and returns the validated ordered list', async () => {
@@ -84,6 +96,16 @@ describe('system migration admin APIs', () => {
     await expect(retryHandler(req, unusedResponse)).resolves.toBeUndefined();
     expect(mocks.authSystemAdmin).toHaveBeenCalledWith({ req });
     expect(mocks.retrySystemMigration).toHaveBeenCalledWith('20260903_non_blocking');
+    expect(mocks.resolvePersistentAdminAuditTmbId).toHaveBeenCalledWith({
+      userId: 'root',
+      fallbackTmbId: 'operator'
+    });
+    expect(mocks.addAuditLog).toHaveBeenCalledExactlyOnceWith({
+      teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+      tmbId: 'persistent',
+      event: 'ADMIN_RETRY_SYSTEM_MIGRATION',
+      params: { migrationId: req.body.migrationId }
+    });
     expect(mocks.wakeSystemMigrationRunner).toHaveBeenCalledTimes(1);
   });
 
@@ -92,11 +114,18 @@ describe('system migration admin APIs', () => {
     await startHandler(req, unusedResponse);
     expect(mocks.authSystemAdmin).toHaveBeenCalledWith({ req });
     expect(mocks.startManualSystemMigration).toHaveBeenCalledWith(req.body.migrationId);
+    expect(mocks.addAuditLog).toHaveBeenCalledExactlyOnceWith({
+      teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+      tmbId: 'persistent',
+      event: 'ADMIN_START_SYSTEM_MIGRATION',
+      params: { migrationId: req.body.migrationId }
+    });
     expect(mocks.wakeSystemMigrationRunner).toHaveBeenCalledTimes(1);
     mocks.wakeSystemMigrationRunner.mockClear();
     mocks.startManualSystemMigration.mockRejectedValueOnce(new Error('already started'));
     await expect(startHandler(req, unusedResponse)).rejects.toThrow('already started');
     expect(mocks.wakeSystemMigrationRunner).not.toHaveBeenCalled();
+    expect(mocks.addAuditLog).toHaveBeenCalledTimes(1);
   });
 
   it('rejects unauthenticated and malformed manual requests before enqueueing', async () => {

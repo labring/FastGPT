@@ -16,31 +16,101 @@ import {
 } from '../../../../common/system/abort';
 import { prepareDerivedWorkflowFileContext } from './file';
 
+/** 工作流调用栈帧（不可变数组元素，用于环路检测、深度控制与 Tool 边界判定）。 */
+export type WorkflowCallFrame = {
+  kind: 'root' | 'workflow' | 'tool' | 'container';
+  /** 仅跨 App 跳转填 appId；同 App 容器（loopRun/parallelRun/toolCall）省略，防误报环路。 */
+  appId?: string;
+};
+
+/** 请求级共享执行预算（getChildContext 保持同一对象引用，跨并行/嵌套子流程实时扣减）。 */
+export type WorkflowExecutionBudget = {
+  /** 总执行步数预算（默认取 getWorkflowMaxRunTimes()）：WorkflowQueue 每节点扣 1、skip 扣 0.1，AgentLoop 每轮扣 1。 */
+  remainingSteps: number;
+};
+
 /**
  * 当前 workflow 层的运行控制状态，不属于节点业务入参。
- * 队列统一扣减本层预算；节点执行时捕获快照，子流程从该快照派生，避免并发串状态。
+ * 仅由不可变调用栈 `callStack` 与请求级共享预算 `budget` 两个原语驱动；子层通过 `getChildContext` 浅拷贝外层字段并共享 `budget` 引用。
  */
 export type WorkflowRuntimeControl = {
   mode: 'test' | 'chat' | 'debug';
-  maxRunTimes: number;
-  /** runWorkflow 进入时递增，完成、失败或深度拒绝后恢复。 */
-  workflowDispatchDeep: number;
-  isToolCall: boolean;
+  /** 不可变跨层调用栈；进入子应用、插件、容器或工具时通过 `pushWorkflowCallFrame` 生成新数组。 */
+  callStack: readonly WorkflowCallFrame[];
+  /** 请求级共享执行预算对象（子上下文共享同一引用，避免浅拷贝导致扇出额度膨胀）。 */
+  budget: WorkflowExecutionBudget;
+  /** 子 Agent 流式事件路由路径（如 ['call_B'] 或 ['call_B', 'call_C']）。 */
+  toolCallPath?: readonly string[];
+  /** 当前根请求是否允许持久化子 Agent 明细（由 persistToDb !== false && !isSkipSaveChatId 在根入口一次性确定）。 */
+  persistSubagent?: boolean;
   /** 可选覆盖叶子节点停止宽限期（毫秒），缺省统一为 1000ms，不按层级递减。 */
   leafStopGraceMs?: number;
 };
 
-/** 根入口确定的沙盒归属；子流程继承该身份，资源鉴权仍使用自身 runningAppInfo。 */
+/** 创建根工作流运行控制状态（含初始 root 栈帧与请求级共享预算）。 */
+export const createWorkflowRuntimeControl = ({
+  mode,
+  appId,
+  maxRunTimes,
+  persistSubagent,
+  leafStopGraceMs
+}: {
+  mode: WorkflowRuntimeControl['mode'];
+  appId?: string;
+  maxRunTimes: number;
+  persistSubagent?: boolean;
+  leafStopGraceMs?: number;
+}): WorkflowRuntimeControl => ({
+  mode,
+  callStack: [{ kind: 'root', ...(appId ? { appId } : {}) }],
+  budget: {
+    remainingSteps: maxRunTimes
+  },
+  ...(persistSubagent !== undefined ? { persistSubagent } : {}),
+  ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
+});
+
+/** 判断当前执行是否位于根工作流层（未进入子工作流、容器或工具栈帧）。 */
+export const isRootWorkflow = (control: WorkflowRuntimeControl): boolean =>
+  control.callStack.length === 1 && control.callStack[0]?.kind === 'root';
+
+/** 返回当前工作流调用栈深度（根工作流为 1，每跨一层子流程/容器/工具加 1）。 */
+export const getWorkflowDepth = (control: WorkflowRuntimeControl): number =>
+  control.callStack.length;
+
+/** 判断当前执行是否处于 Tool 模式调用链路内（含嵌套子流程）。 */
+export const isInsideToolCall = (control: WorkflowRuntimeControl): boolean =>
+  control.callStack.some((frame) => frame.kind === 'tool');
+
+/** 检测目标 appId 是否已在当前调用栈中，阻断直接或间接递归环路（A→A、A→B→A）。 */
+export const hasAppCycle = (control: WorkflowRuntimeControl, appId: string): boolean =>
+  Boolean(appId && control.callStack.some((frame) => frame.appId === appId));
+
+/** 以不可变方式压入新的调用栈帧。 */
+export const pushWorkflowCallFrame = (
+  control: WorkflowRuntimeControl,
+  frame: WorkflowCallFrame
+): readonly WorkflowCallFrame[] => [...control.callStack, frame];
+
+/** 从请求级共享预算原子比较并扣减执行步数；余额不足本次成本时保留原余额并返回 false。 */
+export const consumeWorkflowBudgetStep = (control: WorkflowRuntimeControl, cost = 1): boolean => {
+  if (control.budget.remainingSteps < cost) return false;
+  control.budget.remainingSteps = +(control.budget.remainingSteps - cost).toFixed(4);
+  return true;
+};
+
+/** 根入口确定的会话身份与轮次锚点；任意嵌套子流程继承该身份，用于沙盒容器定位与子 Agent 落库归属。 */
 export type WorkflowSandboxContext = Readonly<{
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   teamId: string;
   userId: string;
   chatId: string;
+  responseChatItemId?: string;
 }>;
 
 type WorkflowContextData = {
-  /** 本层运行控制；派生 Context 时复制，不能与父层共享可变预算和深度。 */
+  /** 本层运行控制；派生 Context 时浅拷贝外层结构，共享同一请求级 `budget` 引用。 */
   runtimeControl: WorkflowRuntimeControl;
   /** 本次运行的停止检查；子工作流继承同一个请求级控制能力。 */
   checkIsStopping: () => boolean;
@@ -69,7 +139,7 @@ type WorkflowContextOverrides = Omit<Partial<WorkflowContextData>, 'runtimeContr
 };
 
 type ContextType = WorkflowContextData & {
-  /** 只构建新 Context：控制状态独立复制，其余未覆盖能力共享引用，不激活作用域。 */
+  /** 只构建新 Context：控制状态外层浅拷贝、共享请求级预算，其余未覆盖能力共享引用，不激活作用域。 */
   getChildContext: (overrides?: WorkflowContextOverrides) => ContextType;
 };
 
@@ -95,7 +165,7 @@ const createWorkflowContext = (value: WorkflowContextData): ContextType => {
       if ('runtimeControl' in overrides && !overrides.runtimeControl) {
         throw new Error('Workflow runtime control is unavailable');
       }
-      // 控制状态属于本层执行：复制预算、深度和标记；变量等能力仍由调用方决定是否克隆。
+      // 控制状态外层浅拷贝以隔离 mode/callStack/toolCallPath；budget 保持同一请求级引用以实时共享限额。
       return createWorkflowContext({
         ...this,
         ...overrides,

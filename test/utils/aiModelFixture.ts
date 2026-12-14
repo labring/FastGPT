@@ -5,7 +5,8 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
-import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
+
+const AI_MODEL_COLLECTION_NAME = 'ai_models' as const;
 
 export const AI_MODEL_CATALOG_COLLECTION_NAME = 'ai_default_models' as const;
 
@@ -92,7 +93,7 @@ const toLeanAIModelCatalogDoc = (doc: AIModelCatalogRawStoredDoc): AIModelCatalo
 
 /** 获取 `ai_models` 原始集合句柄（供遗留脏数据构造、物理 BSON 断言与迁移测试使用）。 */
 export const getAIModelCollection = () =>
-  connectionMongo.connection.collection<AIModelRawStoredDoc>(AIModelCollectionName);
+  connectionMongo.connection.collection<AIModelRawStoredDoc>(AI_MODEL_COLLECTION_NAME);
 
 /** 获取 `ai_default_models` 原始集合句柄（供目录快照、修订号与脏数据测试使用）。 */
 export const getAIModelCatalogCollection = () =>

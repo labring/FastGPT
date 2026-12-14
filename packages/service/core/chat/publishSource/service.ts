@@ -7,7 +7,7 @@ import {
   getChatPublishSourceType
 } from '@fastgpt/global/common/chat/publishSource';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatSourceReadSchema } from '@fastgpt/global/core/chat/schema';
 import type {
   ChatPublishSourceType,
   ChatPublishSourceResponseType
@@ -129,10 +129,10 @@ export const extendChatPublishSources = async <
     const source = item.publishSource;
     const type = (() => {
       if (source?.type !== undefined && source?.type !== null) {
-        return ChatSourceSchema.parse(source.type);
+        return ChatSourceReadSchema.parse(source.type);
       }
       // 合法旧分类只用于兼容查询；无法识别的旧值则明确展示“未知”，不推断真实渠道。
-      if (ChatSourceSchema.parse(item.source) === ChatSourceEnum.unknown) {
+      if (ChatSourceReadSchema.parse(item.source) === ChatSourceEnum.unknown) {
         return ChatSourceEnum.unknown;
       }
     })();

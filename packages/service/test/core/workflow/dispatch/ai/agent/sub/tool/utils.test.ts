@@ -15,6 +15,7 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { getAgentRuntimeTools } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool/utils';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 
@@ -22,7 +23,7 @@ const {
   authAppByTmbIdMock,
   getAppVersionByIdMock,
   getAppLatestVersionMock,
-  mongoAppFindOneMock,
+  findActiveAppByIdMock,
   getMCPChildrenMock,
   getHTTPToolListMock,
   getSystemToolDetailMock,
@@ -31,19 +32,24 @@ const {
   authAppByTmbIdMock: vi.fn(),
   getAppVersionByIdMock: vi.fn(),
   getAppLatestVersionMock: vi.fn(),
-  mongoAppFindOneMock: vi.fn(),
+  findActiveAppByIdMock: vi.fn<AppRepository['findActiveById']>(),
   getMCPChildrenMock: vi.fn(),
   getHTTPToolListMock: vi.fn(),
   getSystemToolDetailMock: vi.fn(),
   assertTeamPluginSourceAccessMock: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/app/schema')>()),
-  MongoApp: {
-    findOne: mongoAppFindOneMock
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: { findActiveById: findActiveAppByIdMock }
+  });
+});
 
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authAppByTmbId: authAppByTmbIdMock
@@ -371,9 +377,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       chatConfig: app?.chatConfig ?? {}
     }));
 
-    mongoAppFindOneMock.mockImplementation((query: { _id?: string }) => ({
-      lean: vi.fn().mockResolvedValue(query?._id ? (appMap[query._id] ?? null) : null)
-    }));
+    findActiveAppByIdMock.mockImplementation(async ({ id }) => appMap[id] ?? null);
   });
 
   const appMap: Record<string, any> = {
@@ -1965,5 +1969,40 @@ describe('getAgentRuntimeTools schema loading', () => {
     expect(tools[0].requestSchema.function.name).toBe('gpjj5s');
     expect(tools[0].requestSchema.function).not.toHaveProperty('parameters');
     expect(tools[0].agentGeneratedInputKeys).toEqual([]);
+  });
+
+  it('injects optional resumeAgentId parameter only for chatAgent tools and not plain workflow apps', async () => {
+    const tools = await getAgentRuntimeTools({
+      tmbId: 'tmb_1',
+      tools: [
+        { id: 'chat_agent_app', config: {} },
+        { id: 'workflow_app', config: {} }
+      ]
+    });
+
+    const chatAgentTool = tools.find((item) => item.id === 'chat_agent_app');
+    const workflowTool = tools.find((item) => item.id === 'workflow_app');
+
+    const getResumeAgentIdSchema = (properties: unknown) =>
+      typeof properties === 'object' && properties !== null && 'resumeAgentId' in properties
+        ? properties.resumeAgentId
+        : undefined;
+
+    expect(chatAgentTool?.agentGeneratedInputKeys).toContain('resumeAgentId');
+    expect(chatAgentTool?.supportsResumeAgentId).toBe(true);
+    expect(
+      getResumeAgentIdSchema(chatAgentTool?.requestSchema.function.parameters?.properties)
+    ).toMatchObject({
+      type: 'string'
+    });
+    expect(chatAgentTool?.requestSchema.function.parameters?.required ?? []).not.toContain(
+      'resumeAgentId'
+    );
+
+    expect(workflowTool?.agentGeneratedInputKeys).not.toContain('resumeAgentId');
+    expect(workflowTool?.supportsResumeAgentId).toBeUndefined();
+    expect(
+      getResumeAgentIdSchema(workflowTool?.requestSchema.function.parameters?.properties)
+    ).toBeUndefined();
   });
 });

@@ -1,9 +1,8 @@
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { getStandardPlanLabel } from '@fastgpt/global/support/wallet/sub/utils';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import {
-  StandardSubLevelEnum,
-  standardSubLevelMap
-} from '@fastgpt/global/support/wallet/sub/constants';
+import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { useLocalStorageState } from 'ahooks';
 import { useCallback, useMemo, useEffect, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -42,16 +41,12 @@ const TeamPlanStatusCard = () => {
 
   const isWecomTeam = userInfo?.team.isWecomTeam;
 
-  const planName = useMemo(() => {
-    if (!teamPlanStatus?.standard?.currentSubLevel) return '';
-    if (isWecomTeam && teamPlanStatus.standard.currentSubLevel === StandardSubLevelEnum.free)
-      return t('common:support.wallet.subscription.standardSubLevel.trial');
-    return (
-      subPlans?.standard?.[teamPlanStatus.standard.currentSubLevel]?.name ||
-      standardSubLevelMap[teamPlanStatus.standard.currentSubLevel]?.label
-    );
-  }, [teamPlanStatus?.standard?.currentSubLevel, isWecomTeam, t, subPlans?.standard]);
-
+  const standardLevel = teamPlanStatus?.standard?.currentSubLevel;
+  const planName = !standardLevel
+    ? ''
+    : isWecomTeam && standardLevel === StandardSubLevelEnum.free
+      ? i18nT('common:support.wallet.subscription.standardSubLevel.trial')
+      : getStandardPlanLabel(standardLevel, subPlans?.standard);
   const aiPointsUsageMap = useMemo(() => {
     if (
       !teamPlanStatus ||

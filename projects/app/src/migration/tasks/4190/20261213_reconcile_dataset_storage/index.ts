@@ -1,0 +1,97 @@
+import { z } from 'zod';
+import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import type { SystemMigrationContext } from '@/migration/registry';
+
+const count = z.number().int().nonnegative();
+export const checkpointSchema = z.object({
+  storeKey: z.string().min(1),
+  before: count,
+  endId: ObjectIdSchema.nullable(),
+  lastId: ObjectIdSchema.nullable(),
+  after: z.string().min(1).max(128).nullable(),
+  chunks: count,
+  matched: count,
+  repaired: count,
+  skipped: count,
+  skippedIds: z.array(ObjectIdSchema).max(10),
+  vectors: count,
+  protectedCount: count,
+  retired: count,
+  chunksDone: z.boolean(),
+  vectorsDone: z.boolean()
+});
+
+export type DatasetStorageCheckpoint = z.infer<typeof checkpointSchema>;
+
+/**
+ * 管理员在旧节点退出、确认库对应关系后手动启动。存量规模未知，正反向按主键分批续跑。
+ * 补建与分块游标同步提交，其余只读范围按批保存断点。完成表示扫描、投递和孤儿文件补删完成，
+ * 向量补建随迁移完成，孤儿向量由 vector_tasks 复核后异步删除。
+ */
+export async function reconcileDatasetStorage(context: SystemMigrationContext) {
+  const service = await import('./service');
+  const { running, succeeded } = SystemMigrationStatusEnum;
+  const previous = await context.getCheckpoint(checkpointSchema);
+  await context.reportProgress({ key: 'chunks', status: running, current: previous?.chunks ?? 0 });
+  await context.assertActive();
+  let state: DatasetStorageCheckpoint = previous ?? {
+    ...(await service.readBounds()),
+    lastId: null,
+    after: null,
+    chunks: 0,
+    matched: 0,
+    repaired: 0,
+    skipped: 0,
+    skippedIds: [],
+    vectors: 0,
+    protectedCount: 0,
+    retired: 0,
+    chunksDone: false,
+    vectorsDone: false
+  };
+  service.assertSameStore(state.storeKey);
+  if (!previous) await context.saveCheckpoint({ ...state });
+  let retrying = (await context.getFailedRecords()).length > 0;
+  while (!state.chunksDone) {
+    await context.assertActive();
+    state = await service.scanChunks(context, state);
+    await context.assertActive();
+    if (retrying) {
+      await context.reportFailedRecords([]);
+      retrying = false;
+    }
+    await context.saveCheckpoint({ ...state });
+    await context.reportProgress({ key: 'chunks', status: running, current: state.chunks });
+  }
+  await context.reportProgress({ key: 'chunks', status: succeeded, current: state.chunks });
+  await context.reportProgress({ key: 'vectors', status: running, current: state.vectors });
+  while (!state.vectorsDone) {
+    await context.assertActive();
+    state = await service.scanVectors(context, state);
+    await context.reportProgress({ key: 'vectors', status: running, current: state.vectors });
+  }
+  await context.reportProgress({ key: 'vectors', status: succeeded, current: state.vectors });
+  await context.reportProgress({ key: 'files', status: running, current: 0 });
+  await context.assertActive();
+  const { reconcileFiles } = await import('./files');
+  const files = await reconcileFiles(context, state.before).catch(() => {
+    context.signal.throwIfAborted();
+    throw new Error(
+      'Unable to reconcile dataset and chat files. Check database and storage access, then retry.'
+    );
+  });
+  await context.assertActive();
+  await context.reportProgress({ key: 'files', status: succeeded, current: files.files });
+  const { chunks, repaired, skipped, vectors, retired, protectedCount } = state;
+  return {
+    chunks,
+    repaired,
+    skipped,
+    skippedIds: state.skippedIds.join(', ') || '-',
+    vectors,
+    retired,
+    protectedCount,
+    ...files
+  };
+}

@@ -8,7 +8,7 @@ import type {
   GetTeamPlanStatusResponse,
   GetTeamPlanEntitlementsResponse
 } from '@fastgpt/global/openapi/support/user/team/api';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, insertAppDocs } from '@test/utils/appFixture';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -53,7 +53,7 @@ describe('getTeamPlanStatus', () => {
     configureAgentQuota();
     const { owner } = await getFakeUsers(0);
     const otherTeamUser = await getUser('other team');
-    await MongoApp.insertMany([
+    await insertAppDocs([
       ...Array.from({ length: 10 }, () => ({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -89,13 +89,54 @@ describe('getTeamPlanStatus', () => {
     expect(initialUsage.data?.standard?.maxAppAmount).toBe(10);
     expect(initialUsage.data?.usedAppAmount).toBe(12);
 
-    await MongoApp.create({
+    await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'legacy extra Agent',
       type: AppTypeEnum.chatAgent
     });
     expect((await readUsage()).data?.usedAppAmount).toBe(13);
+  });
+
+  it('returns an unknown subscription with its own overrides and the missing free limits', async () => {
+    configureAgentQuota();
+    const { owner } = await getFakeUsers(0);
+    teamSubRepoOverrides.listByTeam = vi.fn().mockResolvedValue([
+      {
+        _id: '507f1f77bcf86cd799439012',
+        teamId: owner.teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: 'unknown',
+        expiredTime: new Date('2099-01-01'),
+        maxTeamMember: 0,
+        maxApp: null,
+        totalPoints: 1200,
+        surplusPoints: 900
+      }
+    ]);
+    const legacy = await Call(getTeamPlanStatusHandler, { auth: owner });
+    expect(legacy.data).toMatchObject({
+      standard: { currentSubLevel: 'free', nextSubLevel: 'free', maxTeamMember: 0 },
+      totalPoints: 1200,
+      usedPoints: 300
+    });
+    const result = await Call<
+      Record<string, never>,
+      { levelFormat: 'extended' },
+      GetTeamPlanStatusResponse
+    >(getTeamPlanStatusHandler, { auth: owner, query: { levelFormat: 'extended' } });
+    expect(result.code).toBe(200);
+    expect(result.data?.standard?.startTime).toBeUndefined();
+    expect(result.data).toMatchObject({
+      standard: {
+        currentSubLevel: 'unknown',
+        nextSubLevel: 'unknown',
+        maxTeamMember: 0,
+        maxAppAmount: 10
+      },
+      totalPoints: 1200,
+      usedPoints: 300
+    });
   });
 
   it('reads an explicit entitlement override without plan configuration or resource statistics', async () => {

@@ -214,40 +214,33 @@ describe('delete training data test', () => {
         { $set: { training: activeRound() } }
       );
 
-      // 清理失败时 Mongo 事务回滚，保留任务和数据供用户再次处理。
-      mockVectorDelete.mockRejectedValue(new Error('vector cleanup failed'));
-      const failed = await Call(handler, {
+      // 外部向量暂不可用时，已提交的业务删除依靠持久化任务重试。
+      mockVectorDelete.mockRejectedValueOnce(new Error('vector cleanup failed'));
+      const res = await Call(handler, {
         auth: root,
         body: { collectionId: collection._id, dataId: String(data._id) }
       });
-      expect(failed.code).not.toBe(200);
-      expect(await findDatasetDataDocById(data._id)).not.toBeNull();
-      expect(mockVectorDelete).toHaveBeenCalled();
-      mockVectorDelete.mockResolvedValue(undefined);
-      resetVectorMocks();
-
-      const res = await Call<
-        deleteTrainingDataBody,
-        Record<string, never>,
-        deleteTrainingDataResponse
-      >(handler, {
-        auth: root,
-        body: { collectionId: collection._id, dataId: String(data._id) }
-      });
-
       expect(res.code).toBe(200);
-      await expect(findDatasetDataDocById(data._id)).resolves.toBeNull();
-      expect(mockVectorDelete).toHaveBeenCalledWith({
+      expect(await findDatasetDataDocById(data._id)).toBeNull();
+      expect(mockVectorDelete).toHaveBeenCalledExactlyOnceWith({
         teamId: String(root.teamId),
+        datasetId: String(collection.datasetId),
+        collectionId: String(collection._id),
         idList: ['old-vector']
       });
 
+      const tasks = connectionMongo.connection.collection('vector_tasks');
+      expect(await tasks.findOne({ collectionId: String(collection._id) })).toMatchObject({
+        type: 'deleting',
+        vectorIds: ['old-vector']
+      });
       // 重复删除同一个任务幂等，不再次清理向量。
       const repeated = await Call(handler, {
         auth: root,
         body: { collectionId: collection._id, dataId: String(data._id) }
       });
       expect(repeated.code).toBe(200);
+      expect(await tasks.countDocuments({ collectionId: String(collection._id) })).toBe(1);
       expect(mockVectorDelete).toHaveBeenCalledTimes(1);
     }
   );

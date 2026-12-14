@@ -32,9 +32,9 @@ import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { getOrgsByTmbId } from '../permission/org/controllers';
 import { getUserDetail } from '../user/controller';
-import { MongoTeam } from '../user/team/teamSchema';
 import { InvokeFileUploadSchema, InvokeSessionSchema, type InvokeFileUploadType } from './type';
 import type { InvokeSessionType } from './type';
 
@@ -451,9 +451,7 @@ export class InvokeProcessor {
       getUserDetail({ tmbId }),
       getOrgsByTmbId({ teamId, tmbId }),
       getGroupsByTmbId({ tmbId, teamId }),
-      MongoTeam.findById(teamId, {
-        name: 1
-      }).lean()
+      injectRepo(TeamRepoToken).findNameById({ id: teamId })
     ]);
 
     if (!team) throw new Error('Team not found');

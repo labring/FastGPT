@@ -1,7 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ClientSession } from '../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
+import { resolveBridgedDbSession } from '../../common/mongo/sessionRun';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getGroupsByTmbId } from './memberGroup/controllers';
@@ -23,18 +24,18 @@ import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/
 
 /**
  * 解析成员的资源权限，个人权限（包括 0）优先，否则合并成员组与组织权限。
- * 传入 session 时所有读取复用调用方事务，避免漏读尚未提交的默认组并重复创建。
+ * 传入 tx 时所有读取复用调用方事务，避免漏读尚未提交的默认组并重复创建。
  */
 export const getTmbPermission = async ({
   resourceType,
   teamId,
   tmbId,
   resourceId,
-  session
+  tx
 }: {
   teamId: string;
   tmbId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 } & (
   | {
       resourceType: 'team';
@@ -45,7 +46,6 @@ export const getTmbPermission = async ({
       resourceId: string;
     }
 )): Promise<PermissionValueType | undefined> => {
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedTmbId = String(tmbId);
@@ -67,17 +67,17 @@ export const getTmbPermission = async ({
 
   // If there is no personal permission, get the group permission
   const [groups, orgIds] = await (async () => {
-    if (session) {
-      // 同一个事务 session 不支持并行查询；无事务时仍保留原有并发读取。
+    if (tx) {
+      // 同一个事务会话不支持并行查询；无事务时仍保留原有并发读取。
       const groups = await getGroupsByTmbId({
         tmbId: normalizedTmbId,
         teamId: normalizedTeamId,
-        session
+        tx
       });
       const orgIds = await getOrgIdSetWithParentByTmbId({
         tmbId: normalizedTmbId,
         teamId: normalizedTeamId,
-        session
+        tx
       });
       return [groups, orgIds] as const;
     }
@@ -152,10 +152,10 @@ export async function getResourceOwnedClbs({
   resourceType,
   teamId,
   resourceId,
-  session
+  tx
 }: {
   teamId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 } & (
   | {
       resourceType: 'team';
@@ -173,7 +173,7 @@ export async function getResourceOwnedClbs({
         : String(resourceId),
     resourceType: resourceType as PerResourceTypeEnum,
     teamId: String(teamId),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 }
 
@@ -182,11 +182,14 @@ export async function getResourceOwnedClbsByResourceIds({
   resourceType,
   teamId,
   resourceIds,
+  tx,
+  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
   session
 }: {
   teamId: string;
   resourceIds: string[];
   resourceType: Omit<PerResourceTypeEnum, 'team'>;
+  tx?: DbSession;
   session?: ClientSession;
 }) {
   if (resourceIds.length === 0) return [];
@@ -195,7 +198,12 @@ export async function getResourceOwnedClbsByResourceIds({
     resourceType: resourceType as PerResourceTypeEnum,
     teamId: String(teamId),
     resourceIds: resourceIds.map(String),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx: resolveBridgedDbSession({
+      session,
+      tx,
+      datasource: 'main',
+      operationName: 'getResourceOwnedClbsByResourceIds'
+    })
   });
 }
 
@@ -275,6 +283,8 @@ export const getClbsInfo = async ({
 export const createResourceDefaultCollaborators = async ({
   resource,
   resourceType,
+  tx,
+  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
   session,
   tmbId
 }: {
@@ -282,13 +292,19 @@ export const createResourceDefaultCollaborators = async ({
   resourceType: PerResourceTypeEnum;
 
   // should be provided when inheritPermission is true
-  session: ClientSession;
+  tx?: DbSession;
+  session?: ClientSession;
   tmbId: string;
 }) => {
   await resourcePermissionService.createResourcePermissions({
     resource,
     resourceType,
-    session,
+    tx: resolveBridgedDbSession({
+      session,
+      tx,
+      datasource: 'main',
+      operationName: 'createResourceDefaultCollaborators'
+    }),
     tmbId
   });
 };

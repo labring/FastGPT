@@ -1,3 +1,5 @@
+import { IncomingMessage } from 'http';
+import { Socket } from 'net';
 import z from 'zod';
 import { serviceEnv } from '@fastgpt/service/env';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
@@ -5,21 +7,24 @@ import {
   TeamApikeyCreateRoleVal,
   TeamAppCreateRoleVal,
   TeamDatasetCreateRoleVal,
+  TeamManageRoleVal,
   TeamSkillCreateRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
 
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import {
   getGroupsByTmbId,
   getTeamDefaultGroup
@@ -33,8 +38,6 @@ import {
   insertResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const originalDefaultPermissionsEnabled = serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED;
 const defaultBasicRole =
@@ -74,13 +77,13 @@ describe('createTeamDefaultGroup', () => {
     setDefaultPermissionsEnabled(true);
     const teamId = String(new Types.ObjectId());
 
-    const group = await mongoSessionRun(async (session) => {
-      const group = await createTeamDefaultGroup({ teamId, session });
+    const group = await runInTransaction(async (tx) => {
+      const group = await createTeamDefaultGroup({ teamId, tx });
       const role = await getTmbPermission({
         resourceType: PerResourceTypeEnum.team,
         teamId,
         tmbId: String(new Types.ObjectId()),
-        session
+        tx
       });
 
       // 权限读取必须能看到事务内新建的默认组和 ACL，且不会在事务外补建默认组。
@@ -138,8 +141,8 @@ describe('createTeamDefaultGroup', () => {
     const teamId = String(new Types.ObjectId());
 
     await expect(
-      mongoSessionRun(async (session) => {
-        await createTeamDefaultGroup({ teamId, session });
+      runInTransaction(async (tx) => {
+        await createTeamDefaultGroup({ teamId, tx });
         throw new Error('caller transaction failed');
       })
     ).rejects.toThrow('caller transaction failed');
@@ -190,9 +193,9 @@ describe('createTeamDefaultGroup', () => {
       }
     });
 
-    const txGroups = await mongoSessionRun(async (session) => {
-      await createTeamDefaultGroup({ teamId, session });
-      return getGroupsByTmbId({ tmbId: String(member._id), teamId, session });
+    const txGroups = await runInTransaction(async (tx) => {
+      await createTeamDefaultGroup({ teamId, tx });
+      return getGroupsByTmbId({ tmbId: String(member._id), teamId, tx });
     });
     expect(txGroups.map((g) => g.name).sort()).toEqual([DefaultGroupName, 'Engineering'].sort());
 
@@ -361,5 +364,103 @@ describe('createTeamDefaultGroup', () => {
       tmbId: String(receiver._id)
     });
     expect(receiverMembership?.role).toBe(GroupMemberRole.owner);
+  });
+
+  it('authGroupMemberRole fails closed (403) for ordinary members with unknown DB role while still allowing team managers', async () => {
+    const { authGroupMemberRole } = await vi.importActual<
+      typeof import('@fastgpt/service/support/permission/memberGroup/controllers')
+    >('@fastgpt/service/support/permission/memberGroup/controllers');
+
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Cross Version Role Team',
+        ownerId: new Types.ObjectId().toHexString(),
+        avatar: '/imgs/team.png'
+      }
+    });
+    const teamId = String(team._id);
+    const [manager, ordinary] = await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          userId: new Types.ObjectId().toHexString(),
+          name: 'Team Manager',
+          nameSortKey: buildTeamMemberNameSortKey('Team Manager'),
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId,
+          userId: new Types.ObjectId().toHexString(),
+          name: 'Ordinary Member',
+          nameSortKey: buildTeamMemberNameSortKey('Ordinary Member'),
+          status: TeamMemberStatusEnum.active
+        }
+      ]
+    });
+    const customGroup = await injectRepo(MemberGroupRepoToken).create({
+      data: { teamId, name: 'Cross Version Role Group' }
+    });
+    await insertResourcePermissionDocs([
+      {
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(manager._id),
+        resourceType: PerResourceTypeEnum.team,
+        permission: TeamManageRoleVal
+      }
+    ]);
+    await connectionMongo.connection.collection('team_group_members').insertMany([
+      {
+        groupId: new Types.ObjectId(customGroup._id),
+        tmbId: new Types.ObjectId(manager._id),
+        role: 'future_role'
+      },
+      {
+        groupId: new Types.ObjectId(customGroup._id),
+        tmbId: new Types.ObjectId(ordinary._id),
+        role: 'future_role'
+      }
+    ]);
+
+    const req = new IncomingMessage(new Socket());
+    const buildCert = (member: {
+      _id: string;
+      userId: string;
+    }): Awaited<ReturnType<typeof parseHeaderCert>> => ({
+      userId: member.userId,
+      teamId,
+      tmbId: member._id,
+      appId: '',
+      authType: AuthUserTypeEnum.token,
+      sourceName: undefined,
+      legacyAppId: undefined,
+      parsedAppId: undefined,
+      apiKeyAuthProxy: undefined,
+      apiKeyId: undefined,
+      apiKeyType: undefined,
+      boundAppId: undefined,
+      apikey: '',
+      isRoot: false,
+      sessionId: 'test-session',
+      session: undefined
+    });
+
+    vi.mocked(parseHeaderCert).mockResolvedValueOnce(buildCert(manager));
+    const managerAuth = await authGroupMemberRole({
+      req,
+      authToken: true,
+      groupId: customGroup._id,
+      role: [GroupMemberRole.owner, GroupMemberRole.admin]
+    });
+    expect(managerAuth.permission.hasManagePer).toBe(true);
+
+    vi.mocked(parseHeaderCert).mockResolvedValueOnce(buildCert(ordinary));
+    await expect(
+      authGroupMemberRole({
+        req,
+        authToken: true,
+        groupId: customGroup._id,
+        role: [GroupMemberRole.owner, GroupMemberRole.admin]
+      })
+    ).rejects.toBe(TeamErrEnum.unAuthTeam);
   });
 });

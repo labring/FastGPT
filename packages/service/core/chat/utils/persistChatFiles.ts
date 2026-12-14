@@ -1,7 +1,7 @@
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
-import type { ClientSession } from '../../../common/mongo';
 import { removeS3TTL } from '../../../common/s3/utils';
 
 /** 是否是文件对象，且包含 key */
@@ -19,12 +19,12 @@ export const persistChatFiles = async ({
   contents,
   variables,
   variableList,
-  session
+  tx
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
-  session: ClientSession;
+  tx?: DbSession;
 }) => {
   const contentFileKeys = contents
     .map((item) => {
@@ -95,6 +95,6 @@ export const persistChatFiles = async ({
   const allFileKeys = [...new Set([...contentFileKeys, ...variableFileKeys])];
 
   if (allFileKeys.length > 0) {
-    await removeS3TTL({ key: allFileKeys, bucketName: 'private', session });
+    await removeS3TTL({ key: allFileKeys, bucketName: 'private', tx });
   }
 };

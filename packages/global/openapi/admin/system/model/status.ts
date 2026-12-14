@@ -1,9 +1,9 @@
-import { ModelStatusProbeStatusReadSchema } from '../../../../core/ai/model/status';
+import {
+  ModelStatusProbeStatusReadSchema,
+  ModelStatusProbeTypeReadSchema
+} from '../../../../core/ai/model/status';
 import { IntSchema } from '../../../../common/zod';
 import z from 'zod';
-
-/** 支持探测的模型类型 */
-const ModelTypeSchema = z.enum(['llm', 'embedding', 'tts', 'stt', 'rerank']);
 
 /**
  * 模型探测配置响应 Schema。
@@ -52,7 +52,7 @@ export const ModelStatusProbeRecordSchema = z.object({
   name: z.string(),
   model: z.string(),
   provider: z.string(),
-  type: ModelTypeSchema,
+  type: ModelStatusProbeTypeReadSchema,
   status: ModelStatusProbeStatusReadSchema,
   latencyMs: z.number().nonnegative().optional(),
   attempts: IntSchema.min(1).max(4),
@@ -86,7 +86,7 @@ export const ModelStatusProbeModelSchema = z.object({
   model: z.string(),
   provider: z.string(),
   avatar: z.string().optional(),
-  type: ModelTypeSchema,
+  type: ModelStatusProbeTypeReadSchema,
   status: ModelStatusProbeStatusReadSchema,
   latest: ModelStatusProbeRecordSchema.nullable(),
   points: z.array(ModelStatusProbeTimelinePointSchema).meta({ description: '聚合后的时间柱列表' }),

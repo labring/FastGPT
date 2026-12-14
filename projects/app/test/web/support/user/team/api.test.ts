@@ -7,6 +7,8 @@ import {
   getInvitationLinkList,
   getTeamList,
   getTeamMembers,
+  getTeamPlanStatus,
+  getTeamPlans,
   getTeamPlanEntitlements
 } from '@/web/support/user/team/api';
 import {
@@ -25,6 +27,32 @@ vi.mock('@/web/common/api/request', () => ({
 
 describe('team and enterpriseAuth client read boundaries', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('normalizes unknown plan levels without dropping the record or granting a free plan', async () => {
+    const plan = { currentSubLevel: 'future-tier', nextSubLevel: 'basic', maxTeamMember: 12 };
+    vi.mocked(GET).mockResolvedValueOnce({ standard: plan });
+    expect((await getTeamPlanStatus())?.standard).toEqual({
+      ...plan,
+      currentSubLevel: UNKNOWN_ENUM_VALUE
+    });
+    expect(GET).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({ levelFormat: 'extended' })
+      })
+    );
+    vi.mocked(GET).mockResolvedValueOnce([plan, { type: 'extraPoints' }]);
+    expect(await getTeamPlans()).toEqual([
+      { ...plan, currentSubLevel: UNKNOWN_ENUM_VALUE },
+      { type: 'extraPoints' }
+    ]);
+    expect(GET).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({ levelFormat: 'extended' })
+      })
+    );
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    expect(await getTeamPlanStatus()).toBeNull();
+  });
 
   it('requests lightweight entitlements through the existing plan endpoint', () => {
     getTeamPlanEntitlements();
@@ -48,17 +76,19 @@ describe('team and enterpriseAuth client read boundaries', () => {
     vi.mocked(POST).mockResolvedValueOnce({
       total: 3,
       list: [
-        { tmbId: 'm1', status: 'waiting', groupRole: 'owner' },
-        { tmbId: 'm2', status: 'future_status', groupRole: 'future_role' },
-        { tmbId: 'm3', status: TeamMemberStatusEnum.active }
+        { tmbId: 'm1', role: 'owner', status: 'waiting', groupRole: 'owner' },
+        { tmbId: 'm2', role: 'future_role', status: 'future_status', groupRole: 'future_role' },
+        { tmbId: 'm3', role: null, status: TeamMemberStatusEnum.active }
       ]
     });
     const members = await getTeamMembers({ offset: 0, pageSize: 20 });
-    expect(members.list[0]).toMatchObject({ status: 'waiting', groupRole: 'owner' });
+    expect(members.list[0]).toMatchObject({ role: 'owner', status: 'waiting', groupRole: 'owner' });
     expect(members.list[1]).toMatchObject({
+      role: undefined,
       status: UNKNOWN_ENUM_VALUE,
       groupRole: UNKNOWN_ENUM_VALUE
     });
+    expect(members.list[2]).toMatchObject({ role: null, status: TeamMemberStatusEnum.active });
     expect('groupRole' in (members.list[2] ?? {})).toBe(false);
 
     vi.mocked(GET).mockResolvedValueOnce([{ linkId: 'l1', usedTimesLimit: 99, members: [] }]);

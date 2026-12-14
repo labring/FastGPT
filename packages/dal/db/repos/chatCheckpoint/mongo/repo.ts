@@ -7,7 +7,7 @@ import {
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS } from '../../../mongo/query';
-import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -210,7 +210,7 @@ export class MongoChatCheckpointRepository
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const sourceOid = this.tryOid(sourceId);
-    const uniqueChatIds = dedupeNonEmptyStrings(chatIds);
+    const uniqueChatIds = Array.from(new Set(chatIds));
     if (sourceOid === null || uniqueChatIds.length === 0) {
       return 0;
     }

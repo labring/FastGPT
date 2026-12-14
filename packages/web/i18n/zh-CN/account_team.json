@@ -31,6 +31,8 @@
   "admin_update_plan": "编辑团队套餐",
   "admin_update_plugin": "更新插件",
   "admin_update_plugin_group": "更新插件分组",
+  "admin_start_system_migration": "启动系统迁移",
+  "admin_retry_system_migration": "重试系统迁移",
   "admin_update_system_config": "更新系统配置",
   "admin_update_system_modal": "更新系统公告",
   "admin_update_team": "编辑团队信息",

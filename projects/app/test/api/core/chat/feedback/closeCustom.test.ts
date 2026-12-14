@@ -10,7 +10,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   clearChatItemCollection,
   findChatItemDocById,
@@ -34,7 +34,7 @@ describe.sequential('closeCustom api test', () => {
     testUser = await getUser(`test-user-close-custom-${Math.random()}`);
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

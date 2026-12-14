@@ -1,10 +1,12 @@
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   loadWorkflowSkillResources,
   loadWorkflowAppResource,
@@ -21,6 +23,8 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const appRepoOverrides = vi.hoisted(() => ({}) as Partial<AppRepository>);
 
 const mocks = vi.hoisted(() => ({
   listActiveDatasetsByIds: vi.fn(),
@@ -42,8 +46,13 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
   ]);
-  return createDalRepoContainerMock({
+  const withApp = createDalRepoContainerMock({
     actual,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withApp,
     tokenName: 'DatasetRepository',
     overrides: {
       listActiveByIds: mocks.listActiveDatasetsByIds,
@@ -298,7 +307,7 @@ describe('workflow resource context', () => {
   it('limits both snapshot and dynamic App resources to the workflow team for root', async () => {
     const root = await getRootUser();
     const foreignOwner = await getUser(`foreign-app-${getNanoid(6)}`);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Foreign tool',
       type: AppTypeEnum.workflowTool,
       teamId: foreignOwner.teamId,
@@ -560,9 +569,7 @@ describe('workflow resource context', () => {
       ]
     });
     mocks.listActiveDatasetsByIds.mockRejectedValueOnce(error);
-    const appQuery = vi.spyOn(MongoApp, 'findOne').mockImplementationOnce(() => {
-      throw error;
-    });
+    appRepoOverrides.findActiveById = vi.fn().mockRejectedValueOnce(error);
     try {
       await runWithResourceContext(context, async () => {
         await expect(loadWorkflowDatasetResource({ datasetId: 'dataset' })).rejects.toBe(error);
@@ -571,7 +578,7 @@ describe('workflow resource context', () => {
         ).rejects.toBe(error);
       });
     } finally {
-      appQuery.mockRestore();
+      resetDalRepoOverrides(appRepoOverrides);
     }
   });
 

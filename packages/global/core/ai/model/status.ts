@@ -1,5 +1,16 @@
 import type z from 'zod';
 import { fallbackEnum, strictEnum, UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
+import { ModelTypeEnum } from '../constants';
+
+/** 模型探测类型写契约：直接从 `ModelTypeEnum` 派生，写入探测记录仅接受已知模型类型。 */
+export const ModelStatusProbeTypeWriteSchema = strictEnum(ModelTypeEnum, {
+  reason: '模型探活写入契约仅接受已知模型类型，拒绝非法类型落库'
+});
+export type ModelStatusProbeType = z.infer<typeof ModelStatusProbeTypeWriteSchema>;
+
+/** 模型探测类型读契约：直接从 `ModelTypeEnum` 派生，历史或跨版本新增模型类型回退为 `'unknown'`，避免列表/监控读路径静默丢行。 */
+export const ModelStatusProbeTypeReadSchema = fallbackEnum(ModelTypeEnum);
+export type ModelStatusProbeTypeRead = z.infer<typeof ModelStatusProbeTypeReadSchema>;
 
 /**
  * 模型探测健康状态枚举：

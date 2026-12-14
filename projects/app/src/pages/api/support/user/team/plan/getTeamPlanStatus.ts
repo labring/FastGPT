@@ -1,11 +1,12 @@
+import { getClientPlanLevel } from '@fastgpt/global/support/wallet/sub/utils';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 import { getVectorCountByTeamId } from '@fastgpt/service/common/vectorDB/controller';
 import { countEffectiveTeamMembers } from '@fastgpt/service/support/user/team/controller';
@@ -22,7 +23,10 @@ async function handler(
   req: NextApiRequest,
   _res: NextApiResponse<any>
 ): Promise<GetTeamPlanStatusApiResponse> {
-  const { scope } = parseApiInput({ req, querySchema: GetTeamPlanStatusQuerySchema }).query;
+  const { scope, levelFormat } = parseApiInput({
+    req,
+    querySchema: GetTeamPlanStatusQuerySchema
+  }).query;
 
   // 权益模式只读当前团队套餐，资源统计故障不应影响权限判断。
   if (scope === 'entitlements') {
@@ -53,11 +57,9 @@ async function handler(
           teamId
         }),
         countEffectiveTeamMembers(teamId),
-        MongoApp.countDocuments({
-          teamId,
-          type: {
-            $in: AppTypeList
-          }
+        injectRepo(AppRepoToken).count({
+          teamId: String(teamId),
+          types: AppTypeList
         }),
         injectRepo(DatasetRepoToken).count({
           teamId: String(teamId),
@@ -69,13 +71,20 @@ async function handler(
 
       return {
         ...planStatus,
+        standard: planStatus.standard && {
+          ...planStatus.standard,
+          currentSubLevel: getClientPlanLevel(planStatus.standard.currentSubLevel, levelFormat),
+          nextSubLevel: getClientPlanLevel(planStatus.standard.nextSubLevel, levelFormat)
+        },
         usedMember,
         usedAppAmount,
         usedDatasetSize,
         usedDatasetIndexSize,
         usedRegistrationCount
       };
-    } catch (error) {}
+    } catch {
+      return undefined;
+    }
   })();
 
   return GetTeamPlanStatusResponseSchema.parse(planStatusResult);

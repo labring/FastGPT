@@ -24,6 +24,7 @@ type RunAuxiliaryGenerationAgentLoopParams = {
   usageSink?: (usages: ChatNodeUsageType[]) => void;
   userAnswer?: string;
   runtimeTools?: ChatCompletionTool[];
+  toolOutputSpill?: NonNullable<AgentLoopRuntime['systemTools']>['toolOutputSpill'];
   executeTool?: AgentLoopRuntime['executeTool'];
   onEvent?: AgentLoopRuntime['emitEvent'];
 };
@@ -49,6 +50,7 @@ export async function runAuxiliaryGenerationAgentLoop({
   usageSink,
   userAnswer,
   runtimeTools = [],
+  toolOutputSpill,
   executeTool,
   onEvent
 }: RunAuxiliaryGenerationAgentLoopParams) {
@@ -63,7 +65,8 @@ export async function runAuxiliaryGenerationAgentLoop({
         useVideo
       },
       systemTools: {
-        ask: { enabled: true }
+        ask: { enabled: true },
+        ...(toolOutputSpill?.enabled ? { toolOutputSpill } : {})
       },
       toolCatalog: {
         runtimeTools

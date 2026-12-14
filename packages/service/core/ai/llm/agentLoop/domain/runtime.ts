@@ -1,4 +1,7 @@
-import type { ChatCompletionCreateParams } from '@fastgpt/global/core/ai/llm/type';
+import type {
+  ChatCompletionCreateParams,
+  ChatCompletionMessageToolCall
+} from '@fastgpt/global/core/ai/llm/type';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { FileClassificationContext } from '../../../../../common/file/classification';
@@ -57,6 +60,8 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   lang?: localeType;
   systemTools?: AgentLoopSystemTools;
   maxRunAgentTimes?: number;
+  /** 每轮 LLM 请求前扣减外层共享执行预算；返回 false 时以预算耗尽错误终止循环。 */
+  consumeStep?: () => boolean;
   completionPolicy?: AgentLoopCompletionPolicy;
   /** 真正压缩时读取业务恢复入口，结果随 checkpoint 固化。 */
   getCheckpointContext?: () => Promise<string>;
@@ -77,6 +82,10 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   executeInteractiveTool?: (
     params: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
+  /** 由顶层应用可见性策略注入，供快照外置与 L2 归档继承原工具的隐藏/内部可见性。 */
+  getToolVisibility?: (
+    call: ChatCompletionMessageToolCall
+  ) => { internalOnly?: boolean; hideInUI?: boolean } | undefined;
   usagePush?: (usages: AgentLoopUsage[]) => void;
   emitEvent?: (event: AgentLoopEvent) => void;
   /** 可信服务端持久化事件，不受对外展示裁剪影响。 */

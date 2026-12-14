@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   insertChatDoc,
   insertChatDocs,
@@ -40,7 +40,7 @@ describe('getHistories api test', () => {
     testUser = await getUser('test-user-get-histories');
 
     // Create test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -173,7 +173,7 @@ describe('getHistories api test', () => {
 
   it('recovers only the current member’s latest non-deleted Builder session for the requested app', async () => {
     const otherMember = await getUser('other-builder-history-member', testUser.teamId);
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Other Builder App',
       type: AppTypeEnum.workflow,
       teamId: testUser.teamId,
@@ -328,7 +328,7 @@ describe('getHistories api test', () => {
     const otherChatId = getNanoid();
 
     // Create app for other user
-    const otherApp = await MongoApp.create({
+    const otherApp = await insertAppDoc({
       name: 'Other App',
       type: AppTypeEnum.simple,
       teamId: otherUser.teamId,

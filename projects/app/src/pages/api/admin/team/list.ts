@@ -1,35 +1,19 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AdminTeamSelectorQuerySchema,
   AdminTeamSelectorResponseSchema,
   type AdminTeamSelectorQueryType,
   type AdminTeamSelectorResponseType
 } from '@fastgpt/global/openapi/admin/team/api';
-import {
-  TeamMemberCollectionName,
-  effectiveTeamMemberStatuses
-} from '@fastgpt/global/support/user/team/constant';
-import { Types } from '@fastgpt/service/common/mongo';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-
-type TeamSelectorItemDoc = {
-  _id: Types.ObjectId;
-  name: string;
-  avatar?: string;
-};
-
-type TeamSelectorFacetResult = {
-  total: Array<{ count: number }>;
-  list: TeamSelectorItemDoc[];
-};
 
 /**
  * 供系统超级管理员（root）在全局团队切换器中分页检索全站可用团队。
@@ -52,78 +36,34 @@ async function handler(
   const { search } = query;
   const { offset, pageSize } = normalizePagination(query);
 
-  const baseFilter = {
-    $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }],
-    ...(search ? { name: { $regex: new RegExp(replaceRegChars(search), 'i') } } : {})
-  };
-  const currentUserObjectId = new Types.ObjectId(currentUserId);
-  const currentTeamObjectId =
-    !search && currentTeamId && Types.ObjectId.isValid(currentTeamId)
-      ? new Types.ObjectId(currentTeamId)
-      : null;
+  const normalizedCurrentTeamId =
+    !search && currentTeamId && isValidEntityId(currentTeamId) ? currentTeamId : undefined;
+  const adminTeamSelectorRepo = injectRepo(AdminTeamSelectorRepoToken);
+  const teamRepo = injectRepo(TeamRepoToken);
 
   // 2. 在数据库内分页统计并查询“自有团队”分段、当前非自有团队及全站总数。
-  const [[ownedFacet], currentTeamDoc, total] = await Promise.all([
-    MongoTeam.aggregate<TeamSelectorFacetResult>([
-      { $match: { $and: [baseFilter, { ownerId: currentUserObjectId }] } },
-      {
-        $lookup: {
-          from: TeamMemberCollectionName,
-          let: { teamId: '$_id' },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $and: [
-                    { $eq: ['$userId', currentUserObjectId] },
-                    { $eq: ['$teamId', '$$teamId'] }
-                  ]
-                },
-                status: { $in: [...effectiveTeamMemberStatuses] },
-                lastSwitchTime: { $exists: true, $ne: null }
-              }
-            },
-            { $limit: 1 },
-            { $project: { lastSwitchTime: 1 } }
-          ],
-          as: 'member'
-        }
-      },
-      {
-        $addFields: {
-          isCurrent: currentTeamObjectId
-            ? { $cond: [{ $eq: ['$_id', currentTeamObjectId] }, 1, 0] }
-            : 0,
-          lastSwitchTime: {
-            $ifNull: [{ $arrayElemAt: ['$member.lastSwitchTime', 0] }, new Date(0)]
-          }
-        }
-      },
-      { $sort: { isCurrent: -1, lastSwitchTime: -1, createTime: -1, _id: -1 } },
-      {
-        $facet: {
-          total: [{ $count: 'count' }],
-          list: [
-            { $skip: offset },
-            { $limit: pageSize },
-            { $project: { _id: 1, name: 1, avatar: 1 } }
-          ]
-        }
-      }
-    ]),
-    currentTeamObjectId
-      ? MongoTeam.findOne(
-          {
-            $and: [baseFilter, { _id: currentTeamObjectId, ownerId: { $ne: currentUserObjectId } }]
-          },
-          { _id: 1, name: 1, avatar: 1 }
-        ).lean<TeamSelectorItemDoc | null>()
+  const [ownedResult, currentTeamDoc, total] = await Promise.all([
+    adminTeamSelectorRepo.findOwnedTeamsPage({
+      userId: String(currentUserId),
+      ...(normalizedCurrentTeamId ? { currentTeamId: normalizedCurrentTeamId } : {}),
+      ...(search ? { searchKey: search } : {}),
+      offset,
+      limit: pageSize
+    }),
+    normalizedCurrentTeamId
+      ? teamRepo.findActiveSelectorByIdExcludingOwner({
+          id: normalizedCurrentTeamId,
+          excludeOwnerId: String(currentUserId),
+          ...(search ? { searchKey: search } : {})
+        })
       : Promise.resolve(null),
-    MongoTeam.countDocuments(baseFilter)
+    teamRepo.countActive({
+      ...(search ? { searchKey: search } : {})
+    })
   ]);
 
-  const ownedCount = ownedFacet?.total[0]?.count ?? 0;
-  const ownedSlice = ownedFacet?.list ?? [];
+  const ownedCount = ownedResult.total;
+  const ownedSlice = ownedResult.list;
 
   const currentCount = currentTeamDoc ? 1 : 0;
   const includeCurrent = Boolean(
@@ -136,9 +76,9 @@ async function handler(
   const visitedSkip = Math.max(0, offset - ownedCount - currentCount);
   const { total: visitedCount, list: visitedSlice } =
     visitedLimit > 0
-      ? await injectRepo(AdminTeamSelectorRepoToken).findSwitchedNonOwnedTeamsPage({
+      ? await adminTeamSelectorRepo.findSwitchedNonOwnedTeamsPage({
           userId: String(currentUserId),
-          ...(currentTeamObjectId ? { excludeTeamId: String(currentTeamObjectId) } : {}),
+          ...(normalizedCurrentTeamId ? { excludeTeamId: normalizedCurrentTeamId } : {}),
           ...(search ? { searchKey: search } : {}),
           offset: visitedSkip,
           limit: visitedLimit
@@ -150,45 +90,13 @@ async function handler(
   const restSkip = Math.max(0, offset - ownedCount - currentCount - visitedCount);
   const restTeams =
     restLimit > 0
-      ? await MongoTeam.aggregate<TeamSelectorItemDoc>([
-          {
-            $match: {
-              $and: [
-                baseFilter,
-                { ownerId: { $ne: currentUserObjectId } },
-                ...(currentTeamObjectId ? [{ _id: { $ne: currentTeamObjectId } }] : [])
-              ]
-            }
-          },
-          { $sort: { createTime: -1, _id: -1 } },
-          {
-            $lookup: {
-              from: TeamMemberCollectionName,
-              let: { teamId: '$_id' },
-              pipeline: [
-                {
-                  $match: {
-                    $expr: {
-                      $and: [
-                        { $eq: ['$userId', currentUserObjectId] },
-                        { $eq: ['$teamId', '$$teamId'] }
-                      ]
-                    },
-                    status: { $in: [...effectiveTeamMemberStatuses] },
-                    lastSwitchTime: { $exists: true, $ne: null }
-                  }
-                },
-                { $limit: 1 },
-                { $project: { _id: 1 } }
-              ],
-              as: 'switchedMember'
-            }
-          },
-          { $match: { switchedMember: { $size: 0 } } },
-          { $skip: restSkip },
-          { $limit: restLimit },
-          { $project: { _id: 1, name: 1, avatar: 1 } }
-        ])
+      ? await adminTeamSelectorRepo.findUnswitchedNonOwnedTeamsPage({
+          userId: String(currentUserId),
+          ...(normalizedCurrentTeamId ? { excludeTeamId: normalizedCurrentTeamId } : {}),
+          ...(search ? { searchKey: search } : {}),
+          offset: restSkip,
+          limit: restLimit
+        })
       : [];
 
   return AdminTeamSelectorResponseSchema.parse({

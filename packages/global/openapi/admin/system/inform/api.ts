@@ -2,23 +2,25 @@ import z from 'zod';
 import { IntSchema } from '../../../../common/zod';
 import { createPaginationSchema, PaginationResponseSchema, PaginationSchema } from '../../../api';
 import { ModelIdsSchema } from '../../../core/ai/model/api';
+import { InformLevelWriteSchema } from '../../../../support/user/inform/type';
 import {
-  InformLevelEnum,
-  ModelDeprecationInformChannelEnum,
-  ModelDeprecationInformFailureStatusEnum,
-  ModelDeprecationInformRunKindEnum,
-  ModelDeprecationInformRunStatusEnum
-} from '../../../../support/user/inform/constants';
+  ModelDeprecationInformChannelReadSchema,
+  ModelDeprecationInformChannelWriteSchema,
+  ModelDeprecationInformFailureStatusReadSchema,
+  ModelDeprecationInformRunKindReadSchema,
+  ModelDeprecationInformRunStatusReadSchema
+} from '../../../../support/user/inform/modelDeprecation';
 
-export const ModelDeprecationInformChannelSchema = z.enum(ModelDeprecationInformChannelEnum).meta({
+export const ModelDeprecationInformChannelSchema = ModelDeprecationInformChannelWriteSchema.meta({
   description: '通知渠道',
   example: 'email'
 });
 export type ModelDeprecationInformChannelType = z.infer<typeof ModelDeprecationInformChannelSchema>;
 
-const ModelDeprecationInformRunStatusSchema = z.enum(ModelDeprecationInformRunStatusEnum);
-const ModelDeprecationInformRunKindSchema = z.enum(ModelDeprecationInformRunKindEnum);
-const ModelDeprecationInformFailureStatusSchema = z.enum(ModelDeprecationInformFailureStatusEnum);
+const ModelDeprecationInformChannelReadMetaSchema = ModelDeprecationInformChannelReadSchema.meta({
+  description: '通知渠道',
+  example: 'email'
+});
 
 /**
  * API: 创建模型下架通知计划
@@ -90,8 +92,11 @@ export type ListModelDeprecationInformQueryType = z.infer<
 
 export const ModelDeprecationInformHistoryRunSchema = z.object({
   runIndex: IntSchema.meta({ description: '计划内稳定轮次索引，从 0 开始', example: 0 }),
-  kind: ModelDeprecationInformRunKindSchema.meta({ description: '轮次类型', example: 'delivery' }),
-  status: ModelDeprecationInformRunStatusSchema.meta({
+  kind: ModelDeprecationInformRunKindReadSchema.meta({
+    description: '轮次类型',
+    example: 'delivery'
+  }),
+  status: ModelDeprecationInformRunStatusReadSchema.meta({
     description: '轮次状态',
     example: 'scheduled'
   }),
@@ -100,7 +105,7 @@ export const ModelDeprecationInformHistoryRunSchema = z.object({
     example: '2026-10-30T00:00:00.000Z'
   }),
   channels: z
-    .array(ModelDeprecationInformChannelSchema)
+    .array(ModelDeprecationInformChannelReadMetaSchema)
     .optional()
     .meta({
       description: '本轮发送渠道；人工重发轮次不设置',
@@ -197,7 +202,7 @@ export const ModelDeprecationInformFailureSchema = z.object({
   id: z.string().meta({ description: '失败记录 ID', example: '68ad85a7463006c963799a06' }),
   runIndex: IntSchema.meta({ description: '失败所属轮次索引', example: 0 }),
   teamId: z.string().meta({ description: '关联团队 ID', example: '68ad85a7463006c963799a07' }),
-  channel: ModelDeprecationInformChannelSchema,
+  channel: ModelDeprecationInformChannelReadMetaSchema,
   targetId: z
     .string()
     .meta({ description: '稳定收件目标 ID，不包含联系方式', example: '68ad85a7463006c963799a08' }),
@@ -212,7 +217,7 @@ export const ModelDeprecationInformFailureSchema = z.object({
     .string()
     .datetime()
     .meta({ description: '失败时间', example: '2026-10-30T00:01:00.000Z' }),
-  status: ModelDeprecationInformFailureStatusSchema.meta({
+  status: ModelDeprecationInformFailureStatusReadSchema.meta({
     description: '失败记录状态',
     example: 'unresolved'
   }),
@@ -285,7 +290,7 @@ export type TerminateModelDeprecationInformPlanResponseType = z.infer<
 export const SendSystemInformBodySchema = z.object({
   title: z.string().meta({ description: '通知标题' }),
   content: z.string().meta({ description: '通知内容' }),
-  level: z.enum(InformLevelEnum).meta({ description: '通知等级' })
+  level: InformLevelWriteSchema.meta({ description: '通知等级' })
 });
 export type SendSystemInformBodyType = z.infer<typeof SendSystemInformBodySchema>;
 

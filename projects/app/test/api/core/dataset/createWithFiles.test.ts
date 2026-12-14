@@ -4,7 +4,7 @@ import handler from '@/pages/api/core/dataset/createWithFiles';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -232,12 +232,10 @@ describe('create dataset with files temp key ownership', () => {
       return origCopy.call(this, params);
     });
 
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
-      .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation((fn, options) => origRunInTransaction(fn, options));
 
     // 1. 首次提交在事务内创建集合失败并回滚：源临时文件保留可重试，目标副本保留待清理 TTL。
     const createCollectionSpy = vi
@@ -300,7 +298,7 @@ describe('create dataset with files temp key ownership', () => {
       ).resolves.toEqual([]);
     } finally {
       createCollectionSpy.mockRestore();
-      sessionRunSpy.mockRestore();
+      txSpy.mockRestore();
       copySpy.mockRestore();
     }
   });

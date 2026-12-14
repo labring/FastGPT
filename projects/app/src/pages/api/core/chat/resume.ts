@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
@@ -9,7 +10,6 @@ import {
   type StreamNoNeedToBeResumeType
 } from '@fastgpt/global/openapi/core/ai/api';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import {
@@ -156,13 +156,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   const findCompletedChat = async (): Promise<StreamNoNeedToBeResumeType> => {
-    const [leaseState, app] = await Promise.all([
+    const [leaseState, appType] = await Promise.all([
       readLeaseState(),
       sourceType === ChatSourceTypeEnum.app
-        ? (authRes.app ?? MongoApp.findById(resolvedSourceId, 'type').lean())
+        ? authRes.app
+          ? Promise.resolve(authRes.app.type)
+          : injectRepo(AppRepoToken).findTypeById({ id: resolvedSourceId })
         : null
     ]);
-    const isPlugin = app?.type === AppTypeEnum.workflowTool;
+    const isPlugin = appType === AppTypeEnum.workflowTool;
     const result = await getChatItems({
       sourceType,
       sourceId: resolvedSourceId,

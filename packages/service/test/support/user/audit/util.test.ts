@@ -21,7 +21,7 @@ import {
   buildDatasetAuditResource,
   buildEntityAuditResource,
   buildSkillAuditResource,
-  normalizeStoredAuditResources,
+  normalizeAuditListResources,
   type AuditResourceType
 } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -329,7 +329,10 @@ describe('audit resource associations', () => {
     expect(parsedAudit.data.resources?.[1].type).toBe(AuditResourceTypeEnum.tool);
     expect(parsedAudit.data.resources?.[2].type).toBe(AuditResourceTypeEnum.appFolder);
     expect(parsedAudit.data.resources?.[3].type).toBe(AuditResourceTypeEnum.toolFolder);
-    expect(parsedAudit.data.resources?.[6].collectionType).toBe(DatasetCollectionTypeEnum.file);
+    expect(parsedAudit.data.resources?.[6]).toMatchObject({
+      type: AuditResourceTypeEnum.collection,
+      collectionType: DatasetCollectionTypeEnum.file
+    });
     expect(parsedAudit.data.resources?.[7].type).toBe(AuditResourceTypeEnum.collectionFolder);
     expect(parsedAudit.data.resources?.[10]).toEqual({
       type: AuditResourceTypeEnum.enterprise,
@@ -342,7 +345,7 @@ describe('audit resource associations', () => {
     ).toBeUndefined();
 
     expect(
-      normalizeStoredAuditResources([
+      normalizeAuditListResources([
         { appId: objectId },
         { appId: objectId, appType: AppTypeEnum.workflowTool },
         { datasetId: objectId },

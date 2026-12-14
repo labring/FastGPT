@@ -421,8 +421,14 @@ export class MongoEvalItemRepository
     }
 
     const claimToken = randomUUID();
-    // 抢占条件同时覆盖待执行项（queuing）与可恢复/租约过期项（evaluating 且无有效未来租约）：
-    // 利用服务端 $$NOW 写入 claimExpiredAt 与本轮持有凭据 claimToken，防止并发重抢与旧 Worker 迟到写回。
+    // 无期限的 evaluating 可能仍在旧 Worker 上执行。首次遇到时原子设置一次宽限期，不签发凭据。
+    // 此后按正常过期租约恢复，避免永久滞留。发布时仍需排空不检查凭据的旧 Worker。
+    const needsGrace = {
+      $and: [
+        { $eq: ['$status', EvaluationStatusEnum.evaluating] },
+        { $ne: [{ $type: '$claimExpiredAt' }, 'date'] }
+      ]
+    };
     const doc = await this.model
       .findOneAndUpdate(
         {
@@ -446,20 +452,20 @@ export class MongoEvalItemRepository
             $set: {
               status: EvaluationStatusEnum.evaluating,
               claimExpiredAt: { $add: ['$$NOW', leaseMs] },
-              claimToken: { $literal: claimToken }
+              claimToken: { $cond: [needsGrace, '$$REMOVE', { $literal: claimToken }] }
             }
           }
         ],
         {
           ...txOpts,
           sort: { _id: 1 },
-          projection: EVAL_ITEM_PROJECTION,
+          projection: { ...EVAL_ITEM_PROJECTION, claimToken: 1 },
           returnDocument: 'after'
         }
       )
       .lean();
 
-    if (doc !== null && doc !== undefined) {
+    if (doc?.claimToken === claimToken) {
       try {
         const item = this.parseRow(doc);
         return { status: 'claimed', item, claimToken };
@@ -636,10 +642,12 @@ export class MongoEvalItemRepository
         {
           $set: {
             retry: { $max: [0, { $subtract: [{ $ifNull: ['$retry', 0] }, 1] }] },
-            errorMessage: { $literal: parsed.errorMessage }
+            errorMessage: { $literal: parsed.errorMessage },
+            // 正常失败明确标记租约已过期，下一轮无需等待历史任务宽限期。
+            claimExpiredAt: '$$NOW'
           }
         },
-        { $unset: ['claimExpiredAt', 'claimToken'] }
+        { $unset: 'claimToken' }
       ],
       txOpts
     );

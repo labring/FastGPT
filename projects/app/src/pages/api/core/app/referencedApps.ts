@@ -60,7 +60,7 @@ async function handler(
         fields: '_id type deleteTime'
       });
       return appsInTree
-        .filter((app) => !app.deleteTime && getAppPublishedResourceType(app.type) === resourceType)
+        .filter((app) => !app.deleted && getAppPublishedResourceType(app.type) === resourceType)
         .map((app) => String(app._id));
     }
 

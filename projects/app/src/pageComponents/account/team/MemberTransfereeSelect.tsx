@@ -16,7 +16,6 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -26,7 +25,7 @@ import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { getTeamMembers, type TeamMemberReadItemType } from '@/web/support/user/team/api';
 
 export type MemberTransfereeOption = Pick<
-  TeamMemberItemType,
+  TeamMemberReadItemType,
   'tmbId' | 'memberName' | 'avatar' | 'role'
 >;
 

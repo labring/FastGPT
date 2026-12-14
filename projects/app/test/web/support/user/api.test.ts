@@ -294,11 +294,12 @@ describe('user api', () => {
     expect(POST).toHaveBeenCalledWith({ url: '/proApi/support/user/team/sync' });
   });
 
-  it('should aggregate search members, orgs and groups and normalize member statuses', async () => {
+  it('should aggregate search members, orgs and groups and normalize member statuses and roles', async () => {
     vi.mocked(GET).mockResolvedValueOnce({
       members: [
-        { tmbId: 'm1', memberName: 'Legacy' },
-        { tmbId: 'm2', memberName: 'Suspended', status: 'future_status' }
+        { tmbId: 'm1', memberName: 'Legacy', role: 'owner' },
+        { tmbId: 'm2', memberName: 'Suspended', role: 'future_role', status: 'future_status' },
+        { tmbId: 'm3', memberName: 'NullRole', role: null, status: TeamMemberStatusEnum.active }
       ],
       orgs: [],
       groups: []
@@ -313,7 +314,8 @@ describe('user api', () => {
       params: { searchKey: 'test', members: true, orgs: true, groups: true },
       config: { maxQuantity: 1 }
     });
-    expect(res.members.map((item) => item.status)).toEqual(['active', 'unknown']);
+    expect(res.members.map((item) => item.status)).toEqual(['active', 'unknown', 'active']);
+    expect(res.members.map((item) => item.role)).toEqual(['owner', undefined, null]);
 
     vi.mocked(GET).mockResolvedValueOnce(null);
     await expect(api.getSearchMembersOrgsGroups('test')).rejects.toThrow(

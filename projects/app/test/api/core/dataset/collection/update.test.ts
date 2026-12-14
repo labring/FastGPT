@@ -31,7 +31,8 @@ import {
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -61,18 +62,9 @@ const createCollectionDoc = async (
 
 const findCollectionById = (id: string) => injectRepo(DatasetCollectionRepoToken).findById({ id });
 
-const defaultSessionRun = vi.mocked(mongoSessionRun).getMockImplementation()!;
 afterEach(() => {
   resetDalRepoOverrides(datasetCollectionRepoOverrides);
   vi.restoreAllMocks();
-  vi.mocked(mongoSessionRun).mockImplementation(defaultSessionRun);
-});
-
-beforeEach(async () => {
-  const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-    '@fastgpt/service/common/mongo/sessionRun'
-  );
-  vi.mocked(mongoSessionRun).mockImplementation(actual.mongoSessionRun);
 });
 
 const fixture = async () => {
@@ -495,19 +487,19 @@ describe('update collection', () => {
   it('鉴权后另一请求禁用集合，本次恢复启用仍记录真实状态变化', async () => {
     const { actor, file, grant } = await fixture();
     await grant(String(file._id), ManageRoleVal);
-    const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
 
     // 外层请求已读到 forbid=false，在进入事务前让另一个完整请求先提交禁用。
-    vi.mocked(mongoSessionRun).mockImplementationOnce(async (callback) => {
-      const concurrent = await Call(updateHandler, {
-        auth: actor,
-        body: { id: String(file._id), forbid: true }
-      });
-      expect(concurrent.code).toBe(200);
-      return actual.mongoSessionRun(callback);
-    });
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce(
+      async (callback, options) => {
+        const concurrent = await Call(updateHandler, {
+          auth: actor,
+          body: { id: String(file._id), forbid: true }
+        });
+        expect(concurrent.code).toBe(200);
+        return origRunInTransaction(callback, options);
+      }
+    );
     const result = await Call(updateHandler, {
       auth: actor,
       body: { id: String(file._id), forbid: false }
@@ -536,13 +528,11 @@ describe('update collection', () => {
   it('事务重试重新读取名称和位置，只审计最终提交的差异', async () => {
     const { actor, file, source, target, grant } = await fixture();
     await grant(String(file._id), ManageRoleVal);
-    const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
+    const origRunInTransaction = dalTransaction.runInTransaction;
     let attempts = 0;
 
-    vi.mocked(mongoSessionRun).mockImplementationOnce((callback) =>
-      actual.mongoSessionRun(async (session) => {
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+      origRunInTransaction(async (tx) => {
         attempts += 1;
         if (attempts === 2) {
           // 第一次尝试已回滚，模拟另一请求抢先完成改名和移动。
@@ -557,12 +547,12 @@ describe('update collection', () => {
             }
           );
         }
-        const result = await callback(session);
+        const result = await callback(tx);
         if (attempts === 1) {
-          throw new actual.MongoTransactionConflictError(new Error('retry-audit-snapshot'));
+          throw new DbTransactionConflictError(new Error('retry-audit-snapshot'));
         }
         return result;
-      })
+      }, options)
     );
     const result = await Call(updateHandler, {
       auth: actor,
@@ -609,14 +599,12 @@ describe('update collection', () => {
   it('事务回滚时不记录属性变更', async () => {
     const { actor, file, grant } = await fixture();
     await grant(String(file._id), ManageRoleVal);
-    const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    vi.mocked(mongoSessionRun).mockImplementationOnce((callback) =>
-      actual.mongoSessionRun(async (session) => {
-        await callback(session);
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        await callback(tx);
         throw new Error('abort-attribute-update');
-      })
+      }, options)
     );
     const result = await Call(updateHandler, {
       auth: actor,

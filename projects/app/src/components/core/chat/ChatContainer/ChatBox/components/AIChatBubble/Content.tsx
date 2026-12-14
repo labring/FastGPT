@@ -1,5 +1,7 @@
 import { Box, Flex } from '@chakra-ui/react';
 import React from 'react';
+import { useContextSelector } from 'use-context-selector';
+import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import AIResponseBox from '../../../../components/AIResponseBox';
 import ProcessingGroup from './ProcessingGroup';
 import type { AIChatBubbleContentProps, IndexedAIChatValue } from './type';
@@ -22,6 +24,9 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
     allowedCitationIds,
     onOpenCiteModal
   } = props;
+  const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
+  const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
+  const visibility = { showRunningStatus, showSkillReferences };
   const contentBlocks: React.ReactNode[] = [];
   let processingGroup: IndexedAIChatValue[] = [];
   // 同条 AI 消息含多张 userInput 表单时，响应树无法在无 nodeId 下唯一归属单卡，关闭 responseData 兜底回填。
@@ -31,7 +36,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
       : responseData;
 
   /** 在正文、交互或独立过程内容之前收束连续的思考和工具调用。 */
-  const flushProcessingGroup = () => {
+  const flushProcessingGroup = (isTrailing = false) => {
     if (processingGroup.length === 0) return;
 
     const group = processingGroup;
@@ -39,11 +44,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
     const hasFinishedContent = group.some(
       ({ value }) => hasAiAnswerContent(value) || hasAiInteractiveContent(value)
     );
-    const isProcessing =
-      isChatting &&
-      isLastChild &&
-      !hasFinishedContent &&
-      group.some(({ index }) => index === chatValue.length - 1);
+    const isProcessing = isChatting && isLastChild && !hasFinishedContent && isTrailing;
 
     contentBlocks.push(
       <ProcessingGroup
@@ -58,9 +59,9 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
   chatValue.forEach((value, index) => {
     if (value.hideInUI) return;
 
-    const hasProcessing = hasAiProcessingContent(value);
-    const hasFoldableProcessing = hasAiFoldableProcessingContent(value);
-    const hasStandaloneProcessing = hasAiStandaloneProcessingContent(value);
+    const hasProcessing = hasAiProcessingContent(value, visibility);
+    const hasFoldableProcessing = hasAiFoldableProcessingContent(value, visibility);
+    const hasStandaloneProcessing = hasAiStandaloneProcessingContent(value, visibility);
     const hasAnswer = hasAiAnswerContent(value);
     const hasInteractive = hasAiInteractiveContent(value);
 
@@ -97,7 +98,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
       </Box>
     );
   });
-  flushProcessingGroup();
+  flushProcessingGroup(true);
 
   return (
     <Flex flexDirection={'column'} gap={4} fontSize={'16px'} lineHeight={1.75}>

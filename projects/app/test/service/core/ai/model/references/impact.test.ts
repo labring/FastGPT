@@ -12,28 +12,41 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { mongo } from 'mongoose';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { findTeamPublishedVersionPointerKeys } from '@fastgpt/service/core/app/resourceLookup';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  APP_COLLECTION_NAME,
+  getAppCollection,
+  insertAppDoc,
+  updateOneAppDoc
+} from '@test/utils/appFixture';
 import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { afterEach, expect, it, vi } from 'vitest';
 
+const appRepoOverrides = vi.hoisted((): Partial<AppRepository> => ({}));
 const appVersionRepoOverrides = vi.hoisted((): Partial<AppVersionRepository> => ({}));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withAppVersion = createDalRepoContainerMock({
     actual,
     tokenName: 'AppVersionRepository',
     overrides: appVersionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withAppVersion,
+    tokenName: 'AppRepository',
+    overrides: appRepoOverrides
   });
 });
 
@@ -42,6 +55,7 @@ const otherTeamId = String(new Types.ObjectId());
 const tmbId = String(new Types.ObjectId());
 
 afterEach(() => {
+  resetDalRepoOverrides(appRepoOverrides);
   resetDalRepoOverrides(appVersionRepoOverrides);
   vi.restoreAllMocks();
 });
@@ -67,7 +81,7 @@ it('counts only current publications and active datasets, deduplicating each res
   const makeVersion = async (appId: string, resources: AppResourcesType, versionName: string) =>
     createAppVersionDoc({ appId, tmbId, versionName, resources });
   const createApp = async (appTeamId: string, deleteTime: Date | null = null) => {
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: appTeamId,
       tmbId,
       name: '客服助手',
@@ -102,11 +116,14 @@ it('counts only current publications and active datasets, deduplicating each res
         { type: 'model', id: 'deleted-llm' }
       ]
     });
-    await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { publishedVersionId: version._id } }
+    });
     return app;
   };
   const app = await createApp(teamId);
-  await MongoApp.collection.updateOne(
+  await getAppCollection().updateOne(
     { _id: new Types.ObjectId(String(app._id)) },
     { $unset: { deleteTime: '' } }
   );
@@ -114,7 +131,7 @@ it('counts only current publications and active datasets, deduplicating each res
   await makeVersion(String(app._id), [{ type: 'model', id: 'draft-only' }], '草稿');
   await createApp(otherTeamId);
   await createApp(teamId, new Date());
-  const draftOnly = await MongoApp.create({ teamId, tmbId, name: '未发布' });
+  const draftOnly = await insertAppDoc({ teamId, tmbId, name: '未发布' });
   await makeVersion(String(draftOnly._id), [{ type: 'model', id: 'unpublished-only' }], '草稿');
 
   const datasetsCollection = connectionMongo.connection.collection('datasets');
@@ -146,7 +163,18 @@ it('counts only current publications and active datasets, deduplicating each res
     ].map((data) => datasetRepo.create({ data }))
   );
 
-  const appFind = vi.spyOn(MongoApp, 'find');
+  const appRepo = injectRepo(AppRepoToken);
+  const realIterateTeamPublishedVersionIds = appRepo.iterateTeamPublishedVersionIds.bind(appRepo);
+  const iterateTeamPublishedVersionIdsSpy = vi.fn(
+    (...args: Parameters<AppRepository['iterateTeamPublishedVersionIds']>) =>
+      realIterateTeamPublishedVersionIds(...args)
+  );
+  appRepoOverrides.iterateTeamPublishedVersionIds = iterateTeamPublishedVersionIdsSpy;
+  const appCollection = getAppCollection();
+  const appCollectionFindSpy = vi.spyOn(
+    connectionMongo.connection.collection(APP_COLLECTION_NAME),
+    'find'
+  );
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const realFindModelResourcesByIds = appVersionRepo.findModelResourcesByIds.bind(appVersionRepo);
   const realIterateModelResourcesByIds =
@@ -193,12 +221,26 @@ it('counts only current publications and active datasets, deduplicating each res
     ])
   });
   expect(invalid.items).toHaveLength(2);
-  expect(appFind).toHaveBeenCalledWith(
+  expect(iterateTeamPublishedVersionIdsSpy).toHaveBeenCalledWith({ teamId });
+  expect(appCollectionFindSpy).toHaveBeenCalledWith(
     {},
-    { _id: 0, publishedVersionId: 1 },
-    expect.objectContaining({ hint: { teamId: 1, deleteTime: 1, publishedVersionId: 1 } })
+    expect.objectContaining({
+      projection: { _id: 0, publishedVersionId: 1 },
+      hint: { teamId: 1, deleteTime: 1, publishedVersionId: 1 }
+    })
   );
-  const plan = await findTeamPublishedVersionPointerKeys(teamId).explain('executionStats');
+  const teamPrefix = { teamId: new Types.ObjectId(teamId), deleteTime: null };
+  const plan = await appCollection
+    .find(
+      {},
+      {
+        projection: { _id: 0, publishedVersionId: 1 },
+        hint: { teamId: 1, deleteTime: 1, publishedVersionId: 1 },
+        min: { ...teamPrefix, publishedVersionId: new mongo.MinKey() },
+        max: { ...teamPrefix, publishedVersionId: new mongo.MaxKey() }
+      }
+    )
+    .explain('executionStats');
   expect(plan).toHaveProperty('executionStats.totalDocsExamined', 0);
   expect(findModelResourcesSpy).toHaveBeenCalledWith({
     ids: expect.any(Array),
@@ -264,18 +306,18 @@ it('counts only current publications and active datasets, deduplicating each res
   });
 
   // exists 短路：命中知识库时立即返回，不再查询已发布应用版本；仅命中应用时返回 true；无命中返回 false。
-  appFind.mockClear();
+  iterateTeamPublishedVersionIdsSpy.mockClear();
   findModelResourcesSpy.mockClear();
   iterateModelResourcesSpy.mockClear();
   await expect(hasTeamModelImpact({ teamId })).resolves.toEqual({ exists: true });
-  expect(appFind).not.toHaveBeenCalled();
+  expect(iterateTeamPublishedVersionIdsSpy).not.toHaveBeenCalled();
   expect(findModelResourcesSpy).not.toHaveBeenCalled();
   expect(iterateModelResourcesSpy).not.toHaveBeenCalled();
 
   await expect(hasTeamModelImpact({ teamId, modelIds: ['deleted-llm'] })).resolves.toEqual({
     exists: true
   });
-  expect(appFind).toHaveBeenCalled();
+  expect(iterateTeamPublishedVersionIdsSpy).toHaveBeenCalled();
   expect(iterateModelResourcesSpy).toHaveBeenCalled();
 
   await expect(hasTeamModelImpact({ teamId, modelIds: ['workflow-only'] })).resolves.toEqual({
@@ -300,13 +342,16 @@ it('counts a disabled language model independently and ignores STT references', 
   addModelTestModel(disabledLlm);
   addModelTestModel(disabledStt);
   for (const modelId of [disabledLlm.modelId, disabledStt.modelId]) {
-    const app = await MongoApp.create({ teamId: scanTeamId, tmbId, name: modelId });
+    const app = await insertAppDoc({ teamId: scanTeamId, tmbId, name: modelId });
     const version = await createAppVersionDoc({
       appId: app._id,
       tmbId,
       resources: [{ type: 'model', id: modelId }]
     });
-    await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { publishedVersionId: version._id } }
+    });
   }
 
   await expect(hasTeamModelImpact({ teamId: scanTeamId })).resolves.toEqual({ exists: false });
@@ -327,7 +372,7 @@ it('counts a disabled language model independently and ignores STT references', 
 
 it('reports a failed version lookup while scanning beyond the first pointer batch', async () => {
   const scanTeamId = new Types.ObjectId();
-  await MongoApp.collection.insertMany(
+  await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany(
     Array.from({ length: 1201 }, () => ({
       teamId: scanTeamId,
       deleteTime: null,

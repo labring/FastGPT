@@ -9,7 +9,7 @@ import {
   UserStatusWriteSchema,
   type AdminUserStatusFilterType
 } from '@fastgpt/global/support/user/type';
-import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
+import { ALLOWED_AUTH_USER_STATUSES, hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
@@ -1005,14 +1005,35 @@ export class MongoUserRepository
       return false;
     }
 
+    // 状态守卫统一要求标量字符串精确匹配；排除特定状态时从共享账号资格白名单派生候选状态，
+    // 仅在白名单包含默认 active 时兼容历史缺省 status，防止跨版本未知状态或非标量脏值被误覆盖。
+    const buildScalarStatusInExpr = (statuses: readonly UserStatus[]) => ({
+      $expr: {
+        $and: [
+          { $eq: [{ $type: '$status' }, 'string'] },
+          { $in: ['$status', { $literal: statuses }] }
+        ]
+      }
+    });
+    const statusGuardFilter: FilterQuery<UserMongoDoc> = (() => {
+      if (validExpectedStatus !== undefined) {
+        return buildScalarStatusInExpr([validExpectedStatus]);
+      }
+      if (validExcludeStatus === undefined) {
+        return {};
+      }
+      const allowedStatuses = ALLOWED_AUTH_USER_STATUSES.filter(
+        (status) => status !== validExcludeStatus
+      );
+      const scalarMatch = buildScalarStatusInExpr(allowedStatuses);
+      return allowedStatuses.includes(UserStatusEnum.active)
+        ? { $or: [scalarMatch, { status: { $exists: false } }] }
+        : scalarMatch;
+    })();
     const filter: FilterQuery<UserMongoDoc> = {
       _id: idOid,
       ...(requireUsername !== undefined ? { username: requireUsername } : {}),
-      ...(validExpectedStatus !== undefined
-        ? { status: validExpectedStatus }
-        : validExcludeStatus !== undefined
-          ? { status: { $ne: validExcludeStatus } }
-          : {})
+      ...statusGuardFilter
     };
 
     const setFields = omitUndefinedFields({

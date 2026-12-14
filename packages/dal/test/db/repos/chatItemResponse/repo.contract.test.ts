@@ -629,14 +629,29 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
         chatId: 'legacy-chat',
         chatItemDataIds: ['ai-legacy']
       });
-      expect(readRows.map((row) => row.data?.id)).toEqual(['legacy-node-1', 'legacy-node-2']);
+      expect(readRows.map((row) => row.data?.id)).toEqual(['legacy-node-1']);
 
       const pointsMap = await repo.sumPointsByChatIds({
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatIds: ['legacy-chat']
       });
-      expect(pointsMap.get('legacy-chat')).toBe(4);
+      expect(pointsMap.get('legacy-chat')).toBe(2.5);
+      expect(
+        await repo.rebindChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          oldChatId: 'legacy-chat',
+          newChatId: 'rebound-chat'
+        })
+      ).toBe(1);
+      expect(
+        await repo.deleteBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['legacy-chat', 'rebound-chat']
+        })
+      ).toBe(1);
 
       // 新写旧读：校验物理 BSON 字段与类型完全零漂移（无多余顶层派生列）
       const newRowId = createEntityId();
@@ -1110,7 +1125,7 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
     }
   });
 
-  it('delegates deleteBySource options cleanly (maxTimeMS outside tx, omitted inside tx, zero calls for empty chatIds)', async () => {
+  it('deletes selected chats or the full source, forwarding the session and skipping empty chatIds', async () => {
     const harness = await createMongoTestHarness({
       collections: [chatItemResponseMongoCollection]
     });
@@ -1153,37 +1168,33 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
       const getDeleteCallOptions = (callIndex: number): unknown =>
         (deleteManySpy.mock.calls[callIndex] as unknown[] | undefined)?.[1];
       try {
-        // 1. chatIds 为空或全空串时严格 no-op，不发起底层删除
+        // 1. chatIds 为空数组时严格 no-op，不发起底层删除
         expect(
           await repo.deleteBySource({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
-            chatIds: ['', ''],
-            timeoutMs: 15_000
+            chatIds: []
           })
         ).toBe(0);
         expect(deleteManySpy).not.toHaveBeenCalled();
 
-        // 2. 非事务指定 chatIds（单元素退化等值）透传 maxTimeMS
+        // 2. 非事务指定 chatIds（单元素退化等值）
         const deletedOne = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatIds: ['del-c1'],
-          timeoutMs: 15_000
+          chatIds: ['del-c1']
         });
         expect(deletedOne).toBe(1);
         expect(deleteManySpy).toHaveBeenCalledTimes(1);
         expect(deleteManySpy.mock.calls[0][0]).toMatchObject({ chatId: 'del-c1' });
-        expect(getDeleteCallOptions(0)).toMatchObject({ maxTimeMS: 15_000 });
 
-        // 3. 活跃事务内删除透传 session 且绝不附加 maxTimeMS
+        // 3. 活跃事务内删除透传 session
         await runInTransaction(
           async (tx) => {
             const deletedTx = await repo.deleteBySource({
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
               chatIds: ['del-c2'],
-              timeoutMs: 15_000,
               tx
             });
             expect(deletedTx).toBe(1);
@@ -1192,17 +1203,14 @@ describe('ChatItemResponseRepository legacy upgrade, physical BSON & index expla
         );
         expect(deleteManySpy).toHaveBeenCalledTimes(2);
         expect(getDeleteCallOptions(1)).toHaveProperty('session');
-        expect(getDeleteCallOptions(1)).not.toHaveProperty('maxTimeMS');
 
-        // 4. 非事务整源删除复用 deleteManyCount 并透传 maxTimeMS
+        // 4. 非事务整源删除复用 deleteManyCount
         const deletedSource = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
-          sourceId: appId,
-          timeoutMs: 25_000
+          sourceId: appId
         });
         expect(deletedSource).toBe(1);
         expect(deleteManySpy).toHaveBeenCalledTimes(3);
-        expect(getDeleteCallOptions(2)).toMatchObject({ maxTimeMS: 25_000 });
       } finally {
         deleteManySpy.mockRestore();
       }
@@ -1233,7 +1241,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         await backend.teardown();
       });
 
-      it('isolates sources (including legacy app missing/null sourceType), preserves _id order, and projects preview vs full cleanly', async () => {
+      it('isolates sources (legacy app matches missing but not null sourceType), preserves _id order, and projects preview vs full cleanly', async () => {
         const repo = injectRepo(ChatItemResponseRepoToken);
         const teamId = createEntityId();
         const sharedSourceId = createEntityId();
@@ -1297,7 +1305,7 @@ describe('ChatItemResponseRepository contract suite', () => {
           ]
         });
 
-        // 历史缺失 sourceType 与显式 null 均归属 app，绝不串入 skillEdit / workflowBuilder / chatAgentHelper。
+        // 历史缺失 sourceType 归属 app，显式 null 不属于任何来源。
         await ctx.insertRawRow({
           table: ChatItemResponseCollectionName,
           row: {
@@ -1334,8 +1342,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         expect(fullAppRows.map((row) => row.data?.id)).toEqual([
           'resp-1',
           'resp-2',
-          'legacy-missing-source',
-          'legacy-null-source'
+          'legacy-missing-source'
         ]);
         expect(fullAppRows[0].data?.historyPreview).toBeDefined();
         expect(fullAppRows[0].data?.toolRes?.result).toBe('heavy tool output');
@@ -1349,8 +1356,7 @@ describe('ChatItemResponseRepository contract suite', () => {
         });
         expect(previewAppRows.map((row) => row.data?.id)).toEqual([
           'resp-1',
-          'legacy-missing-source',
-          'legacy-null-source'
+          'legacy-missing-source'
         ]);
         expect(previewAppRows[0].data).not.toHaveProperty('nodeId');
         expect(previewAppRows[0].data).not.toHaveProperty('historyPreview');
@@ -1440,7 +1446,7 @@ describe('ChatItemResponseRepository contract suite', () => {
           row: {
             _id: new Types.ObjectId(createEntityId()),
             teamId: new Types.ObjectId(teamId),
-            sourceType: null,
+            sourceType: ChatSourceTypeEnum.app,
             appId: new Types.ObjectId(appId),
             chatId: 'chat-points',
             chatItemDataId: 'ai-legacy',
@@ -1544,12 +1550,11 @@ describe('ChatItemResponseRepository contract suite', () => {
           })
         ).toBe(0);
 
-        // 跨分片删除 501 个 chatIds（附带正整数 timeoutMs）
+        // 跨分片删除 501 个 chatIds
         const deletedChunk = await repo.deleteBySource({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
-          chatIds,
-          timeoutMs: 60_000
+          chatIds
         });
         expect(deletedChunk).toBe(totalItems);
 
@@ -1567,15 +1572,6 @@ describe('ChatItemResponseRepository contract suite', () => {
           sourceId: appId
         });
         expect(deletedSource).toBe(totalItems);
-
-        // 非法 timeoutMs 立即拒绝
-        await expect(
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: appId,
-            timeoutMs: 0
-          })
-        ).rejects.toThrow(RangeError);
       });
 
       it('maps duplicate _id to DbUniqueConflictError by default, supports idempotent ignoreDuplicateIds replay, and rejects ignoreDuplicateIds inside tx', async () => {
@@ -1816,7 +1812,6 @@ describe('ChatItemResponseRepository contract suite', () => {
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
               chatIds: ['ordinary-session'],
-              timeoutMs: 30_000,
               tx: managed.session
             });
             expect(deleted).toBe(1);
@@ -1825,6 +1820,45 @@ describe('ChatItemResponseRepository contract suite', () => {
             await ordinarySession.endSession();
           }
         }
+      });
+
+      it('rebinds chatId atomically inside and outside transactions', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const [teamId, appId] = [createEntityId(), createEntityId()];
+        const base = { sourceType: ChatSourceTypeEnum.app, sourceId: appId };
+
+        await repo.createMany({
+          items: [
+            {
+              ...base,
+              teamId,
+              chatId: 'rebind-old',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n1', totalPoints: 2 })
+            },
+            {
+              ...base,
+              teamId,
+              chatId: 'rebind-other',
+              chatItemDataId: 'ai-1',
+              data: makeNodeResponse({ id: 'n2', totalPoints: 4 })
+            }
+          ]
+        });
+
+        expect(
+          await runInTransaction(
+            (tx) =>
+              repo.rebindChatId({ ...base, oldChatId: 'rebind-old', newChatId: 'rebind-new', tx }),
+            { repos: [ChatItemResponseRepoToken] }
+          )
+        ).toBe(1);
+
+        const list = (chatId: string) =>
+          repo.listByChatItemDataIds({ ...base, chatId, chatItemDataIds: ['ai-1'] });
+        expect(await list('rebind-old')).toEqual([]);
+        expect(await list('rebind-new')).toHaveLength(1);
+        expect(await list('rebind-other')).toHaveLength(1);
       });
     });
   }

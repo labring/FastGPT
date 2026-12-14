@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
-import { MongoApp } from '../../../core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { getAppFolderTree, validateParentFolderType } from '../../../core/app/folderTree';
 import { getFakeUsers } from '@test/datas/users';
 
@@ -29,7 +29,7 @@ describe('getAppFolderTree', () => {
 describe('validateParentFolderType', () => {
   it('accepts the root and rejects missing parents', async () => {
     const { owner } = await getFakeUsers(1);
-    const folder = await MongoApp.create({
+    const folder = await insertAppDoc({
       name: 'folder',
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
@@ -62,19 +62,19 @@ describe('validateParentFolderType', () => {
 
   it('enforces one folder type per tree', async () => {
     const { owner } = await getFakeUsers(1);
-    const appFolder = await MongoApp.create({
+    const appFolder = await insertAppDoc({
       name: 'app-folder',
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const toolFolder = await MongoApp.create({
+    const toolFolder = await insertAppDoc({
       name: 'tool-folder',
       type: AppTypeEnum.toolFolder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const leafApp = await MongoApp.create({
+    const leafApp = await insertAppDoc({
       name: 'leaf-app',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,

@@ -1279,6 +1279,7 @@
   "support.wallet.subscription.standardSubLevel.enterprise_desc": "Küçük ve orta ölçekli kurumların üretim ortamında veri kümesi uygulamaları kurması için uygun",
   "support.wallet.subscription.standardSubLevel.experience": "Deneyim",
   "support.wallet.subscription.standardSubLevel.experience_desc": "{{systemName}} tüm özelliklerinin kilidini açabilirsin",
+  "support.wallet.subscription.standardSubLevel.unknown": "Bilinmeyen plan",
   "support.wallet.subscription.standardSubLevel.free": "Ücretsiz",
   "support.wallet.subscription.standardSubLevel.free desc": "Temel özellikleri ücretsiz dene. 30 gün giriş yapılmazsa veri kümeleri temizlenir.",
   "support.wallet.subscription.standardSubLevel.team": "Ekip",

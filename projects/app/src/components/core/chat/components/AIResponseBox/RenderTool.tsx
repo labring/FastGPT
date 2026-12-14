@@ -26,12 +26,29 @@ import {
   getWorkflowBuilderToolDisplayName,
   getWorkflowBuilderToolPresentation
 } from './WorkflowBuilder/utils';
+import { isTerminalToolWithoutSubAgentRef } from '../../ChatContainer/ChatBox/utils/subAgentStreamStore';
+import SubAgentTracePanel, { type RenderSubAgentValuesFn } from './SubAgentTracePanel';
 
-const formatJson = (value: string) => {
+/** 生成不会与正文内波浪线冲突的 Markdown 围栏代码块，避免内容含 `~~~` 时提前闭合。 */
+export const formatFencedCodeBlock = (lang: string, content: string): string => {
+  const maxTildes = content.match(/~{3,}/g)?.reduce((max, s) => Math.max(max, s.length), 0) ?? 0;
+  const fence = '~'.repeat(Math.max(3, maxTildes + 1));
+  return `${fence}${lang}\n${content}\n${fence}`;
+};
+
+/** 仅解析对象或数组 JSON 并格式化；非结构化文本（如 Markdown、纯字符串或数字）返回 `undefined`。 */
+export const formatStructuredJson = (value: string): string | undefined => {
+  const trimmed = value.trim();
+  if (
+    !(trimmed.startsWith('{') && trimmed.endsWith('}')) &&
+    !(trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    return undefined;
+  }
   try {
-    return JSON.stringify(JSON.parse(value), null, 2);
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
   } catch {
-    return value;
+    return undefined;
   }
 };
 
@@ -73,11 +90,11 @@ const ToolDetail = ({
   const params = tool.params;
   const response = tool.response || '';
   const formattedParams = useMemo(
-    () => (isToolGenerating ? params : formatJson(params)),
+    () => (isToolGenerating ? params : (formatStructuredJson(params) ?? params)),
     [isToolGenerating, params]
   );
-  const formattedResponse = useMemo(
-    () => (isToolGenerating ? response : formatJson(response)),
+  const formattedJsonResponse = useMemo(
+    () => (!isToolGenerating && response ? formatStructuredJson(response) : undefined),
     [isToolGenerating, response]
   );
 
@@ -87,7 +104,7 @@ const ToolDetail = ({
         {formattedParams && formattedParams !== '{}' && (
           <PlainTextContent label="Input" value={formattedParams} />
         )}
-        {formattedResponse && <PlainTextContent label="Response" value={formattedResponse} />}
+        {response && <PlainTextContent label="Response" value={response} />}
       </>
     );
   }
@@ -96,18 +113,25 @@ const ToolDetail = ({
     <>
       {formattedParams && formattedParams !== '{}' && (
         <Box mb={3}>
-          <Markdown
-            source={`~~~json#Input
-${formattedParams}`}
-          />
+          <Markdown source={formatFencedCodeBlock('json#Input', formattedParams)} />
         </Box>
       )}
-      {formattedResponse && (
-        <Markdown
-          source={`~~~json#Response
-${formattedResponse}`}
-        />
-      )}
+      {response &&
+        (formattedJsonResponse !== undefined ? (
+          <Markdown source={formatFencedCodeBlock('json#Response', formattedJsonResponse)} />
+        ) : (
+          <Box
+            p={3}
+            maxH={'360px'}
+            overflow={'auto'}
+            border={'1px solid'}
+            borderColor={'myGray.200'}
+            borderRadius={'sm'}
+            bg={'myGray.50'}
+          >
+            <Markdown source={response} />
+          </Box>
+        ))}
     </>
   );
 };
@@ -115,11 +139,15 @@ ${formattedResponse}`}
 const RenderTool = React.memo(function RenderTool({
   showAnimation,
   tool,
-  defaultExpanded = false
+  defaultExpanded = false,
+  toolPathKey,
+  renderSubValues
 }: {
   showAnimation: boolean;
   tool: ToolModuleResponseItemType;
   defaultExpanded?: boolean;
+  toolPathKey?: string;
+  renderSubValues?: RenderSubAgentValuesFn;
 }) {
   const { t } = useSafeTranslation();
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
@@ -212,7 +240,17 @@ const RenderTool = React.memo(function RenderTool({
             sx={processingContentClipStyle}
           >
             <Box data-processing-content display={'flow-root'}>
-              <ToolDetail isToolGenerating={isToolGenerating} tool={tool} />
+              {renderSubValues && !isTerminalToolWithoutSubAgentRef(tool) ? (
+                <SubAgentTracePanel
+                  toolPathKey={toolPathKey ?? tool.id}
+                  subAgentRef={tool.subAgentRef}
+                  isToolGenerating={isToolGenerating}
+                  renderSubValues={renderSubValues}
+                  fallback={<ToolDetail isToolGenerating={isToolGenerating} tool={tool} />}
+                />
+              ) : (
+                <ToolDetail isToolGenerating={isToolGenerating} tool={tool} />
+              )}
             </Box>
           </AccordionPanel>
         )}

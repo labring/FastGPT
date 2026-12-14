@@ -7,7 +7,7 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import type { EditApiKeyProps } from '@/global/support/openapi/api';
 import * as createapi from '@/pages/api/support/openapi/create';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, insertAppDocs, updateOneAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import {
@@ -66,7 +66,7 @@ describe('support/openapi/create', () => {
     });
     expect(systemKey?.appId).toBeUndefined();
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'a',
       type: 'simple',
       tmbId: users.members[1].tmbId,
@@ -98,7 +98,7 @@ describe('support/openapi/create', () => {
 
   it('counts legacy default-app keys as personal quota and keeps explicit app quotas independent', async () => {
     const { owner, members } = await getFakeUsers(1);
-    const [app, otherApp] = await MongoApp.create(
+    const [app, otherApp] = await insertAppDocs(
       ['quota app', 'other app'].map((name) => ({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -117,8 +117,8 @@ describe('support/openapi/create', () => {
       }))
     );
     await insertRawOpenApiDoc({
-      teamId: app.teamId,
-      tmbId: app.tmbId,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
       type: ApiKeyTypeEnum.personal,
       appId: new Types.ObjectId(appId),
       apiKey: 'migrated-default-app-quota'
@@ -165,14 +165,17 @@ describe('support/openapi/create', () => {
       tmbId: member.tmbId,
       permission: TeamApikeyCreatePermissionVal
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'owned app',
       type: 'simple',
       teamId: member.teamId,
       tmbId: member.tmbId
     });
     lock.beforeCreate = async () => {
-      await MongoApp.updateOne({ _id: app._id }, { $set: { tmbId: users.owner.tmbId } });
+      await updateOneAppDoc({
+        filter: { _id: app._id },
+        update: { $set: { tmbId: users.owner.tmbId } }
+      });
       await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
         id: member.tmbId,
         userId: member.userId,
@@ -267,7 +270,7 @@ describe('support/openapi/create', () => {
 
   it('rejects appId on a personal credential', async () => {
     const users = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'auth proxy app',
       type: 'simple',
       tmbId: users.owner.tmbId,

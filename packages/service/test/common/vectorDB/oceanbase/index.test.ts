@@ -19,6 +19,29 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
       .mockResolvedValue({ insertIds: ['9007199254740993', '9007199254740998'] });
   });
 
+  it('binds exact bigint IDs for reconciliation lookups and time-bounded pages', async () => {
+    const ctrl = new ObVectorCtrl({ type });
+    const id = '9007199254740993';
+    const before = new Date();
+    query.mockResolvedValueOnce([[{ id, teamId: 't', datasetId: 'd', collectionId: 'c' }]]);
+    const nextId = '9007199254740994';
+    query.mockResolvedValueOnce([
+      [{ vector_id: nextId, team_id: 't', dataset_id: 'd', collection_id: 'c' }]
+    ]);
+    expect(await ctrl.listVectorRows({ ids: [id] })).toEqual([
+      { id, teamId: 't', datasetId: 'd', collectionId: 'c' }
+    ]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('CAST(? AS SIGNED)'), [id]);
+    expect(await ctrl.listVectorRows({ after: id, before, limit: 4 })).toEqual([
+      { id: nextId, teamId: 't', datasetId: 'd', collectionId: 'c' }
+    ]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY id LIMIT ?'), [
+      id,
+      before.getTime(),
+      4
+    ]);
+  });
+
   it('creates the vector and native full-text column without building FULLTEXT inline', async () => {
     query.mockResolvedValue([[]]);
     expect(await new ObVectorCtrl({ type }).init()).toBe(true);
@@ -121,38 +144,46 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
     }
   );
 
-  it('updates only the selected team and IDs through bound parameters', async () => {
-    await new ObVectorCtrl({ type }).refreshCreateTime({ teamId: "team'", idList: ['1', '2'] });
-    expect(query).toHaveBeenCalledWith(
-      'UPDATE modeldata SET createtime = CURRENT_TIMESTAMP WHERE team_id = ? AND id IN (?,?)',
-      ["team'", '1', '2']
-    );
-  });
-
-  it('skips empty lists and propagates database errors', async () => {
+  it('pages and deletes with all ownership predicates', async () => {
     const ctrl = new ObVectorCtrl({ type });
-    await ctrl.refreshCreateTime({ teamId: 'team', idList: [] });
-    expect(query).not.toHaveBeenCalled();
-    query.mockRejectedValue(new Error('offline'));
-    await expect(ctrl.refreshCreateTime({ teamId: 'team', idList: ['1'] })).rejects.toThrow(
-      'offline'
-    );
+    const scope = { teamId: "team'", datasetId: 'dataset', collectionId: 'one' };
+    query.mockResolvedValueOnce([[]]);
+    await ctrl.listVectorIds({ ...scope, after: '123', limit: 50 });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '123',
+      50
+    ]);
+    await ctrl.delete({ ...scope, idList: ['456'] });
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM'), [
+      scope.teamId,
+      'dataset',
+      'one',
+      '456'
+    ]);
   });
 
   it('writes vector-aligned analyzed tokens through the bound ID-preserving path', async () => {
+    const beforeInsert = vi.fn(async () => {});
     expect(
-      await new ObVectorCtrl({ type }).insert({
-        teamId: 't',
-        datasetId: 'd',
-        collectionId: 'c',
-        vectors: [
-          [1, 0],
-          [0, 1]
-        ],
-        texts: ["O'Reilly 中文", '']
-      })
+      await new ObVectorCtrl({ type }).insert(
+        {
+          teamId: 't',
+          datasetId: 'd',
+          collectionId: 'c',
+          vectors: [
+            [1, 0],
+            [0, 1]
+          ],
+          texts: ["O'Reilly 中文", '']
+        },
+        beforeInsert
+      )
     ).toEqual({ insertIds: ['9007199254740993', '9007199254740998'] });
     expect(insertBoundRows).toHaveBeenCalledWith('modeldata', {
+      beforeInsert,
       values: [
         [
           { key: 'vector', value: '[1,0]' },

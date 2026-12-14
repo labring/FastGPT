@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { Types } from 'mongoose';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import initHandler from '@/pages/api/core/chat/init';
 import recentlyUsedHandler from '@/pages/api/core/chat/recentlyUsed';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppRecordService } from '@fastgpt/service/core/app/record/service';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteOneAppDoc, insertAppDoc } from '@test/utils/appFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -23,7 +23,7 @@ describe('recentlyUsed chat apps API', () => {
 
     const apps = await Promise.all(
       Array.from({ length: 22 }, (_, index) =>
-        MongoApp.create({
+        insertAppDoc({
           name: `Recent App ${index}`,
           avatar: index % 2 === 0 ? `/avatar-${index}.png` : undefined,
           teamId: owner.teamId,
@@ -68,14 +68,14 @@ describe('recentlyUsed chat apps API', () => {
     });
 
     // 2. 删除其中一条 App 元数据后，列表自动跳过已缺失应用
-    await MongoApp.deleteOne({ _id: apps[21]!._id });
+    await deleteOneAppDoc({ _id: apps[21]!._id });
     const afterAppDeleted = await Call(recentlyUsedHandler, { auth: owner });
     expect(afterAppDeleted.code).toBe(200);
     expect(afterAppDeleted.data).toHaveLength(19);
     expect(afterAppDeleted.data[0]?.appId).toBe(String(apps[20]!._id));
 
     // 3. 当用户失去某 App 权限并调用 chat/init 时，自动清理对应 AppRecord
-    const lostPerApp = await MongoApp.create({
+    const lostPerApp = await insertAppDoc({
       name: 'Other Team App',
       teamId: otherUser.teamId,
       tmbId: otherUser.tmbId,
@@ -104,13 +104,13 @@ describe('recentlyUsed chat apps API', () => {
 
   it('keeps legacy app_records with null lastUsedTime in recentlyUsed response', async () => {
     const legacyUser = await getUser('recent-legacy-null-user');
-    const datedApp = await MongoApp.create({
+    const datedApp = await insertAppDoc({
       name: 'Dated Recent App',
       teamId: legacyUser.teamId,
       tmbId: legacyUser.tmbId,
       type: AppTypeEnum.simple
     });
-    const nullTimeApp = await MongoApp.create({
+    const nullTimeApp = await insertAppDoc({
       name: 'Legacy Null Time App',
       teamId: legacyUser.teamId,
       tmbId: legacyUser.tmbId,
@@ -122,7 +122,7 @@ describe('recentlyUsed chat apps API', () => {
       tmbId: legacyUser.tmbId,
       teamId: legacyUser.teamId
     });
-    await MongoApp.db.collection('app_records').insertOne({
+    await connectionMongo.connection.db!.collection('app_records').insertOne({
       _id: new Types.ObjectId(),
       tmbId: new Types.ObjectId(legacyUser.tmbId),
       teamId: new Types.ObjectId(legacyUser.teamId),

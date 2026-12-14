@@ -5,11 +5,11 @@ import {
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { CollectionWithDatasetType } from '@fastgpt/global/core/dataset/type';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { type ClientSession } from '../../../common/mongo';
-import { type AuditLogInput } from '../../../support/user/audit/util';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { type AuditLogInput } from '../../../support/user/audit/util';
 import { getDatasetCollectionPaths } from '../collection/paths';
 
 export type CollectionUpdateAuditEvent =
@@ -83,26 +83,26 @@ export const getCollectionAuditObjectType = (type: string): string =>
  * 生成集合审计日志的位置字段（`知识库名/父目录/子目录`），不包含集合自身。
  *
  * 位置只服务于日志展示，取路径失败不能影响主流程，因此这里吞掉查询异常并退回知识库名。
- * 更新审计可传入 session，让祖先目录与集合属性共用同一事务快照。
+ * 更新审计可传入 tx，让祖先目录与集合属性共用同一事务快照。
  */
 export const getCollectionAuditLocation = async ({
   datasetName,
   parentId,
   teamId,
   datasetId,
-  session
+  tx
 }: {
   datasetName: string;
   parentId?: string | null;
   teamId: string;
   datasetId: string;
-  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<string> => {
   const paths = await getDatasetCollectionPaths({
     parentId: parentId ?? undefined,
     teamId,
     datasetId,
-    session
+    tx
   }).catch(() => []);
   return [datasetName, ...paths.map((path) => path.parentName)].filter(Boolean).join('/');
 };

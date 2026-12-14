@@ -1,6 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
@@ -24,23 +23,21 @@ import {
   prepareS3AvatarCopy
 } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { type ClientSession } from '@fastgpt/service/common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   beforeUpdateAppFormat,
+  resolveOptionalAppParentId,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -251,13 +248,15 @@ export const onCreateApp = async ({
   const isFolder = quotaResource === 'appFolder';
   const appCheckType = isFolder ? 'folder' : quotaResource;
 
+  const appRepo = injectRepo(AppRepoToken);
+
   // 普通应用与工具分属两棵目录树，父文件夹类型必须是同一棵树内的文件夹。
   await validateParentFolderType({ parentId, childType: type });
 
   const folderTree = getAppFolderTree(type);
   await checkCreateResourceParent({
     parentId,
-    findResource: (id) => MongoApp.findOne({ _id: id, teamId }, '_id parentId type').lean(),
+    findResource: (id) => appRepo.findFolderStructureNode({ id: String(id), teamId }),
     isFolder,
     isFolderType: (parentType) =>
       AppFolderTypeList.includes(parentType as AppTypeEnum) &&
@@ -326,35 +325,37 @@ export const onCreateApp = async ({
         appCheckType
       });
 
-      return mongoSessionRun(async (txSession) => {
-        const ancestorIds = isFolder
-          ? await getFolderAncestorIdsFromParentId({
-              parentId: parentId ? String(parentId) : null,
-              findFolder: (id) =>
-                MongoApp.findOne({ _id: id, teamId, type })
-                  .select('_id parentId')
-                  .session(txSession)
-                  .lean()
-            })
-          : undefined;
-
-        const finalAvatar =
-          shouldCopyAvatar && preparedAvatar
-            ? await copyLegacyMongoAvatar({
-                teamId,
-                imageUrl: preparedAvatar,
-                session: txSession
+      return runInTransaction(
+        async (tx) => {
+          const ancestorIds = isFolder
+            ? await getFolderAncestorIdsFromParentId({
+                parentId: parentId ? String(parentId) : null,
+                findFolder: (id) =>
+                  appRepo.findFolderParentLink({
+                    id: String(id),
+                    teamId,
+                    type,
+                    tx
+                  })
               })
-            : preparedAvatar;
+            : undefined;
 
-        const [createdApp] = await MongoApp.create(
-          [
-            {
-              ...parseParentIdInMongo(parentId),
+          const finalAvatar =
+            shouldCopyAvatar && preparedAvatar
+              ? await copyLegacyMongoAvatar({
+                  teamId,
+                  imageUrl: preparedAvatar,
+                  tx
+                })
+              : preparedAvatar;
+
+          const createdApp = await appRepo.create({
+            data: {
+              parentId: resolveOptionalAppParentId(parentId),
               ...(ancestorIds ? { ancestorIds } : {}),
-              avatar: finalAvatar,
-              name,
-              intro,
+              avatar: finalAvatar ?? undefined,
+              name: name ?? '',
+              intro: intro ?? undefined,
               teamId,
               tmbId,
               type,
@@ -362,52 +363,48 @@ export const onCreateApp = async ({
               pluginData,
               templateId,
               inheritPermission: inheritPermission ?? true
-            }
-          ],
-          { session: txSession, ordered: true }
-        );
-
-        const appId = String(createdApp._id);
-
-        if (preparedVersion) {
-          const version = await injectRepo(AppVersionRepoToken).create({
-            data: {
-              tmbId,
-              appId,
-              nodes: storageNodes ?? preparedVersion.workflow.nodes,
-              edges: preparedVersion.workflow.edges,
-              chatConfig: preparedVersion.workflow.chatConfig,
-              referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
-              versionName: name,
-              isPublish: true,
-              resources: preparedVersion.resources
             },
-            tx: bridgeClientSessionToDbSession(txSession, 'main')
+            tx
           });
-          await MongoApp.updateOne(
-            { _id: appId },
-            {
-              $set: {
-                publishedVersionId: version._id,
-                'pluginData.nodeVersion': version._id
-              }
-            },
-            { session: txSession }
-          );
-        }
 
-        await createResourceDefaultCollaborators({
-          resource: createdApp,
-          resourceType: PerResourceTypeEnum.app,
-          tmbId,
-          session: txSession
-        });
+          const appId = String(createdApp._id);
 
-        await getS3AvatarSource().refreshAvatar(finalAvatar, undefined, txSession);
-        lease.assertValid();
+          if (preparedVersion) {
+            const version = await injectRepo(AppVersionRepoToken).create({
+              data: {
+                tmbId,
+                appId,
+                nodes: storageNodes ?? preparedVersion.workflow.nodes,
+                edges: preparedVersion.workflow.edges,
+                chatConfig: preparedVersion.workflow.chatConfig,
+                referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
+                versionName: name,
+                isPublish: true,
+                resources: preparedVersion.resources
+              },
+              tx
+            });
+            await appRepo.updatePublishedVersionAndNodeVersion({
+              id: appId,
+              versionId: version._id,
+              tx
+            });
+          }
 
-        return { app: createdApp, resolvedAvatar: finalAvatar };
-      });
+          await createResourceDefaultCollaborators({
+            resource: createdApp,
+            resourceType: PerResourceTypeEnum.app,
+            tmbId,
+            tx
+          });
+
+          await getS3AvatarSource().refreshAvatar(finalAvatar, undefined, tx);
+          lease.assertValid();
+
+          return { app: createdApp, resolvedAvatar: finalAvatar };
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
     }
   );
 
@@ -440,7 +437,7 @@ export const onCreateApp = async ({
  *
  * 该入口只服务 Transition 的 createNew=false 分支：源 workflow 可能是历史数据，写入前统一
  * 产出 canonical 数据并格式化敏感字段。resources 直接复用当前最新 Version 的权限快照，不按
- * 转化操作者重新校验或过滤。调用方必须传入同一事务的 session，普通更新接口不复用。
+ * 转化操作者重新校验或过滤。调用方必须传入同一事务的 tx，普通更新接口不复用。
  */
 export const onUpdateAppWorkflow = async ({
   appId,
@@ -453,7 +450,7 @@ export const onUpdateAppWorkflow = async ({
   teamId,
   tmbId,
   isRoot,
-  session
+  tx
 }: {
   appId: string;
   nodes?: AppVersionSchemaType['nodes'];
@@ -465,7 +462,7 @@ export const onUpdateAppWorkflow = async ({
   teamId: string;
   tmbId: string;
   isRoot?: boolean;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   const { workflow } = await formatAppWorkflowForSave({
     nodes,
@@ -489,15 +486,12 @@ export const onUpdateAppWorkflow = async ({
       time: new Date(),
       resources
     },
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
-  return MongoApp.findByIdAndUpdate(
-    appId,
-    {
-      type: AppTypeEnum.workflow,
-      updateTime: new Date()
-    },
-    { session }
-  );
+  return injectRepo(AppRepoToken).updateTypeById({
+    id: appId,
+    type: AppTypeEnum.workflow,
+    tx
+  });
 };

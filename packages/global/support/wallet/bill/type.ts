@@ -50,6 +50,13 @@ export const BillSchema = z.object({
 });
 export type BillSchemaType = z.infer<typeof BillSchema>;
 
+/** 管理端支付订单读契约领域基准：附带支付成员用户名并兼容历史稀疏元数据，供 DAL 与管理端 OpenAPI 共用。 */
+export const AdminPayBillItemSchema = BillSchema.extend({
+  username: z.string(),
+  metadata: BillSchema.shape.metadata.partial().passthrough()
+});
+export type AdminPayBillItemType = z.infer<typeof AdminPayBillItemSchema>;
+
 export type ChatNodeUsageType = {
   inputTokens?: number;
   outputTokens?: number;

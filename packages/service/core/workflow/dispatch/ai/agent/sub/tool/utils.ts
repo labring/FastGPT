@@ -49,7 +49,7 @@ import {
   toolData2FlowNodeIO
 } from '@fastgpt/global/common/app/workflow';
 import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { getAppVersionById } from '../../../../../../app/version/controller';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -75,6 +75,7 @@ import {
   getToolPromptReference,
   refFromTool
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
+import { RESUME_AGENT_ID_PARAM_KEY } from '../app/session';
 
 type AgentRuntimeNode = RuntimeNodeItemType & {
   currentCost?: number;
@@ -270,7 +271,7 @@ export const getAgentRuntimeTools = async ({
     app,
     versionId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     versionId?: string;
   }) => {
     const version = await getAppVersionById({
@@ -296,7 +297,7 @@ export const getAgentRuntimeTools = async ({
     app,
     versionId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     versionId?: string;
   }): Promise<AgentRuntimeNode> => {
     if (AppFolderTypeList.includes(app.type)) {
@@ -375,7 +376,7 @@ export const getAgentRuntimeTools = async ({
     app,
     pluginId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     pluginId: string;
   }): Promise<AgentRuntimeNode> => {
     const { toolName } = splitToolsetToolPluginId(pluginId);
@@ -409,7 +410,7 @@ export const getAgentRuntimeTools = async ({
     app,
     pluginId
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     pluginId: string;
   }): Promise<AgentRuntimeNode> => {
     const { toolName } = splitToolsetToolPluginId(pluginId);
@@ -450,7 +451,7 @@ export const getAgentRuntimeTools = async ({
     toolId: string;
     versionId?: string;
     metadataLocale?: localeType;
-    app?: AppSchemaType;
+    app?: AppEntityType;
   }): Promise<AgentRuntimeNode> => {
     // Agent 运行时只需要节点执行和 schema 信息，不能依赖面向前端展示的 preview controller。
     if (idSource === AppToolSourceEnum.systemTool || idSource === AppToolSourceEnum.commercial) {
@@ -507,7 +508,7 @@ export const getAgentRuntimeTools = async ({
     app,
     toolSetId
   }: {
-    app?: AppSchemaType;
+    app?: AppEntityType;
     toolSetId?: string;
   }) => {
     if (!app || !toolSetId || String(app._id) === toolSetId) return app;
@@ -826,6 +827,42 @@ export const getAgentRuntimeTools = async ({
             fixedInputBindings: filterToolConfiguredParams({ params: configuredParams, inputs })
           });
 
+          // Tool 模式 chatAgent 注入可选 resumeAgentId 参数，支持父 Agent 按 agentId 续跑子 Agent 会话。
+          const shouldInjectResumeAgentId =
+            toolType === 'workflow' &&
+            authApp?.type === AppTypeEnum.chatAgent &&
+            !Object.prototype.hasOwnProperty.call(
+              compiledRuntime.fixedInputBindings,
+              RESUME_AGENT_ID_PARAM_KEY
+            ) &&
+            !compiledRuntime.agentGeneratedKeys.includes(RESUME_AGENT_ID_PARAM_KEY);
+
+          const finalAgentGeneratedKeys = shouldInjectResumeAgentId
+            ? [...compiledRuntime.agentGeneratedKeys, RESUME_AGENT_ID_PARAM_KEY]
+            : compiledRuntime.agentGeneratedKeys;
+
+          const finalRequestSchema = shouldInjectResumeAgentId
+            ? {
+                ...compiledRuntime.modelTool,
+                function: {
+                  ...compiledRuntime.modelTool.function,
+                  parameters: {
+                    ...(compiledRuntime.modelTool.function.parameters ?? {
+                      type: 'object'
+                    }),
+                    properties: {
+                      ...(compiledRuntime.modelTool.function.parameters?.properties ?? {}),
+                      [RESUME_AGENT_ID_PARAM_KEY]: {
+                        type: 'string',
+                        description:
+                          'Optional agentId from a previous invocation of this sub-agent to continue its prior conversation with full context.'
+                      }
+                    }
+                  }
+                }
+              }
+            : compiledRuntime.modelTool;
+
           return [
             {
               type: toolType,
@@ -835,10 +872,11 @@ export const getAgentRuntimeTools = async ({
               version: toolNode.version,
               toolConfig: toolNode.toolConfig,
               inputs,
-              agentGeneratedInputKeys: compiledRuntime.agentGeneratedKeys,
+              agentGeneratedInputKeys: finalAgentGeneratedKeys,
+              ...(shouldInjectResumeAgentId ? { supportsResumeAgentId: true } : {}),
               promptReference,
               params: compiledRuntime.fixedInputBindings,
-              requestSchema: compiledRuntime.modelTool
+              requestSchema: finalRequestSchema
             }
           ];
         }

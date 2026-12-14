@@ -4,6 +4,7 @@ import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
+import { appMongoCollection } from './app/mongo/schema';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
@@ -19,6 +20,7 @@ import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { chatItemMongoCollection } from './chatItem/mongo/schema';
 import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
+import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
@@ -47,6 +49,7 @@ import { outLinkMongoCollection } from './outLink/mongo/schema';
 import { pluginToolSecretMongoCollection } from './pluginToolSecret/mongo/schema';
 import { resourcePermissionMongoCollection } from './resourcePermission/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
@@ -59,6 +62,7 @@ import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { teamMongoCollection } from './team/mongo/schema';
 import { teamMemberMongoCollection } from './teamMember/mongo/schema';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
@@ -77,6 +81,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   agentSkillsVersionMongoCollection,
   aiModelMongoCollection,
   aiModelCatalogMongoCollection,
+  appMongoCollection,
   appChatLogMongoCollection,
   appLogKeysMongoCollection,
   appRecordMongoCollection,
@@ -91,6 +96,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatItemMongoCollection,
   chatItemResponseMongoCollection,
   chatSettingMongoCollection,
+  chatSubagentItemMongoCollection,
   countLimitMongoCollection,
   datasetMongoCollection,
   datasetCollectionMongoCollection,
@@ -120,6 +126,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   resourcePermissionMongoCollection,
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
+  vectorTaskMongoCollection,
   s3UploadSessionMongoCollection,
   sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,
@@ -131,6 +138,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   teamAuditMongoCollection,
   teamDiscountCouponMongoCollection,
   teamInstalledPluginMongoCollection,
+  teamMongoCollection,
   teamMemberMongoCollection,
   teamSubCouponMongoCollection,
   teamSubscriptionMongoCollection,

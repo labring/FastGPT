@@ -3,7 +3,7 @@ import handler from '@/pages/api/core/chat/inputGuide/countTotal';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
@@ -20,7 +20,7 @@ describe('GET /core/chat/inputGuide/countTotal', () => {
     owner = await getUser('guide-owner');
     member = await getUser('guide-member', owner.teamId);
     outsider = await getUser('guide-outsider');
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Private input guides',
       type: AppTypeEnum.simple,
       teamId: owner.teamId,
@@ -72,7 +72,7 @@ describe('GET /core/chat/inputGuide/countTotal', () => {
   });
 
   it('does not expose orphaned guides for a deleted application', async () => {
-    await MongoApp.updateOne({ _id: appId }, { $set: { deleteTime: new Date() } });
+    await updateOneAppDoc({ filter: { _id: appId }, update: { $set: { deleteTime: new Date() } } });
     const countSpy = vi.spyOn(chatInputGuideService, 'countTotal');
     const res = await Call(handler, { auth: owner, query: { appId } });
     expect(res).toMatchObject({ code: 500, error: AppErrEnum.unExist });

@@ -1,16 +1,16 @@
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { toolValueTypeList, valueTypeJsonSchemaMap } from '@fastgpt/global/core/workflow/constants';
-import type { AppChatConfigType, AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { type toolCallProps } from './type';
@@ -62,7 +62,7 @@ const assertMcpTeamUsable = async (mcp: { teamId: string; tmbId: string }) => {
   // 手动停用（含停用后转入 pendingLeave）与正式离职（leave，且事务内已删除 MCP 凭证）期间统一拒绝（含 tools/list 与 authProxy 代理调用）；
   // 同步投影 userId 供注销检查复用，省去一次查询。
   const [team, publisher] = await Promise.all([
-    MongoTeam.exists({ _id: mcp.teamId, deleteTime: null }),
+    injectRepo(TeamRepoToken).existsActiveById({ id: String(mcp.teamId) }),
     injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveUserId({
       id: String(mcp.tmbId),
       teamId: String(mcp.teamId)
@@ -184,15 +184,10 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
   const appList = await profileStage(
     { event: 'app.list', params: { appCount: callableApps.length } },
     () =>
-      MongoApp.find(
-        {
-          _id: { $in: callableApps.map((app) => app.appId) },
-          type: {
-            $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
-          }
-        },
-        { name: 1, intro: 1, publishedVersionId: 1 }
-      ).lean()
+      injectRepo(AppRepoToken).listMcpSummariesByIds({
+        ids: callableApps.map((app) => app.appId),
+        types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
+      })
   );
 
   // Get latest version
@@ -236,7 +231,7 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
     publishSource,
     sourceName
   }: {
-    app: AppSchemaType;
+    app: AppEntityType;
     variables: Record<string, any>;
     effectiveTmbId: string;
     publishSource: ChatPublishSourceType;
@@ -479,12 +474,10 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
   const appList = await profileStage(
     { event: 'app.list', params: { appCount: callableApps.length } },
     () =>
-      MongoApp.find({
-        _id: { $in: callableApps.map((app) => app.appId) },
-        type: {
-          $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
-        }
-      }).lean()
+      injectRepo(AppRepoToken).listMcpAppsByIds({
+        ids: callableApps.map((app) => app.appId),
+        types: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
+      })
   );
 
   const app = appList.find((app) => {

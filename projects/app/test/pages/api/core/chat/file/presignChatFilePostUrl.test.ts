@@ -47,12 +47,6 @@ vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   })
 }));
 
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    findById: mocks.findAppById
-  }
-}));
-
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
@@ -64,6 +58,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
       if (token.name === 'ChatSettingRepository') {
         return { existsByTeamAndApp: mocks.chatSettingExists };
+      }
+      if (token.name === 'AppRepository') {
+        return { findById: mocks.findAppById };
       }
       return actual.injectRepo(token);
     }
@@ -105,11 +102,9 @@ describe('presignChatFilePostUrl', () => {
       },
       maxSize: 15 * 1024 * 1024
     });
-    mocks.findAppById.mockReturnValue({
-      lean: vi.fn().mockResolvedValue({
-        _id: appId,
-        chatConfig: {}
-      })
+    mocks.findAppById.mockResolvedValue({
+      _id: appId,
+      chatConfig: {}
     });
     mocks.getAppLatestVersion.mockResolvedValue({
       chatConfig: {
@@ -138,7 +133,7 @@ describe('presignChatFilePostUrl', () => {
       url: 'https://example.com/upload-token'
     });
 
-    expect(mocks.findAppById).toHaveBeenCalledWith(appId);
+    expect(mocks.findAppById).toHaveBeenCalledWith({ id: appId });
     expect(mocks.getAppLatestVersion).toHaveBeenCalledWith(
       appId,
       expect.objectContaining({ _id: appId })
@@ -212,11 +207,9 @@ describe('presignChatFilePostUrl', () => {
 
   it('uses the server-owned Home Chat upload policy for hidden apps', async () => {
     mocks.chatSettingExists.mockResolvedValueOnce(true);
-    mocks.findAppById.mockReturnValueOnce({
-      lean: vi.fn().mockResolvedValue({
-        _id: appId,
-        type: AppTypeEnum.hidden
-      })
+    mocks.findAppById.mockResolvedValueOnce({
+      _id: appId,
+      type: AppTypeEnum.hidden
     });
 
     await expect(

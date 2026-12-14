@@ -1,10 +1,10 @@
+import { assertNumericVectorIds } from '../type';
 /* oceanbase vector crud */
 import { HNSW_EF_SEARCH_MAX } from '@fastgpt/global/core/dataset/vectorData/constants';
 import { DatasetVectorTableName, OceanBaseIndexConfig } from '../constants';
 import { ObClass } from './controller';
 import { type RowDataPacket } from 'mysql2/promise';
 import type { VectorControllerType } from '../type';
-import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
 import { toSqlFullTextTokens } from '../fullText/analyzer';
@@ -81,7 +81,7 @@ export class ObVectorCtrl implements VectorControllerType {
     }
   };
 
-  insert: VectorControllerType['insert'] = async (props) => {
+  insert: VectorControllerType['insert'] = async (props, beforeInsert) => {
     const { teamId, datasetId, collectionId, vectors } = props;
 
     // 原文先经外置分析器转成词串，与向量同一事务写入，数据库不保存原文。
@@ -90,6 +90,7 @@ export class ObVectorCtrl implements VectorControllerType {
     }
     const tokens = await Promise.all(props.texts.map(toSqlFullTextTokens));
     const result = await this.obClient.insertBoundRows(DatasetVectorTableName, {
+      beforeInsert,
       values: vectors.map((vector, index) => [
         { key: 'vector', value: `[${vector.join(',')}]` },
         { key: 'team_id', value: String(teamId) },
@@ -100,15 +101,15 @@ export class ObVectorCtrl implements VectorControllerType {
     });
     return { insertIds: result.insertIds };
   };
-  /** OceanBase/SeekDB 共用：只更新当前团队旧向量的时间，不修改向量和归属字段。 */
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    await this.obClient.query(
-      `UPDATE ${DatasetVectorTableName} SET createtime = CURRENT_TIMESTAMP WHERE team_id = ? AND id IN (${idList.map(() => '?').join(',')})`,
-      [String(teamId), ...idList]
-    );
-  };
   delete: VectorControllerType['delete'] = async (props) => {
+    if ('collectionId' in props) {
+      assertNumericVectorIds(props.idList);
+      await this.obClient.query(
+        `DELETE FROM ${DatasetVectorTableName} WHERE team_id=? AND dataset_id=? AND collection_id=? AND id IN (${props.idList.map(() => 'CAST(? AS SIGNED)').join(',')})`,
+        [props.teamId, props.datasetId, props.collectionId, ...props.idList]
+      );
+      return;
+    }
     const { teamId } = props;
 
     const teamIdWhere = `team_id='${String(teamId)}' AND`;
@@ -223,29 +224,46 @@ export class ObVectorCtrl implements VectorControllerType {
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
     results: await getOceanBaseFullTextAdapter(this.controllerType).search(props)
   });
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
-    const rows = await this.obClient
-      .query<
-        ({
-          id: string;
-          team_id: string;
-          dataset_id: string;
-        } & RowDataPacket)[]
-      >(
-        `SELECT id, team_id, dataset_id
-    FROM ${DatasetVectorTableName}
-    WHERE createtime BETWEEN '${dayjs(start).format('YYYY-MM-DD HH:mm:ss')}' AND '${dayjs(
-      end
-    ).format('YYYY-MM-DD HH:mm:ss')}';
-    `
-      )
-      .then(([rows]) => rows);
-
-    return rows.map((item) => ({
-      id: String(item.id),
-      teamId: item.team_id,
-      datasetId: item.dataset_id
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) {
+      const owners = await getOceanBaseFullTextAdapter(this.controllerType).findVectorOwners(
+        query.ids
+      );
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
+    const [rows] = await this.obClient.query<
+      (RowDataPacket & {
+        vector_id: string;
+        team_id: string;
+        dataset_id: string;
+        collection_id: string;
+      })[]
+    >(
+      `SELECT CAST(id AS CHAR) AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE id > CAST(? AS SIGNED) AND createtime <= FROM_UNIXTIME(? / 1000) ORDER BY id LIMIT ?`,
+      [query.after ?? '0', query.before.getTime(), query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
     }));
+  };
+
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
+    const [rows] = await this.obClient.query<(RowDataPacket & { vector_id: string })[]>(
+      `SELECT CAST(id AS CHAR) AS vector_id FROM ${DatasetVectorTableName}
+       WHERE team_id=? AND dataset_id=? AND collection_id=? AND id>CAST(? AS SIGNED) ORDER BY id LIMIT ?`,
+      [teamId, datasetId, collectionId, after ?? '0', limit]
+    );
+    return rows.map((row) => row.vector_id);
   };
 
   getVectorCount: VectorControllerType['getVectorCount'] = async (props) => {

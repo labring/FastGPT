@@ -16,9 +16,8 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import type { AppDTO, AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
@@ -34,11 +33,13 @@ import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 
-const { mockMongoAppFindLean, mockMcpKeyFindByKey, teamMemberRepoOverrides } = vi.hoisted(() => ({
-  mockMongoAppFindLean: vi.fn<() => Promise<AppSchemaType[]>>(),
-  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
-  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
-}));
+const { mockListMcpAppsByIds, mockMcpKeyFindByKey, teamMemberRepoOverrides, teamRepoOverrides } =
+  vi.hoisted(() => ({
+    mockListMcpAppsByIds: vi.fn<AppRepository['listMcpAppsByIds']>(),
+    mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+    teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
+    teamRepoOverrides: {} as Partial<TeamRepository>
+  }));
 
 vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/profiling')>()),
@@ -55,39 +56,22 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     tokenName: 'McpKeyRepository',
     overrides: { findByKey: mockMcpKeyFindByKey }
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withMcpKey,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
   });
+  const withTeam = createDalRepoContainerMock({
+    actual: withTeamMember,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeam,
+    tokenName: 'AppRepository',
+    overrides: { listMcpAppsByIds: mockListMcpAppsByIds }
+  });
 });
-
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: {
-    exists: vi.fn()
-  }
-}));
-
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    find: vi.fn(() => ({
-      lean: mockMongoAppFindLean
-    }))
-  },
-  AppCollectionName: 'apps',
-  chatConfigType: {
-    welcomeText: String,
-    variables: Array,
-    questionGuide: Object,
-    ttsConfig: Object,
-    whisperConfig: Object,
-    scheduledTriggerConfig: Object,
-    chatInputGuide: Object,
-    fileSelectConfig: Object,
-    instruction: String,
-    autoExecute: Object
-  }
-}));
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: vi.fn()
@@ -130,12 +114,12 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
+  teamRepoOverrides.existsActiveById = vi.fn(async () => true);
   teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
     _id: 'tmb-id',
     userId: 'user-id'
   }));
-  mockMongoAppFindLean.mockResolvedValue([]);
+  mockListMcpAppsByIds.mockResolvedValue([]);
   vi.mocked(assertCancellation).mockResolvedValue(undefined);
   vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
   vi.mocked(authAppByTmbId).mockResolvedValue({} as any);
@@ -144,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetDalRepoOverrides(teamMemberRepoOverrides);
+  resetDalRepoOverrides(teamRepoOverrides);
 });
 
 describe('toolList', () => {
@@ -248,15 +233,36 @@ describe('toolList', () => {
 });
 
 describe('callMcpServerTool', () => {
-  const createAppFixture = (overrides: Partial<AppSchemaType> = {}): AppSchemaType => ({
+  const createAppFixture = (overrides: Partial<AppDTO> = {}): AppDTO => ({
     _id: 'app-id',
+    parentId: null,
+    ancestorIds: undefined,
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    type: AppTypeEnum.workflowTool,
+    version: undefined,
     name: 'Plugin App',
     avatar: '',
     intro: '',
-    type: AppTypeEnum.workflowTool,
-    teamId: 'team-id',
-    tmbId: 'tmb-id',
+    templateId: undefined,
     updateTime: new Date(),
+    createTime: undefined,
+    modules: undefined,
+    edges: undefined,
+    chatConfig: undefined,
+    resourceRefs: undefined,
+    pluginData: undefined,
+    scheduledTriggerConfig: undefined,
+    scheduledTriggerNextTime: undefined,
+    publishedVersionId: undefined,
+    inheritPermission: undefined,
+    favourite: undefined,
+    quick: undefined,
+    isPinned: undefined,
+    pinnedAt: undefined,
+    defaultPermission: undefined,
+    inited: undefined,
+    deleteTime: undefined,
     ...overrides
   });
 
@@ -275,7 +281,7 @@ describe('callMcpServerTool', () => {
     errorCount?: number;
     pluginOutput?: Record<string, unknown>;
   } = {}) => {
-    mockMongoAppFindLean.mockResolvedValue([
+    mockListMcpAppsByIds.mockResolvedValue([
       createAppFixture({
         _id: appId,
         name: appName,
@@ -420,7 +426,7 @@ describe('callMcpServerTool', () => {
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
     ).rejects.toBe(corruptedError);
     expect(assertCancellation).not.toHaveBeenCalled();
-    expect(MongoApp.find).not.toHaveBeenCalled();
+    expect(mockListMcpAppsByIds).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });
 
@@ -554,7 +560,7 @@ describe('callMcpServerTool', () => {
         }
       ]
     });
-    mockMongoAppFindLean.mockResolvedValue([
+    mockListMcpAppsByIds.mockResolvedValue([
       createAppFixture({
         _id: 'app-id',
         name: 'Private App',
@@ -598,7 +604,7 @@ describe('callMcpServerTool', () => {
         }
       ]
     });
-    mockMongoAppFindLean.mockResolvedValue([
+    mockListMcpAppsByIds.mockResolvedValue([
       createAppFixture({
         _id: 'app-id',
         name: 'Plugin App',

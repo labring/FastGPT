@@ -17,14 +17,13 @@ import {
 } from '@fastgpt/service/core/chat/stop';
 import {
   getPreparedRoundDataIds,
-  NO_RECORD_CHAT_ID,
   prepareChatRound,
   preChatRound,
   stripUserContentFileUrls,
   type PrepareChatRoundParams,
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatItemDocs,
   findChatItemDocById,
@@ -45,12 +44,13 @@ import {
   ChatFileTypeEnum,
   ChatGenerateStatusEnum,
   ChatRoleEnum,
-  ChatSourceTypeEnum
+  ChatSourceTypeEnum,
+  NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -121,12 +121,14 @@ describe('prepare chat round', () => {
         password: 'test-password'
       }
     });
-    const team = await MongoTeam.create({
-      name: 'Test Team',
-      ownerId: user._id,
-      avatar: 'test-avatar',
-      createTime: new Date(),
-      balance: 0
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team',
+        ownerId: user._id,
+        avatar: 'test-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     testTeamId = String(team._id);
 
@@ -143,7 +145,7 @@ describe('prepare chat round', () => {
     });
     testTmbId = String(teamMember._id);
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: team._id,

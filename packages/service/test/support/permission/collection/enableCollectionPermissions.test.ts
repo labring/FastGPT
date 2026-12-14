@@ -8,7 +8,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { datasetCollectionResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/collection/service';
@@ -38,7 +38,7 @@ const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]
 type User = parseHeaderCertRet;
 
 const createDataset = async ({ user }: { user: User }) =>
-  mongoSessionRun(async (session) => {
+  runInTransaction(async (tx) => {
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         teamId: String(user.teamId),
@@ -54,7 +54,7 @@ const createDataset = async ({ user }: { user: User }) =>
         teamId: String(dataset.teamId)
       },
       resourceType: PerResourceTypeEnum.dataset,
-      session,
+      tx,
       tmbId: String(user.tmbId)
     });
     return dataset;
@@ -75,7 +75,7 @@ const createCollection = async ({
   parentId?: string;
   inheritPermission?: boolean;
 }) =>
-  mongoSessionRun(async (session) => {
+  runInTransaction(async (tx) => {
     const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
       items: [
         {
@@ -101,7 +101,7 @@ const createCollection = async ({
         inheritPermission: collection.inheritPermission
       },
       tmbId: String(user.tmbId),
-      session
+      tx
     });
     return collection;
   });
@@ -115,7 +115,7 @@ const setDatasetCollaborators = async ({
   datasetId: string;
   collaborators: { tmbId: string; permission: number }[];
 }) => {
-  await mongoSessionRun(async (session) => {
+  await runInTransaction(async (tx) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type: DatasetTypeEnum.dataset, teamId: String(user.teamId) },
       resourceTreeAdapter: datasetResourceTreePermissionAdapter,
@@ -124,10 +124,10 @@ const setDatasetCollaborators = async ({
         teamId: String(user.teamId),
         resourceId: datasetId,
         resourceType: PerResourceTypeEnum.dataset,
-        session
+        tx
       }),
       newCollaborators: collaborators,
-      session
+      tx
     });
   });
 };
@@ -303,7 +303,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
       inheritPermission: false
     });
     const independentFolderId = String(independentFolder._id);
-    await mongoSessionRun(async (session) => {
+    await runInTransaction(async (tx) => {
       await resourcePermissionService.updateResourceCollaborators({
         resource: {
           _id: independentFolderId,
@@ -319,7 +319,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
           { tmbId: ownerTmbId, permission: OwnerRoleVal },
           { tmbId: memberTmbId, permission: ManageRoleVal }
         ],
-        session
+        tx
       });
     });
 

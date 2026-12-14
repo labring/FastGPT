@@ -1,7 +1,7 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
-import { strictEnum } from '../../../../../common/zod/enum';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
+import { GroupMemberRoleWriteSchema } from '../../../../../support/permission/memberGroup/type';
 import { PermissionSchema } from '../../../../../support/permission/controller';
 
 const GroupIdSchema = ObjectIdSchema.meta({
@@ -14,9 +14,7 @@ const TeamMemberIdSchema = ObjectIdSchema.meta({
   description: '团队成员 ID'
 });
 
-const GroupMemberRoleSchema = strictEnum(GroupMemberRole, {
-  reason: '更新群组成员角色为高危权限写操作，不可静默降级'
-}).meta({
+const GroupMemberRoleSchema = GroupMemberRoleWriteSchema.meta({
   example: GroupMemberRole.member,
   description: '成员在群组中的角色'
 });

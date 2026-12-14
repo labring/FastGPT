@@ -10,7 +10,7 @@ import {
 import { SkillRuntimeBodySchema } from '@fastgpt/global/openapi/core/ai/skill/api';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
-import { isValidObjectId } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -42,7 +42,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       bodySchema: SkillRuntimeBodySchema
     }).body;
 
-    if (!isValidObjectId(skillId)) {
+    if (!isValidEntityId(skillId)) {
       sseErrRes(res, SkillErrEnum.invalidSkillId);
       res.end();
       return;

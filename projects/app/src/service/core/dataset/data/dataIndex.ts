@@ -1,20 +1,22 @@
+import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import {
-  deleteDatasetDataVector,
-  insertDatasetDataVector
-} from '@fastgpt/service/common/vectorDB/controller';
+  registerVectorWrite,
+  publishVectorChange
+} from '@fastgpt/service/core/dataset/vectorTask/service';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { pushCollectionUpdateJob } from '@fastgpt/service/core/dataset/collection/mq';
 import type {
   DatasetDataIndexItemType,
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { countPromptTokens } from '@fastgpt/service/common/string/tiktoken';
 import { text2Chunks } from '@fastgpt/service/worker/function';
@@ -493,19 +495,6 @@ export class DatasetDataIndexOperation {
   }
 
   /**
-   * 收集应用 patch 后会失效的向量 id。
-   *
-   * update 也需要删除旧向量，因为新向量写入后，patch 中的 dataId 会被替换为新的
-   * 向量 id，再写回 Mongo。
-   */
-  getDeleteVectorIdList(patchResult: DatasetDataIndexPatch[]) {
-    return patchResult
-      .filter((item) => item.type === 'delete' || item.type === 'update')
-      .map((item) => item.index.dataId)
-      .filter(Boolean) as string[];
-  }
-
-  /**
    * 将 patch 转回 Mongo `indexes` 数组结构。
    * delete 项会被过滤掉，create/update/unChange 项会保留下来。
    */
@@ -567,8 +556,12 @@ export class DatasetDataIndexOperation {
       input: string | { type: 'image'; input: string };
     }[];
 
+    let writingId: string | undefined;
     const insertResult = vectorInputItems.length
       ? await insertDatasetDataVector({
+          beforeInsert: async () => {
+            writingId = await registerVectorWrite({ teamId, datasetId, collectionId });
+          },
           inputs: vectorInputItems.map((item) => item.input),
           // 全文原文与向量一一对应：Milvus 写入 modeldata_v2，各 SQL 向量库经外置分词后写入 fulltext_tokens。
           // imageEmbedding 只写稠密向量，全文文本必须为空串（不写图片 URL/S3 key），与迁移行为保持一致。
@@ -580,6 +573,13 @@ export class DatasetDataIndexOperation {
         })
       : { tokens: 0, insertIds: [] as string[] };
 
+    if (writingId) {
+      try {
+        await injectRepo(VectorTaskRepoToken).confirmWrite(writingId);
+      } catch (cause) {
+        throw new VectorInsertOutcomeUnknownError(cause);
+      }
+    }
     const insertedIndexIdMap = new WeakMap<DatasetDataIndexDraft, string>();
     vectorInputItems.forEach(({ item }, index) => {
       const dataId = insertResult.insertIds[index];
@@ -589,6 +589,7 @@ export class DatasetDataIndexOperation {
     });
 
     return {
+      writingId,
       tokens: insertResult.tokens,
       insertedIndexIdMap
     };
@@ -615,9 +616,9 @@ export class DatasetDataIndexOperation {
     const insertItems = patchResult.filter(
       (item) => item.type === 'create' || item.type === 'update'
     );
-    if (insertItems.length === 0) return 0;
+    if (insertItems.length === 0) return { tokens: 0, writingId: undefined };
 
-    const { tokens, insertedIndexIdMap } = await this.insertIndexVectorIds({
+    const { tokens, writingId, insertedIndexIdMap } = await this.insertIndexVectorIds({
       indexes: insertItems.map((item) => item.index),
       teamId,
       datasetId,
@@ -634,7 +635,7 @@ export class DatasetDataIndexOperation {
       }
     });
 
-    return tokens;
+    return { tokens, writingId };
   }
 
   /**
@@ -654,7 +655,7 @@ export class DatasetDataIndexOperation {
     collectionId: string;
     transformText?: (text: string) => string;
   }) {
-    const { tokens, insertedIndexIdMap } = await this.insertIndexVectorIds({
+    const { tokens, writingId, insertedIndexIdMap } = await this.insertIndexVectorIds({
       indexes,
       teamId,
       datasetId,
@@ -664,6 +665,7 @@ export class DatasetDataIndexOperation {
 
     return {
       tokens,
+      writingId,
       indexes: indexes
         .map((item) => {
           const dataId = insertedIndexIdMap.get(item);
@@ -675,27 +677,6 @@ export class DatasetDataIndexOperation {
         })
         .filter(Boolean) as DatasetDataIndexItemType[]
     };
-  }
-
-  /**
-   * 按 id 删除向量。
-   * 调用方需要负责同步删除或替换 Mongo 中的索引项。
-   */
-  async deleteVectors({
-    teamId,
-    datasetId,
-    idList
-  }: {
-    teamId: string;
-    datasetId: string;
-    idList: string[];
-  }) {
-    if (idList.length === 0) return;
-    await deleteDatasetDataVector({
-      teamId,
-      datasetId,
-      idList
-    });
   }
 
   /**
@@ -731,23 +712,24 @@ export class DatasetDataIndexOperation {
 
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
-    const currentData = synonymEnabled
-      ? await datasetDataRepo.findById({ id: String(data.id) })
-      : undefined;
-    if (synonymEnabled && !currentData) {
+    // 鉴权 DTO 会把缺失时间填成纪元时间，写入条件必须来自数据库快照。
+    const currentData = await datasetDataRepo.findRebuildSnapshotById({ id: String(data.id) });
+    if (
+      !currentData ||
+      currentData.teamId !== String(data.teamId) ||
+      currentData.datasetId !== String(data.datasetId) ||
+      currentData.collectionId !== String(data.collectionId)
+    )
       return Promise.reject('Dataset data not found');
-    }
-    const sourceData = currentData
-      ? {
-          id: String(currentData._id),
-          teamId: String(currentData.teamId),
-          datasetId: String(currentData.datasetId),
-          collectionId: String(currentData.collectionId),
-          // 对齐非 lean Mongoose 默认值：字段缺失时水合为当前时间，显式 null 与 BSON Date 原样保留。
-          updateTime: currentData.updateTime === undefined ? new Date() : currentData.updateTime,
-          indexes: currentData.indexes
-        }
-      : data;
+    const sourceData = {
+      ...currentData,
+      id: currentData._id,
+      // 启用同义词时保留原水合行为。关闭时，null 同时匹配缺失字段与显式 null。
+      updateTime:
+        synonymEnabled && currentData.updateTime === undefined
+          ? new Date()
+          : (currentData.updateTime ?? null)
+    };
     const targetIndex = indexDataId
       ? sourceData.indexes.find((item) => item.dataId === indexDataId)
       : undefined;
@@ -776,33 +758,30 @@ export class DatasetDataIndexOperation {
         })
       : undefined;
 
-    let newIndex: DatasetDataIndexItemType | undefined;
-    let tokens = 0;
-    try {
-      const insertResult = await this.insertVectors({
-        indexes: [
-          {
-            type,
-            text: trimText
-          }
-        ],
-        teamId: sourceData.teamId,
-        datasetId: sourceData.datasetId,
-        collectionId: sourceData.collectionId,
-        transformText: synonymContext?.transformText
-      });
-      newIndex = insertResult.indexes[0];
-      tokens = insertResult.tokens;
-      if (!newIndex) {
-        throw new Error('Dataset data index vector was not created');
-      }
-      const createdIndex = newIndex;
-      if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
-        throw new Error('同义词配置已变化，请重试索引更新');
-      }
+    const insertResult = await this.insertVectors({
+      indexes: [
+        {
+          type,
+          text: trimText
+        }
+      ],
+      teamId: sourceData.teamId,
+      datasetId: sourceData.datasetId,
+      collectionId: sourceData.collectionId,
+      transformText: synonymContext?.transformText
+    });
+    const newIndex = insertResult.indexes[0];
+    const tokens = insertResult.tokens;
+    if (!newIndex) {
+      throw new Error('Dataset data index vector was not created');
+    }
+    const createdIndex = newIndex;
+    if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+      throw new Error('同义词配置已变化，请重试索引更新');
+    }
 
-      await mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session);
+    await runInTransaction(
+      async (tx) => {
         const now = new Date();
         await persistChunkImageReferences({
           teamId: String(sourceData.teamId),
@@ -816,40 +795,39 @@ export class DatasetDataIndexOperation {
               id: String(sourceData.id),
               oldVectorId: targetIndex.dataId,
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              expectedUpdateTime: sourceData.updateTime ?? null,
               updateTime: now,
               tx
             })
           : await datasetDataRepo.prependCustomIndex({
               id: String(sourceData.id),
               newIndex: createdIndex,
-              expectedUpdateTime: synonymContext ? sourceData.updateTime : undefined,
+              expectedUpdateTime: sourceData.updateTime ?? null,
               updateTime: now,
               tx
             });
-        if (synonymContext && modifiedCount !== 1) {
+        if (modifiedCount !== 1) {
           throw new Error('数据已变化，请重试索引更新');
         }
 
-        if (targetIndex) {
-          // 先把 Mongo 索引替换成新的向量 id，再删除旧向量，避免检索指向不存在的向量记录。
-          await this.deleteVectors({
-            teamId: sourceData.teamId,
-            datasetId: sourceData.datasetId,
-            idList: [targetIndex.dataId]
-          });
-        }
-      });
-    } catch (error) {
-      if (newIndex) {
-        await this.deleteVectors({
-          teamId: sourceData.teamId,
-          datasetId: sourceData.datasetId,
-          idList: [newIndex.dataId]
-        }).catch(() => {});
+        await publishVectorChange({
+          scope: sourceData,
+          writingId: insertResult.writingId,
+          retired: targetIndex ? [targetIndex.dataId] : [],
+          retained: [createdIndex.dataId],
+          tx
+        });
+      },
+      {
+        repos: [
+          VectorTaskRepoToken,
+          DatasetDataRepoToken,
+          DatasetCollectionRepoToken,
+          S3TtlRepoToken
+        ],
+        timeoutScope: 'commit'
       }
-      throw error;
-    }
+    );
 
     notifyDatasetCollectionUpdate({
       collectionId: sourceData.collectionId,
@@ -881,20 +859,20 @@ export class DatasetDataIndexOperation {
       return Promise.reject('System indexes cannot be deleted separately');
     }
 
-    await mongoSessionRun(async (session) => {
-      await injectRepo(DatasetDataRepoToken).removeCustomIndex({
-        id: String(data.id),
-        vectorId: indexDataId,
-        updateTime: new Date(),
-        tx: bridgeClientSessionToDbSession(session)
-      });
+    await runInTransaction(
+      async (tx) => {
+        const removed = await injectRepo(DatasetDataRepoToken).removeCustomIndex({
+          id: String(data.id),
+          vectorId: indexDataId,
+          updateTime: new Date(),
+          tx
+        });
 
-      await this.deleteVectors({
-        teamId: data.teamId,
-        datasetId: data.datasetId,
-        idList: [indexDataId]
-      });
-    });
+        if (!removed) return;
+        await publishVectorChange({ scope: data, retired: [indexDataId], tx });
+      },
+      { repos: [VectorTaskRepoToken, DatasetDataRepoToken], timeoutScope: 'commit' }
+    );
 
     notifyDatasetCollectionUpdate({
       collectionId: data.collectionId,

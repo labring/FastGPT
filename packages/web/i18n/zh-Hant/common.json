@@ -1279,6 +1279,7 @@
   "support.wallet.subscription.standardSubLevel.enterprise_desc": "適合中小企業在正式環境建構知識庫應用",
   "support.wallet.subscription.standardSubLevel.experience": "體驗版",
   "support.wallet.subscription.standardSubLevel.experience_desc": "可解鎖 {{systemName}} 完整功能",
+  "support.wallet.subscription.standardSubLevel.unknown": "未知方案",
   "support.wallet.subscription.standardSubLevel.free": "免費版",
   "support.wallet.subscription.standardSubLevel.free desc": "免費試用核心功能。若連續 30 天未登入，系統將清空知識庫內容。",
   "support.wallet.subscription.standardSubLevel.team": "團隊版",

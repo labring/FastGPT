@@ -5,7 +5,7 @@ import { HttpToolTypeEnum } from '@fastgpt/global/core/app/tool/httpTool/constan
 import type { CreateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import { PerResourceTypeEnum, WriteRoleVal } from '@fastgpt/global/support/permission/constant';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { countAppDocs, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -16,7 +16,7 @@ describe('create http tools api', () => {
   const setupToolFolder = async (role: number) => {
     const users = await getFakeUsers(1);
     const [member] = users.members;
-    const folder = await MongoApp.create({
+    const folder = await insertAppDoc({
       name: 'tool-folder',
       type: AppTypeEnum.toolFolder,
       teamId: users.owner.teamId,
@@ -49,7 +49,7 @@ describe('create http tools api', () => {
     const res = await createInFolder(member, folderId);
 
     expect(res).toMatchObject({ code: 200 });
-    const created = await MongoApp.findById(res.data).lean();
+    const created = await findAppById(res.data);
     expect(created?.type).toBe(AppTypeEnum.httpToolSet);
     expect(String(created?.parentId)).toBe(folderId);
   });
@@ -60,6 +60,6 @@ describe('create http tools api', () => {
     const res = await createInFolder(member, folderId);
 
     expect(res).toMatchObject({ code: 500, error: AppErrEnum.unAuthApp });
-    expect(await MongoApp.countDocuments({ parentId: folderId })).toBe(0);
+    expect(await countAppDocs({ parentId: folderId })).toBe(0);
   });
 });

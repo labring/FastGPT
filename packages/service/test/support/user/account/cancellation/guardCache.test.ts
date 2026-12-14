@@ -1,18 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
-const { accountCancellationRepoOverrides } = vi.hoisted(
+const { accountCancellationRepoOverrides, teamRepoOverrides } = vi.hoisted(
   (): {
     accountCancellationRepoOverrides: Partial<
       Pick<AccountCancellationRepository, 'findActiveByUserId'>
     >;
-  } => ({ accountCancellationRepoOverrides: {} })
+    teamRepoOverrides: Partial<Pick<TeamRepository, 'findOwnerById'>>;
+  } => ({ accountCancellationRepoOverrides: {}, teamRepoOverrides: {} })
 );
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -20,24 +23,29 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withCancellation = createDalRepoContainerMock({
     actual,
     tokenName: 'AccountCancellationRepository',
     overrides: accountCancellationRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withCancellation,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
   });
 });
 
 vi.resetModules();
 
-const [actualDalContainer, { AccountCancellationCache }, { MongoTeam }, { assertCancellation }] =
+const [actualDalContainer, { AccountCancellationCache }, { assertCancellation }] =
   await Promise.all([
     vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container'),
     import('@fastgpt/dal/redis/caches'),
-    import('@fastgpt/service/support/user/team/teamSchema'),
     import('@fastgpt/service/support/user/account/cancellation/guard')
   ]);
 
 const realAccountCancellationRepo = actualDalContainer.injectRepo(AccountCancellationRepoToken);
+const realTeamRepo = actualDalContainer.injectRepo(TeamRepoToken);
 
 describe('assertCancellation Redis cache path', () => {
   let cacheGet: ReturnType<typeof vi.spyOn>;
@@ -47,10 +55,11 @@ describe('assertCancellation Redis cache path', () => {
   beforeEach(async () => {
     await Promise.all([
       connectionMongo.connection.collection('account_cancellation').deleteMany({}),
-      MongoTeam.deleteMany({})
+      connectionMongo.connection.collection('teams').deleteMany({})
     ]);
 
     resetDalRepoOverrides(accountCancellationRepoOverrides);
+    resetDalRepoOverrides(teamRepoOverrides);
     vi.restoreAllMocks();
     cacheGet = vi.spyOn(AccountCancellationCache.prototype, 'get').mockResolvedValue(undefined);
     cacheSet = vi.spyOn(AccountCancellationCache.prototype, 'set').mockResolvedValue(undefined);
@@ -61,9 +70,11 @@ describe('assertCancellation Redis cache path', () => {
 
   it('falls back to Mongo on an active team cache hit and rejects', async () => {
     const ownerId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Active team cache team',
-      ownerId
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Active team cache team',
+        ownerId: String(ownerId)
+      }
     });
     await realAccountCancellationRepo.create({
       data: {
@@ -73,21 +84,24 @@ describe('assertCancellation Redis cache path', () => {
       }
     });
     cacheGet.mockImplementation(async (scope: 'team' | 'user') => scope === 'team');
-    const teamFindById = vi.spyOn(MongoTeam, 'findById');
+    const teamFindOwner = vi.fn((params: { id: string }) => realTeamRepo.findOwnerById(params));
+    teamRepoOverrides.findOwnerById = teamFindOwner;
 
     await expect(assertCancellation({ teamId: String(team._id) })).rejects.toThrow(
       TeamErrEnum.accountCancellationPending
     );
 
-    expect(teamFindById).toHaveBeenCalledWith(String(team._id), { ownerId: 1 });
+    expect(teamFindOwner).toHaveBeenCalledWith({ id: String(team._id) });
     expect(cacheSet).not.toHaveBeenCalled();
   });
 
   it('falls back on miss and caches the verified inactive state', async () => {
     const userId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Cache fallback team',
-      ownerId: new Types.ObjectId()
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Cache fallback team',
+        ownerId: new Types.ObjectId().toHexString()
+      }
     });
     await expect(
       assertCancellation({ teamId: String(team._id), userId: String(userId) })
@@ -101,9 +115,11 @@ describe('assertCancellation Redis cache path', () => {
 
   it('uses the inactive user cache without querying cancellation records', async () => {
     const userId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Inactive user cache team',
-      ownerId: new Types.ObjectId()
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Inactive user cache team',
+        ownerId: new Types.ObjectId().toHexString()
+      }
     });
     cacheGet.mockResolvedValue(false);
     const findActiveSpy = vi.fn<AccountCancellationRepository['findActiveByUserId']>((params) =>
@@ -121,9 +137,11 @@ describe('assertCancellation Redis cache path', () => {
 
   it('falls back to Mongo on an active user cache hit and rejects', async () => {
     const userId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Active user cache team',
-      ownerId: new Types.ObjectId()
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Active user cache team',
+        ownerId: new Types.ObjectId().toHexString()
+      }
     });
     await realAccountCancellationRepo.create({
       data: {
@@ -151,9 +169,11 @@ describe('assertCancellation Redis cache path', () => {
 
   it('caches an active member result before rejecting', async () => {
     const userId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Active member cancellation team',
-      ownerId: new Types.ObjectId()
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Active member cancellation team',
+        ownerId: new Types.ObjectId().toHexString()
+      }
     });
     await realAccountCancellationRepo.create({
       data: {
@@ -173,9 +193,11 @@ describe('assertCancellation Redis cache path', () => {
 
   it('does not overwrite an active cache marker when Mongo no longer has a record', async () => {
     const userId = new Types.ObjectId();
-    const team = await MongoTeam.create({
-      name: 'Stale active cache team',
-      ownerId: new Types.ObjectId()
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Stale active cache team',
+        ownerId: new Types.ObjectId().toHexString()
+      }
     });
     cacheGet.mockImplementation(async (scope: 'team' | 'user') => scope === 'user');
 

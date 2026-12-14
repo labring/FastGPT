@@ -14,12 +14,12 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { getWhoamiDetail } from '@fastgpt/service/support/user/account/whoami/service';
 import { getFakeUsers } from '@test/datas/users';
 
@@ -189,7 +189,9 @@ describe('getWhoamiDetail', () => {
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
     // 即使该用户在另一个团队仍是 active，会话绑定团队的成员离职后也不能静默回退到其他团队。
-    const otherTeam = await MongoTeam.create({ name: 'Other Team', ownerId: member.userId });
+    const otherTeam = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Other Team', ownerId: member.userId }
+    });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     await teamMemberRepo.create({
       data: {
@@ -232,6 +234,23 @@ describe('getWhoamiDetail', () => {
           authType: AuthUserTypeEnum.token,
           isRoot: false,
           session: makeLifecycle(`${owner.userId}:forbidden`, 1000)
+        }
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+
+    // 跨版本未知账号状态（如 future_locked）按 fail-closed 拒绝 token 会话查询。
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(owner.userId) }, { $set: { status: 'future_locked' } });
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.token,
+          isRoot: false,
+          session: makeLifecycle(`${owner.userId}:unknown-status`, 1000)
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
@@ -333,6 +352,28 @@ describe('getWhoamiDetail', () => {
       }
     });
 
+    // 跨版本未知账号状态同样拒绝个人 API Key 访问。
+    await connectionMongo.connection
+      .collection('users')
+      .updateOne({ _id: new Types.ObjectId(owner.userId) }, { $set: { status: 'future_locked' } });
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyId: String(keyDoc._id),
+          apiKeyType: ApiKeyTypeEnum.personal,
+          isRoot: false
+        }
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+    await injectRepo(UserRepoToken).updateProfileById({
+      id: owner.userId,
+      data: { status: UserStatusEnum.active }
+    });
+
     // 个人 API Key 创建者离职后应被拒绝。
     await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
       id: owner.tmbId,
@@ -360,7 +401,7 @@ describe('getWhoamiDetail', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Support Bot',
@@ -431,7 +472,10 @@ describe('getWhoamiDetail', () => {
     });
 
     // 绑定应用删除后，应用 Key 应被拒绝。
-    await MongoApp.updateOne({ _id: app._id }, { $set: { deleteTime: new Date() } });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { deleteTime: new Date() } }
+    });
     await expect(
       getWhoamiDetail({
         certificate: {

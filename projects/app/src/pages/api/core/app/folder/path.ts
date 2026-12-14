@@ -8,8 +8,9 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   GetAppFolderPathQuerySchema,
@@ -38,35 +39,36 @@ async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
     per: ReadPermissionVal
   });
 
+  const appRepo = injectRepo(AppRepoToken);
+
   /** 返回资源所在目录的面包屑路径（不含资源自身）；父级不是目录或不存在时返回空数组。 */
   const getContainingFolderPath = async () => {
-    const sourceApp = await MongoApp.findOne({ _id: appId, teamId, deleteTime: null })
-      .select('parentId')
-      .lean();
-    const parentFolderId = sourceApp?.parentId ? String(sourceApp.parentId) : null;
+    const parentLink = await appRepo.findActiveParentIdById({ id: appId, teamId });
+    const parentFolderId = parentLink?.parentId ?? null;
     if (!parentFolderId) return [];
 
-    const parentFolder = await MongoApp.findOne({
-      _id: parentFolderId,
+    const parentFolder = await appRepo.findFolderStructureNode({
+      id: parentFolderId,
       teamId,
-      deleteTime: null,
-      type: { $in: [AppTypeEnum.folder, AppTypeEnum.toolFolder] }
-    })
-      .select('type')
-      .lean();
-    if (!parentFolder) return [];
+      activeOnly: true,
+      folderTypes: [AppTypeEnum.folder, AppTypeEnum.toolFolder]
+    });
+    if (
+      !parentFolder ||
+      (parentFolder.type !== AppTypeEnum.folder && parentFolder.type !== AppTypeEnum.toolFolder)
+    ) {
+      return [];
+    }
+    const parentFolderType = parentFolder.type;
 
     return getFolderParentPathItems({
       folderId: parentFolderId,
       findFolder: (id) =>
-        MongoApp.findOne({
-          _id: id,
+        appRepo.findFolderPathNode({
+          id: String(id),
           teamId,
-          deleteTime: null,
-          type: parentFolder.type
+          type: parentFolderType
         })
-          .select('_id name parentId')
-          .lean()
     });
   };
 
@@ -125,9 +127,11 @@ async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
   const paths = await getFolderParentPathItems({
     folderId: type === 'current' ? appId : folder.parentId ? String(folder.parentId) : null,
     findFolder: (id) =>
-      MongoApp.findOne({ _id: id, teamId, deleteTime: null, type: folder.type })
-        .select('_id name parentId')
-        .lean()
+      appRepo.findFolderPathNode({
+        id: String(id),
+        teamId,
+        type: folder.type
+      })
   });
   return GetAppFolderPathResponseSchema.parse(
     paths.map((path) =>

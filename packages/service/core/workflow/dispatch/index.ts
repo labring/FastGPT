@@ -29,19 +29,26 @@ import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
+import {
+  createWorkflowRuntimeControl,
+  getWorkflowContext,
+  getWorkflowDepth,
+  isInsideToolCall,
+  isRootWorkflow,
+  runWithContext,
+  type WorkflowRuntimeControl
+} from './context';
 import { WorkflowMemoryContext } from './context/memory';
 import { createClientAbortTracker } from './utils/clientAbort';
 import type { IncomingMessage } from 'node:http';
 import type { NodeHttpResponse } from '../../../types/http';
 import type { WorkflowNodeResponseWriteConfig } from './utils/entry';
 import { createWorkflowEntryNodeResponseSink } from './context/nodeResponse';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceTypeEnum, isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
 import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
-import type { WorkflowRuntimeControl } from './context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowMaxRunTimes } from '../constants';
 import { createWorkflowRuntimeSummary } from './utils/summary';
@@ -333,16 +340,21 @@ export async function dispatchWorkFlow({
     );
 
     const activeCheckpointContext = checkpointContext ?? createWorkflowCheckpointContext();
+    const maxRunTimes = getWorkflowMaxRunTimes();
+    const persistSubagent =
+      Boolean(chatId && responseChatItemId) &&
+      nodeResponseWriteConfig?.persistToDb !== false &&
+      !isSkipSaveChatId(chatId);
 
     return await runWithContext(
       {
-        runtimeControl: {
+        runtimeControl: createWorkflowRuntimeControl({
           mode,
-          maxRunTimes: getWorkflowMaxRunTimes(),
-          workflowDispatchDeep: 0,
-          isToolCall: false,
-          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
-        },
+          appId: runningAppInfo.sourceId,
+          maxRunTimes,
+          persistSubagent,
+          leafStopGraceMs
+        }),
         checkIsStopping,
         stopSignal,
         workflowStreamResponse: gatedWorkflowStreamResponse,
@@ -360,7 +372,8 @@ export async function dispatchWorkFlow({
           sourceId: runningAppInfo.sourceId,
           teamId: runningAppInfo.teamId,
           userId: data.uid,
-          chatId
+          chatId,
+          responseChatItemId
         }
       },
       async (ctx) => {
@@ -430,14 +443,16 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
   const { variableContext, nodeResponseSink, runtimeControl, workflowStreamResponse } = context;
   const { workflowRuntimeSummary } = nodeResponseSink;
 
-  // 计算当前工作流深度
-  const previousWorkflowDispatchDeep = runtimeControl.workflowDispatchDeep;
-  const currentWorkflowDispatchDeep = previousWorkflowDispatchDeep + 1;
-  runtimeControl.workflowDispatchDeep = currentWorkflowDispatchDeep;
+  // 从不可变调用栈派生当前深度与根层标记，避免可变计数器与双 finally 恢复。
+  const currentWorkflowDepth = getWorkflowDepth(runtimeControl);
 
   try {
-    if (currentWorkflowDispatchDeep > 20) {
-      runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
+    if (currentWorkflowDepth > 20) {
+      const depthErrorText = 'Workflow maximum nesting depth (20) exceeded';
+      workflowRuntimeSummary.errorCount += 1;
+      if (!workflowRuntimeSummary.errorText) {
+        workflowRuntimeSummary.errorText = depthErrorText;
+      }
       return {
         flowUsages: [],
         debugResponse: {
@@ -449,14 +464,14 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 1,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
-        [DispatchNodeResponseKeyEnum.toolResponse]: null,
+        [DispatchNodeResponseKeyEnum.toolResponse]: { error: depthErrorText },
         [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),
         workflowRuntimeSummary,
         durationSeconds: 0
       };
     }
 
-    const isRootRuntime = currentWorkflowDispatchDeep === 1;
+    const isRootRuntime = isRootWorkflow(runtimeControl);
 
     return await observeWorkflowRun({
       attributes: {
@@ -479,144 +494,135 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             tracerName: 'fastgpt.workflow',
             attributes: {
               'fastgpt.workflow.mode': runtimeControl.mode,
-              'fastgpt.workflow.depth': runtimeControl.workflowDispatchDeep,
+              'fastgpt.workflow.depth': currentWorkflowDepth,
               'fastgpt.workflow.is_root': isRootRuntime,
               'fastgpt.workflow.app_version': data.apiVersion,
-              'fastgpt.workflow.is_tool_call': !!runtimeControl.isToolCall,
+              'fastgpt.workflow.is_tool_call': isInsideToolCall(runtimeControl),
               'fastgpt.workflow.node_count': data.runtimeNodes.length,
               'fastgpt.workflow.edge_count': data.runtimeEdges.length
             }
           },
           async (workflowSpan) => {
             const startTime = Date.now();
-            try {
-              await rewriteRuntimeWorkFlow({
-                teamId: data.runningAppInfo.teamId,
-                tmbId: data.runningUserInfo.tmbId,
-                nodes: data.runtimeNodes,
-                edges: data.runtimeEdges,
-                lang: data.lang
+            await rewriteRuntimeWorkFlow({
+              teamId: data.runningAppInfo.teamId,
+              tmbId: data.runningUserInfo.tmbId,
+              nodes: data.runtimeNodes,
+              edges: data.runtimeEdges,
+              lang: data.lang
+            });
+            // 外部工具集和 HTTP 已展开；内联 MCP 的旧暂停边先还原为聚合连接，
+            // 待 ToolCall 可运行后再读取当前鉴权，避免启动阶段消费尚未产生的上游输出。
+            data.runtimeEdges = filterOrphanEdges({
+              edges: data.runtimeEdges,
+              nodes: data.runtimeNodes,
+              workflowId: data.runningAppInfo.sourceId
+            });
+            // Init default value
+            data.retainDatasetCite = data.retainDatasetCite ?? true;
+
+            // Start process with entry nodes or resumed checkpoint cursor
+            const entryNodes = data.runtimeNodes.filter((item) => item.isEntry);
+            // 统一清空全部节点的 isEntry（叶子交互节点已切换为一次性 consumeLeafInterrupt，不再依赖 isEntry 白名单）。
+            data.runtimeNodes.forEach((item) => {
+              item.isEntry = false;
+            });
+
+            const activeCheckpointContext =
+              data.checkpointContext ??
+              context.checkpointContext ??
+              createWorkflowCheckpointContext();
+            const priorDagCursor =
+              runtimeControl.mode === 'debug' ? undefined : activeCheckpointContext.readDagCursor();
+
+            const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
+              logger.debug('Workflow run start', {
+                remainingSteps: runtimeControl.budget.remainingSteps,
+                ...getWorkflowSource(data.runningAppInfo)
               });
-              // 外部工具集和 HTTP 已展开；内联 MCP 的旧暂停边先还原为聚合连接，
-              // 待 ToolCall 可运行后再读取当前鉴权，避免启动阶段消费尚未产生的上游输出。
-              data.runtimeEdges = filterOrphanEdges({
-                edges: data.runtimeEdges,
-                nodes: data.runtimeNodes,
-                workflowId: data.runningAppInfo.sourceId
-              });
-              // Init default value
-              data.retainDatasetCite = data.retainDatasetCite ?? true;
-
-              // Start process with entry nodes or resumed checkpoint cursor
-              const entryNodes = data.runtimeNodes.filter((item) => item.isEntry);
-              // 统一清空全部节点的 isEntry（叶子交互节点已切换为一次性 consumeLeafInterrupt，不再依赖 isEntry 白名单）。
-              data.runtimeNodes.forEach((item) => {
-                item.isEntry = false;
-              });
-
-              const activeCheckpointContext =
-                data.checkpointContext ??
-                context.checkpointContext ??
-                createWorkflowCheckpointContext();
-              const priorDagCursor =
-                runtimeControl.mode === 'debug'
-                  ? undefined
-                  : activeCheckpointContext.readDagCursor();
-
-              const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
-                logger.debug('Workflow run start', {
-                  maxRunTimes: runtimeControl.maxRunTimes,
-                  ...getWorkflowSource(data.runningAppInfo)
-                });
-                const workflowQueue = new WorkflowQueue({
-                  data,
-                  resolve,
-                  workflowRuntimeSummary,
-                  stopSignal: bridgedSignal,
-                  defaultSkipNodeQueue: data.defaultSkipNodeQueue,
-                  checkpointContext: activeCheckpointContext,
-                  priorDagCursor
-                });
-
-                const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
-                if (resumeNodeIds.length > 0) {
-                  resumeNodeIds.forEach((nodeId) => {
-                    workflowQueue.addActiveNode(nodeId);
-                  });
-                } else if (workflowQueue.hasPriorDagCursor()) {
-                  resolve(workflowQueue);
-                } else if (entryNodes.length > 0) {
-                  const debugResumeNodeIds =
-                    runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
-                  entryNodes.forEach((node) => {
-                    workflowQueue.addActiveNode(
-                      node.nodeId,
-                      debugResumeNodeIds?.includes(node.nodeId)
-                    );
-                  });
-                } else {
-                  resolve(workflowQueue);
-                }
-              });
-
-              const isStoppingNow = isStopRequested({
+              const workflowQueue = new WorkflowQueue({
+                data,
+                resolve,
+                workflowRuntimeSummary,
                 stopSignal: bridgedSignal,
-                checkIsStopping: context.checkIsStopping
-              });
-              // 收口本层断点（仅根层向客户端发射扁平 ClientInteractiveCard SSE 与挂载卡片）。
-              const suspendResult = !isStoppingNow ? workflowQueue.finalizeSuspension() : undefined;
-
-              const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
-
-              workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
-              workflowSpan.setAttribute(
-                'fastgpt.workflow.run_times',
-                workflowQueue.workflowRunTimes
-              );
-              workflowSpan.setAttribute(
-                'fastgpt.workflow.has_interactive_response',
-                Boolean(suspendResult)
-              );
-              workflowSpan.setStatus({ code: SpanStatusCode.OK });
-
-              onWorkflowEnd({
-                isRootRuntime,
-                mode: runtimeControl.mode,
-                output: workflowQueue.chatAssistantResponse
+                defaultSkipNodeQueue: data.defaultSkipNodeQueue,
+                checkpointContext: activeCheckpointContext,
+                priorDagCursor
               });
 
-              if (isRootRuntime) {
-                workflowStreamResponse?.(workflowSseEvent.workflowDuration(durationSeconds));
+              const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
+              if (resumeNodeIds.length > 0) {
+                resumeNodeIds.forEach((nodeId) => {
+                  workflowQueue.addActiveNode(nodeId);
+                });
+              } else if (workflowQueue.hasPriorDagCursor()) {
+                resolve(workflowQueue);
+              } else if (entryNodes.length > 0) {
+                const debugResumeNodeIds =
+                  runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
+                entryNodes.forEach((node) => {
+                  workflowQueue.addActiveNode(
+                    node.nodeId,
+                    debugResumeNodeIds?.includes(node.nodeId)
+                  );
+                });
+              } else {
+                resolve(workflowQueue);
               }
+            });
 
-              const outputMemories = workflowQueue.memoryContext.isForked
-                ? workflowQueue.memoryContext.getDelta()
-                : workflowQueue.memoryContext.toRecord();
+            const isStoppingNow = isStopRequested({
+              stopSignal: bridgedSignal,
+              checkIsStopping: context.checkIsStopping
+            });
+            // 收口本层断点（仅根层向客户端发射扁平 ClientInteractiveCard SSE 与挂载卡片）。
+            const suspendResult = !isStoppingNow ? workflowQueue.finalizeSuspension() : undefined;
 
-              return {
-                flowUsages: workflowQueue.chatNodeUsages,
-                debugResponse: workflowQueue.getDebugResponse(),
-                workflowInteractiveResponse: suspendResult?.clientCard,
-                workflowSuspendResult: suspendResult,
-                ...(data.usageId ? { usageId: data.usageId } : {}),
-                [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
-                [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(
-                  compactAssistantPlanSnapshots(workflowQueue.chatAssistantResponse)
-                ),
-                [DispatchNodeResponseKeyEnum.toolResponse]: workflowQueue.toolRunResponse,
-                [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),
-                [DispatchNodeResponseKeyEnum.memories]:
-                  Object.keys(outputMemories).length > 0 ? outputMemories : undefined,
-                [DispatchNodeResponseKeyEnum.customFeedbacks]:
-                  workflowQueue.customFeedbackList.length > 0
-                    ? workflowQueue.customFeedbackList
-                    : undefined,
-                workflowRuntimeSummary: workflowQueue.workflowRuntimeSummary,
-                durationSeconds
-              };
-            } finally {
-              runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
+            const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
+
+            workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
+            workflowSpan.setAttribute('fastgpt.workflow.run_times', workflowQueue.workflowRunTimes);
+            workflowSpan.setAttribute(
+              'fastgpt.workflow.has_interactive_response',
+              Boolean(suspendResult)
+            );
+            workflowSpan.setStatus({ code: SpanStatusCode.OK });
+
+            onWorkflowEnd({
+              isRootRuntime,
+              mode: runtimeControl.mode,
+              output: workflowQueue.chatAssistantResponse
+            });
+
+            if (isRootRuntime) {
+              workflowStreamResponse?.(workflowSseEvent.workflowDuration(durationSeconds));
             }
+
+            const outputMemories = workflowQueue.memoryContext.isForked
+              ? workflowQueue.memoryContext.getDelta()
+              : workflowQueue.memoryContext.toRecord();
+
+            return {
+              flowUsages: workflowQueue.chatNodeUsages,
+              debugResponse: workflowQueue.getDebugResponse(),
+              workflowInteractiveResponse: suspendResult?.clientCard,
+              workflowSuspendResult: suspendResult,
+              ...(data.usageId ? { usageId: data.usageId } : {}),
+              [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
+              [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(
+                compactAssistantPlanSnapshots(workflowQueue.chatAssistantResponse)
+              ),
+              [DispatchNodeResponseKeyEnum.toolResponse]: workflowQueue.toolRunResponse,
+              [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),
+              [DispatchNodeResponseKeyEnum.memories]:
+                Object.keys(outputMemories).length > 0 ? outputMemories : undefined,
+              [DispatchNodeResponseKeyEnum.customFeedbacks]:
+                workflowQueue.customFeedbackList.length > 0
+                  ? workflowQueue.customFeedbackList
+                  : undefined,
+              workflowRuntimeSummary: workflowQueue.workflowRuntimeSummary,
+              durationSeconds
+            };
           }
         );
       },
@@ -625,9 +631,6 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
       }
     });
   } finally {
-    if (runtimeControl.workflowDispatchDeep === currentWorkflowDispatchDeep) {
-      runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
-    }
     cleanupStopSignalBridge();
     exitParentScheduler?.();
   }

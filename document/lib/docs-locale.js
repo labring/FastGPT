@@ -124,7 +124,42 @@ function getProductionDocsUrl(locale, rawPath) {
   return `${origin}${path}`;
 }
 
+/**
+ * Attach the current unprefixed documentation pathname as `source_page_path` on a
+ * main-site `/contact` or `/contact/embed` URL unless already explicitly provided.
+ * @param {string} rawUrl
+ * @param {string} currentPathname
+ * @returns {string}
+ */
+function appendSourcePagePathToContactUrl(rawUrl, currentPathname) {
+  const trimmedUrl = String(rawUrl ?? '').trim();
+  const trimmedPath = String(currentPathname ?? '').trim();
+  if (trimmedUrl === '' || trimmedPath === '') {
+    return trimmedUrl;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmedUrl);
+  } catch {
+    return trimmedUrl;
+  }
+
+  if (parsed.searchParams.has('source_page_path')) {
+    return parsed.toString();
+  }
+
+  const normalizedPath = stripDocsLocalePrefix(trimmedPath).pathname.trim();
+  if (normalizedPath.startsWith('//')) {
+    return parsed.toString();
+  }
+
+  parsed.searchParams.set('source_page_path', normalizedPath.slice(0, 2048));
+  return parsed.toString();
+}
+
 module.exports = {
+  appendSourcePagePathToContactUrl,
   getFastGPTDocsLocaleFromHomeOrigin,
   getFastGPTDocsOriginForLocale,
   getProductionDocsUrl,

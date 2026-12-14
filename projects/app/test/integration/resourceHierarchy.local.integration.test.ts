@@ -32,7 +32,7 @@ import skillCreate from '@/pages/api/core/ai/skill/create';
 import skillFolderCreate from '@/pages/api/core/ai/skill/folder/create';
 import skillUpdate from '@/pages/api/core/ai/skill/update';
 import skillPath from '@/pages/api/core/ai/skill/folder/path';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { APP_COLLECTION_NAME } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -55,6 +55,7 @@ import {
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 
 type Handler = (req: ApiRequestProps, res: ApiResponseType) => unknown;
 type Envelope = { code: number; data?: any; message?: string; statusText?: string };
@@ -286,7 +287,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
     const families: Family[] = [
       {
         label: 'app',
-        collectionName: MongoApp.collection.name,
+        collectionName: APP_COLLECTION_NAME,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'folder',
         leafType: 'simple',
@@ -300,7 +301,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'tool',
-        collectionName: MongoApp.collection.name,
+        collectionName: APP_COLLECTION_NAME,
         resourceType: PerResourceTypeEnum.app,
         folderType: 'toolFolder',
         leafType: 'plugin',
@@ -817,9 +818,9 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
     describe('real Mongo external synchronization depth policy', () => {
       it('accepts external folder twenty and files within it, rejects twenty-one and mixed manual batches', async () => {
         const scope = { teamId: owner.teamId, tmbId: owner.tmbId, datasetId };
-        let parentId: Types.ObjectId | null = null;
+        let parentId: string | null = null;
         for (let depth = 1; depth <= 20; depth++) {
-          const _id = new Types.ObjectId();
+          const _id = createEntityId();
           const apiFileId = `external-${depth}`;
           expect(
             await bulkInsertFolderCollections({
@@ -846,7 +847,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
               ?.parentId
           )
         ).toBe(String(parentId));
-        const overflowId = new Types.ObjectId();
+        const overflowId = createEntityId();
         expect(
           await bulkInsertFolderCollections({
             ...scope,
@@ -864,7 +865,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
         expect(
           await connectionMongo.connection
             .db!.collection('dataset_collections')
-            .countDocuments({ _id: overflowId })
+            .countDocuments({ _id: new Types.ObjectId(overflowId) })
         ).toBe(0);
         await expect(
           createCollections({

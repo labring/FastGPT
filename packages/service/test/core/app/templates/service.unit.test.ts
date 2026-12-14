@@ -340,7 +340,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       avatar: '',
       tx: capturedSessions[1]
     });
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(null, '/old-avatar.png', undefined);
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(null, '/old-avatar.png', capturedSessions[1]);
 
     const renameOnlyRes = await data.update({
       templateId: 'commercial-abc',
@@ -350,7 +350,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     expect(mocks.refreshAvatar).toHaveBeenCalledTimes(1);
 
     await data.delete('commercial-abc');
-    expect(mocks.deleteAvatar).toHaveBeenCalledWith('/old-avatar.png', undefined);
+    expect(mocks.deleteAvatar).toHaveBeenCalledWith('/old-avatar.png', capturedSessions[3]);
     await data.delete('community-github');
     expect(mocks.deleteAvatar).toHaveBeenCalledTimes(1);
     expect(capturedReposList).toEqual([

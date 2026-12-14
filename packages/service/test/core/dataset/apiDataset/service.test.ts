@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { Types } from '@fastgpt/service/common/mongo';
 
 const {
@@ -11,7 +13,6 @@ const {
   mockUpdateSyncScope,
   mockReEnableSyncFolders,
   mockReEnableAllPausedApiFolders,
-  mockMongoSessionRun,
   mockRunInTransaction,
   mockEnqueueDatasetPermissionSync,
   mockLoggerWarn,
@@ -26,18 +27,19 @@ const {
   mockUpdateSyncScope: vi.fn(),
   mockReEnableSyncFolders: vi.fn(),
   mockReEnableAllPausedApiFolders: vi.fn(),
-  mockMongoSessionRun: vi.fn(),
-  mockRunInTransaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
-    cb({ id: 'mock-tx', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() })
-  ),
+  mockRunInTransaction: vi.fn(),
   mockEnqueueDatasetPermissionSync: vi.fn(),
   mockLoggerWarn: vi.fn(),
   mockLoggerError: vi.fn()
 }));
 
-vi.mock('@fastgpt/dal/db/transaction', () => ({
-  runInTransaction: mockRunInTransaction
-}));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction: mockRunInTransaction
+  };
+});
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -76,10 +78,6 @@ vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   getApiDatasetRequest: vi.fn(async () => ({
     listFiles: mockListFiles
   }))
-}));
-
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mockMongoSessionRun
 }));
 
 vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
@@ -160,8 +158,13 @@ const createdBatchFiles = () =>
 const correctionUpdates = () =>
   (mockBulkMoveCollectionsParent.mock.calls[0]?.[0] as any)?.items ?? [];
 
+let managedTxSessions: Array<ReturnType<typeof createManagedDbSession>> = [];
+let recordedTxSessions: DbSession[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  managedTxSessions = [];
+  recordedTxSessions = [];
   mockListFiles.mockResolvedValue([]);
   mockListApiCollectionsForImport.mockResolvedValue([]);
   mockFindExistingIdsByApiFileIds.mockResolvedValue([]);
@@ -174,12 +177,29 @@ beforeEach(() => {
     failedIds: [],
     matchedCount: items.length
   }));
-  mockMongoSessionRun.mockImplementation((fn: any) => fn('session'));
+  mockRunInTransaction.mockImplementation(async (cb: (tx: DbSession) => Promise<unknown>) => {
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    managedTxSessions.push(managed);
+    recordedTxSessions.push(managed.session);
+    return cb(managed.session);
+  });
   mockCreateApiFileCollectionsBatch.mockResolvedValue({ collectionIds: [] });
   mockUpdateSyncScope.mockResolvedValue(undefined);
   mockReEnableSyncFolders.mockResolvedValue(undefined);
   mockReEnableAllPausedApiFolders.mockResolvedValue(undefined);
   mockEnqueueDatasetPermissionSync.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  for (const managed of managedTxSessions) {
+    managed.dispose('aborted');
+  }
+  managedTxSessions = [];
+  recordedTxSessions = [];
 });
 
 describe('createApiDatasetCollection', () => {
@@ -200,7 +220,7 @@ describe('createApiDatasetCollection', () => {
       teamId: 'team-id',
       datasetId: 'dataset-id',
       syncAll: true,
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions[0]
     });
   });
 
@@ -369,9 +389,17 @@ describe('createApiDatasetCollection', () => {
 
     const result = await call({ apiFiles: files });
 
-    // 不再按 200 分批：一个 session、一次批量调用覆盖全部文件
-    expect(mockMongoSessionRun).toHaveBeenCalledTimes(1);
+    // 不再按 200 分批：一个事务、一次批量调用覆盖全部文件，且沿用仅提交阶段超时作用域
+    expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
+    expect(mockRunInTransaction).toHaveBeenCalledWith(expect.any(Function), {
+      dialect: 'mongo',
+      timeoutMs: 5 * 60 * 1000,
+      timeoutScope: 'commit'
+    });
     expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(1);
+    expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: recordedTxSessions[0] })
+    );
     expect(createdBatchFiles()).toHaveLength(550);
     expect(createdBatchFiles()[0].apiFileId).toBe('f0');
     expect(result).toEqual({ successCount: 550, failedCount: 0 });
@@ -395,7 +423,7 @@ describe('createApiDatasetCollection', () => {
     await expect(call({ apiFiles: files })).rejects.toThrow('batch failed');
 
     // 超时/失败后无法判断批内哪些已落库，故全部计入失败（服务端整批回滚）
-    expect(mockMongoSessionRun).toHaveBeenCalledTimes(1);
+    expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
     // 整批失败必须留下服务端信号，否则静默丢失
     expect(mockLoggerWarn).toHaveBeenCalledWith(
       'Create api file collection batch failed',
@@ -672,12 +700,12 @@ describe('createApiDatasetCollection', () => {
         teamId: 'team-id',
         datasetId: 'dataset-id',
         syncAll: true,
-        tx: expect.objectContaining({ id: 'mock-tx' })
+        tx: recordedTxSessions.at(-1)
       });
       expect(mockReEnableAllPausedApiFolders).toHaveBeenCalledWith({
         teamId: 'team-id',
         datasetId: 'dataset-id',
-        tx: expect.objectContaining({ id: 'mock-tx' })
+        tx: recordedTxSessions.at(-1)
       });
 
       // 不创建任何哨兵节点，仅真实远端目录落库且直接挂在知识库根
@@ -761,16 +789,20 @@ describe('createApiDatasetCollection', () => {
     expect(authorizeChanges).toHaveBeenCalledWith(
       expect.objectContaining({ enableDatasetSyncAll: true })
     );
+    expect(recordedTxSessions).toHaveLength(2);
+    expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ tx: recordedTxSessions[0] })
+    );
     expect(mockUpdateSyncScope).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
       syncAll: true,
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions[1]
     });
     expect(mockReEnableAllPausedApiFolders).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions[1]
     });
   });
 
@@ -848,13 +880,13 @@ describe('createApiDatasetCollection', () => {
     expect(mockUpdateSyncScope).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions.at(-1)
     });
     expect(mockReEnableSyncFolders).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
       folderIds: [localId('PAUSED')],
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions.at(-1)
     });
   });
 
@@ -894,13 +926,13 @@ describe('createApiDatasetCollection', () => {
     expect(mockUpdateSyncScope).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions.at(-1)
     });
     expect(mockReEnableSyncFolders).toHaveBeenCalledWith({
       teamId: 'team-id',
       datasetId: 'dataset-id',
       folderIds: [localId('DOC_DIR')],
-      tx: expect.objectContaining({ id: 'mock-tx' })
+      tx: recordedTxSessions.at(-1)
     });
   });
 

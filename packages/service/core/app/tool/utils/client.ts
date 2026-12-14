@@ -51,10 +51,11 @@ import {
   appData2FlowNodeIO
 } from '@fastgpt/global/common/app/workflow';
 import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
-import { Types } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { getHTTPToolList } from '../../http';
 import { getMCPChildren } from '../../mcp';
-import { MongoApp } from '../../schema';
 import { getAppVersionById, checkIsLatestVersion } from '../../version/controller';
 import { SystemToolRepo } from '../systemTool/systemTool.repo';
 import type {
@@ -297,9 +298,10 @@ export async function getClientToolPreviewNode({
 
       if (isChildToolsetLookup) {
         const { parentId, toolName } = untypedChildLookup ?? splitToolsetToolPluginId(pluginId);
+        const appRepo = injectRepo(AppRepoToken);
         const item = isTypedPrefix
-          ? await MongoApp.findById(parentId).lean()
-          : await MongoApp.findOne({ _id: parentId, deleteTime: null }).lean();
+          ? await appRepo.findById({ id: parentId })
+          : await appRepo.findActiveById({ id: parentId });
         if (!item) return Promise.reject(PluginErrEnum.unExist);
 
         const childKind =
@@ -376,7 +378,7 @@ export async function getClientToolPreviewNode({
 
       // App / Mcp toolset / Http toolset
       if (idSource === AppToolSourceEnum.personal) {
-        const item = await MongoApp.findOne({ _id: pluginId, deleteTime: null }).lean();
+        const item = await injectRepo(AppRepoToken).findActiveById({ id: pluginId });
         if (!item) return Promise.reject(PluginErrEnum.unExist);
         if (AppFolderTypeList.includes(item.type)) return Promise.reject(PluginErrEnum.unExist);
 
@@ -389,7 +391,7 @@ export async function getClientToolPreviewNode({
         });
 
         const isLatest =
-          !isToolSetApp && version.versionId && Types.ObjectId.isValid(version.versionId)
+          !isToolSetApp && version.versionId && isValidEntityId(version.versionId)
             ? await checkIsLatestVersion({
                 appId: pluginId,
                 versionId: version.versionId

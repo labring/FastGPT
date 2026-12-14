@@ -77,10 +77,19 @@ export type DbTransactionReadConsistency = 'default' | 'snapshot';
 /** 事务写持久性级别：`'majority'` 要求多数节点确认提交，防止故障切主回滚已确认写入。 */
 export type DbTransactionWriteDurability = 'default' | 'majority';
 
+/**
+ * 事务超时作用范围：
+ * - `'transaction'`（默认）：对整笔事务（预提交读写、回调与提交阶段）施加总预算 `timeoutMs`；
+ * - `'commit'`：仅限制提交阶段（对应 MongoDB `maxCommitTimeMS`），不向预提交操作施加全程超时；
+ *   Phase 1A 仅 MongoDB 支持，路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`。
+ */
+export type DbTransactionTimeoutScope = 'transaction' | 'commit';
+
 /** 底层驱动事务执行器签名，由 Mongo / OceanBase 适配层在初始化 Runtime 时注入。 */
 export type DbTransactionRunner = <T>(params: {
   datasource: DbDatasource;
   timeoutMs: number;
+  timeoutScope?: DbTransactionTimeoutScope;
   readConsistency?: DbTransactionReadConsistency;
   writeDurability?: DbTransactionWriteDurability;
   execute: (nativeTx: unknown) => Promise<T>;

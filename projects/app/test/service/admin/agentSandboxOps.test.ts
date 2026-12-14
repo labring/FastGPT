@@ -5,13 +5,13 @@ import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/a
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { deleteAppDocs, insertAppDoc } from '@test/utils/appFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
 
 const createdIds = {
@@ -24,14 +24,15 @@ const createdIds = {
 
 const cleanup = async () => {
   await Promise.all([
-    createdIds.teams.length && MongoTeam.deleteMany({ _id: { $in: createdIds.teams } }),
+    createdIds.teams.length &&
+      connectionMongo.connection.collection('teams').deleteMany({ _id: { $in: createdIds.teams } }),
     createdIds.users.length &&
       connectionMongo.connection.collection('users').deleteMany({ _id: { $in: createdIds.users } }),
     createdIds.tmbs.length &&
       connectionMongo.connection
         .collection(TeamMemberCollectionName)
         .deleteMany({ _id: { $in: createdIds.tmbs } }),
-    createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
+    createdIds.apps.length && deleteAppDocs({ _id: { $in: createdIds.apps } }),
     createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
   ]);
   Object.values(createdIds).forEach((arr) => {
@@ -61,7 +62,9 @@ describe('admin agentSandboxOps enrichment service', () => {
     const user = await injectRepo(UserRepoToken).create({
       data: { username: `ops-user-${Date.now()}` }
     });
-    const team = await MongoTeam.create({ name: 'Ops Platform Team', ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Ops Platform Team', ownerId: user._id }
+    });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {
         teamId: String(team._id),
@@ -70,7 +73,7 @@ describe('admin agentSandboxOps enrichment service', () => {
         nameSortKey: buildTeamMemberNameSortKey('Alice Member')
       }
     });
-    const activeApp = await MongoApp.create({
+    const activeApp = await insertAppDoc({
       teamId: team._id,
       tmbId: member._id,
       name: 'Research Agent',
@@ -85,7 +88,7 @@ describe('admin agentSandboxOps enrichment service', () => {
       deleteTime: new Date('2026-05-01T00:00:00.000Z')
     });
     createdIds.users.push(new Types.ObjectId(user._id));
-    createdIds.teams.push(team._id);
+    createdIds.teams.push(new Types.ObjectId(team._id));
     createdIds.tmbs.push(new Types.ObjectId(member._id));
     createdIds.apps.push(activeApp._id);
     createdIds.skills.push(softDeletedSkill._id);
@@ -149,7 +152,9 @@ describe('admin agentSandboxOps enrichment service', () => {
     const user = await injectRepo(UserRepoToken).create({
       data: { username: `ops-dirty-avatar-${Date.now()}` }
     });
-    const team = await MongoTeam.create({ name: 'Ops Legacy Avatar Team', ownerId: user._id });
+    const team = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Ops Legacy Avatar Team', ownerId: user._id }
+    });
     const member = await injectRepo(TeamMemberRepoToken).create({
       data: {
         teamId: String(team._id),

@@ -74,16 +74,17 @@ export const EvalItemListItemReadSchema = EvalItemReadSchema.pick({
 });
 export type EvalItemListItemDTO = z.infer<typeof EvalItemListItemReadSchema>;
 
-/** 导出 CSV 使用的 EvalItem 窄读取 DTO。 */
+/** 导出 CSV/XLSX 使用的 EvalItem 窄读取 DTO（与列表一致容错未知数字状态，避免列表可见但导出丢行）。 */
 export const EvalItemExportReadSchema = EvalItemReadSchema.pick({
   _id: true,
   question: true,
   expectedResponse: true,
   globalVariables: true,
   response: true,
-  status: true,
   score: true,
   errorMessage: true
+}).extend({
+  status: EvalItemListStatusReadSchema
 });
 export type EvalItemExportDTO = z.infer<typeof EvalItemExportReadSchema>;
 

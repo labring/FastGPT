@@ -379,4 +379,60 @@ describe('chat record pagination contracts', () => {
     expect(detail[0].quoteList?.[1].score).toBe(0.9);
     expect(detail[0].retrievalResults?.[0]).toMatchObject({ q: '历史问题', score: 0.75 });
   });
+
+  it('normalizes persisted null feedbacks and keyless legacy attachments without url to undefined', () => {
+    const response = GetRecordsV2ResponseSchema.parse({
+      list: [
+        {
+          dataId: 'human-keyless',
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              file: {
+                type: 'future_attachment',
+                name: 'legacy.bin'
+              }
+            },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'null-url.pdf',
+                url: null
+              }
+            }
+          ]
+        },
+        {
+          dataId: 'ai-null-feedback',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'done' } }],
+          userGoodFeedback: null,
+          userBadFeedback: null
+        }
+      ],
+      total: 2,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null
+    });
+
+    const [human, ai] = response.list;
+    expect(human?.obj === ChatRoleEnum.Human ? human.value : []).toEqual([
+      { file: { type: ChatFileTypeEnum.unknown, name: 'legacy.bin', key: undefined, url: '' } },
+      { file: { type: ChatFileTypeEnum.document, name: 'null-url.pdf', key: undefined, url: '' } }
+    ]);
+    expect(ai?.obj === ChatRoleEnum.AI ? ai.userGoodFeedback : 'unexpected').toBeUndefined();
+    expect(ai?.obj === ChatRoleEnum.AI ? ai.userBadFeedback : 'unexpected').toBeUndefined();
+
+    const { schema, components } = createSchema(GetRecordsV2ResponseSchema, {
+      io: 'output',
+      opts: openApiDocumentOptions
+    });
+    const validate = new Ajv2020({ strict: false, validateFormats: false }).compile({
+      ...schema,
+      components
+    });
+    expect(validate(JSON.parse(JSON.stringify(response)))).toBe(true);
+  });
 });

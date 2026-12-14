@@ -1,5 +1,17 @@
-import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import { type AppSchemaType } from '@fastgpt/global/core/app/type';
+import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
+import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import {
+  AppFieldNames,
+  type AppDTO,
+  type AppDeleteNodeDTO,
+  type AppField,
+  type AppListParentScope,
+  type AppOwnerRefDTO,
+  type AppPartialDTO,
+  type AppReferenceSourceNodeDTO
+} from '@fastgpt/dal/db/repos/app/repo.type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
@@ -9,7 +21,6 @@ import {
 import { isSystemOrCommercialToolId } from '@fastgpt/global/core/app/tool/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
-import { MongoApp } from './schema';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getClientToolPreviewNode } from './tool/utils/client';
 import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
@@ -31,8 +42,8 @@ import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from './record/service';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
-import { type ClientSession } from '../../common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
@@ -227,6 +238,21 @@ export const beforeUpdateAppFormat = async ({
 };
 
 /* Get apps */
+export async function findAppAndAllChildren(params: {
+  teamId: string;
+  appId: string;
+  fields: '_id tmbId';
+}): Promise<AppOwnerRefDTO[]>;
+export async function findAppAndAllChildren(params: {
+  teamId: string;
+  appId: string;
+  fields: '_id type deleteTime';
+}): Promise<AppReferenceSourceNodeDTO[]>;
+export async function findAppAndAllChildren(params: {
+  teamId: string;
+  appId: string;
+  fields: '_id type avatar';
+}): Promise<AppDeleteNodeDTO[]>;
 export async function findAppAndAllChildren({
   teamId,
   appId,
@@ -234,51 +260,78 @@ export async function findAppAndAllChildren({
 }: {
   teamId: string;
   appId: string;
-  fields?: string;
-}): Promise<AppSchemaType[]> {
-  const find = async (id: string) => {
-    const children = await MongoApp.find(
-      {
-        teamId,
-        parentId: id
-      },
-      fields
-    ).lean();
+  fields: '_id tmbId' | '_id type deleteTime' | '_id type avatar';
+}): Promise<AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[]> {
+  const appRepo = injectRepo(AppRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedAppId = String(appId);
 
-    let apps = children;
+  const collectSubtree = async <TNode extends { _id: string }>({
+    findRoot,
+    findChildren
+  }: {
+    findRoot: () => Promise<TNode | null>;
+    findChildren: (parentId: string) => Promise<TNode[]>;
+  }): Promise<TNode[]> => {
+    const walk = async (id: string): Promise<TNode[]> => {
+      const children = await findChildren(id);
+      const apps: TNode[] = [...children];
+      for (const child of children) {
+        const grandChildren = await walk(String(child._id));
+        apps.push(...grandChildren);
+      }
+      return apps;
+    };
 
-    for (const child of children) {
-      const grandChildrenIds = await find(child._id);
-      apps = apps.concat(grandChildrenIds);
+    const [app, childApps] = await Promise.all([findRoot(), walk(normalizedAppId)]);
+    if (!app) {
+      return Promise.reject('Dataset not found');
     }
 
-    return apps;
+    return [app, ...childApps];
   };
-  const [app, childDatasets] = await Promise.all([
-    MongoApp.findById(appId, fields).lean(),
-    find(appId)
-  ]);
 
-  if (!app) {
-    return Promise.reject('Dataset not found');
+  switch (fields) {
+    case '_id tmbId':
+      return collectSubtree({
+        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner' }),
+        findChildren: (parentId) =>
+          appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'owner' })
+      });
+    case '_id type deleteTime':
+      return collectSubtree({
+        findRoot: () =>
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource' }),
+        findChildren: (parentId) =>
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'referenceSource'
+          })
+      });
+    case '_id type avatar':
+      return collectSubtree({
+        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup' }),
+        findChildren: (parentId) =>
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'deleteCleanup'
+          })
+      });
   }
-
-  return [app, ...childDatasets];
 }
 
 export const getAppBasicInfoByIds = async ({ teamId, ids }: { teamId: string; ids: string[] }) => {
-  const apps = await MongoApp.find(
-    {
-      teamId,
-      _id: { $in: ids }
-    },
-    '_id name avatar'
-  ).lean();
+  const apps = await injectRepo(AppRepoToken).listBasicInfoByIds({
+    teamId: String(teamId),
+    ids: ids.map(String)
+  });
 
   return apps.map((item) => ({
     id: item._id,
     name: item.name,
-    avatar: item.avatar ?? undefined
+    avatar: item.avatar
   }));
 };
 
@@ -292,31 +345,25 @@ export async function getAppNameAndDeletedMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const apps = await MongoApp.find(
-    { _id: { $in: uniqueIds } },
-    { _id: 1, name: 1, deleteTime: 1 }
-  ).lean<Array<{ _id: unknown; name?: string; deleteTime?: Date | null }>>();
+  const apps = await injectRepo(AppRepoToken).listNameAndDeletedByIds({ ids: uniqueIds });
 
   return new Map(
     apps.map((app) => [
-      String(app._id),
+      app._id,
       {
-        name: app.name ?? '',
-        deleted: app.deleteTime !== null && app.deleteTime !== undefined
+        name: app.name,
+        deleted: app.deleted
       }
     ])
   );
 }
 
-const cleanupWorkflowToolSystemToolAssociation = async (
-  appIds: string[],
-  session?: ClientSession
-) => {
+const cleanupWorkflowToolSystemToolAssociation = async (appIds: string[], tx?: DbSession) => {
   if (appIds.length === 0) return;
 
   await injectRepo(SystemPluginToolRepoToken).clearAssociatedPluginIds({
     associatedPluginIds: appIds,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 };
 
@@ -324,7 +371,7 @@ export const deleteAppDataProcessor = async ({
   app,
   teamId
 }: {
-  app: AppSchemaType;
+  app: AppDeleteNodeDTO | AppEntityType;
   teamId: string;
 }) => {
   const appId = String(app._id);
@@ -366,7 +413,7 @@ export const deleteAppDataProcessor = async ({
 
     // 预约清理头像（S3 写延迟 TTL / 历史 Mongo 图片删除）后硬删主记录；app 已软删除且两步均幂等，无需额外事务。
     await removeImageByPath(app.avatar);
-    await MongoApp.deleteOne({ _id: appId });
+    await injectRepo(AppRepoToken).deleteById({ id: appId });
   }
 };
 
@@ -377,17 +424,16 @@ export const deleteAppDataProcessor = async ({
 export const cleanupAppDirectRefs = async ({
   teamId,
   appIds,
-  session
+  tx
 }: {
   teamId: string;
   appIds: string[];
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   if (appIds.length === 0) return;
 
   const normalizedTeamId = String(teamId);
   const normalizedAppIds = appIds.map((id) => String(id));
-  const tx = bridgeClientSessionToDbSession(session, 'main');
   // 应用凭证随绑定应用删除，不能解除绑定后提升为个人凭证。
   await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
     teamId: normalizedTeamId,
@@ -432,65 +478,62 @@ export const cleanupAppDirectRefs = async ({
 export const deleteAppsImmediate = async ({
   teamId,
   appIds,
-  session
+  tx
 }: {
   teamId: string;
   appIds: string[];
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
   // 解除工作流插件与系统工具的关联
-  const workflowToolApps = await MongoApp.find(
-    {
-      teamId,
-      _id: { $in: appIds },
-      type: AppTypeEnum.workflowTool
-    },
-    '_id',
-    { session }
-  ).lean();
+  const workflowToolAppIds = await injectRepo(AppRepoToken).listWorkflowToolIdsByTeamAndIds({
+    teamId: String(teamId),
+    ids: appIds.map(String),
+    tx
+  });
 
-  await cleanupWorkflowToolSystemToolAssociation(
-    workflowToolApps.map((app) => String(app._id)),
-    session
-  );
+  await cleanupWorkflowToolSystemToolAssociation(workflowToolAppIds, tx);
 
   // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({
     teamId: String(teamId),
     appIds: appIds.map((id) => String(id)),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
-  await cleanupAppDirectRefs({ teamId, appIds, session });
+  await cleanupAppDirectRefs({ teamId, appIds, tx });
 
   // 终止运行中的评测任务
   const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
     teamId: String(teamId),
     appIds: appIds.map((id) => String(id)),
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
   await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {
-  mongoSessionRun(async (session) => {
-    const existsId = new Set<string>();
-    while (true) {
-      if (!parentId || existsId.has(parentId)) return;
+  runInTransaction(
+    async (tx) => {
+      const appRepo = injectRepo(AppRepoToken);
+      const existsId = new Set<string>();
+      while (true) {
+        if (!parentId || existsId.has(parentId)) return;
 
-      existsId.add(parentId);
+        existsId.add(parentId);
 
-      const parentApp = await MongoApp.findById(parentId, 'parentId updateTime');
-      if (!parentApp) return;
+        const parentApp = await appRepo.touchUpdateTimeById({
+          id: String(parentId),
+          tx
+        });
+        if (!parentApp) return;
 
-      parentApp.updateTime = new Date();
-      await parentApp.save({ session });
-
-      // 递归更新上层
-      parentId = parentApp.parentId;
-    }
-  }).catch((err) => {
+        // 递归更新上层
+        parentId = parentApp.parentId;
+      }
+    },
+    { repos: [AppRepoToken], timeoutScope: 'commit' }
+  ).catch((err) => {
     logger.error('Failed to update parent folder updateTime', { error: err });
   });
 };
@@ -509,26 +552,69 @@ export const updateAppPin = async ({
   teamId,
   appId,
   isPinned,
-  session
+  tx
 }: {
   teamId: string;
   appId: string;
   isPinned: boolean;
-  session?: ClientSession;
+  tx?: DbSession;
 }) => {
-  if (isPinned) {
-    // 已置顶的记录不满足条件，因此不会覆盖首次置顶时间
-    await MongoApp.updateOne(
-      { _id: appId, teamId, deleteTime: null, isPinned: { $ne: true } },
-      { $set: { isPinned: true, pinnedAt: new Date() } },
-      { session }
-    );
-    return;
-  }
-
-  await MongoApp.updateOne(
-    { _id: appId, teamId, deleteTime: null },
-    { $set: { isPinned: false }, $unset: { pinnedAt: '' } },
-    { session }
-  );
+  await injectRepo(AppRepoToken).updatePin({
+    teamId: String(teamId),
+    appId: String(appId),
+    isPinned,
+    pinnedAt: isPinned ? new Date() : undefined,
+    tx
+  });
 };
+
+const APP_FIELD_SET = new Set<string>(AppFieldNames);
+
+const resolveProjectedAppFields = (field: Record<string, boolean>): AppField[] => {
+  const fields = Object.entries(field)
+    .filter(([key, enabled]) => enabled && APP_FIELD_SET.has(key))
+    .map(([key]) => key as AppField);
+  if (!fields.includes('publishedVersionId')) {
+    fields.push('publishedVersionId');
+  }
+  return fields;
+};
+
+/** 按团队与 ID 列表读取工具集应用，支持按布尔字段映射裁剪返回投影（默认必含 `publishedVersionId`）。 */
+export const getProjectedAppToolsets = async ({
+  teamId,
+  ids,
+  field
+}: {
+  teamId: string;
+  ids: string[];
+  field?: Record<string, boolean>;
+}): Promise<(AppDTO | AppPartialDTO)[]> => {
+  const appRepo = injectRepo(AppRepoToken);
+  if (!field) {
+    return appRepo.listByTeamAndIds({ teamId, ids });
+  }
+  return appRepo.listPartialByTeamAndIds({
+    teamId,
+    ids,
+    fields: resolveProjectedAppFields(field)
+  });
+};
+
+/** 将路由层 `parentId` 入参解析为仓储三态目录过滤作用域。 */
+export const resolveAppListParentScope = (parentId: ParentIdType): AppListParentScope => {
+  if (parentId === undefined) return { kind: 'none' };
+  if (parentId === null || parentId === '') return { kind: 'rootOnly' };
+  return isValidEntityId(parentId) ? { kind: 'singleParent', parentId } : { kind: 'none' };
+};
+
+/** 将路由层可选 `parentId` 规范化为创建入参格式（空串/`null` 归 `null`，非法 ID 忽略为 `undefined`）。 */
+export const resolveOptionalAppParentId = (value?: ParentIdType): string | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  return isValidEntityId(value) ? value : undefined;
+};
+
+/** 当老文档缺失 `createTime` 时，从 24-hex ObjectId 前缀推导创建时间。 */
+export const getAppCreatedTimestamp = (id: string) =>
+  new Date(Number.parseInt(id.slice(0, 8), 16) * 1000);

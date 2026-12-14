@@ -4,11 +4,11 @@ import * as listApi from '@/pages/api/core/app/logs/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
 import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberRoleEnum,
@@ -59,12 +59,14 @@ describe('getUsers API', () => {
     testUserId = String(user._id);
 
     // Create test team
-    const team = await MongoTeam.create({
-      name: 'Test Team Logs',
-      ownerId: user._id,
-      avatar: 'test-avatar',
-      createTime: new Date(),
-      balance: 0
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team Logs',
+        ownerId: user._id,
+        avatar: 'test-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     testTeamId = String(team._id);
 
@@ -83,7 +85,7 @@ describe('getUsers API', () => {
     testTmbId = String(teamMember._id);
 
     // Create a test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App Logs',
       type: AppTypeEnum.simple,
       teamId: team._id,
@@ -249,12 +251,14 @@ describe('getUsers API', () => {
         password: 'test-password'
       }
     });
-    const foreignTeam = await MongoTeam.create({
-      name: 'Foreign Team Logs',
-      ownerId: foreignUser._id,
-      avatar: 'foreign-avatar',
-      createTime: new Date(),
-      balance: 0
+    const foreignTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Foreign Team Logs',
+        ownerId: foreignUser._id,
+        avatar: 'foreign-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     const foreignMember = await injectRepo(TeamMemberRepoToken).create({
       data: {
@@ -491,6 +495,22 @@ describe('getUsers API', () => {
     // Should not find share-user
     const shareUser2 = res2.data.list.find((u) => u.outLinkUid === 'share-user');
     expect(shareUser2).toBeUndefined();
+
+    // Preserves published v4.18.1 string[] contract for sources: mixed known + future channel passes validation and matches known source
+    const resMixed = await Call<GetLogUsersBody, EmptyQuery, GetLogUsersResponse>(
+      getUsers.default,
+      {
+        auth: authUser,
+        body: {
+          appId: testAppId,
+          dateStart,
+          dateEnd,
+          sources: ['online', 'future_channel']
+        }
+      }
+    );
+    expect(resMixed.code).toBe(200);
+    expect(resMixed.data.list.map((u) => u.outLinkUid)).toEqual(['online-user']);
   });
 
   it('should paginate users and search beyond the first 100 users', async () => {

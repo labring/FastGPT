@@ -15,7 +15,7 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updatePasswordApi from '@/pages/api/support/user/account/password/update';
 import { Call } from '@test/utils/request';
@@ -78,9 +78,11 @@ describe('password/update API', () => {
         password: hashStr(OLD_PASSWORD)
       }
     });
-    testTeam = await MongoTeam.create({
-      name: 'Password Update Team',
-      ownerId: testUser._id
+    testTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Password Update Team',
+        ownerId: testUser._id
+      }
     });
     await initTeamFreePlan({ teamId: String(testTeam._id) });
     testTmb = await injectRepo(TeamMemberRepoToken).create({

@@ -68,8 +68,14 @@ import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../uti
 import { observeWorkflowStep } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowNodeEnd, onWorkflowNodeStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
-import type { WorkflowRuntimeControl } from './context';
+import {
+  consumeWorkflowBudgetStep,
+  getWorkflowContext,
+  isInsideToolCall,
+  isRootWorkflow,
+  runWithContext,
+  type WorkflowRuntimeControl
+} from './context';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
@@ -256,7 +262,7 @@ export class WorkflowQueue {
     this.data = data;
     const workflowContext = getWorkflowContext();
     this.runtimeControl = workflowContext.runtimeControl;
-    this.isRootRuntime = this.runtimeControl.workflowDispatchDeep === 1;
+    this.isRootRuntime = isRootWorkflow(this.runtimeControl);
     this.checkpointContext = checkpointContext;
     this.maxConcurrency = maxConcurrency;
     this.leafStopGraceMs = this.runtimeControl.leafStopGraceMs ?? LEAF_STOP_GRACE_MS;
@@ -1012,7 +1018,7 @@ export class WorkflowQueue {
       const nodeResponseId =
         isSubmitResume && priorPaused?.nodeResponseId ? priorPaused.nodeResponseId : getNanoid();
       // push run status messages
-      if (node.showStatus && !this.runtimeControl.isToolCall) {
+      if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
       }
       const startTime = Date.now();
@@ -1312,7 +1318,7 @@ export class WorkflowQueue {
 
       // 工具调用子流程内若节点命中内容审核或产出敏感工具返回值，不将其作为工作流错误上报，
       // 而是隐藏原始敏感值并转为统一工具审核占位文本交由上层 Agent Loop 继续推理。
-      if (this.runtimeControl.isToolCall) {
+      if (isInsideToolCall(this.runtimeControl)) {
         const preCheckNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
         const applyModeratedToolResult = () => {
           dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] = MODERATION_BLOCKED_REPLACE_TEXT;
@@ -1406,7 +1412,7 @@ export class WorkflowQueue {
           // 工具类型也能作为画布普通节点执行，不能仅凭类型把错误当成模型可恢复的工具结果。
           ...(node.flowNodeType === FlowNodeTypeEnum.tool ||
           node.flowNodeType === FlowNodeTypeEnum.toolSet
-            ? { isToolCall: this.runtimeControl.isToolCall === true }
+            ? { isToolCall: isInsideToolCall(this.runtimeControl) }
             : {}),
           ...(mergedModerationRecords.length > 0
             ? { moderationRecords: mergedModerationRecords }
@@ -1655,7 +1661,6 @@ export class WorkflowQueue {
     }: NodeResponseCompleteType) => {
       // Add run times
       this.workflowRunTimes += runTimes;
-      this.runtimeControl.maxRunTimes -= runTimes;
 
       if (newMemories) {
         this.memoryContext.merge(newMemories);
@@ -1774,13 +1779,6 @@ export class WorkflowQueue {
       return;
     }
 
-    // Check queue status
-    if (this.runtimeControl.maxRunTimes <= 0) {
-      logger.error('Workflow max run times reached', {
-        ...getWorkflowSource(this.data.runningAppInfo)
-      });
-      return;
-    }
     if (this.isStopping()) {
       logger.warn('Workflow stopped', {
         ...getWorkflowSource(this.data.runningAppInfo),
@@ -1789,6 +1787,19 @@ export class WorkflowQueue {
       });
       return;
     }
+
+    /** 在确定执行或跳过时同步校验并按实际成本扣减一次共享预算，阻断并发分支共享最后一步或跳过节点双扣。 */
+    const tryConsumeStep = (cost: number): boolean => {
+      if (consumeWorkflowBudgetStep(this.runtimeControl, cost)) return true;
+      logger.error('Workflow max run times reached', {
+        ...getWorkflowSource(this.data.runningAppInfo)
+      });
+      this.workflowRuntimeSummary.errorCount += 1;
+      if (!this.workflowRuntimeSummary.errorText) {
+        this.workflowRuntimeSummary.errorText = 'Workflow execution step budget exhausted';
+      }
+      return false;
+    };
 
     // 恢复派发或调试续跑节点已在暂停时就绪；并行回路更新的边不应阻止这一次续跑。
     const isResumedNode = this.resumedNodeIds.delete(node.nodeId);
@@ -1834,6 +1845,7 @@ export class WorkflowQueue {
 
     const nodeRunResult = await (async () => {
       if (status === 'run') {
+        if (!tryConsumeStep(1)) return;
         // All source edges status to waiting
         this.data.runtimeEdges.forEach((item) => {
           if (item.target === node.nodeId) {
@@ -1854,6 +1866,7 @@ export class WorkflowQueue {
         return this.nodeRunWithActive(node, { allowResumeScope });
       }
       if (status === 'skip' && !skippedNodeIdList.has(node.nodeId)) {
+        if (!tryConsumeStep(0.1)) return;
         // All skip source edges status to waiting
         this.data.runtimeEdges.forEach((item) => {
           if (item.target === node.nodeId) {
@@ -1861,7 +1874,6 @@ export class WorkflowQueue {
           }
         });
 
-        this.runtimeControl.maxRunTimes -= 0.1;
         skippedNodeIdList.add(node.nodeId);
         logger.debug('dispatchWorkFlow node run with skip', { nodeName: node.name });
         return this.nodeRunWithSkip(node);
@@ -2165,7 +2177,7 @@ export class WorkflowQueue {
 
     if (this.isRootRuntime) {
       this.stripProvisionalInteractiveCards(persistedCard);
-      if (!this.runtimeControl.isToolCall) {
+      if (!isInsideToolCall(this.runtimeControl)) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.interactive(clientCard));
       }
       attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);

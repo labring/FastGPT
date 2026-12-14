@@ -65,7 +65,7 @@ export const buildAppChatLogSearchFilter = ({
     ...where,
     cursor: {
       timestamp: updateTime.getTime(),
-      id: String(id)
+      id
     }
   };
 };

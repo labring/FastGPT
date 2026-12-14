@@ -708,7 +708,7 @@ export const classifyModelUpstreamError = (
     intersects(codeKeys, RATE_LIMIT_CODES) ||
     intersects(signals.types, RATE_LIMIT_CODES) ||
     (!isStructuredInvalidRequest &&
-      /rate[_\s-]?limit|too many requests|requests? per (min|sec|minute|second)|exceeded.*request limit|速率限制|请求过于频繁|触发限流/i.test(
+      /rate[_\s-]?limit|too many requests|(?:requests?|tokens?)\s+per\s+(?:min|sec|minute|second)|\btpm\b|\brpm\b|exceeded.*request limit|速率限制|请求过于频繁|触发限流/i.test(
         signals.payloadText
       ))
   ) {
@@ -777,7 +777,7 @@ export const classifyModelUpstreamError = (
   }
 
   if (
-    /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|exceeds? (the )?(max(imum)? )?(context|token|input|content|sequence|batch)[_\s-]?(length|size|limit)|range of input length|input (is )?too long|payload too large|request entity too large|token limit|长度超限|超过最大(长度|限制|token)/i.test(
+    /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|token count exceeds|exceeds? (the )?(max(imum)? )?(number of tokens|(context|token|input|content|sequence|batch)[_\s-]?(length|size|limit))|range of input length|(?:input|prompt) (?:is )?too long|payload too large|request entity too large|token limit|长度超限|超过最大(长度|限制|token)/i.test(
       signals.payloadText
     )
   ) {

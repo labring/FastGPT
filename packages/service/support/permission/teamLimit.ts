@@ -1,9 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { quotaLock, type QuotaLockResource } from '@fastgpt/dal/redis/lease/quotaLock';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
-import { MongoApp } from '../../core/app/schema';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -16,7 +16,6 @@ import {
 } from '@fastgpt/global/core/app/constants';
 import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
-import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 
 /** 将应用类型映射为配额锁对应的资源域，确保普通应用、工具与文件夹互不阻塞。 */
@@ -78,7 +77,7 @@ export const checkTeamMemberLimit = async (teamId: string, newCount: number) => 
     getTeamStandPlan({
       teamId,
       // 成员上限属于强一致的权限校验，不能接受从库复制延迟导致放行超额成员。
-      readPreference: ReadPreference.PRIMARY
+      readPreference: 'primary'
     }),
     countEffectiveTeamMembers(teamId)
   ]);
@@ -115,14 +114,13 @@ export const checkTeamAppTypeLimit = async ({
   appCheckType: 'app' | 'tool' | 'folder';
   amount?: number;
 }) => {
+  const appRepo = injectRepo(AppRepoToken);
   if (appCheckType === 'app') {
     const [{ standard }, appCount] = await Promise.all([
-      getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
-      MongoApp.countDocuments({
+      getTeamStandPlan({ teamId, readPreference: 'primary' }),
+      appRepo.count({
         teamId,
-        type: {
-          $in: AppTypeList
-        }
+        types: AppTypeList
       })
     ]);
 
@@ -133,32 +131,26 @@ export const checkTeamAppTypeLimit = async ({
     // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致。
     const maxApps = getSystemInstanceConfig().license.data?.maxApps;
     if (maxApps && typeof maxApps === 'number') {
-      const totalApps = await MongoApp.countDocuments({
-        type: {
-          $in: AppTypeList
-        }
+      const totalApps = await appRepo.count({
+        types: AppTypeList
       });
       if (totalApps + amount > maxApps) {
         return Promise.reject(SystemErrEnum.licenseAppAmountLimit);
       }
     }
   } else if (appCheckType === 'tool') {
-    const toolCount = await MongoApp.countDocuments({
+    const toolCount = await appRepo.count({
       teamId,
-      type: {
-        $in: ToolTypeList
-      }
+      types: ToolTypeList
     });
     const maxToolAmount = 1000;
     if (toolCount + amount > maxToolAmount) {
       return Promise.reject(TeamErrEnum.pluginAmountNotEnough);
     }
   } else if (appCheckType === 'folder') {
-    const folderCount = await MongoApp.countDocuments({
+    const folderCount = await appRepo.count({
       teamId,
-      type: {
-        $in: AppFolderTypeList
-      }
+      types: AppFolderTypeList
     });
     const maxAppFolderAmount = getSystemInstanceConfig().resource.appFolderMaxAmount;
     if (folderCount + amount > maxAppFolderAmount) {
@@ -194,7 +186,7 @@ export const checkDatasetIndexLimit = async ({
 export const checkTeamDatasetLimit = async (teamId: string) => {
   const datasetRepo = injectRepo(DatasetRepoToken);
   const [{ standard }, datasetCount] = await Promise.all([
-    getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
+    getTeamStandPlan({ teamId, readPreference: 'primary' }),
     datasetRepo.count({
       teamId: String(teamId),
       excludeFolder: true

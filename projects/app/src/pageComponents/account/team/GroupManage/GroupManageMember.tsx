@@ -33,7 +33,7 @@ export type GroupMemberSelectedType = {
 
 /** 检查群组编辑视图中是否存在未识别的跨版本角色；存在时禁止全量替换提交，防止未知角色被静默降级为普通成员。 */
 export const hasUnknownGroupMemberRole = (
-  members: readonly { groupRole?: GroupMemberRoleReadType; role?: string }[]
+  members: readonly { groupRole?: GroupMemberRoleReadType; role?: string | null }[]
 ) =>
   members.some((item) => item.groupRole === UNKNOWN_ENUM_VALUE || item.role === UNKNOWN_ENUM_VALUE);
 

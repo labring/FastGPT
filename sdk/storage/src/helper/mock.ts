@@ -15,6 +15,7 @@ import {
 } from '../assert';
 import {
   bindAbortSignalToReadable,
+  getObjectModifiedTimes,
   throwIfStorageAborted,
   throwIfStorageDownloadAborted
 } from '../utils';
@@ -34,6 +35,7 @@ type StoredObject = {
   contentLength?: number;
   contentDisposition?: string;
   etag?: string;
+  lastModified?: Date;
 };
 
 type StoredMultipartUpload = {
@@ -319,6 +321,16 @@ export function createVitestStorageMock(params: CreateVitestStorageMockParams): 
         p.prefix ? k.startsWith(p.prefix) : true
       );
       keys.sort();
+      if (p.onPage) {
+        for (let i = 0; i < keys.length; i += 1000) {
+          const page = keys.slice(i, i + 1000);
+          await p.onPage(
+            page,
+            getObjectModifiedTimes(page.map((key) => [key, objects.get(key)?.lastModified]))
+          );
+        }
+        return { bucket: bucketName, keys: [] };
+      }
       return { bucket: bucketName, keys };
     }
   );
@@ -391,6 +403,7 @@ export function createVitestStorageMock(params: CreateVitestStorageMockParams): 
         contentType: obj.contentType,
         contentLength: obj.contentLength ?? obj.body.length,
         contentDisposition: obj.contentDisposition,
+        lastModified: obj.lastModified,
         etag: obj.etag ?? getEtag(obj.body)
       });
     }

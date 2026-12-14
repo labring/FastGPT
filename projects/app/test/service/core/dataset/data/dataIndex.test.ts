@@ -207,7 +207,7 @@ const createData = async (
 
 describe('DatasetDataIndexOperation', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     getTestInstanceConfig().feature.multipleDataToBase64 = true;
     resetVectorMocks();
     mockGetVectors.mockClear();
@@ -219,15 +219,83 @@ describe('DatasetDataIndexOperation', () => {
     mockGetVectors.mockImplementation(async ({ inputs }) =>
       createMockVectorsResponse(inputs.map((input) => input.input))
     );
-    mockVectorInsert.mockResolvedValue({
-      insertIds: ['id_1', 'id_2', 'id_3', 'id_4', 'id_5']
-    });
+    mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+      insertIds: vectors.map((_, i) => 'id_' + (i + 1))
+    }));
     mockVectorDelete.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: originalDatasetSynonymEnabled });
+  });
+
+  it.each(['commitUnknown', 'aborted'])(
+    'keeps the referenced vector after a manual replacement %s',
+    async (kind) => {
+      const { getDbRuntime } = await import('@fastgpt/dal/db/runtime');
+      const { DbTransactionOutcomeUnknownError } = await import('@fastgpt/dal/db/errors');
+      const { data, dataItem } = await createData();
+      const runtime = getDbRuntime('mongo');
+      const inner = runtime.getTransactionRunner();
+      const failure =
+        kind === 'commitUnknown'
+          ? new DbTransactionOutcomeUnknownError()
+          : new Error('intentional rollback');
+      const intercept = vi
+        .spyOn(runtime, 'getTransactionRunner')
+        .mockReturnValueOnce(async (args) => {
+          if (kind === 'commitUnknown') {
+            await inner(args);
+            throw failure;
+          }
+          return inner({
+            ...args,
+            execute: async (handle) => {
+              await args.execute(handle);
+              throw failure;
+            }
+          });
+        });
+      try {
+        await expect(
+          updateDatasetDataIndex({
+            data: dataItem,
+            indexDataId: 'custom_old',
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'updated',
+            model: embeddingModel
+          })
+        ).rejects.toBe(failure);
+        const row = await findDatasetDataDocById(data._id);
+        const pointsTo = row?.indexes[0]?.dataId;
+        expect(pointsTo).toBe(kind === 'commitUnknown' ? 'id_1' : 'custom_old');
+        // 未知提交与明确回滚均不在 catch 内删除；未完成的写入由超时登记核对。
+        expect(mockVectorDelete).not.toHaveBeenCalled();
+      } finally {
+        intercept.mockRestore();
+      }
+    }
+  );
+
+  it('does not compensate a committed replacement when old vector cleanup fails', async () => {
+    const { data, dataItem } = await createData();
+    const cleanup = mockVectorDelete.mockRejectedValueOnce(new Error('cleanup unavailable'));
+    try {
+      await updateDatasetDataIndex({
+        data: dataItem,
+        indexDataId: 'custom_old',
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'updated',
+        model: embeddingModel
+      });
+      expect((await findDatasetDataDocById(data._id))?.indexes[0]?.dataId).toBe('id_1');
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ idList: ['custom_old'] })
+      );
+    } finally {
+      cleanup.mockResolvedValue(undefined);
+    }
   });
 
   describe('getSystemIndexes', () => {
@@ -504,7 +572,8 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'manual', dataId: 'manual_1' },
           { type: DatasetDataIndexTypeEnum.custom, text: 'manual', dataId: 'manual_2' },
           { type: DatasetDataIndexTypeEnum.custom, text: 'question', dataId: 'same_as_default' },
-          { text: 123 as any }
+          // @ts-expect-error 验证旧索引的非字符串文本在运行时仍按原逻辑规范化。
+          { type: DatasetDataIndexTypeEnum.custom, text: 123 }
         ]
       });
 
@@ -813,7 +882,6 @@ describe('DatasetDataIndexOperation', () => {
       });
 
       expect(result.map((item) => item.type)).toEqual(['delete', 'unChange', 'update', 'create']);
-      expect(operation.getDeleteVectorIdList(result)).toEqual(['delete_id', 'update_id']);
       expect(operation.getWritablePatchIndexes(result)).toEqual([
         { type: DatasetDataIndexTypeEnum.custom, text: 'keep', dataId: 'keep_id' },
         { type: DatasetDataIndexTypeEnum.custom, text: 'new text', dataId: 'update_id' },
@@ -866,11 +934,11 @@ describe('DatasetDataIndexOperation', () => {
         ]
       });
 
-      const tokens = await operation.insertVectorForPatch({
+      const { tokens } = await operation.insertVectorForPatch({
         patchResult,
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(tokens).toBeGreaterThan(0);
@@ -884,16 +952,16 @@ describe('DatasetDataIndexOperation', () => {
     it('should return zero when no patch item needs vector insertion', async () => {
       const operation = new DatasetDataIndexOperation(embeddingModel);
 
-      const tokens = await operation.insertVectorForPatch({
+      const { tokens } = await operation.insertVectorForPatch({
         patchResult: [
           {
             type: 'unChange',
             index: { type: DatasetDataIndexTypeEnum.custom, text: 'same', dataId: 'same_id' }
           }
         ],
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(tokens).toBe(0);
@@ -912,16 +980,16 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'text index' },
           {
             type: DatasetDataIndexTypeEnum.imageEmbedding,
-            text: 'dataset/dataset_id/collection/image.png'
+            text: 'dataset/222222222222222222222222/collection/image.png'
           }
         ]
       });
 
-      const tokens = await operation.insertVectorForPatch({
+      const { tokens } = await operation.insertVectorForPatch({
         patchResult,
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(tokens).toBeGreaterThan(0);
@@ -932,7 +1000,7 @@ describe('DatasetDataIndexOperation', () => {
             { type: 'text', input: 'text index' },
             {
               type: 'image',
-              input: 'data:image/png;base64,dataset/dataset_id/collection/image.png'
+              input: 'data:image/png;base64,dataset/222222222222222222222222/collection/image.png'
             }
           ]
         })
@@ -941,7 +1009,7 @@ describe('DatasetDataIndexOperation', () => {
         { type: DatasetDataIndexTypeEnum.custom, text: 'text index', dataId: 'text_vector_id' },
         {
           type: DatasetDataIndexTypeEnum.imageEmbedding,
-          text: 'dataset/dataset_id/collection/image.png',
+          text: 'dataset/222222222222222222222222/collection/image.png',
           dataId: 'image_vector_id'
         }
       ]);
@@ -964,11 +1032,11 @@ describe('DatasetDataIndexOperation', () => {
         ]
       });
 
-      const tokens = await operation.insertVectorForPatch({
+      const { tokens } = await operation.insertVectorForPatch({
         patchResult,
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(tokens).toBeGreaterThan(0);
@@ -980,7 +1048,7 @@ describe('DatasetDataIndexOperation', () => {
     });
   });
 
-  describe('insertVectors and deleteVectors', () => {
+  describe('insertVectors', () => {
     it('should attach inserted vector ids to indexes', async () => {
       const operation = new DatasetDataIndexOperation(embeddingModel);
 
@@ -989,9 +1057,9 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'one' },
           { type: DatasetDataIndexTypeEnum.default, text: 'two' }
         ],
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(result.indexes).toEqual([
@@ -1008,9 +1076,9 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'one' },
           { type: DatasetDataIndexTypeEnum.imageEmbedding, text: 'dataset/team/image.png' }
         ],
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(result.indexes).toEqual([
@@ -1030,9 +1098,9 @@ describe('DatasetDataIndexOperation', () => {
           { type: DatasetDataIndexTypeEnum.custom, text: 'one' },
           { type: DatasetDataIndexTypeEnum.imageEmbedding, text: 'relative/image.png' }
         ],
-        teamId: 'team_id',
-        datasetId: 'dataset_id',
-        collectionId: 'collection_id'
+        teamId: '111111111111111111111111',
+        datasetId: '222222222222222222222222',
+        collectionId: '333333333333333333333333'
       });
 
       expect(result.indexes).toEqual([
@@ -1043,14 +1111,6 @@ describe('DatasetDataIndexOperation', () => {
           inputs: [{ type: 'text', input: 'one' }]
         })
       );
-    });
-
-    it('should skip vector delete when id list is empty', async () => {
-      const operation = new DatasetDataIndexOperation(embeddingModel);
-
-      await operation.deleteVectors({ teamId: 'team_id', datasetId: 'dataset_id', idList: [] });
-
-      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
   });
 
@@ -1107,6 +1167,8 @@ describe('DatasetDataIndexOperation', () => {
       ]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(dataItem.teamId),
+        datasetId: String(dataItem.datasetId),
+        collectionId: String(dataItem.collectionId),
         idList: ['custom_old']
       });
     });
@@ -1141,7 +1203,7 @@ describe('DatasetDataIndexOperation', () => {
       expect(mockVectorInsert).not.toHaveBeenCalled();
     });
 
-    it('should preserve concurrent edits and clean the new manual index vector', async () => {
+    it('should preserve concurrent edits and defer vector cleanup', async () => {
       const { root, dataset, data, dataItem } = await createData();
       await datasetSynonymService.createConfig({
         data: {
@@ -1174,13 +1236,10 @@ describe('DatasetDataIndexOperation', () => {
         q: 'concurrent question',
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(dataItem.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
-    it('should clean the new manual index vector when the synonym matcher changes', async () => {
+    it('should defer vector cleanup when the synonym matcher changes', async () => {
       const { root, dataset, data, dataItem } = await createData();
       const synonym = await datasetSynonymService.createConfig({
         data: {
@@ -1217,10 +1276,7 @@ describe('DatasetDataIndexOperation', () => {
       await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(dataItem.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it('commits prepend and replace custom index with synonym CAS on explicit updateTime: null and rejects concurrent BSON Date edits', async () => {
@@ -1280,10 +1336,9 @@ describe('DatasetDataIndexOperation', () => {
           model: embeddingModel
         })
       ).rejects.toThrow('数据已变化，请重试索引更新');
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(dataItem.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalledWith(
+        expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
+      );
 
       await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: null } });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
@@ -1304,13 +1359,12 @@ describe('DatasetDataIndexOperation', () => {
           model: embeddingModel
         })
       ).rejects.toThrow('数据已变化，请重试索引更新');
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(dataItem.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalledWith(
+        expect.objectContaining({ idList: expect.arrayContaining(['id_1']) })
+      );
     });
 
-    it('rejects concurrent BSON Date edit on prepend custom index with synonym CAS and cleans new vector', async () => {
+    it('rejects concurrent BSON Date edit on prepend custom index with synonym CAS and defers vector cleanup', async () => {
       const { root, dataset, data, dataItem } = await createData();
       await datasetSynonymService.createConfig({
         data: {
@@ -1341,10 +1395,7 @@ describe('DatasetDataIndexOperation', () => {
         q: 'concurrent prepend bson',
         indexes: [expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })]
       });
-      expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: String(dataItem.teamId),
-        idList: ['id_1']
-      });
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1359,7 +1410,7 @@ describe('DatasetDataIndexOperation', () => {
           updateOneDatasetDataDoc({ _id: id }, { $set: { updateTime: '2025-02-02T00:00:00.000Z' } })
       }
     ])(
-      'rejects prepend and replace custom index CAS and cleans new vector on $name',
+      'rejects prepend and replace custom index CAS and defers vector cleanup on $name',
       async ({ mutateRaw }) => {
         const { root, dataset, data, dataItem } = await createData();
         await datasetSynonymService.createConfig({
@@ -1384,10 +1435,7 @@ describe('DatasetDataIndexOperation', () => {
         expect((await findDatasetDataDocById(data._id))?.indexes).toEqual([
           expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })
         ]);
-        expect(mockVectorDelete).toHaveBeenCalledWith({
-          teamId: String(dataItem.teamId),
-          idList: ['id_1']
-        });
+        expect(mockVectorDelete).not.toHaveBeenCalled();
 
         mockVectorDelete.mockClear();
         await expect(
@@ -1402,10 +1450,7 @@ describe('DatasetDataIndexOperation', () => {
         expect((await findDatasetDataDocById(data._id))?.indexes).toEqual([
           expect.objectContaining({ dataId: 'custom_old', text: 'old custom' })
         ]);
-        expect(mockVectorDelete).toHaveBeenCalledWith({
-          teamId: String(dataItem.teamId),
-          idList: ['id_1']
-        });
+        expect(mockVectorDelete).not.toHaveBeenCalled();
       }
     );
 
@@ -1548,6 +1593,8 @@ describe('DatasetDataIndexOperation', () => {
       ]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(dataItem.teamId),
+        datasetId: String(dataItem.datasetId),
+        collectionId: String(dataItem.collectionId),
         idList: ['custom_id']
       });
     });
@@ -1613,6 +1660,51 @@ describe('DatasetDataIndexOperation', () => {
       }
     });
 
+    it.each(['missing', 'null'])(
+      'uses the stored %s timestamp for manual index edits with synonyms off',
+      async (mode) => {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+        const { data, root } = await createData();
+        const setLegacyTime = () =>
+          updateOneDatasetDataDoc(
+            { _id: data._id },
+            mode === 'null' ? { $set: { updateTime: null } } : { $unset: { updateTime: '' } }
+          );
+        const auth = async () =>
+          (
+            await authDatasetData({
+              req: Object.assign(
+                createNextHttpContext({ url: '/api/core/dataset/data/index/create' }).req,
+                { auth: root }
+              ),
+              authToken: true,
+              dataId: String(data._id),
+              per: WritePermissionVal,
+              assertWritable: true
+            })
+          ).datasetData;
+        await setLegacyTime();
+        const created = await createDatasetDataIndex({
+          data: await auth(),
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'created',
+          model: embeddingModel
+        });
+        await setLegacyTime();
+        const replaced = await updateDatasetDataIndex({
+          data: await auth(),
+          indexDataId: created.index.dataId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'replaced',
+          model: embeddingModel
+        });
+        expect((await findDatasetDataDocById(data._id))?.indexes[0]).toMatchObject({
+          dataId: replaced.index.dataId,
+          text: 'replaced'
+        });
+      }
+    );
+
     it('passes string teamId from authDatasetData into vector insert and delete when synonym is disabled', async () => {
       const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
@@ -1651,7 +1743,11 @@ describe('DatasetDataIndexOperation', () => {
 
         mockVectorInsert.mockResolvedValueOnce({ insertIds: ['manual_updated_id'] });
         await updateDatasetDataIndex({
-          data: { ...datasetData, indexes: [created.index, ...datasetData.indexes] },
+          data: {
+            ...datasetData,
+            updateTime: (await findDatasetDataDocById(data._id))!.updateTime,
+            indexes: [created.index, ...datasetData.indexes]
+          },
           indexDataId: created.index.dataId,
           type: DatasetDataIndexTypeEnum.custom,
           text: 'manual index updated',
@@ -1660,6 +1756,8 @@ describe('DatasetDataIndexOperation', () => {
 
         expect(mockVectorDelete).toHaveBeenCalledWith({
           teamId: expectedTeamId,
+          datasetId: String(data.datasetId),
+          collectionId: String(data.collectionId),
           idList: ['manual_created_id']
         });
       } finally {

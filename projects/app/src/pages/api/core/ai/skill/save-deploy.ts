@@ -12,7 +12,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { isValidObjectId } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -31,7 +31,7 @@ async function handler(
     bodySchema: SaveDeploySkillBodySchema
   }).body;
 
-  if (!skillId || !isValidObjectId(skillId)) {
+  if (!skillId || !isValidEntityId(skillId)) {
     return Promise.reject(SkillErrEnum.invalidSkillId);
   }
 

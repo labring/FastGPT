@@ -19,10 +19,14 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
+  consumeWorkflowBudgetStep,
   getWorkflowContext,
+  getWorkflowDepth,
   getWorkflowFileContext,
   getWorkflowResourceContext,
   getWorkflowSandboxContext,
+  isInsideToolCall,
+  pushWorkflowCallFrame,
   runWithDerivedWorkflowFileContext,
   runWithContext as runWithRequiredContext
 } from '@fastgpt/service/core/workflow/dispatch/context';
@@ -239,20 +243,26 @@ describe('WorkflowContext.getChildContext', () => {
     );
   });
 
-  it('多级派生继承当前子能力，控制状态独立复制且保留零预算', async () => {
+  it('多级派生继承当前子能力，callStack 不可变隔离且共享同一请求级 budget（保留零预算）', async () => {
     const context = await createWorkflowContext();
     await runWithContext(context, async (parent) => {
       const variables = createTestVariableContext({ value: 'child' });
       const childFileContext = await parent.fileContext.derive([]);
-      parent.runtimeControl.maxRunTimes = 0;
-      parent.runtimeControl.workflowDispatchDeep = 4;
+      parent.runtimeControl.budget.remainingSteps = 0;
       const child = parent.getChildContext({
         variableContext: variables,
         fileContext: childFileContext,
-        runtimeControl: { isToolCall: true }
+        runtimeControl: {
+          callStack: pushWorkflowCallFrame(parent.runtimeControl, { kind: 'tool', appId: 'sub' })
+        }
       });
       const sink = createTestNodeResponseContext({ publish: vi.fn(async () => []) });
-      const grandchild = child.getChildContext({ nodeResponseSink: sink });
+      const grandchild = child.getChildContext({
+        nodeResponseSink: sink,
+        runtimeControl: {
+          callStack: pushWorkflowCallFrame(child.runtimeControl, { kind: 'container' })
+        }
+      });
       const sibling = child.getChildContext({
         nodeResponseSink: createTestNodeResponseContext()
       });
@@ -263,26 +273,25 @@ describe('WorkflowContext.getChildContext', () => {
       expect(sibling.nodeResponseSink.hasOutput).toBe(false);
       expect(child.nodeResponseSink).toBe(parent.nodeResponseSink);
       expect(getWorkflowContext()).toBe(parent);
-      expect(child.runtimeControl).toEqual({
-        mode: 'test',
-        maxRunTimes: 0,
-        workflowDispatchDeep: 4,
-        isToolCall: true
-      });
-      expect(grandchild.runtimeControl).toEqual(child.runtimeControl);
-      grandchild.runtimeControl.workflowDispatchDeep++;
-      child.runtimeControl.maxRunTimes -= 0.1;
-      expect(parent.runtimeControl).toMatchObject({
-        maxRunTimes: 0,
-        workflowDispatchDeep: 4,
-        isToolCall: false
-      });
-      expect(child.runtimeControl.workflowDispatchDeep).toBe(4);
-      expect(grandchild.runtimeControl.maxRunTimes).toBe(0);
+      expect(isInsideToolCall(parent.runtimeControl)).toBe(false);
+      expect(isInsideToolCall(child.runtimeControl)).toBe(true);
+      expect(isInsideToolCall(grandchild.runtimeControl)).toBe(true);
+      expect(getWorkflowDepth(parent.runtimeControl)).toBe(1);
+      expect(getWorkflowDepth(child.runtimeControl)).toBe(2);
+      expect(getWorkflowDepth(grandchild.runtimeControl)).toBe(3);
+      expect(grandchild.runtimeControl.budget).toBe(parent.runtimeControl.budget);
+      expect(consumeWorkflowBudgetStep(grandchild.runtimeControl)).toBe(false);
+
+      // 小数余额不足 1 步时拒绝完整步扣减且保留原余额，仍允许 0.1 步跳过扣减
+      parent.runtimeControl.budget.remainingSteps = 1;
+      expect(consumeWorkflowBudgetStep(parent.runtimeControl, 0.1)).toBe(true);
+      expect(parent.runtimeControl.budget.remainingSteps).toBe(0.9);
+      expect(consumeWorkflowBudgetStep(parent.runtimeControl, 1)).toBe(false);
+      expect(parent.runtimeControl.budget.remainingSteps).toBe(0.9);
     });
   });
 
-  it('并发分支独立持有变量、控制快照和响应 Scope，成功或抛错均恢复父级', async () => {
+  it('并发分支独立持有变量、调用栈与响应 Scope 并共享请求预算，成功或抛错均恢复父级', async () => {
     const context = await createWorkflowContext();
     const publish = vi.fn(async (inputs: WorkflowNodeResponseInput[]) =>
       inputs.map(({ response }) => response)
@@ -293,10 +302,13 @@ describe('WorkflowContext.getChildContext', () => {
     await runWithRequiredContext(
       { ...context, variableContext: variables, nodeResponseSink: sink },
       async (parent) => {
-        const initialControl = { ...parent.runtimeControl };
+        const initialSteps = parent.runtimeControl.budget.remainingSteps;
         const children = ['left', 'right'].map((value, index) =>
           parent.getChildContext({
             variableContext: createTestVariableContext({ value }),
+            runtimeControl: {
+              callStack: pushWorkflowCallFrame(parent.runtimeControl, { kind: 'container' })
+            },
             nodeResponseSink: sink.getChildContext({
               workflowRuntimeSummary: createWorkflowRuntimeSummary(),
               defaultParentId: 'parent-' + index
@@ -307,11 +319,11 @@ describe('WorkflowContext.getChildContext', () => {
           children.map((child, index) =>
             runWithRequiredContext(child, async () => {
               const control = getWorkflowContext().runtimeControl;
-              control.maxRunTimes -= index + 1;
-              control.workflowDispatchDeep++;
+              consumeWorkflowBudgetStep(control, index + 1);
               await Promise.resolve();
               expect(getWorkflowContext()).toBe(child);
               expect(getWorkflowContext().fileContext).toBe(context.fileContext);
+              expect(getWorkflowDepth(control)).toBe(2);
               expect(child.variableContext.get('value')).toBe(index === 0 ? 'left' : 'right');
               await child.nodeResponseSink.publish([
                 {
@@ -334,17 +346,14 @@ describe('WorkflowContext.getChildContext', () => {
         );
         expect(results[0]).toEqual({ status: 'rejected', reason: new Error('branch failed') });
         expect(results[1]).toEqual({ status: 'fulfilled', value: 'right' });
-        expect(children.map(({ runtimeControl }) => runtimeControl.maxRunTimes)).toEqual([
-          initialControl.maxRunTimes - 1,
-          initialControl.maxRunTimes - 2
-        ]);
+        expect(parent.runtimeControl.budget.remainingSteps).toBe(initialSteps - 3);
+        expect(getWorkflowDepth(parent.runtimeControl)).toBe(1);
         expect(
           children.map(
             ({ nodeResponseSink }) => nodeResponseSink.workflowRuntimeSummary.llmInputTokens
           )
         ).toEqual([1, 2]);
         expect(getWorkflowContext()).toBe(parent);
-        expect(parent.runtimeControl).toEqual(initialControl);
         expect(parent.variableContext.get('value')).toBe('parent');
         expect(parent.nodeResponseSink).toBe(sink);
         expect(sink.workflowRuntimeSummary.llmInputTokens).toBe(0);

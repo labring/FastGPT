@@ -3,8 +3,8 @@ import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permis
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
@@ -27,7 +27,7 @@ import { describe, expect, it } from 'vitest';
 type User = parseHeaderCertRet;
 
 const createDataset = async ({ user }: { user: User }) =>
-  mongoSessionRun(async (session) => {
+  runInTransaction(async (tx) => {
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         teamId: String(user.teamId),
@@ -43,7 +43,7 @@ const createDataset = async ({ user }: { user: User }) =>
         teamId: String(dataset.teamId)
       },
       resourceType: PerResourceTypeEnum.dataset,
-      session,
+      tx,
       tmbId: String(user.tmbId)
     });
     return dataset;
@@ -60,7 +60,7 @@ const createCollection = async ({
   name: string;
   type?: DatasetCollectionTypeEnum;
 }) =>
-  mongoSessionRun(async (session) => {
+  runInTransaction(async (tx) => {
     const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
       items: [
         {
@@ -84,7 +84,7 @@ const createCollection = async ({
         inheritPermission: collection.inheritPermission
       },
       tmbId: String(user.tmbId),
-      session
+      tx
     });
     return collection;
   });

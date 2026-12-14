@@ -51,7 +51,7 @@ import {
   DatasetTypeApiServerReadSchema,
   DatasetVectorDataRowReadSchema,
   DatasetVectorIndexFieldSchema,
-  DatasetVectorIndexStateStrictSchema,
+  DatasetVectorIndexStateWriteSchema,
   DatasetVlmModelRefReadSchema,
   UpdateDatasetConfigWriteSchema,
   type CreateDatasetWriteInput,
@@ -2382,7 +2382,7 @@ export class MongoDatasetRepository
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsedField = DatasetVectorIndexFieldSchema.parse(field);
-    const parsedState = DatasetVectorIndexStateStrictSchema.parse(state);
+    const parsedState = DatasetVectorIndexStateWriteSchema.parse(state);
     const parsedCheckedAt =
       checkedAt !== undefined ? PersistedDateSchema.parse(checkedAt) : new Date();
     const parsedExpectedCheckedAt =

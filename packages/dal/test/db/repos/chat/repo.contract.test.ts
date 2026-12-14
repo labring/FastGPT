@@ -27,7 +27,8 @@ import {
   ChatAuthCheckReadSchema,
   ChatInitDetailReadSchema,
   ChatPublishSourceGuardReadSchema,
-  CreatePublishSourceChatWriteSchema
+  CreatePublishSourceChatWriteSchema,
+  type ChatAppLogFilter
 } from '@fastgpt/dal/db/repos/chat/repo.type';
 import {
   ChatCollectionName,
@@ -182,11 +183,13 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     await expect(new DalProbeModel(payload).validate()).resolves.toBeUndefined();
 
     expect(
-      chatMongoCollection.indexes.map(({ key, options }) => ({
-        key,
-        unique: options?.unique,
-        partialFilterExpression: options?.partialFilterExpression
-      }))
+      chatMongoCollection.indexes
+        .filter((index) => index.options?.name !== 'fg_chats_retention_cursor')
+        .map(({ key, options }) => ({
+          key,
+          unique: options?.unique,
+          partialFilterExpression: options?.partialFilterExpression
+        }))
     ).toEqual(
       LEGACY_CHAT_INDEXES.map(({ key, options }) => ({
         key,
@@ -257,6 +260,24 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(Object.hasOwn(logRow, 'createTime')).toBe(false);
     expect(Object.hasOwn(logRow, 'errorCount')).toBe(false);
     expect(logRow.tmbId).toBeNull();
+
+    const dirtyPublishSourceRow = ChatAppLogRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c-dirty-ps',
+      source: 'online',
+      publishSource: 'non-object-legacy',
+      updateTime: '2026-11-01T10:00:00.000Z'
+    });
+    expect(Object.hasOwn(dirtyPublishSourceRow, 'publishSource')).toBe(false);
+
+    const dirtyPublishSourceIdRow = ChatAppLogRowReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      chatId: 'c-dirty-ps-id',
+      source: 'online',
+      publishSource: { type: 'share', id: 'not-a-24-hex-id' },
+      updateTime: '2026-11-01T10:00:00.000Z'
+    });
+    expect(dirtyPublishSourceIdRow.publishSource).toEqual({ type: ChatSourceEnum.share });
 
     const exportRow = ChatAppLogExportRowReadSchema.parse({
       _id: new Types.ObjectId(id),
@@ -451,8 +472,13 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         collection: chatMongoCollection,
         legacyIndexes: LEGACY_CHAT_INDEXES
       });
-      expect(report.created).toEqual([]);
-      expect(liveIndexes).toHaveLength(17);
+      expect(report.created).toHaveLength(1);
+      expect(liveIndexes).toHaveLength(18);
+      expect(liveIndexes.find((index) => index.name === 'fg_chats_retention_cursor')?.key).toEqual({
+        teamId: 1,
+        updateTime: -1,
+        _id: -1
+      });
 
       const inspect = await inspectMongoIndexes({
         client: harness.client,
@@ -564,6 +590,13 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             updateTime: now
           }
         });
+
+        const candidates = await repo.listExpiredForCleanup({
+          teamId,
+          before: new Date(now.getTime() + 1000)
+        });
+        expect(candidates.map((item) => item.chatId)).toContain('legacy-app-chat');
+        expect(candidates.map((item) => item.chatId)).not.toContain('null-source-chat');
 
         expect(
           (
@@ -991,6 +1024,8 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.listExpiredForCleanup({ teamId: emptyIdTeam, before: now })).toEqual([
           {
             sourceType: ChatSourceTypeEnum.app,
+            _id: expect.any(String),
+            updateTime: pastTime,
             sourceId: emptyIdApp,
             chatId: ''
           }
@@ -1123,6 +1158,29 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           const total = await repo.countAppLogs({ filter });
           expect(total).toBe(6);
 
+          const invalidFeedbackFilter: ChatAppLogFilter = {
+            ...filter,
+            feedbackType: JSON.parse('"invalid_feedback"')
+          };
+          const invalidErrorFilter: ChatAppLogFilter = {
+            ...filter,
+            errorFilter: JSON.parse('"invalid_error"')
+          };
+          await expect(
+            repo.listAppLogsPage({
+              filter: invalidFeedbackFilter,
+              sort: { updateTime: -1, _id: -1 },
+              limit: 3
+            })
+          ).rejects.toThrow();
+          await expect(
+            repo.listAppLogsPage({
+              filter: invalidErrorFilter,
+              sort: { updateTime: -1, _id: -1 },
+              limit: 3
+            })
+          ).rejects.toThrow();
+
           const stream = repo.openAppLogExportStream({
             filter,
             needVersionName: true,
@@ -1185,7 +1243,8 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           run: () => repo.listExpiredForCleanup({ teamId, before: now })
         });
         expect(expiredPlan.explain.hasCollscan).toBe(false);
-        expect(expiredPlan.explain.usesIndex('teamId_1_updateTime_-1')).toBe(true);
+        expect(expiredPlan.explain.hasSort).toBe(false);
+        expect(expiredPlan.explain.usesIndex('fg_chats_retention_cursor')).toBe(true);
       });
     });
   }
@@ -1230,6 +1289,16 @@ describe('ChatRepository Phase 1A hybrid OceanBase fallback verification', () =>
         );
         expect(getOceanBaseTxCalls()).toBe(0);
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.confirmExpiredForCleanup({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            teamId,
+            before: now,
+            candidates: [],
+            tx
+          })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findInitDetailBySourceChatId({
             sourceType: ChatSourceTypeEnum.app,

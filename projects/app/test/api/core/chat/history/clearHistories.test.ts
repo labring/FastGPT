@@ -4,7 +4,7 @@ import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import { findChatDocs, findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getUser } from '@test/datas/users';
@@ -45,7 +45,7 @@ describe('clearHistories api test', () => {
   beforeEach(async () => {
     testUser = await getUser('test-user-clear-histories');
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -183,7 +183,7 @@ describe('clearHistories api test', () => {
   });
 
   it('should succeed even when there are no chats to clear', async () => {
-    const newApp = await MongoApp.create({
+    const newApp = await insertAppDoc({
       name: 'Empty App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,
@@ -200,7 +200,7 @@ describe('clearHistories api test', () => {
   });
 
   it('should soft delete visible legacy chat with empty chatId without breaking checkpoint cleanup', async () => {
-    const legacyEmptyApp = await MongoApp.create({
+    const legacyEmptyApp = await insertAppDoc({
       name: 'Legacy Empty ChatId App',
       type: AppTypeEnum.simple,
       teamId: testUser.teamId,

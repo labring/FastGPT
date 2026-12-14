@@ -48,8 +48,9 @@ import {
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import type { AppEntityType } from '@fastgpt/global/core/app/type';
 import { type AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
@@ -657,7 +658,7 @@ const authShareChat = async ({
   shareId: string;
   chatId?: string;
   req: NextApiRequest;
-}): Promise<AuthResponseType> => {
+}): Promise<Omit<AuthResponseType, 'app'> & { app: AppEntityType }> => {
   const {
     teamId,
     tmbId,
@@ -671,7 +672,7 @@ const authShareChat = async ({
     publishSource,
     sourceName
   } = await authOutLinkChatStart({ ...data, req });
-  const app = await MongoApp.findById(appId).lean();
+  const app = await injectRepo(AppRepoToken).findById({ id: appId });
 
   if (!app) {
     return Promise.reject('app is empty');

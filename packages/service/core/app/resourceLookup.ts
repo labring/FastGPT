@@ -1,32 +1,16 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import type { AppPublishedLookupSummaryDTO } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import {
   type AppVersionResourceMatcher,
   type AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import type {
-  AppResourcesType,
-  AppResourceType,
-  AppSchemaType
-} from '@fastgpt/global/core/app/type';
-import { connectionMongo, Types } from '../../common/mongo';
-import { MongoApp } from './schema';
+import type { AppResourcesType, AppResourceType } from '@fastgpt/global/core/app/type';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
-type MatchedPublishedApp = Pick<
-  AppSchemaType,
-  | '_id'
-  | 'parentId'
-  | 'avatar'
-  | 'type'
-  | 'name'
-  | 'intro'
-  | 'tmbId'
-  | 'updateTime'
-  | 'inheritPermission'
-  | 'publishedVersionId'
-> & {
+type MatchedPublishedApp = AppPublishedLookupSummaryDTO & {
   publishedResources?: PublishedAppResource[];
 };
 
@@ -37,37 +21,9 @@ type PublishedResourceGroup = {
   resources: PublishedAppResource[];
 };
 
-const publishedAppScope = (teamId: string) => ({
-  teamId,
-  deleteTime: null,
-  publishedVersionId: { $exists: true, $ne: null }
-});
-
-/** 扫描当前团队未软删 App 的索引键。调用方只使用非空发布指针。 */
-export const findTeamPublishedVersionPointerKeys = (teamId: string) => {
-  const prefix = { teamId: new Types.ObjectId(teamId), deleteTime: null };
-  // 非稀疏索引把缺失的 deleteTime 与 null 写成相同键。用前缀限定范围，避免等值谓词引入 FETCH。
-  return MongoApp.find(
-    {},
-    { _id: 0, publishedVersionId: 1 },
-    {
-      hint: { teamId: 1, deleteTime: 1, publishedVersionId: 1 },
-      min: { ...prefix, publishedVersionId: new connectionMongo.mongo.MinKey() },
-      max: { ...prefix, publishedVersionId: new connectionMongo.mongo.MaxKey() }
-    }
-  ).lean();
-};
-
 /** 流式读取当前团队的发布版本 ID，提前结束迭代时关闭游标。 */
 export async function* iterateTeamPublishedVersionIds(teamId: string): AsyncGenerator<string> {
-  const cursor = findTeamPublishedVersionPointerKeys(teamId).cursor();
-  try {
-    for await (const { publishedVersionId } of cursor) {
-      if (publishedVersionId) yield String(publishedVersionId);
-    }
-  } finally {
-    await cursor.close();
-  }
+  yield* injectRepo(AppRepoToken).iterateTeamPublishedVersionIds({ teamId });
 }
 
 /** 按稳定的 App ID 读取一页发布指针，供调用方逐页处理。 */
@@ -80,19 +36,14 @@ export const findTeamPublishedAppPointerPage = async ({
   afterAppId?: string;
   limit: number;
 }) => {
-  const apps = await MongoApp.find(
-    {
-      ...publishedAppScope(teamId),
-      ...(afterAppId && { _id: { $gt: new Types.ObjectId(afterAppId) } })
-    },
-    { _id: 1, publishedVersionId: 1 }
-  )
-    .sort({ _id: 1 })
-    .limit(limit)
-    .lean();
+  const apps = await injectRepo(AppRepoToken).findTeamPublishedAppPointerPage({
+    teamId,
+    afterAppId,
+    limit
+  });
   return apps.map(({ _id, publishedVersionId }) => ({
-    appId: String(_id),
-    publishedVersionId: publishedVersionId ? String(publishedVersionId) : undefined
+    appId: _id,
+    publishedVersionId
   }));
 };
 
@@ -103,13 +54,11 @@ export const findPublishedAppVersionId = async ({
 }: {
   teamId: string;
   appId: string;
-}) => {
-  const app = await MongoApp.findOne(
-    { ...publishedAppScope(teamId), _id: appId },
-    { _id: 0, publishedVersionId: 1 }
-  ).lean();
-  return app?.publishedVersionId ? String(app.publishedVersionId) : undefined;
-};
+}) =>
+  injectRepo(AppRepoToken).findActivePublishedVersionId({
+    teamId,
+    appId
+  });
 
 type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };
 
@@ -191,17 +140,7 @@ const findMatchedTeamAppsByPublishedResources = async ({
   );
   if (matchers.length === 0) return [];
 
-  const apps = await MongoApp.find(publishedAppScope(teamId), {
-    parentId: 1,
-    avatar: 1,
-    type: 1,
-    name: 1,
-    intro: 1,
-    tmbId: 1,
-    updateTime: 1,
-    inheritPermission: 1,
-    publishedVersionId: 1
-  }).lean();
+  const apps = await injectRepo(AppRepoToken).listPublishedAppsByTeam({ teamId });
   if (apps.length === 0) return [];
 
   const versionIds = Array.from(new Set(apps.map((app) => String(app.publishedVersionId))));

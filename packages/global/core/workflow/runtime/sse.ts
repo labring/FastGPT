@@ -15,30 +15,59 @@ export type WorkflowAnswerChunk = ReturnType<typeof textAdaptGptResponse>;
 export type WorkflowToolDeltaType = Pick<ToolModuleResponseItemType, 'id'> &
   Partial<Omit<ToolModuleResponseItemType, 'id'>>;
 
-export type WorkflowSsePayloadMap = {
-  [SseResponseEventEnum.error]: Record<string, any>;
-  [SseResponseEventEnum.workflowDuration]: { durationSeconds: number };
-  [SseResponseEventEnum.chatTitle]: { title: string };
+export const SUB_AGENT_INNER_SSE_EVENT_SET: ReadonlySet<SseResponseEventEnum> = new Set([
+  SseResponseEventEnum.answer,
+  SseResponseEventEnum.fastAnswer,
+  SseResponseEventEnum.toolCall,
+  SseResponseEventEnum.toolParams,
+  SseResponseEventEnum.toolResponse,
+  SseResponseEventEnum.plan,
+  SseResponseEventEnum.skillCall
+]);
+
+export type SubAgentInnerSsePayloadMap = {
   [SseResponseEventEnum.answer]: WorkflowAnswerChunk;
   [SseResponseEventEnum.fastAnswer]: WorkflowAnswerChunk;
-  [SseResponseEventEnum.flowNodeStatus]: {
-    status: 'running';
-    name: string;
-  };
-  [SseResponseEventEnum.flowNodeResponse]: ChatHistoryItemResType;
+  [SseResponseEventEnum.toolCall]: { tool: ToolModuleResponseItemType };
+  [SseResponseEventEnum.toolParams]: { tool: WorkflowToolDeltaType };
+  [SseResponseEventEnum.toolResponse]: { tool: WorkflowToolDeltaType };
+  [SseResponseEventEnum.plan]: { plan: AgentPlanType };
+  [SseResponseEventEnum.skillCall]: { skill: SkillModuleResponseItemType };
+};
+
+export type SubAgentInnerSseEventEnum = keyof SubAgentInnerSsePayloadMap;
+
+export type SubAgentSseEventPayload<
+  E extends SubAgentInnerSseEventEnum = SubAgentInnerSseEventEnum
+> = {
+  toolCallPath: string[];
+  event: E;
+  responseValueId?: string;
+  data: SubAgentInnerSsePayloadMap[E];
+};
+
+export type WorkflowSsePayloadMap = Omit<
+  SubAgentInnerSsePayloadMap,
+  SseResponseEventEnum.toolCall
+> & {
   [SseResponseEventEnum.toolCall]: {
     tool: ToolModuleResponseItemType;
     displayOnly?: boolean;
   };
-  [SseResponseEventEnum.toolParams]: { tool: WorkflowToolDeltaType };
-  [SseResponseEventEnum.toolResponse]: { tool: WorkflowToolDeltaType };
+  [SseResponseEventEnum.flowNodeStatus]: {
+    status: 'running';
+    name: string;
+  };
+  [SseResponseEventEnum.error]: Record<string, any>;
+  [SseResponseEventEnum.workflowDuration]: { durationSeconds: number };
+  [SseResponseEventEnum.chatTitle]: { title: string };
+  [SseResponseEventEnum.flowNodeResponse]: ChatHistoryItemResType;
   [SseResponseEventEnum.flowResponses]: Record<string, any>;
   [SseResponseEventEnum.updateVariables]: Record<string, any>;
   [SseResponseEventEnum.interactive]: { interactive: ClientInteractiveCard };
-  [SseResponseEventEnum.plan]: { plan: AgentPlanType };
   [SseResponseEventEnum.sandboxStatus]: SandboxStatusItemType;
-  [SseResponseEventEnum.skillCall]: { skill: SkillModuleResponseItemType };
   [SseResponseEventEnum.workflowBuilderVersion]: { version: WorkflowBuilderVersion };
+  [SseResponseEventEnum.subAgentEvent]: SubAgentSseEventPayload;
 };
 
 export type WorkflowTypedSseEvent<
@@ -312,6 +341,18 @@ export const workflowSseEvent = {
     return {
       event: SseResponseEventEnum.chatTitle,
       data: { title }
+    };
+  },
+
+  /**
+   * 输出嵌套子 Agent 的单信封实时事件，仅承载白名单子事件，不干扰主气泡与旧客户端。
+   */
+  subAgentEvent<E extends SubAgentInnerSseEventEnum>(
+    payload: SubAgentSseEventPayload<E>
+  ): WorkflowTypedSseEvent<SseResponseEventEnum.subAgentEvent> {
+    return {
+      event: SseResponseEventEnum.subAgentEvent,
+      data: payload
     };
   },
 

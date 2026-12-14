@@ -1,12 +1,16 @@
+import { assertNumericVectorIds } from '../type';
 /* openGauss DataVec vector crud */
 import { HNSW_EF_SEARCH_MAX } from '@fastgpt/global/core/dataset/vectorData/constants';
 import { DatasetVectorTableName } from '../constants';
 import { OgClient, connectOg } from './controller';
 import type { VectorControllerType } from '../type';
-import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
-import { insertOpenGaussVectorFullTextRows, searchOpenGaussFullText } from './fullText';
+import {
+  findOpenGaussVectorOwners,
+  insertOpenGaussVectorFullTextRows,
+  searchOpenGaussFullText
+} from './fullText';
 import { buildOpenGaussVectorRecallQuery } from './recall';
 
 const logger = getLogger(LogCategories.INFRA.VECTOR);
@@ -52,16 +56,16 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
       return false;
     }
   };
-  insert: VectorControllerType['insert'] = (props) => insertOpenGaussVectorFullTextRows(props);
-  /** 仅刷新当前团队指定的旧向量，保留内容；缺失 ID 视为已经清理。 */
-  refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
-    if (idList.length === 0) return;
-    await OgClient.query(
-      `UPDATE ${DatasetVectorTableName} SET createtime = CURRENT_TIMESTAMP WHERE team_id = $1 AND id = ANY($2::bigint[])`,
-      [String(teamId), idList]
-    );
-  };
+  insert: VectorControllerType['insert'] = insertOpenGaussVectorFullTextRows;
   delete: VectorControllerType['delete'] = async (props) => {
+    if ('collectionId' in props) {
+      assertNumericVectorIds(props.idList);
+      await OgClient.query(
+        `DELETE FROM ${DatasetVectorTableName} WHERE team_id=$1 AND dataset_id=$2 AND collection_id=$3 AND id=ANY($4::bigint[])`,
+        [props.teamId, props.datasetId, props.collectionId, props.idList]
+      );
+      return;
+    }
     const { teamId } = props;
 
     const teamIdWhere = `team_id='${String(teamId)}' AND`;
@@ -138,23 +142,42 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
     results: await searchOpenGaussFullText(props)
   });
 
-  getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
+  listVectorRows: VectorControllerType['listVectorRows'] = async (query) => {
+    if ('ids' in query) {
+      const owners = await findOpenGaussVectorOwners(query.ids);
+      return Array.from(owners, ([id, owner]) => ({ id, ...owner }));
+    }
     const { rows } = await OgClient.query<{
-      id: string;
+      vector_id: string;
       team_id: string;
       dataset_id: string;
-    }>(`SELECT id, team_id, dataset_id
-    FROM ${DatasetVectorTableName}
-    WHERE createtime BETWEEN '${dayjs(start).format('YYYY-MM-DD HH:mm:ss')}' AND '${dayjs(
-      end
-    ).format('YYYY-MM-DD HH:mm:ss')}';
-    `);
-
-    return rows.map((item) => ({
-      id: String(item.id),
-      teamId: item.team_id,
-      datasetId: item.dataset_id
+      collection_id: string;
+    }>(
+      `SELECT id::text AS vector_id, team_id, dataset_id, collection_id FROM ${DatasetVectorTableName}
+       WHERE id > $1::bigint AND createtime <= $2::timestamptz ORDER BY id LIMIT $3`,
+      [query.after ?? '0', query.before, query.limit]
+    );
+    return rows.map(({ vector_id, team_id, dataset_id, collection_id }) => ({
+      id: vector_id,
+      teamId: team_id,
+      datasetId: dataset_id,
+      collectionId: collection_id
     }));
+  };
+
+  listVectorIds: VectorControllerType['listVectorIds'] = async ({
+    teamId,
+    datasetId,
+    collectionId,
+    after,
+    limit
+  }) => {
+    const { rows } = await OgClient.query<{ vector_id: string }>(
+      `SELECT id::text AS vector_id FROM ${DatasetVectorTableName}
+      WHERE team_id=$1 AND dataset_id=$2 AND collection_id=$3 AND id > $4::bigint ORDER BY id LIMIT $5`,
+      [teamId, datasetId, collectionId, after ?? '0', limit]
+    );
+    return rows.map((row) => row.vector_id);
   };
   getVectorCount: VectorControllerType['getVectorCount'] = async (props) => {
     const { teamId, datasetId, collectionId } = props;

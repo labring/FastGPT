@@ -1,9 +1,10 @@
 import { Schema, type Types } from 'mongoose';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 /** 物理集合名保持与旧 `getMongoModel('app_versions', ...)` 完全一致。 */
-export const AppVersionCollectionName = 'app_versions' as const;
+export const AppVersionCollectionName = DAL_MONGO_COLLECTION_NAMES.appVersions;
 
 export type AppVersionMongoDoc = {
   _id: unknown;
@@ -47,7 +48,7 @@ const AppVersionMongoSchema = new Schema<AppVersionMongoDoc>(
     },
     appId: {
       type: Schema.Types.ObjectId,
-      ref: 'apps',
+      ref: DAL_MONGO_COLLECTION_NAMES.apps,
       required: true
     },
     time: {
@@ -93,5 +94,9 @@ export const appVersionMongoCollection = defineMongoCollection<AppVersionMongoDo
   name: AppVersionCollectionName,
   datasource: 'main',
   schema: AppVersionMongoSchema,
-  indexes: [{ key: { appId: 1, time: -1 } }]
+  indexes: [
+    { key: { appId: 1, time: -1 } },
+    // 最新版本以 _id 打破同一毫秒的平局，按索引顺序读取到首个命中即可停止。
+    { key: { appId: 1, time: -1, _id: -1 }, options: { name: 'fg_app_versions_latest' } }
+  ]
 });

@@ -1,4 +1,5 @@
 import { Box, Button, Flex, HStack, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   ModelDeprecationInformHistoryItemType,
   ModelDeprecationInformHistoryRunType
@@ -258,11 +259,24 @@ export const HistoryRow = ({
   );
   const models = item.models.map((modelId) => modelNames.get(modelId) ?? modelId);
   const channels = Array.from(
-    new Set(item.runs.flatMap((run) => run.channels ?? []).map((channel) => channelLabels[channel]))
+    new Set(
+      item.runs
+        .flatMap((run) => run.channels ?? [])
+        .map((channel) =>
+          channel === UNKNOWN_ENUM_VALUE ? t('common:UnKnow') : channelLabels[channel]
+        )
+    )
   );
-  const canTerminate = item.runs.some(
-    (run) => run.status === 'scheduled' || run.status === 'running'
+  // Pro 侧恢复/重发/终止入口均先通过 findById 严格校验整份计划；任一轮次存在跨版本未知枚举时仅保留只读查看与失败明细。
+  const hasUnknownPlanEnum = item.runs.some(
+    (run) =>
+      run.kind === UNKNOWN_ENUM_VALUE ||
+      run.status === UNKNOWN_ENUM_VALUE ||
+      (run.channels ?? []).includes(UNKNOWN_ENUM_VALUE)
   );
+  const canTerminate =
+    !hasUnknownPlanEnum &&
+    item.runs.some((run) => run.status === 'scheduled' || run.status === 'running');
   const planTerminated = item.runs.some(
     (run) => run.status === 'terminated' || run.status === 'skipped'
   );
@@ -294,13 +308,14 @@ export const HistoryRow = ({
                 run={run}
                 onShowFailures={() => setFailureRunIndex(run.runIndex)}
                 onRetry={
-                  !planTerminated &&
-                  !retriedRunIndexes.has(run.runIndex) &&
-                  (run.status === 'failed' || run.status === 'interrupted')
-                    ? () => recoverRun({ campaignId: item.id, runIndex: run.runIndex })
-                    : !planTerminated && run.status === 'completed' && run.failureCount > 0
-                      ? () => retryRun({ campaignId: item.id, runIndex: run.runIndex })
-                      : undefined
+                  hasUnknownPlanEnum || planTerminated
+                    ? undefined
+                    : !retriedRunIndexes.has(run.runIndex) &&
+                        (run.status === 'failed' || run.status === 'interrupted')
+                      ? () => recoverRun({ campaignId: item.id, runIndex: run.runIndex })
+                      : run.status === 'completed' && run.failureCount > 0
+                        ? () => retryRun({ campaignId: item.id, runIndex: run.runIndex })
+                        : undefined
                 }
               />
             ))}
@@ -368,7 +383,8 @@ const RunStatus = ({
     failed: t('config_model:model_deprecation.status_failed'),
     interrupted: t('config_model:model_deprecation.status_interrupted'),
     terminated: t('config_model:model_deprecation.status_terminated'),
-    skipped: t('config_model:model_deprecation.status_skipped')
+    skipped: t('config_model:model_deprecation.status_skipped'),
+    [UNKNOWN_ENUM_VALUE]: t('common:UnKnow')
   };
   const isRunning = run.status === 'running';
   const canShowFailures = isRunning || run.failureCount > 0;

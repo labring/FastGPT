@@ -9,7 +9,7 @@ import getLogKeys from '@/pages/api/core/app/logs/getLogKeys';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as listApi from '@/pages/api/core/app/logs/list';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc } from '@test/utils/appFixture';
 import {
   findChatDocById,
   insertChatDoc,
@@ -28,7 +28,7 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   TeamMemberCollectionName,
@@ -104,12 +104,14 @@ describe('logs list API - errorFilter', () => {
     testUserId = String(user._id);
 
     // Create test team
-    const team = await MongoTeam.create({
-      name: 'Test Team Logs List',
-      ownerId: user._id,
-      avatar: 'test-avatar',
-      createTime: new Date(),
-      balance: 0
+    const team = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Test Team Logs List',
+        ownerId: user._id,
+        avatar: 'test-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     testTeamId = String(team._id);
 
@@ -128,7 +130,7 @@ describe('logs list API - errorFilter', () => {
     testTmbId = String(teamMember._id);
 
     // Create a test app
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Test App Logs List',
       type: AppTypeEnum.simple,
       teamId: team._id,
@@ -815,12 +817,14 @@ describe('logs list API - errorFilter', () => {
         password: 'test-password'
       }
     });
-    const foreignTeam = await MongoTeam.create({
-      name: 'Foreign Team Logs List',
-      ownerId: foreignUser._id,
-      avatar: 'foreign-avatar',
-      createTime: new Date(),
-      balance: 0
+    const foreignTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Foreign Team Logs List',
+        ownerId: foreignUser._id,
+        avatar: 'foreign-avatar',
+        createTime: new Date(),
+        balance: 0
+      }
     });
     const teamMemberRepo = injectRepo(TeamMemberRepoToken);
     const foreignMember = await teamMemberRepo.create({
@@ -962,7 +966,9 @@ describe('logs list API - errorFilter', () => {
         password: 'password'
       }
     });
-    const foreignTeam = await MongoTeam.create({ name: 'Foreign', ownerId: foreignUser._id });
+    const foreignTeam = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Foreign', ownerId: foreignUser._id }
+    });
     const foreign = await injectRepo(TeamMemberRepoToken).create({
       data: {
         teamId: String(foreignTeam._id),

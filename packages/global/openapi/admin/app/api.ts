@@ -9,7 +9,7 @@ export const AppItemSchema = z.object({
   username: z.string().meta({ description: '用户名' }),
   userId: z.string().meta({ description: '用户ID' }),
   name: z.string().meta({ description: '应用名称' }),
-  intro: z.string().meta({ description: '应用简介' }),
+  intro: z.string().nullish().meta({ description: '应用简介' }),
   teamName: z.string().meta({ description: '团队名称' })
 });
 export type AppItemType = z.infer<typeof AppItemSchema>;

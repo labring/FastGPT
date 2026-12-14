@@ -1,7 +1,8 @@
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   ChatCompletionMessageParam,
-  ChatCompletionMessageToolCall
+  ChatCompletionMessageToolCall,
+  ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import type {
   BlockedToolCallReason,
@@ -12,6 +13,7 @@ import type { Mock } from 'vitest';
 type CreateLLMResponseArgs = {
   body: {
     messages: ChatCompletionMessageParam[];
+    tools?: ChatCompletionTool[];
   };
   onStreaming?: (e: { text: string }) => void;
   onReasoning?: (e: { text: string }) => void;

@@ -1,12 +1,12 @@
 import type { FilterQuery, PipelineStage, ProjectionType, UpdateQuery } from 'mongoose';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   buildEqOrInFilter,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  extractMongoBsonNumber,
   normalizeMongoNumericFields
 } from '../../../mongo/query';
 import {
@@ -28,6 +28,7 @@ import {
   TeamSubscriptionReadPreferenceSchema,
   TeamSubscriptionReadSchema,
   TeamSubscriptionRetentionFieldSchema,
+  TeamSubscriptionCandidateReadSchema,
   TeamSubscriptionRetentionReadSchema,
   TeamSubscriptionSortDirectionSchema,
   TeamSubscriptionStandardLevelSchema,
@@ -40,7 +41,7 @@ import {
   type TeamSubscriptionFreeExpireDTO,
   type TeamSubscriptionReadPreference,
   type TeamSubscriptionRepository,
-  type TeamSubscriptionRetentionDTO,
+  type TeamSubscriptionCandidateDTO,
   type TeamSubscriptionRetentionField,
   type TeamSubscriptionSortDirection,
   type TeamSubscriptionStandardLevel,
@@ -281,7 +282,8 @@ export class MongoTeamSubscriptionRepository
         ...(validSort !== undefined ? { sort: { expiredTime: validSort === 'asc' ? 1 : -1 } } : {})
       })
       .lean();
-    return this.parseList(docs.map(normalizeRawSubscriptionDoc));
+    // 该结果决定是否补建免费套餐、积分缓存和续期顺序。少一行与没有套餐的业务含义不同。
+    return docs.map((doc) => this.parseRow(normalizeRawSubscriptionDoc(doc)));
   }
 
   async hasPaidSubscription({
@@ -447,20 +449,17 @@ export class MongoTeamSubscriptionRepository
     return this.parseList(docs.map(normalizeRawSubscriptionDoc));
   }
 
-  async listStartedStandardRetentionByTeams({
+  async listStandardPlanCandidates({
     teamIds,
-    startedAtOrBefore,
     durationField,
     tx,
     useReadReplica
   }: {
     teamIds: readonly string[];
-    startedAtOrBefore: Date;
-    durationField: TeamSubscriptionRetentionField;
-  } & DbReadOptions): Promise<TeamSubscriptionRetentionDTO[]> {
+    durationField?: TeamSubscriptionRetentionField;
+  } & DbReadOptions): Promise<TeamSubscriptionCandidateDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const validCutoff = PersistedDateSchema.parse(startedAtOrBefore);
-    const validField = TeamSubscriptionRetentionFieldSchema.parse(durationField);
+    const validField = TeamSubscriptionRetentionFieldSchema.optional().parse(durationField);
     const uniqueTeamOids = this.validUniqueOids(teamIds);
     if (uniqueTeamOids.length === 0) {
       return [];
@@ -469,43 +468,39 @@ export class MongoTeamSubscriptionRepository
     const projection: ProjectionType<TeamSubscriptionMongoDoc> = {
       _id: 1,
       teamId: 1,
+      type: 1,
       currentSubLevel: 1,
-      [validField]: 1
+      startTime: 1,
+      expiredTime: 1,
+      ...(validField ? { [validField]: 1 } : {})
     };
 
-    const parsedRows: TeamSubscriptionRetentionDTO[] = [];
-    // 按去重后的 teamId 分片，确保同一团队的所有标准订阅始终处于同一分片且保持 sort({ _id: -1 }) 相对顺序。
+    const parsedRows: TeamSubscriptionCandidateDTO[] = [];
+    // 同一团队只进入一个分片。清理沿用 _id 降序，积分候选无需额外排序。
     for (const chunk of this.chunkBatch(uniqueTeamOids, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
       const docs = await this.model
         .find(
           {
             teamId: buildEqOrInFilter(chunk),
-            type: SubTypeEnum.standard,
-            startTime: { $lte: validCutoff }
+            type: SubTypeEnum.standard
           },
           projection,
           {
             ...readOpts,
-            sort: { _id: -1 }
+            ...(validField ? { sort: { _id: -1 } } : {})
           }
         )
         .lean();
 
-      const normalizedRows = docs.map((rawDoc) => {
-        const normalized = normalizeMongoNumericFields(rawDoc, [validField]);
-        if (!isPlainRecord(normalized)) {
-          return normalized;
-        }
-        return {
-          _id: normalized._id,
-          teamId: normalized.teamId,
-          currentSubLevel: normalized.currentSubLevel,
-          duration: normalized[validField]
-        };
-      });
-
-      for (const row of this.parseList(normalizedRows, TeamSubscriptionRetentionReadSchema)) {
-        parsedRows.push(row);
+      for (const rawDoc of docs) {
+        const candidate = validField
+          ? this.parseRow(
+              { ...rawDoc, duration: extractMongoBsonNumber(rawDoc[validField]) },
+              TeamSubscriptionRetentionReadSchema
+            )
+          : this.parseRow(rawDoc, TeamSubscriptionCandidateReadSchema);
+        const { _id, teamId, type, ...fields } = candidate;
+        parsedRows.push({ _id, teamId, type, ...omitUndefinedFields(fields) });
       }
     }
 
@@ -702,10 +697,12 @@ export class MongoTeamSubscriptionRepository
 
   async incrementEarliestAvailablePoints({
     teamId,
+    standardPlanIds,
     delta,
     tx
   }: {
     teamId: string;
+    standardPlanIds: readonly string[];
     delta: number;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -715,12 +712,16 @@ export class MongoTeamSubscriptionRepository
       return false;
     }
 
+    const standardOids = this.validUniqueOids(standardPlanIds);
     // 优先原子扣减最早过期且仍有余额（>= 0）的标准套餐或额外积分包；仅投影 _id 避免写后全字段校验阻塞账务。
     const updated = await this.model
       .findOneAndUpdate(
         {
           teamId: teamOid,
-          type: { $in: [SubTypeEnum.standard, SubTypeEnum.extraPoints] },
+          $or: [
+            { type: SubTypeEnum.extraPoints },
+            { type: SubTypeEnum.standard, _id: { $in: standardOids } }
+          ],
           surplusPoints: { $gte: 0 }
         },
         {
@@ -738,19 +739,19 @@ export class MongoTeamSubscriptionRepository
 
   async incrementStandardPlanPoints({
     teamId,
-    level,
+    id,
     delta,
     tx
   }: {
     teamId: string;
-    level: TeamSubscriptionStandardLevel;
+    id: string;
     delta: number;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const validLevel = TeamSubscriptionStandardLevelSchema.parse(level);
+    const subscriptionOid = this.tryOid(id);
     const validDelta = FiniteDeltaSchema.parse(delta);
     const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
+    if (teamOid === null || subscriptionOid === null) {
       return false;
     }
 
@@ -758,7 +759,7 @@ export class MongoTeamSubscriptionRepository
       {
         teamId: teamOid,
         type: SubTypeEnum.standard,
-        currentSubLevel: validLevel
+        _id: subscriptionOid
       },
       {
         $inc: { surplusPoints: validDelta }

@@ -1,14 +1,19 @@
 import type { FilterQuery, ProjectionType } from 'mongoose';
 import z from 'zod';
-import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  AppLogErrorFilterWriteSchema,
+  AppLogFeedbackTypeWriteSchema,
+  AppLogSearchTypeWriteSchema
+} from '@fastgpt/global/core/app/logs/type';
 import { isUnselectedLogUserFilter } from '@fastgpt/global/core/app/logs/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
+import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts } from '../../../mongo/session';
 import {
   clampQueryLimit,
@@ -32,7 +37,6 @@ import {
   ChatLogPushReadSchema,
   ChatMetadataReadSchema,
   ChatPublishSourceGuardReadSchema,
-  ChatSourceTypeSchema,
   ChatTitleStateReadSchema,
   ChatVariablesReadSchema,
   ChatWorkflowBuilderTaskSlotReadSchema,
@@ -155,7 +159,10 @@ const assertValidTaskHashKey = (taskHashKey: string): string => {
 
 const AppLogFilterArgsSchema = z.object({
   dateStart: PersistedDateSchema,
-  dateEnd: PersistedDateSchema
+  dateEnd: PersistedDateSchema,
+  feedbackType: AppLogFeedbackTypeWriteSchema.optional(),
+  errorFilter: AppLogErrorFilterWriteSchema.optional(),
+  searchType: AppLogSearchTypeWriteSchema.optional()
 });
 
 /** Chat 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，物理集合名保持 `chats`）。 */
@@ -171,38 +178,13 @@ export class MongoChatRepository
     });
   }
 
-  /**
-   * 构造 source-aware 过滤条件并与基线 `buildChatSourceQuery` 保持 1:1 语义：
-   * - `app` 来源匹配 `'app'` 与缺失 `sourceType` 的历史记录（不匹配显式 `null`），
-   *   顶层保留 `appId` 以优先命中 `{ appId: 1, ... }` 复合索引；
-   * - 非 `app` 来源精确匹配 `sourceType`，命中 `{ sourceType: 1, appId: 1, chatId: 1 }` 唯一索引。
-   */
   private buildSourceFilter({
     sourceType,
     sourceId
   }: ChatSourceScope): FilterQuery<ChatMongoDoc> | null {
-    const validSourceType = ChatSourceTypeSchema.parse(sourceType);
-    const sourceOid = this.tryOid(sourceId);
-    if (sourceOid === null) {
-      return null;
-    }
-
-    if (validSourceType === ChatSourceTypeEnum.app) {
-      return {
-        appId: sourceOid,
-        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
-      };
-    }
-
-    if (requiresExplicitChatSourceType(validSourceType)) {
-      return {
-        sourceType: validSourceType,
-        appId: sourceOid
-      };
-    }
-
-    const exhaustiveCheck: never = validSourceType;
-    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+    const filter = buildChatSourceTypeFilter(sourceType);
+    const appId = this.tryOid(sourceId);
+    return appId === null ? null : { appId, ...filter };
   }
 
   private mergeFilterWithOr(
@@ -344,9 +326,12 @@ export class MongoChatRepository
     if (appOid === null) {
       return null;
     }
-    const parsedDates = AppLogFilterArgsSchema.parse({
+    const parsedFilter = AppLogFilterArgsSchema.parse({
       dateStart: filter.dateStart,
-      dateEnd: filter.dateEnd
+      dateEnd: filter.dateEnd,
+      feedbackType: filter.feedbackType,
+      errorFilter: filter.errorFilter,
+      searchType: filter.searchType
     });
 
     if (
@@ -359,7 +344,7 @@ export class MongoChatRepository
     }
 
     const conditions: FilterQuery<ChatMongoDoc>[] = [
-      { $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }] }
+      buildChatSourceTypeFilter(ChatSourceTypeEnum.app)
     ];
 
     if (filter.sources !== undefined) {
@@ -368,10 +353,10 @@ export class MongoChatRepository
 
     const goodField = filter.unreadOnly ? 'hasUnreadGoodFeedback' : 'hasGoodFeedback';
     const badField = filter.unreadOnly ? 'hasUnreadBadFeedback' : 'hasBadFeedback';
-    if (filter.feedbackType === 'has_feedback') {
+    if (parsedFilter.feedbackType === 'has_feedback') {
       conditions.push({ $or: [{ [goodField]: true }, { [badField]: true }] });
-    } else if (filter.feedbackType === 'good' || filter.feedbackType === 'bad') {
-      conditions.push({ [filter.feedbackType === 'good' ? goodField : badField]: true });
+    } else if (parsedFilter.feedbackType === 'good' || parsedFilter.feedbackType === 'bad') {
+      conditions.push({ [parsedFilter.feedbackType === 'good' ? goodField : badField]: true });
     }
 
     if (filter.tmbIds?.length || filter.outLinkUids?.length) {
@@ -392,14 +377,14 @@ export class MongoChatRepository
       conditions.push(users.length > 0 ? { $or: users } : { _id: { $in: [] } });
     }
 
-    if (filter.chatSearch && (filter.searchType === 'chatId' || filter.chatSearch.trim())) {
-      if (filter.searchType === 'chatId') {
+    if (filter.chatSearch && (parsedFilter.searchType === 'chatId' || filter.chatSearch.trim())) {
+      if (parsedFilter.searchType === 'chatId') {
         conditions.push({ chatId: filter.chatSearch });
       } else {
         const regex = new RegExp(replaceRegChars(filter.chatSearch), 'i');
         conditions.push({
           $or: [
-            ...(filter.searchType === 'title' ? [] : [{ chatId: regex }]),
+            ...(parsedFilter.searchType === 'title' ? [] : [{ chatId: regex }]),
             { title: regex },
             { customTitle: regex }
           ]
@@ -409,8 +394,8 @@ export class MongoChatRepository
 
     const baseWhere: FilterQuery<ChatMongoDoc> = {
       appId: appOid,
-      updateTime: { $gte: parsedDates.dateStart, $lte: parsedDates.dateEnd },
-      ...(filter.errorFilter === 'has_error' ? { errorCount: { $gt: 0 } } : {}),
+      updateTime: { $gte: parsedFilter.dateStart, $lte: parsedFilter.dateEnd },
+      ...(parsedFilter.errorFilter === 'has_error' ? { errorCount: { $gt: 0 } } : {}),
       $and: conditions
     };
 
@@ -1713,15 +1698,93 @@ export class MongoChatRepository
     );
   }
 
+  /** 仅把和扫描快照一致且逻辑键唯一的记录交给同一事务的删除流程。 */
+  async confirmExpiredForCleanup({
+    sourceType,
+    sourceId,
+    teamId,
+    before,
+    candidates,
+    tx
+  }: Parameters<ChatRepository['confirmExpiredForCleanup']>[0]): Promise<
+    ChatExpiredCleanupItemDTO[]
+  > {
+    const readOpts = this.readOpts({ tx });
+    const appId = this.tryOid(sourceId);
+    const team = this.tryOid(teamId);
+    if (!team || !appId || candidates.length === 0) return [];
+
+    // 先按子表共享的逻辑键判重，再校验团队和过期时间。提前过滤近期行或其他团队会漏掉冲突。
+    // aggregate 不会将字符串 appId 自动转成 ObjectId，能识别同值异型的历史记录。
+    const rows = await this.model
+      .aggregate(
+        [
+          {
+            $match: {
+              chatId: { $in: candidates.map((row) => row.chatId) },
+              sourceType:
+                sourceType === ChatSourceTypeEnum.app ? { $in: [null, sourceType] } : sourceType,
+              $expr: {
+                $eq: [
+                  { $convert: { input: '$appId', to: 'objectId', onError: null, onNull: null } },
+                  appId
+                ]
+              }
+            }
+          },
+          {
+            $project: {
+              _id: 1,
+              teamId: 1,
+              appId: 1,
+              sourceType: 1,
+              chatId: 1,
+              updateTime: 1,
+              tmbId: 1,
+              outLinkUid: 1
+            }
+          },
+          { $group: { _id: '$chatId', count: { $sum: 1 }, row: { $first: '$$ROOT' } } },
+          { $match: { count: 1 } },
+          { $replaceRoot: { newRoot: '$row' } },
+          {
+            $match: {
+              teamId: team,
+              appId,
+              ...buildChatSourceTypeFilter(sourceType),
+              updateTime: { $lt: before }
+            }
+          }
+        ],
+        readOpts
+      )
+      .exec();
+    const expected = new Map(candidates.map((item) => [item._id, item]));
+    return this.parseList(
+      rows.map((row) => ({ ...row, sourceId: row.appId })),
+      ChatExpiredCleanupItemReadSchema
+    ).filter((row) => {
+      const candidate = expected.get(row._id);
+      return (
+        candidate?.chatId === row.chatId &&
+        candidate.sourceId === row.sourceId &&
+        candidate.sourceType === row.sourceType &&
+        candidate.updateTime.getTime() === row.updateTime.getTime()
+      );
+    });
+  }
+
   async listExpiredForCleanup({
     teamId,
     before,
+    after,
     limit = DEFAULT_EXPIRED_CHAT_CLEANUP_LIMIT,
     tx,
     useReadReplica
   }: {
     teamId: string;
     before: Date;
+    after?: Pick<ChatExpiredCleanupItemDTO, '_id' | 'updateTime'>;
     limit?: number;
   } & DbReadOptions): Promise<ChatExpiredCleanupItemDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
@@ -1736,22 +1799,45 @@ export class MongoChatRepository
       maxLimit: MAX_EXPIRED_CHAT_CLEANUP_LIMIT
     });
 
+    const filter = applyKeysetCursor({
+      filter: {
+        teamId: teamOid,
+        updateTime: { $lt: parsedBefore },
+        // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
+        $expr: {
+          $and: [
+            { $eq: [{ $type: '$_id' }, 'objectId'] },
+            { $in: [{ $type: '$sourceType' }, ['missing', 'string']] },
+            { $eq: [{ $type: '$appId' }, 'objectId'] },
+            { $eq: [{ $type: '$chatId' }, 'string'] },
+            { $eq: [{ $type: '$updateTime' }, 'date'] }
+          ]
+        },
+        // 在 limit 前排除没有可删除来源的会话，否则会反复扫描同一批，甚至误删同 ID 的 App 子表。
+        $or: [
+          { sourceType: { $exists: false } },
+          { sourceType: { $in: Object.values(ChatSourceTypeEnum) } }
+        ]
+      },
+      cursor: after
+        ? { id: after._id, sortField: 'updateTime', sortValue: after.updateTime }
+        : undefined,
+      direction: 'desc'
+    });
+
     const docs = await this.model
       .find(
+        filter,
         {
-          teamId: teamOid,
-          updateTime: { $lt: parsedBefore }
-        },
-        {
-          _id: 0,
+          _id: 1,
+          updateTime: 1,
           appId: 1,
           sourceType: 1,
-          chatId: 1,
-          tmbId: 1,
-          outLinkUid: 1
+          chatId: 1
         },
         readOpts
       )
+      .sort({ updateTime: -1, _id: -1 })
       .limit(safeLimit)
       .lean();
 

@@ -185,12 +185,18 @@ describe('createAgentLoopCoreEventStream', () => {
     expect(workflowStreamResponse.mock.calls[0][0].data.tool.response).toBe(response);
   });
 
-  it('marks streamed toolCall events as displayOnly inside tool-call subflows', async () => {
+  it('does not infer displayOnly from ALS isToolCall and forwards subAgentRef on toolResponse', async () => {
     const workflowStreamResponse = vi.fn();
     const stream = createAgentLoopCoreEventStream({
       workflowStreamResponse,
-      getToolInfo: () => ({ name: 'Sandbox', avatar: '' })
+      getToolInfo: () => ({ name: 'SubAgent', avatar: '' })
     });
+
+    const subAgentRef = {
+      subSessionId: '68ad85a7463006c963799a05',
+      runSeq: 1,
+      status: 'completed' as const
+    };
 
     await runWithTestWorkflowContext(
       {
@@ -199,13 +205,32 @@ describe('createAgentLoopCoreEventStream', () => {
         fileContext: await createTestWorkflowFileContext(),
         runtimeControl: createTestRuntimeControl({ isToolCall: true })
       },
-      () => stream.streamToolCall(createCall())
+      () => {
+        stream.streamToolCall(createCall());
+        stream.streamToolResponse({
+          toolCallId: 'call_search',
+          response: 'sub result',
+          subAgentRef
+        });
+      }
     );
 
     expect(workflowStreamResponse).toHaveBeenCalledWith(
       expect.objectContaining({
         event: SseResponseEventEnum.toolCall,
-        data: expect.objectContaining({ displayOnly: true })
+        data: expect.not.objectContaining({ displayOnly: true })
+      })
+    );
+    expect(workflowStreamResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: SseResponseEventEnum.toolResponse,
+        data: expect.objectContaining({
+          tool: expect.objectContaining({
+            id: 'call_search',
+            response: 'sub result',
+            subAgentRef
+          })
+        })
       })
     );
   });

@@ -4,7 +4,6 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
-import type { ClientSession } from '../../common/mongo';
 import {
   requirePermissionSession,
   resourcePermissionService,
@@ -131,7 +130,6 @@ export async function resumeInheritPermission(
     resource: SyncChildrenPermissionResourceType;
     folderTypeList?: string[];
     resourceType: PerResourceTypeEnum;
-    session?: ClientSession;
     tx?: DbSession;
   } & WritableResourceTreePermissionSource
 ) {

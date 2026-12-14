@@ -1,3 +1,6 @@
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import {
   AppResourcesSchema,
   type AppResourcesType,
@@ -32,7 +35,6 @@ import {
 } from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
-import type { ClientSession } from '../../../common/mongo';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getSystemModelHandle, getTeamModelHandle } from '../../ai/model/catalog/service';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
@@ -43,7 +45,6 @@ import {
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
-import { MongoApp } from '../schema';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import {
@@ -829,14 +830,14 @@ const resolveBaselineFromDraft = async ({
   appId,
   draft,
   teamId,
-  session,
+  tx,
   isRoot = false,
   modelHandle
 }: {
   appId: string;
   draft: AppDraftResourceSource | null;
   teamId?: string;
-  session?: ClientSession;
+  tx?: DbSession;
   isRoot?: boolean;
   modelHandle?: ModelHandle;
 }): Promise<AppResourcesType> => {
@@ -865,13 +866,14 @@ const resolveBaselineFromDraft = async ({
       : storedResources;
   if (resources.length === 0) return [];
 
-  const app = await MongoApp.findById(appId, 'tmbId')
-    .session(session ?? null)
-    .lean();
-  if (!app?.tmbId) return [];
+  const tmbId = await injectRepo(AppRepoToken).findTmbIdById({
+    id: appId,
+    tx
+  });
+  if (!tmbId) return [];
   return filterAuthorizedAppResources({
     resources,
-    tmbId: String(app.tmbId),
+    tmbId,
     teamId,
     isRoot,
     modelHandle
@@ -885,14 +887,14 @@ const resolveBaselineFromDraft = async ({
 export const getAppDraftResourceBaseline = async ({
   appId,
   teamId,
-  session,
+  tx,
   draftVersion,
   isRoot = false,
   modelHandle
 }: {
   appId: string;
   teamId?: string;
-  session?: ClientSession;
+  tx?: DbSession;
   /** 同一事务内已读取的目标应用草稿；null 表示确认无草稿。 */
   draftVersion?: AppDraftResourceSource | null;
   isRoot?: boolean;
@@ -902,12 +904,12 @@ export const getAppDraftResourceBaseline = async ({
     throw new Error('Draft version belongs to another app');
   }
   const draft: AppDraftResourceSource | null =
-    draftVersion === undefined ? await getAppDraftVersion(appId, session) : draftVersion;
+    draftVersion === undefined ? await getAppDraftVersion(appId, tx) : draftVersion;
   return resolveBaselineFromDraft({
     appId,
     draft,
     teamId,
-    session,
+    tx,
     isRoot,
     modelHandle
   });
@@ -927,7 +929,7 @@ export const resolveAppResourcesByPermission = async ({
   isRoot = false,
   blockOnUnauthorized,
   modelHandle,
-  session,
+  tx,
   draftVersion
 }: {
   appId: string;
@@ -940,19 +942,19 @@ export const resolveAppResourcesByPermission = async ({
   blockOnUnauthorized: boolean;
   /** 调用方已读取的团队模型目录；不传时按需读取。 */
   modelHandle?: ModelHandle;
-  session?: ClientSession;
+  tx?: DbSession;
   draftVersion?: AppDraftResourceSource | null;
 }) => {
   if (draftVersion && String(draftVersion.appId).toLowerCase() !== appId.toLowerCase()) {
     throw new Error('Draft version belongs to another app');
   }
   const resolvedDraft: AppDraftResourceSource | null =
-    draftVersion === undefined ? await getAppDraftVersion(appId, session) : draftVersion;
+    draftVersion === undefined ? await getAppDraftVersion(appId, tx) : draftVersion;
   const baseline = await resolveBaselineFromDraft({
     appId,
     draft: resolvedDraft,
     teamId,
-    session,
+    tx,
     isRoot,
     modelHandle
   });
@@ -978,7 +980,7 @@ export const resolveAppResourcesByPermission = async ({
         resources: kept,
         teamId: teamId ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true })).teamId,
         modelHandle,
-        session
+        tx
       })
     : [];
   if (blockOnUnauthorized && outOfTeam[0]) throw outOfTeam[0].error;

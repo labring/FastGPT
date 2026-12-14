@@ -41,12 +41,7 @@ import {
   type FileClassificationContext,
   type FileClassificationMediaType
 } from '../../../common/file/classification';
-import {
-  ACTIVE_PLAN_END_TAG,
-  ACTIVE_PLAN_START_TAG,
-  CONTEXT_CHECKPOINT_END_TAG,
-  CONTEXT_CHECKPOINT_START_TAG
-} from './compress/constants';
+import { hasContextCheckpointTags } from './compress/constants';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -152,29 +147,11 @@ const isSystemLikeMessage = (message: ChatCompletionMessageParam) =>
  * 判断消息是否是上下文压缩检查点。
  * 检查点代表已压缩的历史前缀，需要跟系统提示一起保留。
  */
-const isContextCheckpointMessage = (message: ChatCompletionMessageParam) => {
-  if (
-    message.role !== ChatCompletionRequestMessageRoleEnum.User ||
-    message.hideInUI !== true ||
-    typeof message.content !== 'string'
-  ) {
-    return false;
-  }
-
-  const content = message.content.trim();
-  const startsWithCheckpoint = content.startsWith(CONTEXT_CHECKPOINT_START_TAG);
-  const startsWithActivePlan = content.startsWith(ACTIVE_PLAN_START_TAG);
-  const activePlanEndIndex = content.indexOf(ACTIVE_PLAN_END_TAG);
-  const checkpointStartIndex = content.indexOf(CONTEXT_CHECKPOINT_START_TAG);
-
-  return (
-    content.endsWith(CONTEXT_CHECKPOINT_END_TAG) &&
-    (startsWithCheckpoint ||
-      (startsWithActivePlan &&
-        activePlanEndIndex > ACTIVE_PLAN_START_TAG.length &&
-        checkpointStartIndex > activePlanEndIndex))
-  );
-};
+export const isContextCheckpointMessage = (message: ChatCompletionMessageParam) =>
+  message.role === ChatCompletionRequestMessageRoleEnum.User &&
+  message.hideInUI === true &&
+  typeof message.content === 'string' &&
+  hasContextCheckpointTags(message.content);
 
 /**
  * 按最大上下文长度裁剪消息。
@@ -240,6 +217,12 @@ export const filterGPTMessageByMaxContext = async ({
     } else {
       tmpChats.unshift(lastMessage);
     }
+  }
+
+  // checkpoint 后若保留的尾部以 assistant(tool_calls) 开头，残余 tmpChats 必须作为前导组保留，避免静默丢失。
+  if (tmpChats.length > 0) {
+    messageGroups.unshift(tmpChats);
+    tmpChats = [];
   }
 
   const reversedMessageGroups = [...messageGroups].reverse();

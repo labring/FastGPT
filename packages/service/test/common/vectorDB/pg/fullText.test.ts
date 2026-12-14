@@ -1,3 +1,6 @@
+import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
+import { getModelTestDefaults } from '@test/modelCache';
+import { EventEmitter } from 'node:events';
 import { SQL_FULL_TEXT_ANALYZER_VERSION } from '@fastgpt/global/core/dataset/fullText/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -37,10 +40,11 @@ const client = vi.hoisted(() => ({
   connect: vi.fn(),
   end: vi.fn(),
   on: vi.fn(),
+  off: vi.fn(),
   release: vi.fn()
 }));
 vi.mock('pg', async (importOriginal) => {
-  const original = await importOriginal<typeof import('pg')>();
+  const original = await importOriginal<{ default: typeof import('pg') }>();
   class MockClient {
     query = client.query;
     connect = client.connect;
@@ -623,8 +627,84 @@ describe('PG full-text contracts', () => {
     }
   );
 
+  it('reports PG text validation errors before registering a vector write', async () => {
+    const beforeInsert = vi.fn(async () => {});
+    const model = getModelTestDefaults().embedding;
+    if (!model) throw new Error('Expected an embedding model');
+    const inputs = ['bad\0text'];
+    await expect(
+      insertDatasetDataVector({
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        inputs,
+        texts: inputs,
+        model,
+        beforeInsert
+      })
+    ).rejects.toMatchObject({ name: 'SqlFullTextDataError' });
+    expect(beforeInsert).not.toHaveBeenCalled();
+    expect(client.query).not.toHaveBeenCalled();
+  });
+
+  it('handles a disconnect during registration and releases the broken connection', async () => {
+    const events = new EventEmitter();
+    client.on.mockImplementationOnce(events.on.bind(events));
+    client.off.mockImplementationOnce(events.off.bind(events));
+    const disconnected = new Error('connection lost');
+    const props = { teamId: 't', datasetId: 'd', collectionId: 'c', vectors: [[1]], texts: [''] };
+    await expect(
+      new PgVectorCtrl().insert(props, async () => {
+        events.emit('error', disconnected);
+      })
+    ).rejects.toBe(disconnected);
+    expect(events.listenerCount('error')).toBe(0);
+    expect(client.query).not.toHaveBeenCalled();
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('discards a timed out connection before the next checkout', async () => {
+    const ctrl = new PgVectorCtrl();
+    const props = { teamId: 't', datasetId: 'd', collectionId: 'c', vectors: [[1]], texts: [''] };
+    client.query
+      .mockRejectedValueOnce(new Error('Query read timeout'))
+      .mockResolvedValueOnce(queryResult([{ id: '1' }]));
+    await expect(ctrl.insert(props)).rejects.toThrow('Query read timeout');
+    expect(client.release).toHaveBeenCalledExactlyOnceWith(true);
+    await expect(ctrl.insert(props)).resolves.toEqual({ insertIds: ['1'] });
+    expect(client.release).toHaveBeenLastCalledWith(false);
+  });
+
+  it('never starts inserting if BEGIN or registration fails', async () => {
+    const ctrl = new PgVectorCtrl();
+    const props = {
+      teamId: 't',
+      datasetId: 'd',
+      collectionId: 'c',
+      vectors: Array.from({ length: 501 }, () => [1, 0]),
+      texts: Array.from({ length: 501 }, () => '')
+    };
+    const beforeInsert = vi.fn(async () => {
+      throw new Error('registration failed');
+    });
+    client.query.mockRejectedValueOnce(new Error('begin failed'));
+    await expect(ctrl.insert(props, beforeInsert)).rejects.toThrow('begin failed');
+    expect(beforeInsert).not.toHaveBeenCalled();
+    client.query
+      .mockResolvedValueOnce(queryResult([]))
+      .mockRejectedValueOnce(new Error('rollback failed'));
+    await expect(ctrl.insert(props, beforeInsert)).rejects.toThrow('registration failed');
+    expect(beforeInsert).toHaveBeenCalledOnce();
+    expect(client.query).not.toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO'),
+      expect.anything()
+    );
+    expect(client.query).toHaveBeenLastCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalledTimes(2);
+  });
+
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '1' }, { id: '2' }]));
+    client.query.mockResolvedValueOnce(queryResult([{ id: '1' }, { id: '2' }]));
     const props = {
       teamId: 't',
       datasetId: 'd',
@@ -635,8 +715,11 @@ describe('PG full-text contracts', () => {
       ],
       texts: [rawText, '']
     };
-    expect(await new PgVectorCtrl().insert(props)).toEqual({ insertIds: ['1', '2'] });
-    const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
+    const beforeInsert = vi.fn(async () => {});
+    expect(await new PgVectorCtrl().insert(props, beforeInsert)).toEqual({ insertIds: ['1', '2'] });
+    expect(beforeInsert).toHaveBeenCalledOnce();
+    expect(beforeInsert).toHaveBeenCalledBefore(client.query);
+    const [sql, values] = client.query.mock.calls[0];
     expect(sql).toContain('(vector,team_id,dataset_id,collection_id,fulltext_tsv,fulltext_len)');
     expect(sql).toContain("to_tsvector('simple',$5)");
     expect(values).toEqual(['[1,0]', 't', 'd', 'c', rawTokens, 3, '[0,1]', 't', 'd', 'c', '', 0]);
@@ -655,13 +738,19 @@ describe('PG full-text contracts', () => {
       }
       return { rows: [] };
     });
-    const batchResult = await new PgVectorCtrl().insert({
-      teamId: 't',
-      datasetId: 'd',
-      collectionId: 'c',
-      vectors: Array.from({ length: 502 }, () => [1, 0]),
-      texts: Array.from({ length: 502 }, () => '')
-    });
+    beforeInsert.mockClear();
+    client.release.mockClear();
+    const batchResult = await new PgVectorCtrl().insert(
+      {
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        vectors: Array.from({ length: 502 }, () => [1, 0]),
+        texts: Array.from({ length: 502 }, () => '')
+      },
+      beforeInsert
+    );
+    expect(beforeInsert).toHaveBeenCalledOnce();
     expect(batchResult.insertIds).toHaveLength(502);
     expect(batchResult.insertIds[0]).toBe('1');
     expect(batchResult.insertIds[501]).toBe('502');

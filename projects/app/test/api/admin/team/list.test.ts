@@ -13,7 +13,7 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { Call } from '@test/utils/request';
 
 describe('GET /api/admin/team/list', () => {
@@ -36,25 +36,33 @@ describe('GET /api/admin/team/list', () => {
       ]
     });
 
-    rootTeam = await MongoTeam.create({
-      name: 'Root Base Team',
-      ownerId: rootUser._id,
-      createTime: new Date('2025-01-01T00:00:00Z')
+    rootTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Root Base Team',
+        ownerId: rootUser._id,
+        createTime: new Date('2025-01-01T00:00:00Z')
+      }
     });
-    alphaTeam = await MongoTeam.create({
-      name: 'Alpha [Prod] Team',
-      ownerId: normalUser._id,
-      createTime: new Date('2026-01-01T00:00:00Z')
+    alphaTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Alpha [Prod] Team',
+        ownerId: normalUser._id,
+        createTime: new Date('2026-01-01T00:00:00Z')
+      }
     });
-    betaTeam = await MongoTeam.create({
-      name: 'Beta Staging Team',
-      ownerId: normalUser._id,
-      createTime: new Date('2026-06-01T00:00:00Z')
+    betaTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Beta Staging Team',
+        ownerId: normalUser._id,
+        createTime: new Date('2026-06-01T00:00:00Z')
+      }
     });
-    await MongoTeam.create({
-      name: 'Deleted Legacy Team',
-      ownerId: normalUser._id,
-      deleteTime: new Date()
+    await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Deleted Legacy Team',
+        ownerId: normalUser._id,
+        deleteTime: new Date()
+      }
     });
 
     normalTmb = await injectRepo(TeamMemberRepoToken).create({
@@ -161,10 +169,12 @@ describe('GET /api/admin/team/list', () => {
     ]);
 
     // 最近切过的非自有团队应排在未切过的团队之前（即使后者 createTime 更晚），且不影响分页边界
-    const gammaTeam = await MongoTeam.create({
-      name: 'Gamma New Team',
-      ownerId: normalUser._id,
-      createTime: new Date('2026-08-01T00:00:00Z')
+    const gammaTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'Gamma New Team',
+        ownerId: normalUser._id,
+        createTime: new Date('2026-08-01T00:00:00Z')
+      }
     });
     await injectRepo(TeamMemberRepoToken).createMany({
       items: [
@@ -213,12 +223,16 @@ describe('GET /api/admin/team/list', () => {
   });
 
   it('paginates visited and unvisited segments in DB without loading full visited history into Node.js', async () => {
-    const visitedTeams = await MongoTeam.create(
-      Array.from({ length: 15 }, (_, index) => ({
-        name: `Visited Team ${String(index).padStart(2, '0')}`,
-        ownerId: normalUser._id,
-        createTime: new Date(`2026-01-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
-      }))
+    const visitedTeams = await Promise.all(
+      Array.from({ length: 15 }, (_, index) =>
+        injectRepo(TeamRepoToken).create({
+          data: {
+            name: `Visited Team ${String(index).padStart(2, '0')}`,
+            ownerId: normalUser._id,
+            createTime: new Date(`2026-01-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
+          }
+        })
+      )
     );
     await injectRepo(TeamMemberRepoToken).createMany({
       items: visitedTeams.map((team, index) => ({
@@ -291,17 +305,23 @@ describe('GET /api/admin/team/list', () => {
   it('paginates across >200 switched teams without skipping record 201 at pageSize=201', async () => {
     const totalSwitched = 205;
     const baseTimeMs = Date.parse('2026-01-01T00:00:00.000Z');
-    const switchedTeams = await MongoTeam.create(
-      Array.from({ length: totalSwitched }, (_, index) => ({
-        name: `BulkSwitched ${String(index).padStart(3, '0')}`,
-        ownerId: normalUser._id,
-        createTime: new Date(baseTimeMs + index * 1000)
-      }))
+    const switchedTeams = await Promise.all(
+      Array.from({ length: totalSwitched }, (_, index) =>
+        injectRepo(TeamRepoToken).create({
+          data: {
+            name: `BulkSwitched ${String(index).padStart(3, '0')}`,
+            ownerId: normalUser._id,
+            createTime: new Date(baseTimeMs + index * 1000)
+          }
+        })
+      )
     );
-    const unvisitedTeam = await MongoTeam.create({
-      name: 'BulkSwitched Unvisited',
-      ownerId: normalUser._id,
-      createTime: new Date(baseTimeMs - 1000)
+    const unvisitedTeam = await injectRepo(TeamRepoToken).create({
+      data: {
+        name: 'BulkSwitched Unvisited',
+        ownerId: normalUser._id,
+        createTime: new Date(baseTimeMs - 1000)
+      }
     });
 
     await injectRepo(TeamMemberRepoToken).createMany({

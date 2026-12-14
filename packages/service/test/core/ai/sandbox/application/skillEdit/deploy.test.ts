@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentSkillsVersionDTO,
   AgentSkillsVersionRepository
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -16,9 +18,7 @@ const sandboxRepoOverrides = vi.hoisted(
 
 const mocks = vi.hoisted(() => ({
   getRunningSkillEditSandbox: vi.fn(),
-  mongoSessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) =>
-    fn({ id: 'mock-session' })
-  ),
+  runInTransaction: vi.fn(),
   packageAndUploadSkillTarZstInSandbox: vi.fn(),
   removeSkillPackageTTL: vi.fn(),
   updateRunningBySandboxId: vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
@@ -30,11 +30,11 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
 }));
 
-vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/service/common/mongo/sessionRun')>();
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
   return {
     ...actual,
-    mongoSessionRun: mocks.mongoSessionRun
+    runInTransaction: mocks.runInTransaction
   };
 });
 
@@ -106,10 +106,19 @@ const createMockVersionResult = (
 
 describe('saveDeploySkillFromSandbox', () => {
   let createVersionMock: ReturnType<typeof vi.fn<AgentSkillsVersionRepository['create']>>;
+  let managedTx: ReturnType<typeof createManagedDbSession> | undefined;
+  let activeTx: DbSession;
 
   beforeEach(() => {
     resetDalRepoOverrides(versionRepoOverrides);
     vi.clearAllMocks();
+
+    managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    activeTx = managedTx.session;
 
     createVersionMock = vi
       .fn<AgentSkillsVersionRepository['create']>()
@@ -138,6 +147,9 @@ describe('saveDeploySkillFromSandbox', () => {
       ]
     });
     resetDalRepoOverrides(sandboxRepoOverrides);
+    mocks.runInTransaction.mockImplementation(async (fn: (tx: DbSession) => Promise<unknown>) =>
+      fn(activeTx)
+    );
     sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateRunningBySandboxId;
     mocks.updateCurrentVersion.mockResolvedValue(true);
     mocks.removeSkillPackageTTL.mockResolvedValue(undefined);
@@ -151,6 +163,11 @@ describe('saveDeploySkillFromSandbox', () => {
       status: 'running',
       lastActiveAt: new Date('2026-01-01T00:00:00.000Z')
     });
+  });
+
+  afterEach(() => {
+    managedTx?.dispose('aborted');
+    managedTx = undefined;
   });
 
   it('keeps the uploaded package TTL when the skill was deleted before version linking', async () => {
@@ -206,7 +223,7 @@ describe('saveDeploySkillFromSandbox', () => {
         }
       ],
       updateTime: expect.any(Date),
-      session: { id: 'mock-session' }
+      tx: activeTx
     });
     expect(createVersionMock).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -223,10 +240,7 @@ describe('saveDeploySkillFromSandbox', () => {
         ],
         createdAt: expect.any(Date)
       }),
-      tx: expect.objectContaining({
-        dialect: 'mongo',
-        datasource: 'main'
-      })
+      tx: activeTx
     });
   });
 

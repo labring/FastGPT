@@ -43,8 +43,8 @@ export type TimerLockRepository = {
   /**
    * 原子尝试获取定时锁（过期判定与新期限完全基于数据库服务端时钟）：
    * - 锁不存在时插入新记录、生成或写入 `ownerToken` 并返回 DTO；
-   * - 锁存在且已过期（`expiredTime <= dbNow`）时原子覆盖 `expiredTime` 与 `ownerToken`（保留原 `_id`）并返回 DTO；
-   * - 锁存在且未过期（`expiredTime > dbNow`）时保持原记录不变并返回 `null`。
+   * - 带令牌的锁已过期（`expiredTime <= dbNow`）时原子覆盖 `expiredTime` 与 `ownerToken`（保留原 `_id`）并返回 DTO；
+   * - 旧版无令牌锁等待原持有者释放或 TTL 回收，其他锁未过期（`expiredTime > dbNow`）时保持原记录不变并返回 `null`。
    */
   tryAcquire: (params: {
     data: AcquireTimerLockWriteInput;

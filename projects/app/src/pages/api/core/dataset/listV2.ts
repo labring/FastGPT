@@ -16,7 +16,7 @@ import {
 import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { Types } from '@fastgpt/service/common/mongo';
+import { getEntityIdTimestamp } from '@fastgpt/global/common/string/entityId';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
@@ -302,7 +302,7 @@ async function handler(
       })(),
       inheritPermission: dataset.inheritPermission,
       tmbId: dataset.tmbId,
-      createTime: dataset.createTime ?? new Types.ObjectId(String(dataset._id)).getTimestamp(),
+      createTime: dataset.createTime ?? getEntityIdTimestamp(String(dataset._id)),
       updateTime: dataset.updateTime,
       permission: Per,
       private: privateDataset,

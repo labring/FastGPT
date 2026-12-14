@@ -1,20 +1,42 @@
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AccountCancellationCache,
-  LeaseCache,
-  RedisLeaseUnavailableError
-} from '@fastgpt/dal/redis/caches';
-
-import {
-  assertAccountCancellationMethod,
-  clearAccountCancellationCache,
-  getAccountCancellationCacheTargets,
-  syncAccountCancellationCache,
-  withAccountCancellationTeamLock,
-  withAccountCancellationUserLock
-} from '@fastgpt/service/support/user/account/cancellation/service';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { accountExternalVerificationMethods } from '@fastgpt/global/support/user/account/verification/constants';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+
+const { teamRepoOverrides } = vi.hoisted(
+  (): { teamRepoOverrides: Partial<Pick<TeamRepository, 'listIdsByOwner'>> } => ({
+    teamRepoOverrides: {}
+  })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
+  });
+});
+
+vi.resetModules();
+
+const [
+  { AccountCancellationCache, LeaseCache, RedisLeaseUnavailableError },
+  {
+    assertAccountCancellationMethod,
+    clearAccountCancellationCache,
+    getAccountCancellationCacheTargets,
+    syncAccountCancellationCache,
+    withAccountCancellationTeamLock,
+    withAccountCancellationUserLock
+  }
+] = await Promise.all([
+  import('@fastgpt/dal/redis/caches'),
+  import('@fastgpt/service/support/user/account/cancellation/service')
+]);
 
 describe('assertAccountCancellationMethod', () => {
   it.each(accountExternalVerificationMethods)('accepts %s', (method) => {
@@ -79,13 +101,12 @@ describe('account cancellation leases', () => {
 
 describe('account cancellation cache synchronization', () => {
   beforeEach(() => {
+    resetDalRepoOverrides(teamRepoOverrides);
     vi.restoreAllMocks();
   });
 
   it('collects team/user targets and updates team and user keys', async () => {
-    vi.spyOn(MongoTeam, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'team-1' }])
-    } as any);
+    teamRepoOverrides.listIdsByOwner = vi.fn().mockResolvedValue(['team-1']);
     const set = vi.spyOn(AccountCancellationCache.prototype, 'set').mockResolvedValue(undefined);
 
     await expect(getAccountCancellationCacheTargets('user-1')).resolves.toEqual({

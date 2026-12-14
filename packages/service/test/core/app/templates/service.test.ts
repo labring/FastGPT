@@ -421,7 +421,7 @@ describe('appTemplateData avatar lifecycle', () => {
       );
       if (refreshArgs) {
         expect(mocks.refreshAvatar).toHaveBeenCalledTimes(1);
-        expect(mocks.refreshAvatar).toHaveBeenCalledWith(...refreshArgs, session);
+        expect(mocks.refreshAvatar).toHaveBeenCalledWith(...refreshArgs, tx);
       } else {
         expect(mocks.refreshAvatar).not.toHaveBeenCalled();
       }
@@ -448,7 +448,7 @@ describe('appTemplateData avatar lifecycle', () => {
         expect(mocks.deleteByTemplateId).toHaveBeenCalledWith({ templateId, tx });
         if (scheduled) {
           expect(mocks.deleteAvatar).toHaveBeenCalledTimes(1);
-          expect(mocks.deleteAvatar).toHaveBeenCalledWith(oldAvatar, session);
+          expect(mocks.deleteAvatar).toHaveBeenCalledWith(oldAvatar, tx);
         } else {
           expect(mocks.deleteAvatar).not.toHaveBeenCalled();
         }

@@ -1,9 +1,8 @@
 import type { FilterQuery, PipelineStage, ProjectionType, Types } from 'mongoose';
 import z from 'zod';
-import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { AdminFbkSchema, type AdminFbkType } from '@fastgpt/global/core/chat/type';
 import {
   WorkflowBuilderVersionSchema,
@@ -11,6 +10,7 @@ import {
 } from '@fastgpt/global/core/workflow/builder/type';
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildChatSourceTypeFilter } from '../../../mongo/chatSource';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -34,7 +34,6 @@ import {
   ChatItemRefReadSchema,
   ChatItemRoleSchema,
   ChatItemSelectableFieldSchema,
-  ChatItemSourceTypeSchema,
   ChatItemTimeReadSchema,
   ChatItemUserFeedbackReadSchema,
   ChatItemValueReadSchema,
@@ -74,6 +73,24 @@ import { chatItemMongoCollection, type ChatItemMongoDoc } from './schema';
 const DEFAULT_CITED_COLLECTION_WINDOW_LIMIT = 50;
 
 const NonNegativeIntSchema = z.number().int().nonnegative();
+const VALID_CHAT_ITEM_ROLES = Object.values(ChatRoleEnum);
+
+/**
+ * 历史消息可读性过滤条件（与 `ChatItemProjectedReadSchema` 对 `obj` / `value` 的读契约及完整消息外壳校验 1:1 对齐）：
+ * - `obj` 须为标量合法角色字符串（`Human` / `AI` / `System`）；
+ * - `value` 须为数组。
+ * 统一用于 `listByChat`、`countByChat` 与 `existsInIdDirection`，确保分页 `offset`、`limit`、`total` 与 `hasMore*`
+ * 基于同一可读消息集合计算，避免偏移分页跨页重复、游标探针被坏行截断及 `total` 虚高。
+ */
+const READABLE_CHAT_ITEM_EXPR = {
+  $expr: {
+    $and: [
+      { $eq: [{ $type: '$obj' }, 'string'] },
+      { $in: ['$obj', { $literal: VALID_CHAT_ITEM_ROLES }] },
+      { $eq: [{ $type: '$value' }, 'array'] }
+    ]
+  }
+} as const;
 
 /** 安全合并已有过滤条件（可能含 `app` 来源 `$or`）与新增 `$or` 分支，保留顶层索引前缀字段。 */
 const mergeFilterWithOr = (
@@ -156,38 +173,13 @@ export class MongoChatItemRepository
     });
   }
 
-  /**
-   * 构造 source-aware 过滤条件并与基线 `buildChatSourceQuery` 保持 1:1 语义：
-   * - `app` 来源匹配 `'app'` 与缺失 `sourceType` 的历史记录（不匹配显式 `null`），
-   *   顶层保留 `appId` 以优先命中 `{ appId: 1, chatId: 1, ... }` 复合索引；
-   * - 非 `app` 来源精确匹配 `sourceType`，命中 `{ sourceType: 1, appId: 1, chatId: 1, ... }` 复合索引。
-   */
   private buildSourceFilter({
     sourceType,
     sourceId
   }: ChatItemSourceScope): FilterQuery<ChatItemMongoDoc> | null {
-    const validSourceType = ChatItemSourceTypeSchema.parse(sourceType);
-    const sourceOid = this.tryOid(sourceId);
-    if (sourceOid === null) {
-      return null;
-    }
-
-    if (validSourceType === ChatSourceTypeEnum.app) {
-      return {
-        appId: sourceOid,
-        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }]
-      };
-    }
-
-    if (requiresExplicitChatSourceType(validSourceType)) {
-      return {
-        sourceType: validSourceType,
-        appId: sourceOid
-      };
-    }
-
-    const exhaustiveCheck: never = validSourceType;
-    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+    const filter = buildChatSourceTypeFilter(sourceType);
+    const appId = this.tryOid(sourceId);
+    return appId === null ? null : { appId, ...filter };
   }
 
   private buildChatScopeFilter({
@@ -383,40 +375,29 @@ export class MongoChatItemRepository
     sourceType,
     sourceId,
     chatIds,
-    timeoutMs,
     tx
   }: ChatItemSourceScope & {
     chatIds?: readonly string[];
-    timeoutMs?: number;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
-      throw new RangeError(`deleteBySource timeoutMs must be a positive integer, got ${timeoutMs}`);
-    }
-
     const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
     if (sourceFilter === null) {
       return 0;
     }
 
-    // 活跃事务已由外层 CSOT timeoutMS 约束，仅在非事务大批量清理路径透传单命令 maxTimeMS。
-    const deleteOpts =
-      timeoutMs !== undefined && !this.isInActiveTransaction(txOpts)
-        ? { ...txOpts, maxTimeMS: timeoutMs }
-        : txOpts;
-
     if (chatIds === undefined) {
-      return this.deleteManyCount(sourceFilter, deleteOpts);
+      return this.deleteManyCount(sourceFilter, txOpts);
     }
 
     return this.deleteManyByInChunks({
-      values: dedupeNonEmptyStrings(chatIds),
+      // 与主表一致，空数组不删除，历史空串是必须精确匹配的会话键。
+      values: Array.from(new Set(chatIds)),
       chunkSize: CHAT_ITEM_CHUNK_SIZE,
       buildFilter: (chatIdFilter) => ({
         ...sourceFilter,
         chatId: chatIdFilter
       }),
-      txOpts: deleteOpts
+      txOpts
     });
   }
 
@@ -824,7 +805,13 @@ export class MongoChatItemRepository
       return 0;
     }
 
-    return this.model.countDocuments(scopeFilter, readOpts);
+    return this.model.countDocuments(
+      {
+        ...scopeFilter,
+        ...READABLE_CHAT_ITEM_EXPR
+      },
+      readOpts
+    );
   }
 
   async findByDataId({
@@ -1019,26 +1006,28 @@ export class MongoChatItemRepository
       return [];
     }
 
-    const filter: FilterQuery<ChatItemMongoDoc> =
-      idCondition !== undefined ? { ...scopeFilter, _id: idCondition } : scopeFilter;
-
-    // 保留旧版无界与大窗口语义：仅当显式传入正整数 limit/offset 时下发，不借 clampQueryLimit 截断。
-    const queryOptions: MongoReadOpts & {
-      sort: { _id: 1 | -1 };
-      skip?: number;
-      limit?: number;
-    } = {
-      ...readOpts,
-      sort: { _id: sortDirection === 'asc' ? 1 : -1 }
+    const queryFilter: FilterQuery<ChatItemMongoDoc> = {
+      ...scopeFilter,
+      ...(idCondition !== undefined ? { _id: idCondition } : {}),
+      ...READABLE_CHAT_ITEM_EXPR
     };
-    if (offset !== undefined && Number.isFinite(offset) && offset > 0) {
-      queryOptions.skip = Math.trunc(offset);
-    }
-    if (limit !== undefined && Number.isFinite(limit) && limit > 0) {
-      queryOptions.limit = Math.trunc(limit);
-    }
+    const sort: { _id: 1 | -1 } = { _id: sortDirection === 'asc' ? 1 : -1 };
+    const safeOffset =
+      offset !== undefined && Number.isFinite(offset) && offset > 0
+        ? Math.trunc(offset)
+        : undefined;
+    const targetLimit =
+      limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
 
-    const docs = await this.model.find(filter, projection, queryOptions).lean();
+    const docs = await this.model
+      .find(queryFilter, projection, {
+        ...readOpts,
+        sort,
+        ...(safeOffset !== undefined ? { skip: safeOffset } : {}),
+        ...(targetLimit !== undefined ? { limit: targetLimit } : {})
+      })
+      .lean();
+
     return this.parseList(docs, ChatItemProjectedReadSchema);
   }
 
@@ -1125,6 +1114,7 @@ export class MongoChatItemRepository
       .exists({
         ...scopeFilter,
         ...(validObj !== undefined ? { obj: validObj } : {}),
+        ...READABLE_CHAT_ITEM_EXPR,
         _id: direction === 'before' ? { $lt: anchorOid } : { $gt: anchorOid }
       })
       .setOptions(readOpts);

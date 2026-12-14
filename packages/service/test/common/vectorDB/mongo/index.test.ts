@@ -21,19 +21,26 @@ const createCtrl = () => {
 describe('MongoVectorCtrl CRUD', () => {
   beforeEach(() => vi.restoreAllMocks());
 
-  it('inserts distinct string IDs, counts filters and scans by creation time', async () => {
+  it('inserts distinct string IDs, counts filters and pages by collection', async () => {
     const controller = createCtrl();
     expect(
       await controller.insert({ teamId: 'a', datasetId: 'd', collectionId: 'c', vectors: [] })
     ).toEqual({ insertIds: [] });
-    const before = new Date();
-    const { insertIds } = await controller.insert({
-      teamId: 'a',
-      datasetId: 'd',
-      collectionId: 'c',
-      vectors: [vector, vector],
-      texts: ['one', 'two']
+
+    const beforeInsert = vi.fn(async () => {
+      expect(await model.countDocuments()).toBe(0);
     });
+    const { insertIds } = await controller.insert(
+      {
+        teamId: 'a',
+        datasetId: 'd',
+        collectionId: 'c',
+        vectors: [vector, vector],
+        texts: ['one', 'two']
+      },
+      beforeInsert
+    );
+    expect(beforeInsert).toHaveBeenCalledOnce();
     expect(new Set(insertIds).size).toBe(2);
     expect(insertIds[0]).toMatch(/^[a-f0-9]{24}$/);
     expect(
@@ -41,9 +48,22 @@ describe('MongoVectorCtrl CRUD', () => {
     ).toBe(2);
     expect(await controller.getVectorCount({ teamId: 'other' })).toBe(0);
     expect(await controller.getVectorCount({})).toBe(2);
-    const found = await controller.getVectorDataByTime(before, new Date());
-    expect(found.map(({ id }) => id).sort()).toEqual(insertIds.sort());
-    expect(found.every(({ teamId, datasetId }) => teamId === 'a' && datasetId === 'd')).toBe(true);
+    const scope = { teamId: 'a', datasetId: 'd', collectionId: 'c' };
+    const [first] = await controller.listVectorIds({ ...scope, limit: 1 });
+    expect(await controller.listVectorIds({ ...scope, after: first, limit: 1 })).toEqual([
+      insertIds[1]
+    ]);
+    expect(await controller.listVectorRows({ ids: [first, 'missing'] })).toEqual([
+      { ...scope, id: first }
+    ]);
+    expect(await controller.listVectorRows({ after: first, limit: 1, before: new Date() })).toEqual(
+      [{ ...scope, id: insertIds[1] }]
+    );
+    expect(await controller.listVectorRows({ limit: 10, before: new Date(0) })).toEqual([]);
+    await controller.delete({ ...scope, collectionId: 'another', idList: [first] });
+    expect(await model.countDocuments()).toBe(2);
+    await controller.delete({ ...scope, idList: [first] });
+    expect(await model.countDocuments()).toBe(1);
   });
 
   it('validates the complete insert batch before any writes', async () => {
@@ -99,29 +119,6 @@ describe('MongoVectorCtrl CRUD', () => {
       expect(await model.countDocuments({ _id: '1' })).toBe(mode.startsWith('empty') ? 1 : 0);
     }
   );
-
-  it('refreshes only existing vectors owned by the team without altering content', async () => {
-    const controller = createCtrl();
-    const createTime = new Date('2020-01-01');
-    await model.insertMany(
-      ['a', 'b'].map((teamId, i) => ({
-        _id: String(i),
-        teamId,
-        datasetId: 'd',
-        collectionId: 'c',
-        vector,
-        createTime
-      }))
-    );
-    await controller.refreshCreateTime({ teamId: 'a', idList: [] });
-    await controller.refreshCreateTime({ teamId: 'a', idList: ['0', '1', 'missing'] });
-    expect((await model.findById('0').lean())?.createTime.getTime()).toBeGreaterThan(
-      createTime.getTime()
-    );
-    expect((await model.findById('1').lean())?.createTime).toEqual(createTime);
-    expect((await model.findById('0').lean())?.vector).toEqual(vector);
-    expect(await model.countDocuments()).toBe(2);
-  });
 });
 
 describe('MongoVectorCtrl.embRecall', () => {

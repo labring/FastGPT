@@ -1,9 +1,10 @@
+import { getStandardPlanConfigLevel } from '@fastgpt/global/support/wallet/sub/utils';
 import { Box, Flex, Spinner, Center } from '@chakra-ui/react';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useToggle } from 'ahooks';
 import { useRouter } from 'next/router';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useTranslation } from 'next-i18next';
@@ -31,18 +32,11 @@ const SupportBot = () => {
   const { feConfigs, setNotSufficientModalType, subPlans } = useSystemStore();
   const { teamPlanStatus } = useUserStore();
 
-  const hasTicketAccess = useMemo(() => {
-    const plan = teamPlanStatus?.standard?.currentSubLevel
-      ? subPlans?.standard?.[teamPlanStatus?.standard?.currentSubLevel]
-      : undefined;
-    const ticketResponseTime =
-      teamPlanStatus?.standard?.ticketResponseTime ?? plan?.ticketResponseTime;
-    return !!ticketResponseTime;
-  }, [
-    subPlans?.standard,
-    teamPlanStatus?.standard?.currentSubLevel,
-    teamPlanStatus?.standard?.ticketResponseTime
-  ]);
+  const level = teamPlanStatus?.standard?.currentSubLevel;
+  const plan = level ? subPlans?.standard?.[getStandardPlanConfigLevel(level)] : undefined;
+  const hasTicketAccess = !!(
+    teamPlanStatus?.standard?.ticketResponseTime ?? plan?.ticketResponseTime
+  );
 
   const botIframeUrl = feConfigs?.botIframeUrl;
 

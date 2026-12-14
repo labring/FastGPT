@@ -16,11 +16,6 @@ import {
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
@@ -121,123 +116,125 @@ const retryDocumentTrainingItems = async ({
 }: RetryDocumentTrainingWork) => {
   const { collectionId, teamId, datasetId } = scope;
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
-  return mongoSessionRun(async (session) => {
-    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-    const tx = bridgeClientSessionToDbSession(session);
-    const collection = await datasetCollectionRepo.lockTrainingForRetry({
-      teamId: String(teamId),
-      datasetId: String(datasetId),
-      collectionId: String(collectionId),
-      // 非编辑重试仅处理已恢复为 active 的轮次，避免清空仍暂停集合的业务报错。
-      allowPaused: Boolean(editFields),
-      tx
-    });
-    if (!collection?.training) return false;
-
-    const retryParse =
-      (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
-      collection.training.parse?.status === 'error';
-    if (retryParse) {
-      await datasetCollectionRepo.retryTrainingParse({
+  return runInTransaction(
+    async (tx) => {
+      const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+      const collection = await datasetCollectionRepo.lockTrainingForRetry({
         teamId: String(teamId),
         datasetId: String(datasetId),
         collectionId: String(collectionId),
+        // 非编辑重试仅处理已恢复为 active 的轮次，避免清空仍暂停集合的业务报错。
+        allowPaused: Boolean(editFields),
         tx
       });
-    }
+      if (!collection?.training) return false;
 
-    const datasetDataRepo = injectRepo(DatasetDataRepoToken);
-    // 额度暂停时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
-    const editingWhilePaused =
-      !!editFields && isDatasetTrainingPausedStatus(collection.training.status);
-    if (
-      editFields &&
-      (editFields.q !== undefined || editFields.a !== undefined || imageUploadKeys?.length)
-    ) {
-      // 同一 Mongo ClientSession 事务内不并发发起查询，避免触发事务号冲突。
-      const currentData = await datasetDataRepo.findEditableTrainingItem({
-        teamId: String(teamId),
-        datasetId: String(datasetId),
-        collectionId: String(collectionId),
-        taskId: String(taskId!),
-        onlyWithError: !editingWhilePaused,
-        tx
-      });
-      const current =
-        currentData ??
-        (await datasetQaTrainingService.findOneEditable({
+      const retryParse =
+        (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
+        collection.training.parse?.status === 'error';
+      if (retryParse) {
+        await datasetCollectionRepo.retryTrainingParse({
           teamId: String(teamId),
           datasetId: String(datasetId),
           collectionId: String(collectionId),
-          taskId: String(taskId!),
-          includeActive: editingWhilePaused,
-          tx
-        }));
-      if (current) {
-        await persistChunkImageReferences({
-          teamId: String(teamId),
-          datasetId: String(datasetId),
-          collectionId: String(collectionId),
-          data: [{ ...current, ...editFields }],
-          imageUploadKeys,
           tx
         });
       }
-    }
-    const suppliedImageTextCount = editFields?.q
-      ? await datasetDataRepo.advanceImageParseWithEdit({
+
+      const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+      // 额度暂停时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
+      const editingWhilePaused =
+        !!editFields && isDatasetTrainingPausedStatus(collection.training.status);
+      if (
+        editFields &&
+        (editFields.q !== undefined || editFields.a !== undefined || imageUploadKeys?.length)
+      ) {
+        // 同一 Mongo ClientSession 事务内不并发发起查询，避免触发事务号冲突。
+        const currentData = await datasetDataRepo.findEditableTrainingItem({
           teamId: String(teamId),
           datasetId: String(datasetId),
           collectionId: String(collectionId),
           taskId: String(taskId!),
           onlyWithError: !editingWhilePaused,
-          edit: editFields,
-          nextStatus: collection.autoIndexes
-            ? DatasetDataIndexStageEnum.auto
-            : DatasetDataIndexStageEnum.index,
-          tx
-        })
-      : 0;
-    const dataModifiedCount = await (async () => {
-      // 补充图片正文时已保存编辑字段并推进阶段，直接沿用这次写入结果。
-      if (suppliedImageTextCount > 0) return suppliedImageTextCount;
-
-      if (editFields) {
-        return datasetDataRepo.retryEditableDocumentTrainingItems({
-          teamId: String(teamId),
-          datasetId: String(datasetId),
-          collectionId: String(collectionId),
-          taskId: String(taskId!),
-          onlyWithError: !editingWhilePaused,
-          edit: editFields,
           tx
         });
-      }
-
-      return datasetDataRepo.retryFailedTrainingItems({
-        teamId: String(teamId),
-        datasetId: String(datasetId),
-        collectionId: String(collectionId),
-        ...(taskId !== undefined ? { taskId: String(taskId) } : {}),
-        tx
-      });
-    })();
-    const qaMatchedCount = await datasetQaTrainingService.retryMany({
-      teamId: String(teamId),
-      datasetId: String(datasetId),
-      collectionId: String(collectionId),
-      ...(taskId !== undefined && { taskId: String(taskId) }),
-      includeActive: editingWhilePaused,
-      ...(editFields && {
-        edit: {
-          ...(editFields.q !== undefined && { q: editFields.q }),
-          ...(editFields.chunkIndex !== undefined && { chunkIndex: editFields.chunkIndex })
+        const current =
+          currentData ??
+          (await datasetQaTrainingService.findOneEditable({
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            collectionId: String(collectionId),
+            taskId: String(taskId!),
+            includeActive: editingWhilePaused,
+            tx
+          }));
+        if (current) {
+          await persistChunkImageReferences({
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            collectionId: String(collectionId),
+            data: [{ ...current, ...editFields }],
+            imageUploadKeys,
+            tx
+          });
         }
-      }),
-      tx
-    });
-    return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
-  });
+      }
+      const suppliedImageTextCount = editFields?.q
+        ? await datasetDataRepo.advanceImageParseWithEdit({
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            collectionId: String(collectionId),
+            taskId: String(taskId!),
+            onlyWithError: !editingWhilePaused,
+            edit: editFields,
+            nextStatus: collection.autoIndexes
+              ? DatasetDataIndexStageEnum.auto
+              : DatasetDataIndexStageEnum.index,
+            tx
+          })
+        : 0;
+      const dataModifiedCount = await (async () => {
+        // 补充图片正文时已保存编辑字段并推进阶段，直接沿用这次写入结果。
+        if (suppliedImageTextCount > 0) return suppliedImageTextCount;
+
+        if (editFields) {
+          return datasetDataRepo.retryEditableDocumentTrainingItems({
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            collectionId: String(collectionId),
+            taskId: String(taskId!),
+            onlyWithError: !editingWhilePaused,
+            edit: editFields,
+            tx
+          });
+        }
+
+        return datasetDataRepo.retryFailedTrainingItems({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          ...(taskId !== undefined ? { taskId: String(taskId) } : {}),
+          tx
+        });
+      })();
+      const qaMatchedCount = await datasetQaTrainingService.retryMany({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        collectionId: String(collectionId),
+        ...(taskId !== undefined && { taskId: String(taskId) }),
+        includeActive: editingWhilePaused,
+        ...(editFields && {
+          edit: {
+            ...(editFields.q !== undefined && { q: editFields.q }),
+            ...(editFields.chunkIndex !== undefined && { chunkIndex: editFields.chunkIndex })
+          }
+        }),
+        tx
+      });
+      return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
+    },
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 };
 
 export const retryDocumentTrainingWork = async (input: RetryDocumentTrainingWork) => {
@@ -294,7 +291,6 @@ export const cancelDocumentTrainingTask = async (
       dialect: 'mongo'
     });
   }
-  const session = bridgeDbSessionToClientSession(tx);
   const { teamId, datasetId, collectionId } = scope;
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
@@ -347,7 +343,7 @@ export const cancelDocumentTrainingTask = async (
         tx
       });
     } else {
-      await deleteDatasetData({ ...cancelIndex, id: cancelIndex._id }, session);
+      await deleteDatasetData({ ...cancelIndex, id: cancelIndex._id }, tx);
     }
   } else if (!cancelParse) {
     await datasetQaTrainingService.deleteOne({

@@ -11,7 +11,7 @@ import {
   type GetAppFolderPathQueryType,
   type GetAppFolderPathResponseType
 } from '@fastgpt/global/openapi/core/app/folder/api';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { insertAppDoc, insertAppDocs, updateOneAppDoc } from '@test/utils/appFixture';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -20,7 +20,7 @@ describe('GET /api/core/app/folder/path', () => {
   it('returns breadcrumb IDs and names for a navigable folder without granting folder read access', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [rootFolder, childFolder, readableApp, hiddenFolder, readableFolder] =
-      await MongoApp.create([
+      await insertAppDocs([
         { name: 'Root folder', type: AppTypeEnum.folder, teamId: owner.teamId, tmbId: owner.tmbId },
         {
           name: 'Child folder',
@@ -47,8 +47,14 @@ describe('GET /api/core/app/folder/path', () => {
           tmbId: owner.tmbId
         }
       ]);
-    await MongoApp.updateOne({ _id: childFolder._id }, { $set: { parentId: rootFolder._id } });
-    await MongoApp.updateOne({ _id: readableApp._id }, { $set: { parentId: childFolder._id } });
+    await updateOneAppDoc({
+      filter: { _id: childFolder._id },
+      update: { $set: { parentId: rootFolder._id } }
+    });
+    await updateOneAppDoc({
+      filter: { _id: readableApp._id },
+      update: { $set: { parentId: childFolder._id } }
+    });
     await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.app,
@@ -108,13 +114,13 @@ describe('GET /api/core/app/folder/path', () => {
 
   it('returns the containing folder path for a non-folder App source in parent mode', async () => {
     const { owner } = await getFakeUsers(1);
-    const folder = await MongoApp.create({
+    const folder = await insertAppDoc({
       name: 'Apps folder',
       type: AppTypeEnum.folder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Application',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
@@ -135,20 +141,20 @@ describe('GET /api/core/app/folder/path', () => {
 
   it('returns the containing folder path plus the resource itself for a toolset in current mode', async () => {
     const { owner, members } = await getFakeUsers(1);
-    const toolFolder = await MongoApp.create({
+    const toolFolder = await insertAppDoc({
       name: 'Tools folder',
       type: AppTypeEnum.toolFolder,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const nestedToolSet = await MongoApp.create({
+    const nestedToolSet = await insertAppDoc({
       name: 'MCP in folder',
       type: AppTypeEnum.mcpToolSet,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       parentId: toolFolder._id
     });
-    const rootToolSet = await MongoApp.create({
+    const rootToolSet = await insertAppDoc({
       name: 'HTTP at root',
       type: AppTypeEnum.httpToolSet,
       teamId: owner.teamId,

@@ -7,6 +7,7 @@ import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatBoxContext } from '@/components/core/chat/ChatContainer/ChatBox/Provider';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
+import { createSubAgentStreamStore } from '@/components/core/chat/ChatContainer/ChatBox/utils/subAgentStreamStore';
 import { useChatInputForm } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useChatInputForm';
 import { useChatGenerate } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useChatGenerate';
 import { useChatResume } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useChatResume';
@@ -40,6 +41,7 @@ import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryG
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import {
   MODERATION_BLOCKED_ERROR_MESSAGE,
+  MODERATION_BLOCKED_REPLACE_TEXT,
   MODERATION_ERROR_BLOCKED_MESSAGE
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import { ChatAgentConfigFormDataSchema } from '@fastgpt/global/core/ai/auxiliaryGeneration/type';
@@ -326,7 +328,8 @@ describe('useChatGenerate.sendPrompt', () => {
       fileSelectConfig: { canSelectFile: true, canSelectImg: true },
       whisperConfig: { open: true, autoSend: true, autoTTSResponse: false },
       chatInputGuide: { open: false, customUrl: '' },
-      getHistoryResponseData: async () => []
+      getHistoryResponseData: async () => [],
+      subAgentStreamStore
     };
     /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，createElement 的第三参无法满足该类型约束。 */
     return React.createElement(WorkflowRuntimeContext.Provider, {
@@ -337,13 +340,20 @@ describe('useChatGenerate.sendPrompt', () => {
           value: record,
           children: React.createElement(ChatBoxContext.Provider, {
             value: chat,
-            children: React.createElement(Harness, { chatId, pending, tmbId, withComposer, resume })
+            children: React.createElement(Harness, {
+              chatId,
+              pending,
+              tmbId,
+              withComposer,
+              resume
+            })
           })
         })
       })
     });
     /* eslint-enable react/no-children-prop */
   };
+  let subAgentStreamStore = createSubAgentStreamStore();
   const render = async ({
     chatId = 'A',
     required = false,
@@ -400,6 +410,7 @@ describe('useChatGenerate.sendPrompt', () => {
       )
     );
     mocks.startAudio.mockResolvedValue(undefined);
+    subAgentStreamStore = createSubAgentStreamStore();
     root = createRoot(document.getElementById('root')!);
   });
   afterEach(async () => {
@@ -1462,5 +1473,240 @@ describe('useChatGenerate.sendPrompt', () => {
       status: 'finish',
       errorMsg: MODERATION_BLOCKED_ERROR_MESSAGE
     });
+  });
+
+  it('routes sub-agent events exclusively to subAgentStreamStore without triggering onGeneratingMessage, root chatRecords, or scroll', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+
+    const generatingMessage = mocks.start.mock.calls[0][0].generatingMessage;
+    const recordsBefore = records;
+    mocks.scroll.mockClear();
+    mocks.onGeneratingMessage.mockClear();
+
+    await act(async () => {
+      generatingMessage({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_sub_1'],
+          message: {
+            event: SseResponseEventEnum.answer,
+            text: 'child streaming chunk'
+          }
+        }
+      });
+      generatingMessage({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_sub_1'],
+          message: {
+            event: SseResponseEventEnum.toolCall,
+            tool: {
+              id: 'inner_1',
+              toolName: 'Inner Tool',
+              toolAvatar: '',
+              functionName: 'inner_tool',
+              params: '{}'
+            }
+          }
+        }
+      });
+    });
+
+    expect(subAgentStreamStore.getSnapshot('call_sub_1')).toEqual([
+      { id: undefined, text: { content: 'child streaming chunk' } },
+      {
+        id: 'inner_1',
+        tools: [
+          {
+            id: 'inner_1',
+            toolName: 'Inner Tool',
+            toolAvatar: '',
+            functionName: 'inner_tool',
+            params: '{}'
+          }
+        ]
+      }
+    ]);
+    expect(records).toBe(recordsBefore);
+    expect(mocks.scroll).not.toHaveBeenCalled();
+    expect(mocks.onGeneratingMessage).not.toHaveBeenCalled();
+
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  it('forwards sub-agent events during stream resume into subAgentStreamStore without flipping resume output state', async () => {
+    mocks.resume.mockImplementationOnce(
+      async ({ onmessage }: Parameters<typeof streamResumeFetch>[0]) => {
+        onmessage({
+          event: SseResponseEventEnum.subAgentEvent,
+          subAgent: {
+            toolCallPath: ['call_resume_1'],
+            message: { event: SseResponseEventEnum.answer, text: 'resumed sub token' }
+          }
+        });
+        onmessage({
+          event: SseResponseEventEnum.answer,
+          text: 'root resumed answer'
+        });
+        return { responseText: 'root resumed answer' };
+      }
+    );
+
+    await render({ resume: true });
+
+    expect(subAgentStreamStore.getSnapshot('call_resume_1')).toEqual([
+      { id: undefined, text: { content: 'resumed sub token' } }
+    ]);
+    expect(records.at(-1)?.value).toEqual([
+      { id: undefined, text: { content: 'root resumed answer' } }
+    ]);
+    expect(mocks.onGeneratingMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        event: SseResponseEventEnum.answer,
+        text: 'root resumed answer'
+      })
+    );
+  });
+
+  it('retracts queued and flushed live sub-agent traces on unpersisted toolResponse while preserving persisted and paused traces', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+
+    const emit = mocks.start.mock.calls[0][0].generatingMessage;
+    const call = (id: string) => ({
+      event: SseResponseEventEnum.toolCall as const,
+      tool: { id, toolName: id, toolAvatar: '', functionName: id, params: '{}' }
+    });
+    const subAns = (toolCallPath: string[], text: string) => ({
+      event: SseResponseEventEnum.subAgentEvent as const,
+      subAgent: { toolCallPath, message: { event: SseResponseEventEnum.answer as const, text } }
+    });
+
+    await act(async () => {
+      ['call_blocked', 'call_ok', 'call_paused', 'call_parent'].forEach((id) => emit(call(id)));
+      emit({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: { toolCallPath: ['call_blocked'], message: call('child') }
+      });
+      emit(subAns(['call_blocked', 'child'], 'nested secret'));
+      emit(subAns(['call_ok'], 'ok trace'));
+      emit(subAns(['call_paused'], 'paused trace'));
+      emit({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: { toolCallPath: ['call_parent'], message: call('nested_blocked') }
+      });
+      emit(subAns(['call_parent', 'nested_blocked'], 'depth-2 secret'));
+      await vi.advanceTimersByTimeAsync(120);
+    });
+
+    const blockedListener = vi.fn();
+    const unsubBlocked = subAgentStreamStore.subscribe('call_blocked', blockedListener);
+
+    await act(async () => {
+      // Queue an un-flushed chunk right before moderation-blocked toolResponse
+      emit(subAns(['call_blocked'], 'late queued secret'));
+      emit({
+        event: SseResponseEventEnum.toolResponse,
+        tool: { id: 'call_blocked', response: MODERATION_BLOCKED_REPLACE_TEXT }
+      });
+      emit({
+        event: SseResponseEventEnum.toolResponse,
+        tool: {
+          id: 'call_ok',
+          response: 'ok',
+          subAgentRef: { subSessionId: '68ad85a7463006c963799a05', runSeq: 1, status: 'completed' }
+        }
+      });
+      emit({
+        event: SseResponseEventEnum.toolResponse,
+        tool: { id: 'call_paused', response: 'none' }
+      });
+      emit({
+        event: SseResponseEventEnum.subAgentEvent,
+        subAgent: {
+          toolCallPath: ['call_parent'],
+          message: {
+            event: SseResponseEventEnum.toolResponse,
+            tool: { id: 'nested_blocked', response: MODERATION_BLOCKED_REPLACE_TEXT }
+          }
+        }
+      });
+    });
+
+    expect(subAgentStreamStore.getSnapshot('call_blocked')).toEqual([]);
+    expect(subAgentStreamStore.getSnapshot('call_blocked/child')).toEqual([]);
+    expect(blockedListener).toHaveBeenCalledTimes(1);
+    expect(subAgentStreamStore.getSnapshot('call_parent/nested_blocked')).toEqual([]);
+    expect(subAgentStreamStore.getSnapshot('call_parent')).toHaveLength(1);
+    expect(subAgentStreamStore.getSnapshot('call_ok')).toEqual([
+      { id: undefined, text: { content: 'ok trace' } }
+    ]);
+    expect(subAgentStreamStore.getSnapshot('call_paused')).toEqual([
+      { id: undefined, text: { content: 'paused trace' } }
+    ]);
+
+    unsubBlocked();
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  it('retracts stale live sub-agent trace on completedChat resume recovery', async () => {
+    subAgentStreamStore.applyEvents([
+      {
+        toolCallPath: ['call_disc_blocked', 'nested'],
+        message: { event: SseResponseEventEnum.answer, text: 'secret' }
+      },
+      {
+        toolCallPath: ['call_disc_paused'],
+        message: { event: SseResponseEventEnum.answer, text: 'still paused' }
+      }
+    ]);
+    mocks.resume.mockResolvedValueOnce({
+      responseText: '',
+      completedChat: {
+        chatGenerateStatus: ChatGenerateStatusEnum.done,
+        records: {
+          list: [
+            {
+              id: 'resumed-ai',
+              dataId: 'resumed-ai',
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  tools: [
+                    {
+                      id: 'call_disc_blocked',
+                      toolName: 'Sub',
+                      toolAvatar: '',
+                      functionName: 'sub',
+                      params: '{}',
+                      response: MODERATION_BLOCKED_REPLACE_TEXT
+                    },
+                    {
+                      id: 'call_disc_paused',
+                      toolName: 'Paused',
+                      toolAvatar: '',
+                      functionName: 'paused',
+                      params: '{}',
+                      response: 'none'
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    });
+
+    await render({ resume: true });
+    expect(subAgentStreamStore.getSnapshot('call_disc_blocked/nested')).toEqual([]);
+    expect(subAgentStreamStore.getSnapshot('call_disc_paused')).toEqual([
+      { id: undefined, text: { content: 'still paused' } }
+    ]);
   });
 });

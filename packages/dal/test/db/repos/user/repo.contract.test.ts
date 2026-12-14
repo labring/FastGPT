@@ -354,6 +354,110 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     ).toBe(true);
     expect(await repo.existsByIdAndPassword({ id: target._id, password: psw2 })).toBe(true);
 
+    // 跨版本未知 status、显式 null 与非标量数组脏值不得命中改密守卫，历史缺省 status 仍按默认 active 放行
+    if (ctx.insertRawRow) {
+      const unknownStatusId = createEntityId();
+      const nullStatusId = createEntityId();
+      const arrayStatusId = createEntityId();
+      const missingStatusId = createEntityId();
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(unknownStatusId),
+          username: 'guard-unknown-status@example.com',
+          password: hashUserPasswordForStorage(psw1),
+          status: 'future_locked'
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(nullStatusId),
+          username: 'guard-null-status@example.com',
+          password: hashUserPasswordForStorage(psw1),
+          status: null
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(arrayStatusId),
+          username: 'guard-array-status@example.com',
+          password: hashUserPasswordForStorage(psw1),
+          status: [UserStatusEnum.active, UserStatusEnum.inactive]
+        }
+      });
+      await ctx.insertRawRow({
+        table: UserCollectionName,
+        row: {
+          _id: new Types.ObjectId(missingStatusId),
+          username: 'guard-missing-status@example.com',
+          password: hashUserPasswordForStorage(psw1)
+        }
+      });
+
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: unknownStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          excludeStatus: UserStatusEnum.forbidden,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(false);
+      expect((await repo.findIdentityStatusById({ id: unknownStatusId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: nullStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          excludeStatus: UserStatusEnum.forbidden,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(false);
+      expect((await repo.findIdentityStatusById({ id: nullStatusId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: arrayStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          excludeStatus: UserStatusEnum.forbidden,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(false);
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: arrayStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          expectedStatus: UserStatusEnum.inactive,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(false);
+      expect((await repo.findIdentityStatusById({ id: arrayStatusId }))?.status).toBe(
+        UNKNOWN_ENUM_VALUE
+      );
+
+      expect(
+        await repo.updatePasswordWithStatusGuard({
+          id: missingStatusId,
+          password: psw2,
+          passwordUpdateTime: new Date(),
+          excludeStatus: UserStatusEnum.forbidden,
+          nextStatus: UserStatusEnum.active
+        })
+      ).toBe(true);
+      expect((await repo.findIdentityStatusById({ id: missingStatusId }))?.status).toBe(
+        UserStatusEnum.active
+      );
+    }
+
     // 注销终态匿名化：$set + $unset 敏感/关联字段
     const anonUser = await repo.create({
       data: {

@@ -2,7 +2,6 @@ import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useStat
 import { createContext, useContextSelector } from 'use-context-selector';
 import { useMemoizedFn } from 'ahooks';
 import type { PluginRunBoxProps } from './type';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { PluginRunBoxTabEnum } from './constants';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -45,7 +44,16 @@ import {
   safeAbortController
 } from '../ChatBox/utils/generate';
 import { getLastAiDataId } from '../ChatBox/utils/resume';
+import { applyChatStreamEvent } from '../ChatBox/utils/streamValues';
 import { useChatResume } from '../ChatBox/hooks/useChatResume';
+
+const PLUGIN_RUN_VALUE_EVENTS = new Set<string>([
+  SseResponseEventEnum.answer,
+  SseResponseEventEnum.fastAnswer,
+  SseResponseEventEnum.toolCall,
+  SseResponseEventEnum.toolParams,
+  SseResponseEventEnum.toolResponse
+]);
 
 type PluginRunContextType = PluginRunBoxProps & {
   isChatting: boolean;
@@ -470,20 +478,8 @@ const PluginRunContextInner = ({
   );
 
   const applyGeneratingMessage = useCallback(
-    (
-      {
-        event,
-        text = '',
-        status,
-        name,
-        tool,
-        displayOnly,
-        nodeResponse,
-        variables,
-        title
-      }: generatingMessageProps,
-      runTarget?: PluginRunMessageTarget
-    ) => {
+    (message: generatingMessageProps, runTarget?: PluginRunMessageTarget) => {
+      const { event, status, name, nodeResponse, variables, title } = message;
       const targetSourceKey = runTarget?.runSourceKey ?? sourceKey;
       const targetAppId = runTarget?.runAppId ?? appId;
       const targetChatId = runTarget?.runChatId ?? chatId;
@@ -519,6 +515,9 @@ const PluginRunContextInner = ({
         resetVariables({ variables });
         return;
       }
+      if (event === SseResponseEventEnum.subAgentEvent) {
+        return;
+      }
 
       setChatRecords((state) =>
         state.map((item, index) => {
@@ -527,80 +526,35 @@ const PluginRunContextInner = ({
             return item;
           }
 
-          const rawLastValue = item.value[item.value.length - 1];
-          const lastValue: AIChatItemValueItemType | undefined = rawLastValue
-            ? JSON.parse(JSON.stringify(rawLastValue))
-            : undefined;
-
           if (event === SseResponseEventEnum.flowNodeResponse && nodeResponse) {
             return {
               ...item,
               responseData: appendNodeResponseByParent(item.responseData, nodeResponse)
             };
-          } else if (event === SseResponseEventEnum.flowNodeStatus && status) {
+          }
+          if (event === SseResponseEventEnum.flowNodeStatus && status) {
             return {
               ...item,
               status,
               moduleName: name
             };
-          } else if (
-            (event === SseResponseEventEnum.answer || event === SseResponseEventEnum.fastAnswer) &&
-            text
-          ) {
-            if (!lastValue || !lastValue.text) {
-              const newValue: AIChatItemValueItemType = {
-                text: {
-                  content: text
-                }
-              };
+          }
+          if (PLUGIN_RUN_VALUE_EVENTS.has(event)) {
+            // PluginRunBox 仅展示正文与工具输出，过滤 reasoning 避免渲染不支持的思考块。
+            const valueMessage =
+              event === SseResponseEventEnum.answer || event === SseResponseEventEnum.fastAnswer
+                ? message.text
+                  ? { ...message, reasoningText: undefined }
+                  : undefined
+                : message;
+            if (!valueMessage) return item;
+            const nextValue = applyChatStreamEvent(item.value, valueMessage);
+            if (nextValue !== item.value) {
               return {
                 ...item,
-                value: item.value.concat(newValue)
-              };
-            } else {
-              lastValue.text.content += text;
-              return {
-                ...item,
-                value: item.value.slice(0, -1).concat(lastValue)
+                value: nextValue
               };
             }
-          } else if (event === SseResponseEventEnum.toolCall && tool) {
-            const val: AIChatItemValueItemType = {
-              tools: [tool],
-              ...(displayOnly ? { displayOnly: true } : {})
-            };
-            return {
-              ...item,
-              value: item.value.concat(val)
-            };
-          } else if (event === SseResponseEventEnum.toolParams && tool && lastValue?.tools) {
-            lastValue.tools = lastValue.tools.map((item) => {
-              if (item.id === tool.id) {
-                item.params += tool.params;
-              }
-              return item;
-            });
-            return {
-              ...item,
-              value: item.value.slice(0, -1).concat(lastValue)
-            };
-          } else if (event === SseResponseEventEnum.toolResponse && tool) {
-            // replace tool response
-            return {
-              ...item,
-              value: item.value.map((val) => {
-                if (val.tools) {
-                  const tools = val.tools.map((item) =>
-                    item.id === tool.id ? { ...item, response: tool.response } : item
-                  );
-                  return {
-                    ...val,
-                    tools
-                  };
-                }
-                return val;
-              })
-            };
           }
 
           return item;

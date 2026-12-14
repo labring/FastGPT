@@ -9,10 +9,7 @@ import {
   type UpdateFeedbackReadStatusResponseType
 } from '@fastgpt/global/openapi/core/chat/feedback/api';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusResponseType> {
@@ -35,25 +32,27 @@ async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusRe
   const resolvedSourceId = authRes.sourceId;
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    await chatItemRepo.updateFeedbackReadStatus({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId,
-      dataId,
-      isRead,
-      tx
-    });
+  await runInTransaction(
+    async (tx) => {
+      await chatItemRepo.updateFeedbackReadStatus({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        dataId,
+        isRead,
+        tx
+      });
 
-    // Update Chat table feedback statistics to refresh unread feedback flags
-    await updateChatFeedbackCount({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId,
-      session
-    });
-  });
+      // Update Chat table feedback statistics to refresh unread feedback flags
+      await updateChatFeedbackCount({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
+    },
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 
   return UpdateFeedbackReadStatusResponseSchema.parse({ success: true });
 }

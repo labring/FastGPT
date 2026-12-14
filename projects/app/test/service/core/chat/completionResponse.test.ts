@@ -4,7 +4,9 @@ import {
   formatCompletionResponseContent,
   getChatItemValueType
 } from '@/service/core/chat/utils';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import { sanitizeOutLinkChatHistoryItem } from '@/global/core/chat/utils';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 
 describe('getChatItemValueType', () => {
   it('infers every legacy chat value type and keeps text as the highest priority', () => {
@@ -39,7 +41,11 @@ describe('formatCompletionResponseContent', () => {
           toolCallIds: ['private-call-id'],
           toolResponses: [{ id: 'call', response: 'private-resume-result' }]
         },
-        { contextCheckpoint: 'private-checkpoint' },
+        {
+          contextCheckpoint: 'private-checkpoint',
+          contextCheckpointTail: [{ role: 'user', content: 'private-tail-message' }],
+          contextPrunedToolCalls: { call: 'private-pruned-placeholder' }
+        },
         { userMessage: { source: 'server', content: 'private-continuation' }, hideInUI: true },
         { text: { content: 'private-hidden-text' }, hideInUI: true },
         { tools: [tool, { ...tool, id: 'hidden', hideInUI: true }] },
@@ -307,5 +313,34 @@ describe('formatCompletionResponseContent', () => {
       reasoning: 'think 1\nthink 2',
       content: 'hello\nworld'
     });
+  });
+
+  it('strips contextCheckpointTail and contextPrunedToolCalls from outLink chat history items without mutating input', () => {
+    const original: ChatItemMiniType = {
+      dataId: 'ai-outlink',
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          contextCheckpoint: 'summary',
+          contextCheckpointTail: [{ role: 'user', content: 'private tail' }],
+          contextPrunedToolCalls: { call_1: '[Pruned]' },
+          hideInUI: true
+        },
+        {
+          text: { content: 'public answer' }
+        }
+      ]
+    };
+
+    const sanitized = sanitizeOutLinkChatHistoryItem(original, false);
+    expect(sanitized.obj).toBe(ChatRoleEnum.AI);
+    if (sanitized.obj === ChatRoleEnum.AI) {
+      expect(sanitized.value[0]).not.toHaveProperty('contextCheckpointTail');
+      expect(sanitized.value[0]).not.toHaveProperty('contextPrunedToolCalls');
+      expect(sanitized.value[1]).toEqual({ text: { content: 'public answer' } });
+    }
+    // Original item must not be mutated.
+    expect(original.value[0]).toHaveProperty('contextCheckpointTail');
+    expect(original.value[0]).toHaveProperty('contextPrunedToolCalls');
   });
 });

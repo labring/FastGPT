@@ -11,6 +11,7 @@ import {
   type TTSModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -44,7 +45,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import {
   countAppVersionDocs,
@@ -77,7 +78,7 @@ import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/
 describe('publish legacy Agent tool configuration', () => {
   it('preserves a constructor parameter through publish, version hydration and canvas save', async () => {
     const auth = await getRootUser();
-    const toolApp = await MongoApp.create({
+    const toolApp = await insertAppDoc({
       name: 'Constructor workflow tool',
       type: AppTypeEnum.workflowTool,
       teamId: auth.teamId,
@@ -105,11 +106,11 @@ describe('publish legacy Agent tool configuration', () => {
         }
       ]
     });
-    await MongoApp.updateOne(
-      { _id: toolApp._id },
-      { $set: { publishedVersionId: toolVersion._id } }
-    );
-    const app = await MongoApp.create({
+    await updateOneAppDoc({
+      filter: { _id: toolApp._id },
+      update: { $set: { publishedVersionId: toolVersion._id } }
+    });
+    const app = await insertAppDoc({
       name: 'Agent with constructor parameter',
       type: AppTypeEnum.workflow,
       teamId: auth.teamId,
@@ -189,7 +190,7 @@ describe('publish legacy Agent tool configuration', () => {
 
 describe('publish toolset App workflow', () => {
   const createApp = (type: AppTypeEnum, user: Awaited<ReturnType<typeof getUser>>) =>
-    MongoApp.create({
+    insertAppDoc({
       name: `publish ${type}`,
       type,
       teamId: user.teamId,
@@ -239,7 +240,7 @@ describe('publish toolset App workflow', () => {
     });
 
     expect(result.code, JSON.stringify(result)).toBe(200);
-    const workflow = await getAppLatestVersion(String(app._id), app);
+    const workflow = await getAppLatestVersion(String(app._id), { _id: String(app._id), type });
     expect(workflow.nodes[0].toolConfig?.[configKey]?.toolList[0]).toHaveProperty('inputSchema');
   });
 
@@ -330,7 +331,7 @@ describe('publish manually selected datasets', () => {
   const createAppInAnotherTeam = async () => {
     const root = await getRootUser();
     const owner = await getUser('target-app-owner');
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Application in another team',
       type: AppTypeEnum.workflow,
       teamId: owner.teamId,
@@ -384,7 +385,7 @@ describe('publish manually selected datasets', () => {
       scenario.allowed
     );
 
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Dataset permission consistency',
       type: AppTypeEnum.workflow,
       teamId: publisher.teamId,
@@ -406,7 +407,7 @@ describe('publish manually selected datasets', () => {
       expect(result.code).not.toBe(200);
       expect(result.error).toBe(DatasetErrEnum.unAuthDataset);
       expect(version).toBeNull();
-      expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
+      expect((await findAppById(app._id))?.publishedVersionId).toBeUndefined();
     }
   });
 
@@ -420,7 +421,7 @@ describe('publish manually selected datasets', () => {
         vectorModelId: 'missing-embedding-model'
       }
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Missing dataset index model',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
@@ -450,7 +451,7 @@ describe('publish manually selected datasets', () => {
         vectorModelId: 'missing-embedding-model'
       }
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Save without dataset index model',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
@@ -480,7 +481,7 @@ describe('publish manually selected datasets', () => {
         tmbId: String(other.tmbId)
       })
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'Old root snapshot',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
@@ -504,7 +505,7 @@ describe('publish manually selected datasets', () => {
     });
     expect(publish.error).toBe(DatasetErrEnum.unAuthDataset);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(1);
-    expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
+    expect((await findAppById(app._id))?.publishedVersionId).toBeUndefined();
 
     const saved = await Call<PublishAppBodyType>(handler, {
       auth: root,
@@ -515,6 +516,36 @@ describe('publish manually selected datasets', () => {
     const draft = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(draft?.resources).toEqual([]);
     expect(draft?.nodes).toHaveLength(1);
+  });
+
+  it('autoSave only touches updateTime and never overwrites version, publishedVersionId, or pluginData.nodeVersion', async () => {
+    const user = await getUser('autosave-preserve-pointer');
+    const publishedVersionId = createEntityId();
+    const publishedNodeVersionId = createEntityId();
+    const initialUpdateTime = new Date('2026-01-01T00:00:00.000Z');
+    const app = await insertAppDoc({
+      name: 'AutoSave Pointer App',
+      type: AppTypeEnum.simple,
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      version: 'v1',
+      updateTime: initialUpdateTime,
+      publishedVersionId,
+      pluginData: { nodeVersion: publishedNodeVersionId }
+    });
+
+    const saved = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: { isPublish: false, autoSave: true, nodes: [] }
+    });
+
+    expect(saved.code, JSON.stringify(saved)).toBe(200);
+    const updatedApp = await findAppById(app._id);
+    expect(updatedApp?.version).toBe('v1');
+    expect(String(updatedApp?.publishedVersionId)).toBe(String(publishedVersionId));
+    expect(String(updatedApp?.pluginData?.nodeVersion)).toBe(String(publishedNodeVersionId));
+    expect(updatedApp?.updateTime?.getTime()).toBeGreaterThan(initialUpdateTime.getTime());
   });
 
   it('uses the application team when root publishes an application from another team', async () => {
@@ -581,7 +612,7 @@ describe('publish manually selected datasets', () => {
 
       expect(result.error).toBe(DatasetErrEnum.unAuthDataset);
       expect(await countAppVersionDocs({ appId: app._id })).toBe(hasSnapshot ? 1 : 0);
-      expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
+      expect((await findAppById(app._id))?.publishedVersionId).toBeUndefined();
     }
   );
 
@@ -734,7 +765,7 @@ describe('publish optional model defaults', () => {
       resourceId: restrictedModel.modelId,
       permission: ReadPermissionVal
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'member-model-permissions',
       type: AppTypeEnum.workflow,
       teamId: member.teamId,
@@ -756,7 +787,7 @@ describe('publish optional model defaults', () => {
     });
     expect(result.code).not.toBe(200);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
-    expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
+    expect((await findAppById(app._id))?.publishedVersionId).toBeUndefined();
   });
 
   it('replaces a restricted system default with an authorized fallback model', async () => {
@@ -814,14 +845,14 @@ describe('publish optional model defaults', () => {
 
   it('stores nested MCP and HTTP tool-set IDs in published resource snapshots', async () => {
     const root = await getRootUser();
-    const workflowApp = await MongoApp.create({
+    const workflowApp = await insertAppDoc({
       name: 'tool-set-resource-snapshot',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
       tmbId: root.tmbId
     });
     const [parentMcp, nestedMcp, parentHttp, nestedHttp] = await Promise.all([
-      MongoApp.create({
+      insertAppDoc({
         name: 'parent MCP tool set',
         type: AppTypeEnum.mcpToolSet,
         modules: [],
@@ -829,7 +860,7 @@ describe('publish optional model defaults', () => {
         teamId: root.teamId,
         tmbId: root.tmbId
       }),
-      MongoApp.create({
+      insertAppDoc({
         name: 'nested MCP tool set',
         type: AppTypeEnum.mcpToolSet,
         modules: [],
@@ -837,7 +868,7 @@ describe('publish optional model defaults', () => {
         teamId: root.teamId,
         tmbId: root.tmbId
       }),
-      MongoApp.create({
+      insertAppDoc({
         name: 'parent HTTP tool set',
         type: AppTypeEnum.httpToolSet,
         modules: [],
@@ -845,7 +876,7 @@ describe('publish optional model defaults', () => {
         teamId: root.teamId,
         tmbId: root.tmbId
       }),
-      MongoApp.create({
+      insertAppDoc({
         name: 'nested HTTP tool set',
         type: AppTypeEnum.httpToolSet,
         modules: [],
@@ -916,7 +947,7 @@ describe('publish optional model defaults', () => {
     'persists real default IDs in both the app and published version (%s)',
     async (value) => {
       const root = await getRootUser();
-      const app = await MongoApp.create({
+      const app = await insertAppDoc({
         name: 'publish-models',
         type: AppTypeEnum.workflow,
         teamId: root.teamId,
@@ -960,7 +991,7 @@ describe('publish optional model defaults', () => {
     'returns the normalized saved workflow when requested (autoSave=$autoSave, isPublish=$isPublish)',
     async ({ autoSave, isPublish }) => {
       const root = await getRootUser();
-      const app = await MongoApp.create({
+      const app = await insertAppDoc({
         name: 'Save receipt',
         type: AppTypeEnum.workflow,
         teamId: root.teamId,
@@ -999,7 +1030,7 @@ describe('publish optional model defaults', () => {
 
   it('allows disabled features to retain unavailable models without replacement', async () => {
     const root = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'disabled-models',
       teamId: root.teamId,
       tmbId: root.tmbId
@@ -1018,7 +1049,7 @@ describe('publish optional model defaults', () => {
 
   it('does not publish or silently replace an explicitly unavailable model', async () => {
     const root = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'invalid-models',
       teamId: root.teamId,
       tmbId: root.tmbId
@@ -1036,7 +1067,7 @@ describe('publish optional model defaults', () => {
     'rejects a circular workflow parent chain before saving (%s)',
     async (autoSave) => {
       const root = await getRootUser();
-      const app = await MongoApp.create({
+      const app = await insertAppDoc({
         name: 'Loop workflow',
         type: AppTypeEnum.workflow,
         teamId: root.teamId,
@@ -1245,7 +1276,7 @@ describe('publish optional model defaults', () => {
 
   const createReferenceSnapshotApp = async () => {
     const root = await getRootUser();
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'reference-snapshot-publish',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
@@ -1392,7 +1423,7 @@ describe('publish optional model defaults', () => {
         agentModel: llm.model
       }
     });
-    const app = await MongoApp.create({
+    const app = await insertAppDoc({
       name: 'rerank-preview-vs-publish',
       type: AppTypeEnum.workflow,
       teamId: root.teamId,
@@ -1519,7 +1550,10 @@ describe('publish optional model defaults', () => {
     });
     expect(publishResult.code, JSON.stringify(publishResult)).toBe(200);
 
-    const publishedVersion = await getAppLatestVersion(String(app._id), app);
+    const publishedVersion = await getAppLatestVersion(String(app._id), {
+      _id: String(app._id),
+      type: AppTypeEnum.workflow
+    });
     expect(publishedVersion.nodes[0].inputs).toContainEqual(
       expect.objectContaining({
         key: NodeInputKeyEnum.datasetSearchRerankModelId,
@@ -1576,10 +1610,10 @@ describe('publish optional model defaults', () => {
         { type: 'model', id: gteRerank.modelId }
       ]
     });
-    await MongoApp.updateOne(
-      { _id: app._id },
-      { $set: { publishedVersionId: migratedVersion._id } }
-    );
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { publishedVersionId: migratedVersion._id } }
+    });
 
     const latestMigrated = await getAppLatestVersion(String(app._id));
     await expect(

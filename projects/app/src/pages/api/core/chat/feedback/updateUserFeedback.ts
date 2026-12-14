@@ -1,10 +1,7 @@
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import {
-  bridgeClientSessionToDbSession,
-  mongoSessionRun
-} from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
@@ -47,70 +44,59 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
   const resolvedSourceId = authRes.sourceId;
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  const chatItem = await chatItemRepo.findAiUserFeedbackByDataId({
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    dataId
-  });
-  if (!chatItem) {
-    return Promise.reject('Chat item not found');
-  }
+  await runInTransaction(
+    async (tx) => {
+      // 发生写冲突时必须从新事务重新读取，不能重复使用请求开始时的点赞状态。
+      const chatItem = await chatItemRepo.findAiUserFeedbackByDataId({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        dataId,
+        tx
+      });
+      if (!chatItem) {
+        return Promise.reject('Chat item not found');
+      }
 
-  await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    // Update ChatItem feedback
-    await chatItemRepo.updateUserFeedback({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId,
-      dataId,
-      userGoodFeedback,
-      userBadFeedback,
-      tx
-    });
+      // Update ChatItem feedback
+      await chatItemRepo.updateUserFeedback({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        dataId,
+        userGoodFeedback,
+        userBadFeedback,
+        tx
+      });
 
-    // Update Chat table feedback statistics (redundant fields for performance)
-    await updateChatFeedbackCount({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId,
-      session
-    });
+      // Update Chat table feedback statistics (redundant fields for performance)
+      await updateChatFeedbackCount({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
 
-    // Update ChatLog table statistics (data analytics table)
-    if (sourceType === ChatSourceTypeEnum.app && chatItem.obj === ChatRoleEnum.AI) {
-      const goodFeedbackDelta = (() => {
-        if (!userGoodFeedback && chatItem.userGoodFeedback) {
-          return -1;
-        } else if (userGoodFeedback && !chatItem.userGoodFeedback) {
-          return 1;
-        }
-        return 0;
-      })();
-
-      const badFeedbackDelta = (() => {
-        if (!userBadFeedback && chatItem.userBadFeedback) {
-          return -1;
-        } else if (userBadFeedback && !chatItem.userBadFeedback) {
-          return 1;
-        }
-        return 0;
-      })();
-
-      if (goodFeedbackDelta !== 0 || badFeedbackDelta !== 0) {
-        await injectRepo(AppChatLogRepoToken).incrementLatestFeedback({
-          data: {
-            teamId: String(authRes.teamId),
-            appId: String(resolvedSourceId),
-            chatId,
-            goodFeedbackDelta,
-            badFeedbackDelta
-          }
+      // 日志是独立数据源。只有成功提交的那一轮才派发一次实际变化量。
+      if (sourceType === ChatSourceTypeEnum.app && chatItem.obj === ChatRoleEnum.AI) {
+        const goodFeedbackDelta = Number(!!userGoodFeedback) - Number(!!chatItem.userGoodFeedback);
+        const badFeedbackDelta = Number(!!userBadFeedback) - Number(!!chatItem.userBadFeedback);
+        if (goodFeedbackDelta === 0 && badFeedbackDelta === 0) return;
+        tx.afterCommit(async () => {
+          await injectRepo(AppChatLogRepoToken).incrementLatestFeedback({
+            data: {
+              teamId: String(authRes.teamId),
+              appId: String(resolvedSourceId),
+              chatId,
+              goodFeedbackDelta,
+              badFeedbackDelta
+            }
+          });
         });
       }
-    }
-  });
+    },
+    { dialect: 'mongo', timeoutScope: 'commit' }
+  );
 
   return UpdateUserFeedbackResponseSchema.parse(undefined);
 }

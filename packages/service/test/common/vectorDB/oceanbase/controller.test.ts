@@ -56,10 +56,13 @@ describe.each(['oceanbase', 'seekdb'] as const)(
       ]
     ];
     it('preserves non-consecutive bigint IDs, exact text and input order in one transaction', async () => {
-      expect(await ctrl.insertBoundRows('modeldata', { values })).toEqual({
+      const beforeInsert = vi.fn(async () => {});
+      expect(await ctrl.insertBoundRows('modeldata', { values, beforeInsert })).toEqual({
         rowCount: 2,
         insertIds: ['9007199254740993', '9007199254740998']
       });
+      expect(beforeInsert).toHaveBeenCalledOnce();
+      expect(beforeInsert).toHaveBeenCalledBefore(connection.query);
       expect(connection.query.mock.calls[0]).toEqual([
         'INSERT INTO modeldata (vector,text) VALUES (?,?)',
         ['[1,0]', "O'Reilly 中文"]
