@@ -277,7 +277,7 @@ You cannot adjust this threshold in the MinerU parser settings. Try a model with
 
 ### Can I see the global variable values for each turn in Chat logs?
 
-In v4.17.6 through v4.18.1, the variable columns in a log export cannot reconstruct values turn by turn. The export selects non-password variables from the currently published App configuration and reads their saved values for each Session. If a model number changes from 100 to 200 in one Session, its column shows only 200.
+In v4.17.6 through v4.18.1, the variable columns in a log export cannot reconstruct values turn by turn. The export selects non-password variables from the currently published App configuration and reads their saved values for each Session. If a model number changes from 100 to 200 in one Session, its column shows only 200. If the last saved value is the number `0` or the boolean `false`, the exported cell is blank.
 
 If execution details are available for a **Variable Update** node, check the values it wrote in that turn. You can include a non-sensitive model number in each question. Exports include at most 100 messages per Session. For a complete history, record the number alongside each message in your own system.
 
