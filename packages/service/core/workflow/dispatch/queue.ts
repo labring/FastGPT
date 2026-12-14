@@ -2208,7 +2208,6 @@ export class WorkflowQueue {
         value.skills?.length ||
         value.interactive ||
         value.plan ||
-        value.planStatus ||
         value.agentPlanUpdate ||
         value.agentAsk ||
         value.contextCheckpoint ||
