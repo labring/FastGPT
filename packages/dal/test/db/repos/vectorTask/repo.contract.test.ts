@@ -9,7 +9,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { runInTransaction } from '../../../../db/transaction';
+import { createManagedDbSession, runInTransaction } from '../../../../db/transaction';
 import { getDbRuntime } from '../../../../db/runtime';
 import { injectRepo } from '../../../../db/container';
 import { VectorTaskRepoToken } from '../../../../db/repos/vectorTask/repo';
@@ -120,6 +120,25 @@ describe.each(createContractBackends({ mongoCollections: [vectorTaskMongoCollect
         vectorIds.slice(0, 500)
       );
       expect((await model().findById(ids[1]).lean())?.vectorIds).toEqual(['501']);
+    });
+    it('rejects a plain session before leasing even the first due task', async () => {
+      const id = await repo.register(scope);
+      await expire();
+      const session = await model().db.startSession();
+      const tx = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: session
+      });
+      try {
+        await expect(repo.claim({ storeKey: scope.storeKey, tx: tx.session })).rejects.toThrow(
+          DbConfigurationError
+        );
+      } finally {
+        tx.dispose();
+        await session.endSession();
+      }
+      expect(await model().findById(id).lean()).not.toHaveProperty('leaseToken');
     });
     it('only groups expired writes from the same store, team, dataset and collection', async () => {
       const first = await repo.register(scope);

@@ -4,7 +4,12 @@ import { OgClient } from '@fastgpt/service/common/vectorDB/opengauss/controller'
 vi.unmock('@fastgpt/service/common/vectorDB/opengauss');
 import { OpenGaussVectorCtrl } from '@fastgpt/service/common/vectorDB/opengauss';
 
-const txClient = vi.hoisted(() => ({ query: vi.fn(), release: vi.fn() }));
+const txClient = vi.hoisted(() => ({
+  query: vi.fn(),
+  release: vi.fn(),
+  on: vi.fn(),
+  off: vi.fn()
+}));
 vi.mock('@fastgpt/service/common/vectorDB/opengauss/controller', () => ({
   connectOg: vi.fn(async () => ({ connect: async () => txClient })),
   OgClient: { query: vi.fn() }

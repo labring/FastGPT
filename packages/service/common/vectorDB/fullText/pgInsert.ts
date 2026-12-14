@@ -18,12 +18,20 @@ export async function insertPgProtocolVectors({
 }) {
   const client = await pool.connect();
   const multi = count > batchSize;
+  // 借出的连接由调用方监听错误，登记期间连接也可能断开。
+  let connectionError: Error | undefined;
+  const onError = (error: Error) => {
+    connectionError = error;
+  };
+  client.on('error', onError);
+  let completed = false;
   try {
     if (multi) await client.query('BEGIN');
     const insertIds: string[] = [];
     for (let start = 0; start < count; start += batchSize) {
       const { sql, values } = buildBatchInsert(start, start + batchSize);
       if (!start) await beforeInsert?.();
+      if (connectionError) throw connectionError;
       const started = Date.now();
       const { rows } = await client.query<{ id: string }>(sql, values);
       const durationMs = Date.now() - started;
@@ -37,11 +45,17 @@ export async function insertPgProtocolVectors({
       insertIds.push(...rows.map(({ id }) => id));
     }
     if (multi) await client.query('COMMIT');
+    completed = true;
     return { insertIds };
   } catch (error) {
-    if (multi) await client.query('ROLLBACK');
+    if (multi && !connectionError) {
+      // 回滚失败也保留原始错误，连接统一销毁。
+      await client.query('ROLLBACK').catch(() => {});
+    }
     throw error;
   } finally {
-    client.release();
+    client.off('error', onError);
+    // 客户端超时后服务端可能仍在执行，不能让后续请求借到这条连接。
+    client.release(!completed || !!connectionError);
   }
 }

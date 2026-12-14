@@ -1,4 +1,5 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import {
@@ -88,6 +89,9 @@ export class MongoVectorTaskRepository
   /** 定时领取在同一短事务中完成，防止并发消费者拆开同一组登记重复扫描。 */
   async claim({ storeKey, id, tx }: Parameters<VectorTaskRepository['claim']>[0]) {
     const opts = this.txOpts(tx);
+    if (id === undefined && !this.isInActiveTransaction(opts)) {
+      throw new DbConfigurationError('Batch vector task claims require an active transaction');
+    }
     const now = await this.getServerTime();
     const due = { storeKey, expiredTime: { $lte: now } };
     const lease = { leaseToken: createEntityId(), expiredTime: new Date(now.getTime() + LEASE) };
@@ -100,13 +104,14 @@ export class MongoVectorTaskRepository
       .lean();
     if (!row) return [];
     const first = this.parseRow(row);
-    if (!tx || first.type === 'deleting') return [first];
+    if (id !== undefined || first.type === 'deleting') return [first];
 
     // 首条已续租，不再满足到期条件。只合并同一存储、团队、知识库和集合的写入。
     const { teamId, datasetId, collectionId } = first;
-    const filter = { ...due, teamId, datasetId, collectionId, type: 'writing' };
+    const scope = { storeKey, teamId, datasetId, collectionId, type: first.type };
+    const filter = { ...scope, expiredTime: due.expiredTime };
     const others = await this.model
-      .find(filter, null, this.readOpts({ tx }))
+      .find(filter, { _id: 1, writeCompleted: 1 }, this.readOpts({ tx }))
       .limit(VECTOR_TASK_BATCH_SIZE - 1)
       .lean();
     if (!others.length) return [first];
@@ -116,7 +121,7 @@ export class MongoVectorTaskRepository
       opts
     );
     if (result.matchedCount !== others.length) throw new Error('Vector task batch claim failed');
-    return [first, ...others.map((task) => this.parseRow({ ...task, ...lease }))];
+    return [first, ...others.map((task) => this.parseRow({ ...scope, ...task, ...lease }))];
   }
 
   async hasPublisher(scope: VectorScope) {
