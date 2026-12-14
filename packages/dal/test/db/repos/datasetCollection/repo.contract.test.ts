@@ -189,7 +189,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
           name: 'Doc',
           nameSortKey: '0:d:1:doc',
           apiFileId: 'file-1',
-          metadata: {}
+          metadata: { other: 'keep' }
         }
       ]
     });
@@ -214,7 +214,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     // 另一 dataset 下的记录不受影响
     const otherAfter = await repo.findById({ id: other._id, teamId, datasetId: otherDatasetId });
     expect(otherAfter?.name).toBe('Doc');
-    expect(otherAfter?.metadata).toEqual({});
+    expect(otherAfter?.metadata).toEqual({ other: 'keep' });
 
     // 空更新不发写；跨 dataset / 非法 ID 静默返回
     await repo.updateApiFileSyncStateById({ teamId, datasetId, collectionId: target._id });

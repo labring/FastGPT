@@ -940,7 +940,7 @@ describe('createApiFileCollectionsBatch', () => {
       session: {} as ClientSession
     });
 
-    const [docs] = mockInsertMany.mock.calls[0];
+    const { items: docs } = mockCreateMany.mock.calls[0][0];
     expect(docs[0].metadata).toEqual({
       other: 'keep',
       [API_FILE_UPDATE_TIME_METADATA_KEY]: 123,
@@ -965,7 +965,7 @@ describe('createApiFileCollectionsBatch', () => {
       session: {} as ClientSession
     });
 
-    expect(mockInsertMany.mock.calls[0][0][0].metadata).toEqual({ other: 'keep' });
+    expect(mockCreateMany.mock.calls[0][0].items[0].metadata).toEqual({ other: 'keep' });
   });
 });
 

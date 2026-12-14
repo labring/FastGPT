@@ -364,7 +364,8 @@ describe('syncCollection 手动同步时间来源', () => {
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
-  it('useRemoteDetail=false 时不发详情请求，退回正文校验', async () => {    await seedCollection();
+  it('useRemoteDetail=false 时不发详情请求，退回正文校验', async () => {
+    await seedCollection();
     const getFileDetail = vi.fn();
     mocks.getApiRequest.mockResolvedValue({ getFileDetail });
 
