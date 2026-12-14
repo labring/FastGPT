@@ -17,6 +17,7 @@ This update requires no new environment variables or app upgrade scripts.
 2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing streaming error log and alert noise caused by client disconnects.
 3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
 4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
+5. Improved preview security for active files (HTML, SVG, XML, etc.) on same-origin deployments: when no independent file domain (`storage.fileDomain` / `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`) is configured or the request does not actually hit that independent domain, active files served via App file download, avatar, and `/api/proApi/*` file proxy routes now force `Content-Disposition: attachment` while retaining `CSP sandbox` and other security headers. Regular images, PDFs, and text files remain inline, and requests hitting a configured independent file domain continue to support sandboxed inline preview.
 
 ## 🐛 Bug fixes
 
