@@ -739,6 +739,14 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import { connectionMongo } from '@fastgpt/service/common/mongo';\nexport { connectionMongo };\n"
       },
       {
+        name: 'frozen 4190 dataset storage reconcile migration importing @fastgpt/service/common/mongo',
+        filePath: path.join(
+          REPO_ROOT,
+          'projects/app/src/migration/tasks/4190/20261213_reconcile_dataset_storage/service.ts'
+        ),
+        code: "import { connectionMongo } from '@fastgpt/service/common/mongo';\nimport { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';\nexport { connectionMongo, bridgeDbSessionToClientSession };\n"
+      },
+      {
         name: 'frozen SystemConfig schema importing ../../../common/mongo',
         filePath: path.join(REPO_ROOT, 'packages/service/common/system/config/schema.ts'),
         code: "import { connectionMongo } from '../../../common/mongo';\nexport { connectionMongo };\n"
