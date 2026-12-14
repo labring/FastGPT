@@ -1,9 +1,8 @@
+import type { UsageTeamQueryFilter } from '@fastgpt/dal/db/repos/usage/repo.type';
 import type {
   UsageCommonFilters,
   UsageFilterContext
 } from '@fastgpt/global/support/wallet/usage/filter';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { Types } from '../../../../common/mongo';
 
 export type UsageDepartment = {
   _id: string;
@@ -62,8 +61,8 @@ export const getUsageDepartmentSubtreeIds = ({
   return subtreeIds;
 };
 
-/** 三个读取端共用条件；显式构造 ObjectId，none 始终使用空 $in，绝不扩大为团队全部。 */
-export const buildUsageMatch = ({
+/** 三个读取端（明细、趋势、导出）共用 DB 无关筛选条件；保留 legacy 空来源短路语义。 */
+export const buildUsageTeamFilter = ({
   teamId,
   scope,
   filters,
@@ -73,25 +72,15 @@ export const buildUsageMatch = ({
   scope: ResolvedUsageScope;
   filters: UsageCommonFilters;
   legacy?: boolean;
-}) => ({
-  teamId: new Types.ObjectId(teamId),
-  ...(scope.kind === 'self'
-    ? { tmbId: new Types.ObjectId(scope.tmbId) }
-    : scope.kind === 'all'
-      ? {}
-      : {
-          tmbId: { $in: scope.kind === 'none' ? [] : scope.ids.map((id) => new Types.ObjectId(id)) }
-        }),
-  time: {
-    $gte: new Date(filters.dateStart ?? 0),
-    $lte: new Date(filters.dateEnd ?? Date.now())
-  },
-  ...(filters.sources?.length || (legacy && filters.sources !== undefined)
-    ? { source: { $in: filters.sources } }
-    : { source: { $exists: true } }),
-  ...(filters.projectName
-    ? {
-        appName: { $regex: new RegExp(replaceRegChars(filters.projectName), 'i') }
-      }
-    : { appName: { $exists: true } })
+}): UsageTeamQueryFilter => ({
+  teamId: String(teamId),
+  scope,
+  dateStart: new Date(filters.dateStart ?? 0),
+  dateEnd: new Date(filters.dateEnd ?? Date.now()),
+  ...(filters.sources?.length
+    ? { sources: filters.sources }
+    : legacy && filters.sources !== undefined
+      ? { sources: [] }
+      : {}),
+  ...(filters.projectName ? { projectName: filters.projectName } : {})
 });

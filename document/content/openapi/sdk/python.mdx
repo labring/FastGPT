@@ -14,7 +14,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-如果只需要以 OpenAI 兼容协议调用基础对话接口，可直接使用 OpenAI Python SDK，参见 [API 快速入门](/zh-CN/openapi/intro)；需要操作知识库、工作流交互节点、聊天记录管理、应用日志或完整类型校验时，推荐使用本官方 SDK。
+如果只需要以 OpenAI 兼容协议调用基础对话接口，可直接使用 OpenAI Python SDK，参见 [API 快速入门](/openapi/intro)；需要操作知识库、工作流交互节点、聊天记录管理、应用日志或完整类型校验时，推荐使用本官方 SDK。
 
 </Alert>
 
@@ -125,7 +125,7 @@ histories = user_client.chat.histories.list(page_size=20)
 member_client = client.with_identity(auth_proxy={"username": "alice"})
 ```
 
-`custom_uid` 与 `auth_proxy` 严格互斥；若同时传递，SDK 会在发请求前抛出校验错误。身份代理说明参见 [身份代理机制](/zh-CN/openapi/identity-proxy)。
+`custom_uid` 与 `auth_proxy` 严格互斥；若同时传递，SDK 会在发请求前抛出校验错误。身份代理说明参见 [身份代理机制](/openapi/identity-proxy)。
 
 ### 派生配置与单次覆盖（`with_options` / `request_options`）
 
@@ -215,7 +215,7 @@ async with await async_user_client.chat.completions_v2_stream(
 
 ## 工作流交互节点续跑
 
-当应用的工作流运行到人工选择或表单填写等交互节点时，会在响应或流式汇总的 `interactive` 字段中返回暂停信息。`client.chat.interactive` 提供统一的识别、解包与续跑辅助方法，详细交互协议参见 [交互与变量](/zh-CN/openapi/interactive-and-variables)：
+当应用的工作流运行到人工选择或表单填写等交互节点时，会在响应或流式汇总的 `interactive` 字段中返回暂停信息。`client.chat.interactive` 提供统一的识别、解包与续跑辅助方法，详细交互协议参见 [交互与变量](/openapi/interactive-and-variables)：
 
 ```python
 if user_client.chat.interactive.is_pending(completion):

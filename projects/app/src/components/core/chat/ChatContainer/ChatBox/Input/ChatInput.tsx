@@ -27,7 +27,7 @@ import { isChatFileAllowedBySelectConfig } from '../utils/file';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import VoiceInput, { type VoiceInputComponentRef } from './VoiceInput';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   applyInputGuide,
@@ -54,7 +54,7 @@ const completionNavigationKeys = new Set([
 ]);
 
 type ChatInputProps = BoxProps & {
-  lastInteractive?: WorkflowInteractiveResponseType;
+  lastInteractive?: ClientInteractiveCard;
   onSendMessage: SendPromptFnType;
   onStopChat: () => Promise<void>;
   enableInputGuide: boolean;
@@ -287,6 +287,7 @@ const ChatInput = ({
         text: val.trim(),
         files: fileList,
         interactive: lastInteractive,
+        interruptId: lastInteractive?.interruptId,
         clearInput: true
       });
     },

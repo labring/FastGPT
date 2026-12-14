@@ -1,4 +1,3 @@
-export const SQL_FULL_TEXT_MIGRATION_ID = '20261110_migrate_sql_fulltext';
 export const SQL_FULL_TEXT_SCHEMA_VERSION = 1;
 
 /**

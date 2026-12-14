@@ -18,7 +18,29 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { createTestVariableContext, createTestWorkflowDispatch } from '../context/fixtures';
 import { dispatchUserSelect as dispatchUserSelectWithoutContext } from '@fastgpt/service/core/workflow/dispatch/interactive/userSelect';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { createEdge, createNode } from '../../utils';
+
+const createUserSelectResumeContext = (
+  nodeId: string,
+  params: { description: string; userSelectOptions: { key: string; value: string }[] }
+) => {
+  const interrupt = {
+    interruptId: `int_${nodeId}`,
+    scopePath: 'root',
+    sourceNodeId: nodeId,
+    priority: 1 as const,
+    continuationMode: 'submit' as const,
+    prompt: {
+      type: 'userSelect' as const,
+      params
+    }
+  };
+  return createWorkflowCheckpointContext({
+    checkpoint: { scopes: {}, pendingInterrupts: [interrupt] },
+    answeringInterrupt: interrupt
+  });
+};
 
 const dispatchUserSelect = createTestWorkflowDispatch(dispatchUserSelectWithoutContext);
 
@@ -84,16 +106,10 @@ describe('dispatchUserSelect', () => {
         [NodeInputKeyEnum.userSelectOptions]: userSelectOptions
       },
       query: [{ text: { content: selected } }],
-      lastInteractive: {
-        type: 'userSelect',
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: {
-          description: 'Choose one',
-          userSelectOptions
-        }
-      }
+      checkpointContext: createUserSelectResumeContext('selectNode', {
+        description: 'Choose one',
+        userSelectOptions
+      })
     });
 
     expect(result.data?.[NodeOutputKeyEnum.selectResult]).toBe(selected);
@@ -300,7 +316,10 @@ describe('dispatchUserSelect', () => {
         [NodeInputKeyEnum.userSelectOptions]: [['upstream', 'opts']]
       },
       query: [{ text: { content: 'Dynamic Option 1' } }],
-      lastInteractive: { type: 'userSelect' }
+      checkpointContext: createUserSelectResumeContext('selectNode', {
+        description: 'Choose one',
+        userSelectOptions: [{ key: 'option_1', value: 'Dynamic Option 1' }]
+      })
     } as any);
 
     expect(res.data?.[NodeOutputKeyEnum.selectResult]).toBe('Dynamic Option 1');

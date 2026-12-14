@@ -121,12 +121,12 @@ async function handler(req: ApiRequestProps): Promise<ReadCollectionSourceRespon
       return collection.rawLink;
     }
     if (collection.type === DatasetCollectionTypeEnum.apiFile && collection.apiFileId) {
-      return (await getApiDatasetRequest(collection.dataset.apiDatasetServer)).getFilePreviewUrl({
+      return (await getApiDatasetRequest(collection.dataset?.apiDatasetServer)).getFilePreviewUrl({
         apiFileId: collection.apiFileId
       });
     }
     if (collection.type === DatasetCollectionTypeEnum.externalFile) {
-      if (collection.externalFileId && collection.dataset.externalReadUrl) {
+      if (collection.externalFileId && collection.dataset?.externalReadUrl) {
         return collection.dataset.externalReadUrl.replace('{{fileId}}', collection.externalFileId);
       }
       if (collection.externalFileUrl) {

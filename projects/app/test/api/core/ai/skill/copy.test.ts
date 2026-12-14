@@ -10,7 +10,11 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  findAgentSkillById,
+  insertAgentSkillDoc,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import * as skillManage from '@fastgpt/service/core/ai/skill/manage';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
@@ -34,7 +38,7 @@ const createSourceSkill = async ({
   description?: string;
   runtimeSkills?: { name: string; description: string; path: string }[];
 }) => {
-  const skill = await MongoAgentSkills.create({
+  const skill = await insertAgentSkillDoc({
     name,
     avatar,
     description,
@@ -60,10 +64,10 @@ const createSourceSkill = async ({
       runtimeSkills
     }
   });
-  await MongoAgentSkills.updateOne(
-    { _id: skillId },
-    { $set: { currentVersionId: version._id, currentRuntimeSkills: runtimeSkills } }
-  );
+  await updateOneAgentSkillDoc({
+    filter: { _id: skillId },
+    update: { $set: { currentVersionId: version._id, currentRuntimeSkills: runtimeSkills } }
+  });
   return skillId;
 };
 
@@ -90,7 +94,7 @@ describe('skill/copy', () => {
 
     expect(res.code).toBe(200);
     const copiedSkillId = res.data.skillId;
-    const copiedSkill = await MongoAgentSkills.findById(copiedSkillId).lean();
+    const copiedSkill = await findAgentSkillById(copiedSkillId);
     expect(copiedSkill?.name).toBe('Source Skill Copy');
     expect(copiedSkill?.currentRuntimeSkills).toEqual(runtimeSkills);
     expect(copiedSkill?.currentVersionId).toBeTruthy();
@@ -127,7 +131,7 @@ describe('skill/copy', () => {
       runtimeSkills: fallbackRuntimeSkills
     });
 
-    const sourceSkill = await MongoAgentSkills.findById(skillId).lean();
+    const sourceSkill = await findAgentSkillById(skillId);
     expect(sourceSkill?.currentVersionId).toBeTruthy();
 
     // 模拟历史版本文档缺失 runtimeSkills 字段（读取层归一化为空数组），仅源 Skill 快照保留元数据
@@ -141,7 +145,7 @@ describe('skill/copy', () => {
     const res = await callCopy(owner, skillId);
     expect(res.code).toBe(200);
 
-    const copiedSkill = await MongoAgentSkills.findById(res.data.skillId).lean();
+    const copiedSkill = await findAgentSkillById(res.data.skillId);
     expect(copiedSkill?.currentRuntimeSkills).toEqual(fallbackRuntimeSkills);
 
     const copiedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
@@ -151,9 +155,43 @@ describe('skill/copy', () => {
     expect(copiedVersion?.runtimeSkills).toEqual(fallbackRuntimeSkills);
   });
 
+  it('ignores corrupted main-table currentRuntimeSkills cache when source version has valid runtimeSkills', async () => {
+    const owner = await getUser(`skill-copy-dirty-cache-${getNanoid(6)}`);
+    const versionRuntimeSkills = [
+      { name: 'version-runner', description: 'From version', path: 'skills/version/SKILL.md' }
+    ];
+    const skillId = await createSourceSkill({
+      owner,
+      name: 'Valid Version Dirty Cache Skill',
+      runtimeSkills: versionRuntimeSkills
+    });
+
+    // 模拟主表缓存 currentRuntimeSkills 存在缺失 path 的旧脏记录，但当前版本自身元数据完整
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(skillId) },
+      {
+        $set: {
+          currentRuntimeSkills: [{ name: 'broken-cache-entry', description: 'missing path' }]
+        }
+      }
+    );
+
+    const res = await callCopy(owner, skillId);
+    expect(res.code).toBe(200);
+
+    const copiedSkill = await findAgentSkillById(res.data.skillId);
+    expect(copiedSkill?.currentRuntimeSkills).toEqual(versionRuntimeSkills);
+
+    const copiedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(copiedSkill!.currentVersionId),
+      skillId: res.data.skillId
+    });
+    expect(copiedVersion?.runtimeSkills).toEqual(versionRuntimeSkills);
+  });
+
   it('rejects copy when source skill has no currentVersionId', async () => {
     const owner = await getUser(`skill-copy-no-ver-${getNanoid(6)}`);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Empty Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,

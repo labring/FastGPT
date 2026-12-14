@@ -8,7 +8,6 @@ import type {
 import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../system/migrationCoverageLog';
 
 export const S3Buckets = {
   public: serviceEnv.STORAGE_PUBLIC_BUCKET,
@@ -22,24 +21,11 @@ export const getSystemMaxFileSize = () =>
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 /** 文件服务公开地址只读实例配置；空值由链接构造方回落到 site.publicUrl。 */
-export const getStorageFileDomain = () => {
-  const value = getSystemInstanceConfig().storage.fileDomain;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.constants.getStorageFileDomain',
-    fields: [{ path: 'storage.fileDomain', value }]
-  });
-  return value;
-};
+export const getStorageFileDomain = () => getSystemInstanceConfig().storage.fileDomain;
 
 /** 文件短链有效期只读实例配置；启动加载前由 Schema 提供默认值。 */
-export const getStorageFileUrlExpiredDays = () => {
-  const value = getSystemInstanceConfig().storage.fileUrlExpiredDays;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.constants.getStorageFileUrlExpiredDays',
-    fields: [{ path: 'storage.fileUrlExpiredDays', value }]
-  });
-  return value;
-};
+export const getStorageFileUrlExpiredDays = () =>
+  getSystemInstanceConfig().storage.fileUrlExpiredDays;
 
 /**
  * 按毫秒精度计算文件短链相对有效期（供服务端数据库时钟签发短链使用，避免多实例宿主机时钟偏差）。
@@ -109,51 +95,18 @@ export const applyRuntimeStorageConfig = (config: RuntimeStorageConfig | undefin
   const changed = appliedRuntimeStorageKey !== undefined && appliedRuntimeStorageKey !== nextKey;
   // 仅记录用于判断是否变化；运行时读取一律走 global 快照，避免各路由 bundle 各持一份模块状态
   appliedRuntimeStorageKey = nextKey;
-  logInstanceConfigRead({
-    callsite: 'startup.common.s3.applyRuntimeStorageConfig',
-    source: 'instance-config',
-    fields: [
-      { path: 'storage.downloadMode', value: config?.downloadMode },
-      { path: 'storage.externalEndpoint', value: config?.externalEndpoint },
-      { path: 'storage.cdnEndpoint', value: config?.cdnEndpoint }
-    ]
-  });
   return changed;
 };
 
 /** 对外暴露的下载模式：仅取实例配置，未初始化时使用 Schema 默认值 short-proxy。 */
-export const getStorageDownloadUrlMode = () => {
-  // 请求期读 global 快照：注入只发生在启动链路的模块实例里，路由 bundle 读不到那份状态
-  const value = getSystemInstanceConfig().storage.downloadMode;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.constants.getStorageDownloadUrlMode',
-    source: 'instance-config',
-    fields: [{ path: 'storage.downloadMode', value }]
-  });
-  return value;
-};
+export const getStorageDownloadUrlMode = () => getSystemInstanceConfig().storage.downloadMode;
 
 /** 对外公开的存储地址：仅取实例配置，未配置时返回空字符串（不再回落环境变量）。 */
-export const getStorageExternalEndpoint = () => {
-  const value = getSystemInstanceConfig().storage.externalEndpoint ?? '';
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.constants.getStorageExternalEndpoint',
-    source: 'instance-config',
-    fields: [{ path: 'storage.externalEndpoint', value }]
-  });
-  return value;
-};
+export const getStorageExternalEndpoint = () =>
+  getSystemInstanceConfig().storage.externalEndpoint ?? '';
 
 /** short-redirect 临时地址使用的 CDN 地址：仅取实例配置，未配置时返回空字符串。 */
-export const getStorageS3CdnEndpoint = () => {
-  const value = getSystemInstanceConfig().storage.cdnEndpoint ?? '';
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.constants.getStorageS3CdnEndpoint',
-    source: 'instance-config',
-    fields: [{ path: 'storage.cdnEndpoint', value }]
-  });
-  return value;
-};
+export const getStorageS3CdnEndpoint = () => getSystemInstanceConfig().storage.cdnEndpoint ?? '';
 
 /** 仅向存储 SDK 投影可用地址；历史非法值仍留在配置快照中，避免构造客户端阻断启动。 */
 const getUsableStorageExternalEndpoint = () => {

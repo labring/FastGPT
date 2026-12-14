@@ -5,6 +5,7 @@ import {
   DbConfigurationError,
   DbTransactionConflictError,
   DbTransactionOutcomeUnknownError,
+  DbTransactionTimeoutError,
   isDbTransactionOutcomeUnknownError,
   isDbTransientConflictError
 } from '@fastgpt/dal/db/errors';
@@ -329,6 +330,28 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     await expect(
       runInTransaction(async () => 'bad-retries', { maxConflictRetries: -1 })
     ).rejects.toThrow(DbConfigurationError);
+
+    await expect(runInTransaction(async () => 'bad-timeout-0', { timeoutMs: 0 })).rejects.toThrow(
+      DbConfigurationError
+    );
+    await expect(
+      runInTransaction(async () => 'bad-timeout-neg', { timeoutMs: -5 })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async () => 'bad-timeout-nan', { timeoutMs: Number.NaN })
+    ).rejects.toThrow(DbConfigurationError);
+
+    // 确定提交前超时的 DbTransactionTimeoutError 既不可作为瞬态冲突重放，也不误判为提交结果未知
+    const preCommitTimeoutWith6002Cause = new DbTransactionTimeoutError({
+      timeoutMs: 200,
+      cause: { errno: 6002 }
+    });
+    const preCommitTimeoutWith4012Cause = new DbTransactionTimeoutError({
+      timeoutMs: 200,
+      cause: { errno: 4012 }
+    });
+    expect(isDbTransientConflictError(preCommitTimeoutWith6002Cause)).toBe(false);
+    expect(isDbTransactionOutcomeUnknownError(preCommitTimeoutWith4012Cause)).toBe(false);
 
     // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性选项必须 fail-closed，避免被静默忽略；
     // 通过 repos 自动路由到 fallbackMongo 的 Mongo-only 仓储仍可正常使用

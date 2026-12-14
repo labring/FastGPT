@@ -14,13 +14,14 @@ async function handler(req: ApiRequestProps<UpdateModelOrderBody>): Promise<void
     req,
     bodySchema: UpdateModelOrderBodySchema
   }).body;
-  const { tmbId, teamId } = await authModelScope({ req, channelType });
+  const { userId, tmbId, teamId } = await authModelScope({ req, channelType });
 
   await updateModelOrder({
     modelIds,
     channelType,
     teamId,
-    tmbId
+    tmbId,
+    audit: { userId, teamId, tmbId }
   });
 }
 

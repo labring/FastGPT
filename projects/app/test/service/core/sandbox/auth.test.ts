@@ -140,4 +140,37 @@ describe('authSandboxSession', () => {
       })
     );
   });
+
+  it('preserves undefined uid for existing app chats with missing identity', async () => {
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      uid: undefined,
+      isRoot: false,
+      canWrite: true,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      canDownloadSource: false
+    });
+
+    const result = await authSandboxSession({
+      req: {} as any,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: 'legacy-chat'
+    });
+
+    expect(result).toEqual({
+      uid: undefined,
+      teamId: 'team-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chat: undefined
+    });
+    expect(result.uid).toBeUndefined();
+  });
 });

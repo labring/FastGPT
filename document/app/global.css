@@ -10,6 +10,11 @@
   }
 }
 
+/* Hide the dismissible launch banner before React hydration when already dismissed. */
+html[data-top-banner-dismissed='true'] [data-top-banner] {
+  display: none !important;
+}
+
 /* 移动端目录下拉框：文本溢出省略号 */
 @media (max-width: 767px) {
   button[class*='tocnav'] {

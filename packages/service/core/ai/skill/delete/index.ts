@@ -1,8 +1,8 @@
-import { agentSkillDeleteProcessor } from './processor';
-import { MongoAgentSkills } from '../model/schema';
-import { getLogger, LogCategories } from '../../../../common/logger';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { skillDeleteMQService, type AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
+import { getLogger, LogCategories } from '../../../../common/logger';
+import { agentSkillDeleteProcessor } from './processor';
 
 export type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 
@@ -26,38 +26,30 @@ export const initAgentSkillDeleteWorker = () => {
 /**
  * worker 启动时补偿已经软删但未入队/未完成的 Skill 删除任务。
  *
- * 删除 API 是“先提交 Mongo 软删，再投递 BullMQ”。如果进程在两步之间退出，
+ * 删除 API 是“先提交软删，再投递 BullMQ”。如果进程在两步之间退出，
  * 这里会把 deleteTime 不为空的删除子树根节点重新投递，避免不可见数据长期残留。
  */
 export async function resumeMarkedSkillDeleteJobs(): Promise<void> {
-  const markedSkills = await MongoAgentSkills.find(
-    {
-      source: AgentSkillSourceEnum.personal,
-      deleteTime: { $exists: true, $ne: null },
-      teamId: { $exists: true, $ne: null }
-    },
-    {
-      _id: 1,
-      teamId: 1,
-      parentId: 1
-    }
-  ).lean();
+  const markedSkills = await injectRepo(AgentSkillRepoToken).listMarkedDeletedPersonalSkills();
 
   if (markedSkills.length === 0) return;
 
-  const markedIds = new Set(markedSkills.map((skill) => String(skill._id)));
+  const markedIds = new Set(markedSkills.map((skill) => skill._id));
   const rootMarkedSkills = markedSkills.filter((skill) => {
-    const parentId = skill.parentId ? String(skill.parentId) : '';
+    const parentId = skill.parentId ?? '';
     return !parentId || !markedIds.has(parentId);
   });
 
   const results = await Promise.allSettled(
-    rootMarkedSkills.map((skill) =>
-      addAgentSkillDeleteJob({
-        teamId: String(skill.teamId),
-        skillId: String(skill._id)
-      })
-    )
+    rootMarkedSkills.flatMap((skill) => {
+      if (!skill.teamId) {
+        return [];
+      }
+      return addAgentSkillDeleteJob({
+        teamId: skill.teamId,
+        skillId: skill._id
+      });
+    })
   );
 
   const failedCount = results.filter((result) => result.status === 'rejected').length;

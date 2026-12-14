@@ -46,7 +46,7 @@ curl -fsSL https://doc.fastgpt.cn/skills/coze-to-fastgpt/references/mapping-and-
 
 <CurrentOriginCodeBlockUpdater />
 
-CLI 的安装、登录与常用命令参考 [使用 CLI 操作 FastGPT](/zh-CN/guide/getting-started/cli)。
+CLI 的安装、登录与常用命令参考 [使用 CLI 操作 FastGPT](/guide/getting-started/cli)。
 
 ---
 
@@ -90,7 +90,7 @@ CLI 的安装、登录与常用命令参考 [使用 CLI 操作 FastGPT](/zh-CN/g
 
 ### 迁移智能体时应选择 `simple` 还是 `chatAgent`（Agent V2）？
 
-默认优先使用 `simple`（[对话 Agent / 标准应用](/zh-CN/guide/build/chat-agent)）：`simple` 完整支持**全局变量**、知识库检索以及 MCP / HTTP / 工作流工具挂载，能够覆盖大多数 Coze Bot 场景。仅当源 Bot 明确需要挂载 **Agent Skill**、启用**虚拟机执行沙箱**或依赖 Agent V2 自主规划能力时，再选择 `chatAgent`（[对话 Agent V2](/zh-CN/guide/build/agentv2/settings)）。需注意 **Agent V2 目前暂不支持全局变量**；如果源 Bot 同时包含全局变量与 Skill，建议按业务优先级取舍或通过工作流承接变量。
+默认优先使用 `simple`（[对话 Agent / 标准应用](/guide/build/chat-agent)）：`simple` 完整支持**全局变量**、知识库检索以及 MCP / HTTP / 工作流工具挂载，能够覆盖大多数 Coze Bot 场景。仅当源 Bot 明确需要挂载 **Agent Skill**、启用**虚拟机执行沙箱**或依赖 Agent V2 自主规划能力时，再选择 `chatAgent`（[对话 Agent V2](/guide/build/agentv2/settings)）。需注意 **Agent V2 目前暂不支持全局变量**；如果源 Bot 同时包含全局变量与 Skill，建议按业务优先级取舍或通过工作流承接变量。
 
 ### 目录头像为什么有时为空？
 

@@ -152,11 +152,13 @@ vi.mock('@/pageComponents/admin/settings/AdminNumberInput', () => ({
 }));
 vi.mock('@/pageComponents/admin/settings/ImageInput', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MySelect', () => ({
-  default: ({ list, value, onChange }: any) =>
+  default: ({ list, value, valueLabel, isInvalid, onChange }: any) =>
     React.createElement(
       'select',
       {
         value: value ?? '',
+        'data-value-label': typeof valueLabel === 'string' ? valueLabel : undefined,
+        'data-invalid': isInvalid ? 'true' : undefined,
         onChange: (event: any) => onChange?.(event.target.value)
       },
       ...(list ?? []).map((item: { label: string; value: string }) =>
@@ -786,5 +788,44 @@ describe('system configuration secret forms', () => {
     submitted = JSON.parse(JSON.stringify(mocks.patch.mock.lastCall?.[0]));
     expect(submitted.customDomain.kc.aliyun).toBe('');
     expect(submitted.customDomain.kc).not.toHaveProperty('tencent');
+  });
+
+  it('surfaces unknown persisted downloadMode and documentParse provider in CoreSettings and blocks invalid save until replaced', async () => {
+    mocks.configs.storage = {
+      ...mocks.configs.storage,
+      downloadMode: 'future_download_mode'
+    };
+    mocks.configs.providers = {
+      ...mocks.configs.providers,
+      documentParse: {
+        ...mocks.configs.providers.documentParse,
+        provider: 'future_provider'
+      }
+    };
+
+    await act(async () => root.render(React.createElement(CoreSettings)));
+
+    const downloadSelect = container.querySelector('#download select') as HTMLSelectElement;
+    const providerSelect = container.querySelector('#documentParse select') as HTMLSelectElement;
+    expect(downloadSelect.getAttribute('data-value-label')).toBe('common:UnKnow');
+    expect(providerSelect.getAttribute('data-value-label')).toBe('common:UnKnow');
+    expect(container.querySelector('[name="documentParse.customPdf.timeoutSeconds"]')).toBeNull();
+
+    await save();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(downloadSelect.getAttribute('data-invalid')).toBe('true');
+    expect(providerSelect.getAttribute('data-invalid')).toBe('true');
+
+    await act(async () => {
+      Simulate.change(downloadSelect, { target: { value: 'short-proxy' } } as any);
+      Simulate.change(providerSelect, { target: { value: 'none' } } as any);
+    });
+    expect(downloadSelect.getAttribute('data-value-label')).toBeNull();
+    expect(providerSelect.getAttribute('data-value-label')).toBeNull();
+
+    await save();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(sentOverrides('storage').downloadMode).toBe('short-proxy');
+    expect(sentOverrides('providers').documentParse.provider).toBe('none');
   });
 });

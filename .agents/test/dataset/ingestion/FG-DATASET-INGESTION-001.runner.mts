@@ -17,11 +17,39 @@ type CapturedLog = {
   level: string;
   properties: Record<string, unknown>;
 };
-type Collection = { _id: string; rawLink: string; hashRawText: string; name: string };
+type CollectionTraining = {
+  status: string;
+  usageId: string;
+  revision: number;
+  parse?: { status: string; errorMsg?: string };
+};
+type Collection = {
+  _id: string;
+  rawLink: string;
+  hashRawText: string;
+  name: string;
+  training?: CollectionTraining;
+};
+type DataItem = {
+  _id: string;
+  collectionId: string;
+  indexStatus?: string;
+  indexError?: boolean;
+};
+type TrainingJob = {
+  id: string;
+  collectionId: string;
+};
+type TrainingSnapshot = {
+  collections: { _id: string; training: CollectionTraining }[];
+  data: DataItem[];
+  qa: { _id: string; collectionId: string; status: string }[];
+  jobs: TrainingJob[];
+};
 type DataSnapshot = {
   collections: Collection[];
-  data: { _id: string; collectionId: string }[];
-  training: { _id: string; collectionId: string }[];
+  data: DataItem[];
+  training: TrainingSnapshot;
 };
 type Observation = DataSnapshot & {
   jobId?: string;
@@ -69,11 +97,14 @@ const { loadSystemModels } =
 Object.assign(global, { feConfigs: { isPlus: true }, systemEnv: {}, agentUserTmbIds: new Set() });
 await loadSystemModels();
 const { MongoDataset } = await import('../../../../packages/service/core/dataset/schema');
-const { MongoDatasetCollection } =
-  await import('../../../../packages/service/core/dataset/collection/schema');
-const { MongoDatasetData } = await import('../../../../packages/service/core/dataset/data/schema');
-const { MongoDatasetTraining } =
-  await import('../../../../packages/service/core/dataset/training/schema');
+const { injectRepo } = await import('../../../../packages/dal/db/container');
+const { DatasetCollectionRepoToken } =
+  await import('../../../../packages/dal/db/repos/datasetCollection/repo');
+const { datasetDataTrainingStatuses } =
+  await import('../../../../packages/global/core/dataset/data/utils');
+const { DATASET_DATA_COLLECTION_NAME } = await import('../../../../test/utils/datasetDataFixture');
+const { datasetQaTrainingService } =
+  await import('../../../../packages/service/core/dataset/training/qaService');
 const { cheerioToHtml } = await import('../../../../packages/service/common/string/cheerio');
 const { htmlToMarkdown } = await import('../../../../packages/service/common/string/utils');
 const { load } = proRequire('cheerio');
@@ -82,6 +113,8 @@ const { delCollection } =
 const { mongoSessionRun } = await import('../../../../packages/service/common/mongo/sessionRun');
 const { datasetSyncMQService } =
   await import('../../../../packages/service/core/dataset/datasetSync');
+const { datasetTrainingMQService } =
+  await import('../../../../packages/dal/redis/bullmq/services/datasetTraining');
 const { getConfiguredRedisBullMQRuntime } = await import('../../../../packages/dal/redis/bullmq');
 const { initDatasetSyncWorker } = await import(
   path.join(fixture.pro, 'admin/src/service/core/dataset/dataset/sync.ts')
@@ -124,21 +157,83 @@ const routeSet = (urls = ['/', '/a', '/b']) => {
       )
     });
 };
-/** 所有业务数据查询仅覆盖本例 datasetId。 */
-const snapshot = async (id: string) => ({
-  collections: await MongoDatasetCollection.find({ datasetId: id })
-    .select('_id rawLink hashRawText name')
-    .sort({ rawLink: 1 })
-    .lean(),
-  data: await MongoDatasetData.find({ datasetId: id })
-    .select('_id collectionId')
-    .sort({ _id: 1 })
-    .lean(),
-  training: await MongoDatasetTraining.find({ datasetId: id })
-    .select('_id collectionId')
-    .sort({ _id: 1 })
-    .lean()
-});
+const trainingQueueStates = [
+  'waiting',
+  'prioritized',
+  'active',
+  'delayed',
+  'paused',
+  'waiting-children'
+] as const;
+/** 所有业务数据查询仅覆盖本例 teamId 与 datasetId，训练队列按本例 collectionId 过滤。 */
+const snapshot = async (id: string) => {
+  const scopeFilter = {
+    teamId: new mongo.Types.ObjectId(fixture.teamId),
+    datasetId: new mongo.Types.ObjectId(id)
+  };
+  const dataCollection = db.collection(DATASET_DATA_COLLECTION_NAME);
+  const toSnapshotRow = (doc: Record<string, unknown>) => ({
+    _id: String(doc._id),
+    collectionId: String(doc.collectionId),
+    ...(typeof doc.indexStatus === 'string' ? { indexStatus: doc.indexStatus } : {}),
+    ...(typeof doc.indexError === 'boolean' ? { indexError: doc.indexError } : {})
+  });
+  const [collections, dataDocs, trainingDataDocs, qa, queuedJobs] = await Promise.all([
+    injectRepo(DatasetCollectionRepoToken)
+      .listByDataset({ teamId: fixture.teamId, datasetId: id })
+      .then((rows) =>
+        rows
+          .map(({ _id, rawLink, hashRawText, name, training }) => ({
+            _id,
+            rawLink,
+            hashRawText,
+            name,
+            ...(training ? { training } : {})
+          }))
+          .sort((a, b) => (a.rawLink ?? '').localeCompare(b.rawLink ?? ''))
+      ),
+    dataCollection
+      .find(scopeFilter, { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } })
+      .sort({ _id: 1 })
+      .toArray(),
+    dataCollection
+      .find(
+        {
+          ...scopeFilter,
+          indexStatus: { $in: [...datasetDataTrainingStatuses] }
+        },
+        { projection: { _id: 1, collectionId: 1, indexStatus: 1, indexError: 1 } }
+      )
+      .sort({ _id: 1 })
+      .toArray(),
+    datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' }),
+    datasetTrainingMQService.getQueue().getJobs([...trainingQueueStates])
+  ]);
+  const data = dataDocs.map(toSnapshotRow);
+  const trainingData = trainingDataDocs.map(toSnapshotRow);
+  const collectionIds = new Set(collections.map((item) => String(item._id).toLowerCase()));
+  const jobs: TrainingJob[] = queuedJobs
+    .flatMap((job) => {
+      const jobId = job?.id !== undefined && job.id !== null ? String(job.id) : '';
+      const collectionId =
+        typeof job?.data?.collectionId === 'string' ? job.data.collectionId.toLowerCase() : '';
+      if (!jobId || !collectionId || !collectionIds.has(collectionId)) return [];
+      return [{ id: jobId, collectionId }];
+    })
+    .sort((a, b) => a.collectionId.localeCompare(b.collectionId) || a.id.localeCompare(b.id));
+  return {
+    collections,
+    data,
+    training: {
+      collections: collections
+        .flatMap((item) => (item.training ? [{ _id: item._id, training: item.training }] : []))
+        .sort((a, b) => String(a._id).localeCompare(String(b._id))),
+      data: trainingData,
+      qa: qa.map(({ _id, collectionId, status }) => ({ _id, collectionId, status })),
+      jobs
+    }
+  };
+};
 const serialize = (value: unknown) => JSON.parse(JSON.stringify(value));
 const records: ScenarioResult[] = [];
 /** 输出调度器协议，场景状态由 test:cases 统一维护；临时材料始终在本轮目录内。 */
@@ -234,6 +329,25 @@ async function baseline() {
   assert.equal(endLog(r)?.crawlCompleted, true, '基线必须完整同步');
   return { id, r };
 }
+/** 断言每个已同步页面在文档训练队列中恰有一条非空 Job，避免漏投或重复入队。 */
+function assertOneTrainingJobPerCollection(observation: Observation) {
+  assert.equal(
+    observation.training.jobs.length,
+    observation.collections.length,
+    '每个已同步页面应恰有一条文档训练队列任务'
+  );
+  assert.equal(
+    new Set(observation.training.jobs.map((job) => job.id)).size,
+    observation.collections.length,
+    '文档训练队列 Job ID 必须唯一'
+  );
+  for (const collection of observation.collections) {
+    const collectionId = String(collection._id).toLowerCase();
+    const matched = observation.training.jobs.filter((job) => job.collectionId === collectionId);
+    assert.equal(matched.length, 1, `集合 ${collectionId} 应恰有一条文档训练队列任务`);
+    assert.ok(matched[0].id.length > 0, `集合 ${collectionId} 缺少文档训练队列 Job ID`);
+  }
+}
 const handlers: Record<string, () => Promise<unknown>> = {
   C1: async () => {
     const { r } = await baseline();
@@ -242,17 +356,38 @@ const handlers: Record<string, () => Promise<unknown>> = {
       assert.equal(r.visits.filter((x: string) => x === u).length, 1);
     assert.ok(r.collections.every((x) => x.hashRawText));
     assert.ok(r.data.length >= 3);
-    assert.ok(r.training.length >= 3);
+    assert.equal(r.training.collections.length, 3);
+    assert.ok(
+      r.training.collections.every(
+        (item) =>
+          item.training.status === 'active' &&
+          Boolean(item.training.usageId) &&
+          item.training.revision >= 1
+      )
+    );
+    assert.ok(r.training.data.length >= 3);
+    assert.ok(
+      r.collections.every((collection) =>
+        r.training.data.some(
+          (item) =>
+            String(item.collectionId) === String(collection._id) && item.indexError !== true
+        )
+      )
+    );
+    assertOneTrainingJobPerCollection(r);
     return r;
   },
   C2: async () => {
     const { id, r: before } = await baseline();
+    assertOneTrainingJobPerCollection(before);
     const repeat = await sync(id);
     assert.deepEqual(signature(repeat.collections), signature(before.collections));
+    assert.deepEqual(repeat.data, before.data);
     assert.deepEqual(repeat.training, before.training);
     pages.set('/a', { body: content('A renamed', ['/', '/a', '/b']) });
     const renamed = await sync(id);
     assert.deepEqual(signature(renamed.collections), signature(before.collections));
+    assert.deepEqual(renamed.training, before.training);
     assert.equal(collectionAt(renamed, '/a').name, 'A renamed');
     assert.equal(endLog(renamed)?.crawlCompleted, true);
     return { before, repeat, renamed };
@@ -260,12 +395,16 @@ const handlers: Record<string, () => Promise<unknown>> = {
   C3: async () => {
     const { id, r: before } = await baseline();
     const old = collectionAt(before, '/b');
+    assert.ok(before.training.collections.some((x) => String(x._id) === String(old._id)));
+    assert.ok(before.training.data.some((x) => String(x.collectionId) === String(old._id)));
     routeSet(['/', '/a']);
     const after = await sync(id);
     assert.equal(after.collections.length, 2);
     assert.ok(!after.collections.some((x) => String(x._id) === String(old._id)));
     assert.ok(!after.data.some((x) => String(x.collectionId) === String(old._id)));
-    assert.ok(!after.training.some((x) => String(x.collectionId) === String(old._id)));
+    assert.ok(!after.training.collections.some((x) => String(x._id) === String(old._id)));
+    assert.ok(!after.training.data.some((x) => String(x.collectionId) === String(old._id)));
+    assert.ok(!after.training.qa.some((x) => String(x.collectionId) === String(old._id)));
     assert.equal(endLog(after)?.crawlCompleted, true);
     return { before, after };
   },
@@ -302,7 +441,7 @@ const handlers: Record<string, () => Promise<unknown>> = {
     const { id, r: before } = await baseline();
     const old = collectionAt(before, '/b');
     routeSet(['/', '/a', '/n']);
-    const collectionName = MongoDatasetCollection.collection.name;
+    const collectionName = 'dataset_collections';
     await db.command({
       collMod: collectionName,
       validator: { rawLink: { $ne: origin + '/n' } },
@@ -398,7 +537,10 @@ try {
   await worker.close();
   for (const id of datasetIds) {
     try {
-      const collections = await MongoDatasetCollection.find({ datasetId: id });
+      const collections = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+        teamId: fixture.teamId,
+        datasetId: id
+      });
       await mongoSessionRun(async (session) =>
         delCollection({ collections, session, delFile: true, delImg: true })
       );

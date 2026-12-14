@@ -16,10 +16,10 @@ import {
 import {
   getWorkflowEntryNodeIds,
   getMaxHistoryLimitFromNodes,
-  storeEdges2RuntimeEdges,
-  getLastInteractiveValue,
-  rewriteNodeOutputByHistories
+  storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
@@ -48,9 +48,10 @@ import {
 } from '@fastgpt/global/core/chat/utils';
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { type AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -91,7 +92,6 @@ import {
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import {
   getCompletionStartHookText,
   normalizeCompletionMessages
@@ -110,7 +110,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     messages,
     responseChatItemId,
     metadata,
-    authProxy
+    authProxy,
+    interruptId,
+    interruptAction
   } = completionBody;
   const { retainDatasetCite } = completionBody;
   let { detail, variables } = completionBody;
@@ -266,16 +268,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         limit,
         field: `obj value memories nodeOutputs`
       }),
-      MongoChat.findOne(
-        {
-          ...buildChatSourceQuery({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: String(app._id)
-          }),
-          chatId
-        },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
     ]);
 
     // Get store variables(Api variable precedence)
@@ -288,10 +284,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // Get chat histories
     const newHistories = concatHistories(histories, chatMessages);
-    const interactive = getLastInteractiveValue(newHistories) || undefined;
 
     // Get runtimeNodes
-    let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes, interactive));
+    let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
     const entryVariables = variables;
     if (isPlugin) {
       // Assign values to runtimeNodes using variables
@@ -299,7 +294,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       // Plugin runtime does not need global variables(It has been injected into the pluginInputNode)
       variables = {};
     }
-    runtimeNodes = rewriteNodeOutputByHistories(runtimeNodes, interactive);
 
     const source = (() => {
       if (shareId) {
@@ -340,7 +334,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       requestId:
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
-      interactive,
+      interruptId,
+      interruptAction,
       fixedTitle: pluginFixedTitle,
       locale: getLocale(req)
     });
@@ -399,6 +394,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       void titleSender.start();
     }
 
+    const checkpointContext = createWorkflowCheckpointContext(
+      preparedRound.activeCheckpoint
+        ? {
+            checkpoint: preparedRound.activeCheckpoint,
+            answeringInterrupt: preparedRound.answeringInterrupt
+          }
+        : undefined
+    );
+    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
+    const reconciledHistories = await reconcilePendingInteractiveCards({
+      histories: newHistories,
+      hasMoreNext: false,
+      activeCheckpoint: preparedRound.activeCheckpoint ?? null
+    });
+
     /* start flow controller */
     const {
       flowUsages,
@@ -409,6 +419,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       customFeedbacks,
       workflowRuntimeSummary,
       flatNodeResponses,
+      workflowSuspendResult,
+      usageId: workflowUsageId,
       stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
@@ -418,6 +430,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       mode: 'chat',
 
       usageSource: getUsageSourceByAuthType({ shareId, authType }),
+      usageId: preparedRound.activeCheckpoint?.usageId,
       runningAppInfo: {
         sourceType: ChatSourceTypeEnum.app,
         sourceId: String(app._id),
@@ -435,18 +448,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       chatId: saveChatId,
       responseChatItemId: finalResponseChatItemId,
       runtimeNodes,
-      runtimeEdges: storeEdges2RuntimeEdges(edges, interactive),
+      runtimeEdges: storeEdges2RuntimeEdges(edges),
       variables,
       query: removeEmptyUserInput(workflowQuery),
       maxFileAmount,
       maxBytesPerFile,
-      lastInteractive: interactive,
+      checkpointContext,
       chatConfig,
       resourceContext: createWorkflowResourceContext({
         resources,
         teamId
       }),
-      histories: newHistories,
+      histories: reconciledHistories,
       stream,
       retainDatasetCite: workflowRetainDatasetCite,
       workflowStreamResponse: createModerationFilteredWorkflowResponse({
@@ -489,11 +502,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         originIp
       },
       workflowRuntimeSummary,
-      durationSeconds
+      durationSeconds,
+      workflowSuspendResult,
+      usageId: workflowUsageId,
+      stopped
     };
-    if (interactive) {
+    if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
       await updateInteractiveChat({
-        interactive,
+        activeCheckpoint: preparedRound.activeCheckpoint,
+        answeringInterrupt: preparedRound.answeringInterrupt,
         shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
         ...params
       });
@@ -585,10 +602,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
         chatId: saveChatId
       });
-      addOutLinkUsage({
-        shareId,
-        totalPoints
-      });
+      void Promise.resolve(
+        addOutLinkUsage({
+          shareId,
+          totalPoints
+        })
+      ).catch(() => undefined);
     }
     if (apikey) {
       updateApiKeyUsage({
@@ -668,10 +687,13 @@ const authShareChat = async ({
   }
 
   // get chat
-  const chat = await MongoChat.findOne({
-    ...buildChatSourceQuery({ sourceType: ChatSourceTypeEnum.app, sourceId: String(appId) }),
-    chatId
-  }).lean();
+  const chat = chatId
+    ? await injectRepo(ChatRepoToken).findAuthCheckBySourceChatId({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: String(appId),
+        chatId
+      })
+    : null;
   if (chat) {
     assertChatPublishSource({ previous: chat.publishSource, current: publishSource });
     if (chat.outLinkUid !== uid) {

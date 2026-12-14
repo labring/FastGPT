@@ -1,14 +1,17 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   PerResourceTypeEnum,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import {
@@ -49,9 +52,11 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
         per: TeamDatasetCreatePermissionVal
       });
 
+  const datasetRepo = injectRepo(DatasetRepoToken);
   await checkCreateFolderDepth({
     parentId,
-    findResource: (id) => MongoDataset.findOne({ _id: id, teamId }, '_id parentId type').lean(),
+    findResource: (id) =>
+      datasetRepo.findParentLinkById({ id: String(id), teamId: String(teamId) }),
     isFolderType: (parentType) => parentType === DatasetTypeEnum.folder
   });
 
@@ -61,33 +66,34 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
       await checkTeamDatasetFolderLimit({ teamId });
 
       return mongoSessionRun(async (session) => {
+        const tx = bridgeClientSessionToDbSession(session, 'main');
         // parentId 是权威来源，兼容尚未完成回填的历史目录。
         const ancestorIds = await getFolderAncestorIdsFromParentId({
           parentId: parentId ? String(parentId) : null,
           findFolder: (id) =>
-            MongoDataset.findOne({ _id: id, teamId, type: DatasetTypeEnum.folder })
-              .select('_id parentId')
-              .session(session)
-              .lean()
+            datasetRepo.findParentLinkById({
+              id: String(id),
+              teamId: String(teamId),
+              folderOnly: true,
+              tx
+            })
         });
 
-        const [dataset] = await MongoDataset.create(
-          [
-            {
-              ...parseParentIdInMongo(parentId),
-              ancestorIds,
-              avatar: FolderImgUrl,
-              name,
-              intro,
-              teamId,
-              tmbId,
-              type: DatasetTypeEnum.folder,
-              // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
-              inheritPermission
-            }
-          ],
-          { session }
-        );
+        const dataset = await datasetRepo.create({
+          data: {
+            parentId: parentId ? String(parentId) : null,
+            ancestorIds,
+            avatar: FolderImgUrl,
+            name,
+            intro,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            type: DatasetTypeEnum.folder,
+            // 独立态创建（sangfor 专用）：下级建权不合并父级快照，只写 owner
+            inheritPermission
+          },
+          tx
+        });
 
         await createResourceDefaultCollaborators({
           tmbId,

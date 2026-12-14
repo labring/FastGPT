@@ -1,12 +1,36 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type {
+  AppVersionDTO,
+  AppVersionRepository
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import type { GetAppVersionDetailResponseType } from '@fastgpt/global/openapi/core/app/version/api';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
   getLocale: vi.fn(),
   getTeamModelHandle: vi.fn(),
   rewriteAppWorkflowToDetail: vi.fn(),
-  findOne: vi.fn()
+  findByIdAndAppId: vi.fn<AppVersionRepository['findByIdAndAppId']>()
 }));
+
+const { appVersionOverrides } = vi.hoisted(
+  (): { appVersionOverrides: Partial<AppVersionRepository> } => ({ appVersionOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionOverrides
+  });
+});
 
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (handler: unknown) => handler
@@ -28,12 +52,6 @@ vi.mock('@fastgpt/service/core/app/utils', () => ({
   rewriteAppWorkflowToDetail: mocks.rewriteAppWorkflowToDetail
 }));
 
-vi.mock('@fastgpt/service/core/app/version/schema', () => ({
-  MongoAppVersion: {
-    findOne: mocks.findOne
-  }
-}));
-
 import handler from '@/pages/api/core/app/version/detail';
 
 const appId = '68ad85a7463006c963799a05';
@@ -48,6 +66,7 @@ const referenceSnapshots = [
 describe('GET /api/core/app/version/detail', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    appVersionOverrides.findByIdAndAppId = mocks.findByIdAndAppId;
     mocks.authApp.mockResolvedValue({
       app: { tmbId: '68ad85a7463006c963799a07' },
       teamId: '68ad85a7463006c963799a08',
@@ -58,34 +77,38 @@ describe('GET /api/core/app/version/detail', () => {
     mocks.rewriteAppWorkflowToDetail.mockResolvedValue(undefined);
   });
 
-  const setVersion = (version: Record<string, unknown>) => {
-    mocks.findOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue({
-        _id: versionId,
-        tmbId: '68ad85a7463006c963799a07',
-        appId,
-        time: new Date('2026-01-01T00:00:00.000Z'),
-        nodes: [],
-        edges: [],
-        chatConfig: {},
-        versionName: 'v1',
-        ...version
-      })
+  afterEach(() => {
+    resetDalRepoOverrides(appVersionOverrides);
+  });
+
+  const setVersion = (version: Partial<AppVersionDTO>) => {
+    mocks.findByIdAndAppId.mockResolvedValue({
+      _id: versionId,
+      tmbId: '68ad85a7463006c963799a07',
+      appId,
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      versionName: 'v1',
+      ...version
     });
   };
 
   it('preserves reference snapshots from a version', async () => {
     setVersion({ referenceSnapshots });
+    const { req, res } = createNextHttpContext({ method: 'GET', query: { versionId, appId } });
 
-    const result = await handler({ query: { versionId, appId } } as any);
+    const result = (await handler(req, res)) as GetAppVersionDetailResponseType;
 
     expect(result.referenceSnapshots).toEqual(referenceSnapshots);
   });
 
   it('defaults missing reference snapshots for legacy versions', async () => {
     setVersion({});
+    const { req, res } = createNextHttpContext({ method: 'GET', query: { versionId, appId } });
 
-    const result = await handler({ query: { versionId, appId } } as any);
+    const result = (await handler(req, res)) as GetAppVersionDetailResponseType;
 
     expect(result.referenceSnapshots).toEqual([]);
   });
@@ -99,8 +122,9 @@ describe('GET /api/core/app/version/detail', () => {
         }
       }
     });
+    const { req, res } = createNextHttpContext({ method: 'GET', query: { versionId, appId } });
 
-    const result = await handler({ query: { versionId, appId } } as any);
+    const result = (await handler(req, res)) as GetAppVersionDetailResponseType;
 
     expect(result.resources).toEqual([{ type: 'model', id: 'guide-model-id' }]);
   });

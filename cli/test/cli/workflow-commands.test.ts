@@ -1085,5 +1085,42 @@ describe('Workflow CLI commands', () => {
       .map((spec) => spec.path.join(' '));
     expect(writeSpecs).toContain('workflow-build changeset plan');
     expect(writeSpecs).toContain('workflow-build build');
+
+    // All 4 --value-type write commands share strict validation and CliArgumentError formatting.
+    for (const args of [
+      [
+        'workflow-build',
+        'input',
+        'add',
+        '--node',
+        'code1',
+        '--key',
+        'badIn',
+        '--value-type',
+        'invalidType',
+        '--mode',
+        'both'
+      ],
+      [
+        'workflow-build',
+        'output',
+        'add',
+        '--node',
+        'code1',
+        '--key',
+        'badOut',
+        '--value-type',
+        'invalidType'
+      ],
+      ['workflow-build', 'variable', 'add', '--key', 'badVar', '--value-type', 'invalidType'],
+      ['workflow-build', 'variable', 'update', '--key', 'badVar', '--value-type', 'invalidType']
+    ]) {
+      const invalidRes = await exec({ args, cwd: dir });
+      expect(invalidRes.exitCode).not.toBe(0);
+      expect(JSON.parse(invalidRes.stderr).error).toMatchObject({
+        code: 'CLI_ARGUMENT_INVALID',
+        message: 'Invalid --value-type "invalidType".'
+      });
+    }
   });
 });

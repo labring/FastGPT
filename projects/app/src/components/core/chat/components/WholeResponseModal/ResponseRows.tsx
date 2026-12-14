@@ -1,5 +1,5 @@
 import React, { type CSSProperties } from 'react';
-import { Box, Flex, Grid, HStack } from '@chakra-ui/react';
+import { Badge, Box, Flex, Grid, HStack } from '@chakra-ui/react';
 import dynamic from 'next/dynamic';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChildrenTotalPoints } from '@fastgpt/global/core/chat/utils/mergeNode';
@@ -8,6 +8,7 @@ import styles from '@/components/Markdown/index.module.scss';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
 import { completionFinishReasonMap } from '@fastgpt/global/core/ai/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   formatModerationLabel,
   ModerationStageEnum
@@ -36,6 +37,12 @@ const ModerationRecordsRow = ({
 
   if (!moderationRecords || moderationRecords.length === 0) return null;
 
+  const renderUnknownBadge = () => (
+    <Badge colorScheme="gray" variant="subtle" px={2} py={0.5} borderRadius={'md'} fontSize={'xs'}>
+      {t('common:UnKnow')}
+    </Badge>
+  );
+
   const renderModerationStageText = (stage: NodeModerationRecordType['stage']) => {
     switch (stage) {
       case ModerationStageEnum.entry:
@@ -43,20 +50,26 @@ const ModerationRecordsRow = ({
       case ModerationStageEnum.modelInput:
         return t('chat:response.moderation_stage_model_input');
       case ModerationStageEnum.output:
-      default:
         return t('chat:response.moderation_stage_output');
+      case UNKNOWN_ENUM_VALUE:
+      default:
+        return renderUnknownBadge();
     }
   };
 
   const renderModerationVerdictText = (verdict: NodeModerationRecordType['verdict']) => {
     switch (verdict) {
+      case 'pass':
+        return t('chat:response.moderation_result_pass');
       case 'error':
         return t('chat:response.moderation_result_error');
       case 'suspected':
         return t('chat:response.moderation_result_suspected');
       case 'block':
-      default:
         return t('chat:response.moderation_result_block');
+      case UNKNOWN_ENUM_VALUE:
+      default:
+        return renderUnknownBadge();
     }
   };
 

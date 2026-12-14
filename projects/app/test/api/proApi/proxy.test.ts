@@ -31,38 +31,43 @@ describe('proApi response forwarding', () => {
     path?: string;
     onChunk?: (response: IncomingMessage) => void;
   } = {}) =>
-    new Promise<{ status: number; body: string; contentType?: string; location?: string }>(
-      (resolve, reject) => {
-        const client = request(
-          {
-            host: '127.0.0.1',
-            port,
-            path,
-            method,
-            headers
-          },
-          (response) => {
-            const chunks: Buffer[] = [];
-            response.on('data', (chunk: Buffer) => {
-              chunks.push(chunk);
-              onChunk?.(response);
-            });
-            response.on('error', reject);
-            response.on('aborted', () => reject(new Error('Response aborted')));
-            response.on('end', () =>
-              resolve({
-                status: response.statusCode ?? 0,
-                body: Buffer.concat(chunks).toString(),
-                contentType: response.headers['content-type'],
-                location: response.headers.location
-              })
-            );
-          }
-        );
-        client.on('error', reject);
-        client.end(method === 'GET' || method === 'HEAD' ? undefined : '<xml />');
-      }
-    );
+    new Promise<{
+      status: number;
+      body: string;
+      contentType?: string;
+      location?: string;
+      cacheControl?: string;
+    }>((resolve, reject) => {
+      const client = request(
+        {
+          host: '127.0.0.1',
+          port,
+          path,
+          method,
+          headers
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => {
+            chunks.push(chunk);
+            onChunk?.(response);
+          });
+          response.on('error', reject);
+          response.on('aborted', () => reject(new Error('Response aborted')));
+          response.on('end', () =>
+            resolve({
+              status: response.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString(),
+              contentType: response.headers['content-type'],
+              location: response.headers.location,
+              cacheControl: response.headers['cache-control']
+            })
+          );
+        }
+      );
+      client.on('error', reject);
+      client.end(method === 'GET' || method === 'HEAD' ? undefined : '<xml />');
+    });
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -275,7 +280,7 @@ describe('proApi response forwarding', () => {
     // 已有登录 Cookie 但缺少 Web 标记时，保留 NextAPI 的 CSRF 拦截。
     const response = await sendRequest({
       method: 'GET',
-      headers: { Cookie: 'fastgpt_token=token' }
+      headers: { Cookie: 'fastgpt_access_token=token' }
     });
 
     expect(response.status).toBe(403);
@@ -283,4 +288,37 @@ describe('proApi response forwarding', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(jsonResponses).toHaveLength(1);
   });
+
+  it.each([
+    [
+      '/api/proApi/support/user/account/loginout',
+      '/api/proApi/support/user/account/session/logout'
+    ],
+    [
+      '/api/proApi/support/user/account/login/code',
+      '/api/proApi/support/user/account/session/login/code'
+    ],
+    [
+      '/api/proApi/support/user/account/login/verification/config',
+      '/api/proApi/support/user/account/session/login/verification/config'
+    ]
+  ])(
+    'returns 410 Gone migration guidance for deprecated Pro account route %s without forwarding',
+    async (deprecatedPath, replacement) => {
+      const response = await sendRequest({
+        path: deprecatedPath,
+        method: 'POST'
+      });
+
+      expect(response.status).toBe(410);
+      expect(response.cacheControl).toBe('no-store');
+      expect(JSON.parse(response.body)).toMatchObject({
+        code: 410,
+        statusText: 'api_deprecated',
+        data: { replacement }
+      });
+      expect(JSON.parse(response.body).message).toContain(replacement);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
+  );
 });

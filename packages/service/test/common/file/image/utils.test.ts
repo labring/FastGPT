@@ -6,8 +6,14 @@ import {
   detectImageTypeFromBuffer,
   guessBase64ImageType,
   getImageBuffer,
-  getImageBase64
+  getImageBase64,
+  ImageDownloadTooLargeError
 } from '@fastgpt/service/common/file/image/utils';
+
+const mockOpenS3DownloadAliasByUrl = vi.hoisted(() => vi.fn());
+vi.mock('@fastgpt/service/common/s3/download', () => ({
+  openS3DownloadAliasByUrl: (...args: any[]) => mockOpenS3DownloadAliasByUrl(...args)
+}));
 
 const mockAxiosGet = vi.fn();
 vi.mock('@fastgpt/service/common/api/axios', () => ({
@@ -217,6 +223,30 @@ describe('guessBase64ImageType', () => {
 describe('getImageBase64', () => {
   beforeEach(() => {
     mockAxiosGet.mockReset();
+    mockOpenS3DownloadAliasByUrl.mockReset();
+    mockOpenS3DownloadAliasByUrl.mockResolvedValue(undefined);
+  });
+
+  it('reads self-issued aliases from storage without HTTP self-fetch and keeps size rules', async () => {
+    const avifBytes = Buffer.from('fake-avif-bytes');
+    mockOpenS3DownloadAliasByUrl.mockImplementation(async () => ({
+      stream: Readable.from([avifBytes]),
+      filename: 'photo.avif',
+      contentType: 'image/avif',
+      contentLength: avifBytes.length
+    }));
+
+    const result = await getImageBase64('/api/system/file/d/sample-alias');
+    expect(result.completeBase64).toBe(`data:image/avif;base64,${avifBytes.toString('base64')}`);
+    expect(mockOpenS3DownloadAliasByUrl).toHaveBeenCalledWith({
+      url: '/api/system/file/d/sample-alias',
+      abortSignal: expect.any(AbortSignal)
+    });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+
+    await expect(
+      getImageBase64('/api/system/file/d/sample-alias', { maxSize: avifBytes.length - 1 })
+    ).rejects.toBeInstanceOf(ImageDownloadTooLargeError);
   });
 
   it('should return image buffer without base64 encoding', async () => {

@@ -2,8 +2,11 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type {
-  CollectionWithDatasetType,
+  CollectionWithDatasetEntityType,
   DatasetCollectionSchemaType
 } from '@fastgpt/global/core/dataset/type';
 import {
@@ -19,9 +22,7 @@ import { CollectionPermission } from '@fastgpt/global/support/permission/collect
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { Types } from '../../../common/mongo';
-import { MongoDataset } from '../../../core/dataset/schema';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { parseHeaderCert } from '../auth/common';
 import { getTmbPermissionMap } from '../controller';
@@ -80,7 +81,7 @@ export const authDatasetCollectionMoves = async ({
     const missing = [...new Set(ids)].filter((id) => !collections.has(id));
     for (let offset = 0; offset < missing.length; offset += 1000) {
       const batch = missing.slice(offset, offset + 1000);
-      const rows = await MongoDatasetCollection.find({ _id: { $in: batch } }).lean();
+      const rows = await injectRepo(DatasetCollectionRepoToken).findByIds({ ids: batch });
       for (const row of rows) collections.set(String(row._id), row);
       if (batch.some((id) => !collections.has(id))) throw DatasetErrEnum.unExist;
     }
@@ -93,7 +94,7 @@ export const authDatasetCollectionMoves = async ({
   if (!datasetId) throw DatasetErrEnum.unExist;
 
   const [dataset, tmbInfo] = await Promise.all([
-    MongoDataset.findOne({ _id: datasetId, deleteTime: null }).lean(),
+    injectRepo(DatasetRepoToken).findById({ id: String(datasetId), activeOnly: true }),
     getTmbInfoByTmbId({
       tmbId,
       allowPendingLeave: identity.authType === AuthUserTypeEnum.apikey
@@ -242,7 +243,7 @@ export const authDatasetCollectionMove = async ({
     ...auth,
     moves: [{ collectionId, targetParentId }]
   });
-  const collection: CollectionWithDatasetType = {
+  const collection: CollectionWithDatasetEntityType = {
     ...result.collections.get(new Types.ObjectId(collectionId).toHexString())!,
     dataset: result.dataset
   };

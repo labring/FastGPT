@@ -6,6 +6,7 @@ import {
   ChatSchema,
   ToolModuleResponseItemSchema,
   UserChatItemFileItemSchema,
+  UserChatItemReadSchema,
   UserChatItemValueItemSchema,
   UserChatItemSchema,
   SystemChatItemValueItemSchema,
@@ -16,12 +17,20 @@ import {
   ToolCiteLinksSchema,
   RuntimeUserPromptSchema
 } from '@fastgpt/global/core/chat/type';
+import { GetRecordsV2ResponseSchema } from '@fastgpt/global/openapi/core/chat/record/api';
+import { WorkflowDebugBodySchema } from '@fastgpt/global/openapi/core/workflow/api';
 import {
   ChatRoleEnum,
   ChatFileTypeEnum,
   ChatGenerateStatusEnum,
   ChatSourceEnum
 } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatFileTypeWriteSchema,
+  ChatGenerateStatusReadSchema,
+  ChatSourceReadSchema,
+  ChatSourceWriteSchema
+} from '@fastgpt/global/core/chat/schema';
 
 describe('ChatSchema', () => {
   const chatId = 'chat-1';
@@ -78,8 +87,11 @@ describe('ChatSchema', () => {
   });
 
   it('日常会话、统计桶和日志响应统一兼容无效来源，保留有效来源及渠道信息', () => {
-    for (const schema of [ChatSchema, AppChatLogSchema, ChatLogItemSchema]) {
-      const sources = schema.pick({ source: true, publishSource: true });
+    for (const sources of [
+      ChatSchema.pick({ source: true, publishSource: true }),
+      AppChatLogSchema.pick({ source: true, publishSource: true }),
+      ChatLogItemSchema.pick({ source: true, publishSource: true })
+    ]) {
       for (const value of ['历史渠道名', null, '', 0, false, {}]) {
         expect(sources.parse({ source: value, publishSource: { type: value } })).toEqual({
           source: ChatSourceEnum.unknown,
@@ -184,12 +196,80 @@ describe('UserChatItemFileItemSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('should reject invalid file type', () => {
-    const result = UserChatItemFileItemSchema.safeParse({
-      type: 'invalid',
-      url: 'http://example.com/test.png'
+  it('keeps write/debug file types strict while falling back unknown file types on chat record read', () => {
+    // 写路径与工作流调试入参必须拒绝缺失或未知附件类型
+    expect(
+      UserChatItemFileItemSchema.safeParse({
+        type: 'future_attachment',
+        url: 'http://example.com/test.png'
+      }).success
+    ).toBe(false);
+    expect(
+      UserChatItemFileItemSchema.safeParse({
+        url: 'http://example.com/test.png'
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowDebugBodySchema.safeParse({
+        appId: '68ad85a7463006c963799a05',
+        query: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
+      }).success
+    ).toBe(false);
+    expect(
+      WorkflowDebugBodySchema.safeParse({
+        appId: '68ad85a7463006c963799a05',
+        history: [
+          {
+            obj: ChatRoleEnum.Human,
+            value: [{ file: { url: 'http://example.com/test.png' } }]
+          }
+        ]
+      }).success
+    ).toBe(false);
+
+    // 聊天记录读边界允许未知附件类型回退为 unknown
+    const readItem = UserChatItemReadSchema.parse({
+      obj: ChatRoleEnum.Human,
+      value: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
     });
-    expect(result.success).toBe(false);
+    expect(readItem.value[0]?.file?.type).toBe(ChatFileTypeEnum.unknown);
+
+    const recordsRes = GetRecordsV2ResponseSchema.parse({
+      list: [
+        {
+          dataId: 'd1',
+          obj: ChatRoleEnum.Human,
+          value: [{ file: { type: 'future_attachment', url: 'http://example.com/test.png' } }]
+        }
+      ],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null
+    });
+    const first = recordsRes.list[0];
+    expect(first?.obj === ChatRoleEnum.Human ? first.value[0]?.file?.type : undefined).toBe(
+      ChatFileTypeEnum.unknown
+    );
+    expect(ChatFileTypeWriteSchema.safeParse('future_attachment').success).toBe(false);
+    expect(ChatFileTypeWriteSchema.parse(ChatFileTypeEnum.image)).toBe(ChatFileTypeEnum.image);
+  });
+
+  it('normalizes numeric ChatGenerateStatusReadSchema to done while preserving undefined when optional', () => {
+    expect(ChatGenerateStatusReadSchema.parse(ChatGenerateStatusEnum.generating)).toBe(
+      ChatGenerateStatusEnum.generating
+    );
+    expect(ChatGenerateStatusReadSchema.parse(ChatGenerateStatusEnum.done)).toBe(
+      ChatGenerateStatusEnum.done
+    );
+    for (const invalid of [2, -1, 99, 'generating', 'unknown', null]) {
+      expect(ChatGenerateStatusReadSchema.parse(invalid)).toBe(ChatGenerateStatusEnum.done);
+    }
+    expect(ChatGenerateStatusReadSchema.optional().parse(undefined)).toBeUndefined();
+    expect(ChatGenerateStatusReadSchema.optional().parse(2)).toBe(ChatGenerateStatusEnum.done);
+    expect(ChatSourceWriteSchema.safeParse('future_channel').success).toBe(false);
+    expect(ChatSourceReadSchema.unwrap().options).toContain(ChatSourceEnum.unknown);
   });
 
   it('should reject missing url', () => {

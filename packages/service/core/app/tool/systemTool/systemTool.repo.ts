@@ -31,6 +31,7 @@ import type {
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { MongoApp } from '../../schema';
 import {
@@ -47,10 +48,8 @@ import type {
   SystemToolChildDetailType
 } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { MongoAppVersion } from '../../version/schema';
 import type { SystemPluginToolCollectionType } from '@fastgpt/global/core/plugin/tool/type';
 import type { AppToolRuntimeType } from '@fastgpt/global/core/app/tool/type';
-import { Types } from '../../../../common/mongo';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   decryptSystemToolSecrets,
@@ -773,18 +772,12 @@ export class SystemToolRepo {
     const tool = isTeamPluginSource(source) ? undefined : await getSystemToolConfig(pluginId);
     if (tool?.customConfig?.associatedPluginId) {
       const { associatedPluginId } = tool.customConfig;
-      const appVersions = await MongoAppVersion.find(
-        {
-          appId: new Types.ObjectId(associatedPluginId),
-          $or: [{ isAutoSave: false }, { isAutoSave: undefined }]
-        },
-        {
-          versionName: 1
-        }
-      ).sort({ time: -1, _id: -1 });
+      const appVersions = await injectRepo(AppVersionRepoToken).listNonAutoSaveNamesByAppId({
+        appId: associatedPluginId
+      });
 
       return appVersions.map((item) => ({
-        version: String(item._id),
+        version: item._id,
         versionDescription: item.versionName
       }));
     }

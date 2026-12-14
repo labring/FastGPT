@@ -14,6 +14,7 @@ import {
 import { SkillPermissionSchema } from '../../../../support/permission/skill/controller.schema';
 import { InheritPermissionSchema } from '../../../../support/permission/inheritPermission';
 import { ChatCompletionMessageParamSchema } from '../../../../core/ai/llm/type';
+import { InteractiveActionSchema } from '../../../../core/workflow/template/system/interactive/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
   CollaboratorListSchema,
@@ -370,7 +371,13 @@ export const SkillDebugChatBodySchema = z.object({
   responseChatItemId: z.string().optional(),
   messages: z.array(ChatCompletionMessageParamSchema),
   modelId: z.string().meta({ description: '调试使用的模型 ID' }),
-  systemPrompt: z.string().optional()
+  systemPrompt: z.string().optional(),
+  interruptId: z.string().min(1).optional().meta({
+    description: '交互断点续跑时传入的服务端中断 ID'
+  }),
+  interruptAction: InteractiveActionSchema.optional().meta({
+    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点）'
+  })
 });
 export type SkillDebugChatBody = z.infer<typeof SkillDebugChatBodySchema>;
 

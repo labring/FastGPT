@@ -13,14 +13,13 @@ import {
 } from '../collection/controller';
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { MongoDatasetCollection } from '../collection/schema';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getApiDatasetRequest } from './index';
 import {
@@ -46,20 +45,20 @@ import {
 import type { ApiFileImportChanges } from './auth';
 import { planApiFileFolders, createApiFileFolders } from './folder';
 import { assertParentPlanAcyclic } from '../../../common/parentFolder/parentPlan';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { Types, type ClientSession } from '../../../common/mongo';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { lockDatasetCollectionPermissionState } from '../../../support/permission/collection/datasetSwitch';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
-const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
-const datasetCollectionRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
+const datasetRepo = injectRepo(DatasetRepoToken);
+const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 
 export type CleanDatasetLegacySystemRootResult = {
   sentinels: number;
@@ -125,12 +124,14 @@ export const cleanDatasetLegacySystemRootInSession = async ({
       )
     );
 
-    await resourcePermissionRepo.deleteByResourceIdsForTeams({
-      teamIds,
-      resourceType: PerResourceTypeEnum.collection,
-      resourceIds: sentinelIds,
-      tx
-    });
+    if (teamIds.length > 0) {
+      await injectRepo(ResourcePermissionRepoToken).deleteByResourceIdsForTeams({
+        teamIds: teamIds.map(String),
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: sentinelIds.map(String),
+        tx
+      });
+    }
 
     if (backfillSyncAll && dataset) {
       await datasetRepo.markSyncAllEnabled({ datasetId: dataset._id, tx });
@@ -259,46 +260,29 @@ export const applyLegacyApiFileFolders = async ({
 }) => {
   if (migrations.length === 0) return;
   const apply = async (transaction: ClientSession) => {
+    const tx = bridgeClientSessionToDbSession(transaction, 'main');
     // 与本库的目录创建/移动串行提交，避免规划后并发生成相同派生身份。
     await lockDatasetCollectionPermissionState({ teamId, datasetId, session: transaction });
     for (let offset = 0; offset < migrations.length; offset += 1000) {
       const batch = migrations.slice(offset, offset + 1000);
-      const conflicts = await MongoDatasetCollection.find(
-        { teamId, datasetId, apiFileId: { $in: batch.map((item) => item.directoryId) } },
-        '_id'
-      )
-        .session(transaction)
-        .lean();
+      const conflicts = await datasetCollectionRepo.findExistingIdsByApiFileIds({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        apiFileIds: batch.map((item) => item.directoryId),
+        tx
+      });
       if (conflicts.length) {
         throw new UserError(
           'Legacy API file directory identity has changed',
           '文件位置或权限已变更，请重试'
         );
       }
-      const result = await MongoDatasetCollection.bulkWrite(
-        batch.map((item) => ({
-          updateOne: {
-            filter: {
-              _id: item.collectionId,
-              teamId,
-              datasetId,
-              type: DatasetCollectionTypeEnum.folder,
-              apiFileId: item.sourceId,
-              parentId: item.oldParentId,
-              inheritPermission: item.inheritPermission === false ? false : { $ne: false },
-              'metadata.apiFileSourceId': { $exists: false }
-            },
-            update: {
-              $set: {
-                apiFileId: item.directoryId,
-                'metadata.apiFileSourceId': item.sourceId,
-                'metadata.apiFileLegacyDocument': true
-              }
-            }
-          }
-        })),
-        { session: transaction, ordered: true }
-      );
+      const result = await datasetCollectionRepo.applyLegacyApiFileFolderMigrations({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        migrations: batch,
+        tx
+      });
       if (result.matchedCount !== batch.length) {
         throw new UserError(
           'Legacy API file folder plan has changed',
@@ -339,7 +323,7 @@ export const createApiDatasetCollection = async ({
     tmbId: string;
     /** 仅供 V1 内部调用指定落位，V2 HTTP 入参不开放此字段。 */
     targetParentId?: CreateApiCollectionV2BodyType['parentId'];
-    dataset: DatasetSchemaType & {
+    dataset: DatasetEntityType & {
       permission: DatasetPermission;
     };
   }): Promise<CreateApiCollectionV2ResponseType> => {
@@ -374,10 +358,10 @@ export const createApiDatasetCollection = async ({
   };
 
   // 1. 本地快照同时用于幂等匹配、旧目录识别、恢复同步判定与后续移动计划。
-  const localCollections = await MongoDatasetCollection.find(
-    { teamId, datasetId: dataset._id },
-    '_id apiFileId apiFileParentId parentId type inheritPermission metadata syncChildren'
-  ).lean();
+  const localCollections = await datasetCollectionRepo.listApiCollectionsForImport({
+    teamId: String(teamId),
+    datasetId: String(dataset._id)
+  });
   const localByApiId = new Map(localCollections.map((item) => [item.apiFileId, item]));
   const legacySourceIds = new Set(
     localCollections.flatMap((item) => {
@@ -928,15 +912,16 @@ export const createApiDatasetCollection = async ({
     const rootApiFileIds = [
       ...new Set(treeSeeds.flatMap((item) => [item.id, toApiFileDirId(item.id, item.type)]))
     ];
-    const rootCollections = await MongoDatasetCollection.find(
-      { teamId, datasetId: dataset._id, apiFileId: { $in: rootApiFileIds } },
-      '_id'
-    ).lean();
+    const rootCollectionIds = await datasetCollectionRepo.findExistingIdsByApiFileIds({
+      teamId: String(teamId),
+      datasetId: String(dataset._id),
+      apiFileIds: rootApiFileIds
+    });
 
-    if (rootCollections.length > 0) {
+    if (rootCollectionIds.length > 0) {
       await enqueueDatasetPermissionSync({
         datasetId: String(dataset._id),
-        collectionIds: rootCollections.map((collection) => String(collection._id))
+        collectionIds: rootCollectionIds
       });
     }
   }

@@ -3,6 +3,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
@@ -668,6 +669,11 @@ const replacePublishedApp = async ({
         return { replacedReferences, skippedReferences };
       }
 
+      const derivedNodes = next.nodes;
+      if (!derivedNodes.every(isPlainRecord)) {
+        throw new Error('Published workflow contains invalid node record');
+      }
+
       const publishedApp = await runInTransaction(
         async (tx) => {
           // 工作流准备期间目录可能变化，发布事务及其重试均在写入前复验。
@@ -678,10 +684,8 @@ const replacePublishedApp = async ({
             expectedVersionId: publishedVersionId,
             version: {
               tmbId: actor.tmbId,
-              nodes: next.nodes,
-              edges: version.edges,
+              nodes: derivedNodes,
               chatConfig: next.chatConfig,
-              referenceSnapshots: version.referenceSnapshots,
               versionName: i18nT('config_model:replace_modal_title')
             },
             updateResources: applyResources,

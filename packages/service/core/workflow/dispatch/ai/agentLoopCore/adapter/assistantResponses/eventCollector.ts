@@ -10,10 +10,12 @@ type AgentLoopCoreAssistantMetaEventNames = {
   askToolName?: string;
 };
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { hasVisibleAIChatValueContent } from '@fastgpt/global/core/chat/adapt';
 import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
 import { isInlineImageDataUri } from '@fastgpt/global/common/file/image/utils';
 import { ChatCompletionToolMessageContentPartSchema } from '@fastgpt/global/core/ai/llm/type';
 import { WorkflowBuilderPreviewInteractiveSchema } from '@fastgpt/global/core/workflow/builder/type';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 
 // 记录用于恢复的工具图片时保留小型内联图片；超过上限的 base64 仍参与当前请求，
 // 但不写入 ChatItem，避免单条 MongoDB 文档超过 16MB。
@@ -100,15 +102,8 @@ export const createAgentLoopCoreAssistantEventCollector = ({
   };
   /** 只有整个 value 都是隐藏工具时隐藏气泡；混合正文或计划仍按原样展示。 */
   const refreshVisibility = (group: AIChatItemValueItemType) => {
-    // 逻辑与可能返回 hideReason 的 undefined；Mixed 字段落库前必须收敛为 boolean。
-    group.hideInUI = Boolean(
-      !group.text?.content &&
-      (!group.reasoning?.content || group.hideReason) &&
-      !group.plan &&
-      !group.interactive &&
-      !!group.tools?.length &&
-      group.tools.every((tool) => tool.hideInUI)
-    );
+    // Mixed 字段落库前必须收敛为 boolean。
+    group.hideInUI = Boolean(!hasVisibleAIChatValueContent(group) && group.tools?.length);
   };
   const emitEvent = (event: AgentLoopEvent) => {
     switch (event.type) {
@@ -207,7 +202,10 @@ export const createAgentLoopCoreAssistantEventCollector = ({
             hideInUI: true
           });
           assistantResponses.push(
-            ...(event.assistantResponses ?? []).map((value) => ({ ...value, displayOnly: true }))
+            ...(event.assistantResponses ?? []).map((value) => {
+              const { interactive: _omitInteractive, ...rest } = value;
+              return { ...rest, displayOnly: true };
+            })
           );
           return;
         }
@@ -229,7 +227,10 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         if (event.assistantResponses?.length)
           childValues.set(
             event.call.id,
-            event.assistantResponses.map((value) => ({ ...value, displayOnly: true }))
+            event.assistantResponses.map((value) => {
+              const { interactive: _omitInteractive, ...rest } = value;
+              return { ...rest, displayOnly: true };
+            })
           );
         for (let index = assistantResponses.length - 1; index >= 0; index--) {
           if (previousChildren.has(assistantResponses[index])) assistantResponses.splice(index, 1);
@@ -251,14 +252,24 @@ export const createAgentLoopCoreAssistantEventCollector = ({
         interactiveCallIds.add(event.call.id);
         group.tools = group.tools?.filter((tool) => tool.id !== event.call.id);
         if (!group.tools?.length) delete group.tools;
-        group.interactive = { ...interactive, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
+        group.interactive = {
+          ...interactive,
+          interruptId: interactive.params.toolCallId,
+          continuationMode: getInteractiveContinuationMode(interactive.type),
+          status: 'pending'
+        };
         group.toolCallIds ??= [event.call.id];
         refreshVisibility(group);
         return;
       }
       case 'plan_operation': {
         const group = event.id ? (groupsByCall.get(event.id) ?? ensureCurrent()) : ensureCurrent();
-        if (event.success) group.plan = event.plan;
+        if (event.success) {
+          if (group.plan && group.plan.planId !== event.plan.planId) {
+            assistantResponses.splice(assistantResponses.indexOf(group), 0, { plan: group.plan });
+          }
+          group.plan = event.plan;
+        }
         // 旧事件未提供 request-end 调用时仍按显式 call ID 补齐，不猜测相邻工具。
         if (event.id) {
           const { tool } = ensureTool(

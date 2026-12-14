@@ -1,7 +1,9 @@
-import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
 import type { ClientSession } from '../../../../common/mongo';
-import { MongoAgentSkills } from '../model/schema';
+import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import type { UpdateSkillData } from './types';
 
 type UpdateCurrentVersionParams = {
@@ -10,6 +12,7 @@ type UpdateCurrentVersionParams = {
   runtimeSkills: RuntimeSkillMetadataType[];
   updateTime?: Date;
   session?: ClientSession;
+  tx?: DbSession;
 };
 
 /**
@@ -22,28 +25,33 @@ type UpdateCurrentVersionParams = {
 export async function updateSkill({
   skillId,
   data,
-  session
+  session,
+  tx
 }: {
   skillId: string;
   data: UpdateSkillData;
   session?: ClientSession;
-}): Promise<{ avatar?: string | null } | null> {
-  const updateData = {
-    ...data,
-    updateTime: new Date()
-  };
-
-  return MongoAgentSkills.findOneAndUpdate(
-    { _id: skillId, deleteTime: null },
-    { $set: updateData },
-    { session, new: false, projection: { avatar: 1 } }
-  ).lean<{ avatar?: string | null }>();
+  tx?: DbSession;
+}): Promise<{ _id: string; avatar?: string } | null> {
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateSkill'
+  });
+  return injectRepo(AgentSkillRepoToken).updateMetadataById({
+    id: skillId,
+    data: {
+      ...data,
+      updateTime: new Date()
+    },
+    tx: effectiveTx
+  });
 }
 
 /**
  * 将当前可用的 version id 绑定到 skill，并把创建状态标记为 ready。
  *
- * 这里返回 matchedCount，而不是在 skill 行消失时抛错。异步创建可能在用户删除
+ * 这里返回 boolean，而不是在 skill 行消失时抛错。异步创建可能在用户删除
  * pending skill 后才完成，调用方会依赖这个 boolean 判断刚上传的包是否需要清理。
  */
 export async function updateCurrentVersion({
@@ -51,26 +59,24 @@ export async function updateCurrentVersion({
   currentVersionId,
   runtimeSkills,
   updateTime = new Date(),
-  session
+  session,
+  tx
 }: UpdateCurrentVersionParams): Promise<boolean> {
-  const result = await MongoAgentSkills.updateOne(
-    { _id: skillId, deleteTime: null },
-    {
-      $set: {
-        currentVersionId,
-        currentRuntimeSkills: runtimeSkills,
-        creationStatus: AgentSkillCreationStatusEnum.ready,
-        updateTime
-      },
-      $unset: {
-        creationError: '',
-        creationPayload: ''
-      }
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateCurrentVersion'
+  });
+  return injectRepo(AgentSkillRepoToken).bindCurrentVersion({
+    id: skillId,
+    data: {
+      currentVersionId,
+      runtimeSkills,
+      markReady: true,
+      updateTime
     },
-    { session }
-  );
-
-  return result.matchedCount > 0;
+    tx: effectiveTx
+  });
 }
 
 /**
@@ -78,34 +84,26 @@ export async function updateCurrentVersion({
  *
  * 仅允许仍处于 creating 且未绑定 currentVersionId 的有效记录原子转为 failed，
  * 避免事务已提交但回执丢失或并发重投时覆盖已就绪状态。
- * `$unset.creationPayload` 仅用于清理历史版本遗留的创建期临时字段。
  */
 export async function updateSkillCreationFailed({
   skillId,
   error,
-  session
+  session,
+  tx
 }: {
   skillId: string;
   error: string;
   session?: ClientSession;
+  tx?: DbSession;
 }): Promise<void> {
-  await MongoAgentSkills.updateOne(
-    {
-      _id: skillId,
-      deleteTime: null,
-      creationStatus: AgentSkillCreationStatusEnum.creating,
-      currentVersionId: null
-    },
-    {
-      $set: {
-        creationStatus: AgentSkillCreationStatusEnum.failed,
-        creationError: error,
-        updateTime: new Date()
-      },
-      $unset: {
-        creationPayload: ''
-      }
-    },
-    { session }
-  );
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateSkillCreationFailed'
+  });
+  await injectRepo(AgentSkillRepoToken).markCreationFailed({
+    id: skillId,
+    error,
+    tx: effectiveTx
+  });
 }

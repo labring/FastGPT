@@ -7,6 +7,7 @@ type I18nStringLikeType = {
   'zh-Hant'?: string;
   'ko-KR'?: string;
   'tr-TR'?: string;
+  ar?: string;
 };
 
 /**
@@ -31,6 +32,9 @@ export const parseLocale = (value?: string): localeType | undefined => {
   }
   if (normalized === 'tr' || normalized.startsWith('tr-')) {
     return LangEnum.tr_TR;
+  }
+  if (normalized === 'ar' || normalized.startsWith('ar-')) {
+    return LangEnum.ar;
   }
   if (
     normalized === LangEnum.zh_Hant.toLowerCase() ||

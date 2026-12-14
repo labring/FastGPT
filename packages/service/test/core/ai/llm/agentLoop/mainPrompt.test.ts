@@ -7,9 +7,11 @@ describe('buildDefaultAgentSystemPrompt', () => {
 
     expect(prompt).toContain('你是一个 Work Agent');
     expect(prompt).toContain('不要调用不存在的工具');
+    expect(prompt).toContain('直接附带图片、音频或视频内容，请直接理解并回答');
     expect(prompt).not.toContain('set_plan');
     expect(prompt).not.toContain('update_plan');
     expect(prompt).not.toContain('ask_user');
+    expect(prompt).not.toContain('read_files');
     expect(prompt).not.toContain('可用工具');
   });
 

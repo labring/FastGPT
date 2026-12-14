@@ -1,4 +1,4 @@
-import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
+import type { ChatHistoryScope } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { addMonths } from 'date-fns';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { isAuxiliaryGenerationSourceType } from '@fastgpt/global/common/chat/source';
@@ -6,7 +6,6 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -76,37 +75,43 @@ async function getChatHistoryContext({
     per
   });
 
-  const match =
+  const match: ChatHistoryScope =
     authType === AuthUserTypeEnum.outLink
       ? {
-          ...buildChatSourceQuery({ sourceType: resolvedSourceType, sourceId: resolvedSourceId }),
-          'publishSource.type': ChatSourceEnum.share,
-          'publishSource.id': publishSource!.id!,
+          sourceType: resolvedSourceType,
+          sourceId: resolvedSourceId,
+          publishSourceType: ChatSourceEnum.share,
+          publishSourceId: publishSource!.id!,
           outLinkUid: uid,
-          updateTime: { $gte: addMonths(new Date(), -1) }
+          minUpdateTime: addMonths(new Date(), -1)
         }
       : {
-          ...buildChatSourceQuery({ sourceType: resolvedSourceType, sourceId: resolvedSourceId }),
+          sourceType: resolvedSourceType,
+          sourceId: resolvedSourceId,
           ...scope,
           ...(apiKeyType === ApiKeyTypeEnum.app ? {} : { tmbId }),
-          ...(source && { $and: [buildChatPublishSourceFilter([source])] })
+          ...(source ? { sources: [source] } : {})
         };
   return { match, authType, resolvedSourceType, resolvedSourceId, apiKeyType };
 }
 
 /** 历史列表、改名和软删除默认使用当前成员范围；外链沿用发布身份和时间范围。 */
-export async function buildChatHistoryMatch(props: ChatHistoryAuthProps) {
+export async function buildChatHistoryMatch(
+  props: ChatHistoryAuthProps
+): Promise<ChatHistoryScope | undefined> {
   return (await getChatHistoryContext(props))?.match;
 }
 
 /** 应用 Key 的会话列表固定为 API 来源，显式 appId 分支携带的 source 也不能改变查询范围。 */
-export async function buildChatHistoryListMatch(props: ChatHistoryAuthProps) {
+export async function buildChatHistoryListMatch(
+  props: ChatHistoryAuthProps
+): Promise<ChatHistoryScope | undefined> {
   const context = await getChatHistoryContext(props);
   if (context?.apiKeyType !== ApiKeyTypeEnum.app) return context?.match;
 
   return {
     ...context.match,
-    $and: [buildChatPublishSourceFilter([ChatSourceEnum.api])]
+    sources: [ChatSourceEnum.api]
   };
 }
 
@@ -123,7 +128,7 @@ export async function buildClearChatHistoriesMatch({
   customUid,
   authProxy,
   outLinkAuthData
-}: ClearChatHistoriesAuthProps) {
+}: ClearChatHistoriesAuthProps): Promise<ChatHistoryScope | undefined> {
   const context = await getChatHistoryContext({
     req,
     sourceType,
@@ -146,7 +151,7 @@ export async function buildClearChatHistoriesMatch({
   if (authType === AuthUserTypeEnum.token)
     return {
       ...match,
-      $and: [buildChatPublishSourceFilter([ChatSourceEnum.online])]
+      sources: [ChatSourceEnum.online]
     };
   if (authType === AuthUserTypeEnum.apikey) {
     // 普通 App 的 API 清空保留原有整应用 api 记录语义。
@@ -154,8 +159,9 @@ export async function buildClearChatHistoriesMatch({
       ...(apiKeyType === ApiKeyTypeEnum.app || customUid !== undefined || authProxy !== undefined
         ? match
         : {}),
-      ...buildChatSourceQuery({ sourceType: resolvedSourceType, sourceId: resolvedSourceId }),
-      $and: [buildChatPublishSourceFilter([ChatSourceEnum.api])]
+      sourceType: resolvedSourceType,
+      sourceId: resolvedSourceId,
+      sources: [ChatSourceEnum.api]
     };
   }
   return Promise.reject(ChatErrEnum.unAuthChat);

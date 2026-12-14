@@ -52,6 +52,7 @@ describe('getTemplateBundle', () => {
   it.each([
     [{ locale: 'zh-CN' }, 'zh-CN'],
     [{ locale: 'tr-TR' }, 'tr-TR'],
+    [{ locale: 'ar' }, 'ar'],
     [{ locale: 'ja-JP' }, 'en'],
     [{}, 'ko-KR']
   ])('validates the query and returns a private template bundle for %j', async (query, locale) => {

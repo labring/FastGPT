@@ -1,6 +1,7 @@
 import type { SystemConfigsTypeEnum } from './constants';
 import type { z } from 'zod';
 import type {
+  SystemInstanceConfigUpdatedByReadSchema,
   SystemInstanceConfigUpdatedBySchema,
   SystemInstanceDomainDocumentSchema
 } from './schema';
@@ -25,4 +26,7 @@ type _DeepPartialObject<T> = { [P in keyof T]?: DeepPartial<T[P]> };
 
 export type SystemInstanceDomainDocumentType = z.infer<typeof SystemInstanceDomainDocumentSchema>;
 export type SystemInstanceConfigUpdatedByType = z.infer<typeof SystemInstanceConfigUpdatedBySchema>;
+export type SystemInstanceConfigUpdatedByReadType = z.infer<
+  typeof SystemInstanceConfigUpdatedByReadSchema
+>;
 export type SystemInstanceConfigActorType = SystemInstanceConfigUpdatedByType['actor'];

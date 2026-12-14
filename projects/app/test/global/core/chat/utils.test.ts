@@ -95,16 +95,30 @@ describe('addStatisticalDataToHistoryItem', () => {
     expect(addStatisticalDataToHistoryItem(historyItem).useAgentSandbox).toBe(true);
   });
 
-  it('marks sandbox usage when a nested response calls any sandbox tool', () => {
-    const historyItem: ChatItemMiniType = {
-      obj: ChatRoleEnum.AI,
+  const sandboxTool = (functionName: string) => ({
+    id: functionName,
+    toolName: 'Sandbox',
+    toolAvatar: '',
+    functionName,
+    params: '{}'
+  });
+
+  it.each<{
+    name: string;
+    value?: ChatItemMiniType['value'];
+    responseData?: ChatHistoryItemResType[];
+    expected: boolean;
+  }>([
+    {
+      name: 'displayOnly sandbox tools in chat value',
       value: [
-        {
-          text: {
-            content: 'done'
-          }
-        }
+        { displayOnly: true, tool: sandboxTool(SANDBOX_SHELL_TOOL_NAME) },
+        { displayOnly: true, tools: [sandboxTool(SANDBOX_READ_FILE_TOOL_NAME)] }
       ],
+      expected: false
+    },
+    {
+      name: 'responseData-only sandbox toolId never infers useAgentSandbox',
       responseData: [
         {
           id: 'agent-response',
@@ -121,10 +135,21 @@ describe('addStatisticalDataToHistoryItem', () => {
             }
           ]
         }
-      ]
-    };
-
-    expect(addStatisticalDataToHistoryItem(historyItem).useAgentSandbox).toBe(true);
+      ],
+      expected: false
+    },
+    {
+      name: 'non-sandbox and prototype-property functionName in chat value',
+      value: [{ tools: [sandboxTool('http-tool'), sandboxTool('toString')] }],
+      expected: false
+    }
+  ])('resolves useAgentSandbox=$expected for $name', ({ value, responseData, expected }) => {
+    const result = addStatisticalDataToHistoryItem({
+      obj: ChatRoleEnum.AI,
+      value: value ?? [{ text: { content: 'done' } }],
+      ...(responseData ? { responseData } : {})
+    });
+    expect(result.useAgentSandbox === true).toBe(expected);
   });
 
   it('includes dataset quote tags from childrenResponses', () => {
@@ -219,54 +244,6 @@ describe('addStatisticalDataToHistoryItem', () => {
     expect(
       addStatisticalDataToHistoryItem(historyItem).totalQuoteList?.map((quote) => quote.id)
     ).toEqual([quoteId]);
-  });
-
-  it('does not mark non-sandbox tools as sandbox usage', () => {
-    const historyItem: ChatItemMiniType = {
-      obj: ChatRoleEnum.AI,
-      value: [
-        {
-          text: {
-            content: 'done'
-          }
-        }
-      ],
-      responseData: [
-        {
-          id: 'tool-response',
-          nodeId: 'tool-node',
-          moduleName: 'HTTP tool',
-          moduleType: FlowNodeTypeEnum.tool,
-          toolId: 'http-tool'
-        }
-      ]
-    };
-
-    expect(addStatisticalDataToHistoryItem(historyItem).useAgentSandbox).toBe(false);
-  });
-
-  it('does not treat object prototype fields as sandbox tool ids', () => {
-    const historyItem: ChatItemMiniType = {
-      obj: ChatRoleEnum.AI,
-      value: [
-        {
-          text: {
-            content: 'done'
-          }
-        }
-      ],
-      responseData: [
-        {
-          id: 'tool-response',
-          nodeId: 'tool-node',
-          moduleName: 'Unexpected tool',
-          moduleType: FlowNodeTypeEnum.tool,
-          toolId: 'toString'
-        }
-      ]
-    };
-
-    expect(addStatisticalDataToHistoryItem(historyItem).useAgentSandbox).toBe(false);
   });
 
   it('uses node error as chat bubble error text when errorText is absent', () => {

@@ -1,3 +1,4 @@
+import z from 'zod';
 import {
   createWorkflowRuntimeSummary,
   getWorkflowRuntimeSummary,
@@ -11,15 +12,12 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { FlowNodeTypeEnum, LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import {
-  rewriteNodeOutputByHistories,
-  storeEdges2RuntimeEdges
-} from '@fastgpt/global/core/workflow/runtime/utils';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { runWorkflow } from '..';
 import { getWorkflowMaxLoopTimes } from '../../constants';
-import type { DispatchFlowResponse } from '../type';
+import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../type';
 import {
   collectResponseFeedbacks,
   getNodeErrResponse,
@@ -45,6 +43,39 @@ type Props = ModuleDispatchProps<{
 
 type Response = DispatchNodeResultType<Record<string, any>>;
 
+const LoopRunHistoryItemSchema = z.object({
+  iteration: z.number().int().positive(),
+  customOutputs: z.record(z.string(), z.any()),
+  success: z.boolean(),
+  error: z.string().optional()
+});
+
+const LoopRunPendingSummarySchema = z.object({
+  responseIds: z.array(z.string()),
+  finishedNodeIds: z.array(z.string()),
+  errorText: z.string().optional(),
+  errorCount: z.number(),
+  hasLoopRunBreak: z.boolean(),
+  hasToolStop: z.boolean(),
+  hasNestedEnd: z.boolean(),
+  nestedEndOutput: z.any().optional(),
+  pluginOutput: z.record(z.string(), z.any()).optional(),
+  citeCollectionIds: z.array(z.string()),
+  totalPoints: z.number().optional(),
+  childResponseCount: z.number().optional(),
+  hasModerationBlock: z.boolean().optional(),
+  hasToolResultModerated: z.boolean().optional(),
+  llmInputTokens: z.number(),
+  llmOutputTokens: z.number()
+});
+
+const LoopRunCheckpointStateSchema = z.object({
+  iteration: z.number().int().positive(),
+  loopHistory: z.array(LoopRunHistoryItemSchema),
+  pendingIterationSummary: LoopRunPendingSummarySchema.optional(),
+  loopMemories: z.record(z.string(), z.any()).optional()
+});
+
 /**
  * 逐轮执行子流程并保留输出快照；本轮未捕获的失败停止迭代，子节点异常在其调度层记录。
  * 恢复时累计历史统计，但失败判断只读取本轮结果，避免旧错误污染后续运行。
@@ -54,9 +85,10 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
   const {
     variableContext: parentVariableContext,
     workflowStreamResponse,
-    nodeResponseSink
+    nodeResponseSink,
+    checkpointContext
   } = workflowContext;
-  const { params, runtimeNodes, runtimeEdges, node, lastInteractive } = props;
+  const { params, runtimeNodes, runtimeEdges, node } = props;
   const { name } = node;
   const mode = params[NodeInputKeyEnum.loopRunMode] ?? LoopRunModeEnum.array;
   const childrenNodeIdList = params[NodeInputKeyEnum.childrenNodeIdList] ?? [];
@@ -95,7 +127,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
   }
 
   // Isolate from parent so concurrent siblings don't mutate our view.
-  let isolatedNodes = cloneDeep(runtimeNodes);
+  const isolatedNodes = cloneDeep(runtimeNodes);
   const isolatedEdges = cloneDeep(runtimeEdges);
 
   const customOutputInputs = pickCustomOutputInputs(node.inputs, node.outputs);
@@ -104,28 +136,16 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     runtimeNodesMap: props.runtimeNodesMap
   });
 
-  let interactiveData =
-    lastInteractive?.type === 'loopRunInteractive' ? lastInteractive.params : undefined;
-
-  // On resume, the inner loop-body outputs (e.g. loopRunStart.currentIteration) were
-  // captured into childrenResponse.nodeOutputs by the inner handleInteractiveResult.
-  // The top-level restore in chat/completions only reads the outer nodeOutputs, which
-  // doesn't cover the loop body — apply the inner snapshot here so downstream refs
-  // in the resumed iteration resolve correctly.
-  if (interactiveData?.childrenResponse) {
-    isolatedNodes = rewriteNodeOutputByHistories(isolatedNodes, interactiveData.childrenResponse);
-  }
-
-  const loopHistory: LoopRunHistoryItem[] = interactiveData
-    ? ((interactiveData.loopHistory as LoopRunHistoryItem[]) ?? [])
-    : [];
+  const restoredState = checkpointContext?.readNodeState(LoopRunCheckpointStateSchema);
+  const loopHistory: LoopRunHistoryItem[] = restoredState ? [...restoredState.loopHistory] : [];
   const assistantResponses: AIChatItemValueItemType[] = [];
   const customFeedbacks: string[] = [];
   let childResponseCount = 0;
-  let interactiveResponse: WorkflowInteractiveResponseType | undefined;
+  let pendingInterrupts: PendingInterruptEntry[] | undefined;
   // Pre-interrupt runtime summary survives across resume here, so loopRun can still
   // calculate finished nodes, child stats and wall time without retaining full child details.
-  let pendingIterationSummary = interactiveData?.pendingIterationSummary;
+  let pendingIterationSummary: WorkflowRuntimeSummaryType | undefined =
+    restoredState?.pendingIterationSummary;
   // 本次调用的失败文本与可选原始异常不进入 checkpoint；业务失败不伪造 Error。
   let loopFailure: { text: string; rawError?: Error } | undefined;
   const getWrapperSummary = ({
@@ -152,10 +172,14 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     };
   };
 
-  const resumeIteration = interactiveData?.iteration;
+  const resumeIteration = restoredState?.iteration;
   let iteration = resumeIteration ?? 1;
+  let hasCompletedResumeIteration = false;
   let iterationHistories = props.histories;
   const loopMemoryContext = getWorkflowContext().memoryContext.fork();
+  if (restoredState?.loopMemories) {
+    loopMemoryContext.merge(restoredState.loopMemories);
+  }
   while (true) {
     if (isWorkflowStopping(workflowContext)) {
       break;
@@ -179,18 +203,21 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       break;
     }
 
-    const isResumeIteration = !!interactiveData && iteration === resumeIteration;
+    const isResumeIteration =
+      Boolean(restoredState) && !hasCompletedResumeIteration && iteration === resumeIteration;
     const loopRunNodeResponseId = props.nodeResponseParentId || node.nodeId;
     const iterationResponseId = `${loopRunNodeResponseId}:iter:${iteration}`;
     const iterationStartTime = Date.now();
 
     if (isResumeIteration) {
+      // 恢复迭代清空全部 isEntry，由内层 WorkflowQueue 依据 body 作用域的 DagCursor 精确派发暂停节点。
       isolatedNodes.forEach((n) => {
-        if (interactiveData?.childrenResponse?.entryNodeIds.includes(n.nodeId)) {
-          n.isEntry = true;
-        }
+        n.isEntry = false;
       });
     } else {
+      isolatedNodes.forEach((n) => {
+        n.isEntry = false;
+      });
       injectLoopRunStart({
         nodes: isolatedNodes,
         childrenNodeIdList,
@@ -201,6 +228,10 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       });
     }
 
+    // 仅恢复迭代允许读取 body 作用域断点；后续迭代一律 bypass: true 彻底隔离旧断点。
+    const bodyCheckpointContext = checkpointContext?.forkScope('body', {
+      bypass: !isResumeIteration
+    });
     const iterationMemoryContext = loopMemoryContext.fork();
     const iterationStateSnapshot = new WorkflowRunStateSnapshot({
       variableContext: parentVariableContext,
@@ -216,6 +247,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       workflowStreamResponse: iterationStateSnapshot.workflowStreamResponse,
       memoryContext: iterationMemoryContext,
       variableContext: iterationVariableState,
+      checkpointContext: bodyCheckpointContext,
       nodeResponseSink: getWorkflowContext().nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         defaultParentId: iterationResponseId
@@ -225,12 +257,10 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       runWorkflow({
         ...props,
         histories: iterationHistories,
-        lastInteractive: interactiveData?.childrenResponse,
+        checkpointContext: bodyCheckpointContext,
         nodeResponseParentId: iterationResponseId,
         runtimeNodes: isolatedNodes,
-        runtimeEdges: cloneDeep(
-          storeEdges2RuntimeEdges(isolatedEdges, interactiveData?.childrenResponse)
-        )
+        runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(isolatedEdges))
       })
     );
     // Merge pre-interrupt runtime summary so resumed iteration still sees the full
@@ -253,8 +283,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       llmInputTokens: childRuntimeSummary.llmInputTokens,
       llmOutputTokens: childRuntimeSummary.llmOutputTokens,
       totalPoints: iterationTotalPoints,
-      citeCollectionIds: childRuntimeSummary.citeCollectionIds,
-      hasAgentSandbox: iterationSummary.hasAgentSandbox
+      citeCollectionIds: childRuntimeSummary.citeCollectionIds
     });
     collectResponseFeedbacks(response, customFeedbacks);
 
@@ -301,10 +330,17 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     // nodes (supports multiple interrupts in the same iteration). 暂停时也写一次 wrapper，
     // 作为本轮 child nodeResponses 的 parent；恢复完成后会用同一个 iterationResponseId
     // 再写增量 wrapper，读取时按 id/parentId 累加统计并合并 children。
-    if (response.workflowInteractiveResponse) {
-      interactiveResponse = response.workflowInteractiveResponse;
+    if (response.workflowSuspendResult) {
+      pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
       pendingIterationSummary = iterationSummary;
       loopMemoryContext.merge(response[DispatchNodeResponseKeyEnum.memories]);
+      const pausedLoopMemories = loopMemoryContext.getDelta();
+      checkpointContext?.writeNodeState({
+        iteration,
+        loopHistory,
+        pendingIterationSummary,
+        ...(Object.keys(pausedLoopMemories).length > 0 ? { loopMemories: pausedLoopMemories } : {})
+      });
       // 交互暂停是可恢复 checkpoint，需要保留暂停前已完成节点的变量和外部 output 变更。
       await iterationStateSnapshot.commit();
       await pushIterationDetail({});
@@ -340,23 +376,21 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     loopMemoryContext.merge(response[DispatchNodeResponseKeyEnum.memories]);
     await iterationStateSnapshot.commit();
 
-    if (iterationSummary.hasLoopRunBreak) break;
-
-    // Resume state is one-shot; clear so subsequent iterations enter clean.
-    // injectLoopRunStart only re-sets loopRunStart, so explicitly drop stale
-    // isEntry flags the resume branch set on other children (e.g. formInput).
     if (isResumeIteration) {
-      isolatedNodes.forEach((n) => {
-        if (n.flowNodeType !== FlowNodeTypeEnum.loopRunStart) {
-          n.isEntry = false;
-        }
-      });
+      bodyCheckpointContext?.clearScope();
+      hasCompletedResumeIteration = true;
       iterationHistories = removeUnfinishedInteractiveHistories(iterationHistories);
     }
-    interactiveData = undefined;
-    pendingIterationSummary = undefined;
 
+    if (iterationSummary.hasLoopRunBreak) break;
+
+    pendingIterationSummary = undefined;
     iteration++;
+  }
+
+  // 循环未挂起时清理当前作用域及其全部后代，绝不误删兄弟分支。
+  if (!pendingInterrupts && !isWorkflowStopping(workflowContext)) {
+    checkpointContext?.clearScope();
   }
 
   const lastEntry = loopHistory[loopHistory.length - 1];
@@ -375,23 +409,12 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
     [DispatchNodeResponseKeyEnum.assistantResponses]: assistantResponses,
     [DispatchNodeResponseKeyEnum.memories]:
       Object.keys(loopMemories).length > 0 ? loopMemories : undefined,
-    [DispatchNodeResponseKeyEnum.interactive]: interactiveResponse
+    [DispatchNodeResponseKeyEnum.interactive]: pendingInterrupts
       ? {
-          type: 'loopRunInteractive' as const,
-          params: {
-            loopHistory,
-            childrenResponse: interactiveResponse,
-            iteration,
-            pendingIterationSummary
-          }
+          type: 'suspended' as const,
+          pendingInterrupts
         }
       : undefined,
-    ...(!interactiveResponse && lastInteractive
-      ? {
-          [DispatchNodeResponseKeyEnum.rewriteHistories]:
-            removeUnfinishedInteractiveHistories(iterationHistories)
-        }
-      : {}),
     [DispatchNodeResponseKeyEnum.nodeResponse]: {
       loopRunInput: mode === LoopRunModeEnum.array ? inputArray : undefined,
       loopRunIterations: loopHistory.length,

@@ -12,14 +12,16 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getRootUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -49,21 +51,28 @@ const createDatasetContext = async ({
   vlmModel?: LLMModelDataType;
 } = {}) => {
   const root = testRoot;
-  const dataset = await MongoDataset.create({
-    name: 'test dataset',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: currentVectorModel.modelId,
-    agentModelId: agentModel.modelId,
-    ...(vlmModel && { vlmModelId: vlmModel.modelId })
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'test dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: currentVectorModel.modelId,
+      agentModelId: agentModel.modelId,
+      ...(vlmModel && { vlmModelId: vlmModel.modelId })
+    }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'test collection',
-    type: DatasetCollectionTypeEnum.file,
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    datasetId: dataset._id,
-    imageIndex: true
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'test collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('test collection'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id),
+        imageIndex: true
+      }
+    ]
   });
 
   return { root, dataset, collection };
@@ -115,7 +124,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
 
   it('should keep image index and enqueue only rebuild mode when the new embedding model supports images', async () => {
     const { root, dataset, collection } = await createDatasetContext();
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -153,9 +162,11 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }
     });
 
-    const updatedDataset = await MongoDataset.findById(dataset._id).lean();
-    const updatedCollection = await MongoDatasetCollection.findById(collection._id).lean();
-    const pending = await MongoDatasetData.findById(data._id).lean();
+    const updatedDataset = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+    const updatedCollection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
+    });
+    const pending = await findDatasetDataDocById(data._id);
 
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
@@ -173,7 +184,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
         { type: DatasetDataIndexTypeEnum.custom, text: 'manual index', dataId: 'manual_id' }
       ]
     });
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
 
     // 审计在重建任务落库后异步写入：正文用模型展示名，内部 ID 单独保留以便排查改名。
     await vi.waitFor(
@@ -201,7 +212,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     const { root, dataset, collection } = await createDatasetContext({
       currentVectorModel: visionEmbeddingModel
     });
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -217,17 +228,19 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }
     });
 
-    const updatedDataset = await MongoDataset.findById(dataset._id).lean();
-    const updatedCollection = await MongoDatasetCollection.findById(collection._id).lean();
+    const updatedDataset = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+    const updatedCollection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
+    });
 
     expect(res.code).toBe(200);
     expect(String(updatedDataset?.vectorModelId)).toBe(textOnlyEmbeddingModel.modelId);
     expect(updatedDataset?.chunkSettings?.imageIndex).toBe(false);
     expect(updatedCollection?.imageIndex).toBe(false);
-    expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(data._id)).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
   });
 
   it('should enqueue only rebuild mode for image data when VLM is configured', async () => {
@@ -235,7 +248,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       currentVectorModel: visionEmbeddingModel,
       vlmModel: datasetVlmModel
     });
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -260,15 +273,15 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
 
     expect(res.code).toBe(200);
-    expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(data._id)).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
   });
 
   it('should reject model rebuilding while the shared rebuild queue is busy', async () => {
     const { root, dataset, collection } = await createDatasetContext();
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -287,15 +300,17 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
 
     expect(res.code).toBe(500);
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
-      vectorModelId: textOnlyEmbeddingModel.modelId
-    });
-    await expect(MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).resolves.toBe(0);
+    await expect(injectRepo(DatasetRepoToken).findById({ id: dataset._id })).resolves.toMatchObject(
+      {
+        vectorModelId: textOnlyEmbeddingModel.modelId
+      }
+    );
+    await expect(countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).resolves.toBe(0);
   });
 
   it('keeps the committed model switch and rebuild markers when Redis publication fails', async () => {
     const { root, dataset, collection } = await createDatasetContext();
-    const data = await MongoDatasetData.create({
+    const data = await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -315,16 +330,20 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
     expect(res.code).toBe(200);
     expect(publish).toHaveBeenCalledWith([String(collection._id)]);
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
-      vectorModelId: visionEmbeddingModel.modelId
-    });
-    await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
+    await expect(injectRepo(DatasetRepoToken).findById({ id: dataset._id })).resolves.toMatchObject(
+      {
+        vectorModelId: visionEmbeddingModel.modelId
+      }
+    );
+    await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toMatchObject({
+    await expect(
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).resolves.toMatchObject({
       training: { status: 'active', usageId: expect.any(String) }
     });
-    await expect(MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).resolves.toBe(0);
+    await expect(countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).resolves.toBe(0);
   });
 
   it('should reject rebuilding with an unauthorized team vector model', async () => {
@@ -362,17 +381,20 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       trainingCollectionId: String(collection._id),
       vectorModelId: textOnlyEmbeddingModel.modelId
     });
-    await collection.updateOne({
-      $set: {
-        training: {
-          status: 'active',
-          revision: 3,
-          usageId: previousUsageId,
-          runId: 'previous-run'
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      {
+        $set: {
+          training: {
+            status: 'active',
+            revision: 3,
+            usageId: previousUsageId,
+            runId: 'previous-run'
+          }
         }
       }
-    });
-    await MongoDatasetData.create({
+    );
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -390,7 +412,9 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
 
     expect(res.code).toBe(200);
-    const updatedCollection = await MongoDatasetCollection.findById(collection._id).lean();
+    const updatedCollection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collection._id
+    });
     expect(updatedCollection?.training).toEqual({
       status: 'active',
       revision: 4,

@@ -72,7 +72,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
     messages: ChatCompletionMessageParam[];
   }) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
   executeInteractiveTool?: (
-    e: AgentLoopInteractiveToolExecuteParams<TChildrenResponse>
+    e: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
   sandboxToolContext?: {
     client: SandboxClient;
@@ -85,11 +85,11 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   emitEvent?: (event: AgentLoopEvent) => void;
 };
 
-export type FastAgentLoopInput<TChildrenResponse = unknown> = {
+export type FastAgentLoopInput<_TChildrenResponse = unknown> = {
   messages: ChatCompletionMessageParam[];
   systemPrompt?: string;
   activePlan?: AgentPlanType;
-  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams<TChildrenResponse>;
+  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams;
 };
 
 export type FastAgentLoopResultBase = {

@@ -1,5 +1,6 @@
 import {
   CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES,
+  ChannelStatusReadSchema,
   ChatUpstreamProtocolSchema
 } from '@fastgpt/global/core/ai/model/channel';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
@@ -19,7 +20,7 @@ const buildChannelListItem = (
   id: channel.id,
   name: channel.name,
   type: channel.type,
-  status: channel.status,
+  status: ChannelStatusReadSchema.parse(channel.status),
   keyConfigured: Boolean(channel.key?.trim()),
   models: channel.models ?? [],
   // 渠道配置可能包含凭证，只投影已配置的协议；缺失时由表单提供默认值。

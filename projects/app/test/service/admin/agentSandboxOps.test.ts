@@ -1,13 +1,16 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
 
@@ -22,10 +25,14 @@ const createdIds = {
 const cleanup = async () => {
   await Promise.all([
     createdIds.teams.length && MongoTeam.deleteMany({ _id: { $in: createdIds.teams } }),
-    createdIds.users.length && MongoUser.deleteMany({ _id: { $in: createdIds.users } }),
-    createdIds.tmbs.length && MongoTeamMember.deleteMany({ _id: { $in: createdIds.tmbs } }),
+    createdIds.users.length &&
+      connectionMongo.connection.collection('users').deleteMany({ _id: { $in: createdIds.users } }),
+    createdIds.tmbs.length &&
+      connectionMongo.connection
+        .collection(TeamMemberCollectionName)
+        .deleteMany({ _id: { $in: createdIds.tmbs } }),
     createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
-    createdIds.skills.length && MongoAgentSkills.deleteMany({ _id: { $in: createdIds.skills } })
+    createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
   ]);
   Object.values(createdIds).forEach((arr) => {
     arr.length = 0;
@@ -51,12 +58,17 @@ describe('admin agentSandboxOps enrichment service', () => {
   it('resolves team/app/skill/user names across active, soft/hard deleted, uppercase hex, and non-hex ids', async () => {
     expect(await enrichSandboxOpsInstances([])).toEqual([]);
 
-    const user = await MongoUser.create({ username: `ops-user-${Date.now()}` });
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `ops-user-${Date.now()}` }
+    });
     const team = await MongoTeam.create({ name: 'Ops Platform Team', ownerId: user._id });
-    const member = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Alice Member'
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Alice Member',
+        nameSortKey: buildTeamMemberNameSortKey('Alice Member')
+      }
     });
     const activeApp = await MongoApp.create({
       teamId: team._id,
@@ -64,7 +76,7 @@ describe('admin agentSandboxOps enrichment service', () => {
       name: 'Research Agent',
       type: AppTypeEnum.simple
     });
-    const softDeletedSkill = await MongoAgentSkills.create({
+    const softDeletedSkill = await insertAgentSkillDoc({
       teamId: team._id,
       tmbId: member._id,
       source: AgentSkillSourceEnum.personal,
@@ -72,9 +84,9 @@ describe('admin agentSandboxOps enrichment service', () => {
       name: 'Old Skill',
       deleteTime: new Date('2026-05-01T00:00:00.000Z')
     });
-    createdIds.users.push(user._id);
+    createdIds.users.push(new Types.ObjectId(user._id));
     createdIds.teams.push(team._id);
-    createdIds.tmbs.push(member._id);
+    createdIds.tmbs.push(new Types.ObjectId(member._id));
     createdIds.apps.push(activeApp._id);
     createdIds.skills.push(softDeletedSkill._id);
 
@@ -129,6 +141,53 @@ describe('admin agentSandboxOps enrichment service', () => {
       teamName: null,
       sourceName: null,
       sourceDeleted: true,
+      userName: null
+    });
+  });
+
+  it('keeps live skillEdit sourceName and sourceDeleted=false when skill document has legacy numeric avatar', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `ops-dirty-avatar-${Date.now()}` }
+    });
+    const team = await MongoTeam.create({ name: 'Ops Legacy Avatar Team', ownerId: user._id });
+    const member = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Bob Member',
+        nameSortKey: buildTeamMemberNameSortKey('Bob Member')
+      }
+    });
+    const liveSkill = await insertAgentSkillDoc({
+      teamId: team._id,
+      tmbId: member._id,
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      name: 'Live Skill With Numeric Avatar'
+    });
+    createdIds.users.push(new Types.ObjectId(user._id));
+    createdIds.teams.push(new Types.ObjectId(team._id));
+    createdIds.tmbs.push(new Types.ObjectId(member._id));
+    createdIds.skills.push(liveSkill._id);
+
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: liveSkill._id }, { $set: { avatar: 42 } });
+
+    const enriched = await enrichSandboxOpsInstances([
+      makeItem({
+        sandboxId: 'sb-skill-live-dirty-avatar',
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: liveSkill._id.toString(),
+        teamId: team._id.toString(),
+        userId: ChatSourceTypeEnum.skillEdit
+      })
+    ]);
+
+    expect(enriched[0]).toMatchObject({
+      teamName: 'Ops Legacy Avatar Team',
+      sourceName: 'Live Skill With Numeric Avatar',
+      sourceDeleted: false,
       userName: null
     });
   });

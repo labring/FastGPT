@@ -1,0 +1,288 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
+import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import { BillTypeEnum } from '@fastgpt/global/support/wallet/bill/constants';
+import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/constants';
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  adminPost: vi.fn()
+}));
+
+vi.mock('@/web/common/api/request', () => ({
+  GET: mocks.get,
+  POST: mocks.post,
+  PUT: vi.fn(),
+  DELETE: vi.fn()
+}));
+
+vi.mock('@/web/admin/common/request', () => ({
+  GET: vi.fn(),
+  POST: mocks.adminPost,
+  PUT: vi.fn(),
+  DELETE: vi.fn()
+}));
+
+import { getEvalItemsList } from '@/web/core/app/api/evaluation';
+import { getChannelPageList } from '@/web/core/ai/model/channel';
+import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
+import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
+import { getSystemMigrationList } from '@/web/common/system/migrations/api';
+import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
+import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
+import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+
+describe('frontend HTTP read boundary enum normalization', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('normalizes unknown numeric evaluation item status to undefined while preserving valid states', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { evalItemId: '1', evalId: 'e1', status: EvaluationStatusEnum.completed },
+        { evalItemId: '2', evalId: 'e1', status: 99 }
+      ]
+    });
+
+    const res = await getEvalItemsList({ evalId: 'e1', pageNum: 1, pageSize: 20 });
+    expect(res.list.map((item) => item.status)).toEqual([
+      EvaluationStatusEnum.completed,
+      undefined
+    ]);
+  });
+
+  it('normalizes unknown model status probe values and recomputes summary counts from normalized models', async () => {
+    // 模拟新版服务端将新状态 degraded 单独分桶，原始 summary.unknown 为 0
+    mocks.get.mockResolvedValueOnce({
+      config: { enabled: true, intervalMinutes: 5, webhookTokenConfigured: false },
+      summary: { enabledModels: 2, green: 1, yellow: 0, red: 0, unknown: 0, degraded: 1 },
+      lastProbeTime: null,
+      models: [
+        {
+          modelId: 'm0',
+          name: 'GPT-Green',
+          model: 'gpt-4o',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'green',
+          latest: { status: 'green', attempts: 1 },
+          points: [{ status: 'green', totalChecks: 1, failedChecks: 0 }],
+          stabilityPercent: 100,
+          totalChecks: 1
+        },
+        {
+          modelId: 'm1',
+          name: 'GPT',
+          model: 'gpt-5',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'degraded',
+          latest: { status: 'degraded', attempts: 1 },
+          points: [
+            { status: 'green', totalChecks: 1, failedChecks: 0 },
+            { status: 'degraded', totalChecks: 1, failedChecks: 0 }
+          ],
+          stabilityPercent: 50,
+          totalChecks: 2
+        }
+      ]
+    });
+
+    const statusRes = await getModelStatus();
+    expect(statusRes.models.map((m) => m.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.models[1]?.latest?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(statusRes.models[1]?.points.map((p) => p.status)).toEqual(['green', UNKNOWN_ENUM_VALUE]);
+    expect(statusRes.summary).toEqual({
+      enabledModels: 2,
+      green: 1,
+      yellow: 0,
+      red: 0,
+      unknown: 1
+    });
+
+    mocks.post.mockResolvedValueOnce({
+      skipped: false,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      records: [{ modelId: 'm1', status: 'future_state' }]
+    });
+    const probeRes = await postModelStatusProbe();
+    expect(probeRes.records[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('normalizes unknown invoice statuses and uninvoiced bill types at admin and account boundaries', async () => {
+    mocks.adminPost.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'inv-1', status: InvoiceStatusEnum.submitted, createTime: '2026-01-01T00:00:00Z' },
+        { _id: 'inv-2', status: 99, createTime: '2026-01-01T00:00:00Z' }
+      ]
+    });
+    const adminRes = await getInvoiceList({ pageNum: 1, pageSize: 20 });
+    expect(adminRes.list.map((item) => item.status)).toEqual([
+      InvoiceStatusEnum.submitted,
+      undefined
+    ]);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'inv-1', status: InvoiceStatusEnum.completed, createTime: '2026-01-01T00:00:00Z' },
+        { _id: 'inv-2', status: 'completed', createTime: '2026-01-01T00:00:00Z' }
+      ]
+    });
+    const accountRes = await getInvoiceRecords({ pageNum: 1, pageSize: 20 });
+    expect(accountRes.list.map((item) => item.status)).toEqual([
+      InvoiceStatusEnum.completed,
+      undefined
+    ]);
+
+    mocks.get.mockResolvedValueOnce([
+      { _id: 'b1', price: 100, type: BillTypeEnum.extraPoints, orderId: 'o1' },
+      { _id: 'b2', price: 200, type: 'futureBillType', orderId: 'o2' }
+    ]);
+    const bills = await getInvoiceBillsList();
+    expect(bills.map((bill) => bill.type)).toEqual([BillTypeEnum.extraPoints, UNKNOWN_ENUM_VALUE]);
+  });
+
+  it('rejects null or malformed required outer payloads while preserving valid empty lists', async () => {
+    // 模型状态缺失外层对象、config 或 models 非数组时必须抛错，避免页面读取 data.config.enabled 崩溃
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getModelStatus()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({ models: [] });
+    await expect(getModelStatus()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({
+      config: { enabled: true, intervalMinutes: 5, webhookTokenConfigured: false },
+      summary: { enabledModels: 0, green: 0, yellow: 0, red: 0, unknown: 0 },
+      lastProbeTime: null,
+      models: []
+    });
+    await expect(getModelStatus()).resolves.toMatchObject({ models: [], summary: { unknown: 0 } });
+
+    // 手动探测返回 null 或缺少 records 数组时必须抛错，避免弹出伪成功提示
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(postModelStatusProbe()).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({
+      skipped: true,
+      startedAt: '2026-01-01T00:00:00Z',
+      records: []
+    });
+    await expect(postModelStatusProbe()).resolves.toMatchObject({ records: [] });
+
+    // 系统升级列表返回 null 或缺失 migrations/progress 数组时必须抛错，避免空数组 every() 误停轮询
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getSystemMigrationList()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({
+      migrations: [{ id: 'm1', status: 'running', progress: null }]
+    });
+    await expect(getSystemMigrationList()).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce({ migrations: [] });
+    await expect(getSystemMigrationList()).resolves.toEqual({ migrations: [] });
+
+    // 分页与详情接口对损坏外层结构保留失败语义，交给 usePagination / useRequest 错误处理
+    mocks.get.mockResolvedValueOnce({ total: 5, list: null });
+    await expect(
+      getChannelPageList({ pageNum: 1, pageSize: 20, channelType: 'system' })
+    ).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(getEvalItemsList({ evalId: 'e1', pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+    mocks.post.mockResolvedValueOnce({ total: 1, list: 'invalid' });
+    await expect(getInvoiceRecords({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.adminPost.mockResolvedValueOnce(null);
+    await expect(getInvoiceList({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({ total: 0, list: 'bad' });
+    await expect(getMarketplaceTools({ pageNum: 1, pageSize: 20 })).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getMarketplaceToolDetail({ toolId: 't1' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown app chat log sources and folds unknown chart source keys into unknown', async () => {
+    mocks.post.mockResolvedValueOnce({
+      list: [
+        {
+          _id: 'log-1',
+          chatId: 'c1',
+          source: 'future_channel',
+          publishSource: { type: 'future_channel', name: 'Future Bot' }
+        },
+        {
+          _id: 'log-2',
+          chatId: 'c2',
+          source: ChatSourceEnum.online
+        }
+      ]
+    });
+    const logs = await searchAppChatLogs({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z'
+    });
+    expect(logs.list[0]?.source).toBe(ChatSourceEnum.unknown);
+    expect(logs.list[0]?.publishSource?.type).toBe(ChatSourceEnum.unknown);
+    expect(logs.list[1]?.source).toBe(ChatSourceEnum.online);
+
+    mocks.post.mockResolvedValueOnce({
+      userData: [
+        {
+          timestamp: 1704067200,
+          summary: {
+            userCount: 10,
+            newUserCount: 4,
+            retentionUserCount: 2,
+            points: 100,
+            inputTokens: 10,
+            outputTokens: 20,
+            sourceCountMap: {
+              [ChatSourceEnum.online]: 5,
+              [ChatSourceEnum.unknown]: 1,
+              future_channel_a: 2,
+              future_channel_b: 3
+            }
+          }
+        }
+      ],
+      chatData: [],
+      appData: []
+    });
+    const chart = await getAppChartData({
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      offset: 0,
+      userTimespan: AppLogTimespanEnum.day,
+      chatTimespan: AppLogTimespanEnum.day,
+      appTimespan: AppLogTimespanEnum.day
+    });
+    expect(chart.userData[0]?.summary.sourceCountMap).toEqual({
+      [ChatSourceEnum.online]: 5,
+      [ChatSourceEnum.unknown]: 6
+    });
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(
+      searchAppChatLogs({
+        appId: '68ad85a7463006c963799a05',
+        dateStart: '2026-01-01T00:00:00Z',
+        dateEnd: '2026-01-02T00:00:00Z'
+      })
+    ).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(
+      getAppChartData({
+        appId: '68ad85a7463006c963799a05',
+        dateStart: '2026-01-01T00:00:00Z',
+        dateEnd: '2026-01-02T00:00:00Z',
+        offset: 0,
+        userTimespan: AppLogTimespanEnum.day,
+        chatTimespan: AppLogTimespanEnum.day,
+        appTimespan: AppLogTimespanEnum.day
+      })
+    ).rejects.toThrow(TypeError);
+  });
+});

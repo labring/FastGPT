@@ -7,10 +7,7 @@ import {
   useUsageFilterController,
   type UsageFilterController
 } from '@/pageComponents/account/usage/useUsageFilterController';
-import type {
-  UsageFilterContext,
-  UsageSubjectFilter
-} from '@fastgpt/global/support/wallet/usage/filter';
+import type { UsageSubjectFilter } from '@fastgpt/global/support/wallet/usage/filter';
 import type {
   GetUsageBodyType,
   GetUsageDashboardBodyType,
@@ -18,6 +15,7 @@ import type {
   UsageFilterOptionsResponse
 } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { contextFor } from './fixtures';
 
 const mocks = vi.hoisted(() => ({
   getUserUsages: vi.fn(),
@@ -52,22 +50,6 @@ const filters = {
   unit: 'day' as const
 };
 const mapping = { appNameMap: {}, sourcesMap: {}, title: 'Time,Member' };
-
-const contextFor = (
-  subjectFilter: UsageSubjectFilter = { type: 'member', ids: [] },
-  manage = true
-): UsageFilterContext => ({
-  canManageMembers: manage,
-  scope: manage ? 'team' : 'self',
-  subjectFilter: manage ? subjectFilter : { type: 'member', ids: [] },
-  selectedItems: !manage
-    ? []
-    : subjectFilter.ids.map((id) => ({ id, name: id, status: TeamMemberStatusEnum.active })),
-  notices: [],
-  selectionChanged: false,
-  scopeChanged: false,
-  resetPagination: false
-});
 
 const optionsFor = (body: UsageFilterOptionsBody, manage = true): UsageFilterOptionsResponse => ({
   context: contextFor(body.subjectFilter, manage),

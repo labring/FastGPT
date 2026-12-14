@@ -1,6 +1,6 @@
 import { WorkflowIOValueTypeEnum } from '../../../constants';
 import { FlowNodeInputTypeEnum } from '../../../node/constant';
-import type { InteractiveNodeResponseType } from './type';
+import type { InteractiveContinuationMode, InteractivePromptPayload } from './type';
 
 const VALID_WORKFLOW_IO_VALUE_TYPES = new Set<unknown>(Object.values(WorkflowIOValueTypeEnum));
 
@@ -69,17 +69,11 @@ export const normalizeUserInputFormItem = <
   };
 };
 
-export const isChildInteractive = (type: InteractiveNodeResponseType['type']) => {
-  if (
-    type === 'childrenInteractive' ||
-    type === 'toolChildrenInteractive' ||
-    type === 'loopInteractive' ||
-    type === 'loopRunInteractive'
-  ) {
-    return true;
-  }
-  return false;
-};
+/** 推导交互类型对应的续跑模式：Ask / Builder Preview 为 query（新建轮次），其余为 submit（原位合并）。 */
+export const getInteractiveContinuationMode = (
+  type: InteractivePromptPayload['type']
+): InteractiveContinuationMode =>
+  type === 'agentAsk' || type === 'workflowBuilderPreview' ? 'query' : 'submit';
 
 /** 判断表单输入项是否为变量引用模式的单选/多选字段 */
 export const isReferenceOptionFormItem = (item: { type: unknown; listInputType?: unknown }) =>

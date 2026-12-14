@@ -7,7 +7,6 @@ import {
 import {
   getDatasetDataExternalIndexes,
   isDatasetDataIndexed,
-  indexedDatasetDataMatch,
   isDatasetDataIndexActive,
   isDatasetDataProcessing,
   isDatasetDataFailed
@@ -76,15 +75,6 @@ describe('isDatasetDataIndexed', () => {
       .map((status) => [status, false] as const)
   ] as const)('treats %s as indexed=%s', (status, expected) => {
     expect(isDatasetDataIndexed(status)).toBe(expected);
-  });
-
-  it('includes explicitly indexed and legacy data in the database query', () => {
-    expect(indexedDatasetDataMatch).toEqual({
-      $or: [
-        { indexStatus: DatasetDataIndexStatusEnum.indexed },
-        { indexStatus: { $exists: false } }
-      ]
-    });
   });
 });
 

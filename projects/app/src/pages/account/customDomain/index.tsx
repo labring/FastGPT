@@ -20,7 +20,8 @@ import { providerMap, customDomainStatusMap } from '@/web/support/customDomain/c
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyLoading from '@fastgpt/web/components/common/MyLoading';
-import type { CustomDomainType } from '@fastgpt/global/support/customDomain/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { ProviderEnum } from '@fastgpt/global/support/customDomain/type';
 import { useState, useMemo } from 'react';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useRouter } from 'next/router';
@@ -76,7 +77,14 @@ const CustomDomain = () => {
     type: 'delete'
   });
 
-  const [editDomain, setEditDomain] = useState<CustomDomainType | undefined>(undefined);
+  const [editDomain, setEditDomain] = useState<
+    | {
+        domain: string;
+        provider: ProviderEnum;
+        cnameDomain: string;
+      }
+    | undefined
+  >(undefined);
 
   // 检查用户是否支持使用自定义域名
   const isSupportCustomDomain = useMemo(() => {
@@ -129,58 +137,69 @@ const CustomDomain = () => {
                 </Tr>
               </Thead>
               <Tbody>
-                {customDomainList?.map((customDomain) => (
-                  <Tr key={customDomain.domain}>
-                    <Td>{customDomain.domain}</Td>
-                    <Td>{customDomain.cnameDomain}</Td>
-                    <Td>{t(providerMap[customDomain.provider])}</Td>
-                    <Td>
-                      {customDomain.status === 'active' ? (
-                        <Tag colorSchema="green">
-                          {t(customDomainStatusMap[customDomain.status])}
-                        </Tag>
-                      ) : (
-                        <Tag colorSchema="red">{t(customDomainStatusMap[customDomain.status])}</Tag>
-                      )}
-                    </Td>
-                    <Td>
-                      <Flex gap="2">
-                        <Button
-                          variant="whiteDanger"
-                          onClick={() => {
-                            return openConfirm({
-                              onConfirm: () => onDelete(customDomain.domain)
-                            })();
-                          }}
-                        >
-                          {t('common:Delete')}
-                        </Button>
-                        {customDomain.status === 'inactive' ? (
+                {customDomainList?.map((customDomain) => {
+                  const knownProvider =
+                    customDomain.provider === UNKNOWN_ENUM_VALUE
+                      ? undefined
+                      : customDomain.provider;
+
+                  return (
+                    <Tr key={customDomain.domain}>
+                      <Td>{customDomain.domain}</Td>
+                      <Td>{customDomain.cnameDomain}</Td>
+                      <Td>{knownProvider ? t(providerMap[knownProvider]) : t('common:UnKnow')}</Td>
+                      <Td>
+                        {customDomain.status === 'active' ? (
+                          <Tag colorSchema="green">{t(customDomainStatusMap.active)}</Tag>
+                        ) : customDomain.status === 'inactive' ? (
+                          <Tag colorSchema="red">{t(customDomainStatusMap.inactive)}</Tag>
+                        ) : (
+                          <Tag colorSchema="gray">{t('common:UnKnow')}</Tag>
+                        )}
+                      </Td>
+                      <Td>
+                        <Flex gap="2">
                           <Button
-                            variant="whitePrimary"
+                            variant="whiteDanger"
                             onClick={() => {
-                              setEditDomain(customDomain);
-                              onOpenCreateModal();
+                              return openConfirm({
+                                onConfirm: () => onDelete(customDomain.domain)
+                              })();
                             }}
                           >
-                            {t('common:Edit')}
+                            {t('common:Delete')}
                           </Button>
-                        ) : (
-                          <></>
-                          // <Button
-                          //   variant="whitePrimary"
-                          //   onClick={() => {
-                          //     setEditDomain(customDomain);
-                          //     onOpenDomainVerify();
-                          //   }}
-                          // >
-                          //   {t('account_custom_domain:domain_verify')}
-                          // </Button>
-                        )}
-                      </Flex>
-                    </Td>
-                  </Tr>
-                ))}
+                          {customDomain.status === 'inactive' && knownProvider ? (
+                            <Button
+                              variant="whitePrimary"
+                              onClick={() => {
+                                setEditDomain({
+                                  domain: customDomain.domain,
+                                  provider: knownProvider,
+                                  cnameDomain: customDomain.cnameDomain
+                                });
+                                onOpenCreateModal();
+                              }}
+                            >
+                              {t('common:Edit')}
+                            </Button>
+                          ) : (
+                            <></>
+                            // <Button
+                            //   variant="whitePrimary"
+                            //   onClick={() => {
+                            //     setEditDomain(customDomain);
+                            //     onOpenDomainVerify();
+                            //   }}
+                            // >
+                            //   {t('account_custom_domain:domain_verify')}
+                            // </Button>
+                          )}
+                        </Flex>
+                      </Td>
+                    </Tr>
+                  );
+                })}
               </Tbody>
             </Table>
             {!loadingCustomDomainList && customDomainList?.length === 0 && (

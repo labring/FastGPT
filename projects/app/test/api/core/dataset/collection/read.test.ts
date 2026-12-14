@@ -9,10 +9,13 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { insertChatDoc } from '@test/utils/chatFixture';
+import { insertChatItemDoc } from '@test/utils/chatItemFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,19 +35,26 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
 }));
 
 const createCollection = async ({ teamId, tmbId }: { teamId: string; tmbId: string }) => {
-  const dataset = await MongoDataset.create({
-    name: 'read-source',
-    teamId,
-    tmbId,
-    vectorModel: 'test',
-    agentModel: 'test'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'read-source',
+      teamId: String(teamId),
+      tmbId: String(tmbId),
+      vectorModel: 'test',
+      agentModel: 'test'
+    }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'file',
-    type: DatasetCollectionTypeEnum.file,
-    teamId,
-    tmbId,
-    datasetId: dataset._id
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        datasetId: dataset._id
+      }
+    ]
   });
 
   return { dataset, collection };
@@ -65,10 +75,9 @@ describe('read collection source S3 binding', () => {
       tmbId: member.tmbId
     });
     const ownFileId = `dataset/${dataset._id}/own.pdf`;
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { fileId: ownFileId } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId: ownFileId } });
 
     const response = await Call(readHandler, {
       auth: member,
@@ -96,7 +105,9 @@ describe('read collection source S3 binding', () => {
       tmbId: member.tmbId
     });
     const fileId = `dataset/${dataset._id}/source.pdf`;
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: { fileId } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId } });
 
     const response = await Call(readHandler, {
       auth: member,
@@ -150,7 +161,9 @@ describe('read collection source S3 binding', () => {
     const member = users.members[0];
     const { dataset, collection } = await createCollection(member);
     const fileId = `dataset/${dataset._id}/source.pdf`;
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: { fileId } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId } });
     const app = await MongoApp.create({
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -158,7 +171,7 @@ describe('read collection source S3 binding', () => {
     });
     const chatId = 'source-read-chat';
     const chatItemDataId = 'source-read-message';
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -166,7 +179,7 @@ describe('read collection source S3 binding', () => {
       chatId,
       source: ChatSourceEnum.online
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: member.teamId,
       tmbId: member.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -193,7 +206,9 @@ describe('read collection source S3 binding', () => {
     const member = users.members[0];
     const { dataset, collection } = await createCollection(member);
     const fileId = `dataset/${dataset._id}/source.pdf`;
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: { fileId } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId } });
 
     const response = await Call(readHandler, {
       auth: { ...member, authType: AuthUserTypeEnum.apikey, apikey: 'source-read-api-key' },
@@ -212,10 +227,12 @@ describe('read collection source S3 binding', () => {
       teamId: users.owner.teamId,
       tmbId: member.tmbId
     });
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf' } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        { $set: { fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf' } }
+      );
 
     const response = await Call(readHandler, {
       auth: member,

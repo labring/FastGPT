@@ -1,6 +1,7 @@
 import { SubPlanSchema } from '../../../support/wallet/sub/type';
 import { z } from 'zod';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../zod';
+import { strictEnum } from '../../zod/enum';
 import type {
   LicensePayload,
   LicenseSchemaVersionType,
@@ -47,13 +48,19 @@ export const ExternalProviderWorkflowVarSchema = z.object({
 });
 export type ExternalProviderWorkflowVarType = z.infer<typeof ExternalProviderWorkflowVarSchema>;
 
-export const FastGPTRegisterMethodSchema = z.enum(['email', 'phone']);
+export const FastGPTRegisterMethodSchema = strictEnum(['email', 'phone'], {
+  reason: '认证渠道白名单基础枚举，供登录/找回密码/通知绑定投影与响应边界强校验'
+});
 export type FastGPTRegisterMethodType = z.infer<typeof FastGPTRegisterMethodSchema>;
 
-export const FastGPTRegisterMethodCompatSchema = z.enum(['email', 'phone', 'sync']);
+export const FastGPTRegisterMethodCompatSchema = strictEnum(['email', 'phone', 'sync'], {
+  reason: '已弃用注册渠道兼容枚举，供前端初始化响应白名单契约强校验'
+});
 export type FastGPTRegisterMethodCompatType = z.infer<typeof FastGPTRegisterMethodCompatSchema>;
 
-export const FastGPTTeamModeSchema = z.enum(['multi', 'single', 'sync']);
+export const FastGPTTeamModeSchema = strictEnum(['multi', 'single', 'sync'], {
+  reason: '团队模式基础枚举，供 Pro 启动 ENV 与管理员配置写契约强校验'
+});
 export type FastGPTTeamModeType = z.infer<typeof FastGPTTeamModeSchema>;
 
 export const FastGPTFeConfigsSchema = z.looseObject({

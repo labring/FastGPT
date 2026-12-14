@@ -1,20 +1,52 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import getTeamPlanStatusHandler from '@/pages/api/support/user/team/plan/getTeamPlanStatus';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type {
   GetTeamPlanStatusResponse,
   GetTeamPlanEntitlementsResponse
 } from '@fastgpt/global/openapi/support/user/team/api';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { configureAgentQuota } from '../../../../core/app/quotaTestUtils';
 
-afterEach(() => vi.restoreAllMocks());
+vi.hoisted(() => vi.resetModules());
+
+const { teamSubRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(() => ({
+  teamSubRepoOverrides: {} as Partial<TeamSubscriptionRepository>,
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const withSub = createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamSubscriptionRepository',
+    overrides: teamSubRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withSub,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
+});
+
+import getTeamPlanStatusHandler from '@/pages/api/support/user/team/plan/getTeamPlanStatus';
+
+afterEach(() => {
+  resetDalRepoOverrides(teamSubRepoOverrides);
+  resetDalRepoOverrides(teamMemberRepoOverrides);
+  vi.restoreAllMocks();
+});
 
 describe('getTeamPlanStatus', () => {
   it('reports the real Agent count above quota, includes chatAgent, and excludes tools and folders', async () => {
@@ -69,16 +101,19 @@ describe('getTeamPlanStatus', () => {
   it('reads an explicit entitlement override without plan configuration or resource statistics', async () => {
     const { owner } = await getFakeUsers(0);
     const originalPlans = getSystemInstanceConfig().commercial.subPlans;
-    await MongoTeamSub.create({
-      teamId: owner.teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.custom,
-      expiredTime: new Date('2099-01-01'),
-      canHideShareBrandOverride: true
+    await injectRepo(TeamSubscriptionRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.custom,
+        expiredTime: new Date('2099-01-01'),
+        canHideShareBrandOverride: true
+      }
     });
-    const count = vi.spyOn(MongoTeamMember, 'countDocuments').mockImplementation(() => {
+    const count = vi.fn(() => {
       throw new Error('resource statistics unavailable');
     });
+    teamMemberRepoOverrides.countByTeam = count;
     try {
       getSystemInstanceConfig().commercial.subPlans = undefined;
       const result = await Call<
@@ -96,9 +131,9 @@ describe('getTeamPlanStatus', () => {
 
   it('does not treat an entitlement database failure as a missing entitlement', async () => {
     const { owner } = await getFakeUsers(0);
-    vi.spyOn(MongoTeamSub, 'find').mockImplementationOnce(() => {
-      throw new Error('entitlement database unavailable');
-    });
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockRejectedValueOnce(new Error('entitlement database unavailable'));
     const result = await Call(getTeamPlanStatusHandler, {
       auth: owner,
       query: { scope: 'entitlements' }

@@ -4,6 +4,20 @@ import { CliArgumentError } from '../../shared/errors';
 import type { GlobalCliOptions } from '../../shared/types';
 import { DEFAULT_FASTGPT_BASE_URL, normalizeBaseUrl } from '../../shared/url';
 
+export type ConfigDescriptorWriteResult =
+  | {
+      kind: 'setCurrentProfile';
+      profileName: string;
+      value: string;
+    }
+  | {
+      kind: 'patchProfile';
+      profileName: string;
+      patch: Partial<CliProfileConfig>;
+      createDefaults: CliProfileConfig;
+      value: unknown;
+    };
+
 export type ConfigDescriptor = {
   readonly key: string;
   readonly description: string;
@@ -17,7 +31,7 @@ export type ConfigDescriptor = {
     profileName: string;
     rawValue: string;
     global: GlobalCliOptions;
-  }) => { nextConfig: CliConfigFile; value: unknown };
+  }) => ConfigDescriptorWriteResult;
 };
 
 function parseBooleanString(rawValue: string): boolean {
@@ -25,15 +39,6 @@ function parseBooleanString(rawValue: string): boolean {
   if (normalized === 'true' || normalized === '1') return true;
   if (normalized === 'false' || normalized === '0') return false;
   throw new CliArgumentError(`Invalid boolean value "${rawValue}". Expected true or false.`);
-}
-
-function getOrInitProfile(config: CliConfigFile, profileName: string): CliProfileConfig {
-  return (
-    config.profiles[profileName] ?? {
-      baseUrl: DEFAULT_FASTGPT_BASE_URL,
-      updatedAt: Date.now()
-    }
-  );
 }
 
 /**
@@ -50,11 +55,9 @@ export const CONFIG_DESCRIPTORS: Record<string, ConfigDescriptor> = {
         throw new CliArgumentError(`Profile "${target}" does not exist.`);
       }
       return {
-        value: target,
-        nextConfig: {
-          ...config,
-          currentProfile: target
-        }
+        kind: 'setCurrentProfile',
+        profileName: target,
+        value: target
       };
     }
   },
@@ -63,22 +66,22 @@ export const CONFIG_DESCRIPTORS: Record<string, ConfigDescriptor> = {
     description: 'FastGPT server API base URL for the selected profile',
     read: ({ profile }) => profile?.baseUrl ?? null,
     write: ({ config, profileName, rawValue, global }) => {
-      const existing = getOrInitProfile(config, profileName);
-      const allowInsecureHttp = global.allowInsecureHttp || existing.allowInsecureHttp === true;
+      const existing = config.profiles[profileName];
+      const allowInsecureHttp = global.allowInsecureHttp || existing?.allowInsecureHttp === true;
       const normalized = normalizeBaseUrl(rawValue, { allowInsecureHttp });
+      const now = Date.now();
       return {
-        value: normalized,
-        nextConfig: {
-          ...config,
-          profiles: {
-            ...config.profiles,
-            [profileName]: {
-              ...existing,
-              baseUrl: normalized,
-              updatedAt: Date.now()
-            }
-          }
-        }
+        kind: 'patchProfile',
+        profileName,
+        patch: {
+          baseUrl: normalized,
+          updatedAt: now
+        },
+        createDefaults: {
+          baseUrl: normalized,
+          updatedAt: now
+        },
+        value: normalized
       };
     }
   },
@@ -86,22 +89,22 @@ export const CONFIG_DESCRIPTORS: Record<string, ConfigDescriptor> = {
     key: 'allowInsecureHttp',
     description: 'Allow non-loopback http:// URLs for the selected profile',
     read: ({ profile }) => profile?.allowInsecureHttp ?? false,
-    write: ({ config, profileName, rawValue }) => {
-      const existing = getOrInitProfile(config, profileName);
+    write: ({ profileName, rawValue }) => {
       const enabled = parseBooleanString(rawValue);
+      const now = Date.now();
       return {
-        value: enabled,
-        nextConfig: {
-          ...config,
-          profiles: {
-            ...config.profiles,
-            [profileName]: {
-              ...existing,
-              allowInsecureHttp: enabled,
-              updatedAt: Date.now()
-            }
-          }
-        }
+        kind: 'patchProfile',
+        profileName,
+        patch: {
+          allowInsecureHttp: enabled,
+          updatedAt: now
+        },
+        createDefaults: {
+          baseUrl: DEFAULT_FASTGPT_BASE_URL,
+          allowInsecureHttp: enabled,
+          updatedAt: now
+        },
+        value: enabled
       };
     }
   }

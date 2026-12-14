@@ -5,18 +5,20 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 
 // 全局 mock 会把事务降级成无 session 的普通执行；这里只验证真实事务的提交/回滚语义。
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const { applyCollectionPermissionStates } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/writer');
-const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { buildDatasetCollectionNameSortKey } =
+  await import('@fastgpt/service/core/dataset/collection/sortKey');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 const apiDatasetServer = {
   apiServer: { baseUrl: 'https://example.com' },
@@ -28,22 +30,29 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const teamId = String(new Types.ObjectId());
     const datasetId = String(new Types.ObjectId());
     const collectionId = String(new Types.ObjectId());
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: String(new Types.ObjectId()),
-      name: 'lease-lost-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: String(new Types.ObjectId()),
+        name: 'lease-lost-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
+      }
     });
-    await MongoDatasetCollection.create({
-      _id: collectionId,
-      teamId,
-      datasetId,
-      tmbId: String(new Types.ObjectId()),
-      name: 'lease-lost',
-      type: DatasetCollectionTypeEnum.apiFile,
-      inheritPermission: true
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: collectionId,
+          teamId,
+          datasetId,
+          tmbId: String(new Types.ObjectId()),
+          name: 'lease-lost',
+          nameSortKey: buildDatasetCollectionNameSortKey('lease-lost'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          inheritPermission: true
+        }
+      ]
     });
 
     // 事务外、事务内检查都通过；写入完成后、提交前的最后一次检查发现租约丢失
@@ -76,13 +85,13 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     ).rejects.toMatchObject({ name: 'PermissionSyncCancelledError' });
 
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId
       })
     ).toBe(0);
-    const row = await MongoDatasetCollection.findById(collectionId).lean();
+    const row = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId });
     expect(row?.inheritPermission).toBe(true);
   });
 
@@ -91,30 +100,39 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const datasetId = String(new Types.ObjectId());
     const collectionId = String(new Types.ObjectId());
     const memberTmbId = String(new Types.ObjectId());
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: String(new Types.ObjectId()),
-      name: 'managed-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: String(new Types.ObjectId()),
+        name: 'managed-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
+      }
     });
-    await MongoDatasetCollection.create({
-      _id: collectionId,
-      teamId,
-      datasetId,
-      tmbId: memberTmbId,
-      name: 'managed-file',
-      type: DatasetCollectionTypeEnum.apiFile,
-      inheritPermission: true
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: collectionId,
+          teamId,
+          datasetId,
+          tmbId: memberTmbId,
+          name: 'managed-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('managed-file'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          inheritPermission: true
+        }
+      ]
     });
 
     // 关闭托管并写入一条人工 ACL（真实提交）
-    await MongoDataset.updateOne(
-      { _id: datasetId },
-      { $set: { apiDatasetServer: { ...apiDatasetServer, permissionSync: false } } }
-    );
-    await MongoResourcePermission.create({
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(datasetId) },
+        { $set: { apiDatasetServer: { ...apiDatasetServer, permissionSync: false } } }
+      );
+    await insertResourcePermissionDoc({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: collectionId,
@@ -144,14 +162,14 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
 
     // 人工新增的成员 ACL 必须保留，旧轮次不能报告成功
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId,
         tmbId: memberTmbId
       })
     ).toBe(1);
-    const row = await MongoDatasetCollection.findById(collectionId).lean();
+    const row = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId });
     expect(row?.inheritPermission).toBe(true);
   });
 
@@ -164,45 +182,52 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const ownerTmbId = String(new Types.ObjectId());
     const readerTmbId = String(new Types.ObjectId());
 
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: ownerTmbId,
-      name: 'materialize-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
-    });
-    await MongoDatasetCollection.create([
-      {
-        _id: folderId,
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
         teamId,
-        datasetId,
         tmbId: ownerTmbId,
-        name: 'parent-folder',
-        type: DatasetCollectionTypeEnum.folder,
-        inheritPermission: true
-      },
-      {
-        _id: inheritingChildId,
-        teamId,
-        datasetId,
-        tmbId: ownerTmbId,
-        parentId: folderId,
-        name: 'inheriting-child',
-        type: DatasetCollectionTypeEnum.apiFile,
-        inheritPermission: true
-      },
-      {
-        _id: preservedChildId,
-        teamId,
-        datasetId,
-        tmbId: ownerTmbId,
-        parentId: folderId,
-        name: 'preserved-child',
-        type: DatasetCollectionTypeEnum.apiFile,
-        inheritPermission: true
+        name: 'materialize-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
       }
-    ]);
+    });
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: folderId,
+          teamId,
+          datasetId,
+          tmbId: ownerTmbId,
+          name: 'parent-folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('parent-folder'),
+          type: DatasetCollectionTypeEnum.folder,
+          inheritPermission: true
+        },
+        {
+          _id: inheritingChildId,
+          teamId,
+          datasetId,
+          tmbId: ownerTmbId,
+          parentId: folderId,
+          name: 'inheriting-child',
+          nameSortKey: buildDatasetCollectionNameSortKey('inheriting-child'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          inheritPermission: true
+        },
+        {
+          _id: preservedChildId,
+          teamId,
+          datasetId,
+          tmbId: ownerTmbId,
+          parentId: folderId,
+          name: 'preserved-child',
+          nameSortKey: buildDatasetCollectionNameSortKey('preserved-child'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          inheritPermission: true
+        }
+      ]
+    });
 
     const result = await applyCollectionPermissionStates({
       teamId,
@@ -226,9 +251,11 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     });
 
     expect(result).toEqual({ updated: 1 });
-    expect((await MongoDatasetCollection.findById(folderId).lean())?.inheritPermission).toBe(false);
     expect(
-      await MongoResourcePermission.countDocuments({
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: folderId }))?.inheritPermission
+    ).toBe(false);
+    expect(
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: inheritingChildId,
@@ -237,7 +264,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
       })
     ).toBe(1);
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: preservedChildId,
@@ -254,18 +281,22 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const readerTmbId = String(new Types.ObjectId());
 
     // 模拟 v4.17.0 存量数据：apiServer.baseUrl 不带协议前缀，局部开启 permissionSync 后仍保留裸域名
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: ownerTmbId,
+    await connectionMongo.connection.collection('datasets').insertOne({
+      _id: new Types.ObjectId(datasetId),
+      parentId: null,
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(ownerTmbId),
       name: 'legacy-bare-domain-dataset',
       type: DatasetTypeEnum.dataset,
+      inheritPermission: true,
+      collectionPermissionEnabled: false,
+      deleteTime: null,
       apiDatasetServer: {
         apiServer: { baseUrl: 'legacy.example.com/api' }
       }
     });
-    await MongoDataset.updateOne(
-      { _id: datasetId },
+    await connectionMongo.connection.collection('datasets').updateOne(
+      { _id: new Types.ObjectId(datasetId) },
       {
         $set: {
           collectionPermissionEnabled: true,
@@ -273,17 +304,22 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
         }
       }
     );
-    await MongoDatasetCollection.create({
-      _id: collectionId,
-      teamId,
-      datasetId,
-      tmbId: ownerTmbId,
-      name: 'legacy-file',
-      type: DatasetCollectionTypeEnum.apiFile,
-      inheritPermission: true
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: collectionId,
+          teamId,
+          datasetId,
+          tmbId: ownerTmbId,
+          name: 'legacy-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('legacy-file'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          inheritPermission: true
+        }
+      ]
     });
 
-    const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+    const datasetRepo = injectRepo(DatasetRepoToken);
     const snapshot = await datasetRepo.findPermissionSyncContext({ teamId, datasetId });
     expect(snapshot?.apiDatasetServer?.apiServer?.baseUrl).toBe('https://legacy.example.com/api');
 
@@ -308,11 +344,12 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     });
 
     expect(result).toEqual({ updated: 1 });
-    expect((await MongoDatasetCollection.findById(collectionId).lean())?.inheritPermission).toBe(
-      false
-    );
     expect(
-      await MongoResourcePermission.countDocuments({
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))
+        ?.inheritPermission
+    ).toBe(false);
+    expect(
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: collectionId,

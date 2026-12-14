@@ -15,8 +15,11 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
+      { hasLegacyMongoSource },
+      { runCoreOceanBaseDdlMigrations },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
+      { ensureDefaultInstanceConfigInitialized },
       { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
       { initVectorStore },
       { initSystemUser },
@@ -44,8 +47,11 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
+      import('@fastgpt/service/common/db/dialect'),
+      import('@fastgpt/service/common/db/oceanbaseMigrations'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
+      import('@fastgpt/service/common/system/systemInstanceConfig/defaultConfig'),
       import('@/service/common/system'),
       import('@fastgpt/service/common/vectorDB/controller'),
       import('@fastgpt/service/support/user/systemUser'),
@@ -99,13 +105,15 @@ export async function registerNodeInstrumentation() {
     // 若配置 DB_DIALECT=oceanbase 但未显式配置伴生 MONGODB_URI，在此立即 fail-fast 给出明确配置提示，
     // 避免跳过 connect-main-mongo 后在 get-init-config 阶段等待 Mongoose buffering 10s 超时
     // （`@fastgpt/dal` 与 `configureDalRuntime()` 自身仍保持纯 OceanBase 独立运行能力）。
-    await runInitializationStep({
+    const dbRuntime = await runInitializationStep({
       step: 'configure-db-runtime',
       stage: InitialErrorEnum.MONGO_ERROR,
       action: () => configureDalRuntime({ requireLegacyMongo: true }),
       logger,
       getErrText
     });
+
+    const connectLegacyMongo = hasLegacyMongoSource();
 
     // 初始化 REDIS/DB/S3
     await Promise.all([
@@ -126,36 +134,40 @@ export async function registerNodeInstrumentation() {
         logger,
         getErrText
       }),
-      runInitializationStep({
-        step: 'connect-main-mongo',
-        stage: InitialErrorEnum.MONGO_ERROR,
-        action: () =>
-          connectMongo({
-            db: connectionMongo,
-            url: MONGO_URL
-          }),
-        logger,
-        getErrText,
-        meta: {
-          mongoUrl: MONGO_URL
-        }
-      }),
-      ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+      ...(connectLegacyMongo
         ? [
             runInitializationStep({
-              step: 'connect-log-mongo',
+              step: 'connect-main-mongo',
               stage: InitialErrorEnum.MONGO_ERROR,
               action: () =>
                 connectMongo({
-                  db: connectionLogMongo,
-                  url: MONGO_LOG_URL
+                  db: connectionMongo,
+                  url: MONGO_URL
                 }),
               logger,
               getErrText,
               meta: {
-                mongoLogUrl: MONGO_LOG_URL
+                mongoUrl: MONGO_URL
               }
-            })
+            }),
+            ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+              ? [
+                  runInitializationStep({
+                    step: 'connect-log-mongo',
+                    stage: InitialErrorEnum.MONGO_ERROR,
+                    action: () =>
+                      connectMongo({
+                        db: connectionLogMongo,
+                        url: MONGO_LOG_URL
+                      }),
+                    logger,
+                    getErrText,
+                    meta: {
+                      mongoLogUrl: MONGO_LOG_URL
+                    }
+                  })
+                ]
+              : [])
           ]
         : []),
       runInitializationStep({
@@ -167,7 +179,24 @@ export async function registerNodeInstrumentation() {
       })
     ]);
 
-    // 加载初始化配置
+    // OceanBase 模式下在首次业务读写（get-init-config / init-system-user / SystemMigrationRunner）之前，
+    // 阻塞完成版本化 DDL 迁移，确保全部物理库（main 及独立 log）表结构与账本就绪。
+    if (dbRuntime.dialect === 'oceanbase') {
+      await runInitializationStep({
+        step: 'run-oceanbase-ddl-migrations',
+        action: () => runCoreOceanBaseDdlMigrations({ logger }),
+        logger,
+        getErrText
+      });
+    }
+
+    // 加载初始化配置（先按需从 defaultConfig.json 原子初始化空白业务域，再发布运行期配置快照）
+    await runInitializationStep({
+      step: 'init-default-instance-config',
+      action: () => ensureDefaultInstanceConfigInitialized(),
+      logger,
+      getErrText
+    });
     await runInitializationStep({
       step: 'get-init-config',
       action: () => getInitConfig(),
@@ -240,8 +269,7 @@ export async function registerNodeInstrumentation() {
      * 无关后台迁移延后执行，避免其耗时或 Redis 名额阻塞关键启动路径。
      */
     const startBusinessServices = async () => {
-      // Pro 健康检查必须放在阻塞迁移之后：App 先写入实例配置，Pro 才能完成自身初始化，
-      // 避免两个新进程冷启动时互相等待对方先就绪。
+      // Pro 健康检查必须在实例配置初始化和阻塞迁移完成后执行，避免冷启动时读取缺失配置。
       await runInitializationStep({
         step: 'instrumentation-check',
         action: () => instrumentationCheck(),
@@ -291,6 +319,28 @@ export async function registerNodeInstrumentation() {
       logger.info('System business services are ready');
     };
 
+    const loadModelsAfterMigrations = async () => {
+      /**
+       * 系统模型必须在配置与阻塞迁移就绪后加载，确保插件地址/凭据读取实例配置权威值，
+       * 且加载失败能阻断业务消费者启动。
+       */
+      await runInitializationStep({
+        step: 'load-system-models-after-startup-migrations',
+        stage: InitialErrorEnum.PLUGIN_ERROR,
+        action: () => loadSystemModels(),
+        logger,
+        getErrText
+      });
+
+      await runInitializationStep({
+        step: 'reload-system-models-after-startup-migrations',
+        stage: InitialErrorEnum.PLUGIN_ERROR,
+        action: () => loadInstalledModels(),
+        logger,
+        getErrText
+      });
+    };
+
     await startBusinessAfterSystemMigrations({
       runner: migrationRunner,
       reloadModels: async () => {
@@ -305,29 +355,11 @@ export async function registerNodeInstrumentation() {
           getErrText
         });
 
-        /**
-         * 系统模型必须在配置迁移之后加载：旧部署的插件地址/凭据要等迁移写入实例配置后才是权威值，
-         * 提前加载会拿 Schema 默认的 localhost:3004 请求 Provider，鉴权失败会让初始化直接终止，
-         * 迁移永远没有机会执行。
-         */
-        await runInitializationStep({
-          step: 'load-system-models-after-startup-migrations',
-          stage: InitialErrorEnum.PLUGIN_ERROR,
-          action: () => loadSystemModels(),
-          logger,
-          getErrText
-        });
-
-        await runInitializationStep({
-          step: 'reload-system-models-after-startup-migrations',
-          stage: InitialErrorEnum.PLUGIN_ERROR,
-          action: () => loadInstalledModels(),
-          logger,
-          getErrText
-        });
+        await loadModelsAfterMigrations();
       },
       onMigrationsSettled: async () => {
         await getInitConfig();
+        await loadModelsAfterMigrations();
       },
       startBusinessServices
     });

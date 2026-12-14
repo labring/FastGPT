@@ -27,6 +27,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { i18nT } from '@fastgpt/web/i18n/utils';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
 import type {
@@ -241,6 +242,17 @@ const ProbeTimeline = ({
             </Text>
             {point.latencyMs !== undefined && <Text color={'myGray.600'}>{point.latencyMs}ms</Text>}
           </Flex>
+        </Box>
+      );
+    }
+
+    if (point.status === UNKNOWN_ENUM_VALUE) {
+      return (
+        <Box fontSize={'xs'}>
+          {probeTimes}
+          <Text fontWeight={'semibold'} color={'myGray.600'}>
+            {t('config_model:model_status_unknown')}
+          </Text>
         </Box>
       );
     }

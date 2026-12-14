@@ -54,7 +54,7 @@ x-vec-config: &x-vec-config
 services:
   fastgpt-milvus-rustfs:
     container_name: fastgpt-milvus-rustfs
-    image: rustfs/rustfs:1.0.4
+    image: ghcr.io/rustfs/rustfs:1.0.4
     security_opt:
       - no-new-privileges:true
     environment:
@@ -96,7 +96,7 @@ services:
       retries: 3
   fastgpt-vector:
     container_name: fastgpt-milvus-standalone
-    image: milvusdb/milvus:v2.6.22
+    image: ghcr.io/labring/milvus:v2.6.22
     command: ['milvus', 'run', 'standalone']
     security_opt:
       - seccomp:unconfined
@@ -122,7 +122,7 @@ services:
       fastgpt-milvus-rustfs:
         condition: service_healthy
   fastgpt-mongo:
-    image: mongo:8.3.17 # x86_64 CPU 需满足 MongoDB 8.x 的指令集要求
+    image: public.ecr.aws/docker/library/mongo:8.3.17 # x86_64 CPU 需满足 MongoDB 8.x 的指令集要求
     container_name: fastgpt-mongo
     restart: always
     networks:
@@ -192,7 +192,7 @@ services:
         # 等待同一个 mongod 进程，并保留其退出状态。
         wait "$$mongo_pid"
   fastgpt-redis:
-    image: redis:7.2-alpine
+    image: public.ecr.aws/docker/library/redis:7.2-alpine
     container_name: fastgpt-redis
     networks:
       - data
@@ -208,7 +208,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: rustfs/rustfs:1.0.4
+    image: ghcr.io/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:
@@ -242,7 +242,7 @@ services:
 
   fastgpt-app:
     container_name: fastgpt-app
-    image: ghcr.io/labring/fastgpt:v4.18.0
+    image: ghcr.io/labring/fastgpt:v4.18.1
     # 为在途 HTTP 请求和 Redis/数据库连接清理预留停机时间。
     stop_grace_period: 30s
     ports:
@@ -358,7 +358,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.io/labring/fastgpt-plugin:v1.3.0
+    image: ghcr.io/labring/fastgpt-plugin:v1.3.1
     container_name: fastgpt-plugin
     restart: always
     networks:
@@ -390,7 +390,7 @@ services:
 
   # OpenSandbox Server 和 Volume Manager 仅需在 app 内网中访问。
   fastgpt-opensandbox-server:
-    image: opensandbox/server:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server:release-1.2.1
     container_name: fastgpt-opensandbox-server
     restart: always
     networks:
@@ -450,11 +450,11 @@ services:
     profiles:
       - prepull
   opensandbox-execd-image:
-    image: opensandbox/execd:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.1
     profiles:
       - prepull
   opensandbox-egress-image:
-    image: opensandbox/egress:release-1.2.1
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.1
     profiles:
       - prepull
 
@@ -504,7 +504,7 @@ services:
       timeout: 5s
       retries: 10
   fastgpt-aiproxy-pg:
-    image: postgres:18.7 # docker hub
+    image: public.ecr.aws/docker/library/postgres:18.7 # docker hub
     restart: unless-stopped
     container_name: fastgpt-aiproxy-pg
     volumes:
@@ -591,10 +591,10 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.1"
+      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:release-1.2.1"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.1"
+      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:release-1.2.1"
 
       [docker]
       network_mode = "bridge"

@@ -1,12 +1,18 @@
 import {
+  APP_LIST_SORT_VALUES,
   AppListSortEnum,
-  AppListSortSchema,
   AppTypeEnum
 } from '@fastgpt/global/core/app/constants';
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { ListAppV2BodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import { toMultiSelectFilterQuery } from '@fastgpt/web/components/common/TagFilter';
 import z from 'zod';
+
+const AppListSortFilterSchema = fallbackEnum(
+  APP_LIST_SORT_VALUES,
+  AppListSortEnum.updateTimeDesc
+).default(AppListSortEnum.updateTimeDesc);
 
 /** 创建者缺省就是「全部」：不传 tmbIds，列表不过滤创建者。 */
 export const defaultCreatorFilter = {
@@ -16,7 +22,7 @@ export const defaultCreatorFilter = {
 
 const CreatorFilterSchema = z
   .object({
-    mode: z.enum(['all', 'selected']).default('all'),
+    mode: fallbackEnum(['all', 'selected'], 'all').default('all'),
     tmbIds: z.array(z.string()).default([])
   })
   .default(defaultCreatorFilter);
@@ -25,8 +31,8 @@ const CreatorFilterSchema = z
  * Agent / Tool 单页筛选。存在团队筛选 store 的二级字段里。搜索不在这里，刷新后清空。
  */
 export const AppListFilterSchema = z.object({
-  type: z.union([z.literal('all'), z.enum(AppTypeEnum)]).default('all'),
-  sort: AppListSortSchema.default(AppListSortEnum.updateTimeDesc),
+  type: fallbackEnum({ all: 'all' as const, ...AppTypeEnum }, 'all').default('all'),
+  sort: AppListSortFilterSchema,
   creator: CreatorFilterSchema
 });
 
@@ -34,7 +40,7 @@ export type AppListFilterType = z.infer<typeof AppListFilterSchema>;
 export type AppListFilterScene = 'agent' | 'tool';
 
 export const ResourceListFilterSchema = z.object({
-  sort: AppListSortSchema.default(AppListSortEnum.updateTimeDesc),
+  sort: AppListSortFilterSchema,
   creator: CreatorFilterSchema
 });
 export type ResourceListFilterType = z.infer<typeof ResourceListFilterSchema>;
@@ -45,7 +51,7 @@ export const defaultResourceListFilters: ResourceListFilterType = {
 };
 
 export const DatasetListFilterSchema = ResourceListFilterSchema.extend({
-  type: z.union([z.literal('all'), z.enum(DatasetTypeEnum)]).default('all')
+  type: fallbackEnum({ all: 'all' as const, ...DatasetTypeEnum }, 'all').default('all')
 });
 export type DatasetListFilterType = z.infer<typeof DatasetListFilterSchema>;
 export const defaultDatasetListFilters: DatasetListFilterType = {
@@ -67,7 +73,7 @@ export const defaultTemplateMarketFilter = {
 
 const TemplateMarketFilterSchema = z
   .object({
-    mode: z.enum(['all', 'selected']).default('all'),
+    mode: fallbackEnum(['all', 'selected'], 'all').default('all'),
     tagIds: z.array(z.string()).default([])
   })
   .default(defaultTemplateMarketFilter);

@@ -51,6 +51,7 @@ export function getLlmsRobotsTag(): string {
 export function getLlmsTextHeaders(): Record<string, string> {
   return {
     'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'public, max-age=300, s-maxage=3600, must-revalidate',
     'X-Robots-Tag': getLlmsRobotsTag()
   };
 }

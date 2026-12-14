@@ -1,44 +1,58 @@
-import type { ClientSession } from '../../common/mongo';
-import type {
-  ChatHistoryItemResType,
-  ChatItemResponseSchemaType
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
+import {
+  CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+  ChatItemResponseReadQuoteListSchema,
+  type ChatItemResponsePreviewData,
+  type ChatItemResponsePreviewQuoteItem,
+  type ChatItemResponseReadData,
+  type ChatItemResponseReadQuoteItem,
+  type ChatItemResponseRepository,
+  type CreateChatItemResponseWriteInput
+} from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  ChatHistoryItemResSchema,
+  type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
+  childrenResponseFields,
   getChildrenResponses,
   mergeNodeResponseDataByIdAndParent,
-  stripNodeResponseChildTotalPoints
+  stripNodeResponseChildTotalPoints,
+  type MergedSparseNodeResponseItem
 } from '@fastgpt/global/core/chat/utils/mergeNode';
-import { MongoChatItemResponse } from './chatItemResponseSchema';
 import { getLogger, LogCategories } from '../../common/logger';
-import { writePrimary } from '../../common/mongo/utils';
-import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
+import { buildChatSourceWriteFields, type ChatSourceParams } from './source';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 常规写入失败后最多重试 3 次；仍失败再进入瘦身 fallback，避免异常详情阻断主流程。
 const NODE_RESPONSE_WRITE_RETRY_TIMES = 3;
 
-type ChatItemResponseBase = Pick<
-  ChatItemResponseSchemaType,
-  'teamId' | 'chatId' | 'chatItemDataId'
-> &
-  ChatSourceParams;
+type ChatItemResponseBase = {
+  teamId: string;
+  chatId: string;
+  chatItemDataId: string;
+} & ChatSourceParams;
 
 type ChatItemResponseRowLike = {
-  data?: ChatHistoryItemResType;
+  data?: ChatItemResponseReadData | ChatHistoryItemResType;
 };
 
 type CreateRowsParams = ChatItemResponseBase & {
   nodeResponses?: ChatHistoryItemResType[];
 };
 
-type ChatItemResponseStorageBase = Pick<
-  ChatItemResponseSchemaType,
-  'teamId' | 'chatId' | 'chatItemDataId'
-> &
-  ReturnType<typeof buildChatSourceWriteFields>;
+type ChatItemResponseStorageBase = {
+  teamId: string;
+  chatId: string;
+  chatItemDataId: string;
+} & ReturnType<typeof buildChatSourceWriteFields>;
 
 export type ChatItemResponseStorageRow = ChatItemResponseStorageBase & {
   /**
@@ -49,13 +63,14 @@ export type ChatItemResponseStorageRow = ChatItemResponseStorageBase & {
   data: ChatHistoryItemResType;
 };
 
-/**
- * writer 只依赖 create，测试里可以传入轻量 mock model。
- * 这里刻意不暴露 Mongoose Model 全量类型，降低单元测试和业务代码耦合。
- */
-type WriterModel = {
-  create: (docs: Record<string, unknown>[], options?: Record<string, unknown>) => Promise<unknown>;
+type ChatItemResponseStorageRowWithId = ChatItemResponseStorageRow & {
+  _id: string;
 };
+
+/**
+ * writer 只依赖仓储的 `createMany`，单测可直接注入轻量桩，无需耦合底层数据库驱动。
+ */
+export type ChatItemResponseWriterRepo = Pick<ChatItemResponseRepository, 'createMany'>;
 
 // 新运行链路里 response.id 必有；getNanoid 只是兜底测试或异常输入，确保 DB row 可唯一定位。
 const getResponseId = (response: ChatHistoryItemResType) => response.id || getNanoid();
@@ -156,7 +171,7 @@ const slimNodeResponseData = (response: ChatHistoryItemResType): ChatHistoryItem
   return data as ChatHistoryItemResType;
 };
 
-const slimRowsForFallback = (rows: ChatItemResponseStorageRow[]): ChatItemResponseStorageRow[] =>
+const slimRowsForFallback = <T extends ChatItemResponseStorageRow>(rows: T[]): T[] =>
   rows.map((row) => ({
     ...row,
     data: slimNodeResponseData(row.data)
@@ -311,36 +326,98 @@ export const createChatItemResponseRows = ({
   });
 };
 
-const slimRowsQuoteListForStorage = (
-  rows: ChatItemResponseStorageRow[]
-): ChatItemResponseStorageRow[] =>
+const slimRowsQuoteListForStorage = <T extends ChatItemResponseStorageRow>(rows: T[]): T[] =>
   rows.map((row) => ({
     ...row,
     data: slimQuoteListForStorage(row.data)
   }));
 
+const normalizeReadQuoteItem = (
+  quote:
+    | ChatItemResponseReadQuoteItem
+    | ChatItemResponsePreviewQuoteItem
+    | SearchDataResponseQuoteListItemType
+): SearchDataResponseQuoteListItemType => ({
+  ...quote,
+  id: quote.id ?? '',
+  datasetId: quote.datasetId ?? '',
+  collectionId: quote.collectionId ?? '',
+  sourceName: quote.sourceName ?? '',
+  chunkIndex: quote.chunkIndex ?? 0,
+  // 保留现行评分数组与历史数值评分（如 0.9），仅在缺失或已降级为 undefined 时兜底空数组。
+  score: quote.score ?? []
+});
+
 /**
- * 将 `MongoChatItemResponse` rows 还原为前端需要的嵌套 responseData。
+ * 将 `mode: 'preview'` 窄投影读出的节点响应转换为聊天列表预览消费的 `ChatHistoryItemResType`：
+ * 按预览投影使用窄类型输入，保留兼容历史数值评分，仅在展示出口补齐未投影/缺省字段，不写回数据库。
+ */
+export const normalizeChatItemResponsePreviewData = (
+  data: ChatItemResponsePreviewData
+): ChatHistoryItemResType => {
+  const { quoteList, ...rest } = data;
+  return {
+    ...rest,
+    id: data.id ?? '',
+    nodeId: '',
+    moduleName: data.moduleName ?? '',
+    moduleType: data.moduleType ?? FlowNodeTypeEnum.emptyNode,
+    ...(quoteList !== undefined ? { quoteList: quoteList.map(normalizeReadQuoteItem) } : {})
+  };
+};
+
+/**
+ * 将 `chat_item_responses` rows 还原为前端需要的嵌套 responseData。
  *
  * 新数据只依赖 `data.id/data.parentId` 拼回 `childrenResponses`。同一个 `id + parentId`
- * 的多条 rows 被视为同一展示节点的增量，数值字段按增量累加，其他字段以后到的为准。
+ * 的多条 rows 被视为同一展示节点的增量，先以稀疏持久化形状完成合并（数值字段累加、其余字段以
+ * 后到非缺省值为准，避免后到达的稀疏历史增量提前补默认值覆盖前序真实字段），合并后再于展示出口
+ * 统一补齐缺省展示默认值并保留兼容的历史评分形态。
  */
 export const composeNodeResponseDetail = (
   rows: ChatItemResponseRowLike[] = []
-): ChatHistoryItemResType[] =>
-  mergeNodeResponseDataByIdAndParent(
-    rows.flatMap((row) => {
-      const id = row.data?.id;
-      if (!row.data || !id) return [];
+): ChatHistoryItemResType[] => {
+  const normalizeMergedNodeForDisplay = (
+    data: MergedSparseNodeResponseItem
+  ): ChatHistoryItemResType => {
+    const { quoteList, retrievalResults, childTotalPoints: _childTotalPoints, ...rest } = data;
+    const normalizedChildren: Partial<ChatHistoryItemResType> = {};
 
-      return [
-        {
-          ...row.data,
-          id
-        }
-      ];
-    })
-  );
+    for (const field of childrenResponseFields) {
+      const rawChildren = data[field];
+      if (!rawChildren) continue;
+
+      normalizedChildren[field] = rawChildren.map(normalizeMergedNodeForDisplay);
+    }
+
+    const parsedModuleType = ChatHistoryItemResSchema.shape.moduleType.safeParse(data.moduleType);
+    const parsedQuoteList = ChatItemResponseReadQuoteListSchema.parse(quoteList);
+    const parsedRetrievalResults = ChatItemResponseReadQuoteListSchema.parse(retrievalResults);
+
+    return {
+      ...rest,
+      id: typeof data.id === 'string' ? data.id : '',
+      nodeId: typeof data.nodeId === 'string' ? data.nodeId : '',
+      moduleName: typeof data.moduleName === 'string' ? data.moduleName : '',
+      moduleType: parsedModuleType.success ? parsedModuleType.data : FlowNodeTypeEnum.emptyNode,
+      ...(parsedQuoteList !== undefined
+        ? { quoteList: parsedQuoteList.map(normalizeReadQuoteItem) }
+        : {}),
+      ...(parsedRetrievalResults !== undefined
+        ? { retrievalResults: parsedRetrievalResults.map(normalizeReadQuoteItem) }
+        : {}),
+      ...normalizedChildren
+    };
+  };
+
+  const sparseDataList = rows.flatMap((row) => {
+    if (!row.data?.id) return [];
+
+    return [row.data];
+  });
+
+  return mergeNodeResponseDataByIdAndParent(sparseDataList).map(normalizeMergedNodeForDisplay);
+};
 
 export const composeChatItemResponseData = ({ rows = [] }: { rows?: ChatItemResponseRowLike[] }) =>
   composeNodeResponseDetail(rows);
@@ -383,38 +460,34 @@ export const getChatItemResponseRows = async ({
   chatId: string;
   chatItemDataId: string;
 }) => {
-  const chatSource = { sourceType, sourceId };
-
-  return (
-    // _id 顺序就是 writer create 顺序；详情拼树后，同级 children 也按运行时写入顺序展示。
-    MongoChatItemResponse.find(
-      { ...buildChatSourceQuery(chatSource), chatId, chatItemDataId },
-      {
-        data: 1
-      }
-    )
-      .sort({ _id: 1 })
-      .lean()
-  );
+  // _id 顺序就是 writer 写入顺序；详情拼树后，同级 children 也按运行时写入顺序展示。
+  return injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
+    sourceType,
+    sourceId,
+    chatId,
+    chatItemDataIds: [chatItemDataId],
+    mode: 'full'
+  });
 };
 
 /**
  * 请求级 nodeResponse 写入器。
  *
  * 一个 workflow 请求复用同一个 writer，并通过 `writeQueue` 串行化父/子 workflow 的
- * record 调用，保证 Mongo 写入顺序就是详情展示顺序。flush 只做 ordered create；
- * 普通写失败会重试，仍失败时写瘦身 rows，最后仍失败只丢弃本批并记录日志，避免异常
- * 响应详情阻断主工作流。
+ * record 调用，保证落库顺序就是详情展示顺序。非事务路径按单分片边界（500 条）隔离重试与瘦身
+ * fallback，并为单分片预分配单调 `_id`（重放时透传 `ignoreDuplicateIds: true` 跳过已落库前缀行，
+ * 避免积分/耗时重复累加）；命中显式事务（`tx !== undefined`）或 `DbTransactionOutcomeUnknownError`
+ * 时必须记录并上抛，禁止吞错或重试。
  */
 export class WorkflowNodeResponseWriter {
   // 尚未 flush 的 rows。record 成功后调用方可以释放原始数组引用，writer 只持有待写 row。
   private buffer: ChatItemResponseStorageRow[] = [];
   // retainInMemory 开启时保留本轮规范化后的 flat rows，业务层需要详情树时再 compose。
   private flatResponseRows: ChatItemResponseStorageRow[] = [];
-  private readonly model?: WriterModel;
+  private readonly repo?: ChatItemResponseWriterRepo;
   private readonly batchSize: number;
   private readonly base: CreateRowsParams;
-  private readonly session?: ClientSession;
+  private readonly tx?: DbSession;
   private readonly persistToDb: boolean;
   private readonly retainInMemory: boolean;
   // 子 workflow 可能共享同一个 writer，并发 record 必须串行化，才能保证写入顺序稳定。
@@ -422,23 +495,23 @@ export class WorkflowNodeResponseWriter {
   private failedFlushCount = 0;
   private closed = false;
   constructor({
-    model,
+    repo,
     batchSize = 5,
-    session,
+    tx,
     persistToDb = true,
     retainInMemory = false,
     ...base
   }: CreateRowsParams & {
-    model?: WriterModel;
+    repo?: ChatItemResponseWriterRepo;
     batchSize?: number;
-    session?: ClientSession;
+    tx?: DbSession;
     persistToDb?: boolean;
     retainInMemory?: boolean;
   }) {
-    this.model = persistToDb ? model || MongoChatItemResponse : model;
+    this.repo = repo;
     this.batchSize = batchSize;
     this.base = base;
-    this.session = session;
+    this.tx = tx;
     this.persistToDb = persistToDb;
     this.retainInMemory = retainInMemory;
   }
@@ -520,94 +593,120 @@ export class WorkflowNodeResponseWriter {
     return this.record(responses);
   }
 
-  /**
-   * 在一个 Mongo session 内持久化 rows。
-   *
-   * 运行期 nodeResponse 表只追加不删除/更新；读取时再按 `data.id + parentId` fold。
-   * 这里不做 JSON/BSON 体积预估，大小和序列化问题统一交给 Mongo 报错。
-   */
-  private async persistRows(rows: ChatItemResponseStorageRow[], session?: ClientSession) {
-    const time = new Date();
-    const rowsWithTime = slimRowsQuoteListForStorage(rows).map((row) => ({
-      ...row,
+  private getWriteRepo(): ChatItemResponseWriterRepo {
+    return this.repo ?? injectRepo(ChatItemResponseRepoToken);
+  }
+
+  private toWriteItems(
+    rows: ChatItemResponseStorageRowWithId[],
+    time: Date
+  ): CreateChatItemResponseWriteInput[] {
+    // 不在写入前用 JSON.stringify 预估体积；BSON 大小、不可序列化字段等问题统一交给
+    // 持久化层报错，非事务失败后进入 retry/slim fallback，避免正常路径额外 CPU 和临时内存开销。
+    return slimRowsQuoteListForStorage(rows).map((row) => ({
+      _id: row._id,
+      teamId: row.teamId,
+      sourceType: row.sourceType,
+      sourceId: row.appId,
+      chatId: row.chatId,
+      chatItemDataId: row.chatItemDataId,
+      data: row.data,
       time
     }));
-
-    // 不在写入前用 JSON.stringify 预估体积；BSON 大小、不可序列化字段等问题统一交给
-    // Mongo 写入校验，失败后进入 retry/slim fallback，避免正常路径额外 CPU 和临时内存开销。
-    await this.getWriteModel().create(rowsWithTime, {
-      ordered: true,
-      session,
-      ...writePrimary
-    });
-  }
-
-  private getWriteModel() {
-    if (!this.model) {
-      throw new Error('Workflow node response writer model is required for persistence');
-    }
-
-    return this.model;
   }
 
   /**
-   * 为 persistRows 选择事务边界。
+   * 持久化单个分片并执行非事务重试与瘦身 fallback。
    *
-   * 外层已传入 session 时复用外层事务；否则直接追加写入，避免每批 nodeResponse 都创建
-   * 独立短事务。ordered create 失败后由 retry/slim fallback 兜底。
+   * - 显式事务内（`tx !== undefined`）严禁原地重试或吞错，失败后记录日志并直接上抛由外层回滚；
+   * - 命中 `DbTransactionOutcomeUnknownError` 严禁重试、退化或吞错，直接上抛；
+   * - 非事务普通失败重试 3 次，仍失败时写入瘦身 rows；重试与瘦身路径均复用同批预分配的单调 `_id`
+   *   并开启 `ignoreDuplicateIds`，跳过已落库前缀行防重复累加，最终仍失败才丢弃本分片。
    */
-  private async persistRowsWithSession(rows: ChatItemResponseStorageRow[]) {
-    if (this.session) {
-      // 外层已经有事务时复用 session，保证 chatItem/chatResponse 的写入边界一致。
-      await this.persistRows(rows, this.session);
-    } else {
-      await this.persistRows(rows);
-    }
-  }
+  private async persistChunkWithRetry(chunk: ChatItemResponseStorageRow[]): Promise<boolean> {
+    const time = new Date();
+    const rowsWithIds: ChatItemResponseStorageRowWithId[] = chunk.map((row) => ({
+      ...row,
+      _id: createEntityId()
+    }));
 
-  /**
-   * 执行正常写入重试和瘦身 fallback。
-   *
-   * 正常 rows 连续失败 3 次后，改写只保留节点身份、父子关系、运行时间和消耗统计的 slim
-   * rows，再尝试一次。slim 仍失败时返回 false，由 flushBufferedRows 丢弃详情 rows。
-   */
-  private async persistRowsWithRetry(rows: ChatItemResponseStorageRow[]) {
+    if (this.tx !== undefined) {
+      try {
+        await this.getWriteRepo().createMany({
+          items: this.toWriteItems(rowsWithIds, time),
+          tx: this.tx
+        });
+        return true;
+      } catch (error) {
+        logger.error('Failed to flush workflow node responses inside transaction', {
+          error,
+          rowCount: chunk.length
+        });
+        throw error;
+      }
+    }
+
     let lastError: unknown;
 
     for (let retry = 1; retry <= NODE_RESPONSE_WRITE_RETRY_TIMES; retry++) {
       try {
-        await this.persistRowsWithSession(rows);
+        await this.getWriteRepo().createMany({
+          items: this.toWriteItems(rowsWithIds, time),
+          ...(retry > 1 ? { ignoreDuplicateIds: true } : {})
+        });
         if (retry > 1) {
           logger.info('Workflow node responses flushed after retry', {
             retry,
-            rowCount: rows.length
+            rowCount: chunk.length
           });
         }
         return true;
       } catch (error) {
+        if (isDbTransactionOutcomeUnknownError(error)) {
+          logger.error('Workflow node response flush outcome is unknown; refusing to retry', {
+            error,
+            retry,
+            rowCount: chunk.length
+          });
+          throw error;
+        }
         lastError = error;
         logger.error('Failed to flush workflow node responses', {
           error,
           retry,
           maxRetry: NODE_RESPONSE_WRITE_RETRY_TIMES,
-          rowCount: rows.length
+          rowCount: chunk.length
         });
       }
     }
 
-    const fallbackRows = slimRowsForFallback(rows);
+    const fallbackRows = slimRowsForFallback(rowsWithIds);
     try {
-      await this.persistRowsWithSession(fallbackRows);
+      await this.getWriteRepo().createMany({
+        items: this.toWriteItems(fallbackRows, time),
+        ignoreDuplicateIds: true
+      });
       logger.error('Workflow node responses flushed with slim fallback rows', {
         error: lastError,
-        rowCount: rows.length
+        rowCount: chunk.length
       });
       return true;
     } catch (error) {
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        logger.error(
+          'Slim workflow node response fallback outcome is unknown; refusing to drop rows',
+          {
+            error,
+            originalError: lastError,
+            rowCount: chunk.length
+          }
+        );
+        throw error;
+      }
       logger.error('Failed to flush slim workflow node response fallback rows, dropping rows', {
         error,
         originalError: lastError,
-        rowCount: rows.length
+        rowCount: chunk.length
       });
       return false;
     }
@@ -616,20 +715,26 @@ export class WorkflowNodeResponseWriter {
   /**
    * flush 当前 buffer。
    *
-   * 无论成功失败都会清空 buffer，以降低运行期内存占用；运行期 summary 由 workflow scope
-   * 独立维护，不依赖 writer 是否成功落库。
+   * 立即释放 buffer 引用降低内存峰值；运行期 summary 由 workflow scope 独立维护，不依赖 writer。
+   * 非事务场景按仓储单分片上限（500 条）隔离重试边界，防止后序分片失败重放已提交的前序分片。
    */
   private async flushBufferedRows() {
     if (this.buffer.length === 0) return;
 
     const rows = this.buffer;
-    const persisted = await this.persistRowsWithRetry(rows);
-    // flush 后立即释放 buffer，避免完整 nodeResponse 长时间占用内存。
     this.buffer = [];
 
-    if (!persisted) {
-      this.failedFlushCount += 1;
-      // 写库失败只丢弃详情 rows；workflow summary 已在 sink/queue 中完成采集。
+    if (this.tx !== undefined) {
+      await this.persistChunkWithRetry(rows);
+      return;
+    }
+
+    for (let offset = 0; offset < rows.length; offset += CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE) {
+      const chunk = rows.slice(offset, offset + CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE);
+      const persisted = await this.persistChunkWithRetry(chunk);
+      if (!persisted) {
+        this.failedFlushCount += 1;
+      }
     }
   }
 
@@ -646,22 +751,25 @@ export class WorkflowNodeResponseWriter {
   /**
    * 关闭 writer 前的最终 flush。
    *
-   * root workflow 在 saveChat 前调用 close，尽最大努力写完剩余 rows。失败策略仍是记录日志、
-   * 不阻断主流程。
+   * root workflow 在 saveChat 前调用 close，尽最大努力写完剩余 rows。非事务普通失败只记录日志、
+   * 不阻断主流程；显式事务或结果未知异常仍按契约上抛。
    */
   async close() {
     await this.enqueue(async () => {
       if (this.closed) return;
-      // close 是 saveChat 前的最终检查：尽量把剩余 rows 写完；失败则只记录日志。
-      await this.flushBufferedRows();
-      if (this.buffer.length > 0) {
-        logger.error('Workflow node response writer closed with pending rows', {
-          pendingRows: this.buffer.length,
-          failedFlushCount: this.failedFlushCount
-        });
+      try {
+        // close 是 saveChat 前的最终检查：尽量把剩余 rows 写完。
+        await this.flushBufferedRows();
+        if (this.buffer.length > 0) {
+          logger.error('Workflow node response writer closed with pending rows', {
+            pendingRows: this.buffer.length,
+            failedFlushCount: this.failedFlushCount
+          });
+        }
+      } finally {
+        // 封锁后续迟到写入，避免强制脱钩后的孤儿节点继续向数据库或内存缓存追加记录。
+        this.closed = true;
       }
-      // 封锁后续迟到写入，避免强制脱钩后的孤儿节点继续向 Mongo 或内存缓存追加记录。
-      this.closed = true;
     });
   }
 
@@ -680,21 +788,21 @@ export class WorkflowNodeResponseWriter {
  * 创建 workflow nodeResponse writer。
  */
 export const createWorkflowNodeResponseWriter = ({
-  session,
-  model = MongoChatItemResponse,
+  tx,
+  repo,
   persistToDb = true,
   retainInMemory = false,
   ...params
 }: CreateRowsParams & {
-  session?: ClientSession;
-  model?: WriterModel;
+  tx?: DbSession;
+  repo?: ChatItemResponseWriterRepo;
   persistToDb?: boolean;
   retainInMemory?: boolean;
 }) => {
   return new WorkflowNodeResponseWriter({
     ...params,
-    model,
-    session,
+    repo,
+    tx,
     persistToDb,
     retainInMemory
   });

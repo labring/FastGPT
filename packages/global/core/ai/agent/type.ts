@@ -90,11 +90,16 @@ export const AgentAskAnswerPayloadSchema = z.object({
 });
 export type AgentAskAnswerPayload = z.infer<typeof AgentAskAnswerPayloadSchema>;
 
-export const AgentPlanStatusSchema = z.object({
-  status: z.enum(['generating', 'updating']).meta({
-    description: '计划状态：generating 生成计划中，updating 更新计划中'
+export const AgentPlanStatusSchema = z
+  .object({
+    status: z.enum(['generating', 'updating']).meta({
+      description: '计划状态：generating 生成计划中，updating 更新计划中'
+    })
   })
-});
+  .meta({
+    deprecated: true,
+    description: '已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划'
+  });
 export type AgentPlanStatusType = z.infer<typeof AgentPlanStatusSchema>;
 
 export const AgentPlanStepStatusSchema = z.enum([

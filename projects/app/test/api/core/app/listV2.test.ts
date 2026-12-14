@@ -12,7 +12,10 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteOneResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -82,7 +85,7 @@ describe('POST /api/core/app/listV2 - appIds', () => {
         tmbId: index === 3 ? outsider.tmbId : owner.tmbId
       }))
     );
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       [readable, notRequested, foreign].map((app) => ({
         resourceType: PerResourceTypeEnum.app,
         teamId: app.teamId,
@@ -102,7 +105,7 @@ describe('POST /api/core/app/listV2 - appIds', () => {
     expect(response.data.list.map((app) => String(app._id))).toEqual([String(readable._id)]);
     expect(response.data.list[0].permission).toMatchObject({ hasReadPer: true, isOwner: false });
 
-    await MongoResourcePermission.deleteOne({
+    await deleteOneResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       resourceId: readable._id,
       tmbId: member.tmbId

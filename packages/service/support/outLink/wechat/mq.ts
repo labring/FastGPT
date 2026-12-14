@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import {
   defaultWorkerOptions,
   wechatMQService,
@@ -7,18 +9,12 @@ import {
   type WechatReplyJobData
 } from '@fastgpt/dal/redis/bullmq';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { ILinkClient } from './ilinkClient';
+import { ILinkClient, isWechatSessionExpiredResponse } from './ilinkClient';
 import { WechatRequestPolicyError } from './request';
-import type {
-  OutLinkSchemaType,
-  WechatAppType,
-  WechatConnectionErrorType
-} from '@fastgpt/global/support/outLink/type';
-import { MongoOutLink } from '../schema';
+import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { wechatPollingFailureCache } from '@fastgpt/dal/redis/caches';
 import { groupMessagesByUser } from './messageParser';
 import { batchRun, retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { setCron } from '../../../common/system/cron';
 import { TimerIdEnum } from '../../../common/system/timerLock/constants';
 import { checkTimerLock } from '../../../common/system/timerLock/utils';
@@ -55,11 +51,6 @@ const replyJobId = ({
   bindingKey
     ? `wechat-reply:${shareId}:${bindingKey}:${lastMsgId}`
     : `wechat-reply:${shareId}:${lastMsgId}`;
-const activeChannelFilter = {
-  type: PublishChannelEnum.wechat,
-  'app.status': 'online',
-  'app.token': { $type: 'string', $ne: '', $not: { $type: 'array' } }
-} as const;
 type PollResult = 'messages' | 'idle' | 'stopped';
 
 /* ============ Poll Worker 处理器 ============ */
@@ -78,10 +69,8 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
   const { shareId } = job.data;
   logger.debug('Wechat poll job started', { shareId, jobId: job.id });
 
-  const outLink = await MongoOutLink.findOne({
-    ...activeChannelFilter,
-    shareId
-  }).lean<OutLinkSchemaType<WechatAppType> | null>();
+  const outLinkRepo = injectRepo(OutLinkRepoToken);
+  const outLink = await outLinkRepo.findActiveWechatByShareId({ shareId });
   signal.throwIfAborted();
   const app = outLink?.app;
   if (!isActiveWechatConnection(app)) {
@@ -89,31 +78,44 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     return 'stopped';
   }
 
-  // Redis 与回复队列使用登录快照哈希隔离不同绑定，Mongo 更新条件校验同一登录快照。
+  // Redis 与回复队列使用登录快照哈希隔离不同绑定，仓储 CAS 条件校验同一登录快照。
   const bindingKey = getWechatBindingKey(app);
-  const bindingFilter = {
-    shareId,
-    'app.status': 'online',
-    'app.baseUrl': app.baseUrl ?? null,
-    'app.token': app.token,
-    'app.loginTime': app.loginTime ?? null
+  const binding = {
+    token: app.token,
+    ...(app.baseUrl !== undefined ? { baseUrl: app.baseUrl } : {}),
+    ...(app.loginTime !== undefined ? { loginTime: app.loginTime } : {})
   };
 
   const stopPollingWithError = async (lastError: WechatConnectionErrorType) => {
     signal.throwIfAborted();
-    const result = await MongoOutLink.updateOne(bindingFilter, {
-      $set: { 'app.status': 'error', 'app.lastError': lastError }
+    const updated = await outLinkRepo.markWechatPollingError({
+      shareId,
+      binding,
+      lastError
     });
-    signal.throwIfAborted();
-    await wechatPollingFailureCache.clear(shareId, bindingKey);
-    return result.modifiedCount > 0;
+    // 渠道已通过 CAS 停用进入终态，清理失败仅记录 warn 并依赖 300 秒 TTL 兜底，不覆盖停用告警或状态。
+    await wechatPollingFailureCache.clear(shareId, bindingKey).catch((clearError) => {
+      logger.warn('Failed to clear Wechat polling failure cache', {
+        shareId,
+        error: String(clearError)
+      });
+    });
+    return updated;
   };
 
-  const recordPollingFailure = async () => {
+  const recordPollingFailure = async (context: Record<string, unknown>) => {
     const failures = await wechatPollingFailureCache.increment(shareId, bindingKey);
-    if (failures < MAX_CONSECUTIVE_FAILURES) return;
+    if (failures < MAX_CONSECUTIVE_FAILURES) {
+      // 瞬时错误先降级为 warn 并退避重试，避免偶发抖动直接触发线上告警。
+      logger.warn('Wechat getUpdates polling failed, will retry', {
+        shareId,
+        failures,
+        ...context
+      });
+      return;
+    }
     if (await stopPollingWithError('request_failed')) {
-      logger.error('Too many failures, stop polling', { shareId, failures });
+      logger.error('Too many failures, stop polling', { shareId, failures, ...context });
     }
   };
 
@@ -123,11 +125,15 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
       return await client.getUpdates(app.syncBuf || '');
     } catch (error) {
       signal.throwIfAborted();
-      logger.error('Wechat getUpdates request failed', { shareId, error: String(error) });
       if (error instanceof WechatRequestPolicyError) {
+        logger.warn('Wechat getUpdates blocked by policy, stop polling', {
+          shareId,
+          reason: error.reason,
+          error: String(error)
+        });
         await stopPollingWithError(error.reason);
       } else {
-        await recordPollingFailure();
+        await recordPollingFailure({ error: String(error) });
       }
       throw error;
     }
@@ -146,34 +152,44 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
     errcode: resp.errcode
   });
 
+  if (isWechatSessionExpiredResponse(resp)) {
+    // 微信侧登录会话已失效，重试无法自愈；立即停用并记录 warn，避免刷屏告警。
+    logger.warn('Wechat session expired, stop polling', {
+      shareId,
+      ret: resp.ret,
+      errcode: resp.errcode
+    });
+    await stopPollingWithError('session_expired');
+    return 'stopped';
+  }
+
   const isError =
     (resp.ret !== undefined && resp.ret !== 0) ||
     (resp.errcode !== undefined && resp.errcode !== 0);
 
   if (isError) {
-    logger.error('getUpdates API error', {
-      shareId,
+    await recordPollingFailure({
       ret: resp.ret,
-      errcode: resp.errcode,
-      errmsg: resp.errmsg
+      errcode: resp.errcode
     });
-
-    await recordPollingFailure();
 
     // 抛错走 'failed' 事件 → 续链带退避
     throw new Error(`getUpdates API error: ret=${resp.ret} errcode=${resp.errcode}`);
   }
 
+  // 成功轮询必须先确认失败计数清零再入队或推进游标，避免旧计数残留导致后续单次抖动误停渠道。
   await wechatPollingFailureCache.clear(shareId, bindingKey);
   signal.throwIfAborted();
 
   const messages = resp.msgs ?? [];
 
-  const cursorFilter = { ...bindingFilter, 'app.syncBuf': app.syncBuf ?? null };
-
   // 1) 先分发回复任务。长轮询期间已变更的连接不再分发旧消息。
   if (messages.length > 0) {
-    const current = await MongoOutLink.exists(cursorFilter);
+    const current = await outLinkRepo.existsWechatCursorBinding({
+      shareId,
+      binding,
+      expectedSyncBuf: app.syncBuf
+    });
     signal.throwIfAborted();
     if (!current) return 'stopped';
 
@@ -209,10 +225,13 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
   // 2) 全部入队成功后再推进 syncBuf
   signal.throwIfAborted();
   if (resp.get_updates_buf) {
-    const result = await MongoOutLink.updateOne(cursorFilter, {
-      $set: { 'app.syncBuf': resp.get_updates_buf }
+    const advanced = await outLinkRepo.advanceWechatSyncBuf({
+      shareId,
+      binding,
+      expectedSyncBuf: app.syncBuf,
+      nextSyncBuf: resp.get_updates_buf
     });
-    if (result.matchedCount === 0) return 'stopped';
+    if (!advanced) return 'stopped';
     logger.debug('Wechat poll cursor saved', { shareId, jobId: job.id });
   }
 
@@ -225,12 +244,18 @@ async function processWechatReplyJob(job: Job<WechatReplyJobData>): Promise<void
   try {
     await wechatOutlinkProvider(job.data);
   } catch (error) {
-    logger.error('Reply job failed', {
+    const payload = {
       shareId: job.data.shareId,
       userId: job.data.userId,
       lastMsgId: job.data.lastMsgId,
       error: String(error)
-    });
+    };
+    if (error instanceof WechatRequestPolicyError) {
+      // 历史渠道地址策略拒绝不触发系统 error 告警，仍抛出以保留 BullMQ 失败记录。
+      logger.warn('Wechat reply job rejected by policy', payload);
+    } else {
+      logger.error('Reply job failed', payload);
+    }
     throw error;
   }
 }
@@ -266,7 +291,10 @@ async function continuePolling(shareId: string, result: PollResult | 'failed') {
           ? EMPTY_POLL_DELAY_MS
           : undefined;
     await retryFn(async () => {
-      if (recheckBinding && !(await MongoOutLink.exists({ ...activeChannelFilter, shareId })))
+      if (
+        recheckBinding &&
+        !(await injectRepo(OutLinkRepoToken).existsActiveWechatByShareId({ shareId }))
+      )
         return;
       await scheduleNextPoll(shareId, delayMs);
     });
@@ -322,15 +350,15 @@ export const initWechatPollWorker = async () => {
  * 扫描所有在线微信渠道并幂等补齐轮询任务，供定时巡检兜底恢复意外中断的轮询链。
  */
 export async function resumeAllWechatPolling(): Promise<void> {
-  const onlineChannels = await MongoOutLink.find(activeChannelFilter, { shareId: 1 }).lean();
-  if (onlineChannels.length === 0) return;
+  const onlineShareIds = await injectRepo(OutLinkRepoToken).listOnlineWechatShareIds();
+  if (onlineShareIds.length === 0) return;
 
-  logger.debug('Reconciling wechat polling', { count: onlineChannels.length });
+  logger.debug('Reconciling wechat polling', { count: onlineShareIds.length });
 
   await batchRun({
-    arr: onlineChannels,
-    fn: async (ch) => {
-      await scheduleNextPoll(ch.shareId);
+    arr: onlineShareIds,
+    fn: async (shareId) => {
+      await scheduleNextPoll(shareId);
     },
     batchSize: 100
   });

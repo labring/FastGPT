@@ -1,22 +1,39 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { Types } from 'mongoose';
 
-vi.mock('@fastgpt/service/core/chat/chatItemSchema', () => ({
-  MongoChatItem: { aggregate: vi.fn() }
-}));
+const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 describe('authCollectionInChat', () => {
+  const areCollectionsCitedMock = vi.fn();
+
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(MongoChatItem.aggregate).mockResolvedValue([]);
+    areCollectionsCitedMock.mockResolvedValue(false);
+    chatItemRepoOverrides.areCollectionsCitedInLatestAiItems = areCollectionsCitedMock;
   });
 
-  it('should authorize when aggregation confirms all collection ids are cited', async () => {
-    vi.mocked(MongoChatItem.aggregate).mockResolvedValue([{ isAuthorized: true }]);
+  afterEach(() => {
+    resetDalRepoOverrides(chatItemRepoOverrides);
+  });
+
+  it('should authorize when repository confirms all collection ids are cited', async () => {
+    areCollectionsCitedMock.mockResolvedValue(true);
 
     const result = await authCollectionInChat({
       collectionIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012'],
@@ -28,8 +45,8 @@ describe('authCollectionInChat', () => {
     expect(result).toBeUndefined();
   });
 
-  it('should reject when aggregation does not confirm all collection ids', async () => {
-    vi.mocked(MongoChatItem.aggregate).mockResolvedValue([{ isAuthorized: false }]);
+  it('should reject when repository does not confirm all collection ids', async () => {
+    areCollectionsCitedMock.mockResolvedValue(false);
 
     await expect(
       authCollectionInChat({
@@ -41,8 +58,8 @@ describe('authCollectionInChat', () => {
     ).rejects.toBe(DatasetErrEnum.unAuthDatasetFile);
   });
 
-  it('should reject when aggregation returns no result', async () => {
-    vi.mocked(MongoChatItem.aggregate).mockResolvedValue([]);
+  it('should reject when repository returns false for a single collection', async () => {
+    areCollectionsCitedMock.mockResolvedValue(false);
 
     await expect(
       authCollectionInChat({
@@ -54,8 +71,8 @@ describe('authCollectionInChat', () => {
     ).rejects.toBe(DatasetErrEnum.unAuthDatasetFile);
   });
 
-  it('should cast appId and compare stored citeCollectionIds as strings', async () => {
-    vi.mocked(MongoChatItem.aggregate).mockResolvedValue([{ isAuthorized: true }]);
+  it('should pass stringified sourceId and collectionIds to the repository', async () => {
+    areCollectionsCitedMock.mockResolvedValue(true);
     const appId = '507f1f77bcf86cd799439010';
     const collectionIds = ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012'];
 
@@ -66,32 +83,11 @@ describe('authCollectionInChat', () => {
       chatId: 'chat1'
     });
 
-    const pipeline = vi.mocked(MongoChatItem.aggregate).mock.calls[0][0];
-
-    expect(pipeline[0]).toEqual({
-      $match: {
-        appId: new Types.ObjectId(appId),
-        $or: [{ sourceType: ChatSourceTypeEnum.app }, { sourceType: { $exists: false } }],
-        chatId: 'chat1',
-        obj: 'AI'
-      }
-    });
-    expect(pipeline).toContainEqual({ $sort: { _id: -1 } });
-    expect(pipeline).toContainEqual({ $limit: 50 });
-    expect(pipeline).toContainEqual({ $unwind: '$citeCollectionIds' });
-    expect(pipeline).toContainEqual({
-      $group: {
-        _id: null,
-        citeCollectionIds: { $addToSet: { $toString: '$citeCollectionIds' } }
-      }
-    });
-    expect(pipeline).toContainEqual({
-      $project: {
-        _id: 0,
-        isAuthorized: {
-          $setIsSubset: [collectionIds, '$citeCollectionIds']
-        }
-      }
+    expect(areCollectionsCitedMock).toHaveBeenCalledExactlyOnceWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId: 'chat1',
+      collectionIds
     });
   });
 });

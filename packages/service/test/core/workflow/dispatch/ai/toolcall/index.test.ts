@@ -27,19 +27,13 @@ const {
   getSandboxClientMock,
   runToolCallMock,
   useToolMessagesMock,
-  useToolNodeListMock,
-  markChatSandboxEnabledMock
+  useToolNodeListMock
 } = vi.hoisted(() => ({
   getLLMModelDataMock: vi.fn(),
   getSandboxClientMock: vi.fn(),
   runToolCallMock: vi.fn(),
   useToolMessagesMock: vi.fn(),
-  useToolNodeListMock: vi.fn(),
-  markChatSandboxEnabledMock: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/core/chat/sandbox/service', () => ({
-  markChatSandboxEnabled: markChatSandboxEnabledMock
+  useToolNodeListMock: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
@@ -143,16 +137,18 @@ const createProps = (overrides: Record<string, any> = {}) =>
   }) as any;
 
 describe('dispatchRunTools', () => {
-  it('uses root sandbox identity and team permission while keeping the child app identity', async () => {
+  it('uses root sandbox identity and team permission without emitting root sandboxStatus in a child app', async () => {
     const props = createProps();
     props.params.useAgentSandbox = true;
     props.runningAppInfo.sourceId = 'child';
     props.runningAppInfo.teamId = 'child-team';
+    props.runningAppInfo.isChildApp = true;
     const result = await runWithContext(
       {
         checkIsStopping: () => false,
         fileContext: await createTestWorkflowFileContext(),
         mcpClientMemory: {},
+        workflowStreamResponse: props.workflowStreamResponse,
         sandboxContext: {
           sourceType: ChatSourceTypeEnum.app,
           sourceId: 'root',
@@ -168,20 +164,14 @@ describe('dispatchRunTools', () => {
       expect.objectContaining({ sourceId: 'root', userId: 'root-user', chatId: 'root-chat' })
     );
     expect(checkTeamSandboxPermission).toHaveBeenCalledWith('root-team');
-    expect(markChatSandboxEnabledMock).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'root',
-      chatId: 'root-chat',
-      teamId: 'root-team'
-    });
     expect(props.runningAppInfo.sourceId).toBe('child');
+    expect(props.workflowStreamResponse).not.toHaveBeenCalled();
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().subservice.agentSandbox.enabled = true;
     vi.mocked(checkTeamSandboxPermission).mockResolvedValue(undefined);
-    markChatSandboxEnabledMock.mockResolvedValue(undefined);
     getLLMModelDataMock.mockReturnValue({
       model: 'gpt-5',
       name: 'GPT-5',
@@ -202,7 +192,8 @@ describe('dispatchRunTools', () => {
       exec: vi.fn()
     });
     runToolCallMock.mockResolvedValue({
-      toolWorkflowInteractiveResponse: undefined,
+      toolWorkflowPendingInterrupts: undefined,
+      pausedToolCallId: undefined,
       toolRunTimes: 0,
       workflowRuntimeSummary: createWorkflowRuntimeSummary(),
       runTimes: 0,
@@ -225,10 +216,22 @@ describe('dispatchRunTools', () => {
     {
       name: 'interactive pause',
       runtimeResult: {
-        toolWorkflowInteractiveResponse: {
-          type: 'toolChildrenInteractive',
-          params: { toolCallId: 'tool_1' }
-        }
+        pausedToolCallId: 'tool_1',
+        toolWorkflowPendingInterrupts: [
+          {
+            interruptId: 'int_tool_1',
+            scopePath: 'root/tool_call_1/tool_1/child_select',
+            rootEntryNodeId: 'tool_call_1',
+            sourceNodeId: 'child_select',
+            priority: 1 as const,
+            continuationMode: 'submit' as const,
+            parentToolCallId: 'tool_1',
+            prompt: {
+              type: 'userSelect' as const,
+              params: { description: 'Choose', userSelectOptions: [] }
+            }
+          }
+        ]
       }
     }
   ])(
@@ -287,7 +290,8 @@ describe('dispatchRunTools', () => {
 
   it('preserves user config classification from runToolCall', async () => {
     runToolCallMock.mockResolvedValueOnce({
-      toolWorkflowInteractiveResponse: undefined,
+      toolWorkflowPendingInterrupts: undefined,
+      pausedToolCallId: undefined,
       toolRunTimes: 4,
       toolCallInputTokens: 0,
       toolCallOutputTokens: 0,

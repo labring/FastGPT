@@ -1,5 +1,7 @@
 // @ts-check
 
+import { unwrapExpr } from './astUtils.mjs';
+
 /**
  * 静态拦截业务代码直接物理删除 S3 对象或绕过 TTL Outbox 直接向删除队列投递/冲刷任务：
  * - 单出口约束：仅允许 `common/s3/lifecycle/dispatcher.ts` 投递 `addS3DelJob`、
@@ -31,31 +33,13 @@ const UNCONDITIONAL_S3_DELETE_METHODS = new Set([
 ]);
 
 /** 需结合 S3 接收者（Bucket/Source/Client/`this`）判定的删除方法，避免误伤非 S3 同名方法。 */
-const RECEIVER_SCOPED_S3_DELETE_METHODS = new Set(['removeObject', 'deleteObject', 'deleteObjects']);
+const RECEIVER_SCOPED_S3_DELETE_METHODS = new Set([
+  'removeObject',
+  'deleteObject',
+  'deleteObjects'
+]);
 
 const MQ_ENQUEUE_METHODS = new Set(['add', 'addBulk']);
-
-/**
- * @param {any} node
- * @returns {any}
- */
-const unwrapExpr = (node) => {
-  let current = node;
-  while (current) {
-    if (
-      current.type === 'ChainExpression' ||
-      current.type === 'TSAsExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSSatisfiesExpression'
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
-  return current;
-};
 
 /**
  * 检查 TS 类型注解是否指向 S3 Bucket / Source / Storage Client。
@@ -431,7 +415,9 @@ export const noDirectS3DeleteRule = {
           for (const param of member.value.params) {
             if (param.type !== 'TSParameterProperty') continue;
             const inner =
-              param.parameter?.type === 'AssignmentPattern' ? param.parameter.left : param.parameter;
+              param.parameter?.type === 'AssignmentPattern'
+                ? param.parameter.left
+                : param.parameter;
             if (inner?.type === 'Identifier' && isS3TypeAnnotation(inner.typeAnnotation)) {
               s3Fields.add(inner.name);
             }

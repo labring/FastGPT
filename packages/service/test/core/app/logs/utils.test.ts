@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import {
   buildAppChatLogFilter,
@@ -10,7 +12,7 @@ import {
   GetAppChatLogsBodySchema,
   ExportChatLogsBodySchema
 } from '@fastgpt/global/openapi/core/app/log/api';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDocs, insertRawChatDocs } from '@test/utils/chatFixture';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 describe('buildAppChatLogFilter', () => {
@@ -25,30 +27,37 @@ describe('buildAppChatLogFilter', () => {
   });
 
   it('adds keyword conditions when a search term is present', () => {
-    expect(buildAppChatLogFilter({ ...params, chatSearch: 'hello' }).$and).toContainEqual({
-      $or: [{ chatId: /hello/i }, { title: /hello/i }, { customTitle: /hello/i }]
+    expect(buildAppChatLogFilter({ ...params, chatSearch: 'hello' })).toMatchObject({
+      chatSearch: 'hello'
     });
   });
 
   it('uses exact case-sensitive ID matching or title-only matching when selected', () => {
-    expect(
-      buildAppChatLogFilter({ ...params, chatSearch: 'Ab.C', searchType: 'chatId' }).$and
-    ).toContainEqual({ chatId: 'Ab.C' });
-    expect(
-      buildAppChatLogFilter({ ...params, chatSearch: '  ', searchType: 'chatId' }).$and
-    ).toContainEqual({ chatId: '  ' });
-    expect(
-      buildAppChatLogFilter({ ...params, chatSearch: 'Ab.C', searchType: 'title' }).$and
-    ).toContainEqual({
-      $or: [{ title: /Ab\.C/i }, { customTitle: /Ab\.C/i }]
-    });
+    expect(buildAppChatLogFilter({ ...params, chatSearch: 'Ab.C', searchType: 'chatId' })).toEqual(
+      expect.objectContaining({
+        chatSearch: 'Ab.C',
+        searchType: 'chatId'
+      })
+    );
+    expect(buildAppChatLogFilter({ ...params, chatSearch: '  ', searchType: 'chatId' })).toEqual(
+      expect.objectContaining({
+        chatSearch: '  ',
+        searchType: 'chatId'
+      })
+    );
+    expect(buildAppChatLogFilter({ ...params, chatSearch: 'Ab.C', searchType: 'title' })).toEqual(
+      expect.objectContaining({
+        chatSearch: 'Ab.C',
+        searchType: 'title'
+      })
+    );
   });
 
   it('matches only the selected field in MongoDB', async () => {
     const appId = new Types.ObjectId();
     const teamId = new Types.ObjectId();
     const tmbId = new Types.ObjectId();
-    await MongoChat.collection.insertMany([
+    await insertRawChatDocs([
       {
         appId,
         teamId,
@@ -80,9 +89,10 @@ describe('buildAppChatLogFilter', () => {
         updateTime: new Date('2026-11-05')
       }
     ]);
+    const chatRepo = injectRepo(ChatRepoToken);
     const filter = { ...params, appId: String(appId), chatSearch: 'Ab.C' };
     const ids = async (searchType: 'chatId' | 'title') =>
-      (await MongoChat.collection.find(buildAppChatLogFilter({ ...filter, searchType })).toArray())
+      (await chatRepo.listAppLogsPage({ filter: buildAppChatLogFilter({ ...filter, searchType }) }))
         .map((item) => item.chatId)
         .sort();
     expect(await ids('chatId')).toEqual(['Ab.C']);
@@ -104,6 +114,12 @@ describe('buildAppChatLogFilter', () => {
 });
 
 describe('buildAppChatLogSearchFilter', () => {
+  const baseFilter = {
+    appId: '68ad85a7463006c963799a05',
+    dateStart: new Date('2026-11-01T00:00:00Z'),
+    dateEnd: new Date('2026-11-10T23:59:59Z')
+  };
+
   it('keeps the structured cursor in the request contract', () => {
     const cursor = {
       timestamp: 1735689600000,
@@ -121,32 +137,24 @@ describe('buildAppChatLogSearchFilter', () => {
   });
 
   it('keeps the original filter on the first page', () => {
-    const where = { appId: new Types.ObjectId() };
-
-    expect(buildAppChatLogSearchFilter({ where })).toBe(where);
+    expect(buildAppChatLogSearchFilter({ where: baseFilter })).toBe(baseFilter);
   });
 
   it('uses updateTime and _id to continue after the cursor row', () => {
-    const where = { appId: new Types.ObjectId() };
     const id = '68ad85a7463006c963799a05';
     const updateTime = new Date('2026-11-10T03:00:00.000Z');
 
     expect(
       buildAppChatLogSearchFilter({
-        where,
+        where: baseFilter,
         cursor: { timestamp: updateTime.getTime(), id }
       })
     ).toEqual({
-      updateTime: { $lte: updateTime },
-      $and: [
-        where,
-        {
-          $or: [
-            { updateTime: { $lt: updateTime } },
-            { updateTime, _id: { $lt: new Types.ObjectId(id) } }
-          ]
-        }
-      ]
+      ...baseFilter,
+      cursor: {
+        timestamp: updateTime.getTime(),
+        id
+      }
     });
   });
 
@@ -166,18 +174,19 @@ describe('buildAppChatLogSearchFilter', () => {
       source: ChatSourceEnum.api,
       updateTime: new Date(start.getTime() + Math.floor(index / 10) * 1000)
     }));
-    await MongoChat.collection.insertMany(chats);
+    await insertChatDocs(chats);
+    const chatRepo = injectRepo(ChatRepoToken);
     const where = buildAppChatLogFilter({ appId: String(appId), dateStart: start, dateEnd: end });
     const sort = { updateTime: -1 as const, _id: -1 as const };
-    const all = await MongoChat.collection.find(where).sort(sort).toArray();
+    const all = await chatRepo.listAppLogsPage({ filter: where, sort, limit: 200 });
     expect(all).toHaveLength(110);
 
     const after = async (cursor: { timestamp: number; id: string }) =>
-      MongoChat.collection
-        .find(buildAppChatLogSearchFilter({ where, cursor }))
-        .sort(sort)
-        .limit(51)
-        .toArray();
+      chatRepo.listAppLogsPage({
+        filter: buildAppChatLogSearchFilter({ where, cursor }),
+        sort,
+        limit: 51
+      });
     const cursor = { timestamp: all[49].updateTime.getTime(), id: String(all[49]._id) };
     const next = await after(cursor);
     expect(next.map((item) => String(item._id))).toEqual(

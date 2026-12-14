@@ -1,3 +1,4 @@
+import { SessionLifecycleSchema } from '../../../../../support/user/session/type';
 import { z } from 'zod';
 import { OAuthEnum } from '../../../../../support/user/constant';
 import { LanguageSchema } from '../../../../../common/i18n/type';
@@ -42,9 +43,14 @@ export const LoginSuccessResponseSchema = z.object({
     description: '用户详情'
   }),
   token: z.string().meta({
-    example: 'eyJhbGciOiJIUzI1NiIs...',
-    description: '登录令牌'
-  })
+    example: 'at.68ad85a7463006c963799a05:device.1.1.exampleAccessTokenSecretValue12345678901',
+    description: '短期 Access Token'
+  }),
+  session: SessionLifecycleSchema,
+  refreshToken: z
+    .string()
+    .optional()
+    .meta({ description: '仅显式 Header 传输的原生客户端获得；浏览器仅通过 HttpOnly Cookie 接收' })
 });
 export type LoginSuccessResponseType = z.infer<typeof LoginSuccessResponseSchema>;
 
@@ -79,10 +85,10 @@ export type LoginByPasswordResponseType = z.infer<typeof LoginByPasswordResponse
 
 /* ============================================================================
  * API: 登录二次验证内部协议
- * Routes: GET /api/support/user/account/login/verification/config
- *         POST /api/support/user/account/login/verification/resolve
- *         POST /api/support/user/account/login/verification/captcha
- *         POST /api/support/user/account/login/verification/sendCode
+ * Routes: GET /api/support/user/account/session/login/verification/config
+ *         POST /api/support/user/account/session/login/verification/resolve
+ *         POST /api/support/user/account/session/login/verification/captcha
+ *         POST /api/support/user/account/session/login/verification/sendCode
  * Description: FastGPT app 与 Pro 之间的登录二次验证能力协议，仅供服务端调用。
  * Tags: ['User Login', 'Account Verification']
  * ============================================================================ */
@@ -237,7 +243,7 @@ export type WxLoginResultResponseType = z.infer<typeof WxLoginResultResponseSche
 
 /* ============================================================================
  * API: 获取预登录验证码
- * Route: GET /api/support/user/account/preLogin
+ * Route: GET /api/support/user/account/session/preLogin
  * Method: GET
  * Description: 获取密码登录所需的验证码，30 秒内有效；同一用户名重新获取会覆盖旧验证码
  * Tags: ['User Login']
@@ -266,7 +272,7 @@ export type PreLoginResponseType = z.infer<typeof PreLoginResponseSchema>;
 
 /* ============================================================================
  * API: 用户密码登录
- * Route: POST /api/support/user/account/loginByPassword
+ * Route: POST /api/support/user/account/session/loginByPassword
  * Method: POST
  * Description: 使用预登录验证码和经一次 SHA-256 哈希的原始密码登录
  * Tags: ['User Login']
@@ -301,7 +307,7 @@ export type LoginByPasswordBodyType = z.infer<typeof LoginByPasswordBodySchema>;
 
 /* ============================================================================
  * API: 用户验证码登录
- * Route: POST /api/proApi/support/user/account/login/code
+ * Route: POST /api/proApi/support/user/account/session/login/code
  * Method: POST
  * Description: 使用邮箱或手机号验证码登录，未注册用户自动创建空密码账号
  * Tags: ['User Login']
@@ -331,7 +337,7 @@ export type LoginByCodeRequestBodyType = z.input<typeof LoginByCodeBodySchema>;
 
 /* ============================================================================
  * API: 获取企业微信登录跳转地址
- * Route: POST /api/proApi/support/user/account/login/wecom/getRedirectUrl
+ * Route: POST /api/proApi/support/user/account/session/login/wecom/getRedirectUrl
  * Method: POST
  * Description: 根据登录回调地址和当前终端环境生成企业微信 OAuth 跳转地址。
  * Tags: ['用户账号', 'Write']

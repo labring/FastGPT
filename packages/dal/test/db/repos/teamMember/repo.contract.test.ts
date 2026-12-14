@@ -1,0 +1,1179 @@
+import { Types } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import {
+  LEGACY_TEAM_MEMBER_WAITING_STATUS,
+  type TeamMemberRepository
+} from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import {
+  TeamMemberCollectionName,
+  teamMemberMongoCollection
+} from '../../../../db/repos/teamMember/mongo/schema';
+
+const backends = createContractBackends({
+  mongoCollections: [teamMemberMongoCollection]
+});
+
+describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+  let repo!: TeamMemberRepository;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+    repo = injectRepo(TeamMemberRepoToken);
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('handles create, chunked ordered createMany, unique (userId, teamId) conflict, and concurrent upserts', async () => {
+    const teamId = createEntityId();
+    const userA = createEntityId();
+
+    const created = await repo.create({
+      data: {
+        teamId: teamId.toUpperCase(),
+        userId: userA.toUpperCase(),
+        name: 'Alice',
+        nameSortKey: '0:a:1:alice',
+        isSetMemberName: true,
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        avatar: '/avatar/alice.png'
+      }
+    });
+    expect(created.teamId).toBe(teamId);
+    expect(created.userId).toBe(userA);
+    expect(created.name).toBe('Alice');
+    expect(created.role).toBe(TeamMemberRoleEnum.owner);
+    expect(created.status).toBe(TeamMemberStatusEnum.active);
+    expect('nameSortKey' in created).toBe(false);
+    expect('defaultTeam' in created).toBe(false);
+
+    // 重复 (userId, teamId) 映射为 DbUniqueConflictError
+    await expect(
+      repo.create({
+        data: {
+          teamId,
+          userId: userA,
+          status: TeamMemberStatusEnum.active
+        }
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    // 空数组安全返回且跨分片 (>500) 有序创建
+    expect(await repo.createMany({ items: [] })).toEqual([]);
+    const bulkCount = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
+    const bulkUsers = Array.from({ length: bulkCount }, () => createEntityId());
+    const insertedBulk = await repo.createMany({
+      items: bulkUsers.map((uid, idx) => ({
+        teamId,
+        userId: uid,
+        name: `User-${idx}`,
+        nameSortKey: `0:u:${String(idx).padStart(4, '0')}`,
+        status: TeamMemberStatusEnum.active
+      }))
+    });
+    expect(insertedBulk).toHaveLength(bulkCount);
+    expect(insertedBulk.map((item) => item.userId)).toEqual(bulkUsers);
+
+    // upsertRootMember 创建与并发收敛
+    const rootTeam = createEntityId();
+    const rootUser = createEntityId();
+    const switchAt = new Date('2026-12-01T00:00:00.000Z');
+    const [r1, r2] = await Promise.all([
+      repo.upsertRootMember({
+        teamId: rootTeam,
+        userId: rootUser,
+        isOwner: true,
+        lastSwitchTime: switchAt,
+        nameSortKey: '0:r:1:root',
+        avatar: '/avatar/root.png'
+      }),
+      repo.upsertRootMember({
+        teamId: rootTeam,
+        userId: rootUser,
+        isOwner: true,
+        lastSwitchTime: switchAt,
+        nameSortKey: '0:r:1:root',
+        avatar: '/avatar/root.png'
+      })
+    ]);
+    expect(r1._id).toBe(r2._id);
+    expect(r1.role).toBe(TeamMemberRoleEnum.owner);
+    expect(r1.name).toBe('root');
+
+    // upsertActiveMemberOnInvitation 创建与重激活
+    const invUser = createEntityId();
+    const invited = await repo.upsertActiveMemberOnInvitation({
+      teamId,
+      userId: invUser,
+      name: 'Invitee',
+      nameSortKey: '0:i:1:invitee',
+      isSetMemberName: true
+    });
+    const invFull = await repo.findByTeamAndId({ teamId, id: invited._id });
+    expect(invFull?.status).toBe(TeamMemberStatusEnum.active);
+    expect(invFull?.name).toBe('Invitee');
+  });
+
+  it('supports narrow projections, raw legacy/dirty read resilience, and invalid ID guards', async () => {
+    const teamId = createEntityId();
+    const ownerUserId = createEntityId();
+    const ownerTmbId = createEntityId();
+    const pendingUserId = createEntityId();
+    const pendingTmbId = createEntityId();
+    const dirtyUserId = createEntityId();
+    const dirtyTmbId = createEntityId();
+    const legacyFallbackUserId = createEntityId();
+    const legacyFallbackTmbId = createEntityId();
+
+    const ownerDoc = await repo.create({
+      data: {
+        _id: ownerTmbId,
+        teamId,
+        userId: ownerUserId,
+        name: 'Owner',
+        nameSortKey: '0:o:1:owner',
+        isSetMemberName: true,
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        avatar: '/owner.png'
+      }
+    });
+    expect(ownerDoc._id).toBe(ownerTmbId);
+
+    await repo.create({
+      data: {
+        _id: pendingTmbId,
+        teamId,
+        userId: pendingUserId,
+        name: 'Pending',
+        nameSortKey: '0:p:1:pending',
+        status: TeamMemberStatusEnum.pendingLeave,
+        forbiddenBeforePendingLeave: false
+      }
+    });
+
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(dirtyTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(dirtyUserId),
+          name: 12345,
+          avatar: null,
+          role: 'legacy_member',
+          status: 'unknown_future_status',
+          nameSortKey: '0:z:legacy',
+          defaultTeam: true
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(legacyFallbackTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(legacyFallbackUserId),
+          name: null,
+          role: 'legacy_member',
+          status: 'unknown_future_status',
+          nameSortKey: '0:m:1:member',
+          defaultTeam: true
+        }
+      });
+    }
+
+    // 窄读视图与非法 ID 守卫
+    expect(await repo.findByTeamAndId({ teamId, id: 'invalid' })).toBeNull();
+    expect(await repo.findUserIdById({ id: 'invalid' })).toBeNull();
+    expect(await repo.findFirstByUser({ userId: 'invalid' })).toBeNull();
+    expect(await repo.findUserIdById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      userId: ownerUserId
+    });
+    expect(await repo.findUserAndAvatarById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      userId: ownerUserId,
+      avatar: '/owner.png'
+    });
+    expect(await repo.findTeamIdById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      teamId
+    });
+    expect(await repo.findDisplayById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      name: 'Owner',
+      avatar: '/owner.png'
+    });
+    expect(await repo.findTeamDisplayById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      teamId,
+      name: 'Owner'
+    });
+    expect(await repo.findIdentityById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      teamId,
+      userId: ownerUserId
+    });
+    expect(await repo.findIdentityAndNameById({ id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      teamId,
+      userId: ownerUserId,
+      name: 'Owner'
+    });
+    expect(await repo.findDisplayWithUserByTeamAndId({ teamId, id: ownerTmbId })).toEqual({
+      _id: ownerTmbId,
+      name: 'Owner',
+      avatar: '/owner.png',
+      userId: ownerUserId
+    });
+    expect(await repo.findActiveIdByIdAndTeam({ id: ownerTmbId, teamId })).toBe(ownerTmbId);
+    expect(await repo.findActiveIdByIdAndTeam({ id: pendingTmbId, teamId })).toBeNull();
+    expect(
+      await repo.findActiveOrPendingLeaveSessionById({ id: pendingTmbId, allowPendingLeave: true })
+    ).not.toBeNull();
+    expect(
+      await repo.findActiveOrPendingLeaveSessionById({ id: pendingTmbId, allowPendingLeave: false })
+    ).toBeNull();
+    expect(await repo.findOwnerDisplayByTeam({ teamId })).toEqual({
+      _id: ownerTmbId,
+      name: 'Owner',
+      avatar: '/owner.png'
+    });
+    expect(await repo.findActiveForTransfer({ teamId })).toEqual({
+      _id: ownerTmbId,
+      userId: ownerUserId,
+      role: TeamMemberRoleEnum.owner,
+      name: 'Owner'
+    });
+    expect(await repo.existsByUser({ userId: ownerUserId })).toBe(true);
+    expect(await repo.existsByUser({ userId: 'invalid' })).toBe(false);
+    expect(await repo.existsByIdsAndUser({ ids: [ownerTmbId, 'bad'], userId: ownerUserId })).toBe(
+      true
+    );
+
+    // Lookup map / set
+    expect(
+      await repo.findActiveTeamMemberIdsByUserIds({
+        teamId,
+        userIds: [ownerUserId, pendingUserId, 'invalid']
+      })
+    ).toEqual(new Map([[ownerUserId, ownerTmbId]]));
+    expect(
+      await repo.findActiveTeamMemberIds({
+        teamId,
+        tmbIds: [ownerTmbId, pendingTmbId, 'invalid']
+      })
+    ).toEqual(new Set([ownerTmbId]));
+
+    const secondTeamId = createEntityId();
+    const secondOwnerUserId = createEntityId();
+    await repo.create({
+      data: {
+        teamId: secondTeamId,
+        userId: secondOwnerUserId,
+        name: 'Second Team Left',
+        nameSortKey: '0:s:second',
+        status: TeamMemberStatusEnum.leave
+      }
+    });
+    const multiTeamMemberships = await repo.listMembershipsByTeamIds({
+      teamIds: [teamId, secondTeamId, 'invalid']
+    });
+    expect(
+      multiTeamMemberships.some(
+        (m) => m._id === ownerTmbId && m.status === TeamMemberStatusEnum.active
+      )
+    ).toBe(true);
+    expect(
+      multiTeamMemberships.some(
+        (m) => m._id === pendingTmbId && m.status === TeamMemberStatusEnum.pendingLeave
+      )
+    ).toBe(true);
+    expect(
+      multiTeamMemberships.some(
+        (m) =>
+          m.teamId === secondTeamId &&
+          m.userId === secondOwnerUserId &&
+          m.status === TeamMemberStatusEnum.leave
+      )
+    ).toBe(true);
+
+    // 脏数据行保留：绝不因非字符串展示脏值或未知枚举值丢行
+    if (ctx.dialect === 'mongo') {
+      const auditRows = await repo.listAuditDisplaysByIds({
+        ids: [ownerTmbId, dirtyTmbId, 'invalid']
+      });
+      expect(auditRows.map((row) => row._id).sort()).toEqual([ownerTmbId, dirtyTmbId].sort());
+      const dirtyAudit = auditRows.find((row) => row._id === dirtyTmbId);
+      expect(dirtyAudit).toEqual({
+        _id: dirtyTmbId,
+        name: undefined,
+        avatar: undefined,
+        status: undefined
+      });
+      const [legacyFull] = await repo.listByIds({ ids: [legacyFallbackTmbId], teamId });
+      expect(legacyFull?.name).toBe('Member');
+      expect(legacyFull?.role).toBeUndefined();
+      expect(legacyFull?.status).toBeUndefined();
+      expect('nameSortKey' in (legacyFull ?? {})).toBe(false);
+      expect('defaultTeam' in (legacyFull ?? {})).toBe(false);
+
+      // 非字符串 name 与 avatar（如历史脏数据）在 listByTeam、findByTeamAndId、listIdsByTeam、findIdentityById 中均不得丢行或抛错
+      const badDisplayTmbId = createEntityId();
+      const badDisplayUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(badDisplayTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(badDisplayUserId),
+          name: 99999,
+          avatar: { url: 'invalid-object' },
+          status: TeamMemberStatusEnum.pendingLeave,
+          nameSortKey: '0:b:bad'
+        }
+      });
+
+      const listedTeam = await repo.listByTeam({ teamId });
+      const badListItem = listedTeam.find((m) => m._id === badDisplayTmbId);
+      expect(badListItem).toMatchObject({
+        _id: badDisplayTmbId,
+        teamId,
+        userId: badDisplayUserId,
+        name: 'Member',
+        status: TeamMemberStatusEnum.pendingLeave
+      });
+      expect(badListItem?.avatar).toBeUndefined();
+
+      const singleTeamItem = await repo.findByTeamAndId({ teamId, id: badDisplayTmbId });
+      expect(singleTeamItem?.name).toBe('Member');
+      expect(singleTeamItem?.avatar).toBeUndefined();
+
+      expect(
+        await repo.listIdsByTeam({ teamId, status: TeamMemberStatusEnum.pendingLeave })
+      ).toEqual(expect.arrayContaining([pendingTmbId, badDisplayTmbId]));
+
+      expect(await repo.findIdentityById({ id: badDisplayTmbId })).toEqual({
+        _id: badDisplayTmbId,
+        teamId,
+        userId: badDisplayUserId
+      });
+
+      // findActiveForTransfer 对非字符串成员名容错降级为 undefined，不抛 DbRecordCorruptedError
+      const badTransferTmbId = createEntityId();
+      const badTransferUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(badTransferTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(badTransferUserId),
+          name: { invalid: true },
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      expect(await repo.findActiveForTransfer({ teamId, tmbId: badTransferTmbId })).toEqual({
+        _id: badTransferTmbId,
+        userId: badTransferUserId,
+        role: undefined,
+        name: undefined
+      });
+
+      // listAdminMembershipsByTeam 保留原始 status/role 字符串与 null（隔离脏 name/avatar），且不改变 listByTeam 枚举折叠行为
+      const adminInspectTeamId = createEntityId();
+      const adminNormalTmbId = createEntityId();
+      const adminNormalUserId = createEntityId();
+      const adminWaitingTmbId = createEntityId();
+      const adminWaitingUserId = createEntityId();
+      const adminUnknownTmbId = createEntityId();
+      const adminUnknownUserId = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminNormalTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminNormalUserId),
+          name: 'Admin Owner',
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminWaitingTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminWaitingUserId),
+          name: 'Legacy Waiting',
+          role: 'member',
+          status: LEGACY_TEAM_MEMBER_WAITING_STATUS
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(adminUnknownTmbId),
+          teamId: new Types.ObjectId(adminInspectTeamId),
+          userId: new Types.ObjectId(adminUnknownUserId),
+          name: { corrupted: true },
+          avatar: 12345,
+          role: null,
+          status: 'legacy_unknown_status'
+        }
+      });
+
+      expect(await repo.listAdminMembershipsByTeam({ teamId: 'invalid' })).toEqual([]);
+      const adminMemberships = await repo.listAdminMembershipsByTeam({
+        teamId: adminInspectTeamId,
+        useReadReplica: true
+      });
+      expect(adminMemberships).toHaveLength(3);
+      expect(adminMemberships).toEqual(
+        expect.arrayContaining([
+          {
+            _id: adminNormalTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminNormalUserId,
+            role: TeamMemberRoleEnum.owner,
+            status: TeamMemberStatusEnum.active
+          },
+          {
+            _id: adminWaitingTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminWaitingUserId,
+            role: 'member',
+            status: LEGACY_TEAM_MEMBER_WAITING_STATUS
+          },
+          {
+            _id: adminUnknownTmbId,
+            teamId: adminInspectTeamId,
+            userId: adminUnknownUserId,
+            role: null,
+            status: 'legacy_unknown_status'
+          }
+        ])
+      );
+
+      // 确认业务枚举读模型 listByTeam 仍保持将未知 status / 非 enum role 折叠为 undefined
+      const standardList = await repo.listByTeam({ teamId: adminInspectTeamId });
+      const unknownInStandard = standardList.find((m) => m._id === adminUnknownTmbId);
+      const waitingInStandard = standardList.find((m) => m._id === adminWaitingTmbId);
+      expect(unknownInStandard?.status).toBeUndefined();
+      expect(unknownInStandard?.role).toBeUndefined();
+      expect(waitingInStandard?.role).toBeUndefined();
+      expect(waitingInStandard?.status).toBe(LEGACY_TEAM_MEMBER_WAITING_STATUS);
+    }
+  });
+
+  it('paginates with pinned, waiting, unmigrated fallback, malformed display fields, and usage filter', async () => {
+    if (ctx.dialect !== 'mongo') {
+      return;
+    }
+
+    const teamId = createEntityId();
+    const activeUser = createEntityId();
+    const pendingUser = createEntityId();
+    const leaveUser = createEntityId();
+    const forbiddenUser = createEntityId();
+    const waitingUser = createEntityId();
+    const legacyUser = createEntityId();
+
+    const activeMember = await repo.create({
+      data: {
+        teamId,
+        userId: activeUser,
+        name: 'Active One',
+        nameSortKey: '0:a:active',
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        userId: pendingUser,
+        name: 'Pending Two',
+        nameSortKey: '0:p:pending',
+        status: TeamMemberStatusEnum.pendingLeave
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        userId: leaveUser,
+        name: 'Leave Three',
+        nameSortKey: '0:l:leave',
+        status: TeamMemberStatusEnum.leave
+      }
+    });
+    const forbiddenMember = await repo.create({
+      data: {
+        teamId,
+        userId: forbiddenUser,
+        name: 'Forbidden Four',
+        nameSortKey: '0:f:forbidden',
+        status: TeamMemberStatusEnum.forbidden
+      }
+    });
+
+    const waitingTmbId = createEntityId();
+    const legacyTmbId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamMemberCollectionName,
+      row: {
+        _id: new Types.ObjectId(waitingTmbId),
+        teamId: new Types.ObjectId(teamId),
+        userId: new Types.ObjectId(waitingUser),
+        name: 'Waiting Five',
+        nameSortKey: '0:w:waiting',
+        status: LEGACY_TEAM_MEMBER_WAITING_STATUS
+      }
+    });
+    await ctx.insertRawRow({
+      table: TeamMemberCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyTmbId),
+        teamId: new Types.ObjectId(teamId),
+        userId: new Types.ObjectId(legacyUser),
+        name: 'Legacy Missing Status'
+      }
+    });
+
+    const fullPage = await repo.findPage({
+      teamId,
+      offset: 0,
+      pageSize: 10,
+      pinnedTmbId: forbiddenMember._id
+    });
+    expect(fullPage.total).toBe(6);
+    expect(fullPage.members.map((m) => m._id)).toEqual([
+      forbiddenMember._id,
+      activeMember._id,
+      fullPage.members[2]._id,
+      fullPage.members[3]._id,
+      waitingTmbId,
+      legacyTmbId
+    ]);
+    expect(fullPage.members.every((m) => !('nameSortKey' in m))).toBe(true);
+
+    // 指定 waiting 单状态分页
+    const waitingOnly = await repo.findPage({
+      teamId,
+      status: LEGACY_TEAM_MEMBER_WAITING_STATUS,
+      offset: 0,
+      pageSize: 5
+    });
+    expect(waitingOnly.total).toBe(1);
+    expect(waitingOnly.members.map((m) => m._id)).toEqual([waitingTmbId]);
+
+    // 多状态按 ORDERED_TEAM_MEMBER_STATUSES 固定分桶排序，空数组短路返回空列表，大写 ID 自动归一化
+    const leaveGroupRes = await repo.findPage({
+      teamId,
+      statuses: [TeamMemberStatusEnum.leave, TeamMemberStatusEnum.pendingLeave],
+      offset: 0,
+      pageSize: 10
+    });
+    expect(leaveGroupRes.total).toBe(2);
+    expect(leaveGroupRes.members.map((m) => m.name)).toEqual(['Pending Two', 'Leave Three']);
+
+    const pagedSecond = await repo.findPage({
+      teamId,
+      statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave],
+      offset: 1,
+      pageSize: 1
+    });
+    expect(pagedSecond.total).toBe(2);
+    expect(pagedSecond.members.map((m) => m.name)).toEqual(['Leave Three']);
+
+    const emptyStatusesRes = await repo.findPage({
+      teamId,
+      statuses: [],
+      offset: 0,
+      pageSize: 10
+    });
+    expect(emptyStatusesRes).toEqual({ total: 0, members: [] });
+
+    const uppercaseRes = await repo.findPage({
+      teamId,
+      pinnedTmbId: forbiddenMember._id.toUpperCase(),
+      matchedTmbIds: [activeMember._id.toUpperCase(), forbiddenMember._id.toUpperCase()],
+      offset: 0,
+      pageSize: 10
+    });
+    expect(uppercaseRes.total).toBe(2);
+    expect(uppercaseRes.members.map((m) => m._id)).toEqual([forbiddenMember._id, activeMember._id]);
+
+    // findUsageFilterPageByTeam 固定 statusOrder 排序
+    const usagePage = await repo.findUsageFilterPageByTeam({
+      teamId,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(usagePage.total).toBe(6);
+    expect(usagePage.list[0]?._id).toBe(activeMember._id);
+    expect(usagePage.list[usagePage.list.length - 1]?._id).toBe(legacyTmbId);
+
+    // 历史非字符串 name / avatar 在单状态与多状态分页（含 pinned）下均保持 total 与 items 数量一致
+    const malformedActiveId = createEntityId();
+    await ctx.insertRawRow({
+      table: TeamMemberCollectionName,
+      row: {
+        _id: new Types.ObjectId(malformedActiveId),
+        teamId: new Types.ObjectId(teamId),
+        userId: new Types.ObjectId(),
+        name: 42,
+        avatar: ['bad-avatar'],
+        nameSortKey: '0:m:malformed',
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    const activeOnlyPage = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(activeOnlyPage.total).toBe(2);
+    expect(activeOnlyPage.members).toHaveLength(2);
+    expect(activeOnlyPage.members.find((m) => m._id === malformedActiveId)).toMatchObject({
+      _id: malformedActiveId,
+      name: 'Member'
+    });
+    expect(activeOnlyPage.members.find((m) => m._id === malformedActiveId)?.avatar).toBeUndefined();
+
+    const pinnedMalformedPage = await repo.findPage({
+      teamId,
+      pinnedTmbId: malformedActiveId,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(pinnedMalformedPage.total).toBe(7);
+    expect(pinnedMalformedPage.members).toHaveLength(7);
+    expect(pinnedMalformedPage.members[0]?._id).toBe(malformedActiveId);
+    expect(pinnedMalformedPage.members[0]?.name).toBe('Member');
+  });
+
+  it('supports atomic status transitions, name/avatar updates, transactional owner transfer, and deleteByTeam', async () => {
+    const teamId = createEntityId();
+    const oldOwnerUser = createEntityId();
+    const newOwnerUser = createEntityId();
+    const memberUser = createEntityId();
+
+    const [oldOwner, newOwner, normalMember] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          userId: oldOwnerUser,
+          name: 'OldOwner',
+          nameSortKey: '0:o:old',
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId,
+          userId: newOwnerUser,
+          name: 'NewOwner',
+          nameSortKey: '0:n:new',
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId,
+          userId: memberUser,
+          name: 'Worker',
+          nameSortKey: '0:w:worker',
+          status: TeamMemberStatusEnum.forbidden
+        }
+      ]
+    });
+
+    // updateNameById 返回更新前快照
+    const prevDisplay = await repo.updateNameById({
+      id: normalMember._id,
+      name: 'Renamed Worker',
+      nameSortKey: '0:r:renamed',
+      isSetMemberName: true
+    });
+    expect(prevDisplay?.name).toBe('Worker');
+    expect((await repo.findDisplayById({ id: normalMember._id }))?.name).toBe('Renamed Worker');
+
+    // restoreForbiddenToActive 仅命中 forbidden 并返回更新前快照
+    const restoredPrev = await repo.restoreForbiddenToActive({
+      id: normalMember._id,
+      teamId,
+      updateTime: new Date('2026-12-03T00:00:00.000Z')
+    });
+    expect(restoredPrev?._id).toBe(normalMember._id);
+    expect((await repo.findStatusByTeamAndId({ teamId, id: normalMember._id }))?.status).toBe(
+      TeamMemberStatusEnum.active
+    );
+    expect(
+      await repo.restoreForbiddenToActive({
+        id: normalMember._id,
+        teamId,
+        updateTime: new Date('2026-12-04T00:00:00.000Z')
+      })
+    ).toBeNull();
+
+    // markPendingLeaveIfNotLeft：覆盖 active / forbidden / leave / pendingLeave / 缺失与未知状态
+    const missingStatusTmbId = createEntityId();
+    const unknownStatusTmbId = createEntityId();
+    const forbiddenTmb = await repo.create({
+      data: {
+        teamId,
+        userId: createEntityId(),
+        name: 'Forbidden Member',
+        nameSortKey: '0:f:forbidden',
+        status: TeamMemberStatusEnum.forbidden
+      }
+    });
+    expect(
+      await repo.markPendingLeaveIfNotLeft({
+        id: normalMember._id,
+        teamId,
+        updateTime: new Date('2026-12-04T01:00:00.000Z')
+      })
+    ).toBe(true);
+    expect(
+      await repo.markPendingLeaveIfNotLeft({
+        id: normalMember._id,
+        teamId,
+        updateTime: new Date('2026-12-04T01:30:00.000Z')
+      })
+    ).toBe(false);
+    expect(
+      await repo.markPendingLeaveIfNotLeft({
+        id: forbiddenTmb._id,
+        teamId,
+        updateTime: new Date('2026-12-04T01:40:00.000Z')
+      })
+    ).toBe(true);
+    expect(
+      (await repo.listByIds({ ids: [forbiddenTmb._id], teamId }))[0]?.forbiddenBeforePendingLeave
+    ).toBe(true);
+    if (ctx.dialect === 'mongo') {
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(missingStatusTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(),
+          name: 'Missing Status'
+        }
+      });
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(unknownStatusTmbId),
+          teamId: new Types.ObjectId(teamId),
+          userId: new Types.ObjectId(),
+          name: 'Unknown Status',
+          status: 'unknown_future_status'
+        }
+      });
+      expect(
+        await repo.markPendingLeaveIfNotLeft({
+          id: missingStatusTmbId,
+          teamId,
+          updateTime: new Date('2026-12-04T01:50:00.000Z')
+        })
+      ).toBe(true);
+      expect(
+        await repo.markPendingLeaveIfNotLeft({
+          id: unknownStatusTmbId,
+          teamId,
+          updateTime: new Date('2026-12-04T01:55:00.000Z')
+        })
+      ).toBe(true);
+      expect((await repo.findStatusByTeamAndId({ teamId, id: missingStatusTmbId }))?.status).toBe(
+        TeamMemberStatusEnum.pendingLeave
+      );
+      expect((await repo.findStatusByTeamAndId({ teamId, id: unknownStatusTmbId }))?.status).toBe(
+        TeamMemberStatusEnum.pendingLeave
+      );
+    }
+    expect(
+      await repo.updateStatusByTeamAndId({
+        teamId,
+        id: normalMember._id,
+        status: TeamMemberStatusEnum.active,
+        clearForbiddenBeforePendingLeave: true,
+        updateTime: new Date('2026-12-04T02:00:00.000Z')
+      })
+    ).toBe(true);
+    expect(
+      (await repo.listByIds({ ids: [normalMember._id], teamId }))[0]?.forbiddenBeforePendingLeave
+    ).toBeUndefined();
+
+    // batchUpdateStatusByIds
+    expect(
+      await repo.batchUpdateStatusByIds({
+        teamId,
+        ids: [normalMember._id],
+        excludeStatuses: [TeamMemberStatusEnum.leave],
+        status: TeamMemberStatusEnum.forbidden,
+        setForbiddenBeforePendingLeave: true,
+        updateTime: new Date('2026-12-04T03:00:00.000Z')
+      })
+    ).toBe(1);
+
+    // transferOwnerRole 必须在事务中原子交换 owner 角色
+    await runInTransaction(
+      async (tx) => {
+        const result = await repo.transferOwnerRole({
+          teamId,
+          oldOwnerUserId: oldOwnerUser,
+          newOwnerUserId: newOwnerUser,
+          updateTime: new Date('2026-12-05T00:00:00.000Z'),
+          tx
+        });
+        expect(result).toEqual({ newOwnerMatched: true, oldOwnerMatched: true });
+      },
+      { repos: [TeamMemberRepoToken] }
+    );
+    expect((await repo.findRoleByIdAndTeam({ id: oldOwner._id, teamId }))?.role).toBeUndefined();
+    expect((await repo.findRoleByIdAndTeam({ id: newOwner._id, teamId }))?.role).toBe(
+      TeamMemberRoleEnum.owner
+    );
+
+    expect(await repo.countByTeam({ teamId })).toBe(6);
+    expect(await repo.deleteByTeam({ teamId })).toBe(6);
+    expect(await repo.countByTeam({ teamId })).toBe(0);
+  });
+});
+
+describe('TeamMemberRepository MongoDB explain, index upgrade & Phase 1A topology', () => {
+  it('hits fg_team_member_status_sort with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamMemberMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamMemberRepoToken);
+      const model = harness.getModel(teamMemberMongoCollection);
+      const teamId = createEntityId();
+      const userId = createEntityId();
+
+      await repo.create({
+        data: {
+          teamId,
+          userId,
+          name: 'Indexed Member',
+          nameSortKey: '0:i:indexed',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+
+      const pageExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findPage({
+            teamId,
+            status: TeamMemberStatusEnum.active,
+            offset: 0,
+            pageSize: 10
+          })
+      });
+      expect(pageExplain.explain.usesIndex('fg_team_member_status_sort')).toBe(true);
+      expect(pageExplain.explain.hasCollscan).toBe(false);
+
+      const adminListExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listAdminMembershipsByTeam({ teamId })
+      });
+      expect(
+        adminListExplain.explain.usesIndex('teamId_1') ||
+          adminListExplain.explain.usesIndex('fg_team_member_status_sort')
+      ).toBe(true);
+      expect(adminListExplain.explain.hasCollscan).toBe(false);
+
+      await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: teamMemberMongoCollection,
+        legacyIndexes: [
+          { key: { teamId: 1 }, options: { background: true } },
+          { key: { userId: 1, teamId: 1 }, options: { unique: true, background: true } },
+          {
+            key: { teamId: 1, status: 1, nameSortKey: 1, _id: 1 },
+            options: { name: 'fg_team_member_status_sort', background: true }
+          }
+        ]
+      });
+
+      const syncReport = await syncMongoCollectionIndexes({
+        client: harness.client,
+        collections: coreMongoCollections,
+        datasource: 'main'
+      });
+      expect(syncReport.errors.filter((e) => e.collection === TeamMemberCollectionName)).toEqual(
+        []
+      );
+      expect(
+        syncReport.optionDriftWarnings.filter((w) => w.collection === TeamMemberCollectionName)
+      ).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
+
+  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
+    const teamId = createEntityId();
+    const userId = createEntityId();
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => injectRepo(TeamMemberRepoToken).findIdentityById({ id: createEntityId() }),
+        () => injectRepo(TeamMemberRepoToken).findByTeamAndId({ teamId, id: createEntityId() }),
+        () => injectRepo(TeamMemberRepoToken).listIdsByTeam({ teamId }),
+        () => injectRepo(TeamMemberRepoToken).listAdminMembershipsByTeam({ teamId }),
+        () =>
+          injectRepo(TeamMemberRepoToken).create({
+            data: { teamId, userId, status: TeamMemberStatusEnum.active }
+          }),
+        () =>
+          injectRepo(TeamMemberRepoToken).markPendingLeaveIfNotLeft({
+            id: createEntityId(),
+            teamId,
+            updateTime: new Date()
+          }),
+        () => injectRepo(TeamMemberRepoToken).deleteByTeam({ teamId })
+      ],
+      expectedMessagePattern: /OceanBase TeamMemberRepository is not yet implemented/
+    });
+
+    await runPhase1AHybridVerification({
+      collections: [teamMemberMongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        const currentRepo = injectRepo(TeamMemberRepoToken);
+        const created = await runInTransaction(
+          (tx) =>
+            currentRepo.create({
+              data: {
+                teamId,
+                userId,
+                name: 'Hybrid Member',
+                nameSortKey: '0:h:hybrid',
+                status: TeamMemberStatusEnum.active
+              },
+              tx
+            }),
+          { repos: [TeamMemberRepoToken] }
+        );
+        expect(created.teamId).toBe(teamId);
+
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findActiveTeamMemberIds({ teamId: 'invalid', tmbIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findByTeamAndId({ teamId: 'invalid', id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.findIdentityById({ id: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.listIdsByTeam({ teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.listAdminMembershipsByTeam({ teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.markPendingLeaveIfNotLeft({
+            id: 'invalid',
+            teamId: 'invalid',
+            updateTime: new Date(),
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) => currentRepo.createMany({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          currentRepo.deleteByTeam({ teamId: 'invalid', tx: obTx })
+        );
+      }
+    });
+  }, 60_000);
+
+  it('enforces explicit local readConcern on replica reads under majority connection while preserving tx readConcern', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamMemberMongoCollection],
+      connectOptions: {
+        readConcern: { level: 'majority' },
+        monitorCommands: true
+      }
+    });
+
+    try {
+      const replicaRepo = injectRepo(TeamMemberRepoToken);
+      const teamId = createEntityId();
+      const userId = createEntityId();
+      await replicaRepo.create({
+        data: {
+          teamId,
+          userId,
+          status: TeamMemberStatusEnum.active
+        }
+      });
+
+      const started: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+      const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+        started.push({ commandName: event.commandName, command: event.command });
+      };
+      const nativeClient = harness.client.connection.getClient();
+      nativeClient.on('commandStarted', listener);
+      const findMemberQueries = () =>
+        started.filter(
+          (entry) => entry.commandName === 'find' && entry.command.find === TeamMemberCollectionName
+        );
+
+      try {
+        started.length = 0;
+        expect(
+          await replicaRepo.findActiveIdByTeamAndUser({ teamId, userId, useReadReplica: true })
+        ).not.toBeNull();
+        const replicaCmds = findMemberQueries();
+        expect(replicaCmds).toHaveLength(1);
+        expect(replicaCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+        expect(replicaCmds[0]?.command.$readPreference).toEqual({
+          mode: 'secondaryPreferred'
+        });
+
+        started.length = 0;
+        expect(
+          await replicaRepo.findActiveIdByTeamAndUser({ teamId, userId, useReadReplica: false })
+        ).not.toBeNull();
+        const primaryCmds = findMemberQueries();
+        expect(primaryCmds).toHaveLength(1);
+        expect(primaryCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+
+        started.length = 0;
+        await runInTransaction(
+          async (tx) => {
+            expect(
+              await replicaRepo.findActiveIdByTeamAndUser({
+                teamId,
+                userId,
+                useReadReplica: true,
+                tx
+              })
+            ).not.toBeNull();
+          },
+          { repos: [TeamMemberRepoToken] }
+        );
+        const txCmds = findMemberQueries();
+        expect(txCmds).toHaveLength(1);
+        expect(txCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        for (const txCmd of txCmds) {
+          const rawReadPreference = txCmd.command.$readPreference;
+          const txReadPreferenceMode =
+            typeof rawReadPreference === 'object' &&
+            rawReadPreference !== null &&
+            'mode' in rawReadPreference
+              ? rawReadPreference.mode
+              : rawReadPreference;
+          expect(txReadPreferenceMode).not.toBe('secondaryPreferred');
+          expect([undefined, 'primary', 'primaryPreferred']).toContain(txReadPreferenceMode);
+        }
+      } finally {
+        nativeClient.off('commandStarted', listener);
+      }
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
+
+  it('does not drop remaining active members when pinned member changes status before bucket counting', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamMemberMongoCollection]
+    });
+    try {
+      const concurrentRepo = injectRepo(TeamMemberRepoToken);
+      const model = harness.getModel(teamMemberMongoCollection);
+      const teamId = createEntityId();
+
+      const zoe = await concurrentRepo.create({
+        data: {
+          teamId,
+          userId: createEntityId(),
+          name: 'Zoe',
+          nameSortKey: '0:z:zoe',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      const alice = await concurrentRepo.create({
+        data: {
+          teamId,
+          userId: createEntityId(),
+          name: 'Alice',
+          nameSortKey: '0:a:alice',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      await concurrentRepo.create({
+        data: {
+          teamId,
+          userId: createEntityId(),
+          name: 'Bob',
+          nameSortKey: '0:b:bob',
+          status: TeamMemberStatusEnum.leave
+        }
+      });
+
+      const origCountDocuments = model.collection.countDocuments.bind(model.collection);
+      let mutated = false;
+      vi.spyOn(model.collection, 'countDocuments').mockImplementation(
+        async (...args: Parameters<typeof origCountDocuments>) => {
+          if (!mutated) {
+            mutated = true;
+            await model.updateOne(
+              { _id: new Types.ObjectId(zoe._id) },
+              { $set: { status: TeamMemberStatusEnum.leave } }
+            );
+          }
+          return origCountDocuments(...args);
+        }
+      );
+
+      const res = await concurrentRepo.findPage({
+        teamId,
+        offset: 0,
+        pageSize: 3,
+        pinnedTmbId: zoe._id
+      });
+      expect(res.total).toBe(3);
+      expect(res.members.map((m) => m.name)).toEqual(['Zoe', 'Alice', 'Bob']);
+      expect(res.members.some((m) => m._id === alice._id)).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
+});

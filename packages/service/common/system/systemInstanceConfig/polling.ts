@@ -23,14 +23,11 @@ export const readSystemConfigScopeVersions = async (): Promise<ScopeVersions> =>
 export const startSystemConfigPolling = ({
   key,
   refresh,
-  isReady,
-  readAuxiliaryVersions
+  isReady
 }: {
   key: 'app' | 'pro';
   refresh: (context: { changedScopes: string[]; initialLoad: boolean }) => Promise<void>;
   isReady?: () => Promise<boolean>;
-  /** 可选的外部状态参与变更检测；读取失败不阻止配置刷新，下轮继续重试。 */
-  readAuxiliaryVersions?: () => Promise<ScopeVersions>;
 }): (() => Promise<void>) => {
   const store = global as typeof global & { systemConfigPollers?: Map<string, ConfigPoller> };
   const pollers = (store.systemConfigPollers ??= new Map());
@@ -60,17 +57,6 @@ export const startSystemConfigPolling = ({
         const ready = !isReady || (await isReady());
         if (!stopped && ready) {
           const versions = await readSystemConfigScopeVersions();
-          if (readAuxiliaryVersions) {
-            try {
-              Object.assign(versions, await readAuxiliaryVersions());
-            } catch (error) {
-              // 保留上次辅助状态，避免短暂故障被误认成状态删除，也不阻挡 scope 变更。
-              for (const [scope, version] of Object.entries(appliedVersions ?? {})) {
-                if (scope.startsWith('migration:')) versions[scope] = version;
-              }
-              logger.warn('Failed to read auxiliary config polling metadata', { key, error });
-            }
-          }
           const scopes = new Set([...Object.keys(appliedVersions ?? {}), ...Object.keys(versions)]);
           const changedScopes = [...scopes].filter(
             (scope) => versions[scope] !== appliedVersions?.[scope]

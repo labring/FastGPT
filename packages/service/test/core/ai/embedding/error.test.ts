@@ -6,14 +6,18 @@ import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
 import {
-  classifyEmbeddingError,
   createEmptyInputEmbeddingError,
   createInvalidResponseEmbeddingError,
   EmbeddingRequestError,
-  getEmbeddingRetryDirective,
   isEmbeddingRequestError,
   normalizeEmbeddingError
 } from '@fastgpt/service/core/ai/embedding/error';
+import {
+  classifyModelUpstreamError,
+  getModelRetryDirective,
+  isFixedUpstreamModelError,
+  isModelRequestError
+} from '@fastgpt/service/core/ai/error';
 
 vi.unmock('@fastgpt/service/common/response');
 const { processError } = await import('@fastgpt/service/common/response');
@@ -40,7 +44,7 @@ const makeApiError = ({
     }
   });
 
-describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
+describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
   describe('real production error signatures', () => {
     it('hides internal aiproxy postgres details behind serviceUnavailable (retryable)', () => {
       const raw = makeApiError({
@@ -50,7 +54,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
           'failed to get group: failed to connect to `user=postgres database=aiproxy`: dial tcp 10.96.188.19:5432 (aiproxy-new-postgresql.ns-bjwgfnik.svc): connect: operation not permitted'
       });
 
-      const classified = classifyEmbeddingError(raw);
+      const classified = classifyModelUpstreamError(raw);
       expect(classified).toMatchObject({
         category: 'upstreamUnavailable',
         retryable: true,
@@ -79,7 +83,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         message: 'FATAL: password authentication failed for user "postgres"'
       });
 
-      expect(classifyEmbeddingError(raw)).toMatchObject({
+      expect(classifyModelUpstreamError(raw)).toMatchObject({
         category: 'upstreamUnavailable',
         retryable: true,
         errorCode: ModelErrEnum.serviceUnavailable
@@ -95,7 +99,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       });
 
       const normalized = normalizeEmbeddingError(raw);
-      expect(classifyEmbeddingError(raw)).toMatchObject({
+      expect(classifyModelUpstreamError(raw)).toMatchObject({
         category: 'rateLimited',
         retryable: true,
         errorCode: ModelErrEnum.rateLimited
@@ -112,7 +116,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         message: 'upstream temporary failure'
       });
 
-      const classified = classifyEmbeddingError(raw);
+      const classified = classifyModelUpstreamError(raw);
       expect(classified).toMatchObject({
         category: 'upstreamUnavailable',
         retryable: true,
@@ -132,7 +136,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         message: 'dimensions must be <= 1024'
       });
 
-      expect(classifyEmbeddingError(raw)).toMatchObject({
+      expect(classifyModelUpstreamError(raw)).toMatchObject({
         category: 'invalidRequest',
         retryable: false,
         errorCode: ModelErrEnum.invalidRequest
@@ -155,7 +159,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
           message: `Unsupported value: '${echoedValue}' for 'encoding_format'.`
         });
 
-        const classified = classifyEmbeddingError(raw);
+        const classified = classifyModelUpstreamError(raw);
         expect(classified).toMatchObject({
           category: 'invalidRequest',
           retryable: false,
@@ -170,35 +174,36 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
 
     it('parses x-should-retry, retry-after-ms, and Retry-After seconds/date', () => {
       expect(
-        getEmbeddingRetryDirective({ headers: new Headers({ 'x-should-retry': 'false' }) })
+        getModelRetryDirective({ headers: new Headers({ 'x-should-retry': 'false' }) })
       ).toEqual({ allowsRequestRetry: false });
 
       expect(
-        getEmbeddingRetryDirective({
+        getModelRetryDirective({
           headers: new Headers({ 'x-should-retry': 'false', 'retry-after': '180' })
         })
       ).toEqual({ allowsRequestRetry: false, retryAfterMs: 180_000 });
 
       expect(
-        getEmbeddingRetryDirective({ headers: new Headers({ 'retry-after-ms': '1500' }) })
+        getModelRetryDirective({ headers: new Headers({ 'retry-after-ms': '1500' }) })
       ).toEqual({ allowsRequestRetry: true, retryAfterMs: 1500 });
 
-      expect(getEmbeddingRetryDirective({ headers: new Headers({ 'retry-after': '2' }) })).toEqual({
+      expect(getModelRetryDirective({ headers: new Headers({ 'retry-after': '2' }) })).toEqual({
         allowsRequestRetry: true,
         retryAfterMs: 2000
       });
 
       const futureDate = new Date(Date.now() + 2500).toUTCString();
-      const dateDirective = getEmbeddingRetryDirective({
+      const dateDirective = getModelRetryDirective({
         headers: { 'Retry-After': futureDate }
       });
       expect(dateDirective.allowsRequestRetry).toBe(true);
       expect(dateDirective.retryAfterMs).toBeGreaterThanOrEqual(0);
       expect(dateDirective.retryAfterMs).toBeLessThanOrEqual(4000);
 
-      expect(getEmbeddingRetryDirective({ headers: new Headers({ 'retry-after': '60' }) })).toEqual(
-        { allowsRequestRetry: true, retryAfterMs: 60_000 }
-      );
+      expect(getModelRetryDirective({ headers: new Headers({ 'retry-after': '60' }) })).toEqual({
+        allowsRequestRetry: true,
+        retryAfterMs: 60_000
+      });
     });
 
     it('classifies HTTP 400 transient image download 500 failure as retryable and hides signed file URL', () => {
@@ -210,7 +215,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
           "Failed to download images: 500, message='Internal Server Error', url='https://cloud.fastgpt.cn/api/system/file/d/404/secret-token'"
       });
 
-      const classified = classifyEmbeddingError(raw);
+      const classified = classifyModelUpstreamError(raw);
       expect(classified).toMatchObject({
         category: 'imageDownloadFailed',
         retryable: true,
@@ -231,7 +236,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       (message) => {
         const raw = makeApiError({ status: 400, code: 'BadRequest', message });
 
-        const classified = classifyEmbeddingError(raw);
+        const classified = classifyModelUpstreamError(raw);
         expect(classified).toMatchObject({
           category: 'imageDownloadFailed',
           retryable: false,
@@ -251,7 +256,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       controller.abort();
 
       for (const err of [sdkAbort, plainAbort]) {
-        expect(classifyEmbeddingError(err)).toMatchObject({
+        expect(classifyModelUpstreamError(err)).toMatchObject({
           category: 'aborted',
           retryable: false
         });
@@ -259,7 +264,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       }
 
       const canceled = new Error('any');
-      expect(classifyEmbeddingError(canceled, { signal: controller.signal })).toMatchObject({
+      expect(classifyModelUpstreamError(canceled, { signal: controller.signal })).toMatchObject({
         category: 'aborted',
         retryable: false
       });
@@ -383,7 +388,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
     ])(
       'classifies $name as non-retryable and maps to explicit i18n prompt',
       ({ error, category, errorCode, httpStatus }) => {
-        const classified = classifyEmbeddingError(error);
+        const classified = classifyModelUpstreamError(error);
         expect(classified).toMatchObject({
           category,
           retryable: false,
@@ -405,7 +410,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
 
     it('preserves model config UserError identity while marking non-retryable', () => {
       const configErr = new UserError(ModelErrEnum.unExist);
-      expect(classifyEmbeddingError(configErr)).toMatchObject({
+      expect(classifyModelUpstreamError(configErr)).toMatchObject({
         category: 'modelConfig',
         retryable: false,
         errorCode: ModelErrEnum.unExist
@@ -415,7 +420,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
 
     it('creates non-retryable empty input error with localized key', () => {
       const err = createEmptyInputEmbeddingError();
-      expect(classifyEmbeddingError(err)).toMatchObject({
+      expect(classifyModelUpstreamError(err)).toMatchObject({
         category: 'emptyInput',
         retryable: false,
         errorCode: ModelErrEnum.embeddingEmptyInput
@@ -494,7 +499,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         errorCode: ModelErrEnum.invalidResponse
       }
     ])('classifies $name as retryable with clean message', ({ error, category, errorCode }) => {
-      const classified = classifyEmbeddingError(error);
+      const classified = classifyModelUpstreamError(error);
       expect(classified).toMatchObject({
         category,
         retryable: true,
@@ -510,7 +515,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       const cyclic: Error & { cause?: unknown } = new Error('unexpected local error');
       cyclic.cause = cyclic;
 
-      expect(classifyEmbeddingError(cyclic)).toMatchObject({
+      expect(classifyModelUpstreamError(cyclic)).toMatchObject({
         category: 'unknown',
         retryable: true
       });
@@ -557,7 +562,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       'normalizes PascalCase provider error code $code properly',
       ({ code, message, category, retryable, errorCode }) => {
         const raw = makeApiError({ status: 400, code, message });
-        expect(classifyEmbeddingError(raw)).toMatchObject({
+        expect(classifyModelUpstreamError(raw)).toMatchObject({
           category,
           retryable,
           errorCode
@@ -573,7 +578,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
           message: 'You exceeded your current quota, please check your plan and billing details.'
         });
 
-        expect(classifyEmbeddingError(raw)).toMatchObject({
+        expect(classifyModelUpstreamError(raw)).toMatchObject({
           category: 'quotaExceeded',
           retryable: false,
           errorCode: ModelErrEnum.upstreamQuotaExceeded
@@ -597,7 +602,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
           message: `Unsupported value: '${echoedValue}' for 'encoding_format'.`
         };
 
-        expect(classifyEmbeddingError(raw)).toMatchObject({
+        expect(classifyModelUpstreamError(raw)).toMatchObject({
           category: 'invalidRequest',
           retryable: false,
           errorCode: ModelErrEnum.invalidRequest
@@ -612,7 +617,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         message: 'Upstream did not respond in time.'
       });
 
-      expect(classifyEmbeddingError(raw)).toMatchObject({
+      expect(classifyModelUpstreamError(raw)).toMatchObject({
         category: 'timeout',
         retryable: true,
         errorCode: ModelErrEnum.requestTimeout
@@ -625,7 +630,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         message: 'Request timed out.'
       };
 
-      expect(classifyEmbeddingError(raw)).toMatchObject({
+      expect(classifyModelUpstreamError(raw)).toMatchObject({
         category: 'timeout',
         retryable: true,
         errorCode: ModelErrEnum.requestTimeout
@@ -671,7 +676,7 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
       'hides raw HTML/empty upstream payload on $name',
       ({ status, message, category, retryable, errorCode }) => {
         const raw = makeApiError({ status, message });
-        expect(classifyEmbeddingError(raw)).toMatchObject({
+        expect(classifyModelUpstreamError(raw)).toMatchObject({
           category,
           retryable,
           errorCode
@@ -680,5 +685,179 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);
       }
     );
+
+    it.each([
+      {
+        name: 'image_url_unsafe content moderation',
+        status: 400,
+        code: 'image_url_unsafe',
+        type: 'unsafe_request',
+        message: 'the content of image_url.url field is unsafe',
+        category: 'contentModeration',
+        retryable: false,
+        errorCode: ModelErrEnum.contentBlocked
+      },
+      {
+        name: 'DashScope DataInspectionFailed',
+        status: 400,
+        code: 'data_inspection_failed',
+        type: 'data_inspection_failed',
+        message:
+          '<400> InternalError.Algo.DataInspectionFailed: Input text data may contain inappropriate content.',
+        category: 'contentModeration',
+        retryable: false,
+        errorCode: ModelErrEnum.contentBlocked
+      },
+      {
+        name: 'multimodal download failure',
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        message: '<400> InternalError.Algo.InvalidParameter: Failed to download multimodal content',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'fetch object failed',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'fetch object failed',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'tongyi-embedding-vision-plus Failed to process image',
+        status: 400,
+        code: 'BadRequest',
+        type: 'upstream_error',
+        message: 'get feature error: Failed to process image',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'invalid base64 url',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'invalid base64 url',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'DashScope image length and width restriction',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message:
+          '<400> InternalError.Algo.InvalidParameter: The image length and width do not meet the model restrictions. [height:1 or width:1 must be larger than 10]',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'Chinese image dimension limit exceeded',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '图片尺寸超过最大限制',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'Chinese text length limit exceeded',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '文本长度超过最大限制',
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong
+      },
+      {
+        name: 'VLM invalid_argument inner error',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'inner error',
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest
+      }
+    ])(
+      'classifies production upstream error ($name) into ModelErrEnum',
+      ({ status, code, type, message, category, retryable, errorCode }) => {
+        const raw = makeApiError({ status, code, type, message });
+        expect(classifyModelUpstreamError(raw)).toMatchObject({
+          category,
+          retryable,
+          errorCode
+        });
+
+        const normalized = normalizeEmbeddingError(raw);
+        expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);
+        expect(processError({ error: normalized }).statusText).toBe(errorCode);
+      }
+    );
+
+    it('rejects retryable transient imageDownloadFailed and invalidRequest in isFixedUpstreamModelError and validates structural guards strictly', () => {
+      const transientDownload = classifyModelUpstreamError(
+        makeApiError({
+          status: 400,
+          code: 'BadRequest',
+          type: 'upstream_error',
+          message: "Failed to download images: 500, message='Internal Server Error'"
+        })
+      );
+      expect(transientDownload.retryable).toBe(true);
+      expect(isFixedUpstreamModelError(transientDownload)).toBe(false);
+
+      const invalidArgument = classifyModelUpstreamError(
+        makeApiError({
+          status: 400,
+          code: 'invalid_argument',
+          type: 'invalid_request_error',
+          message: 'inner error'
+        })
+      );
+      expect(invalidArgument.category).toBe('invalidRequest');
+      expect(isFixedUpstreamModelError(invalidArgument)).toBe(false);
+
+      expect(
+        isModelRequestError({
+          name: 'ModelRequestError',
+          message: ModelErrEnum.contentBlocked,
+          category: 'contentModeration',
+          retryable: false,
+          errorCode: ModelErrEnum.contentBlocked,
+          upstreamStatus: 400
+        })
+      ).toBe(true);
+
+      // 字段类型或枚举不合法时不得通过跨 bundle 结构守卫
+      expect(
+        isModelRequestError({
+          name: 'ModelRequestError',
+          message: ModelErrEnum.contentBlocked,
+          category: 'not-a-valid-category',
+          retryable: false
+        })
+      ).toBe(false);
+      expect(
+        isModelRequestError({
+          name: 'ModelRequestError',
+          message: ModelErrEnum.contentBlocked,
+          category: 'contentModeration',
+          retryable: false,
+          errorCode: 'fake_code',
+          upstreamStatus: '400'
+        })
+      ).toBe(false);
+    });
   });
 });

@@ -4,7 +4,6 @@ import {
   type AppChatConfigType,
   type AppResource
 } from '@fastgpt/global/core/app/type';
-import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -56,10 +55,13 @@ import {
   resolveStoredAppResources
 } from './utils';
 
-type AppDraftResourceSource = Pick<
-  AppVersionSchemaType,
-  'appId' | 'nodes' | 'chatConfig' | 'resources'
-> & { resourceRefs?: unknown };
+type AppDraftResourceSource = {
+  appId: string;
+  nodes: readonly unknown[];
+  chatConfig?: unknown;
+  resources?: unknown;
+  resourceRefs?: unknown;
+};
 
 const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -441,7 +443,7 @@ const collectSelectedToolResourceCandidates = ({
   nodes = [],
   teamId
 }: {
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
+  nodes?: readonly unknown[];
   teamId?: string;
 }): UnresolvedToolResourceCandidate[] => {
   const candidates: UnresolvedToolResourceCandidate[] = [];
@@ -559,7 +561,7 @@ const inspectSelectedToolResources = async ({
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false
 }: {
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
+  nodes?: readonly unknown[];
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
@@ -655,7 +657,7 @@ export const extractSelectedToolResources = async ({
   modelHandle,
   onToolDetailError = 'ignore'
 }: {
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
+  nodes?: readonly unknown[];
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
@@ -747,7 +749,7 @@ const resolvePreservedUnresolvedToolResources = async ({
   modelHandle
 }: {
   unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
-  draftNodes: Array<StoreNodeItemType | RuntimeNodeItemType>;
+  draftNodes: readonly unknown[];
   baseline: AppResourcesType;
   teamId?: string;
   modelHandle?: ModelHandle;

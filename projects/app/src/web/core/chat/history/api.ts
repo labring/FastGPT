@@ -1,6 +1,10 @@
 import { CHAT_GENERATION_STATUS_BATCH_SIZE } from '@fastgpt/global/core/chat/constants';
 import { POST, PUT, DELETE } from '@/web/common/api/request';
-import { toChatAuthQueryInput } from '@/web/core/chat/utils';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  normalizeOptionalChatGenerateStatusField,
+  toChatAuthQueryInput
+} from '@/web/core/chat/utils';
 import type {
   ChatBatchDeleteBodyType,
   DelChatHistoryType,
@@ -13,8 +17,16 @@ import type {
   UpdateHistoryBodyType
 } from '@fastgpt/global/openapi/core/chat/history/api';
 
-export const getChatHistories = (data: GetHistoriesBodyType) =>
-  POST<GetHistoriesResponseType>({ url: '/core/chat/history/getHistories', data });
+/** 获取会话历史分页，并在读边界归一化跨版本数字生成态（未知数值降级为 done 避免轮询死锁）。 */
+export const getChatHistories = async (
+  data: GetHistoriesBodyType
+): Promise<GetHistoriesResponseType> => {
+  const response = await POST<GetHistoriesResponseType>({
+    url: '/core/chat/history/getHistories',
+    data
+  });
+  return normalizeListResponse(response, normalizeOptionalChatGenerateStatusField);
+};
 
 /**
  * 批量刷新会话 lease 状态。滚动加载的列表可能超过接口上限，去重后分批请求并合并结果。
@@ -33,7 +45,7 @@ export const getChatHistoryStatus = async (
         chatIds: chatIds.slice(offset, offset + CHAT_GENERATION_STATUS_BATCH_SIZE)
       }
     });
-    list.push(...result.list);
+    list.push(...normalizeListResponse(result, normalizeOptionalChatGenerateStatusField).list);
   }
   return { list };
 };

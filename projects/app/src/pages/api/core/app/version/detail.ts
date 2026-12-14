@@ -8,9 +8,10 @@ import {
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
 import { normalizeAppVersionWorkflow } from '@fastgpt/service/core/app/version/controller';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import type { NextApiRequest } from 'next';
 
@@ -26,7 +27,10 @@ async function handler(req: NextApiRequest): Promise<GetAppVersionDetailResponse
     appId,
     per: WritePermissionVal
   });
-  const result = await MongoAppVersion.findOne({ _id: versionId, appId }).lean();
+  const result = await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+    id: versionId,
+    appId
+  });
 
   if (!result) {
     return Promise.reject('version not found');

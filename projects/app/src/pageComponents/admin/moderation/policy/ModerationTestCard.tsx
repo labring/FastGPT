@@ -5,9 +5,12 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { postAdminCheckModeration } from '@/web/core/plugin/admin/moderation/api';
-import type { RawModerationCheckResponseType } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
+import {
+  postAdminCheckModeration,
+  type AdminModerationCheckResultType
+} from '@/web/core/plugin/admin/moderation/api';
 import type { AdminModerationPluginItemType } from '@fastgpt/global/core/plugin/moderation/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatModerationLabel } from '@fastgpt/global/core/plugin/moderation/constants';
 import {
   extractContentSnippet,
@@ -23,7 +26,7 @@ const ModerationTestCard: React.FC<ModerationTestCardProps> = ({ activePlugin })
   const { toast } = useToast();
   const [content, setContent] = useState('');
   const [testedContent, setTestedContent] = useState('');
-  const [testResult, setTestResult] = useState<RawModerationCheckResponseType | null>(null);
+  const [testResult, setTestResult] = useState<AdminModerationCheckResultType | null>(null);
   const [isDetailCardClosed, setIsDetailCardClosed] = useState(false);
 
   const { runAsync: handleRunTest, loading: runningTest } = useRequest(
@@ -108,7 +111,9 @@ const ModerationTestCard: React.FC<ModerationTestCardProps> = ({ activePlugin })
     };
   }, [testResult, testedContent, t]);
 
-  const renderVerdictTag = (verdict?: string) => {
+  const renderVerdictTag = (verdict?: AdminModerationCheckResultType['verdict']) => {
+    if (!verdict) return null;
+
     const tagConfig = (() => {
       switch (verdict) {
         case 'pass':
@@ -135,12 +140,15 @@ const ModerationTestCard: React.FC<ModerationTestCardProps> = ({ activePlugin })
             color: 'myGray.700',
             label: t('admin:moderation.verdict_error')
           };
+        case UNKNOWN_ENUM_VALUE:
         default:
-          return null;
+          return {
+            bg: 'myGray.100',
+            color: 'myGray.700',
+            label: t('common:UnKnow')
+          };
       }
     })();
-
-    if (!tagConfig) return null;
 
     return (
       <Flex

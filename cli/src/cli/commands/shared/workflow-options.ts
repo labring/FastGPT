@@ -1,5 +1,11 @@
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { CliArgumentError } from '../../../shared/errors';
 import type { CommandOptionMeta, WorkflowValueInput } from '../../../shared/types';
+
+const WorkflowIOValueTypeSchema = strictEnum(WorkflowIOValueTypeEnum, {
+  reason: 'CLI 写操作 --value-type 参数严格校验并收窄枚举类型'
+});
 
 export const WORKFLOW_DIR_OPTION: CommandOptionMeta = {
   name: 'dir',
@@ -129,4 +135,32 @@ export function extractValueInput(options: Record<string, unknown>): WorkflowVal
 export function countActiveValueOptions(options: Record<string, unknown>): number {
   return ['value', 'valueJson', 'valueFile', 'valueEnv'].filter((key) => options[key] !== undefined)
     .length;
+}
+
+function parseWorkflowValueTypeValue(raw: string): WorkflowIOValueTypeEnum {
+  const parsed = WorkflowIOValueTypeSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CliArgumentError(`Invalid --value-type "${raw}".`);
+  }
+  return parsed.data;
+}
+
+/** 严格解析必填 `--value-type` 选项并收窄为 `WorkflowIOValueTypeEnum`。 */
+export function requireWorkflowValueTypeOption(
+  options: Record<string, unknown>
+): WorkflowIOValueTypeEnum {
+  const raw = requireNonEmptyOption({
+    options,
+    key: 'valueType',
+    flagName: '--value-type'
+  });
+  return parseWorkflowValueTypeValue(raw);
+}
+
+/** 严格解析可选 `--value-type` 选项，未提供时返回 `undefined`。 */
+export function optionalWorkflowValueTypeOption(
+  options: Record<string, unknown>
+): WorkflowIOValueTypeEnum | undefined {
+  const raw = optionalNonEmptyOption(options, 'valueType');
+  return raw !== undefined ? parseWorkflowValueTypeValue(raw) : undefined;
 }

@@ -78,7 +78,17 @@ describe('Admin team schemas', () => {
     expect(parsedBody).toEqual({ teamId: '68ad85a7463006c963799a05' });
 
     const parsedSwitchRes = AdminSwitchTeamResponseSchema.parse({
-      token: '68ad85a7463006c963799a05:token123',
+      token: 'at.68ad85a7463006c963799a05:device.2.2.' + 'a'.repeat(43),
+      session: {
+        sessionId: '68ad85a7463006c963799a05:device',
+        serverTime: 1762752000000,
+        createdAt: 1762752000000,
+        accessExpiresAt: 1762752900000,
+        refreshExpiresAt: 1763356800000,
+        absoluteExpiresAt: 1765344000000,
+        generation: 2,
+        contextVersion: 2
+      },
       teamId: '68ad85a7463006c963799a06',
       tmbId: '68ad85a7463006c963799a07'
     });

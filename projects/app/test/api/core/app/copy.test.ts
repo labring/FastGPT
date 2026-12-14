@@ -30,12 +30,20 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppDraftVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import {
+  countAppVersionDocs,
+  createAppVersionDoc,
+  findOneAppVersionDoc,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
@@ -49,7 +57,7 @@ import { describe, expect, it, vi } from 'vitest';
 describe('Copy', () => {
   it('should return success', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -100,30 +108,35 @@ describe('Copy', () => {
       targetHandle: 'target'
     };
     await MongoApp.updateOne({ _id: appId }, { type: AppTypeEnum.workflow });
-    const [readableDataset, privateDataset] = await MongoDataset.create([
-      {
-        name: 'readable-dataset',
-        teamId: users.members[0].teamId,
-        tmbId: users.members[0].tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      },
-      {
-        name: 'private-dataset',
-        teamId: users.members[0].teamId,
-        tmbId: users.members[0].tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      }
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const [readableDataset, privateDataset] = await Promise.all([
+      datasetRepo.create({
+        data: {
+          name: 'readable-dataset',
+          teamId: String(users.members[0].teamId),
+          tmbId: String(users.members[0].tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          name: 'private-dataset',
+          teamId: String(users.members[0].teamId),
+          tmbId: String(users.members[0].tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      })
     ]);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.members[0].teamId,
       resourceId: String(readableDataset._id),
       tmbId: users.members[1].tmbId,
       permission: ReadPermissionVal
     });
-    await MongoAppVersion.updateOne(
+    await updateOneAppVersionDoc(
       { appId, isPublish: true },
       {
         $set: {
@@ -163,7 +176,7 @@ describe('Copy', () => {
         }
       }
     );
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId,
       tmbId: users.members[0].tmbId,
       nodes: [
@@ -174,6 +187,7 @@ describe('Copy', () => {
           inputs: [
             {
               key: NodeInputKeyEnum.aiModel,
+              label: 'AI Model',
               value: 'autosave-copy-model',
               selectedType: FlowNodeInputTypeEnum.selectLLMModel,
               renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
@@ -229,7 +243,7 @@ describe('Copy', () => {
         session
       });
 
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -261,13 +275,15 @@ describe('Copy', () => {
         ?.getActiveModels()
         .find((model) => model.type === ModelTypeEnum.llm)?.modelId;
     expect(copiedVersion?.referenceSnapshots).toEqual(referenceSnapshots);
-    expect(copiedVersion?.nodes[0].nodeId).toBe('autosave-chat-node');
-    expect(copiedVersion?.nodes[0].inputs).toEqual([
-      expect.objectContaining({
-        key: NodeInputKeyEnum.aiModelId,
-        value: expectedFallbackModelId
-      })
-    ]);
+    expect(copiedVersion?.nodes[0]).toMatchObject({
+      nodeId: 'autosave-chat-node',
+      inputs: [
+        expect.objectContaining({
+          key: NodeInputKeyEnum.aiModelId,
+          value: expectedFallbackModelId
+        })
+      ]
+    });
     expect(copiedVersion?.resources).toEqual([{ type: 'model', id: expectedFallbackModelId }]);
   });
 
@@ -279,7 +295,7 @@ describe('Copy', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const origin = await MongoAppVersion.create({
+    const origin = await createAppVersionDoc({
       appId: app._id,
       tmbId: owner.tmbId,
       nodes: [
@@ -302,7 +318,7 @@ describe('Copy', () => {
       message: 'Circular workflow parent: loop'
     });
     expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
-    expect((await MongoAppVersion.findById(origin._id).lean())?.nodes[0].parentNodeId).toBe('loop');
+    expect((await findOneAppVersionDoc({ _id: origin._id }))?.nodes[0].parentNodeId).toBe('loop');
   });
 
   it.each([AppTypeEnum.simple, AppTypeEnum.chatAgent, AppTypeEnum.workflow])(
@@ -333,8 +349,8 @@ describe('Copy', () => {
       const countResources = () =>
         Promise.all([
           MongoApp.countDocuments({ teamId: owner.teamId }),
-          MongoAppVersion.countDocuments(),
-          MongoResourcePermission.countDocuments()
+          countAppVersionDocs(),
+          countResourcePermissionDocs()
         ]);
       const before = await countResources();
       const denied = await copy();
@@ -418,10 +434,10 @@ describe('Copy', () => {
       const copied = await copy();
       expect(copied.code).toBe(200);
       if (type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet) {
-        const copiedVersion = await MongoAppVersion.findOne({
+        const copiedVersion = await findOneAppVersionDoc({
           appId: copied.data?.appId,
           isPublish: true
-        }).lean();
+        });
         const toolSet =
           type === AppTypeEnum.mcpToolSet
             ? copiedVersion?.nodes[0].toolConfig?.mcpToolSet

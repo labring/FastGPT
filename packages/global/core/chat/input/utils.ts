@@ -1,9 +1,9 @@
 import { UserChatSelectSchema, type UserChatSelectType } from './type';
-import type { ChatItemValueItemType } from '../type';
+import type { ChatItemValueItemType, HistoricalUserChatItemValueItemType } from '../type';
 
 /** 读取结构化用户输入；旧数据或无效内容直接忽略，不恢复旧 Ask 协议。 */
 export const getUserChatSelect = (
-  values?: ChatItemValueItemType[]
+  values?: readonly (ChatItemValueItemType | HistoricalUserChatItemValueItemType)[]
 ): UserChatSelectType | undefined => {
   if (!Array.isArray(values)) return;
   for (const value of values) {

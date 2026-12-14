@@ -13,7 +13,17 @@ export type MongoTxOpts = { session?: ClientSession };
 export type MongoReadOpts = {
   session?: ClientSession;
   readPreference?: 'primary' | 'secondaryPreferred';
+  readConcern?: { level: 'local' };
 };
+
+/** 仅在显式启用副本读且非会话路径时附带 `readConcern: { level: 'local' }`，保留其它仓储与事务内读关注级别。 */
+export const withLocalReplicaReadOpts = (
+  readOpts: MongoReadOpts,
+  useReadReplica?: boolean
+): MongoReadOpts =>
+  useReadReplica === true && readOpts.session === undefined
+    ? { ...readOpts, readConcern: { level: 'local' } }
+    : readOpts;
 
 export type MongoSessionStarter = {
   startSession: () => Promise<ClientSession>;

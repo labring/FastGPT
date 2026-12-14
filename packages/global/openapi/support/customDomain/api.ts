@@ -1,5 +1,5 @@
 import z from 'zod';
-import { CustomDomainType, ProviderEnum } from '../../../support/customDomain/type';
+import { CustomDomainReadSchema, ProviderEnum } from '../../../support/customDomain/type';
 
 // Create custom domain
 export const CreateCustomDomainBodySchema = z.object({
@@ -19,7 +19,7 @@ export type CreateCustomDomainResponseType = z.infer<typeof CreateCustomDomainRe
 
 // List custom domains
 export const CustomDomainListResponseSchema = z.array(
-  CustomDomainType.extend({
+  CustomDomainReadSchema.extend({
     _id: z
       .string()
       .optional()

@@ -15,21 +15,27 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authMcp } from '@fastgpt/service/support/permission/mcp/auth';
 import { authOutLinkCrud } from '@fastgpt/service/support/permission/publish/authLink';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 import * as sessionService from '@fastgpt/service/support/user/session';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Call } from '@test/utils/request';
+
+vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/session')>()),
+  rekeyUserSession: vi.fn()
+}));
 
 describe('PUT /api/admin/team/switch', () => {
   let rootUser: any;
@@ -40,18 +46,20 @@ describe('PUT /api/admin/team/switch', () => {
   let tenantOwnerTmb: any;
 
   beforeEach(async () => {
-    [rootUser, tenantUser] = await MongoUser.create([
-      {
-        username: 'root',
-        password: 'rootpassword',
-        status: UserStatusEnum.active
-      },
-      {
-        username: 'tenant_user',
-        password: 'userpassword',
-        status: UserStatusEnum.active
-      }
-    ]);
+    [rootUser, tenantUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        {
+          username: 'root',
+          password: 'rootpassword',
+          status: UserStatusEnum.active
+        },
+        {
+          username: 'tenant_user',
+          password: 'userpassword',
+          status: UserStatusEnum.active
+        }
+      ]
+    });
 
     [rootOwnTeam, tenantTeam] = await MongoTeam.create([
       {
@@ -64,30 +72,49 @@ describe('PUT /api/admin/team/switch', () => {
       }
     ]);
 
-    [rootOwnTmb, tenantOwnerTmb] = await MongoTeamMember.create([
-      {
-        teamId: rootOwnTeam._id,
-        userId: rootUser._id,
-        name: 'Owner',
-        role: TeamMemberRoleEnum.owner,
-        status: TeamMemberStatusEnum.active,
-        isSetMemberName: true
-      },
-      {
-        teamId: tenantTeam._id,
-        userId: tenantUser._id,
-        name: 'Tenant Owner',
-        role: TeamMemberRoleEnum.owner,
-        status: TeamMemberStatusEnum.active,
-        isSetMemberName: true
-      }
-    ]);
+    [rootOwnTmb, tenantOwnerTmb] = await injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(rootOwnTeam._id),
+          userId: String(rootUser._id),
+          name: 'Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Owner'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active,
+          isSetMemberName: true
+        },
+        {
+          teamId: String(tenantTeam._id),
+          userId: String(tenantUser._id),
+          name: 'Tenant Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Tenant Owner'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active,
+          isSetMemberName: true
+        }
+      ]
+    });
 
     vi.clearAllMocks();
+    const now = Date.now();
+    vi.mocked(sessionService.rekeyUserSession).mockResolvedValue({
+      token: `${String(rootUser._id)}:rekeyed`,
+      refreshToken: `rt.${String(rootUser._id)}:stable.2.2.${'r'.repeat(43)}`,
+      session: {
+        sessionId: `${String(rootUser._id)}:stable`,
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 2
+      }
+    });
   });
 
-  it('switches root into any tenant team, preserves isRoot session, cleans old session and logs audit', async () => {
-    const createSessionSpy = vi.spyOn(sessionService, 'createUserSession');
+  it('switches root into any tenant team, preserves stable session identity and logs audit', async () => {
+    const createSessionSpy = vi.spyOn(sessionService, 'rekeyUserSession');
     const delSessionSpy = vi.spyOn(sessionService, 'delUserSession');
     const oldSessionId = 'old-root-session-id';
 
@@ -112,21 +139,24 @@ describe('PUT /api/admin/team/switch', () => {
     expect(res.data.teamId).toBe(String(tenantTeam._id));
     expect(res.data.token).toContain(`${String(rootUser._id)}:`);
 
-    // 新会话携带目标团队且严格保留 isRoot=true，旧会话被同步清理
+    // 重签当前稳定会话；root 身份由已有会话保留，不另建或删除设备记录。
     expect(createSessionSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        userId: String(rootUser._id),
+        sessionId: oldSessionId,
         teamId: String(tenantTeam._id),
-        tmbId: res.data.tmbId,
-        isRoot: true
+        tmbId: res.data.tmbId
       })
     );
-    expect(delSessionSpy).toHaveBeenCalledWith(oldSessionId);
+    expect(delSessionSpy).not.toHaveBeenCalled();
 
-    const updatedRoot = await MongoUser.findById(rootUser._id).lean();
-    expect(String(updatedRoot?.lastLoginTmbId)).toBe(res.data.tmbId);
+    const updatedRoot = await injectRepo(UserRepoToken).findLoginById({ id: rootUser._id });
+    expect(updatedRoot?.lastLoginTmbId).toBe(res.data.tmbId);
 
-    const switchedRootTmb = await MongoTeamMember.findById(res.data.tmbId).lean();
+    const switchedRootTmb = await injectRepo(
+      TeamMemberRepoToken
+    ).findActiveOrPendingLeaveSessionById({
+      id: res.data.tmbId
+    });
     expect(switchedRootTmb?.lastSwitchTime).toBeInstanceOf(Date);
 
     expect(addAuditLog).toHaveBeenCalledWith(
@@ -166,21 +196,25 @@ describe('PUT /api/admin/team/switch', () => {
       type: AppTypeEnum.workflow,
       modules: []
     });
-    const privateDataset = await MongoDataset.create({
-      teamId: tenantTeam._id,
-      tmbId: tenantOwnerTmb._id,
-      name: 'Private Tenant Dataset',
-      type: DatasetTypeEnum.dataset,
-      vectorModel: 'text-embedding-3-small',
-      agentModel: 'gpt-4o-mini'
+    const privateDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(tenantTeam._id),
+        tmbId: String(tenantOwnerTmb._id),
+        name: 'Private Tenant Dataset',
+        type: DatasetTypeEnum.dataset,
+        vectorModel: 'text-embedding-3-small',
+        agentModel: 'gpt-4o-mini'
+      }
     });
-    const tenantOutLink = await MongoOutLink.create({
-      shareId: 'share-tenant-1',
-      teamId: tenantTeam._id,
-      tmbId: tenantOwnerTmb._id,
-      appId: privateApp._id,
-      name: 'Tenant Share Link',
-      type: PublishChannelEnum.share
+    const tenantOutLink = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: 'share-tenant-1',
+        teamId: String(tenantTeam._id),
+        tmbId: String(tenantOwnerTmb._id),
+        appId: String(privateApp._id),
+        name: 'Tenant Share Link',
+        type: PublishChannelEnum.share
+      }
     });
     const tenantMcp = await injectRepo(McpKeyRepoToken).create({
       data: {

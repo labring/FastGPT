@@ -2,10 +2,8 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
 import type { AiChatQuoteRoleType } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
-import type {
-  InteractiveNodeResponseType,
-  WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { InteractivePromptPayload } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type {
   AIChatItemValueItemType,
@@ -78,7 +76,6 @@ export type WorkflowDispatchProps = {
   histories: ChatItemMiniType[];
   query: UserChatItemValueItemType[]; // trigger query
   chatConfig?: AppChatConfigType;
-  lastInteractive?: WorkflowInteractiveResponseType; // last interactive response
   stream: boolean;
   retainDatasetCite?: boolean;
 
@@ -115,6 +112,14 @@ export type SystemVariablesType = {
 /** 当前节点 callback 可向 queue 贡献的运行摘要增量。 */
 export type NodeSummary = Partial<WorkflowRuntimeSummaryFields>;
 
+/** 节点触发交互暂停时的返回载体：叶子节点返回展示载荷，容器节点返回已落草稿的轻量中断列表。 */
+export type NodeInteractiveSuspendResult =
+  | InteractivePromptPayload
+  | {
+      type: 'suspended';
+      pendingInterrupts: PendingInterruptEntry[];
+    };
+
 /** 当前节点执行单元的摘要及其统一增量合并入口。 */
 export type NodeSummaryCollector = Omit<NodeSummary, 'llmInputTokens' | 'llmOutputTokens'> & {
   llmInputTokens: number;
@@ -143,7 +148,7 @@ export type DispatchNodeResultType<
   [DispatchNodeResponseKeyEnum.rewriteHistories]?: ChatItemMiniType[];
   [DispatchNodeResponseKeyEnum.runTimes]?: number;
   [DispatchNodeResponseKeyEnum.memories]?: Record<string, any>;
-  [DispatchNodeResponseKeyEnum.interactive]?: InteractiveNodeResponseType;
+  [DispatchNodeResponseKeyEnum.interactive]?: NodeInteractiveSuspendResult;
   [DispatchNodeResponseKeyEnum.customFeedbacks]?: string[];
 
   data?: T;

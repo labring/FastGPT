@@ -3,9 +3,12 @@ import {
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import type { DatasetImportTable } from '@fastgpt/service/core/dataset/read';
+import { findDatasetDataDocs } from '@test/utils/datasetDataFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { serviceEnv } from '@fastgpt/service/env';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
@@ -66,29 +69,36 @@ const buildBackupCsv = (rows: { q: string; a?: string; index?: string }[]) => {
 
 const createDataset = async () => {
   const user = await getRootUser();
-  const dataset = await MongoDataset.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    name: 'backup pre create',
-    agentModelId: getModelTestDefaults().llm!.modelId,
-    vectorModelId: embeddingModel.modelId
-  });
+  const dataset = DatasetSchema.parse(
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'backup pre create',
+        agentModelId: getModelTestDefaults().llm!.modelId,
+        vectorModelId: embeddingModel.modelId
+      }
+    })
+  );
   return { user, dataset };
 };
 
 const insertCollection = async ({
   trainingType,
   rawText,
+  importedTable,
   name
 }: {
   trainingType: DatasetCollectionDataProcessModeEnum;
-  rawText: string;
+  rawText?: string;
+  importedTable?: DatasetImportTable;
   name: string;
 }) => {
   const { dataset } = await createDataset();
   const result = await createCollectionAndInsertData({
     dataset,
     rawText,
+    importedTable,
     // 与生产一致：backup 与 template 都按备份格式切分。
     backupParse:
       trainingType === DatasetCollectionDataProcessModeEnum.backup ||
@@ -128,22 +138,34 @@ describe('backup / template pre-created data', () => {
   });
 
   /** 备份导入的内容在请求内已切好，应先落库再更新索引。 */
-  it('persists backup chunks before indexing', async () => {
+  it('persists structured backup chunks and metadata before indexing', async () => {
     const { collectionId } = await insertCollection({
       trainingType: DatasetCollectionDataProcessModeEnum.backup,
-      name: 'backup.csv',
-      rawText: buildBackupCsv([{ q: '备份问题一' }, { q: '备份问题二', a: '备份答案二' }])
+      name: 'backup.xlsx',
+      importedTable: {
+        chunks: [
+          { q: '备份问题一', a: '', indexes: [] },
+          { q: '备份问题二', a: '备份答案二', indexes: [], metadata: { rank: 1 } }
+        ],
+        rawTextLength: 42
+      }
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
+    expect(rows.find(({ q }) => q === '备份问题二')?.metadata).toEqual({ rank: 1 });
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+    ).toMatchObject({
+      rawTextLength: 42
+    });
     // 待索引数据尚无向量，索引数组应为空。
     expect(rows.every((row) => (row.indexes ?? []).length === 0)).toBe(true);
 
-    expect(await MongoDatasetCollection.findById(collectionId).lean()).toHaveProperty(
-      'training.usageId'
-    );
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+    ).toHaveProperty('training.usageId');
   });
 
   it('rejects unauthorized embedding before creating a collection', async () => {
@@ -164,7 +186,12 @@ describe('backup / template pre-created data', () => {
       })
     ).rejects.toThrow();
 
-    expect(await MongoDatasetCollection.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).countByDataset({
+        teamId: String(dataset.teamId),
+        datasetId: String(dataset._id)
+      })
+    ).toBe(0);
   });
 
   /** 模板导入与备份导入同源，行为应一致。 */
@@ -175,13 +202,13 @@ describe('backup / template pre-created data', () => {
       rawText: buildBackupCsv([{ q: '模板问题一' }, { q: '模板问题二' }])
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
 
-    expect(await MongoDatasetCollection.findById(collectionId).lean()).toHaveProperty(
-      'training.usageId'
-    );
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+    ).toHaveProperty('training.usageId');
   });
 
   /** 普通 rawText 分块同样统一先落库再更新索引。 */
@@ -192,13 +219,13 @@ describe('backup / template pre-created data', () => {
       rawText: '普通文本导入，同样走统一的先落库再更新索引路径。'
     });
 
-    const rows = await MongoDatasetData.find({ collectionId }).lean();
+    const rows = await findDatasetDataDocs({ collectionId });
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.indexStatus === DatasetDataIndexStageEnum.index)).toBe(true);
 
-    expect(await MongoDatasetCollection.findById(collectionId).lean()).toHaveProperty(
-      'training.usageId'
-    );
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+    ).toHaveProperty('training.usageId');
   });
 
   /** 备份携带的自定义索引必须活到索引完成，一条不少。 */
@@ -221,10 +248,10 @@ describe('backup / template pre-created data', () => {
       await initDatasetTrainingWorker();
       await vi.waitFor(
         async () => {
-          const rows = await MongoDatasetData.find({ collectionId }).lean();
+          const rows = await findDatasetDataDocs({ collectionId });
           expect(rows).toHaveLength(2);
           expect(rows.every(({ indexStatus }) => indexStatus === undefined)).toBe(true);
-          expect(rows.flatMap(({ indexes }) => indexes.map(({ text }) => text))).toEqual(
+          expect(rows.flatMap(({ indexes }) => (indexes ?? []).map(({ text }) => text))).toEqual(
             expect.arrayContaining(['补充索引甲', '补充索引乙'])
           );
         },

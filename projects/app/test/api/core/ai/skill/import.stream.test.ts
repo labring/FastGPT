@@ -5,7 +5,7 @@ import handler from '@/pages/api/core/ai/skill/import';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { findAgentSkillById, findOneAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { downloadSkillPackageStream } from '@fastgpt/service/core/ai/skill/package/storage';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { getSkillPackageMaxBytes } from '@fastgpt/service/core/ai/sandbox/config';
@@ -75,7 +75,7 @@ describe('skill/import stream', () => {
     });
 
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
-    const skill = await MongoAgentSkills.findById(res.data).lean();
+    const skill = await findAgentSkillById(res.data!);
     expect(skill?.name).toBe('demo-skill');
     expect(skill?.currentVersionId).toBeTruthy();
 
@@ -99,9 +99,7 @@ describe('skill/import stream', () => {
     });
 
     expect(res.error).toBe(SkillErrEnum.invalidArchiveFormat);
-    await expect(
-      MongoAgentSkills.findOne({ name: 'skill', teamId: user.teamId })
-    ).resolves.toBeNull();
+    await expect(findOneAgentSkillDoc({ name: 'skill', teamId: user.teamId })).resolves.toBeNull();
   });
 
   it('允许未传 content-length 时通过分块流上传 .zip', async () => {
@@ -123,7 +121,7 @@ describe('skill/import stream', () => {
     };
 
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
-    const skill = await MongoAgentSkills.findById(res.data).lean();
+    const skill = await findAgentSkillById(res.data!);
     expect(skill?.name).toBe('chunked-skill');
     expect(skill?.currentVersionId).toBeTruthy();
 
@@ -152,7 +150,7 @@ describe('skill/import stream', () => {
 
     expect(res.error).toBe(SkillErrEnum.archiveTooLarge);
     await expect(
-      MongoAgentSkills.findOne({ name: 'package', teamId: user.teamId })
+      findOneAgentSkillDoc({ name: 'package', teamId: user.teamId })
     ).resolves.toBeNull();
   });
 
@@ -178,7 +176,7 @@ describe('skill/import stream', () => {
     });
 
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
-    const skill = await MongoAgentSkills.findById(res.data).lean();
+    const skill = await findAgentSkillById(res.data!);
     expect(skill?.avatar).toBe(avatar);
     expect(refreshAvatar).toHaveBeenCalledTimes(1);
     expect(refreshAvatar.mock.calls[0]?.length).toBe(3);

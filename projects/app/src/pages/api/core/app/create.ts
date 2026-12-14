@@ -25,7 +25,10 @@ import {
 } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
@@ -35,9 +38,10 @@ import {
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { filterAuthorizedAppResources } from '@fastgpt/service/support/permission/app/resource';
@@ -51,7 +55,7 @@ import {
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 
@@ -94,11 +98,10 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
         per: TeamAppCreatePermissionVal
       });
 
-  const tmb = await MongoTeamMember.findById({ _id: tmbId }, 'userId')
-    .populate<{
-      user: { username: string };
-    }>('user', 'username')
-    .lean();
+  const tmb = await injectRepo(TeamMemberRepoToken).findUserIdById({ id: String(tmbId) });
+  const creatorUser = tmb
+    ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
+    : null;
 
   // 创建app
   const appId = await onCreateApp({
@@ -113,8 +116,8 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     referenceSnapshots,
     teamId,
     tmbId,
-    userAvatar: tmb?.avatar,
-    username: tmb?.user?.username,
+    userAvatar: undefined,
+    username: creatorUser?.username,
     templateId,
     inheritPermission,
     isRoot
@@ -209,8 +212,6 @@ export const onCreateApp = async ({
   teamId,
   tmbId,
   pluginData,
-  username,
-  userAvatar,
   templateId,
   inheritPermission,
   isRoot,
@@ -360,24 +361,20 @@ export const onCreateApp = async ({
         const appId = String(createdApp._id);
 
         if (preparedVersion) {
-          const [version] = await MongoAppVersion.create(
-            [
-              {
-                tmbId,
-                appId,
-                nodes: storageNodes ?? preparedVersion.workflow.nodes,
-                edges: preparedVersion.workflow.edges,
-                chatConfig: preparedVersion.workflow.chatConfig,
-                referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
-                versionName: name,
-                username,
-                avatar: userAvatar,
-                isPublish: true,
-                resources: preparedVersion.resources
-              }
-            ],
-            { session: txSession, ordered: true }
-          );
+          const version = await injectRepo(AppVersionRepoToken).create({
+            data: {
+              tmbId,
+              appId,
+              nodes: storageNodes ?? preparedVersion.workflow.nodes,
+              edges: preparedVersion.workflow.edges,
+              chatConfig: preparedVersion.workflow.chatConfig,
+              referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
+              versionName: name,
+              isPublish: true,
+              resources: preparedVersion.resources
+            },
+            tx: bridgeClientSessionToDbSession(txSession, 'main')
+          });
           await MongoApp.updateOne(
             { _id: appId },
             {
@@ -469,12 +466,10 @@ export const onUpdateAppWorkflow = async ({
     isRoot
   });
 
-  await MongoAppVersion.findOneAndUpdate(
-    { appId, isAutoSave: true },
-    {
+  await injectRepo(AppVersionRepoToken).upsertAutoSave({
+    data: {
       tmbId,
       appId,
-      isAutoSave: true,
       nodes: workflow.nodes,
       edges: workflow.edges,
       chatConfig: workflow.chatConfig,
@@ -482,8 +477,8 @@ export const onUpdateAppWorkflow = async ({
       time: new Date(),
       resources
     },
-    { session, upsert: true, new: true }
-  );
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
   return MongoApp.findByIdAndUpdate(
     appId,

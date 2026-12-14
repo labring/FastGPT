@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetData } from '../data/schema';
 import { formatDatasetDataTextValue } from '../data/controller';
 import { getCachedDatasetSynonymConfig, getDatasetSynonymMatcher } from './service';
 import { normalizeSynonymTerm, type DatasetSynonymMatcher } from './utils';
@@ -62,13 +63,11 @@ export const attachSynonymMappingsToSearchResults = async ({
 
   if (unresolvedIds.length) {
     try {
-      const rows = await MongoDatasetData.find({
-        teamId,
-        datasetId: { $in: datasetIds },
-        _id: { $in: unresolvedIds }
-      })
-        .select('_id teamId datasetId synonymVersion q a imageDescMap updateTime')
-        .lean();
+      const rows = await injectRepo(DatasetDataRepoToken).findSynonymSnapshotsByIds({
+        teamId: String(teamId),
+        datasetIds: datasetIds.map(String),
+        ids: unresolvedIds
+      });
       const rowsById = new Map(rows.map((row) => [String(row._id), row]));
 
       for (const item of unresolvedItems) {

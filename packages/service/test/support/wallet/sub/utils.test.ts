@@ -2,7 +2,11 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  TeamSubscriptionDTO,
+  TeamSubscriptionRepository
+} from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import {
   SubTypeEnum,
   SubModeEnum,
@@ -13,6 +17,25 @@ import type {
   TeamStandardSubPlanItemType,
   StandSubPlanLevelMapType
 } from '@fastgpt/global/support/wallet/sub/type';
+import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
+
+vi.hoisted(() => vi.resetModules());
+
+const teamSubRepoOverrides = vi.hoisted(() => ({}) as Partial<TeamSubscriptionRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamSubscriptionRepository',
+    overrides: teamSubRepoOverrides
+  });
+});
+
 import {
   getPlansCanHideShareBrand,
   buildStandardPlan,
@@ -25,18 +48,20 @@ import {
   teamPoint,
   teamQPM
 } from '@fastgpt/service/support/wallet/sub/utils';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
-import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 
 beforeEach(() => {
   global.systemInstanceConfig = createDefaultInstanceConfig();
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(teamSubRepoOverrides);
 });
 
 // Valid ObjectId for testing
 const mockTeamId = '507f1f77bcf86cd799439011';
 const mockPlanId = '507f1f77bcf86cd799439012';
 
-const baseStandard: TeamSubSchemaType = {
+const baseStandard = {
   _id: mockPlanId,
   teamId: mockTeamId,
   type: SubTypeEnum.standard,
@@ -49,7 +74,7 @@ const baseStandard: TeamSubSchemaType = {
   totalPoints: 1000,
   surplusPoints: 500,
   currentExtraDatasetSize: 0
-};
+} satisfies TeamSubscriptionDTO & TeamSubSchemaType;
 
 const baseConstants: TeamStandardSubPlanItemType = {
   price: 99,
@@ -75,6 +100,8 @@ describe('getPlansCanHideShareBrand', () => {
         plans: [
           { ...activePlan, expiredTime: new Date(now) },
           { ...activePlan, expiredTime: new Date(now - 1) },
+          { ...activePlan, expiredTime: null },
+          { ...activePlan, expiredTime: undefined },
           { ...activePlan, type: SubTypeEnum.extraPoints }
         ],
         standardPlans,
@@ -577,6 +604,24 @@ describe('buildStandardPlan', () => {
       expect(result.nextSubLevel).toBe(StandardSubLevelEnum.basic);
     });
 
+    it('如实透传历史记录中的 null 与缺失 startTime / expiredTime，不伪造日期', () => {
+      const nullDatesResult = buildStandardPlan(
+        {
+          ...baseStandard,
+          startTime: null,
+          expiredTime: null
+        },
+        baseConstants
+      );
+      expect(nullDatesResult.startTime).toBeNull();
+      expect(nullDatesResult.expiredTime).toBeNull();
+
+      const { startTime: _s, expiredTime: _e, ...withoutDates } = baseStandard;
+      const missingDatesResult = buildStandardPlan(withoutDates, baseConstants);
+      expect(missingDatesResult.startTime).toBeUndefined();
+      expect(missingDatesResult.expiredTime).toBeUndefined();
+    });
+
     it('totalPoints/surplusPoints/currentExtraDatasetSize 来自 standard', () => {
       const result = buildStandardPlan(baseStandard, baseConstants);
       // standard.totalPoints=1000，standardConstants.totalPoints=2000，应取 standard
@@ -794,15 +839,22 @@ describe('initTeamFreePlan', () => {
 
   it('创建新的免费套餐（不存在时）', async () => {
     const teamId = mockTeamId;
-
-    vi.spyOn(MongoTeamSub, 'findOne').mockResolvedValue(null);
-    const mockCreatedPlan = {
+    const mockCreatedPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.free
+      currentSubLevel: StandardSubLevelEnum.free,
+      startTime: new Date('2024-01-01'),
+      expiredTime: new Date('2024-02-01')
     };
-    vi.spyOn(MongoTeamSub, 'create').mockResolvedValue([mockCreatedPlan] as any);
+    const findMock = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockResolvedValue(null);
+    const createMock = vi
+      .fn<TeamSubscriptionRepository['create']>()
+      .mockResolvedValue(mockCreatedPlan);
+    teamSubRepoOverrides.findByTeamAndStandardLevel = findMock;
+    teamSubRepoOverrides.create = createMock;
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -814,14 +866,14 @@ describe('initTeamFreePlan', () => {
 
     const result = await initTeamFreePlan({ teamId });
 
-    expect(MongoTeamSub.findOne).toHaveBeenCalled();
-    expect(MongoTeamSub.create).toHaveBeenCalled();
+    expect(findMock).toHaveBeenCalled();
+    expect(createMock).toHaveBeenCalled();
     expect(result).toEqual([mockCreatedPlan]);
   });
 
   it('重置已存在的免费套餐', async () => {
     const teamId = mockTeamId;
-    const mockExistingPlan = {
+    const mockExistingPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
@@ -833,11 +885,14 @@ describe('initTeamFreePlan', () => {
       expiredTime: new Date('2024-12-01'),
       totalPoints: 100,
       surplusPoints: -50,
-      currentExtraDatasetSize: 0,
-      save: vi.fn().mockResolvedValue(true)
+      currentExtraDatasetSize: 0
     };
 
-    vi.spyOn(MongoTeamSub, 'findOne').mockResolvedValue(mockExistingPlan as any);
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockResolvedValue(mockExistingPlan);
+    const updateMock = vi.fn<TeamSubscriptionRepository['updateById']>().mockResolvedValue(true);
+    teamSubRepoOverrides.updateById = updateMock;
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -849,8 +904,14 @@ describe('initTeamFreePlan', () => {
 
     await initTeamFreePlan({ teamId });
 
-    expect(mockExistingPlan.surplusPoints).toBe(50); // -50 + 100
-    expect(mockExistingPlan.save).toHaveBeenCalled();
+    expect(updateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: mockPlanId,
+        data: expect.objectContaining({
+          surplusPoints: 50 // -50 + 100
+        })
+      })
+    );
   });
 });
 
@@ -868,25 +929,21 @@ describe('getTeamStandPlan', () => {
   ])(
     'returns team override %s/%s consistently in both status queries',
     async (configured, override, expected) => {
-      const plan = {
+      const plan: TeamSubscriptionDTO = {
         ...baseStandard,
         expiredTime: new Date('2099-01-01'),
-        canHideShareBrandOverride: override
+        ...(override !== undefined ? { canHideShareBrandOverride: override } : {})
       };
-      const find = vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-        lean: vi.fn().mockResolvedValue([plan])
-      } as any);
+      teamSubRepoOverrides.listByTeam = vi
+        .fn<TeamSubscriptionRepository['listByTeam']>()
+        .mockResolvedValue([plan]);
       getTestInstanceConfig().commercial.subPlans = {
         standard: { basic: { ...baseConstants, canHideShareBrand: configured } }
       };
-      try {
-        const compact = await getTeamStandPlan({ teamId: mockTeamId });
-        const full = await getTeamPlanStatus({ teamId: mockTeamId });
-        expect(compact.standard?.canHideShareBrand).toBe(expected);
-        expect(full.standard?.canHideShareBrand).toBe(expected);
-      } finally {
-        find.mockRestore();
-      }
+      const compact = await getTeamStandPlan({ teamId: mockTeamId });
+      const full = await getTeamPlanStatus({ teamId: mockTeamId });
+      expect(compact.standard?.canHideShareBrand).toBe(expected);
+      expect(full.standard?.canHideShareBrand).toBe(expected);
     }
   );
 
@@ -898,7 +955,7 @@ describe('getTeamStandPlan', () => {
   ])(
     'uses the same branding entitlement as the full status query: %j',
     async ({ advancedExpired, basicEntitled, advancedEntitled, expected }) => {
-      const plans = [
+      const plans: TeamSubscriptionDTO[] = [
         {
           ...baseStandard,
           currentSubLevel: StandardSubLevelEnum.advanced,
@@ -906,30 +963,26 @@ describe('getTeamStandPlan', () => {
         },
         { ...baseStandard, expiredTime: new Date('2099-01-01') }
       ];
-      const find = vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-        lean: vi.fn().mockImplementation(async () => [...plans])
-      } as any);
+      teamSubRepoOverrides.listByTeam = vi
+        .fn<TeamSubscriptionRepository['listByTeam']>()
+        .mockImplementation(async () => [...plans]);
       getTestInstanceConfig().commercial.subPlans = {
         standard: {
           basic: { ...baseConstants, canHideShareBrand: basicEntitled },
           advanced: { ...baseConstants, canHideShareBrand: advancedEntitled }
         }
       };
-      try {
-        const compact = await getTeamStandPlan({ teamId: mockTeamId });
-        const full = await getTeamPlanStatus({ teamId: mockTeamId });
-        expect(compact.standard?.canHideShareBrand).toBe(expected);
-        expect(full.standard?.canHideShareBrand).toBe(expected);
-      } finally {
-        find.mockRestore();
-      }
+      const compact = await getTeamStandPlan({ teamId: mockTeamId });
+      const full = await getTeamPlanStatus({ teamId: mockTeamId });
+      expect(compact.standard?.canHideShareBrand).toBe(expected);
+      expect(full.standard?.canHideShareBrand).toBe(expected);
     }
   );
 
   it('未开启标准套餐配置且没有套餐记录时返回 undefined', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    } as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([]);
 
     const result = await getTeamStandPlan({ teamId: mockTeamId });
 
@@ -938,7 +991,7 @@ describe('getTeamStandPlan', () => {
 
   it('返回团队标准套餐', async () => {
     const teamId = mockTeamId;
-    const mockPlan = {
+    const mockPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
@@ -953,11 +1006,10 @@ describe('getTeamStandPlan', () => {
       currentExtraDatasetSize: 0
     };
 
-    // getTeamStandPlan 使用 .lean()，需要 mock 返回带 lean 方法的对象
-    const mockQuery = {
-      lean: vi.fn().mockResolvedValue([mockPlan])
-    };
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue(mockQuery as any);
+    const listMock = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockPlan]);
+    teamSubRepoOverrides.listByTeam = listMock;
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -976,15 +1028,41 @@ describe('getTeamStandPlan', () => {
 
     const result = await getTeamStandPlan({ teamId });
 
-    expect(MongoTeamSub.find).toHaveBeenCalled();
+    expect(listMock).toHaveBeenCalled();
     expect(result[SubTypeEnum.standard]).toBeDefined();
     expect(result[SubTypeEnum.standard]?.name).toBe('Basic Plan');
   });
 
+  it.each([
+    [undefined, 'secondaryPreferred'],
+    ['primary', 'primary'],
+    ['primaryPreferred', 'primaryPreferred'],
+    ['secondary', 'secondary'],
+    ['secondaryPreferred', 'secondaryPreferred'],
+    ['nearest', 'nearest']
+  ] as const)(
+    '原样透传 getTeamStandPlan 的 readPreference=%s 到仓储（期望 %s）',
+    async (inputReadPreference, expectedReadPreference) => {
+      const listMock = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
+      teamSubRepoOverrides.listByTeam = listMock;
+
+      await getTeamStandPlan({
+        teamId: mockTeamId,
+        ...(inputReadPreference !== undefined ? { readPreference: inputReadPreference } : {})
+      });
+
+      expect(listMock).toHaveBeenCalledWith({
+        teamId: mockTeamId,
+        type: SubTypeEnum.standard,
+        readPreference: expectedReadPreference
+      });
+    }
+  );
+
   it('开启标准套餐配置但没有套餐记录时返回 undefined', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    } as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -1012,16 +1090,16 @@ describe('getTeamStandPlan', () => {
     [StandardSubLevelEnum.team, 'Team Plan', 20],
     [StandardSubLevelEnum.enterprise, 'Enterprise Plan', 100]
   ])('未过期旧套餐 %s 使用自身配置，不映射套餐等级', async (level, name, maxTeamMember) => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([
         {
           ...baseStandard,
           currentSubLevel: level,
           nextSubLevel: level,
           expiredTime: new Date('2099-01-01')
         }
-      ])
-    } as any);
+      ]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -1061,14 +1139,14 @@ describe('getTeamPlanStatus', () => {
   });
 
   it('未启用套餐限制时统一返回 null 而不是 Infinity', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([
         {
           ...baseStandard,
           currentSubLevel: StandardSubLevelEnum.basic
         }
-      ])
-    } as any);
+      ]);
 
     const result = await getTeamPlanStatus({ teamId: mockTeamId });
 
@@ -1078,16 +1156,16 @@ describe('getTeamPlanStatus', () => {
   });
 
   it('将历史套餐中的无限计算结果统一归一化为 null', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([
         {
           ...baseStandard,
           totalPoints: Infinity,
           surplusPoints: Infinity,
           maxDatasetSize: Infinity
         }
-      ])
-    } as any);
+      ]);
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
         [StandardSubLevelEnum.basic]: baseConstants
@@ -1105,7 +1183,7 @@ describe('getTeamPlanStatus', () => {
 
   it('返回团队套餐状态（包含标准套餐）', async () => {
     const teamId = mockTeamId;
-    const mockStandardPlan = {
+    const mockStandardPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
@@ -1121,11 +1199,9 @@ describe('getTeamPlanStatus', () => {
       maxDatasetSize: 100
     };
 
-    // getTeamPlanStatus 使用 .lean()，需要 mock 返回带 lean 方法的对象
-    const mockQuery = {
-      lean: vi.fn().mockResolvedValue([mockStandardPlan])
-    };
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue(mockQuery as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockStandardPlan]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -1151,9 +1227,9 @@ describe('getTeamPlanStatus', () => {
   });
 
   it('does not wait for a finite point cache refresh', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([baseStandard])
-    } as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([baseStandard]);
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
         [StandardSubLevelEnum.basic]: baseConstants
@@ -1175,9 +1251,9 @@ describe('getTeamPlanStatus', () => {
   });
 
   it('does not wait for an unlimited point cache cleanup', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([baseStandard])
-    } as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([baseStandard]);
     const deleteManySpy = vi
       .spyOn(redisCacheAdapter, 'deleteMany')
       .mockReturnValueOnce(new Promise<void>(() => {}));
@@ -1198,16 +1274,16 @@ describe('getTeamPlanStatus', () => {
     [StandardSubLevelEnum.team, 600],
     [StandardSubLevelEnum.enterprise, 6000]
   ])('未过期旧套餐 %s 的额度使用自身配置', async (level, maxDatasetSize) => {
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([
         {
           ...baseStandard,
           currentSubLevel: level,
           nextSubLevel: level,
           expiredTime: new Date('2099-01-01')
         }
-      ])
-    } as any);
+      ]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -1235,7 +1311,7 @@ describe('getTeamPlanStatus', () => {
 
   it('包含额外积分套餐', async () => {
     const teamId = mockTeamId;
-    const mockStandardPlan = {
+    const mockStandardPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
@@ -1250,7 +1326,7 @@ describe('getTeamPlanStatus', () => {
       currentExtraDatasetSize: 0
     };
 
-    const mockExtraPointsPlan = {
+    const mockExtraPointsPlan: TeamSubscriptionDTO = {
       _id: '507f1f77bcf86cd799439013',
       teamId,
       type: SubTypeEnum.extraPoints,
@@ -1260,11 +1336,9 @@ describe('getTeamPlanStatus', () => {
       expiredTime: new Date('2025-01-01')
     };
 
-    // getTeamPlanStatus 使用 .lean()
-    const mockQuery = {
-      lean: vi.fn().mockResolvedValue([mockStandardPlan, mockExtraPointsPlan])
-    };
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue(mockQuery as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockStandardPlan, mockExtraPointsPlan]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {
@@ -1287,9 +1361,60 @@ describe('getTeamPlanStatus', () => {
     expect(result.usedPoints).toBe(2500); // 7000 - (1500 + 3000)
   });
 
+  it('包含 expiredTime 为 null 或缺失的额外积分套餐时不漏算余额', async () => {
+    const teamId = mockTeamId;
+    const mockFreePlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      totalPoints: 10,
+      surplusPoints: 10,
+      startTime: new Date('2026-01-01'),
+      expiredTime: new Date('2099-01-01'),
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      nextSubLevel: StandardSubLevelEnum.free,
+      currentExtraDatasetSize: 0
+    };
+    const mockNullExpiredExtraPoints: TeamSubscriptionDTO = {
+      _id: '507f1f77bcf86cd799439014',
+      teamId,
+      type: SubTypeEnum.extraPoints,
+      totalPoints: 100,
+      surplusPoints: 100,
+      startTime: new Date('2026-01-01'),
+      expiredTime: null
+    };
+
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockFreePlan, mockNullExpiredExtraPoints]);
+
+    (getTestInstanceConfig().commercial as any).subPlans = {
+      standard: {
+        [StandardSubLevelEnum.free]: {
+          name: 'Free Plan',
+          price: 0,
+          totalPoints: 10,
+          maxTeamMember: 5,
+          maxAppAmount: 10,
+          maxDatasetAmount: 10,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+
+    const result = await getTeamPlanStatus({ teamId });
+
+    expect(result.totalPoints).toBe(110);
+    expect(result.usedPoints).toBe(0);
+  });
+
   it('包含额外数据集大小套餐', async () => {
     const teamId = mockTeamId;
-    const mockStandardPlan = {
+    const mockStandardPlan: TeamSubscriptionDTO = {
       _id: mockPlanId,
       teamId,
       type: SubTypeEnum.standard,
@@ -1305,7 +1430,7 @@ describe('getTeamPlanStatus', () => {
       maxDatasetSize: 100
     };
 
-    const mockExtraDatasetPlan = {
+    const mockExtraDatasetPlan: TeamSubscriptionDTO = {
       _id: '507f1f77bcf86cd799439013',
       teamId,
       type: SubTypeEnum.extraDatasetSize,
@@ -1316,11 +1441,9 @@ describe('getTeamPlanStatus', () => {
       expiredTime: new Date('2025-01-01')
     };
 
-    // getTeamPlanStatus 使用 .lean()
-    const mockQuery = {
-      lean: vi.fn().mockResolvedValue([mockStandardPlan, mockExtraDatasetPlan])
-    };
-    vi.spyOn(MongoTeamSub, 'find').mockReturnValue(mockQuery as any);
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockStandardPlan, mockExtraDatasetPlan]);
 
     (getTestInstanceConfig().commercial as any).subPlans = {
       standard: {

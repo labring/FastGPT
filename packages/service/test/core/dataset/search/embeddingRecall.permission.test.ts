@@ -1,10 +1,12 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { getFakeUsers } from '@test/datas/users';
 import { describe, expect, it, vi } from 'vitest';
@@ -37,11 +39,13 @@ type User = Awaited<ReturnType<typeof getFakeUsers>>['owner'];
 
 const createDataset = async (user: User) =>
   mongoSessionRun(async (session) => {
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'embedding-recall-recheck-dataset'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'embedding-recall-recheck-dataset'
+      }
     });
     await createResourceDefaultCollaborators({
       resource: {
@@ -64,22 +68,30 @@ describe.sequential('embeddingRecall collection permission re-check', () => {
     const dataset = await createDataset(owner);
     const datasetId = String(dataset._id);
 
-    const readableCollection = await MongoDatasetCollection.create({
-      teamId,
-      tmbId: owner.tmbId,
-      datasetId,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'readable-collection'
-    });
-    const hiddenCollection = await MongoDatasetCollection.create({
-      teamId,
-      tmbId: owner.tmbId,
-      datasetId,
-      type: DatasetCollectionTypeEnum.file,
-      name: 'hidden-collection'
+    const [readableCollection, hiddenCollection] = await injectRepo(
+      DatasetCollectionRepoToken
+    ).createMany({
+      items: [
+        {
+          teamId,
+          tmbId: String(owner.tmbId),
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'readable-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('readable-collection')
+        },
+        {
+          teamId,
+          tmbId: String(owner.tmbId),
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'hidden-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('hidden-collection')
+        }
+      ]
     });
 
-    const readableData = await MongoDatasetData.create({
+    const readableData = await insertDatasetDataDoc({
       teamId,
       tmbId: owner.tmbId,
       datasetId,
@@ -88,7 +100,7 @@ describe.sequential('embeddingRecall collection permission re-check', () => {
       a: 'readable answer',
       indexes: [{ dataId: 'vec-readable', text: 'readable question' }]
     });
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId,
       tmbId: owner.tmbId,
       datasetId,

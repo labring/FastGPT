@@ -19,7 +19,6 @@ import {
 } from '@fastgpt/global/support/user/audit/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '@fastgpt/service/common/system/migrationCoverageLog';
 import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import {
   CreateApiKeyBodySchema,
@@ -78,22 +77,12 @@ export async function handler(
     // 应用固定按每个应用 100 个计数，与成员个人密钥的实例配置额度互不占用。
     const maxCount =
       type === ApiKeyTypeEnum.app ? 100 : getSystemInstanceConfig().auth.openApiKeyMaxCount;
-    if (type !== ApiKeyTypeEnum.app) {
-      logInstanceConfigRead({
-        callsite: 'runtime.app.openapi.create',
-        fields: [{ path: 'auth.openApiKeyMaxCount', value: maxCount }]
-      });
-    }
     if (count >= maxCount) {
       return Promise.reject(OpenApiErrEnum.exceedLimit);
     }
 
     const nanoid = getNanoid(Math.floor(Math.random() * 14) + 52);
     const configuredPrefix = getSystemInstanceConfig().site.openApiPrefix.trim();
-    logInstanceConfigRead({
-      callsite: 'runtime.app.openapi.create',
-      fields: [{ path: 'site.openApiPrefix', value: configuredPrefix }]
-    });
     const apiKey = `${configuredPrefix || 'fastgpt'}-${nanoid}`;
     const tagIds = tags
       ? await openApiTagService.validateTags({

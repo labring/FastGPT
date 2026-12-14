@@ -6,9 +6,12 @@ import {
   getOrCreateChunkImagePrefixId,
   readChunkImagePrefixIdForRebuild
 } from '@fastgpt/service/core/dataset/collection/entity';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findOneDatasetDataDoc,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
@@ -21,10 +24,12 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const setup = async () => {
   const { root, scope } = await createDatasetCollectionFixture();
-  await MongoDatasetCollection.updateOne(
-    { _id: scope.collectionId },
-    { chunkImagePrefixId: scope.collectionId }
-  );
+  await connectionMongo.connection
+    .db!.collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(scope.collectionId) },
+      { $set: { chunkImagePrefixId: scope.collectionId } }
+    );
   const key = `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/file/${'a'.repeat(32)}.png`;
   const record = await injectRepo(S3TtlRepoToken).create({
     bucketName: S3Buckets.private,
@@ -38,7 +43,7 @@ describe('persistChunkImageReferences', () => {
   it('commits data and TTL removal together without persisting a reference list', async () => {
     const { scope, key } = await setup();
     await mongoSessionRun(async (session) => {
-      await MongoDatasetData.create([{ ...scope, q: `![image](${key})` }], { session });
+      await insertDatasetDataDoc({ ...scope, q: `![image](${key})` }, { session });
       await persistChunkImageReferences({
         ...scope,
         data: [{ q: `![image](${key})` }],
@@ -52,9 +57,9 @@ describe('persistChunkImageReferences', () => {
         keys: [key]
       })
     ).toEqual([]);
-    expect(
-      await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean()
-    ).not.toHaveProperty('relatedImgId');
+    expect(await findOneDatasetDataDoc({ collectionId: scope.collectionId })).not.toHaveProperty(
+      'relatedImgId'
+    );
   });
 
   it('reads a newly initialized prefix inside rebuild transactions instead of a stale snapshot', async () => {
@@ -71,7 +76,7 @@ describe('persistChunkImageReferences', () => {
     const { scope, key } = await setup();
     await expect(
       mongoSessionRun(async (session) => {
-        await MongoDatasetData.create([{ ...scope, q: `![image](${key})` }], { session });
+        await insertDatasetDataDoc({ ...scope, q: `![image](${key})` }, { session });
         await persistChunkImageReferences({
           ...scope,
           data: [{ q: `![image](${key})` }],
@@ -81,7 +86,7 @@ describe('persistChunkImageReferences', () => {
         throw new Error('rollback');
       })
     ).rejects.toThrow('rollback');
-    expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countDatasetDataDocs({ collectionId: scope.collectionId })).toBe(0);
     expect(
       await injectRepo(S3TtlRepoToken).findPendingKeys({
         bucketName: S3Buckets.private,
@@ -151,10 +156,12 @@ describe('persistChunkImageReferences', () => {
               : syntax === 'index'
                 ? { indexes: [{ text: `[image](${key})` }] }
                 : { imageId: key };
-      await MongoDatasetCollection.updateOne(
-        { _id: other.collectionId },
-        { datasetId: scope.datasetId }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(other.collectionId) },
+          { $set: { datasetId: new Types.ObjectId(scope.datasetId) } }
+        );
       await expect(
         mongoSessionRun((session) =>
           persistChunkImageReferences({
@@ -188,9 +195,14 @@ describe('persistChunkImageReferences', () => {
   it('still validates ownership for a plain link immediately following an img tag with an unclosed bracket in alt', async () => {
     const { root, scope, key } = await setup();
     const { scope: other } = await createDatasetCollectionFixture({ user: root });
-    await MongoDatasetCollection.updateOne(
-      { _id: other.collectionId },
-      { datasetId: scope.datasetId, chunkImagePrefixId: other.collectionId }
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(other.collectionId) },
+      {
+        $set: {
+          datasetId: new Types.ObjectId(scope.datasetId),
+          chunkImagePrefixId: other.collectionId
+        }
+      }
     );
     const otherKey = `dataset/${scope.datasetId}/chunk-images/${other.collectionId}/file/${'d'.repeat(32)}.png`;
     await expect(

@@ -1,7 +1,12 @@
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  createAIModel,
+  findAIModelDocById,
+  getAIModelCollection,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import { describe, expect, it } from 'vitest';
 import getConfigJsonApi from '@/pages/api/core/ai/model/getConfigJson';
 
@@ -30,8 +35,8 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
         pricing,
         config: {}
       };
-      const { insertedId } = await MongoAIModel.collection.insertOne({ ...raw });
-      const before = await MongoAIModel.collection.findOne({ _id: insertedId });
+      const { _id: insertedId } = await insertAIModelRawDoc({ ...raw });
+      const before = await getAIModelCollection().findOne({ _id: insertedId });
       const response = await Call<string>(getConfigJsonApi, { auth: root });
       expect(response.code).toBe(200);
       const { pricing: _pricing, ...fields } = raw;
@@ -42,13 +47,13 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
           modelId: String(insertedId)
         }
       ]);
-      expect(await MongoAIModel.collection.findOne({ _id: insertedId })).toEqual(before);
+      expect(await getAIModelCollection().findOne({ _id: insertedId })).toEqual(before);
     }
   );
 
   it('exports unknown STT price types as free without changing stored data', async () => {
     const root = await getRootUser();
-    const { insertedId } = await MongoAIModel.collection.insertOne({
+    const { _id: insertedId } = await insertAIModelRawDoc({
       model: 'invalid-stt',
       type: ModelTypeEnum.stt,
       provider: 'OpenAI',
@@ -57,11 +62,11 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
       config: {},
       pricing: { type: 'unknown', unitPrice: 0.4 }
     });
-    const before = await MongoAIModel.collection.findOne({ _id: insertedId });
+    const before = await getAIModelCollection().findOne({ _id: insertedId });
     const response = await Call<string>(getConfigJsonApi, { auth: root });
     expect(response.code).toBe(200);
     expect(JSON.parse(response.data)[0]).not.toHaveProperty('pricing');
-    expect(await MongoAIModel.collection.findOne({ _id: insertedId })).toEqual(before);
+    expect(await getAIModelCollection().findOne({ _id: insertedId })).toEqual(before);
   });
 
   it('exports an empty JSON array when no system model is installed', async () => {
@@ -75,7 +80,7 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
 
   it('exports canonical model data with its stable modelId', async () => {
     const root = await getRootUser();
-    const { insertedId: modelId } = await MongoAIModel.collection.insertOne({
+    const { _id: modelId } = await insertAIModelRawDoc({
       model: 'exported-model',
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
@@ -123,20 +128,116 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
     expect(exported[0]).not.toHaveProperty('inputPrice');
     expect(exported[0]).not.toHaveProperty('outputPrice');
     // 导出不触发历史金额换算或数据库回写。
-    expect(await MongoAIModel.findById(modelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(modelId)).toMatchObject({
       inputPrice: 1,
       outputPrice: 2,
       sortOrder: 123
     });
   });
 
+  it('rejects export when an active rerank model has null or missing config instead of coercing to empty object', async () => {
+    const root = await getRootUser();
+    await insertAIModelRawDoc({
+      model: 'broken-rerank-null-config',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Broken Rerank Null',
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: null
+    });
+
+    const nullResponse = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(nullResponse.code).not.toBe(200);
+    expect(nullResponse.data).toBeUndefined();
+
+    await getAIModelCollection().deleteMany({});
+    await getAIModelCollection().insertOne({
+      model: 'broken-rerank-missing-config',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Broken Rerank Missing',
+      scope: ModelScopeEnum.system,
+      isActive: true
+    } as any);
+
+    const missingResponse = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(missingResponse.code).not.toBe(200);
+    expect(missingResponse.data).toBeUndefined();
+  });
+
+  it('exports a rerank model when optional top-level fields are omitted', async () => {
+    const root = await getRootUser();
+    const { _id: modelId } = await insertAIModelRawDoc({
+      model: 'omitted-optional-rerank',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Omitted Optional Rerank',
+      scope: ModelScopeEnum.system,
+      config: {}
+    });
+
+    const response = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(response.code).toBe(200);
+    const exported = JSON.parse(response.data);
+    expect(exported).toEqual([
+      {
+        modelId: String(modelId),
+        model: 'omitted-optional-rerank',
+        type: ModelTypeEnum.rerank,
+        provider: 'OpenAI',
+        name: 'Omitted Optional Rerank',
+        scope: ModelScopeEnum.system,
+        config: {}
+      }
+    ]);
+    for (const field of [
+      'requestUrl',
+      'requestAuth',
+      'testMode',
+      'sortOrder',
+      'isActive',
+      'isUpcomingDeprecation'
+    ]) {
+      expect(Object.hasOwn(exported[0], field)).toBe(false);
+    }
+  });
+
+  it.each([
+    'requestUrl',
+    'requestAuth',
+    'testMode',
+    'sortOrder',
+    'isActive',
+    'isUpcomingDeprecation'
+  ] as const)(
+    'rejects export when optional top-level field %s is explicitly persisted as null',
+    async (field) => {
+      const root = await getRootUser();
+      await insertAIModelRawDoc({
+        model: `explicit-null-${field}`,
+        type: ModelTypeEnum.rerank,
+        provider: 'OpenAI',
+        name: `Explicit Null ${field}`,
+        scope: ModelScopeEnum.system,
+        isActive: true,
+        config: {},
+        [field]: null
+      });
+
+      const response = await Call<string>(getConfigJsonApi, { auth: root });
+      expect(response.code).not.toBe(200);
+      expect(response.data).toBeUndefined();
+    }
+  );
+
   it('rejects unauthenticated configuration exports', async () => {
-    await MongoAIModel.create({
+    await createAIModel({
       model: 'private-model',
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       name: 'Private model',
-      scope: 'system',
+      scope: ModelScopeEnum.system,
       isActive: true,
       requestAuth: 'must-not-leak',
       config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }

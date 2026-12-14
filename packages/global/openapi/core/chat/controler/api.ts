@@ -1,4 +1,4 @@
-import { ChatIdSchema } from '../../../../core/chat/schema';
+import { ChatGenerateStatusReadSchema, ChatIdSchema } from '../../../../core/chat/schema';
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import z from 'zod';
 import { AppTypeEnum } from '../../../../core/app/constants';
@@ -6,7 +6,6 @@ import { ChatGenerateStatusEnum } from '../../../../core/chat/constants';
 import { OpenAPIFlowNodeInputItemTypeSchema } from '../../workflow/node';
 import { OpenAPIAppChatConfigSchema } from '../../app/common/api';
 import {
-  ChatGenerateStatusSchema,
   createChatTargetQuerySchema,
   createChatTargetResponseSchema,
   createOutLinkChatTargetInputSchema,
@@ -38,7 +37,7 @@ export const InitChatResponseSchema = createChatTargetResponseSchema({
   userAvatar: z.string().optional().describe('用户头像'),
   title: z.string().describe('对话标题'),
   variables: z.record(z.string(), z.any()).optional().describe('全局变量值'),
-  chatGenerateStatus: ChatGenerateStatusSchema.optional(),
+  chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
   hasBeenRead: z.boolean().optional().describe('是否已读'),
   app: z
     .object({
@@ -90,7 +89,7 @@ export const StopV2ChatResponseSchema = z
       example: false,
       deprecated: true
     }),
-    chatGenerateStatus: ChatGenerateStatusSchema.optional().meta({
+    chatGenerateStatus: ChatGenerateStatusReadSchema.optional().meta({
       description: '兼容旧客户端的保守生成状态；不表示后台工作流仍会继续调度新节点',
       example: ChatGenerateStatusEnum.generating,
       deprecated: true

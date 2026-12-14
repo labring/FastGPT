@@ -2,12 +2,13 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RawModerationCheckResponseType } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type { AdminModerationCheckResultType } from '@/web/core/plugin/admin/moderation/api';
 import type { AdminModerationPluginItemType } from '@fastgpt/global/core/plugin/moderation/type';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
-  checkResponse: undefined as RawModerationCheckResponseType | undefined,
+  checkResponse: undefined as AdminModerationCheckResultType | undefined,
   postAdminCheckModeration: vi.fn()
 }));
 
@@ -123,7 +124,7 @@ describe('ModerationTestCard', () => {
     vi.unstubAllGlobals();
   });
 
-  const renderCardAndSubmit = async (response: RawModerationCheckResponseType) => {
+  const renderCardAndSubmit = async (response: AdminModerationCheckResultType) => {
     mocks.postAdminCheckModeration.mockResolvedValueOnce(response);
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -185,7 +186,7 @@ describe('ModerationTestCard', () => {
       const { host, root } = await renderCardAndSubmit({
         verdict,
         provider: 'baidu',
-        hits: [{ label: 'gambling', providerLabel: '涉赌风险', keywords: ['博彩'] }],
+        hits: [{ label: 'contraband', providerLabel: '涉赌风险', keywords: ['博彩'] }],
         keywords: ['博彩']
       });
 
@@ -205,4 +206,22 @@ describe('ModerationTestCard', () => {
       });
     }
   );
+
+  it('renders a neutral unknown badge instead of hiding the verdict when verdict is unknown', async () => {
+    const { host, root } = await renderCardAndSubmit({
+      verdict: UNKNOWN_ENUM_VALUE,
+      provider: 'baidu',
+      hits: [],
+      keywords: []
+    });
+
+    const verdictBadge = host.querySelector('[data-bg="myGray.100"]') as HTMLElement;
+    expect(verdictBadge).not.toBeNull();
+    expect(verdictBadge.getAttribute('data-color')).toBe('myGray.700');
+    expect(verdictBadge.textContent).toBe('common:UnKnow');
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

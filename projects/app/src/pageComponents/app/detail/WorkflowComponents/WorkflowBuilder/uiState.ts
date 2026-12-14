@@ -6,10 +6,9 @@ import { useEffect, useState } from 'react';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemObjItemType } from '@fastgpt/global/core/chat/type';
 import {
-  extractDeepestInteractive,
-  isValidInteractive,
-  getLastInteractiveValue
-} from '@fastgpt/global/core/workflow/runtime/utils';
+  findActivePendingInteractive,
+  parseClientInteractiveCard
+} from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 
 type WorkflowBuilderEntryVisualState = {
   showGeneratingHalo: boolean;
@@ -167,8 +166,8 @@ export const isWorkflowBuilderVersionGenerating = ({
       }
 
       if (!value.interactive) return;
-      const interactive = extractDeepestInteractive(value.interactive);
-      if (isValidInteractive(interactive) && interactive.type === 'workflowBuilderPreview') {
+      const interactive = parseClientInteractiveCard(value.interactive);
+      if (interactive?.type === 'workflowBuilderPreview') {
         latestPreviewOrder = valueOrder;
       }
     });
@@ -180,34 +179,18 @@ export const isWorkflowBuilderVersionGenerating = ({
   return wasBuildingWorkflow && latestPreviewOrder >= latestVersionOrder;
 };
 
-/** 使用最后一条 AI 消息及 value 位置标识当前阻塞交互，新交互会自然产生新 key。 */
+/** 使用服务端 interruptId 与所属 AI 消息标识当前阻塞交互，新交互会自然产生新 key。 */
 export const getWorkflowBuilderPendingInteractiveKey = (
   chatRecords: readonly (ChatItemObjItemType & { dataId: string })[],
   { isBuildingWorkflow = false }: { isBuildingWorkflow?: boolean } = {}
 ) => {
-  const pendingInteractive = getLastInteractiveValue([...chatRecords]);
-  if (!pendingInteractive) return;
+  const active = findActivePendingInteractive(chatRecords);
+  if (!active) return;
 
-  const lastAIRecord = chatRecords.findLast((record) => record.obj === ChatRoleEnum.AI);
-  if (!lastAIRecord) return;
+  const { card, chatItemDataId } = active;
+  if (card.type === 'workflowBuilderPreview' && isBuildingWorkflow) return;
 
-  const finalInteractive = extractDeepestInteractive(pendingInteractive);
-  if (finalInteractive.type === 'workflowBuilderPreview' && isBuildingWorkflow) return;
-
-  const interactiveId =
-    finalInteractive.type === 'workflowBuilderPreview'
-      ? finalInteractive.params.toolCallId
-      : finalInteractive.type === 'agentAsk'
-        ? finalInteractive.params.toolCallId
-        : (pendingInteractive.interactiveId ?? '');
-
-  return [
-    'interactive',
-    lastAIRecord.dataId,
-    lastAIRecord.value.length - 1,
-    finalInteractive.type,
-    interactiveId
-  ].join(':');
+  return ['interactive', chatItemDataId ?? '', card.type, card.interruptId].join(':');
 };
 
 /** 将当前待交互和待应用版本整理成可独立确认已查看的提醒 key。 */

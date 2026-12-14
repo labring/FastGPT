@@ -9,9 +9,9 @@ import { authOutLinkInit, authOutLinkLimit } from '../../outLink/runtime/auth';
 import { isProVersion } from '../../../common/system/constants';
 import { authAppByTmbId } from '../app/auth';
 import type { NodeHttpRequest } from '../../../types/http';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { parseHeaderCert } from '../auth/common';
-import { MongoTeamMember } from '../../user/team/teamMemberSchema';
-import { notLeaveStatus } from '@fastgpt/global/support/user/team/constant';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 
 /** 受保护外链按链接所属团队解析登录成员，并校验应用读取权限。 */
@@ -38,14 +38,12 @@ const authOutLinkAppAccess = async ({
     return { tmbId };
   }
 
-  const member = await MongoTeamMember.findOne({
-    userId,
-    teamId: outLinkConfig.teamId,
-    status: notLeaveStatus
-  }).lean();
-  if (!member) throw AppErrEnum.unAuthApp;
+  const memberTmbId = await injectRepo(TeamMemberRepoToken).findActiveIdByTeamAndUser({
+    teamId: String(outLinkConfig.teamId),
+    userId: String(userId)
+  });
+  if (!memberTmbId) throw AppErrEnum.unAuthApp;
 
-  const memberTmbId = String(member._id);
   await authAppByTmbId({
     tmbId: memberTmbId,
     appId: outLinkConfig.appId,

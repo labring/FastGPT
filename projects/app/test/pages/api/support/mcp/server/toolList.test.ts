@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   callMcpServerTool,
   pluginNodes2InputSchema,
@@ -15,7 +17,6 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
@@ -33,9 +34,10 @@ import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 
-const { mockMongoAppFindLean, mockMcpKeyFindByKey } = vi.hoisted(() => ({
+const { mockMongoAppFindLean, mockMcpKeyFindByKey, teamMemberRepoOverrides } = vi.hoisted(() => ({
   mockMongoAppFindLean: vi.fn<() => Promise<AppSchemaType[]>>(),
-  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>()
+  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
 }));
 
 vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => ({
@@ -43,26 +45,26 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => ({
   markProfileError: vi.fn()
 }));
 
-vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  return {
-    ...actual,
-    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) =>
-      token.name === 'McpKeyRepository'
-        ? { findByKey: mockMcpKeyFindByKey }
-        : actual.injectRepo(token)
-  };
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  const withMcpKey = createDalRepoContainerMock({
+    actual,
+    tokenName: 'McpKeyRepository',
+    overrides: { findByKey: mockMcpKeyFindByKey }
+  });
+  return createDalRepoContainerMock({
+    actual: withMcpKey,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
 });
 
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
   MongoTeam: {
     exists: vi.fn()
-  }
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: {
-    findOne: vi.fn()
   }
 }));
 
@@ -129,14 +131,19 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
-  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-    lean: vi.fn().mockResolvedValue({ userId: 'user-id' })
-  } as any);
+  teamMemberRepoOverrides.findActiveOrPendingLeaveUserId = vi.fn(async () => ({
+    _id: 'tmb-id',
+    userId: 'user-id'
+  }));
   mockMongoAppFindLean.mockResolvedValue([]);
   vi.mocked(assertCancellation).mockResolvedValue(undefined);
   vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
   vi.mocked(authAppByTmbId).mockResolvedValue({} as any);
   vi.mocked(assertTeamFrequencyLimit).mockResolvedValue({} as any);
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
 describe('toolList', () => {

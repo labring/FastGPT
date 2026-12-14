@@ -1,7 +1,6 @@
 import { findAppChatLogPage } from './entity';
+import type { ChatAppLogFilter, ChatAppLogSort } from '@fastgpt/dal/db/repos/chat/repo.type';
 import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
-import type { FilterQuery } from 'mongoose';
-import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';
 
 /**
  * 查询日志分页行，并允许上层注入跨域来源扩展。
@@ -16,8 +15,8 @@ export const getAppChatLogList = async ({
   extendPublishSources
 }: {
   appId: string;
-  filter: FilterQuery<ChatSchemaType>;
-  sort: Record<string, 1 | -1>;
+  filter: ChatAppLogFilter;
+  sort: ChatAppLogSort;
   skip: number;
   limit: number;
   extendPublishSources: (list: AppLogsListItemType[]) => Promise<AppLogsListItemType[]>;

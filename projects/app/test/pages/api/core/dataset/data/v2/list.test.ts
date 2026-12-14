@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   GetDatasetDataListResponseSchema,
   type GetDatasetDataListBody,
@@ -8,45 +10,42 @@ import { Call } from '@test/utils/request';
 
 const {
   mockAuthDatasetCollection,
-  mockMongoDatasetDataFind,
-  mockMongoDatasetDataCount,
+  mockListPage,
   mockReplaceS3KeysToPreviewUrls,
   mockCreateS3DownloadAccessUrl,
   mockGetFileMetadata,
   mockMongoDatasetImageFind,
   mockMongoDatasetImageLean,
-  mockHasLegacyMongoSource
+  mockHasLegacyMongoSource,
+  datasetDataRepoOverrides
 } = vi.hoisted(() => ({
   mockAuthDatasetCollection: vi.fn(),
-  mockMongoDatasetDataFind: vi.fn(),
-  mockMongoDatasetDataCount: vi.fn(),
+  mockListPage: vi.fn(),
   mockReplaceS3KeysToPreviewUrls: vi.fn(),
   mockCreateS3DownloadAccessUrl: vi.fn(),
   mockGetFileMetadata: vi.fn(),
   mockMongoDatasetImageLean: vi.fn<() => Promise<Array<{ _id: string; length: number }>>>(),
   mockMongoDatasetImageFind:
     vi.fn<() => { lean: () => Promise<Array<{ _id: string; length: number }>> }>(),
-  mockHasLegacyMongoSource: vi.fn<() => boolean>()
+  mockHasLegacyMongoSource: vi.fn<() => boolean>(),
+  datasetDataRepoOverrides: {} as Partial<DatasetDataRepository>
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDatasetCollection: mockAuthDatasetCollection
 }));
 
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {
-    find: vi.fn(() => ({
-      sort: vi.fn(() => ({
-        skip: vi.fn(() => ({
-          limit: vi.fn(() => ({
-            lean: mockMongoDatasetDataFind
-          }))
-        }))
-      }))
-    })),
-    countDocuments: mockMongoDatasetDataCount
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetDataRepository',
+    overrides: datasetDataRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/common/db/dialect', () => ({
   hasLegacyMongoSource: mockHasLegacyMongoSource
@@ -87,7 +86,8 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
         datasetId
       }
     });
-    mockMongoDatasetDataCount.mockResolvedValue(1);
+    mockListPage.mockReset().mockResolvedValue({ total: 1, list: [] });
+    datasetDataRepoOverrides.listPage = mockListPage;
     mockReplaceS3KeysToPreviewUrls.mockImplementation(
       ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
     );
@@ -100,18 +100,25 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
     });
   });
 
+  afterEach(() => {
+    resetDalRepoOverrides(datasetDataRepoOverrides);
+  });
+
   it('filters out foreign dataset keys from markdown preview and imageId access link creation', async () => {
-    mockMongoDatasetDataFind.mockResolvedValue([
-      {
-        _id: '68ad85a7463006c963799a07',
-        datasetId,
-        collectionId,
-        q: 'question',
-        a: 'answer',
-        chunkIndex: 0,
-        imageId: 'dataset/foreign-dataset/image.png'
-      }
-    ]);
+    mockListPage.mockResolvedValue({
+      total: 1,
+      list: [
+        {
+          _id: '68ad85a7463006c963799a07',
+          datasetId,
+          collectionId,
+          q: 'question',
+          a: 'answer',
+          chunkIndex: 0,
+          imageId: 'dataset/foreign-dataset/image.png'
+        }
+      ]
+    });
 
     const res = await Call<
       Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
@@ -150,16 +157,19 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
 
   it('signs own dataset imageId access link', async () => {
     const ownImageId = `dataset/${datasetId}/valid.png`;
-    mockMongoDatasetDataFind.mockResolvedValue([
-      {
-        _id: '68ad85a7463006c963799a08',
-        datasetId,
-        collectionId,
-        q: 'question',
-        chunkIndex: 0,
-        imageId: ownImageId
-      }
-    ]);
+    mockListPage.mockResolvedValue({
+      total: 1,
+      list: [
+        {
+          _id: '68ad85a7463006c963799a08',
+          datasetId,
+          collectionId,
+          q: 'question',
+          chunkIndex: 0,
+          imageId: ownImageId
+        }
+      ]
+    });
 
     const res = await Call<
       Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
@@ -187,17 +197,20 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
   it('queries legacy GridFS dataset_image metadata in Mongo dialect', async () => {
     const legacyImageId = '68ad85a7463006c963799a11';
     mockMongoDatasetImageLean.mockResolvedValue([{ _id: legacyImageId, length: 2048 }]);
-    mockMongoDatasetDataFind.mockResolvedValue([
-      {
-        _id: '68ad85a7463006c963799a12',
-        datasetId,
-        collectionId,
-        q: 'legacy image',
-        a: '',
-        chunkIndex: 0,
-        imageId: legacyImageId
-      }
-    ]);
+    mockListPage.mockResolvedValue({
+      total: 1,
+      list: [
+        {
+          _id: '68ad85a7463006c963799a12',
+          datasetId,
+          collectionId,
+          q: 'legacy image',
+          a: '',
+          chunkIndex: 0,
+          imageId: legacyImageId
+        }
+      ]
+    });
 
     const res = await Call<
       Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
@@ -221,27 +234,29 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
     mockHasLegacyMongoSource.mockReturnValue(false);
     const legacyImageId = '68ad85a7463006c963799a13';
     const ownS3ImageId = `dataset/${datasetId}/own-image.png`;
-    mockMongoDatasetDataCount.mockResolvedValue(2);
-    mockMongoDatasetDataFind.mockResolvedValue([
-      {
-        _id: '68ad85a7463006c963799a14',
-        datasetId,
-        collectionId,
-        q: 'legacy image',
-        a: '',
-        chunkIndex: 0,
-        imageId: legacyImageId
-      },
-      {
-        _id: '68ad85a7463006c963799a15',
-        datasetId,
-        collectionId,
-        q: 's3 image',
-        a: '',
-        chunkIndex: 1,
-        imageId: ownS3ImageId
-      }
-    ]);
+    mockListPage.mockResolvedValue({
+      total: 2,
+      list: [
+        {
+          _id: '68ad85a7463006c963799a14',
+          datasetId,
+          collectionId,
+          q: 'legacy image',
+          a: '',
+          chunkIndex: 0,
+          imageId: legacyImageId
+        },
+        {
+          _id: '68ad85a7463006c963799a15',
+          datasetId,
+          collectionId,
+          q: 's3 image',
+          a: '',
+          chunkIndex: 1,
+          imageId: ownS3ImageId
+        }
+      ]
+    });
 
     const res = await Call<
       Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,

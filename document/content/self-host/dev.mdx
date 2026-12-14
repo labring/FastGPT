@@ -71,7 +71,7 @@ cp .env.template .env.local
 
 **2. 系统参数**
 
-从 4.15.0 起开源版读取环境变量，原 `config.json` 中 `systemEnv` 的参数按需在 `.env.local` 中配置，完整说明见[环境变量说明](/zh-CN/self-host/config/env)：
+从 4.15.0 起开源版读取环境变量，原 `config.json` 中 `systemEnv` 的参数按需在 `.env.local` 中配置，完整说明见[环境变量说明](/self-host/config/env)：
 
 - `VECTOR_MAX_PROCESS` : 向量生成最大进程（默认 `10`），按数据库与模型 Key 的并发能力调整，2c4g 服务器建议设置 10~15。
 - `QA_MAX_PROCESS` : QA 生成最大进程

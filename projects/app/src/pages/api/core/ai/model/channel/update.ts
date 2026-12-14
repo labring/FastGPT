@@ -13,8 +13,14 @@ async function handler(req: ApiRequestProps<UpdateChannelBody>): Promise<void> {
   const body = parseApiInput({ req, bodySchema: UpdateChannelBodySchema }).body;
   const { id, channelType, ...patch } = body;
 
-  const { tmbId } = await authModelScope({ req, channelType });
-  await updateChannel({ id, channelType, tmbId, channelData: patch });
+  const { userId, teamId, tmbId } = await authModelScope({ req, channelType });
+  await updateChannel({
+    id,
+    channelType,
+    tmbId,
+    channelData: patch,
+    audit: { userId, teamId, tmbId }
+  });
 }
 
 export default NextAPI(handler);

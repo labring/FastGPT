@@ -165,16 +165,14 @@ const LoginForm = ({ setPageType, loginSuccess }: Props) => {
    * 也避免整页导航打断已经打开的验证码弹窗状态。
    */
   const clearAutoLoginQuery = useCallback(() => {
-    if (!router.query.u && !router.query.p) return;
+    if (router.query.u === undefined && router.query.p === undefined) return;
+    const { u: _u, p: _p, ...restQuery } = router.query;
     void router.replace(
-      router.pathname,
       {
-        query: {
-          ...router.query,
-          u: '',
-          p: ''
-        }
+        pathname: router.pathname,
+        query: restQuery
       },
+      undefined,
       {
         shallow: true
       }
@@ -221,21 +219,9 @@ const LoginForm = ({ setPageType, loginSuccess }: Props) => {
     {
       refreshDeps: [finishLogin],
       onError: (error: any) => {
-        // 密码错误，需要清空 query 参数
+        // 密码错误仅清理自动登录 u/p 参数，保留 lastRoute / lastTmbId，避免重试登录成功后跳去默认首页。
         if (error.statusText === UserErrEnum.account_psw_error) {
-          router.replace(
-            router.pathname,
-            {
-              query: {
-                ...router.query,
-                u: '',
-                p: ''
-              }
-            },
-            {
-              shallow: false
-            }
-          );
+          clearAutoLoginQuery();
         }
       }
     }

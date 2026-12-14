@@ -2,8 +2,9 @@ import { getSystemTime } from '@fastgpt/global/common/time/timezone';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { chatValue2RuntimePrompt, runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getAgentLoopHistories } from '../../../utils';
-import { MongoDataset } from '../../../../../dataset/schema';
 import { filterDatasetsByTmbId } from '../../../../../dataset/utils';
 import { hasWorkflowResource } from '../../../context/resource';
 import { getWorkflowResourceContext } from '../../../context';
@@ -63,20 +64,15 @@ export const loadAgentDatasetContext = async ({
   }
   if (authorizedDatasetIds.length === 0) return [];
 
-  const datasets = await MongoDataset.find(
-    {
-      _id: {
-        $in: authorizedDatasetIds
-      },
-      ...(resourceContext &&
-      uncheckedDatasetIds.length === 0 &&
-      resourceContext.teamId &&
-      !resourceContext.isRoot
-        ? { teamId: resourceContext.teamId }
-        : {})
-    },
-    'name intro'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listSummariesByIds({
+    ids: authorizedDatasetIds.map(String),
+    ...(resourceContext &&
+    uncheckedDatasetIds.length === 0 &&
+    resourceContext.teamId &&
+    !resourceContext.isRoot
+      ? { teamId: String(resourceContext.teamId) }
+      : {})
+  });
   const datasetMap = new Map(
     datasets.map((item) => [
       String(item._id),

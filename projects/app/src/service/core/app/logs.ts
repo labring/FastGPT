@@ -46,7 +46,7 @@ export const getAuthenticatedAppChatLogFilter = async ({
   });
   const empty = isUnselectedLogUserFilter(tmbIds, outLinkUids);
   const where = empty
-    ? {}
+    ? undefined
     : buildAppChatLogFilter({
         appId,
         dateStart,

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { createWechatOutlinkProvider } from '@fastgpt/service/support/outLink/wechat/provider';
-import { getWechatBindingKey } from '@fastgpt/service/support/outLink/wechat/utils';
+import {
+  getWechatBindingKey,
+  isActiveWechatConnection
+} from '@fastgpt/service/support/outLink/wechat/utils';
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
@@ -65,6 +69,12 @@ describe('WeChat reply binding', () => {
       app: { status: 'online', ...login },
       queuedKey: bindingKey,
       admitted: true
+    },
+    {
+      name: 'fails closed when stored connection status degraded to unknown',
+      app: { status: UNKNOWN_ENUM_VALUE, ...login, bindingId },
+      queuedKey: bindingKey,
+      admitted: false
     }
   ])(
     'accepts a reply according to its binding when it $name',
@@ -79,4 +89,8 @@ describe('WeChat reply binding', () => {
       expect(mocks.normalizeMessage).toHaveBeenCalledTimes(admitted ? 1 : 0);
     }
   );
+
+  it('treats unknown connection status as inactive', () => {
+    expect(isActiveWechatConnection({ status: UNKNOWN_ENUM_VALUE, token: 'token' })).toBe(false);
+  });
 });

@@ -353,7 +353,15 @@ export const assertModelAvailable = ({
   vision = false,
   isServerDefault = false
 }: {
-  model?: Pick<AIModelDataType, 'name' | 'model' | 'type' | 'isActive' | 'config'>;
+  model?:
+    | Pick<AIModelDataType, 'name' | 'model' | 'type' | 'isActive' | 'config'>
+    | {
+        name?: string;
+        model?: string;
+        type: string;
+        isActive?: boolean;
+        config: { vision?: boolean };
+      };
   type?: `${ModelTypeEnum}`;
   vision?: boolean;
   isServerDefault?: boolean;

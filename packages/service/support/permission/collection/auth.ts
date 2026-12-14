@@ -1,17 +1,19 @@
 import {
+  ManageRoleVal,
   NullRoleVal,
   PerResourceTypeEnum,
-  ReadRoleVal
+  ReadRoleVal,
+  WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { Permission } from '@fastgpt/global/support/permission/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
-import { MongoDataset } from '../../../core/dataset/schema';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
-import { MongoResourcePermission } from '../schema';
 import { getTmbPermission } from '../controller';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
@@ -51,38 +53,8 @@ export async function resolveCollectionPermission({
   );
 }
 
-/**
- * Construct the MongoResourcePermission query that matches the current member's
- * records for a batch of collection resourceIds.
- *
- * It filters by `resourceId: { $in }` + `$or` (tmbId / groupId / orgId), and uses
- * `permission: { $bitsAnySet: 0b111 }` so only readable ACL rows are returned.
- */
-export function buildPermissionQuery({
-  teamId,
-  resourceIds,
-  tmbId,
-  groupIds,
-  orgIds
-}: {
-  teamId: string;
-  resourceIds: string[];
-  tmbId: string;
-  groupIds: string[];
-  orgIds: string[];
-}): Record<string, unknown> {
-  return {
-    resourceType: PerResourceTypeEnum.collection,
-    teamId,
-    resourceId: { $in: resourceIds },
-    permission: { $bitsAnySet: 0b111 },
-    $or: [
-      { tmbId },
-      ...(groupIds.length ? [{ groupId: { $in: groupIds } }] : []),
-      ...(orgIds.length ? [{ orgId: { $in: orgIds } }] : [])
-    ]
-  };
-}
+/** Collection 级可读角色位掩码（Read / Write / Manage 任意一位即代表可读，Owner 全 1 位同样命中）。 */
+const COLLECTION_READABLE_ROLE_MASK = ReadRoleVal | WriteRoleVal | ManageRoleVal;
 
 /**
  * 批量解析成员对候选 Collection 的有效 role。
@@ -97,7 +69,7 @@ export async function getCollectionPermissionMap({
   groupIds,
   orgIds
 }: {
-  collections: CollectionPermissionItemType[];
+  collections: Pick<DatasetCollectionSchemaType, '_id'>[];
   tmbId: string;
   teamId: string;
   groupIds: string[];
@@ -105,22 +77,25 @@ export async function getCollectionPermissionMap({
 }): Promise<Map<string, PermissionValueType>> {
   if (collections.length === 0) return new Map();
 
-  const permissionRows = await MongoResourcePermission.find(
-    buildPermissionQuery({
-      teamId,
-      resourceIds: collections.map((item) => String(item._id)),
-      tmbId,
-      groupIds,
-      orgIds
-    }),
-    'resourceId permission tmbId groupId orgId'
-  ).lean();
+  const normalizedTeamId = String(teamId);
+  const normalizedTmbId = String(tmbId);
+  const permissionRows = await injectRepo(
+    ResourcePermissionRepoToken
+  ).findByResourceIdsWithAnyPermissionBits({
+    teamId: normalizedTeamId,
+    resourceType: PerResourceTypeEnum.collection,
+    resourceIds: collections.map((item) => String(item._id)),
+    tmbId: normalizedTmbId,
+    groupIds: groupIds.map(String),
+    orgIds: orgIds.map(String),
+    permissionMask: COLLECTION_READABLE_ROLE_MASK
+  });
 
   const personalPermissions = new Map<string, PermissionValueType>();
   const inheritedPermissions = new Map<string, PermissionValueType[]>();
   for (const row of permissionRows) {
     const resourceId = String(row.resourceId);
-    if (String(row.tmbId ?? '') === tmbId) {
+    if (String(row.tmbId ?? '') === normalizedTmbId) {
       personalPermissions.set(resourceId, row.permission);
       continue;
     }
@@ -188,18 +163,15 @@ export async function getReadableCollectionIds({
   }
 
   const readableResourceIds = new Set(
-    (
-      await MongoResourcePermission.distinct(
-        'resourceId',
-        buildPermissionQuery({
-          teamId,
-          resourceIds: collections.map((item) => String(item._id)),
-          tmbId,
-          groupIds,
-          orgIds
-        })
-      )
-    ).map(String)
+    await injectRepo(ResourcePermissionRepoToken).findDistinctResourceIdsWithAnyPermissionBits({
+      teamId: String(teamId),
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: collections.map((item) => String(item._id)),
+      tmbId: String(tmbId),
+      groupIds: groupIds.map(String),
+      orgIds: orgIds.map(String),
+      permissionMask: COLLECTION_READABLE_ROLE_MASK
+    })
   );
 
   return collections
@@ -242,10 +214,9 @@ export async function canShortCircuitCollectionPermission({
 
   // 普通成员（含团队管理员）：全部 Dataset 均处于关闭态才短路。关闭态 ⇒ 不存在自定义
   // collection 权限，由「开关是唯一入口」保证：未启用时所有 collection 写路径都会拒绝。
-  const datasets = await MongoDataset.find(
-    { _id: { $in: datasetIds } },
-    'collectionPermissionEnabled'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
+    datasetIds: datasetIds.map(String)
+  });
   const flags = new Map<string, boolean | undefined>(
     datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
   );
@@ -298,16 +269,20 @@ export async function resolveReadableCollectionIds({
   }
 
   // 加载目标 dataset 下全部 file collection 最小字段（folder 无 chunk，不参与召回过滤）
-  const collections = await MongoDatasetCollection.find(
-    { teamId, datasetId: { $in: datasetIds }, type: { $ne: DatasetCollectionTypeEnum.folder } },
-    '_id datasetId tmbId parentId inheritPermission type'
-  ).lean<CollectionPermissionItemType[]>();
-  if (collections.length === 0) return undefined;
+  const { items: collections, skippedCount } = await injectRepo(
+    DatasetCollectionRepoToken
+  ).listPermissionItems({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String),
+    excludeFolder: true
+  });
+  // 只有候选集完整（无损坏跳过行）且为空时，才能判定不存在 file collection 并短路；
+  // 若有坏行被跳过，必须 fail-closed 返回空可读集，禁止放宽为无需过滤。
+  if (collections.length === 0) return skippedCount === 0 ? undefined : [];
 
-  const datasets = await MongoDataset.find(
-    { _id: { $in: datasetIds } },
-    'collectionPermissionEnabled'
-  ).lean();
+  const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
+    datasetIds: datasetIds.map(String)
+  });
   const flagMap = new Map<string, boolean | undefined>(
     datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
   );
@@ -342,8 +317,9 @@ export async function resolveReadableCollectionIds({
   );
 
   const readableIds = Array.from(new Set(readableNested.flat()));
-  // 可读并集覆盖全部 file collection → 不设过滤（避免上万 ID 长过滤条件）
-  if (readableIds.length === collections.length) return undefined;
+  // 仅当候选集完整读取且可读并集覆盖全部 file collection 时才短路（避免上万 ID 长过滤条件）；
+  // 候选集不完整时绝不短路，保留仅已确认可读的集合过滤。
+  if (skippedCount === 0 && readableIds.length === collections.length) return undefined;
 
   return readableIds;
 }

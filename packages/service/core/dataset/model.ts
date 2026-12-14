@@ -2,7 +2,7 @@ import type { AppResource } from '@fastgpt/global/core/app/type';
 import type { ClientSession } from '../../common/mongo';
 import type { ModelHandle } from '../ai/model/catalog/handle';
 import { findDatasetIndexModelReferences } from './entity';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type {
   EmbeddingModelDataType,
   ModelReferenceType
@@ -14,7 +14,7 @@ import type { DatasetModelAuthContext } from './collection/controller';
 import { getAuthorizedModelIds } from '../../support/permission/model/auth';
 
 type DatasetModelFields = Pick<
-  DatasetSchemaType,
+  DatasetEntityType,
   'vectorModelId' | 'vectorModel' | 'agentModelId' | 'agentModel' | 'vlmModelId' | 'vlmModel'
 >;
 
@@ -46,7 +46,7 @@ export const getDatasetModelAuthContext = async ({
   tmbId,
   isRoot
 }: {
-  dataset: DatasetSchemaType;
+  dataset: DatasetEntityType;
   teamId: string;
   tmbId: string;
   isRoot: boolean;

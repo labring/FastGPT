@@ -25,8 +25,7 @@ export const useToolMessages = async ({
   userChatInput,
   fileLinks,
   parseHistoryFiles,
-  lastInteractive,
-  isEntry,
+  isInteractiveResume = false,
   useSandbox
 }: {
   defaultSystemPrompt?: string;
@@ -36,8 +35,7 @@ export const useToolMessages = async ({
   userChatInput: string;
   fileLinks?: string[];
   parseHistoryFiles: boolean;
-  lastInteractive: DispatchToolModuleProps['lastInteractive'];
-  isEntry?: boolean;
+  isInteractiveResume?: boolean;
   chatConfig: DispatchToolModuleProps['chatConfig'];
   useSandbox: boolean;
 }) => {
@@ -49,9 +47,10 @@ export const useToolMessages = async ({
   const concatenateSystemPrompt = [defaultSystemPrompt, systemPrompt]
     .filter(Boolean)
     .join('\n\n-----\n\n');
-  const isInteractiveResume = !!lastInteractive && !!isEntry;
+  const hasLeadingSystemPrompt =
+    isInteractiveResume && chatHistories[0]?.obj === ChatRoleEnum.System;
   const historyMessages: ChatItemMiniType[] = [
-    ...getSystemPrompt_ChatItemType(concatenateSystemPrompt),
+    ...(hasLeadingSystemPrompt ? [] : getSystemPrompt_ChatItemType(concatenateSystemPrompt)),
     ...chatHistories
   ];
 

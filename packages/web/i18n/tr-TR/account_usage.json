@@ -10,7 +10,7 @@
   "department_invalid": "Seçilen departman artık geçerli değil",
   "group_invalid": "Seçilen grup artık geçerli değil",
   "permission_changed": "İzinler güncellendi, kullanım kayıtları kapsamı ayarlandı",
-  "no_matching_members": "Eşleşen üye bulunamadı. ",
+  "no_matching_records": "Eşleşen kullanım kaydı bulunamadı. ",
   "clear_filters": "Filtreleri temizle",
   "open_department": "Alt departmanları görüntüle: {{name}}",
   "export_dashboard_confirm_tip": "Geçerli filtre kapsamındaki kullanım kayıtları dışa aktarılsın mı?",

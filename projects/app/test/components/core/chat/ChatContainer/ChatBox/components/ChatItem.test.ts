@@ -56,7 +56,9 @@ const answeredAsk: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }> = {
     {
       interactive: {
         type: 'agentAsk',
-
+        interruptId: 'int-ask-1',
+        continuationMode: 'query',
+        status: 'submitted',
         params: {
           toolCallId: 'ask-1',
           arguments: JSON.stringify({
@@ -64,10 +66,7 @@ const answeredAsk: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }> = {
             blockerType: 'user_choice',
             questions: [{ question: 'Question', options: [] }]
           })
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
+        }
       }
     }
   ]
@@ -234,7 +233,12 @@ describe('ChatItem interactive replies', () => {
           ...answeredAsk,
           value: [
             {
-              interactive: { ...preview, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] }
+              interactive: {
+                ...preview,
+                interruptId: 'int-preview-1',
+                continuationMode: 'query',
+                status: 'submitted'
+              }
             }
           ]
         },

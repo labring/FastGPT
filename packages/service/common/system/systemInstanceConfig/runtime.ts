@@ -4,7 +4,6 @@ import {
   resolveSystemInstanceConfig
 } from '@fastgpt/global/common/system/config/schema';
 import { getLogger, LogCategories } from '../../logger';
-import { logInstanceConfigRead } from '../migrationCoverageLog';
 import { buildSystemFrontendConfig, type FrontendConfigContext } from './frontend';
 import { getLicenseStatus } from '@fastgpt/global/common/system/license/utils';
 import { createHash } from 'node:crypto';
@@ -80,11 +79,6 @@ export const getSystemInstanceConfig = (): SystemInstanceConfig => {
     })();
   global.systemInstanceConfig = snapshot;
 
-  logInstanceConfigRead({
-    callsite: 'runtime.systemInstanceConfig.getSystemInstanceConfig',
-    fields: [],
-    dedupe: true
-  });
   return snapshot;
 };
 

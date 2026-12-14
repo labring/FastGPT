@@ -82,6 +82,8 @@ export type MongoChunkedInOptions<TDoc, TValue> = {
   buildFilter: (chunkFilter: TValue | { $in: TValue[] }) => FilterQuery<TDoc>;
   projection?: ProjectionType<TDoc>;
   chunkSize?: number;
+  /** 单行解析失败策略：默认 `'skip'`（Warn & Skip，保留既有批量读语义）；设为 `'strict'` 时逐行 Fail-Fast，适用于删库/权限级联等权威遍历。 */
+  onRowError?: 'skip' | 'strict';
   readOpts: MongoReadOpts;
 };
 
@@ -502,6 +504,7 @@ export abstract class MongoRepositoryBase<
     projection,
     chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
     readSchema,
+    onRowError = 'skip',
     readOpts
   }: MongoChunkedInOptions<TDoc, TValue> & { readSchema?: TSchema }): Promise<
     Array<z.output<TReadSchema> | z.output<TSchema>>
@@ -515,8 +518,14 @@ export abstract class MongoRepositoryBase<
       const docs = await this.model
         .find(buildFilter(buildEqOrInFilter(chunk)), projection, readOpts)
         .lean();
-      for (const row of this.parseList(docs, readSchema)) {
-        parsedRows.push(row);
+      if (onRowError === 'strict') {
+        for (const doc of docs) {
+          parsedRows.push(this.parseRow(doc, readSchema));
+        }
+      } else {
+        for (const row of this.parseList(docs, readSchema)) {
+          parsedRows.push(row);
+        }
       }
     }
 

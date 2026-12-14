@@ -1,15 +1,17 @@
 import { createMongoRuntimeDeps, getSharedMongoLogConnection } from '@fastgpt/dal/db/mongo/runtime';
 import {
   createOceanBaseRuntimeDeps,
-  normalizeOceanBaseTopologyUrls
+  normalizeOceanBaseTopologyUrls,
+  type OceanBasePoolOptions
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
-import type { DbDialect, DbLogger, DbTransactionRunner } from '@fastgpt/dal/db/types';
+import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '../../env';
 import { getLogger, LogCategories } from '../logger';
-import { isProfiling, recordMongoOperation } from '../profiling';
+import { createDbRuntimeMetrics } from '../metrics/db';
+import { isProfiling, recordDbOperation } from '../profiling';
 import {
   connectionLogMongo,
   connectionMongo,
@@ -23,6 +25,8 @@ export type ConfigureDalRuntimeOptions = {
   mainReadUrl?: string;
   logWriteUrl?: string;
   maxConnections?: number;
+  /** 可选 OceanBase 连接池与会话超时调优参数（未传入时使用生产默认值）。 */
+  oceanBasePool?: Omit<OceanBasePoolOptions, 'maxConnections'>;
   transactionRunner?: DbTransactionRunner;
   /**
    * Phase 1A 应用启动门禁：为 `true` 时若主方言为 `oceanbase` 但未显式配置伴生 `MONGODB_URI`，
@@ -358,12 +362,15 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
   const dialect = options?.dialect ?? serviceEnv.DB_DIALECT;
   const maxConnections = options?.maxConnections ?? serviceEnv.DB_MAX_LINK;
 
-  const metrics = {
-    operationCompleted: ({ table, durationMs }: { table?: string; durationMs: number }) => {
+  const dbRuntimeMetrics = createDbRuntimeMetrics();
+  const metrics: DbMetrics = {
+    operationCompleted: (metric) => {
+      dbRuntimeMetrics.operationCompleted?.(metric);
       if (isProfiling()) {
-        recordMongoOperation({
-          collectionName: table,
-          durationMs
+        recordDbOperation({
+          dialect: metric.dialect,
+          table: metric.table,
+          durationMs: metric.durationMs
         });
       }
     }
@@ -438,7 +445,8 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
 
     const oceanBaseDeps = createOceanBaseRuntimeDeps({
       ...topology,
-      maxConnections
+      maxConnections,
+      ...options?.oceanBasePool
     });
 
     const oceanBaseLogger = getLogger(LogCategories.INFRA.OCEANBASE ?? LogCategories.INFRA.MONGO);

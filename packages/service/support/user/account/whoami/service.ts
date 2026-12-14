@@ -1,4 +1,3 @@
-import { SESSION_TTL_SECONDS } from '@fastgpt/dal/redis/caches';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import type { WhoamiResponseType } from '@fastgpt/global/openapi/support/user/account/whoami/api';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -12,13 +11,12 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
-import { MongoUser } from '../../schema';
-import { authUserSession } from '../../session';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getTmbInfoByTmbId } from '../../team/controller';
-import { MongoTeamMember } from '../../team/teamMemberSchema';
 import { MongoTeam } from '../../team/teamSchema';
 
 /**
@@ -65,31 +63,17 @@ export async function getWhoamiDetail({
   };
 
   if (certificate.authType === AuthUserTypeEnum.token) {
-    // 1. 解析会话生命周期时间；优先复用 parseHeaderCert 已读取的 createdAt，避免重复访问 Redis。
-    const createdAt = await (async () => {
-      if (certificate.sessionCreatedAt !== undefined) {
-        return certificate.sessionCreatedAt;
-      }
-      if (!certificate.sessionId) {
-        return undefined;
-      }
-      try {
-        const session = await authUserSession(certificate.sessionId);
-        return session.createdAt;
-      } catch {
-        return undefined;
-      }
-    })();
-
-    if (createdAt === undefined) {
+    // 1. 直接复用 parseHeaderCert 已验证并附带的会话生命周期，不重复查 Redis。
+    const lifecycle = certificate.session;
+    if (!lifecycle) {
       return Promise.reject(ERROR_ENUM.unAuthorization);
     }
 
-    const expiresAt = createdAt + SESSION_TTL_SECONDS * 1000;
+    const expiresAt = lifecycle.refreshExpiresAt;
 
     // 2. 严格校验当前会话绑定的用户与团队成员，不使用 getUserFallbackTeam 静默切换团队。
     const [user, tmb] = await Promise.all([
-      MongoUser.findById(certificate.userId, 'username status').lean(),
+      injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
       getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
     ]);
 
@@ -123,7 +107,7 @@ export async function getWhoamiDetail({
       },
       isRoot: certificate.isRoot,
       session: {
-        createdAt,
+        ...lifecycle,
         expiresAt
       }
     };
@@ -152,12 +136,12 @@ export async function getWhoamiDetail({
       });
 
       const [user, team, tmb] = await Promise.all([
-        MongoUser.findById(certificate.userId, 'username').lean(),
+        injectRepo(UserRepoToken).findUsernameById({ id: certificate.userId }),
         MongoTeam.findOne({ _id: certificate.teamId, deleteTime: null }, 'name').lean(),
-        MongoTeamMember.findOne(
-          { _id: certificate.tmbId, teamId: certificate.teamId },
-          'role'
-        ).lean()
+        injectRepo(TeamMemberRepoToken).findRoleByIdAndTeam({
+          id: String(certificate.tmbId),
+          teamId: String(certificate.teamId)
+        })
       ]);
 
       if (!user || !team || !tmb) {
@@ -192,7 +176,7 @@ export async function getWhoamiDetail({
 
     // 3. 个人 API Key 依赖创建者成员在当前团队内仍处于有效状态，并继承其团队权限。
     const [user, tmb] = await Promise.all([
-      MongoUser.findById(certificate.userId, 'username status').lean(),
+      injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
       getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
     ]);
 

@@ -8,7 +8,7 @@ description: 使用画布运行预览、节点级输入输出检查、错误捕�
 ## 一、画布调试与节点运行详情
 
 1. **启动调试**：在工作流编辑器右上角点击**运行**，打开右侧调试预览抽屉。包含前置全局变量时，先填写测试变量值，再输入测试问题。
-2. **实时状态高亮**：运行过程中，画布上正在执行的节点会高亮显示运行状态；遇到[用户选择](/zh-CN/guide/build/workflow/nodes/user-selection)或[表单输入](/zh-CN/guide/build/workflow/nodes/form_input)节点时，工作流进入交互挂起状态并等待调试面板提交输入。
+2. **实时状态高亮**：运行过程中，画布上正在执行的节点会高亮显示运行状态；遇到[用户选择](/guide/build/workflow/nodes/user-selection)或[表单输入](/guide/build/workflow/nodes/form_input)节点时，工作流进入交互挂起状态并等待调试面板提交输入。
 3. **检查节点输入与输出**：回复完成后，点击消息下方的**运行详情**，按执行顺序逐个展开节点，核对：
    - **输入参数**：实际解析后的提示词、变量值、检索过滤条件或请求体。
    - **输出结果**：模型回复、引用分块数量、提取字段、脚本返回值或错误信息。
@@ -30,12 +30,12 @@ description: 使用画布运行预览、节点级输入输出检查、错误捕�
 | **知识库搜索**（`datasetSearchNode`） | `错误信息`（`system_error_text`） | 向量或重排模型调用异常、检索超时 |
 | **循环节点**（`loopRun`） | `错误信息`（`system_error_text`） | 子流程内部节点执行报错 |
 
-并行执行（`parallelRun`）没有报错捕获开关。它的 `完成状态`（`parallelStatus`，取值 `success` / `partial_success` / `failed`）和 `完整结果`（`parallelFullResults`）是常规输出，可接[判断器](/zh-CN/guide/build/workflow/nodes/tfswitch)按完成状态分流。
+并行执行（`parallelRun`）没有报错捕获开关。它的 `完成状态`（`parallelStatus`，取值 `success` / `partial_success` / `failed`）和 `完整结果`（`parallelFullResults`）是常规输出，可接[判断器](/guide/build/workflow/nodes/tfswitch)按完成状态分流。
 
 ### 配置容错与降级流程
 
 1. 将主节点（如 HTTP 请求）原有的右侧出口连接到正常业务处理节点。
-2. 开启 **报错捕获**，将错误输出区块右侧的连接点连接到降级处理节点（例如备用模型、固定提示的[指定回复](/zh-CN/guide/build/workflow/nodes/reply)，或用于告警记录的节点）。
+2. 开启 **报错捕获**，将错误输出区块右侧的连接点连接到降级处理节点（例如备用模型、固定提示的[指定回复](/guide/build/workflow/nodes/reply)，或用于告警记录的节点）。
 3. 在降级节点中引用上游节点的 `错误信息` 字段，向用户返回友好提示或在日志中保留诊断上下文。
 
 ## 三、草稿自动保存与历史版本回滚
@@ -48,6 +48,6 @@ description: 使用画布运行预览、节点级输入输出检查、错误捕�
 
 | 故障现象 | 诊断位置与修复方式 |
 | --- | --- |
-| 分支切换后下游节点被意外跳过 | 查阅 [工作流调度原理](/zh-CN/guide/build/workflow/intro) 中的入边就绪与跳过传播规则，确认汇合节点的上游入边状态 |
-| 连线无法吸附到目标端口 | 查阅 [工作流编排规则校验](/zh-CN/guide/build/workflow/rules)，检查普通连线与工具连线、容器内外部边界限制 |
-| 线上用户报错但本地调试正常 | 进入 [对话日志](/zh-CN/guide/build/logs) 查看线上真实输入、文件链接有效性与发布版本差异 |
+| 分支切换后下游节点被意外跳过 | 查阅 [工作流调度原理](/guide/build/workflow/intro) 中的入边就绪与跳过传播规则，确认汇合节点的上游入边状态 |
+| 连线无法吸附到目标端口 | 查阅 [工作流编排规则校验](/guide/build/workflow/rules)，检查普通连线与工具连线、容器内外部边界限制 |
+| 线上用户报错但本地调试正常 | 进入 [对话日志](/guide/build/logs) 查看线上真实输入、文件链接有效性与发布版本差异 |

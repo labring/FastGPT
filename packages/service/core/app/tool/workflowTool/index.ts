@@ -1,7 +1,8 @@
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { getResourcePermissionsByTeam } from '../../../../support/permission/resourcePermissionService';
 import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
 import { getGroupsByTmbId } from '../../../../support/permission/memberGroup/controllers';
@@ -21,9 +22,9 @@ export const getUserAvaliableWorkflowTools = async ({
 }) => {
   // Get team all app permissions
   const [roleList, myGroupMap, myOrgSet] = await Promise.all([
-    getResourcePermissionsByTeam({
+    injectRepo(ResourcePermissionRepoToken).findByTeam({
       resourceType: PerResourceTypeEnum.app,
-      teamId
+      teamId: String(teamId)
     }),
     getGroupsByTmbId({
       tmbId,

@@ -4,6 +4,7 @@ import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
 import enMigration from '@fastgpt/web/i18n/en/system_migration.json';
 import zhHantMigration from '@fastgpt/web/i18n/zh-Hant/system_migration.json';
 import koMigration from '@fastgpt/web/i18n/ko-KR/system_migration.json';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationListItem } from '@fastgpt/global/migration/schema';
 import {
@@ -15,30 +16,49 @@ import {
 
 describe('getSystemMigrationErrorText', () => {
   const resources = {
-    'zh-CN': { system_migration: zhMigration },
-    en: { system_migration: enMigration },
-    'zh-Hant': { system_migration: zhHantMigration },
-    'ko-KR': { system_migration: koMigration }
+    'zh-CN': {
+      system_migration: {
+        ...zhMigration,
+        'migrations.20260903_prerequisite.name': '初始化前置索引'
+      }
+    },
+    en: {
+      system_migration: {
+        ...enMigration,
+        'migrations.20260903_prerequisite.name': 'Initialize prerequisite indexes'
+      }
+    },
+    'zh-Hant': {
+      system_migration: {
+        ...zhHantMigration,
+        'migrations.20260903_prerequisite.name': '初始化前置索引'
+      }
+    },
+    'ko-KR': {
+      system_migration: {
+        ...koMigration,
+        'migrations.20260903_prerequisite.name': '선행 인덱스 초기화'
+      }
+    }
   };
   const error = {
     code: 409,
     message: 'system_migration:prerequisite_not_succeeded',
     data: {
-      prerequisiteNameKey:
-        'system_migration:migrations.20261022_initialize_dataset_vector_indexes.name'
+      prerequisiteNameKey: 'system_migration:migrations.20260903_prerequisite.name'
     }
   };
 
   it.each([
-    ['zh-CN', '请先执行「初始化知识库向量索引」，并等待其成功完成后再执行当前任务。'],
+    ['zh-CN', '请先执行「初始化前置索引」，并等待其成功完成后再执行当前任务。'],
     [
       'en',
-      'Run "Initialize dataset vector indexes" first and wait for it to succeed before running this task.'
+      'Run "Initialize prerequisite indexes" first and wait for it to succeed before running this task.'
     ],
-    ['zh-Hant', '請先執行「初始化知識庫向量索引」，並等待其成功完成後再執行目前任務。'],
+    ['zh-Hant', '請先執行「初始化前置索引」，並等待其成功完成後再執行目前任務。'],
     [
       'ko-KR',
-      '먼저 "데이터셋 벡터 인덱스 초기화" 작업을 실행하고 성공적으로 완료된 후 현재 작업을 실행하세요.'
+      '먼저 "선행 인덱스 초기화" 작업을 실행하고 성공적으로 완료된 후 현재 작업을 실행하세요.'
     ]
   ])('translates both the task name and instruction in %s', async (language, expected) => {
     const i18n = createInstance();
@@ -46,7 +66,7 @@ describe('getSystemMigrationErrorText', () => {
     const t = i18n.t.bind(i18n) as (key: string, options?: { name: string }) => string;
 
     expect(getSystemMigrationErrorText(error, t)).toBe(expected);
-    expect(getSystemMigrationErrorText(error, t)).not.toContain('20261022');
+    expect(getSystemMigrationErrorText(error, t)).not.toContain('20260903');
     expect(getSystemMigrationErrorText(new Error('Network failure'), t)).toBe('Network failure');
   });
 });
@@ -147,7 +167,7 @@ describe('system migration UI state', () => {
     ).toBe(30);
   });
 
-  it.each(Object.values(SystemMigrationStatusEnum))(
+  it.each([...Object.values(SystemMigrationStatusEnum), UNKNOWN_ENUM_VALUE])(
     'hides absent or incomplete progress regardless of stage status %s',
     (status) => {
       const progress = {
@@ -213,5 +233,32 @@ describe('system migration UI state', () => {
     ]);
     // 不修改入参数组
     expect(input.map((item) => item.id)).toEqual(originalIds);
+
+    const unknownMigration = createMigration({
+      id: 'unknown-1',
+      status: UNKNOWN_ENUM_VALUE,
+      progress: [
+        {
+          key: 'stage-unknown',
+          labelKey: 'system_migration:migrations.example.progress',
+          status: UNKNOWN_ENUM_VALUE,
+          current: 0,
+          total: 0
+        }
+      ]
+    });
+    expect(getSystemMigrationDisplayStatus({ migration: unknownMigration, serverTime })).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+    expect(getSystemMigrationProgressPercent(unknownMigration.progress[0])).toBe(0);
+    expect(
+      sortSystemMigrationsForDisplay({
+        migrations: [
+          unknownMigration,
+          createMigration({ id: 'ok-1', status: SystemMigrationStatusEnum.succeeded })
+        ],
+        serverTime
+      }).map((item) => item.id)
+    ).toEqual(['ok-1', 'unknown-1']);
   });
 });

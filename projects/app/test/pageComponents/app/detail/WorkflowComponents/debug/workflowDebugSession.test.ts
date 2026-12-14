@@ -169,13 +169,35 @@ describe('createWorkflowDebugData', () => {
 });
 
 describe('createNextWorkflowDebugData', () => {
-  it('preserves chatId and usageId for the next node or interactive run', () => {
+  it('preserves chatId, usageId, and debugCheckpoint while clearing one-shot interruptId', () => {
+    const debugCheckpoint = {
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-debug-1',
+          scopePath: 'root/node-1',
+          continuationMode: 'submit' as const,
+          priority: 1 as const,
+          rootEntryNodeId: 'node-1',
+          sourceNodeId: 'node-1',
+          prompt: {
+            type: 'userSelect' as const,
+            params: {
+              description: 'pick one',
+              userSelectOptions: [{ key: 'a', value: 'a' }]
+            }
+          }
+        }
+      ]
+    };
+
     const result = createNextWorkflowDebugData({
       debugData: {
         runtimeNodes,
         runtimeEdges: [],
         entryNodeIds: ['entry-node'],
         variables: {},
+        interruptId: 'old-interrupt',
         chatId: 'debug-session-chat-id'
       },
       response: {
@@ -184,7 +206,8 @@ describe('createNextWorkflowDebugData', () => {
         entryNodeIds: ['next-node'],
         skipNodeQueue: [],
         newVariables: { result: 'done' },
-        usageId: 'usage-id'
+        usageId: 'usage-id',
+        debugCheckpoint
       }
     });
 
@@ -193,8 +216,10 @@ describe('createNextWorkflowDebugData', () => {
         entryNodeIds: ['next-node'],
         variables: { result: 'done' },
         chatId: 'debug-session-chat-id',
-        usageId: 'usage-id'
+        usageId: 'usage-id',
+        debugCheckpoint
       })
     );
+    expect(result.interruptId).toBeUndefined();
   });
 });

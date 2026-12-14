@@ -5,10 +5,13 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { AppRegistrationService } from '@fastgpt/service/support/appRegistration/service';
 
@@ -23,9 +26,10 @@ const { applyCollectionPermissionStates } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/writer');
 const { LEGACY_SYSTEM_ROOT_API_FILE_ID } =
   await import('@fastgpt/service/core/dataset/apiDataset/utils');
-const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
-const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { buildDatasetCollectionNameSortKey } =
+  await import('@fastgpt/service/core/dataset/collection/sortKey');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 describe('OceanBase mixed-mode compatibility for Mongo-only API dataset repositories', () => {
   afterEach(async () => {
@@ -63,52 +67,59 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       permissionSync: true
     };
 
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId,
-      name: 'mixed-mode-api-dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false,
-      collectionPermissionEnabled: true,
-      apiDatasetServer
-    });
-    await MongoDatasetCollection.create([
-      {
-        _id: pausedFolderId,
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
         teamId,
-        datasetId,
         tmbId,
-        name: 'paused-folder',
-        type: DatasetCollectionTypeEnum.folder,
-        apiFileId: 'folder-1',
-        syncChildren: false,
-        inheritPermission: true
-      },
-      {
-        _id: sentinelId,
-        teamId,
-        datasetId,
-        tmbId,
-        name: 'SYSTEM_ROOT',
-        type: DatasetCollectionTypeEnum.folder,
-        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-        inheritPermission: true
-      },
-      {
-        _id: childFileId,
-        teamId,
-        datasetId,
-        tmbId,
-        parentId: sentinelId,
-        name: 'child-file',
-        type: DatasetCollectionTypeEnum.apiFile,
-        apiFileId: 'file-1',
-        apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-        inheritPermission: true
+        name: 'mixed-mode-api-dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false,
+        collectionPermissionEnabled: true,
+        apiDatasetServer
       }
-    ]);
-    await MongoResourcePermission.create({
+    });
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          _id: pausedFolderId,
+          teamId,
+          datasetId,
+          tmbId,
+          name: 'paused-folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('paused-folder'),
+          type: DatasetCollectionTypeEnum.folder,
+          apiFileId: 'folder-1',
+          syncChildren: false,
+          inheritPermission: true
+        },
+        {
+          _id: sentinelId,
+          teamId,
+          datasetId,
+          tmbId,
+          name: 'SYSTEM_ROOT',
+          nameSortKey: buildDatasetCollectionNameSortKey('SYSTEM_ROOT'),
+          type: DatasetCollectionTypeEnum.folder,
+          apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+          inheritPermission: true
+        },
+        {
+          _id: childFileId,
+          teamId,
+          datasetId,
+          tmbId,
+          parentId: sentinelId,
+          name: 'child-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('child-file'),
+          type: DatasetCollectionTypeEnum.apiFile,
+          apiFileId: 'file-1',
+          apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+          inheritPermission: true
+        }
+      ]
+    });
+    await insertResourcePermissionDoc({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId,
@@ -126,11 +137,15 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       });
     });
 
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(true);
-    expect((await MongoDatasetCollection.findById(pausedFolderId).lean())?.syncChildren).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(true);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedFolderId }))?.syncChildren
+    ).toBe(true);
 
     // 2. 模拟 20261120_clean_api_dataset_system_root：清理历史 SYSTEM_ROOT 并回填 syncAll
-    await MongoDataset.updateOne({ _id: datasetId }, { $set: { syncAll: false } });
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne({ _id: new Types.ObjectId(datasetId) }, { $set: { syncAll: false } });
     const cleanup = await mongoSessionRun((session) =>
       cleanDatasetLegacySystemRootInSession({
         datasetId,
@@ -140,13 +155,15 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
     );
 
     expect(cleanup).toEqual({ sentinels: 1, reparented: 1 });
-    expect((await MongoDataset.findById(datasetId).lean())?.syncAll).toBe(true);
-    expect(await MongoDatasetCollection.findById(sentinelId).lean()).toBeNull();
-    const reparentedChild = await MongoDatasetCollection.findById(childFileId).lean();
+    expect((await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.syncAll).toBe(true);
+    expect(await injectRepo(DatasetCollectionRepoToken).findById({ id: sentinelId })).toBeNull();
+    const reparentedChild = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: childFileId
+    });
     expect(reparentedChild?.parentId).toBeNull();
     expect(reparentedChild?.apiFileParentId).toBeUndefined();
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: sentinelId
@@ -154,12 +171,14 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
     ).toBe(0);
 
     // 3. 自建事务路径：applyApiDatasetSyncAll（无外部 tx）与 applyCollectionPermissionStates 均自动走 Mongo 事务
-    await MongoDatasetCollection.updateOne(
-      { _id: pausedFolderId },
-      { $set: { syncChildren: false } }
-    );
+    await injectRepo(DatasetCollectionRepoToken).updateMetadataById({
+      id: pausedFolderId,
+      syncChildren: false
+    });
     await applyApiDatasetSyncAll({ teamId, datasetId });
-    expect((await MongoDatasetCollection.findById(pausedFolderId).lean())?.syncChildren).toBe(true);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedFolderId }))?.syncChildren
+    ).toBe(true);
 
     const permissionResult = await applyCollectionPermissionStates({
       teamId,
@@ -181,11 +200,12 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       expectedApiDatasetServer: apiDatasetServer
     });
     expect(permissionResult).toEqual({ updated: 1 });
-    expect((await MongoDatasetCollection.findById(childFileId).lean())?.inheritPermission).toBe(
-      false
-    );
     expect(
-      await MongoResourcePermission.countDocuments({
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: childFileId }))
+        ?.inheritPermission
+    ).toBe(false);
+    expect(
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: childFileId,

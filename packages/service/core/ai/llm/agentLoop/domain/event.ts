@@ -4,7 +4,7 @@ import type {
   ChatCompletionToolMessageContentPart,
   CompletionFinishReason
 } from '@fastgpt/global/core/ai/llm/type';
-import type { AgentPlanType, AgentAskPayload } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type { AgentLoopUsage } from './usage';
 import type { AgentLoopAssistantResponse } from './tool';
 
@@ -121,22 +121,10 @@ export type AgentLoopEvent =
       seconds: number;
       contextCheckpoint?: string;
     }
-  | {
-      type: 'plan_status';
-      status: 'generating' | 'updating';
-    }
   | AgentLoopPlanOperationEvent
   | {
       type: 'tool_interactive';
       call: ChatCompletionMessageToolCall;
       /** 由业务适配层解释的交互结构，Loop 不依赖 workflow schema。 */
       interactive: unknown;
-    }
-  | {
-      type: 'ask';
-      ask: AgentAskPayload;
-    }
-  | {
-      type: 'ask_resume';
-      answer: string;
     };

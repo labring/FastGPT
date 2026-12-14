@@ -6,8 +6,10 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { findOneChatDoc, insertChatDoc } from '@test/utils/chatFixture';
 import type { UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
@@ -18,6 +20,19 @@ import {
   syncGeneratedChatTitleFromUserContent
 } from '@fastgpt/service/core/chat/title';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatRepository',
+    overrides: chatRepoOverrides
+  });
+});
 
 const createLLMResponseMock = vi.hoisted(() => vi.fn());
 const getDefaultChatTitleModelDataMock = vi.hoisted(() => vi.fn());
@@ -51,7 +66,7 @@ const base = {
 };
 
 const createChat = (override: Record<string, unknown> = {}) =>
-  MongoChat.create({
+  insertChatDoc({
     chatId: base.chatId,
     teamId: base.teamId,
     tmbId: base.tmbId,
@@ -81,7 +96,7 @@ const textContent = (content: string): UserChatItemType => ({
 });
 
 const readStoredTitle = async () => {
-  const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+  const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
   return chat?.title;
 };
 
@@ -136,7 +151,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('FastGPT Docker Deployment');
     expect(result).toBe('FastGPT Docker Deployment');
     expect(createLLMResponseMock).toHaveBeenCalledWith(
@@ -271,11 +286,15 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       await createChat();
       const error = new Error('Temporary failure');
       if (step === 'model') createLLMResponseMock.mockRejectedValueOnce(error);
-      else vi.spyOn(MongoChat, 'updateOne').mockRejectedValueOnce(error);
+      else chatRepoOverrides.updateGeneratedTitle = vi.fn().mockRejectedValueOnce(error);
       const params = { ...base, userContent: textContent('Retry question') };
 
-      expect(await syncGeneratedChatTitleFromUserContent(params)).toBeUndefined();
-      expect(await readStoredTitle()).toBe('');
+      try {
+        expect(await syncGeneratedChatTitleFromUserContent(params)).toBeUndefined();
+        expect(await readStoredTitle()).toBe('');
+      } finally {
+        resetDalRepoOverrides(chatRepoOverrides);
+      }
       expect(await syncGeneratedChatTitleFromUserContent(params)).toBe('FastGPT Docker Deployment');
     }
   );
@@ -367,7 +386,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('');
     expect(result).toBeUndefined();
   });
@@ -390,7 +409,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('How do I deploy Fast');
     expect(result).toBe('How do I deploy Fast');
     expect(createLLMResponseMock).not.toHaveBeenCalled();
@@ -448,7 +467,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: skillId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: skillId, chatId: base.chatId });
     expect(chat?.title).toBe('');
     expect(result).toBeUndefined();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
@@ -478,7 +497,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('');
     expect(result).toBeUndefined();
   });
@@ -501,7 +520,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('Existing Topic');
     expect(result).toBeUndefined();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
@@ -524,7 +543,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('FastGPT Docker Deployment');
     expect(result).toBe('FastGPT Docker Deployment');
     expect(createLLMResponseMock).toHaveBeenCalledWith(
@@ -561,7 +580,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('');
     expect(result).toBeUndefined();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
@@ -785,7 +804,7 @@ describe('syncGeneratedChatTitleFromUserContent', () => {
       }
     });
 
-    const chat = await MongoChat.findOne({ appId: base.appId, chatId: base.chatId }).lean();
+    const chat = await findOneChatDoc({ appId: base.appId, chatId: base.chatId });
     expect(chat?.title).toBe('FastGPT Docker Deployment');
     expect(result).toBe('FastGPT Docker Deployment');
     expect(createLLMResponseMock).toHaveBeenCalledWith(

@@ -1,15 +1,18 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
-import type { ClientSession, Model } from '../../common/mongo';
-import { getResourceOwnedClbs } from './controller';
+import type { ClientSession } from '../../common/mongo';
 import {
-  moveResourcePermissions,
-  resumeResourcePermissionInheritance,
-  syncResourceTreePermissions,
-  updateResourceCollaborators
+  requirePermissionSession,
+  resourcePermissionService,
+  runWithResourcePermissionTx,
+  type RequiredPermissionSession,
+  type ResourceTreePermissionSource,
+  type WritableResourceTreePermissionSource
 } from './resourcePermissionService';
-import { resourcePermissionRepo } from './repository/resourcePermissionRepo';
 import { calculateInheritedResourceCollaborators } from './resourcePermissionPolicy';
 
 export type SyncChildrenPermissionResourceType = {
@@ -26,41 +29,45 @@ export type SyncChildrenPermissionResourceType = {
  * 兼容原有调用入口，按完整 ACL 快照同步所有继承子资源。
  * 新的父级权限更新必须传入 old/new 快照，避免父级删除后无法推导旧继承位。
  */
-export async function syncChildrenPermission({
-  resource,
-  resourceType,
-  resourceModel,
-  session,
-  collaborators,
-  oldParentCollaborators,
-  newParentCollaborators
-}: {
-  resource: SyncChildrenPermissionResourceType;
-  folderTypeList?: string[];
-  resourceModel: Model<any>;
-  resourceType: PerResourceTypeEnum;
-  session: ClientSession;
-  collaborators?: CollaboratorItemType[];
-  oldParentCollaborators?: CollaboratorItemType[];
-  newParentCollaborators?: CollaboratorItemType[];
-}) {
+export async function syncChildrenPermission(
+  props: {
+    resource: SyncChildrenPermissionResourceType;
+    folderTypeList?: string[];
+    resourceType: PerResourceTypeEnum;
+    collaborators?: CollaboratorItemType[];
+    oldParentCollaborators?: CollaboratorItemType[];
+    newParentCollaborators?: CollaboratorItemType[];
+  } & ResourceTreePermissionSource &
+    RequiredPermissionSession
+) {
+  const {
+    resource,
+    resourceType,
+    session,
+    tx,
+    collaborators,
+    oldParentCollaborators,
+    newParentCollaborators
+  } = props;
+  const { effectiveTx } = requirePermissionSession({
+    session,
+    tx,
+    operationName: 'syncChildrenPermission'
+  });
   const oldCollaborators =
     oldParentCollaborators ??
-    (await getResourceOwnedClbs({
-      resourceId: resource._id,
-      teamId: resource.teamId,
+    (await injectRepo(ResourcePermissionRepoToken).findByResource({
+      resourceId: resource._id ? String(resource._id) : undefined,
+      teamId: String(resource.teamId),
       resourceType,
-      session
+      tx: effectiveTx
     }));
   const newCollaborators = newParentCollaborators ?? collaborators ?? oldCollaborators;
 
-  return syncResourceTreePermissions({
-    resource,
-    resourceModel,
-    resourceType,
+  return resourcePermissionService.syncResourceTreePermissions({
+    ...props,
     oldParentCollaborators: oldCollaborators,
-    newParentCollaborators: newCollaborators,
-    session
+    newParentCollaborators: newCollaborators
   });
 }
 
@@ -74,56 +81,59 @@ export async function syncCollaborators({
   resourceId,
   collaborators,
   oldParentCollaborators,
-  session
+  session,
+  tx
 }: {
   resourceType: PerResourceTypeEnum;
   teamId: string;
   resourceId: string;
   collaborators: CollaboratorItemType[];
   oldParentCollaborators: CollaboratorItemType[];
-  session: ClientSession;
-}) {
-  const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
-    teamId,
-    resourceType,
-    resourceId,
-    session
+} & RequiredPermissionSession) {
+  const { effectiveTx } = requirePermissionSession({
+    session,
+    tx,
+    operationName: 'syncCollaborators'
   });
-  const newResourceCollaborators = calculateInheritedResourceCollaborators({
-    oldParentCollaborators,
-    newParentCollaborators: collaborators,
-    childCollaborators: oldResourceCollaborators
-  });
+  const normalizedTeamId = String(teamId);
+  const normalizedResourceId = String(resourceId);
+  const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
+  return runWithResourcePermissionTx({
+    tx: effectiveTx,
+    fn: async (activeTx) => {
+      const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
+        teamId: normalizedTeamId,
+        resourceType,
+        resourceId: normalizedResourceId,
+        tx: activeTx
+      });
+      const newResourceCollaborators = calculateInheritedResourceCollaborators({
+        oldParentCollaborators,
+        newParentCollaborators: collaborators,
+        childCollaborators: oldResourceCollaborators
+      });
 
-  await resourcePermissionRepo.replaceResource({
-    teamId,
-    resourceType,
-    resourceId,
-    collaborators: newResourceCollaborators,
-    session
+      await resourcePermissionRepo.replaceResource({
+        teamId: normalizedTeamId,
+        resourceType,
+        resourceId: normalizedResourceId,
+        collaborators: newResourceCollaborators,
+        tx: activeTx
+      });
+      return newResourceCollaborators;
+    }
   });
-  return newResourceCollaborators;
 }
 
 /** 恢复资源继承并同步完整子树。 */
-export async function resumeInheritPermission({
-  resource,
-  resourceModel,
-  resourceType,
-  session
-}: {
-  resource: SyncChildrenPermissionResourceType;
-  folderTypeList?: string[];
-  resourceType: PerResourceTypeEnum;
-  resourceModel: Model<any>;
-  session?: ClientSession;
-}) {
-  return resumeResourcePermissionInheritance({
-    resource,
-    resourceModel,
-    resourceType,
-    session
-  });
+export async function resumeInheritPermission(
+  props: {
+    resource: SyncChildrenPermissionResourceType;
+    folderTypeList?: string[];
+    resourceType: PerResourceTypeEnum;
+    session?: ClientSession;
+    tx?: DbSession;
+  } & WritableResourceTreePermissionSource
+) {
+  return resourcePermissionService.resumeResourcePermissionInheritance(props);
 }
-
-export { moveResourcePermissions, updateResourceCollaborators };

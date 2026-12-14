@@ -30,6 +30,20 @@ describe('Admin invoice schemas', () => {
     ]);
   });
 
+  it('normalizes unknown numeric invoice statuses to undefined without fabricating string or active state', () => {
+    expect(
+      InvoiceItemSchema.parse({ ...baseInvoice, status: InvoiceStatusEnum.submitted }).status
+    ).toBe(InvoiceStatusEnum.submitted);
+    expect(
+      InvoiceItemSchema.parse({ ...baseInvoice, status: InvoiceStatusEnum.completed }).status
+    ).toBe(InvoiceStatusEnum.completed);
+    for (const invalidStatus of [0, 3, 99, 'submitted', '1', null, undefined]) {
+      expect(InvoiceItemSchema.parse({ ...baseInvoice, status: invalidStatus }).status).toBe(
+        undefined
+      );
+    }
+  });
+
   it('provides default pagination values for invoice list requests', () => {
     const parsed = InvoiceListBodySchema.parse({});
     expect(parsed.pageNum).toBe(1);

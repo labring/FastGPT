@@ -37,8 +37,10 @@ import { deepMergeConfig } from '@fastgpt/global/common/system/config/merge';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 import { SitePublicUrlSchema } from '@fastgpt/global/common/system/config/schemas/site';
+import { isKnownStorageDownloadMode } from '@fastgpt/global/common/system/config/schemas/storage';
 import {
   getSomarkRegionPreset,
+  isKnownDocumentParseProvider,
   PDF_PARSE_TIMEOUT_DEFAULT_SECONDS,
   PDF_PARSE_TIMEOUT_MAX_SECONDS,
   PDF_PARSE_TIMEOUT_MIN_SECONDS,
@@ -251,12 +253,13 @@ const CoreSettingComponent = () => {
   const supportsCdnEndpoint = storageCapabilities?.supportsCdnEndpoint ?? true;
   const showRedirectEndpoints =
     downloadMode === 'short-redirect' && (supportsExternalEndpoint || supportsCdnEndpoint);
-  const showCustomPdfTimeout = Boolean(documentParseProvider) && documentParseProvider !== 'none';
+  const hasKnownDocumentParseProvider = isKnownDocumentParseProvider(documentParseProvider);
+  const showCustomPdfTimeout = hasKnownDocumentParseProvider && documentParseProvider !== 'none';
   // 与订阅套餐开关一致：无套餐或空套餐均不展示计费，开源版始终隐藏。
   const showPdfPrice =
     isPro &&
     Boolean(subPlans?.standard && Object.keys(subPlans.standard).length > 0) &&
-    Boolean(documentParseProvider) &&
+    hasKnownDocumentParseProvider &&
     documentParseProvider !== 'none';
 
   useEffect(() => {
@@ -516,6 +519,9 @@ const CoreSettingComponent = () => {
             <Controller
               name="downloadMode"
               control={control}
+              rules={{
+                validate: (value) => isKnownStorageDownloadMode(value) || t('common:UnKnow')
+              }}
               render={({ field }) => (
                 <MySelect<'short-proxy' | 'short-redirect'>
                   isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
@@ -533,6 +539,11 @@ const CoreSettingComponent = () => {
                     }
                   ]}
                   value={field.value}
+                  valueLabel={
+                    field.value !== undefined && !isKnownStorageDownloadMode(field.value)
+                      ? t('common:UnKnow')
+                      : undefined
+                  }
                   onChange={field.onChange}
                 />
               )}
@@ -657,6 +668,9 @@ const CoreSettingComponent = () => {
             <Controller
               name="documentParse.provider"
               control={control}
+              rules={{
+                validate: (value) => isKnownDocumentParseProvider(value) || t('common:UnKnow')
+              }}
               render={({ field }) => (
                 <MySelect
                   isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
@@ -677,6 +691,11 @@ const CoreSettingComponent = () => {
                       : field.value === 'custom'
                         ? 'customPdf'
                         : field.value
+                  }
+                  valueLabel={
+                    field.value !== undefined && !isKnownDocumentParseProvider(field.value)
+                      ? t('common:UnKnow')
+                      : undefined
                   }
                   onChange={field.onChange}
                 />

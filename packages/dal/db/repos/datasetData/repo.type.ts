@@ -1,0 +1,1135 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexStatusEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
+
+const PlainRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord, {
+  message: 'Expected a plain object'
+});
+
+const StringRecordSchema = z.record(z.string(), z.string());
+
+/** 公开阶段名和首次训练的 data 阶段同值，保持集合进度 DTO 的阶段枚举。 */
+export const documentIndexTrainingModes = [
+  TrainingModeEnum.imageParse,
+  TrainingModeEnum.image,
+  TrainingModeEnum.auto,
+  TrainingModeEnum.index
+] as const;
+
+export const DATASET_DATA_STORED_INDEX_STATUS_VALUES = [
+  DatasetDataIndexStageEnum.imageParse,
+  DatasetDataIndexStageEnum.image,
+  DatasetDataIndexStageEnum.auto,
+  DatasetDataIndexStageEnum.index,
+  DatasetDataIndexStageEnum.rebuildIndexPending,
+  DatasetDataIndexStageEnum.rebuildIndexRunning,
+  DatasetDataIndexStageEnum.rebuildSynonymPending,
+  DatasetDataIndexStageEnum.rebuildSynonymRunning,
+  DatasetDataIndexStatusEnum.indexing,
+  DatasetDataIndexStatusEnum.indexed,
+  DatasetDataIndexStatusEnum.error,
+  DatasetDataIndexStatusEnum.rebuildIndexFailed,
+  DatasetDataIndexStatusEnum.rebuildSynonymFailed
+] as const;
+
+export const DatasetDataIndexTypeWriteSchema = strictEnum(DatasetDataIndexTypeEnum, {
+  reason: '数据索引类型决定系统索引自动重建与自定义索引保留策略，写路径禁止静默降级'
+});
+
+export const DatasetDataIndexTypeReadSchema = fallbackEnum(
+  DatasetDataIndexTypeEnum,
+  DatasetDataIndexTypeEnum.custom
+);
+
+export const DatasetDataStoredIndexStatusWriteSchema = strictEnum(
+  DATASET_DATA_STORED_INDEX_STATUS_VALUES,
+  {
+    reason: '持久化索引状态用于写入校验与训练阶段流转，写路径禁止静默降级'
+  }
+);
+
+export const DatasetDataStoredIndexStatusReadSchema = optionalFallbackEnum(
+  DATASET_DATA_STORED_INDEX_STATUS_VALUES
+);
+
+export const DatasetDataIndexItemReadSchema = z.object({
+  type: DatasetDataIndexTypeReadSchema,
+  dataId: z.string(),
+  text: z.string()
+});
+export type DatasetDataIndexItemDTO = z.infer<typeof DatasetDataIndexItemReadSchema>;
+
+const parseTolerantPersistedDate = (value: unknown): Date | undefined => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+  }
+  return undefined;
+};
+
+const OptionalTolerantPersistedDateSchema = z.preprocess(
+  parseTolerantPersistedDate,
+  PersistedDateSchema.optional()
+);
+
+/**
+ * 保留显式 `null` 与字段缺失 `undefined` 的区分：
+ * 普通写入 CAS 需对齐非 lean Mongoose（显式 `null` 保留、缺失水合为当前 Date），
+ * 重建快照 CAS 则将缺失与 `null` 均传 `null` 对齐 `.lean()` 基线。
+ */
+const NullableOptionalTolerantPersistedDateSchema = z.preprocess(
+  (value) => (value === null ? null : parseTolerantPersistedDate(value)),
+  PersistedDateSchema.nullable().optional()
+);
+
+const TolerantPersistedDateWithFallbackSchema = OptionalTolerantPersistedDateSchema.transform(
+  (val) => val ?? new Date(0)
+);
+
+const parseTolerantRecordArray = <TSchema extends z.ZodTypeAny>(
+  val: unknown,
+  itemSchema: TSchema
+): z.output<TSchema>[] | undefined => {
+  if (!Array.isArray(val)) return undefined;
+  return val.flatMap((item) => {
+    if (!isPlainRecord(item)) return [];
+    const parsed = itemSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+};
+
+const TolerantIndexesReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => parseTolerantRecordArray(val, DatasetDataIndexItemReadSchema) ?? []);
+
+const TolerantImageDescMapReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => {
+    if (!isPlainRecord(val)) return undefined;
+    const entries = Object.entries(val).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string'
+    );
+    return Object.fromEntries(entries);
+  });
+
+const TolerantMetadataReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => (isPlainRecord(val) ? val : undefined));
+
+export const DatasetDataDraftIndexReadSchema = z.object({
+  type: DatasetDataIndexTypeReadSchema,
+  text: z.string()
+});
+export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
+
+const TolerantDraftIndexesReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => parseTolerantRecordArray(val, DatasetDataDraftIndexReadSchema));
+
+const DatasetDataHistoryBaseReadSchema = z.object({
+  q: nullishToDefault(z.string(), ''),
+  a: optionalNullToUndefined(z.string()),
+  updateTime: TolerantPersistedDateWithFallbackSchema
+});
+
+export const DatasetDataHistoryReadSchema = DatasetDataHistoryBaseReadSchema.transform((row) => ({
+  q: row.q,
+  updateTime: row.updateTime,
+  ...omitUndefinedFields({
+    a: row.a
+  })
+}));
+export type DatasetDataHistoryDTO = z.infer<typeof DatasetDataHistoryReadSchema>;
+
+const TolerantHistoryReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => parseTolerantRecordArray(val, DatasetDataHistoryReadSchema));
+
+const DatasetDataBaseReadSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  tmbId: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  collectionId: EntityIdSchema,
+  q: nullishToDefault(z.string(), ''),
+  a: optionalNullToUndefined(z.string()),
+  imageId: optionalNullToUndefined(z.string()),
+  imageDescMap: TolerantImageDescMapReadSchema,
+  metadata: TolerantMetadataReadSchema,
+  history: TolerantHistoryReadSchema,
+  indexes: TolerantIndexesReadSchema,
+  draftIndexes: TolerantDraftIndexesReadSchema,
+  createTime: OptionalTolerantPersistedDateSchema,
+  updateTime: NullableOptionalTolerantPersistedDateSchema,
+  chunkIndex: nullishToDefault(z.number(), 0),
+  indexStatus: DatasetDataStoredIndexStatusReadSchema,
+  indexError: optionalNullToUndefined(z.boolean()),
+  indexErrorMsg: optionalNullToUndefined(z.string()),
+  trainingIndexSize: optionalNullToUndefined(z.number()),
+  synonymVersion: optionalNullToUndefined(z.number()),
+  synonymRebuildingVersion: optionalNullToUndefined(z.number())
+});
+
+export const DatasetDataReadSchema = DatasetDataBaseReadSchema.transform((row) => ({
+  _id: row._id,
+  teamId: row.teamId,
+  tmbId: row.tmbId,
+  datasetId: row.datasetId,
+  collectionId: row.collectionId,
+  q: row.q,
+  indexes: row.indexes,
+  chunkIndex: row.chunkIndex,
+  ...omitUndefinedFields({
+    a: row.a,
+    imageId: row.imageId,
+    imageDescMap: row.imageDescMap,
+    metadata: row.metadata,
+    history: row.history,
+    draftIndexes: row.draftIndexes,
+    createTime: row.createTime,
+    updateTime: row.updateTime,
+    indexStatus: row.indexStatus,
+    indexError: row.indexError,
+    indexErrorMsg: row.indexErrorMsg,
+    trainingIndexSize: row.trainingIndexSize,
+    synonymVersion: row.synonymVersion,
+    synonymRebuildingVersion: row.synonymRebuildingVersion
+  })
+}));
+export type DatasetDataDTO = z.infer<typeof DatasetDataReadSchema>;
+
+/** 仅引用详情所需极窄读模型（供 `getQuoteData` 使用）。 */
+export const DatasetDataQuoteDetailReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  collectionId: true,
+  q: true,
+  a: true,
+  imageId: true
+}).transform((row) => ({
+  _id: row._id,
+  collectionId: row.collectionId,
+  q: row.q,
+  ...omitUndefinedFields({
+    a: row.a,
+    imageId: row.imageId
+  })
+}));
+export type DatasetDataQuoteDetailDTO = z.infer<typeof DatasetDataQuoteDetailReadSchema>;
+
+/** 重建索引快照极窄读模型（不读取正文、历史与元数据）。 */
+export const DatasetDataRebuildSnapshotReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  collectionId: true,
+  updateTime: true,
+  indexes: true,
+  synonymVersion: true
+}).transform((row) => ({
+  _id: row._id,
+  teamId: row.teamId,
+  datasetId: row.datasetId,
+  collectionId: row.collectionId,
+  indexes: row.indexes,
+  ...omitUndefinedFields({
+    updateTime: row.updateTime,
+    synonymVersion: row.synonymVersion
+  })
+}));
+export type DatasetDataRebuildSnapshotDTO = z.infer<typeof DatasetDataRebuildSnapshotReadSchema>;
+
+/** 向量与全文召回结果回表窄读模型（对应 `datasetDataSelectField`）。 */
+export const DatasetDataRecallItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  datasetId: true,
+  collectionId: true,
+  q: true,
+  synonymVersion: true,
+  teamId: true,
+  a: true,
+  imageId: true,
+  imageDescMap: true,
+  chunkIndex: true,
+  indexes: true,
+  metadata: true
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
+  })
+  .transform((row) => ({
+    _id: row._id,
+    datasetId: row.datasetId,
+    collectionId: row.collectionId,
+    updateTime: row.updateTime,
+    q: row.q,
+    teamId: row.teamId,
+    chunkIndex: row.chunkIndex,
+    indexes: row.indexes,
+    ...omitUndefinedFields({
+      synonymVersion: row.synonymVersion,
+      a: row.a,
+      imageId: row.imageId,
+      imageDescMap: row.imageDescMap,
+      metadata: row.metadata
+    })
+  }));
+export type DatasetDataRecallItemDTO = z.infer<typeof DatasetDataRecallItemReadSchema>;
+
+/** 对话引用及集合引用分页窄读模型（对应 `quoteDataFieldSelector`）。 */
+export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  q: true,
+  a: true,
+  imageId: true,
+  history: true,
+  chunkIndex: true
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
+  })
+  .transform((row) => ({
+    _id: row._id,
+    teamId: row.teamId,
+    datasetId: row.datasetId,
+    q: row.q,
+    updateTime: row.updateTime,
+    chunkIndex: row.chunkIndex,
+    ...omitUndefinedFields({
+      a: row.a,
+      imageId: row.imageId,
+      history: row.history
+    })
+  }));
+export type DatasetDataQuoteItemDTO = z.infer<typeof DatasetDataQuoteItemReadSchema>;
+
+/** 分块列表页窄读模型（对应 `data/v2/list`，缺失 `createTime` 交由上层按 ID 时间戳兜底）。 */
+export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  datasetId: true,
+  collectionId: true,
+  createTime: true,
+  q: true,
+  a: true,
+  chunkIndex: true,
+  imageId: true,
+  indexStatus: true,
+  indexError: true,
+  indexErrorMsg: true
+}).transform((row) => ({
+  _id: row._id,
+  datasetId: row.datasetId,
+  collectionId: row.collectionId,
+  q: row.q,
+  chunkIndex: row.chunkIndex,
+  ...omitUndefinedFields({
+    createTime: row.createTime,
+    a: row.a,
+    imageId: row.imageId,
+    indexStatus: row.indexStatus,
+    indexError: row.indexError,
+    indexErrorMsg: row.indexErrorMsg
+  })
+}));
+export type DatasetDataListItemDTO = z.infer<typeof DatasetDataListItemReadSchema>;
+
+/** 检索结果同义词装饰回查窄读模型。 */
+export const DatasetDataSynonymSnapshotReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  synonymVersion: true,
+  q: true,
+  a: true,
+  imageDescMap: true
+})
+  .extend({
+    updateTime: TolerantPersistedDateWithFallbackSchema
+  })
+  .transform((row) => ({
+    _id: row._id,
+    teamId: row.teamId,
+    datasetId: row.datasetId,
+    q: row.q,
+    updateTime: row.updateTime,
+    ...omitUndefinedFields({
+      synonymVersion: row.synonymVersion,
+      a: row.a,
+      imageDescMap: row.imageDescMap
+    })
+  }));
+export type DatasetDataSynonymSnapshotDTO = z.infer<typeof DatasetDataSynonymSnapshotReadSchema>;
+
+/** 删除知识库/集合前的图片 key 收集窄读模型。 */
+export const DatasetDataImageRefReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  datasetId: true,
+  imageId: true
+}).transform((row) => ({
+  _id: row._id,
+  datasetId: row.datasetId,
+  ...omitUndefinedFields({
+    imageId: row.imageId
+  })
+}));
+export type DatasetDataImageRefDTO = z.infer<typeof DatasetDataImageRefReadSchema>;
+
+/** 归档导出图片键流式游标窄读模型。 */
+export const DatasetDataArchiveImageReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  collectionId: true,
+  imageId: true
+}).extend({
+  imageId: z.string()
+});
+export type DatasetDataArchiveImageDTO = z.infer<typeof DatasetDataArchiveImageReadSchema>;
+
+/** Cron 失效数据清理范围窄读模型。 */
+export const DatasetDataScopeRefReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  teamId: true,
+  datasetId: true,
+  collectionId: true
+});
+export type DatasetDataScopeRefDTO = z.infer<typeof DatasetDataScopeRefReadSchema>;
+
+/** 训练编辑前读取正文与图片引用的窄读模型。 */
+export const DatasetDataEditableTrainingItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  q: true,
+  a: true,
+  imageId: true,
+  indexes: true
+}).transform((row) => ({
+  _id: row._id,
+  q: row.q,
+  indexes: row.indexes,
+  ...omitUndefinedFields({
+    a: row.a,
+    imageId: row.imageId
+  })
+}));
+export type DatasetDataEditableTrainingItemDTO = z.infer<
+  typeof DatasetDataEditableTrainingItemReadSchema
+>;
+
+/** 文档 Worker 分块处理极窄读模型（对应 `datasetTrainingIndexWorkProjection`）。 */
+export const DatasetDataTrainingWorkItemReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  tmbId: true,
+  q: true,
+  a: true,
+  imageId: true,
+  imageDescMap: true,
+  draftIndexes: true,
+  indexStatus: true,
+  trainingIndexSize: true
+}).transform((row) => ({
+  _id: row._id,
+  tmbId: row.tmbId,
+  q: row.q,
+  ...omitUndefinedFields({
+    a: row.a,
+    imageId: row.imageId,
+    imageDescMap: row.imageDescMap,
+    draftIndexes: row.draftIndexes,
+    indexStatus: row.indexStatus,
+    trainingIndexSize: row.trainingIndexSize
+  })
+}));
+export type DatasetDataTrainingWorkItemDTO = z.infer<typeof DatasetDataTrainingWorkItemReadSchema>;
+
+/** Pro 增强步骤状态校验极窄读模型。 */
+export const DatasetDataEnhancementStateReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  indexStatus: true,
+  indexError: true
+}).transform((row) => ({
+  _id: row._id,
+  ...omitUndefinedFields({
+    indexStatus: row.indexStatus,
+    indexError: row.indexError
+  })
+}));
+export type DatasetDataEnhancementStateDTO = z.infer<typeof DatasetDataEnhancementStateReadSchema>;
+
+/**
+ * 集合 QA 导出宽容流式读模型：
+ * 省略 EntityId 与无关字段校验，保证历史 `.lean()` 脏行在导出时不静默丢行。
+ */
+export const DatasetDataCollectionExportRowReadSchema = z
+  .object({
+    q: nullishToDefault(z.string(), ''),
+    a: optionalNullToUndefined(z.string())
+  })
+  .transform((row) => ({
+    q: row.q,
+    ...omitUndefinedFields({
+      a: row.a
+    })
+  }));
+export type DatasetDataCollectionExportRowDTO = z.infer<
+  typeof DatasetDataCollectionExportRowReadSchema
+>;
+
+const ExportBackupIndexElementReadSchema = z.object({
+  type: DatasetDataIndexTypeReadSchema,
+  text: nullishToDefault(z.string(), ''),
+  dataId: optionalNullToUndefined(z.string())
+});
+
+const ExportBackupIndexesReadSchema = z
+  .unknown()
+  .optional()
+  .transform((val) => {
+    if (!Array.isArray(val)) return [];
+    return val.flatMap((item) => {
+      if (!isPlainRecord(item)) return [];
+      const parsed = ExportBackupIndexElementReadSchema.safeParse({
+        type: item.type,
+        text: typeof item.text === 'string' ? item.text : undefined,
+        dataId: typeof item.dataId === 'string' ? item.dataId : undefined
+      });
+      return parsed.success ? [parsed.data] : [];
+    });
+  });
+
+/**
+ * 全库备份导出宽容流式读模型：
+ * 保持与历史 `.lean()` 1:1 兼容，对单条旧记录不做严格 EntityId / 数值范围淘汰，
+ * 并在数组元素级隔离异常索引条目，防止整条数据行在备份中静默缺失。
+ */
+export const DatasetDataBackupExportRowReadSchema = z
+  .object({
+    q: nullishToDefault(z.string(), ''),
+    a: optionalNullToUndefined(z.string()),
+    indexes: ExportBackupIndexesReadSchema,
+    metadata: TolerantMetadataReadSchema
+  })
+  .transform((row) => ({
+    q: row.q,
+    indexes: row.indexes,
+    ...omitUndefinedFields({
+      a: row.a,
+      metadata: row.metadata
+    })
+  }));
+export type DatasetDataBackupExportRowDTO = z.infer<typeof DatasetDataBackupExportRowReadSchema>;
+
+/* ===== Count / Aggregation DTOs ===== */
+
+export type DatasetDataDatasetCountDTO = {
+  datasetId: string;
+  total: number;
+};
+
+export type DatasetDataCollectionCountDTO = {
+  collectionId: string;
+  count: number;
+};
+
+export type DatasetDataRebuildStatusCounts = {
+  rebuildIndexActiveCount: number;
+  rebuildIndexFailedCount: number;
+  rebuildSynonymActiveCount: number;
+  rebuildSynonymFailedCount: number;
+};
+
+export type DatasetDataTrainingStatusCounts = DatasetDataRebuildStatusCounts & {
+  imageParseActiveCount: number;
+  imageParseErrorCount: number;
+  imageActiveCount: number;
+  imageErrorCount: number;
+  autoActiveCount: number;
+  autoErrorCount: number;
+  indexActiveCount: number;
+  indexErrorCount: number;
+};
+
+export type DatasetDataCollectionTrainingStatusCounts = DatasetDataTrainingStatusCounts & {
+  collectionId: string;
+};
+
+export type DatasetDataCollectionDetailCounts = DatasetDataTrainingStatusCounts & {
+  count: number;
+  trainedCount: number;
+  rebuildIndexRunningCount: number;
+  rebuildSynonymRunningCount: number;
+};
+
+export type DatasetDataBackupExportSchemaDTO = {
+  maxIndexCount: number;
+  hasMetadata: boolean;
+};
+
+/* ===== Write Schemas & Types ===== */
+
+export const DatasetDataIndexItemWriteSchema = z.object({
+  type: DatasetDataIndexTypeWriteSchema.optional(),
+  dataId: z.string(),
+  text: z.string()
+});
+export type DatasetDataIndexItemWriteInput = z.input<typeof DatasetDataIndexItemWriteSchema>;
+
+export const DatasetDataDraftIndexWriteSchema = z.object({
+  type: DatasetDataIndexTypeWriteSchema.optional(),
+  text: z.string()
+});
+export type DatasetDataDraftIndexWriteInput = z.input<typeof DatasetDataDraftIndexWriteSchema>;
+
+export const DatasetDataHistoryWriteSchema = z.object({
+  q: z.string().optional(),
+  a: z.string().optional(),
+  updateTime: PersistedDateSchema.nullable().optional()
+});
+export type DatasetDataHistoryWriteInput = z.input<typeof DatasetDataHistoryWriteSchema>;
+
+export const CreateDatasetDataWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  datasetId: EntityIdStringSchema,
+  collectionId: EntityIdStringSchema,
+  q: z.string().optional(),
+  a: z.string().optional(),
+  imageId: z.string().optional(),
+  imageDescMap: StringRecordSchema.optional(),
+  metadata: PlainRecordSchema.optional(),
+  history: z.array(DatasetDataHistoryWriteSchema).optional(),
+  indexes: z.array(DatasetDataIndexItemWriteSchema).optional(),
+  draftIndexes: z.array(DatasetDataDraftIndexWriteSchema).optional(),
+  createTime: PersistedDateSchema.optional(),
+  updateTime: PersistedDateSchema.optional(),
+  chunkIndex: z.number().optional(),
+  indexStatus: DatasetDataStoredIndexStatusWriteSchema.optional(),
+  indexError: z.boolean().optional(),
+  indexErrorMsg: z.string().optional(),
+  trainingIndexSize: z.number().optional(),
+  synonymVersion: z.number().optional(),
+  synonymRebuildingVersion: z.number().optional()
+});
+export type CreateDatasetDataWriteInput = z.input<typeof CreateDatasetDataWriteSchema>;
+
+export type DatasetDataTrainingWorkMode = 'allTraining' | 'documentWork' | 'runnable';
+
+export type DatasetDataRebuildBatchClaim = {
+  pending:
+    | DatasetDataIndexStageEnum.rebuildIndexPending
+    | DatasetDataIndexStageEnum.rebuildSynonymPending;
+  running:
+    | DatasetDataIndexStageEnum.rebuildIndexRunning
+    | DatasetDataIndexStageEnum.rebuildSynonymRunning;
+  ids: readonly string[];
+};
+
+export type DatasetDataDeleteScope =
+  | {
+      teamId: string;
+      datasetId?: string;
+      datasetIds?: readonly string[];
+      collectionId?: string;
+      collectionIds?: readonly string[];
+    }
+  | {
+      teamId?: string;
+      datasetId: string;
+      datasetIds?: readonly string[];
+      collectionId?: string;
+      collectionIds?: readonly string[];
+    }
+  | {
+      teamId?: string;
+      datasetId?: string;
+      datasetIds: readonly string[];
+      collectionId?: string;
+      collectionIds?: readonly string[];
+    }
+  | {
+      teamId?: string;
+      datasetId?: string;
+      datasetIds?: readonly string[];
+      collectionId: string;
+      collectionIds?: readonly string[];
+    }
+  | {
+      teamId?: string;
+      datasetId?: string;
+      datasetIds?: readonly string[];
+      collectionId?: string;
+      collectionIds: readonly string[];
+    };
+
+export type DatasetDataRepository = {
+  findById: (params: { id: string } & DbReadOptions) => Promise<DatasetDataDTO | null>;
+
+  findQuoteDetailById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<DatasetDataQuoteDetailDTO | null>;
+
+  findRebuildSnapshotById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<DatasetDataRebuildSnapshotDTO | null>;
+
+  findRecallItemsByVectorIds: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      collectionIds: readonly string[];
+      vectorIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataRecallItemDTO[]>;
+
+  findQuoteItemsByIds: (
+    params: {
+      ids: readonly string[];
+      collectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataQuoteItemDTO[]>;
+
+  findQuoteCenterById: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      beforeChatTime: Date;
+    } & DbReadOptions
+  ) => Promise<DatasetDataQuoteItemDTO | null>;
+
+  listInitialQuotes: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      beforeChatTime: Date;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<DatasetDataQuoteItemDTO[]>;
+
+  listAdjacentQuotes: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      direction: 'prev' | 'next';
+      cursorId: string;
+      cursorChunkIndex: number;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<DatasetDataQuoteItemDTO[]>;
+
+  listPage: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      searchText?: string;
+      offset?: number;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{ total: number; list: DatasetDataListItemDTO[] }>;
+
+  findSynonymSnapshotsByIds: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataSynonymSnapshotDTO[]>;
+
+  listImageRefsByCollections: (
+    params: {
+      teamId: string;
+      datasetIds: readonly string[];
+      collectionIds?: readonly string[];
+      requireImageIdExists?: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetDataImageRefDTO[]>;
+
+  iterateArchiveImageFilesByCollectionIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+      batchSize?: number;
+    } & DbReadOptions
+  ) => AsyncGenerator<DatasetDataArchiveImageDTO>;
+
+  listUpdateTimeScopes: (
+    params: { start: Date; end: Date } & DbReadOptions
+  ) => Promise<DatasetDataScopeRefDTO[]>;
+
+  iterateCollectionExportRows: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      beforeUpdateTime?: Date;
+      limit?: number;
+      batchSize?: number;
+      signal?: AbortSignal;
+    } & DbReadOptions
+  ) => AsyncGenerator<DatasetDataCollectionExportRowDTO>;
+
+  getBackupExportSchema: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds?: readonly string[];
+      maxRows?: number;
+    } & DbReadOptions
+  ) => Promise<DatasetDataBackupExportSchemaDTO>;
+
+  iterateBackupExportRows: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds?: readonly string[];
+      maxRows?: number;
+      signal?: AbortSignal;
+    } & DbReadOptions
+  ) => AsyncGenerator<DatasetDataBackupExportRowDTO>;
+
+  existsExactContent: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      q: string;
+      a?: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  existsByVectorId: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      vectorId: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  existsBySynonymVersionNotEqual: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      version: number;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  countByDatasets: (
+    params: {
+      scopes: readonly { teamId: string; datasetId: string }[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataDatasetCountDTO[]>;
+
+  countByCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataCollectionCountDTO[]>;
+
+  countTrainingStatusByCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<DatasetDataCollectionTrainingStatusCounts[]>;
+
+  getCollectionTrainingDetailCounts: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+    } & DbReadOptions
+  ) => Promise<DatasetDataCollectionDetailCounts | null>;
+
+  existsTrainingWork: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId?: string;
+      collectionIds?: readonly string[];
+      mode: DatasetDataTrainingWorkMode;
+      synonymEnabled?: boolean;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  existsRunnableWorkItem: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      indexStatus?: string;
+      synonymEnabled: boolean;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+
+  findCollectionIdsWithRunnableIndex: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+      synonymEnabled: boolean;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+
+  findCollectionIdsWithRebuildableData: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      synonymVersion?: number;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+
+  listRunnableIndexWork: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      synonymEnabled: boolean;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<DatasetDataTrainingWorkItemDTO[]>;
+
+  findRunnableIndexWorkById: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      synonymEnabled: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetDataTrainingWorkItemDTO | null>;
+
+  claimRebuildBatchRunning: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    synonymEnabled: boolean;
+    claims: readonly DatasetDataRebuildBatchClaim[];
+    tx?: DbSession;
+  }) => Promise<DatasetDataTrainingWorkItemDTO[]>;
+
+  findTrainingTaskById: (
+    params: {
+      id: string;
+      scope?: { teamId: string; datasetId: string; collectionId: string };
+    } & DbReadOptions
+  ) => Promise<DatasetDataDTO | null>;
+
+  findEditableTrainingItem: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      taskId: string;
+      onlyWithError: boolean;
+    } & DbReadOptions
+  ) => Promise<DatasetDataEditableTrainingItemDTO | null>;
+
+  findEnhancementStateById: (
+    params: {
+      id: string;
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+    } & DbReadOptions
+  ) => Promise<DatasetDataEnhancementStateDTO | null>;
+
+  commitEnhancementStage: (
+    params: {
+      id: string;
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      expectedStatus: DatasetDataIndexStageEnum;
+      nextStatus: DatasetDataIndexStageEnum;
+      patch?: { q?: string; imageDescMap?: Record<string, string> };
+      draftIndexes?: readonly DatasetDataDraftIndexWriteInput[];
+    } & DbWriteOptions
+  ) => Promise<'committed' | 'already_committed' | 'aborted'>;
+
+  markRunnableWorkItemFailed: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      expectedStatus?: string;
+      synonymEnabled: boolean;
+      errorMsg: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  advanceRunnableWorkItemStage: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      expectedStatus: DatasetDataIndexStageEnum;
+      nextStatus: DatasetDataIndexStageEnum;
+      synonymEnabled: boolean;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  markCollectionsRebuildPending: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+      indexStatus:
+        | DatasetDataIndexStageEnum.rebuildIndexPending
+        | DatasetDataIndexStageEnum.rebuildSynonymPending;
+      synonymVersion?: number;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  advanceImageParseWithEdit: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      taskId?: string;
+      onlyWithError: boolean;
+      edit: { q?: string; a?: string; chunkIndex?: number };
+      nextStatus: DatasetDataIndexStageEnum.auto | DatasetDataIndexStageEnum.index;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  retryEditableDocumentTrainingItems: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      taskId?: string;
+      onlyWithError: boolean;
+      edit: { q?: string; a?: string; chunkIndex?: number };
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  retryFailedTrainingItems: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      taskId?: string;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  markCancelledInitialTrainingError: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      id: string;
+      errorMsg: string;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  createMany: (
+    params: { items: readonly CreateDatasetDataWriteInput[] } & DbWriteOptions
+  ) => Promise<DatasetDataDTO[]>;
+
+  updateContentAndIndexes: (
+    params: {
+      id: string;
+      q: string;
+      a: string;
+      indexes: readonly DatasetDataIndexItemWriteInput[];
+      metadata?: Record<string, unknown>;
+      imageDescMap?: Record<string, string>;
+      history?: readonly DatasetDataHistoryWriteInput[];
+      expectedUpdateTime?: Date | null;
+      expectedIndexStatus?: string;
+      expectedIndexErrorMode?: 'error' | 'notError';
+      synonymVersion?: number;
+      clearSynonymRebuildingVersion?: boolean;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  updateRebuiltIndexes: (
+    params: {
+      id: string;
+      expectedUpdateTime: Date | null;
+      indexes: readonly DatasetDataIndexItemWriteInput[];
+      updateTime?: Date;
+      synonymVersion?: number;
+      clearSynonymRebuildingVersion?: boolean;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  updateSystemIndexesAndContent: (
+    params: {
+      id: string;
+      q: string;
+      a: string;
+      history?: readonly DatasetDataHistoryWriteInput[];
+      replaceAllIndexes: boolean;
+      nextIndexes: readonly DatasetDataIndexItemWriteInput[];
+      expectedUpdateTime?: Date | null;
+      expectedIndexStatus?: string;
+      requireIndexError?: boolean;
+      synonymVersion?: number;
+      clearSynonymRebuildingVersion?: boolean;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  replaceCustomIndex: (
+    params: {
+      id: string;
+      oldVectorId: string;
+      newIndex: DatasetDataIndexItemWriteInput;
+      expectedUpdateTime?: Date | null;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  prependCustomIndex: (
+    params: {
+      id: string;
+      newIndex: DatasetDataIndexItemWriteInput;
+      expectedUpdateTime?: Date | null;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  removeCustomIndex: (
+    params: {
+      id: string;
+      vectorId: string;
+      updateTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
+
+  deleteByScope: (
+    params: { scope: DatasetDataDeleteScope; maxTimeMs?: number } & DbWriteOptions
+  ) => Promise<number>;
+};

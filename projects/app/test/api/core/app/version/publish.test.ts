@@ -46,8 +46,14 @@ import {
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import {
+  countAppVersionDocs,
+  createAppVersionDoc,
+  findOneAppVersionDoc,
+  updateOneAppVersionDoc
+} from '@test/utils/appVersionFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
@@ -60,7 +66,7 @@ import {
   loadWorkflowModelResource
 } from '@fastgpt/service/core/workflow/resource/service';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -77,7 +83,7 @@ describe('publish legacy Agent tool configuration', () => {
       teamId: auth.teamId,
       tmbId: auth.tmbId
     });
-    const toolVersion = await MongoAppVersion.create({
+    const toolVersion = await createAppVersionDoc({
       appId: toolApp._id,
       tmbId: auth.tmbId,
       isPublish: true,
@@ -90,7 +96,7 @@ describe('publish legacy Agent tool configuration', () => {
             {
               key: 'constructor',
               label: 'Constructor',
-              valueType: 'string',
+              valueType: WorkflowIOValueTypeEnum.string,
               toolDescription: 'Constructor business parameter',
               renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference]
             }
@@ -258,7 +264,7 @@ describe('publish toolset App workflow', () => {
     });
 
     expect(result.code).toBe(500);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(0);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
   });
 });
 
@@ -347,16 +353,16 @@ describe('publish manually selected datasets', () => {
       'dataset-creator',
       scenario.sameTeam ? publisher.teamId : undefined
     );
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Manually selected dataset',
-        teamId: creator.teamId,
-        tmbId: creator.tmbId,
+        teamId: String(creator.teamId),
+        tmbId: String(creator.tmbId),
         type: DatasetTypeEnum.dataset
       })
-    );
+    });
     if (scenario.granted) {
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: publisher.teamId,
         tmbId: publisher.tmbId,
         resourceType: PerResourceTypeEnum.dataset,
@@ -392,7 +398,7 @@ describe('publish manually selected datasets', () => {
         nodes: [createDatasetNode(String(dataset._id))]
       }
     });
-    const version = await MongoAppVersion.findOne({ appId: app._id }).lean();
+    const version = await findOneAppVersionDoc({ appId: app._id });
     if (scenario.allowed) {
       expect(result.code, JSON.stringify(result)).toBe(200);
       expect(version?.resources).toEqual([{ type: 'dataset', id: String(dataset._id) }]);
@@ -406,11 +412,13 @@ describe('publish manually selected datasets', () => {
 
   it('rejects publishing a knowledge base reference without an available index model', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an index model',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an index model',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const app = await MongoApp.create({
       name: 'Missing dataset index model',
@@ -429,16 +437,18 @@ describe('publish manually selected datasets', () => {
     });
 
     expect(result.code).not.toBe(200);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(0);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
   });
 
   it('allows saving a knowledge base reference without an available index model', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an index model',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an index model',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const app = await MongoApp.create({
       name: 'Save without dataset index model',
@@ -457,19 +467,19 @@ describe('publish manually selected datasets', () => {
     });
 
     expect(result.code, JSON.stringify(result)).toBe(200);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(1);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(1);
   });
 
   it('rejects a foreign dataset in an old authorized snapshot and removes it from autosave authorization', async () => {
     const root = await getRootUser();
     const other = await getUser('old-cross-team-dataset-owner');
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Old foreign dataset',
-        teamId: other.teamId,
-        tmbId: other.tmbId
+        teamId: String(other.teamId),
+        tmbId: String(other.tmbId)
       })
-    );
+    });
     const app = await MongoApp.create({
       name: 'Old root snapshot',
       type: AppTypeEnum.workflow,
@@ -480,7 +490,7 @@ describe('publish manually selected datasets', () => {
       isPublish: true,
       nodes: [createDatasetNode(String(dataset._id))]
     };
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: app._id,
       tmbId: root.tmbId,
       nodes: body.nodes,
@@ -493,7 +503,7 @@ describe('publish manually selected datasets', () => {
       body
     });
     expect(publish.error).toBe(DatasetErrEnum.unAuthDataset);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(1);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(1);
     expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
 
     const saved = await Call<PublishAppBodyType>(handler, {
@@ -502,20 +512,20 @@ describe('publish manually selected datasets', () => {
       body: { ...body, isPublish: false, autoSave: true }
     });
     expect(saved.code, JSON.stringify(saved)).toBe(200);
-    const draft = await MongoAppVersion.findOne({ appId: app._id, isAutoSave: true }).lean();
+    const draft = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(draft?.resources).toEqual([]);
     expect(draft?.nodes).toHaveLength(1);
   });
 
   it('uses the application team when root publishes an application from another team', async () => {
     const { root, owner, app } = await createAppInAnotherTeam();
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Application team dataset',
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
       })
-    );
+    });
 
     const result = await Call<PublishAppBodyType>(handler, {
       auth: root,
@@ -545,16 +555,16 @@ describe('publish manually selected datasets', () => {
     'rejects root login-team resources in another application team, including snapshots (%s)',
     async (hasSnapshot) => {
       const { root, app } = await createAppInAnotherTeam();
-      const dataset = await MongoDataset.create(
-        withAvailableIndexModel({
+      const dataset = await injectRepo(DatasetRepoToken).create({
+        data: withAvailableIndexModel({
           name: 'Root login-team dataset',
-          teamId: root.teamId,
-          tmbId: root.tmbId
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId)
         })
-      );
+      });
       const nodes = [createDatasetNode(String(dataset._id))];
       if (hasSnapshot) {
-        await MongoAppVersion.create({
+        await createAppVersionDoc({
           appId: app._id,
           tmbId: root.tmbId,
           nodes,
@@ -570,7 +580,7 @@ describe('publish manually selected datasets', () => {
       });
 
       expect(result.error).toBe(DatasetErrEnum.unAuthDataset);
-      expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(hasSnapshot ? 1 : 0);
+      expect(await countAppVersionDocs({ appId: app._id })).toBe(hasSnapshot ? 1 : 0);
       expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
     }
   );
@@ -579,23 +589,28 @@ describe('publish manually selected datasets', () => {
     'retains only application-team authorization when root saves another team application (%s)',
     async (autoSave) => {
       const { root, owner, app } = await createAppInAnotherTeam();
-      const [appDataset, loginDataset] = await MongoDataset.create([
-        withAvailableIndexModel({
-          name: 'Application team dataset',
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const [appDataset, loginDataset] = await Promise.all([
+        datasetRepo.create({
+          data: withAvailableIndexModel({
+            name: 'Application team dataset',
+            teamId: String(owner.teamId),
+            tmbId: String(owner.tmbId)
+          })
         }),
-        withAvailableIndexModel({
-          name: 'Root login-team dataset',
-          teamId: root.teamId,
-          tmbId: root.tmbId
+        datasetRepo.create({
+          data: withAvailableIndexModel({
+            name: 'Root login-team dataset',
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId)
+          })
         })
       ]);
       const nodes = [
         createDatasetNode(String(appDataset._id)),
         createDatasetNode(String(loginDataset._id), 'foreign-search')
       ];
-      const baseline = await MongoAppVersion.create({
+      const baseline = await createAppVersionDoc({
         appId: app._id,
         tmbId: root.tmbId,
         nodes,
@@ -610,10 +625,10 @@ describe('publish manually selected datasets', () => {
       });
 
       expect(result.code, JSON.stringify(result)).toBe(200);
-      const draft = await MongoAppVersion.findOne({
+      const draft = await findOneAppVersionDoc({
         appId: app._id,
         _id: { $ne: baseline._id }
-      }).lean();
+      });
       expect(draft?.resources).toEqual([{ type: 'dataset', id: String(appDataset._id) }]);
       expect(draft?.nodes).toHaveLength(2);
     }
@@ -712,7 +727,7 @@ describe('publish optional model defaults', () => {
     };
     setModelTestSnapshot({ models: [restrictedModel, availableModel] });
     setModelTestSnapshot({ defaultModels: { llm: restrictedModel } });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       resourceType: PerResourceTypeEnum.model,
@@ -740,7 +755,7 @@ describe('publish optional model defaults', () => {
       }
     });
     expect(result.code).not.toBe(200);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(0);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
     expect((await MongoApp.findById(app._id).lean())?.publishedVersionId).toBeUndefined();
   });
 
@@ -752,7 +767,7 @@ describe('publish optional model defaults', () => {
       body: { isPublish: true, nodes: [], chatConfig: { questionGuide: { open: true } } }
     });
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne({ appId: app._id, isPublish: true }).lean();
+    const version = await findOneAppVersionDoc({ appId: app._id, isPublish: true });
     expect(version?.chatConfig?.questionGuide?.modelId).toBe(availableModel.modelId);
     expect(version?.resources).toEqual([{ type: 'model', id: availableModel.modelId }]);
   });
@@ -766,12 +781,12 @@ describe('publish optional model defaults', () => {
       body: { isPublish: true, nodes: [], chatConfig: { questionGuide: { open: true } } }
     });
     expect(result.code).not.toBe(200);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(0);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
   });
 
   it('allows publishing a baseline model after the collaborator loses personal access', async () => {
     const { member, app, restrictedModel } = await createRestrictedModelScenario();
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: app._id,
       tmbId: member.tmbId,
       nodes: [],
@@ -792,9 +807,9 @@ describe('publish optional model defaults', () => {
     });
 
     expect(result.code).toBe(200);
-    expect(
-      (await MongoAppVersion.findOne({ appId: app._id, isPublish: true }).lean())?.resources
-    ).toEqual([{ type: 'model', id: restrictedModel.modelId }]);
+    expect((await findOneAppVersionDoc({ appId: app._id, isPublish: true }))?.resources).toEqual([
+      { type: 'model', id: restrictedModel.modelId }
+    ]);
   });
 
   it('stores nested MCP and HTTP tool-set IDs in published resource snapshots', async () => {
@@ -871,10 +886,10 @@ describe('publish optional model defaults', () => {
     });
 
     expect(result.code, JSON.stringify(result)).toBe(200);
-    const version = await MongoAppVersion.findOne({
+    const version = await findOneAppVersionDoc({
       appId: workflowApp._id,
       isPublish: true
-    }).lean();
+    });
     const nestedIds = [String(nestedMcp._id), String(nestedHttp._id)].sort();
     expect(version?.resources).toEqual(nestedIds.map((id) => ({ type: 'tool', id })));
   });
@@ -892,7 +907,7 @@ describe('publish optional model defaults', () => {
       }
     });
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne({ appId: app._id, isAutoSave: true }).lean();
+    const version = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(version?.chatConfig?.questionGuide?.modelId).toBe(restrictedModel.modelId);
     expect(version?.resources).toEqual([]);
   });
@@ -919,7 +934,7 @@ describe('publish optional model defaults', () => {
         body
       });
       expect(result.code).toBe(200);
-      const version = await MongoAppVersion.findOne({ appId: app._id, isPublish: true }).lean();
+      const version = await findOneAppVersionDoc({ appId: app._id, isPublish: true });
       expect(version?.nodes?.[0].inputs).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -962,7 +977,7 @@ describe('publish optional model defaults', () => {
       );
 
       expect(result.code, String(result.error ?? JSON.stringify(result))).toBe(200);
-      const version = await MongoAppVersion.findOne({ appId: app._id }).lean();
+      const version = await findOneAppVersionDoc({ appId: app._id });
       expect(result.data?.workflow.chatConfig.questionGuide?.modelId).toBe(
         previousDefaults.llm!.modelId
       );
@@ -996,7 +1011,7 @@ describe('publish optional model defaults', () => {
       body: makeBody(false, 'deleted-id')
     });
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne({ appId: app._id, isPublish: true }).lean();
+    const version = await findOneAppVersionDoc({ appId: app._id, isPublish: true });
     expect(version?.chatConfig?.questionGuide?.modelId).toBe('deleted-id');
     expect(version?.chatConfig?.ttsConfig?.modelId).toBe('deleted-id');
   });
@@ -1014,7 +1029,7 @@ describe('publish optional model defaults', () => {
       body: makeBody(true, 'deleted-id')
     });
     expect(result.code).not.toBe(200);
-    expect(await MongoAppVersion.countDocuments({ appId: app._id, isPublish: true })).toBe(0);
+    expect(await countAppVersionDocs({ appId: app._id, isPublish: true })).toBe(0);
   });
 
   it.each([true, false])(
@@ -1055,7 +1070,7 @@ describe('publish optional model defaults', () => {
         httpStatus: 400,
         message: 'Circular workflow parent: loop-a'
       });
-      expect(await MongoAppVersion.countDocuments({ appId: app._id })).toBe(0);
+      expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
     }
   );
 
@@ -1236,7 +1251,7 @@ describe('publish optional model defaults', () => {
       teamId: root.teamId,
       tmbId: root.tmbId
     });
-    await MongoAppVersion.create({
+    await createAppVersionDoc({
       appId: app._id,
       tmbId: root.tmbId,
       nodes: referenceNodes.filter(({ nodeId }) => nodeId !== 'restored-source'),
@@ -1270,11 +1285,11 @@ describe('publish optional model defaults', () => {
       }
     );
     expect(result.code).toBe(200);
-    const version = await MongoAppVersion.findOne(
+    const version = await findOneAppVersionDoc(
       autoSave
         ? { appId: app._id, isAutoSave: true }
         : { appId: app._id, isPublish: true, versionName }
-    ).lean();
+    );
     return { result, snapshots: version?.referenceSnapshots };
   };
 
@@ -1297,6 +1312,44 @@ describe('publish optional model defaults', () => {
       editor.dispose();
     }
   );
+
+  it('preserves valid reference snapshots and drops only corrupted entries on autoSave', async () => {
+    const { root, app } = await createReferenceSnapshotApp();
+    await updateOneAppVersionDoc(
+      { appId: app._id, isAutoSave: true },
+      {
+        $set: {
+          referenceSnapshots: [
+            referenceSnapshots[0],
+            'corrupted-snapshot-entry',
+            { reference: ['missing-output-id'] },
+            loopReferenceSnapshots[0]
+          ]
+        }
+      }
+    );
+
+    const result = await Call<PublishAppBodyType, { appId: string }, PublishAppResponseType>(
+      handler,
+      {
+        auth: root,
+        headers: {},
+        query: { appId: String(app._id) },
+        body: {
+          ...referenceWorkflow,
+          autoSave: true,
+          returnWorkflow: true
+        }
+      }
+    );
+    expect(result.code).toBe(200);
+    const saved = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
+    expect(saved?.referenceSnapshots).toEqual([referenceSnapshots[0], loopReferenceSnapshots[0]]);
+    expect(result.data?.workflow.referenceSnapshots).toEqual([
+      referenceSnapshots[0],
+      loopReferenceSnapshots[0]
+    ]);
+  });
 
   it('compacts supplied snapshots and keeps the last snapshot for each missing source', async () => {
     const updated = { ...referenceSnapshots[0], sourceLabel: 'Updated label' };
@@ -1328,14 +1381,16 @@ describe('publish optional model defaults', () => {
     setModelTestSnapshot({ models: [llm, embedding, gteRerank] });
     setModelTestSnapshot({ defaultModels: { llm, embedding, rerank: gteRerank } });
 
-    const dataset = await MongoDataset.create({
-      name: 'test-dataset',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      type: DatasetTypeEnum.dataset,
-      vectorModelId: embedding.modelId,
-      vectorModel: 'text-embedding-3-small',
-      agentModel: llm.model
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test-dataset',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        type: DatasetTypeEnum.dataset,
+        vectorModelId: embedding.modelId,
+        vectorModel: 'text-embedding-3-small',
+        agentModel: llm.model
+      }
     });
     const app = await MongoApp.create({
       name: 'rerank-preview-vs-publish',
@@ -1489,40 +1544,38 @@ describe('publish optional model defaults', () => {
     ).resolves.toBeUndefined();
 
     // 3. 存量未重新发布版本（含 4170 迁移后同时保留 rerankModelId 与旧 rerankModel 的版本）在门户直接运行不报错
-    const [migratedVersion] = await MongoAppVersion.create([
-      {
-        appId: app._id,
-        tmbId: root.tmbId,
-        isPublish: true,
-        versionName: 'Migrated v2',
-        edges: [],
-        nodes: [
-          {
-            nodeId: 'search-disabled-rerank',
-            name: 'Search Enabled Rerank',
-            flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
-            outputs: [],
-            inputs: [
-              ...createWorkflowNodes()[0].inputs.map((input) =>
-                input.key === NodeInputKeyEnum.datasetSearchUsingReRank
-                  ? { ...input, value: true }
-                  : input
-              ),
-              {
-                key: NodeInputKeyEnum.datasetSearchRerankModelId,
-                label: 'Rerank model ID',
-                renderTypeList: [FlowNodeInputTypeEnum.hidden],
-                value: gteRerank.modelId
-              }
-            ]
-          }
-        ],
-        resources: [
-          { type: 'dataset', id: String(dataset._id) },
-          { type: 'model', id: gteRerank.modelId }
-        ]
-      }
-    ]);
+    const migratedVersion = await createAppVersionDoc({
+      appId: app._id,
+      tmbId: root.tmbId,
+      isPublish: true,
+      versionName: 'Migrated v2',
+      edges: [],
+      nodes: [
+        {
+          nodeId: 'search-disabled-rerank',
+          name: 'Search Enabled Rerank',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            ...createWorkflowNodes()[0].inputs.map((input) =>
+              input.key === NodeInputKeyEnum.datasetSearchUsingReRank
+                ? { ...input, value: true }
+                : input
+            ),
+            {
+              key: NodeInputKeyEnum.datasetSearchRerankModelId,
+              label: 'Rerank model ID',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: gteRerank.modelId
+            }
+          ]
+        }
+      ],
+      resources: [
+        { type: 'dataset', id: String(dataset._id) },
+        { type: 'model', id: gteRerank.modelId }
+      ]
+    });
     await MongoApp.updateOne(
       { _id: app._id },
       { $set: { publishedVersionId: migratedVersion._id } }

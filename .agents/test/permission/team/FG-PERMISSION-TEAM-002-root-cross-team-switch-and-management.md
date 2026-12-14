@@ -27,7 +27,7 @@ sources:
   - packages/global/support/user/audit/constants.ts
   - packages/web/support/user/audit/constants.ts
   - packages/web/components/common/MySelect/index.tsx
-  - packages/service/support/user/session.ts
+  - packages/service/support/user/session/index.ts
   - packages/service/support/user/team/controller.ts
   - packages/service/support/user/team/teamMemberSchema.ts
   - packages/service/support/permission/auth/common.ts

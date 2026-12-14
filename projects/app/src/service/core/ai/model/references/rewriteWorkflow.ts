@@ -15,7 +15,10 @@ export type ModelReplacement = {
 };
 
 /** 只改写原工作流中可静态确定的模型槽位，保留存量节点结构、变量与表达式。 */
-export const rewritePublishedWorkflow = ({
+export const rewritePublishedWorkflow = <
+  TNodes extends readonly unknown[] = StoreNodeItemType[],
+  TChatConfig = AppChatConfigType
+>({
   nodes: sourceNodes,
   chatConfig: sourceChatConfig,
   referenceNodes,
@@ -23,8 +26,8 @@ export const rewritePublishedWorkflow = ({
   matchesModelId,
   getSelectedToolModelKeys
 }: {
-  nodes: StoreNodeItemType[];
-  chatConfig?: AppChatConfigType;
+  nodes: TNodes;
+  chatConfig?: TChatConfig;
   referenceNodes: StoreNodeItemType[];
   resolveTarget: (
     reference: ModelReferenceType,

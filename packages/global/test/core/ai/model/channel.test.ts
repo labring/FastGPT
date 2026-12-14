@@ -1,7 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { ChatUpstreamProtocolSchema } from '@fastgpt/global/core/ai/model/channel';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
+  ChannelInfoSchema,
+  ChannelStatusEnum,
+  ChannelStatusReadSchema,
+  ChatUpstreamProtocolSchema
+} from '@fastgpt/global/core/ai/model/channel';
+import {
+  AIModelDocumentDataSchema,
+  ModelPricingSchema,
+  ReasoningEffortLevelSchema
+} from '@fastgpt/global/core/ai/model/schema';
+import { ChannelTypeSchema } from '@fastgpt/global/core/ai/model/scope';
+import {
+  ModelStatusProbeStatusEnum,
+  ModelStatusProbeStatusReadSchema,
+  ModelStatusProbeStatusSchema
+} from '@fastgpt/global/core/ai/model/status';
+import {
+  ChannelListItemSchema,
   CreateChannelBodySchema,
+  GetChannelDashboardQuerySchema,
+  GetChannelLogsQuerySchema,
+  ListChannelsQuerySchema,
   UpdateChannelBodySchema
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 
@@ -76,5 +98,126 @@ describe('channel API protocol normalization', () => {
         removeModelMappingKeys: ['gpt-4o']
       }).success
     ).toBe(false);
+  });
+});
+
+describe('AI model channel, scope, status, and schema enum boundaries', () => {
+  it('normalizes unknown numeric channel statuses to ChannelStatusUnknown (0) without string fallback', () => {
+    for (const valid of [
+      ChannelStatusEnum.ChannelStatusUnknown,
+      ChannelStatusEnum.ChannelStatusEnabled,
+      ChannelStatusEnum.ChannelStatusDisabled,
+      ChannelStatusEnum.ChannelStatusAutoDisabled
+    ]) {
+      expect(ChannelStatusReadSchema.parse(valid)).toBe(valid);
+    }
+
+    for (const invalid of [99, -1, '1', 'ChannelStatusEnabled', null, undefined]) {
+      expect(ChannelStatusReadSchema.parse(invalid)).toBe(ChannelStatusEnum.ChannelStatusUnknown);
+    }
+
+    expect(
+      ChannelInfoSchema.parse({
+        id: 1,
+        name: 'openai',
+        type: 1,
+        key: '',
+        models: [],
+        status: 99
+      }).status
+    ).toBe(ChannelStatusEnum.ChannelStatusUnknown);
+
+    expect(
+      ChannelListItemSchema.parse({
+        id: 1,
+        name: 'openai',
+        type: 1,
+        status: 99,
+        models: [],
+        relatedModelCount: 0
+      }).status
+    ).toBe(ChannelStatusEnum.ChannelStatusUnknown);
+  });
+
+  it('strictly validates ChannelTypeSchema and channel dashboard timespan while degrading unknown log codeType filter', () => {
+    expect(ChannelTypeSchema.parse('system')).toBe('system');
+    expect(ChannelTypeSchema.parse('team')).toBe('team');
+    for (const invalid of ['org', '', null, undefined]) {
+      expect(ChannelTypeSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(ListChannelsQuerySchema.parse({}).channelType).toBeUndefined();
+    expect(ListChannelsQuerySchema.safeParse({ channelType: 'org' }).success).toBe(false);
+
+    const baseLogQuery = {
+      channelType: 'team',
+      startTimestamp: 1787500800000,
+      endTimestamp: 1787673599999,
+      pageSize: 20
+    };
+    expect(GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: 'error' }).codeType).toBe(
+      'error'
+    );
+    expect(
+      GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: 'future_filter' }).codeType
+    ).toBeUndefined();
+    expect(GetChannelLogsQuerySchema.parse({ ...baseLogQuery, codeType: '' }).codeType).toBe(
+      undefined
+    );
+
+    const baseDashboardQuery = {
+      channelType: 'system',
+      timezone: 'Asia/Shanghai'
+    };
+    expect(
+      GetChannelDashboardQuerySchema.parse({ ...baseDashboardQuery, timespan: 'hour' }).timespan
+    ).toBe('hour');
+    for (const invalidTimespan of ['week', '', undefined]) {
+      expect(
+        GetChannelDashboardQuerySchema.safeParse({
+          ...baseDashboardQuery,
+          timespan: invalidTimespan
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('splits ModelStatusProbeStatus strict write validation from unknown read fallback', () => {
+    expect(ModelStatusProbeStatusSchema.parse(ModelStatusProbeStatusEnum.green)).toBe(
+      ModelStatusProbeStatusEnum.green
+    );
+    expect(ModelStatusProbeStatusSchema.safeParse('blue').success).toBe(false);
+    expect(ModelStatusProbeStatusSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
+
+    expect(ModelStatusProbeStatusReadSchema.parse(ModelStatusProbeStatusEnum.yellow)).toBe(
+      ModelStatusProbeStatusEnum.yellow
+    );
+    for (const invalid of ['blue', '', null, undefined, 1]) {
+      expect(ModelStatusProbeStatusReadSchema.parse(invalid)).toBe(UNKNOWN_ENUM_VALUE);
+    }
+  });
+
+  it('keeps model schema reasoningEffort, pricing type, and scope strict while preserving omitted scope default', () => {
+    expect(ReasoningEffortLevelSchema.parse('medium')).toBe('medium');
+    expect(ReasoningEffortLevelSchema.safeParse('ultra').success).toBe(false);
+
+    expect(ModelPricingSchema.parse({ type: 'duration', unitPrice: 1 }).type).toBe('duration');
+    expect(ModelPricingSchema.safeParse({ type: 'per_call', unitPrice: 1 }).success).toBe(false);
+
+    const baseLlm = {
+      type: ModelTypeEnum.llm,
+      provider: 'OpenAI',
+      model: 'gpt-5',
+      name: 'GPT-5',
+      config: { maxContext: 128000, maxResponse: 16000, quoteMaxToken: 100000 }
+    };
+    expect(AIModelDocumentDataSchema.parse(baseLlm).scope).toBe(ModelScopeEnum.system);
+    expect(AIModelDocumentDataSchema.parse({ ...baseLlm, scope: ModelScopeEnum.team }).scope).toBe(
+      ModelScopeEnum.team
+    );
+    for (const invalidScope of ['org', 'unknown', '', null, 1]) {
+      expect(AIModelDocumentDataSchema.safeParse({ ...baseLlm, scope: invalidScope }).success).toBe(
+        false
+      );
+    }
   });
 });

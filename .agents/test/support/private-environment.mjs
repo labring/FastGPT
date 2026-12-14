@@ -304,7 +304,7 @@ export async function startPrivateEnvironment({
       if (pro.exitCode !== null) throw Error('私有 Pro 已退出，见 pro.log');
       try {
         const [appHealth, proHealth] = await Promise.all([
-          fetch(baseUrl + '/api/support/user/account/preLogin?username=root', {
+          fetch(baseUrl + '/api/support/user/account/session/preLogin?username=root', {
             signal: AbortSignal.timeout(3000)
           }),
           fetch(proUrl + '/api/health', {
@@ -336,10 +336,10 @@ export async function startPrivateEnvironment({
       });
       try {
         const pre = await (
-          await context.get('/api/support/user/account/preLogin?username=' + actor.username)
+          await context.get('/api/support/user/account/session/preLogin?username=' + actor.username)
         ).json();
         const login = await (
-          await context.post('/api/support/user/account/loginByPassword', {
+          await context.post('/api/support/user/account/session/loginByPassword', {
             data: {
               username: actor.username,
               password: hash(rootPassword),

@@ -2,7 +2,6 @@ import { fileTypeFromBuffer } from 'file-type';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { isOfficeLockFilename } from '@fastgpt/global/common/file/utils';
 import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../system/migrationCoverageLog';
 import type { UploadConstraintsInput } from '../contracts/type';
 import { DEFAULT_CONTENT_TYPE, normalizeMimeType, resolveMimeType } from '../utils/mime';
 import { isLikelyTextBuffer } from '../../file/read/text';
@@ -348,16 +347,6 @@ export const resolveUploadFile = ({
   // skipFileTypeCheck 权威来源为实例配置；调用方显式传值优先。
   const configuredSkipFileTypeCheck = getSystemInstanceConfig().security.skipFileTypeCheck;
   const effectiveSkipFileTypeCheck = skipFileTypeCheck ?? configuredSkipFileTypeCheck;
-  logInstanceConfigRead({
-    callsite: 'runtime.common.s3.uploadPolicy.resolveUploadFile',
-    source: skipFileTypeCheck !== undefined ? 'caller-override' : 'instance-config',
-    fields: [
-      {
-        path: 'security.skipFileTypeCheck',
-        value: effectiveSkipFileTypeCheck
-      }
-    ]
-  });
 
   const normalizedHint = normalizeUploadHint(hint);
   const filename = normalizedHint.declaredFilename || normalizedHint.filename;

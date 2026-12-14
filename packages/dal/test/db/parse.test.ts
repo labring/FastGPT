@@ -9,6 +9,7 @@ import {
   clampQueryLimit,
   clampQueryOffset,
   nullishToDefault,
+  omitUndefinedFields,
   parseRepoRow,
   parseRepoRows
 } from '@fastgpt/dal/db/parse';
@@ -178,5 +179,26 @@ describe('@fastgpt/dal/db row parsers', () => {
     expect(clampQueryOffset(-5)).toBe(0);
     expect(clampQueryOffset(Number.NaN)).toBe(0);
     expect(clampQueryOffset(14.7)).toBe(14);
+  });
+
+  it('omits undefined keys in omitUndefinedFields while preserving explicit null and falsy values', () => {
+    const cleaned = omitUndefinedFields({
+      keptNull: null,
+      keptZero: 0,
+      keptFalse: false,
+      keptEmpty: '',
+      keptValue: 'ok',
+      dropped: undefined
+    });
+
+    expect(cleaned).toEqual({
+      keptNull: null,
+      keptZero: 0,
+      keptFalse: false,
+      keptEmpty: '',
+      keptValue: 'ok'
+    });
+    expect(Object.hasOwn(cleaned, 'keptNull')).toBe(true);
+    expect(Object.hasOwn(cleaned, 'dropped')).toBe(false);
   });
 });

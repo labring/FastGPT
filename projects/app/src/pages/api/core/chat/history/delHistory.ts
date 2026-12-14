@@ -1,5 +1,9 @@
 import type { NextApiResponse } from 'next';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { DelChatHistorySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
@@ -27,16 +31,26 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
   });
   if (!match) return Promise.reject(ChatErrEnum.unAuthChat);
 
-  await MongoChat.updateOne(
-    {
-      ...match,
-      chatId
-    },
-    {
-      $set: {
-        deleteTime: new Date()
+  const chatRepo = injectRepo(ChatRepoToken);
+
+  await runInTransaction(
+    async (tx) => {
+      const matchedCount = await chatRepo.softDeleteByHistoryScope({
+        scope: match,
+        chatId,
+        tx
+      });
+      // 仅对实际命中的会话清理断点，防止越权或不存在的 chatId 误删其他记录的断点。
+      if (matchedCount > 0) {
+        await workflowCheckpointService.deleteByChat({
+          sourceType: match.sourceType,
+          sourceId: match.sourceId,
+          chatId,
+          tx
+        });
       }
-    }
+    },
+    { repos: [ChatRepoToken, WorkflowCheckpointRepoToken] }
   );
 
   return;

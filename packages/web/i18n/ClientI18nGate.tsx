@@ -41,11 +41,23 @@ const ClientI18nGate = ({
     if (ready) {
       // SSR 已经提供完整资源时无需再次切换，但仍要把首次访问语言提交到权威存储。
       Promise.resolve()
-        .then(() => persistLanguagePreference({ value: language, key: storageKey }))
+        .then(() => {
+          // 防止卸载或快速切语言后的过期微任务把权威存储写回旧语言。
+          if (
+            !active ||
+            getLangMapping(i18n.language || '') !== language ||
+            getLangMapping(getClientLanguagePreference(storageKey) || defaultLanguage) !== language
+          ) {
+            return;
+          }
+          persistLanguagePreference({ value: language, key: storageKey });
+        })
         .catch((error) => {
           if (active) setLoadError({ language, error });
         });
-      return;
+      return () => {
+        active = false;
+      };
     }
 
     changeLanguageAtomically({
@@ -66,7 +78,7 @@ const ClientI18nGate = ({
     return () => {
       active = false;
     };
-  }, [i18n, language, ready, requiredLanguages, storageKey]);
+  }, [defaultLanguage, i18n, language, ready, requiredLanguages, storageKey]);
 
   if (loadError?.language === language) {
     return <ClientI18nErrorFallback language={language} error={loadError.error} />;

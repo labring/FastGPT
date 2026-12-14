@@ -5,11 +5,8 @@ import {
   getWorkflowMemoryKey,
   mergeWorkflowMemories,
   readLegacyWorkflowMemory,
-  WORKFLOW_VARIABLE_CHECKPOINT_PREFIX,
   type WorkflowMemorySource
 } from '../../memory/utils';
-
-type VariableCheckpointEntry = [string] | [string, unknown];
 
 type ForkWorkflowMemoryOptions = {
   history?: ChatItemMiniType[] | number;
@@ -129,65 +126,6 @@ export class WorkflowMemoryContext {
         memoryKey,
         rootSource: this.rootSource
       })
-    );
-  }
-
-  /** 仅恢复当前子运行路径的可持久化变量；不回退到根或旧节点键，旧暂停记录缺省时仍用原入参。 */
-  readVariableCheckpoint({ runningAppInfo }: { runningAppInfo: WorkflowMemorySource }) {
-    const key = this.getVariableCheckpointKey(runningAppInfo);
-    const variables = Object.hasOwn(this.delta, key) ? this.delta[key] : this.baseline[key];
-    // 普通旧快照是全量对象；含清空值的快照用 [key] 表示 undefined，和 [key, null] 区分。
-    if (Array.isArray(variables)) {
-      if (
-        !variables.length ||
-        !variables.every(
-          (entry) =>
-            Array.isArray(entry) &&
-            (entry.length === 1 || entry.length === 2) &&
-            typeof entry[0] === 'string'
-        )
-      )
-        return undefined;
-      return cloneDeep(Object.fromEntries(variables) as Record<string, unknown>);
-    }
-    return variables !== null && typeof variables === 'object'
-      ? cloneDeep(variables as Record<string, unknown>)
-      : undefined;
-  }
-
-  /**
-   * 为子运行结果生成变量增量：暂停时保存 store record，完成时清除旧 checkpoint。
-   * 不写入公开交互响应，避免把子流程独立变量暴露给客户端；普通完成且没有旧快照时不增加记忆键。
-   */
-  createVariableCheckpoint({
-    runningAppInfo,
-    variables
-  }: {
-    runningAppInfo: WorkflowMemorySource;
-    variables?: Record<string, unknown>;
-  }): Record<string, Record<string, unknown> | VariableCheckpointEntry[] | undefined> {
-    const key = this.getVariableCheckpointKey(runningAppInfo);
-    if (
-      variables === undefined &&
-      !Object.hasOwn(this.delta, key) &&
-      !Object.hasOwn(this.baseline, key)
-    ) {
-      return {};
-    }
-    if (variables && Object.values(variables).some((value) => value === undefined)) {
-      return {
-        [key]: Object.entries(variables).map<VariableCheckpointEntry>(([name, value]) =>
-          value === undefined ? [name] : [name, cloneDeep(value)]
-        )
-      };
-    }
-    return { [key]: cloneDeep(variables) };
-  }
-
-  /** 复用完整调用路径和应用来源，但以独立前缀与任意用户 nodeId 区分。 */
-  private getVariableCheckpointKey(runningAppInfo: WorkflowMemorySource) {
-    return (
-      WORKFLOW_VARIABLE_CHECKPOINT_PREFIX + this.getNodeMemoryKey({ runningAppInfo, nodeId: '' })
     );
   }
 

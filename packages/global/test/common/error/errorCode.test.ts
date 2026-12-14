@@ -10,11 +10,13 @@ import commonErr, { CommonErrEnum } from '@fastgpt/global/common/error/code/comm
 import couponErr, { CouponErrEnum } from '@fastgpt/global/common/error/code/coupon';
 import datasetErr, { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import modelErr, { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import oauthErr from '@fastgpt/global/common/error/code/oauth';
 import openapiErr, { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import outLinkErr, { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import pluginErr, { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import s3Err, { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import sandboxErr, { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
+import sessionErr from '@fastgpt/global/common/error/code/session';
 import skillErr, { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import systemErr, { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import teamErr, { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -60,7 +62,9 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
       { name: 'skill', map: skillErr },
       { name: 'sandbox', map: sandboxErr },
       { name: 'coupon', map: couponErr },
-      { name: 'model', map: modelErr }
+      { name: 'model', map: modelErr },
+      { name: 'session', map: sessionErr },
+      { name: 'oauth', map: oauthErr }
     ];
 
     const seen = new Map<string, string[]>();

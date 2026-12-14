@@ -21,6 +21,7 @@ import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { getModelProviderMetadata } from '../provider/controller';
+import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
 const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.getTypeMetas());
 
@@ -106,11 +107,13 @@ const assertChannelNameUnique = async ({
 export const createChannel = async ({
   channelType,
   tmbId,
-  channelData
+  channelData,
+  audit
 }: {
   channelType: ChannelType;
   tmbId: string;
   channelData: ChannelConfig;
+  audit?: ModelAuditActor;
 }) => {
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
   const data = {
@@ -129,7 +132,22 @@ export const createChannel = async ({
   };
   await assertChannelNameUnique({ client, name: data.name });
   try {
-    return await client.create(data);
+    const created = await client.create(data);
+    if (audit) {
+      await writeScopedModelAudit({
+        action: 'createChannel',
+        channelType,
+        audit,
+        channel: { id: created.id, name: data.name },
+        params: {
+          channelName: data.name,
+          ...(data.models.length > 0 ? { modelCount: String(data.models.length) } : {}),
+          ...(data.priority !== undefined ? { priority: String(data.priority) } : {}),
+          ...(data.status !== undefined ? { status: String(data.status) } : {})
+        }
+      });
+    }
+    return created;
   } catch (error) {
     if (isChannelNameConflictError(error)) {
       return Promise.reject(ModelErrEnum.channelNameConflict);
@@ -145,8 +163,13 @@ export const updateChannel = async ({
   id,
   channelType,
   tmbId,
-  channelData
-}: ChannelScope & { id: number; channelData: UpdateChannelPatch }): Promise<void> => {
+  channelData,
+  audit
+}: ChannelScope & {
+  id: number;
+  channelData: UpdateChannelPatch;
+  audit?: ModelAuditActor;
+}): Promise<void> => {
   const { addModels, removeModels, setModelMapping, removeModelMappingKeys, ...baseChannelData } =
     channelData;
   const hasModelsDelta = addModels !== undefined || removeModels !== undefined;
@@ -165,6 +188,13 @@ export const updateChannel = async ({
     await resolveChannelForOperation({ id, channelType, tmbId });
     return;
   }
+
+  let auditSnapshot:
+    | {
+        channelName: string;
+        params: NonNullable<ReturnType<typeof diffChannelUpdateAudit>>;
+      }
+    | undefined;
 
   await withChannelWriteLock({
     channelId: id,
@@ -247,8 +277,29 @@ export const updateChannel = async ({
         }
         throw error;
       }
+
+      if (audit) {
+        const diff = diffChannelUpdateAudit({ existing: channel, patch: aiproxyPatch });
+        if (diff) {
+          const nextName = aiproxyPatch.name?.trim() || channel.name;
+          auditSnapshot = {
+            channelName: nextName,
+            params: diff
+          };
+        }
+      }
     }
   });
+
+  if (audit && auditSnapshot) {
+    await writeScopedModelAudit({
+      action: 'updateChannel',
+      channelType,
+      audit,
+      channel: { id, name: auditSnapshot.channelName },
+      params: auditSnapshot.params
+    });
+  }
 };
 
 /** 切换渠道状态。 */
@@ -256,10 +307,21 @@ export const updateChannelStatus = async ({
   id,
   status,
   channelType,
-  tmbId
-}: UpdateChannelStatusBody & Pick<ChannelScope, 'tmbId'>): Promise<void> => {
-  await resolveChannelForOperation({ id, channelType, tmbId });
+  tmbId,
+  audit
+}: UpdateChannelStatusBody &
+  Pick<ChannelScope, 'tmbId'> & { audit?: ModelAuditActor }): Promise<void> => {
+  const channel = await resolveChannelForOperation({ id, channelType, tmbId });
   await getAiproxyClientByScope({ channelType, tmbId }).channels.updateStatus(id, status);
+  if (audit && channel.status !== status) {
+    await writeScopedModelAudit({
+      action: 'updateChannelStatus',
+      channelType,
+      audit,
+      channels: [{ id: channel.id, name: channel.name }],
+      params: { status: String(status) }
+    });
+  }
 };
 
 /** 删除已校验归属的渠道，删除前按 teamId 读取模型目录并计算失去全部可用渠道的模型。 */
@@ -267,10 +329,12 @@ export const deleteChannel = async ({
   id,
   channelType,
   tmbId,
-  teamId
+  teamId,
+  audit
 }: ChannelScope & {
   id: number;
   teamId: string;
+  audit?: ModelAuditActor;
 }): Promise<{
   affectedModels: AffectedModel[];
 }> => {
@@ -282,6 +346,18 @@ export const deleteChannel = async ({
     tmbId
   });
   await getAiproxyClientByScope({ channelType, tmbId }).channels.delete(id);
+  if (audit) {
+    await writeScopedModelAudit({
+      action: 'deleteChannel',
+      channelType,
+      audit,
+      channels: [{ id: channel.id, name: channel.name }],
+      params: {
+        channelIds: [String(channel.id)],
+        ...(affectedModels.length > 0 ? { affectedModelCount: String(affectedModels.length) } : {})
+      }
+    });
+  }
   return { affectedModels };
 };
 
@@ -289,11 +365,13 @@ export const deleteChannel = async ({
 export const batchOperateChannels = async ({
   body,
   tmbId,
-  teamId
+  teamId,
+  audit
 }: {
   body: BatchChannelBody;
   tmbId: string;
   teamId: string;
+  audit?: ModelAuditActor;
 }): Promise<{ affectedModels?: AffectedModel[] }> => {
   const { channelType } = body;
   const channels = await resolveChannelsForOperation({ ids: body.ids, channelType, tmbId });
@@ -306,10 +384,37 @@ export const batchOperateChannels = async ({
       tmbId
     });
     await client.batchDelete(body.ids);
+    if (audit && channels.length > 0) {
+      await writeScopedModelAudit({
+        action: 'deleteChannel',
+        channelType,
+        audit,
+        channels: channels.map((item) => ({ id: item.id, name: item.name })),
+        params: {
+          channelIds: channels.map((item) => String(item.id)),
+          ...(affectedModels.length > 0
+            ? { affectedModelCount: String(affectedModels.length) }
+            : {})
+        }
+      });
+    }
     return { affectedModels };
   }
 
   await client.batchUpdateStatus(body.ids, body.status);
+  const changedChannels = channels.filter((item) => item.status !== body.status);
+  if (audit && changedChannels.length > 0) {
+    await writeScopedModelAudit({
+      action: 'updateChannelStatus',
+      channelType,
+      audit,
+      channels: changedChannels.map((item) => ({ id: item.id, name: item.name })),
+      params: {
+        status: String(body.status),
+        ...(changedChannels.length > 1 ? { count: String(changedChannels.length) } : {})
+      }
+    });
+  }
   return {};
 };
 

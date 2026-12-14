@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { datasetTrainingPausedStatuses } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches/lease';
@@ -16,14 +17,12 @@ export const reconcileDatasetTrainingDocuments = async () => {
       label: 'dataset training reconciliation',
       ttlMs: 60_000,
       fn: async ({ assertValid }) => {
-        const documents = MongoDatasetCollection.find({ 'training.status': 'active' }, { _id: 1 })
-          .read('primary')
-          .lean()
-          .cursor();
+        const activeCollectionIds = injectRepo(
+          DatasetCollectionRepoToken
+        ).iterateActiveTrainingIds();
 
-        for await (const { _id } of documents) {
+        for await (const collectionId of activeCollectionIds) {
           assertValid();
-          const collectionId = String(_id);
           await reconcileDatasetTraining(collectionId).catch((error) => {
             logger.error('Dataset training reconciliation failed for collection', {
               collectionId,
@@ -42,9 +41,9 @@ export const reconcileDatasetTrainingDocuments = async () => {
 /** 每个暂停团队查一次主库额度，扩容、删数据或充值回调中断可由下一次对账恢复；待处理 QA 随集合/知识库清理，不单独按 30 天过期。 */
 async function reconcilePausedDocuments(assertValid: () => void) {
   const pausedStatuses = [...datasetTrainingPausedStatuses];
-  const teams = await MongoDatasetCollection.distinct('teamId', {
-    'training.status': { $in: pausedStatuses }
-  }).read('primary');
+  const teams = await injectRepo(DatasetCollectionRepoToken).distinctTeamIdsWithPausedTraining({
+    statuses: pausedStatuses
+  });
 
   for (const id of teams) {
     assertValid();

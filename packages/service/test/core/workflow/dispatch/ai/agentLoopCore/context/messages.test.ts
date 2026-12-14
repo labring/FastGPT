@@ -139,9 +139,6 @@ describe('buildAgentLoopCoreRequestMessages', () => {
 describe('buildAgentLoopCoreInput', () => {
   it('keeps resume and child interactive fields inside one core input boundary', () => {
     const childrenInteractiveParams = {
-      childrenResponse: {
-        type: 'userSelect'
-      },
       toolCallId: 'call_tool'
     };
 

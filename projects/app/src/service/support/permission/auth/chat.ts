@@ -1,7 +1,7 @@
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { ChatRoleEnum, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { buildChatSourceAggregateMatch } from '@fastgpt/service/core/chat/source';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 /**
  * 校验文档是否来自当前会话引用。
@@ -20,34 +20,14 @@ export const authCollectionInChat = async ({
   sourceId: string;
   chatId: string;
 }) => {
-  const targetCollectionIds = collectionIds.map(String);
+  const isAuthorized = await injectRepo(ChatItemRepoToken).areCollectionsCitedInLatestAiItems({
+    sourceType,
+    sourceId: String(sourceId),
+    chatId,
+    collectionIds: collectionIds.map(String)
+  });
 
-  const [authResult] = await MongoChatItem.aggregate<{ isAuthorized: boolean }>([
-    {
-      $match: {
-        ...buildChatSourceAggregateMatch({ sourceType, sourceId }),
-        chatId,
-        obj: ChatRoleEnum.AI
-      }
-    },
-    { $sort: { _id: -1 } },
-    { $limit: 50 },
-    { $unwind: '$citeCollectionIds' },
-    {
-      $group: {
-        _id: null,
-        citeCollectionIds: { $addToSet: { $toString: '$citeCollectionIds' } }
-      }
-    },
-    {
-      $project: {
-        _id: 0,
-        isAuthorized: { $setIsSubset: [targetCollectionIds, '$citeCollectionIds'] }
-      }
-    }
-  ]);
-
-  if (authResult?.isAuthorized) {
+  if (isAuthorized) {
     return;
   }
   return Promise.reject(DatasetErrEnum.unAuthDatasetFile);

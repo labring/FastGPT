@@ -5,7 +5,6 @@ import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import * as dialectModule from '@fastgpt/service/common/db/dialect';
 import * as leaseModule from '@fastgpt/service/core/ai/sandbox/application/lease';
 import {
@@ -17,8 +16,7 @@ import * as legacyModule from '@fastgpt/service/core/ai/sandbox/infrastructure/i
 import {
   findExistingSandboxVolumeClaimNames,
   findLegacySandboxInstanceBySandboxId,
-  findLegacySandboxInstancesBySandboxIds,
-  hasPendingLegacySandboxInstance
+  findLegacySandboxInstancesBySandboxIds
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy';
 import * as opensandboxModule from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import * as volumeConfigModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/config';
@@ -28,7 +26,6 @@ import {
   LEGACY_SANDBOX_INSTANCE_COLLECTION_NAME
 } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
-import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 
 const prefix = 'sandbox-legacy-bridge-test-';
 const oldDate = new Date('2026-01-01T00:00:00.000Z');
@@ -47,7 +44,6 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
     vi.restoreAllMocks();
     await getSandboxInstanceCollection().deleteMany({ sandboxId: { $regex: `^${prefix}` } });
     await getLegacySandboxInstanceCollection().deleteMany({ sandboxId: { $regex: `^${prefix}` } });
-    await getSystemMigrationStateCollection().deleteOne({ _id: sandboxMigrationId });
   });
 
   afterEach(() => {
@@ -100,12 +96,10 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
     expect(found).toEqual(new Set(['fastgpt-session-v3-claim', 'fastgpt-session-v2-claim']));
   });
 
-  it('gates pending legacy v2 records only before sandboxMigrationId succeeds and exposes read-only v2 lookups', async () => {
+  it('exposes read-only v2 lookups without mutating or blocking on v2 records', async () => {
     const appIdentity = createAppIdentity();
-    const deletingIdentity = createAppIdentity();
     const skillId = `${prefix}skill-${getNanoid()}`;
     const skillSandboxId = `${prefix}skill-sb-${getNanoid()}`;
-    const migrationStateCol = getSystemMigrationStateCollection();
 
     await getLegacySandboxInstanceCollection().insertMany([
       {
@@ -113,14 +107,6 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
         sourceType: ChatSourceTypeEnum.app,
         ...appIdentity,
         status: SandboxInstanceStatusEnum.running,
-        lastActiveAt: oldDate,
-        createdAt: oldDate
-      },
-      {
-        provider: 'sealosdevbox',
-        sourceType: ChatSourceTypeEnum.app,
-        ...deletingIdentity,
-        status: SandboxInstanceStatusEnum.deleting,
         lastActiveAt: oldDate,
         createdAt: oldDate
       },
@@ -135,64 +121,6 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
         createdAt: oldDate
       }
     ]);
-
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: appIdentity.sourceId,
-        userId: appIdentity.userId
-      })
-    ).resolves.toBe(true);
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: appIdentity.sourceId,
-        userId: 'other-user'
-      })
-    ).resolves.toBe(false);
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: deletingIdentity.sourceId,
-        userId: deletingIdentity.userId
-      })
-    ).resolves.toBe(false);
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: skillId
-      })
-    ).resolves.toBe(true);
-
-    await migrationStateCol.insertOne({
-      _id: sandboxMigrationId,
-      status: SystemMigrationStatusEnum.failed
-    });
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: appIdentity.sourceId,
-        userId: appIdentity.userId
-      })
-    ).resolves.toBe(true);
-
-    await migrationStateCol.updateOne(
-      { _id: sandboxMigrationId },
-      { $set: { status: SystemMigrationStatusEnum.succeeded } }
-    );
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: appIdentity.sourceId,
-        userId: appIdentity.userId
-      })
-    ).resolves.toBe(false);
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.skillEdit,
-        sourceId: skillId
-      })
-    ).resolves.toBe(false);
 
     const legacyDocs = await findLegacySandboxInstancesBySandboxIds([
       appIdentity.sandboxId,
@@ -244,13 +172,6 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
 
     vi.spyOn(dialectModule, 'hasLegacyMongoSource').mockReturnValue(false);
 
-    await expect(
-      hasPendingLegacySandboxInstance({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: v2Identity.sourceId,
-        userId: v2Identity.userId
-      })
-    ).resolves.toBe(false);
     await expect(findLegacySandboxInstancesBySandboxIds([v2Identity.sandboxId])).resolves.toEqual(
       []
     );

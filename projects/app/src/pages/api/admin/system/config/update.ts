@@ -34,7 +34,6 @@ import {
   type SiteAvatarFields
 } from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { logInstanceConfigWrite } from '@fastgpt/service/common/system/migrationCoverageLog';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -259,14 +258,20 @@ async function handler(
       : {})
   });
 
-  // 只在提交后记录操作者，不记录可能包含密钥的配置；审计失败不影响已提交的保存。
+  // 只在提交后记录操作者与变更配置域名称，不记录任何配置值或密钥；审计失败不影响已提交的保存。
+  const changedDomains = Array.from(
+    new Set([...items.map((item) => item.domain), ...(subPlans !== undefined ? ['subPlans'] : [])])
+  );
   void Promise.resolve()
     .then(() =>
       addAuditLog({
         tmbId: auth.tmbId,
         teamId: auth.teamId,
         event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG,
-        params: { name: 'root' }
+        params: {
+          name: 'root',
+          ...(changedDomains.length > 0 ? { domains: changedDomains } : {})
+        }
       })
     )
     .catch((error) => logger.error('Failed to add system config audit log', { error }));
@@ -278,13 +283,6 @@ async function handler(
 
   // 6. 只投影本次提交结果，不再读库：后续刷新异常或并发保存不能改变这次保存的响应。
   const results = savedConfigs.map((result) => formatDomainConfigForAdmin(result, edition));
-  logInstanceConfigWrite({
-    callsite: 'runtime.app.admin.system.config.update',
-    fields: results.map((result) => ({
-      path: result.domain,
-      value: result.effectiveConfig
-    }))
-  });
 
   return UpdateDomainConfigResponseSchema.parse({ results });
 }

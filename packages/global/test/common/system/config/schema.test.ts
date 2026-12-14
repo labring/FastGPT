@@ -340,6 +340,45 @@ describe('resolveDomainEffectiveConfig (Two-Phase Validation & Merge)', () => {
     expect(valid.workflow.parallelMaxConcurrency).toBe(5);
   });
 
+  it('supports skipConsistencyCheck to enforce strict types while skipping cross-field superRefine rules', () => {
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'performance',
+        overrides: { workflow: { parallelMaxConcurrency: 10000 } },
+        options: { skipConsistencyCheck: true }
+      }).workflow.parallelMaxConcurrency
+    ).toBe(10000);
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'providers',
+        overrides: { documentParse: { provider: 'customPdf' } },
+        options: { skipConsistencyCheck: true }
+      }).documentParse.provider
+    ).toBe('customPdf');
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: { agentSandbox: { enabled: true } },
+        options: { skipConsistencyCheck: true }
+      }).agentSandbox.enabled
+    ).toBe(true);
+
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'feature',
+        overrides: { unknownFeatureFlag: true } as any,
+        options: { skipConsistencyCheck: true }
+      })
+    ).toThrow();
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'site',
+        overrides: { navbarItems: [{}] as any },
+        options: { skipConsistencyCheck: true }
+      })
+    ).toThrow();
+  });
+
   it('requires evaluation concurrency to be an integer of at least one', () => {
     for (const evalConcurrency of [0, -1, 1.5]) {
       expect(() =>
@@ -1014,6 +1053,23 @@ describe('unvalidated instance config reads and strict saves', () => {
     expect(parsed).toEqual({
       tracking: { retentionHours: -1 }
     });
+  });
+
+  it('rejects invalid enum overrides on strict save while retaining them on lenient reads', () => {
+    const cases = [
+      { domain: 'auth' as const, overrides: { teamMode: 'legacy_mode' } },
+      { domain: 'storage' as const, overrides: { downloadMode: 'legacy_mode' } },
+      {
+        domain: 'providers' as const,
+        overrides: { documentParse: { provider: 'legacy_provider' } }
+      }
+    ];
+    for (const { domain, overrides } of cases) {
+      expect(() => parseDomainOverrides({ domain, overrides })).toThrow(ZodError);
+      expect(
+        resolveDomainEffectiveConfig({ domain, overrides, options: { strict: false } })
+      ).toMatchObject(overrides);
+    }
   });
 
   it('constrains performance.tracking.retentionHours strictly to 1..1000', () => {

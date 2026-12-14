@@ -1,5 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getDatasetModelReference } from '../dataset/model';
-import { MongoDataset } from '../dataset/schema';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -45,8 +47,6 @@ import {
   type SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
 import { authSkillByTmbId } from '../../support/permission/skill/auth';
-import { MongoAgentSkills } from '../ai/skill/model/schema';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAppResourceKey, normalizeAppToolResource } from './resource/utils';
@@ -259,11 +259,10 @@ export async function rewriteAppWorkflowToDetail({
           })
         ).skill,
       fetchLiveFromDb: () =>
-        MongoAgentSkills.findOne({
-          _id: skillId,
-          deleteTime: null,
-          ...(isRoot ? {} : { $or: [{ teamId }, { source: AgentSkillSourceEnum.system }] })
-        }).lean(),
+        injectRepo(AgentSkillRepoToken).findActiveById({
+          id: skillId,
+          ...(isRoot ? {} : { teamId, allowSystem: true })
+        }),
       unAuthError: SkillErrEnum.unAuthSkill,
       formatLive: (skill): SelectedAgentSkillItemType => ({
         skillId: String(skill._id),
@@ -352,11 +351,10 @@ export async function rewriteAppWorkflowToDetail({
             })
           ).dataset,
         fetchLiveFromDb: () =>
-          MongoDataset.findOne({
-            _id: datasetId,
-            deleteTime: null,
-            ...(!isRoot && teamId && { teamId })
-          }).lean(),
+          injectRepo(DatasetRepoToken).findActiveDetailRefById({
+            id: datasetId,
+            ...(!isRoot && teamId ? { teamId: String(teamId) } : {})
+          }),
         unAuthError: DatasetErrEnum.unAuthDataset,
         formatLive: (dataset) => {
           const modelReference = getDatasetModelReference(dataset, 'embedding');

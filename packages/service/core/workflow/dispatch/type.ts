@@ -5,14 +5,12 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import type { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
-import type {
-  InteractiveNodeResponseType,
-  WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { type RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { WorkflowRuntimeSummaryFields } from '../types/summary';
 import type { ModuleDispatchProps, WorkflowDispatchProps } from '../types/runtime';
+import type { WorkflowCheckpointContext, WorkflowSuspendResult } from '../checkpoint/type';
 
 /** 已由入口或父工作流准备好上下文后，交给运行内核和调度队列的参数。 */
 export type RunWorkflowProps = WorkflowDispatchProps & {
@@ -22,6 +20,10 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
   defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
+  /** 可选传入当前作用域的断点运行期上下文；未传时由内核自动创建空上下文。 */
+  checkpointContext?: WorkflowCheckpointContext;
+  /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
+  debugResumeNodeIds?: string[];
   concatUsage?: (points: number) => any;
 };
 
@@ -50,7 +52,7 @@ export type WorkflowDebugResponse = {
       nodeId: string;
       type: 'skip' | 'run';
       response?: ChatHistoryItemResType;
-      interactiveResponse?: InteractiveNodeResponseType;
+      interactiveResponse?: ClientInteractiveCard;
     }
   >;
   skipNodeQueue?: { id: string; skippedNodeIdList: string[] }[]; // Cache
@@ -58,7 +60,12 @@ export type WorkflowDebugResponse = {
 export type DispatchFlowResponse = {
   flowUsages: ChatNodeUsageType[];
   debugResponse: WorkflowDebugResponse;
-  workflowInteractiveResponse?: WorkflowInteractiveResponseType;
+  /** 暂停时向客户端展示的队首扁平交互卡片（零引擎运行态字段）。 */
+  workflowInteractiveResponse?: ClientInteractiveCard;
+  /** 暂停时由服务端持久化到 workflow_checkpoints 的完整作用域断点结果。 */
+  workflowSuspendResult?: WorkflowSuspendResult;
+  /** 本次运行实际创建或复用的用量记录 ID，供调用方落盘至 workflow_checkpoints。 */
+  usageId?: string;
   [DispatchNodeResponseKeyEnum.toolResponse]: ToolRunResponseItemType;
   [DispatchNodeResponseKeyEnum.assistantResponses]: AIChatItemValueItemType[];
   [DispatchNodeResponseKeyEnum.runTimes]: number;

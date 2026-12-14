@@ -1,3 +1,4 @@
+import { browserSession } from '@fastgpt/web/common/auth/session';
 import { GET, POST, PUT } from '@/web/common/api/request';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UserUpdateParams } from '@/types/user';
@@ -49,7 +50,10 @@ export const verifyPuzzleCaptcha = (data: VerifyPuzzleCaptchaBody) =>
 
 /* ===== login ===== */
 export const getPreLogin = (username: string) =>
-  GET<PreLoginResponseType>({ url: '/support/user/account/preLogin', params: { username } });
+  GET<PreLoginResponseType>({
+    url: '/support/user/account/session/preLogin',
+    params: { username }
+  });
 
 export const getTokenLogin = () =>
   GET<UserType>({
@@ -58,56 +62,71 @@ export const getTokenLogin = () =>
     config: { maxQuantity: 1 }
   });
 export const oauthLogin = (params: OauthLoginBodyType) =>
-  POST<LoginSuccessResponseType>({ url: '/proApi/support/user/account/login/oauth', data: params });
+  POST<LoginSuccessResponseType>({
+    url: '/proApi/support/user/account/session/login/oauth',
+    data: params
+  });
 export const getSsoAuthURL = (params: SsoGetAuthorizationURLBodyType) =>
-  POST<string>({ url: '/proApi/support/user/account/login/getAuthURL', data: params });
+  POST<string>({ url: '/proApi/support/user/account/session/login/getAuthURL', data: params });
 export const getWecomRedirectURL = (params: WecomGetRedirectURLBodyType) =>
-  POST<string>({ url: '/proApi/support/user/account/login/wecom/getRedirectUrl', data: params });
+  POST<string>({
+    url: '/proApi/support/user/account/session/login/wecom/getRedirectUrl',
+    data: params
+  });
 export const postFastLogin = (params: FastLoginBodyType) =>
   POST<LoginSuccessResponseType>({
-    url: '/proApi/support/user/account/login/fastLogin',
+    url: '/proApi/support/user/account/session/login/fastLogin',
     data: params
   });
 export const postLogin = ({ password, ...props }: LoginByPasswordBodyType) =>
   POST<LoginByPasswordResponseType>({
-    url: '/support/user/account/loginByPassword',
+    url: '/support/user/account/session/loginByPassword',
     data: {
       ...props,
       password: hashStr(password)
     }
   });
 export const postLoginByCode = (params: LoginByCodeRequestBodyType) =>
-  POST<LoginSuccessResponseType>({ url: '/proApi/support/user/account/login/code', data: params });
+  POST<LoginSuccessResponseType>({
+    url: '/proApi/support/user/account/session/login/code',
+    data: params
+  });
 export const getLoginVerificationCaptcha = (challenge: string) =>
   POST<LoginVerificationCaptchaResponseType>({
-    url: '/support/user/account/login/verification/captcha',
+    url: '/support/user/account/session/login/verification/captcha',
     data: {
       challenge
     }
   });
 export const sendLoginVerificationCode = (params: { challenge: string; captcha: string }) =>
   POST<LoginVerificationSendCodeResponseType>({
-    url: '/support/user/account/login/verification/sendCode',
+    url: '/support/user/account/session/login/verification/sendCode',
     data: params
   });
 export const verifyLoginVerificationCode = (params: { challenge: string; code: string }) =>
   POST<LoginSuccessResponseType>({
-    url: '/support/user/account/login/verification/verify',
+    url: '/support/user/account/session/login/verification/verify',
     data: params
   });
 // wx login
 export const getWXLoginQR = () =>
-  GET<GetWXLoginQRResponseType>({ url: '/proApi/support/user/account/login/wx/getQR' });
+  GET<GetWXLoginQRResponseType>({ url: '/proApi/support/user/account/session/login/wx/getQR' });
 
 export const getWXLoginResult = (params: WxLoginBodyType) =>
   POST<WxLoginResultResponseType>({
-    url: `/proApi/support/user/account/login/wx/getResult`,
+    url: `/proApi/support/user/account/session/login/wx/getResult`,
     data: params,
     config: {
       maxQuantity: 1
     }
   });
-export const loginOut = () => GET({ url: '/support/user/account/loginout' });
+export const loginOut = async () => {
+  await browserSession.waitForRefresh();
+  return POST({
+    url: '/support/user/account/session/logout',
+    data: {}
+  });
+};
 
 /* =====  password ===== */
 export const postFindPassword = ({
@@ -155,6 +174,3 @@ export const getSearchMembersOrgsGroups = (
     params: { searchKey, ...options },
     config: { maxQuantity: 1 }
   });
-
-export const ExportMembers = () =>
-  GET<{ csv: string }>({ url: '/proApi/support/user/team/member/export' });

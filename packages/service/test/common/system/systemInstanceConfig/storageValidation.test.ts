@@ -62,9 +62,6 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
     getLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() })
   };
 });
-vi.mock('@fastgpt/service/common/system/migrationCoverageLog', () => ({
-  logInstanceConfigRead: vi.fn()
-}));
 
 import { batchUpdateDomainConfigs } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 

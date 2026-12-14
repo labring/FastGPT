@@ -9,9 +9,10 @@ import type { TeamPermission } from '@fastgpt/global/support/permission/user/con
 import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgsByTmbId } from '../org/controllers';
-import { resourcePermissionRepo } from '../repository/resourcePermissionRepo';
 import { getMemberModelsCache, setMemberModelsCache } from './cache';
 
 /**
@@ -94,7 +95,10 @@ export const getAuthorizedModelIds = async ({
   const [groups, orgs, aclList] = await Promise.all([
     getGroupsByTmbId({ teamId, tmbId }),
     getOrgsByTmbId({ teamId, tmbId }),
-    resourcePermissionRepo.findByTeam({ teamId, resourceType: PerResourceTypeEnum.model })
+    injectRepo(ResourcePermissionRepoToken).findByTeam({
+      teamId: String(teamId),
+      resourceType: PerResourceTypeEnum.model
+    })
   ]);
   const groupIds = new Set(groups.map((group) => String(group._id)));
   const orgIds = new Set(orgs.map((org) => String(org.orgId)));

@@ -1,5 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -10,7 +13,7 @@ import type { CollaboratorIdType } from '@fastgpt/global/support/permission/coll
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
-import { transferMemberSkills } from '../../../core/ai/skill/mongo/skillTransfer';
+import { transferMemberSkills } from '../../../core/ai/skill/manage/transfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
 import {
   findCollectionDatasetIds,
@@ -21,22 +24,12 @@ import {
   lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
-import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
-import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
-import {
-  findMemberGroupIds,
-  transferOwnedMemberGroups
-} from '../../permission/memberGroup/mongo/groupTransfer';
+import { transferMemberOutLinks } from '../../outLink/service';
+import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
-import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
-import {
-  deleteCollaboratorPermissions,
-  findCollaboratorResourcePage,
-  grantCollaboratorOnResources,
-  transferTmbPermissions
-} from '../../permission/resourcePermissionService';
-import { findActiveTeamMemberForTransfer } from './mongo/memberQuery';
+import { orgService } from '../../permission/org/service';
+import { resourcePermissionService } from '../../permission/resourcePermissionService';
 
 /** 成员离职指定转移人时需要按资源合并的非集合权限类型；刻意排除 team 级权限以避免团队管理/创建权限越权提升。 */
 const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
@@ -89,7 +82,7 @@ export async function transferTeamMemberResources({
     const normalizedToTmbId = toTmbId ? normalizeEntityId(String(toTmbId)) : undefined;
 
     // 1. 解析并校验接收人：显式指定时必须是同团队活跃成员，缺省时回退到团队活跃所有者。
-    const targetMember = await findActiveTeamMemberForTransfer({
+    const targetMember = await injectRepo(TeamMemberRepoToken).findActiveForTransfer({
       teamId: normalizedTeamId,
       tmbId: normalizedToTmbId,
       tx: activeTx
@@ -106,7 +99,7 @@ export async function transferTeamMemberResources({
     const isTargetTeamOwner = targetMember.role === TeamMemberRoleEnum.owner;
 
     // 2. 转移由离职成员担任 owner 的成员组所有权，并清理旧 owner 行避免同一群组出现双 owner。
-    const transferredGroupResources = await transferOwnedMemberGroups({
+    const transferredGroupResources = await memberGroupService.transferOwnedMemberGroups({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
@@ -182,7 +175,7 @@ export async function transferTeamMemberResources({
       toTmbId: targetTmbId,
       lockDatasetMeta: lockAndGetDatasetMeta,
       onEnabledBatch: async (enabledCollectionIds) => {
-        await grantCollaboratorOnResources({
+        await resourcePermissionService.grantCollaboratorOnResources({
           teamId: normalizedTeamId,
           resourceTypes: [PerResourceTypeEnum.collection],
           resourceIds: enabledCollectionIds,
@@ -227,19 +220,24 @@ export async function transferTeamMemberResources({
       ? []
       : [
           ...(
-            await findMemberGroupIds({ teamId: normalizedTeamId, tmbId: targetTmbId, tx: activeTx })
-          ).map((groupId) => ({ groupId })),
-          ...(
-            await findMemberOrgIdsWithParents({
+            await memberGroupService.findMemberGroupIds({
               teamId: normalizedTeamId,
               tmbId: targetTmbId,
               tx: activeTx
             })
-          ).map((orgId) => ({ orgId }))
+          ).map((groupId) => ({ groupId })),
+          ...Array.from(
+            await orgService.getOrgIdSetWithParentByTmbId({
+              teamId: normalizedTeamId,
+              tmbId: targetTmbId,
+              tx: activeTx
+            }),
+            (orgId) => ({ orgId })
+          )
         ];
 
     if (!isTargetTeamOwner) {
-      await transferTmbPermissions({
+      await resourcePermissionService.transferTmbPermissions({
         teamId: normalizedTeamId,
         oldTmbId: sourceTmbId,
         newTmbId: targetTmbId,
@@ -251,7 +249,9 @@ export async function transferTeamMemberResources({
 
     let collectionAclCursor: string | undefined;
     while (true) {
-      const { items, nextCursor } = await findCollaboratorResourcePage({
+      const { items, nextCursor } = await injectRepo(
+        ResourcePermissionRepoToken
+      ).findCollaboratorResourcePage({
         teamId: normalizedTeamId,
         collaborator: { tmbId: sourceTmbId },
         resourceType: PerResourceTypeEnum.collection,
@@ -287,7 +287,7 @@ export async function transferTeamMemberResources({
       }
 
       if (mergeableBatchIds.length > 0) {
-        await transferTmbPermissions({
+        await resourcePermissionService.transferTmbPermissions({
           teamId: normalizedTeamId,
           oldTmbId: sourceTmbId,
           newTmbId: targetTmbId,
@@ -298,7 +298,7 @@ export async function transferTeamMemberResources({
         });
       }
       if (deleteOnlyBatchIds.length > 0) {
-        await deleteCollaboratorPermissions({
+        await resourcePermissionService.deleteCollaboratorPermissions({
           teamId: normalizedTeamId,
           collaborator: { tmbId: sourceTmbId },
           resourceType: PerResourceTypeEnum.collection,
@@ -317,7 +317,7 @@ export async function transferTeamMemberResources({
       [PerResourceTypeEnum.agentSkill, ownedSkillIds]
     ] as const) {
       if (resourceIds.length === 0) continue;
-      await grantCollaboratorOnResources({
+      await resourcePermissionService.grantCollaboratorOnResources({
         teamId: normalizedTeamId,
         resourceTypes: [resourceType],
         resourceIds,
@@ -329,7 +329,7 @@ export async function transferTeamMemberResources({
 
     // 清理离职成员残余的非集合 ACL（含团队级权限与转给团队 owner 时的他人资源协作者权限）；
     // 集合 ACL 已在上方游标批次内就地清理（且完整保留外部托管集合授权）。
-    await deleteCollaboratorPermissions({
+    await resourcePermissionService.deleteCollaboratorPermissions({
       teamId: normalizedTeamId,
       collaborator: { tmbId: sourceTmbId },
       excludeResourceType: PerResourceTypeEnum.collection,

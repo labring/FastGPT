@@ -10,8 +10,9 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 
 async function handler(req: ApiRequestProps<ResumeCollectionInheritPermissionBody>) {
   const { collectionId } = parseApiInput({
@@ -26,10 +27,14 @@ async function handler(req: ApiRequestProps<ResumeCollectionInheritPermissionBod
     per: ManagePermissionVal
   });
 
-  const parentCollection = collection.parentId
-    ? await MongoDatasetCollection.findById(collection.parentId, 'name').lean()
+  const parentName = collection.parentId
+    ? await injectRepo(DatasetCollectionRepoToken).findNameById({
+        id: String(collection.parentId)
+      })
     : undefined;
-  const parentResourceName = collection.parentId ? parentCollection?.name : collection.dataset.name;
+  const parentResourceName = collection.parentId
+    ? (parentName ?? undefined)
+    : collection.dataset.name;
 
   await resumeCollectionInheritPermission({
     collection: {

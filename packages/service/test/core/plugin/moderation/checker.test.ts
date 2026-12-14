@@ -1,11 +1,15 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationExceptionActionEnum,
   ModerationRiskActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import type { SystemModerationPolicyType } from '@fastgpt/global/core/plugin/moderation/type';
+import {
+  SystemModerationPolicyReadSchema,
+  type SystemModerationPolicyType
+} from '@fastgpt/global/core/plugin/moderation/type';
 import * as service from '../../../../core/plugin/moderation/service';
 import * as fastgptPluginMod from '../../../../thirdProvider/fastgptPlugin/moderation';
 import { moderationRecordService } from '../../../../core/plugin/moderation/record/service';
@@ -132,6 +136,7 @@ describe('moderation checker (checkContentByPolicy)', () => {
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValue({
         verdict: 'pass',
         provider: 'test-provider',
+        keywords: [],
         hits: []
       });
       const recordSpy = vi
@@ -162,7 +167,8 @@ describe('moderation checker (checkContentByPolicy)', () => {
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValue({
         verdict: 'block',
         provider: 'test-provider',
-        hits: [{ label: 'violence', score: 99, keywords: ['kill'] }]
+        keywords: [],
+        hits: [{ label: 'violence', providerLabel: 'Violence', score: 99, keywords: ['kill'] }]
       });
       const recordSpy = vi
         .spyOn(moderationRecordService, 'recordEventSilently')
@@ -190,7 +196,8 @@ describe('moderation checker (checkContentByPolicy)', () => {
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValue({
         verdict: 'suspected',
         provider: 'test-provider',
-        hits: [{ label: 'spam' }]
+        keywords: [],
+        hits: [{ label: 'ad', providerLabel: 'Spam' }]
       });
 
       // 1. passAndLog: passes
@@ -231,6 +238,8 @@ describe('moderation checker (checkContentByPolicy)', () => {
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValue({
         verdict: 'error',
         provider: 'test-provider',
+        keywords: [],
+        hits: [],
         errorMessage: 'provider rate limit'
       });
 
@@ -265,6 +274,61 @@ describe('moderation checker (checkContentByPolicy)', () => {
       });
       expect(resBlock.isPass).toBe(false);
       expect(resBlock.action).toBe(ModerationActionEnum.block);
+    });
+
+    it('executes conservatively fail-closed when persisted policy has unknown risk or exception actions', async () => {
+      vi.spyOn(service, 'getEnabledModerationRuntime').mockResolvedValue(mockRuntime);
+      const unknownActionPolicy = SystemModerationPolicyReadSchema.parse({
+        ...basePolicy,
+        strategy: {
+          streamInterval: 50,
+          suspectedRiskAction: 'future_risk_action',
+          serviceExceptionAction: 'future_exception_action'
+        }
+      });
+      expect(unknownActionPolicy.strategy.suspectedRiskAction).toBe(UNKNOWN_ENUM_VALUE);
+      expect(unknownActionPolicy.strategy.serviceExceptionAction).toBe(UNKNOWN_ENUM_VALUE);
+
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValueOnce({
+        verdict: 'suspected',
+        provider: 'test-provider',
+        keywords: [],
+        hits: [{ label: 'ad', providerLabel: 'Spam' }]
+      });
+      const suspectedRes = await checkContentByPolicy({
+        text: 'suspected text',
+        stage: ModerationStageEnum.entry,
+        policy: unknownActionPolicy
+      });
+      expect(suspectedRes.isPass).toBe(false);
+      expect(suspectedRes.action).toBe(ModerationActionEnum.block);
+
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockResolvedValueOnce({
+        verdict: 'error',
+        provider: 'test-provider',
+        keywords: [],
+        hits: [],
+        errorMessage: 'provider timeout'
+      });
+      const errorRes = await checkContentByPolicy({
+        text: 'error text',
+        stage: ModerationStageEnum.entry,
+        policy: unknownActionPolicy
+      });
+      expect(errorRes.isPass).toBe(false);
+      expect(errorRes.action).toBe(ModerationActionEnum.block);
+
+      // 服务端抛错路径同样对 'unknown' 动作按 fail-closed 拦截
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockRejectedValueOnce(
+        new Error('upstream unavailable')
+      );
+      const thrownRes = await checkContentByPolicy({
+        text: 'thrown text',
+        stage: ModerationStageEnum.entry,
+        policy: unknownActionPolicy
+      });
+      expect(thrownRes.isPass).toBe(false);
+      expect(thrownRes.action).toBe(ModerationActionEnum.block);
     });
   });
 

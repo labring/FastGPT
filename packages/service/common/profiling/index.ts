@@ -2,13 +2,25 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import type { Histogram } from '@opentelemetry/api';
 import z from 'zod';
+import type { DbDialect } from '@fastgpt/dal/db/types';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../logger';
 
 /** 稳定的入口标识，使用规范化 HTTP 路由或 RPC 入口区分请求来源。 */
 export type RequestProfileKind = string;
 
-/** 单次请求 profile 汇总日志的权威结构契约。 */
+const ProfileDbSummarySchema = z.object({
+  ops: z.number(),
+  ms: z.number(),
+  top: z.record(z.string(), z.number())
+});
+
+const ProfileDbDialectStatsSchema = z.object({
+  ops: z.number(),
+  ms: z.number()
+});
+
+/** 单次请求 profile 汇总日志的权威结构契约（双引擎统一 `db` 统计，保留 `mongo` 兼容字段）。 */
 export const RequestProfilePayloadSchema = z.object({
   kind: z.string(),
   toolName: z.string().optional(),
@@ -23,10 +35,12 @@ export const RequestProfilePayloadSchema = z.object({
       params: z.array(z.record(z.string(), z.unknown())).optional()
     })
   ),
-  mongo: z.object({
-    ops: z.number(),
-    ms: z.number(),
-    top: z.record(z.string(), z.number())
+  mongo: ProfileDbSummarySchema,
+  db: ProfileDbSummarySchema.extend({
+    dialects: z.object({
+      mongo: ProfileDbDialectStatsSchema.optional(),
+      oceanbase: ProfileDbDialectStatsSchema.optional()
+    })
   }),
   inflight: z.number(),
   cpuMs: z.number(),
@@ -49,6 +63,11 @@ export type ProfileStageOptions = {
   params?: Record<string, unknown>;
 };
 
+type DialectStat = {
+  ops: number;
+  ms: number;
+};
+
 type ProfileState = {
   kind: RequestProfileKind;
   toolName?: string;
@@ -58,6 +77,10 @@ type ProfileState = {
   mongoOps: number;
   mongoMs: number;
   mongoByCollection: Map<string, number>;
+  dbOps: number;
+  dbMs: number;
+  dbByTable: Map<string, number>;
+  dbByDialect: Map<DbDialect, DialectStat>;
   meta: Record<string, unknown>;
   inflight: number;
   cpu: NodeJS.CpuUsage;
@@ -135,10 +158,50 @@ export const profileStage = async <T>(
 };
 
 /**
- * 记录一次 Mongo 操作。
+ * 记录一次数据库操作（双引擎统一入口，覆盖 MongoDB 与 OceanBase）。
  *
- * 由 `common/mongo` 的公共中间件在操作完成后调用；没有 profile 上下文时是空操作，
- * 未启用采集的请求不追加统计。
+ * 由 `configureDalRuntime` 的 `DbMetrics` 与存量 `common/mongo` 中间件调用；
+ * 没有 profile 上下文时直接返回，未启用采集的请求不追加统计。
+ */
+export const recordDbOperation = ({
+  dialect,
+  table,
+  durationMs
+}: {
+  dialect: DbDialect;
+  table?: string;
+  durationMs: number;
+}) => {
+  const state = storage.getStore();
+  if (!state) return;
+
+  const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+
+  state.dbOps += 1;
+  state.dbMs += safeDurationMs;
+  if (table) {
+    state.dbByTable.set(table, (state.dbByTable.get(table) ?? 0) + 1);
+  }
+
+  let dialectStat = state.dbByDialect.get(dialect);
+  if (!dialectStat) {
+    dialectStat = { ops: 0, ms: 0 };
+    state.dbByDialect.set(dialect, dialectStat);
+  }
+  dialectStat.ops += 1;
+  dialectStat.ms += safeDurationMs;
+
+  if (dialect === 'mongo') {
+    state.mongoOps += 1;
+    state.mongoMs += safeDurationMs;
+    if (table) {
+      state.mongoByCollection.set(table, (state.mongoByCollection.get(table) ?? 0) + 1);
+    }
+  }
+};
+
+/**
+ * 记录一次 Mongo 操作（兼容存量 `common/mongo` 中间件入口，转发至双引擎 `recordDbOperation`）。
  */
 export const recordMongoOperation = ({
   collectionName,
@@ -147,18 +210,11 @@ export const recordMongoOperation = ({
   collectionName?: string;
   durationMs: number;
 }) => {
-  const state = storage.getStore();
-  if (!state) return;
-
-  state.mongoOps += 1;
-  state.mongoMs += durationMs;
-
-  if (collectionName) {
-    state.mongoByCollection.set(
-      collectionName,
-      (state.mongoByCollection.get(collectionName) ?? 0) + 1
-    );
-  }
+  recordDbOperation({
+    dialect: 'mongo',
+    table: collectionName,
+    durationMs
+  });
 };
 
 /** 补挂只能在运行过程中才能确定的上下文（如 appId、节点数）。 */
@@ -174,6 +230,8 @@ type ProfileInstruments = {
   stageDuration: Histogram;
   mongoOps: Histogram;
   mongoDuration: Histogram;
+  dbOps: Histogram;
+  dbDuration: Histogram;
 };
 
 let instrumentsPromise: Promise<ProfileInstruments> | undefined;
@@ -207,6 +265,13 @@ const getInstruments = (): Promise<ProfileInstruments> => {
       mongoDuration: meter.createHistogram('fastgpt.request.profile.mongo.duration', {
         description: 'Mongo time per profiled request',
         unit: 'ms'
+      }),
+      dbOps: meter.createHistogram('fastgpt.request.profile.db.ops', {
+        description: 'Database operations per profiled request (MongoDB + OceanBase)'
+      }),
+      dbDuration: meter.createHistogram('fastgpt.request.profile.db.duration', {
+        description: 'Database time per profiled request (MongoDB + OceanBase)',
+        unit: 'ms'
       })
     };
   })();
@@ -230,6 +295,9 @@ const emit = async (state: ProfileState) => {
     ])
   );
 
+  const mongoDialectStat = state.dbByDialect.get('mongo');
+  const oceanbaseDialectStat = state.dbByDialect.get('oceanbase');
+
   const payload: RequestProfilePayload = {
     kind: state.kind,
     ...(state.toolName === undefined ? {} : { toolName: state.toolName }),
@@ -241,6 +309,19 @@ const emit = async (state: ProfileState) => {
       ops: state.mongoOps,
       ms: round(state.mongoMs),
       top: getTopCollections(state.mongoByCollection)
+    },
+    db: {
+      ops: state.dbOps,
+      ms: round(state.dbMs),
+      top: getTopCollections(state.dbByTable),
+      dialects: {
+        ...(mongoDialectStat !== undefined
+          ? { mongo: { ops: mongoDialectStat.ops, ms: round(mongoDialectStat.ms) } }
+          : {}),
+        ...(oceanbaseDialectStat !== undefined
+          ? { oceanbase: { ops: oceanbaseDialectStat.ops, ms: round(oceanbaseDialectStat.ms) } }
+          : {})
+      }
     },
     inflight: state.inflight,
     // 进程级指标，高并发下多个请求共享，用于判断趋势而不是精确归因。
@@ -269,6 +350,8 @@ const emit = async (state: ProfileState) => {
     profileInstruments.duration.record(totalMs, baseAttributes);
     profileInstruments.mongoOps.record(state.mongoOps, baseAttributes);
     profileInstruments.mongoDuration.record(round(state.mongoMs), baseAttributes);
+    profileInstruments.dbOps.record(state.dbOps, baseAttributes);
+    profileInstruments.dbDuration.record(round(state.dbMs), baseAttributes);
 
     state.stages.forEach((stat, name) => {
       profileInstruments.stageDuration.record(round(stat.ms), {
@@ -307,6 +390,10 @@ export const withRequestProfile = async <T>(
     mongoOps: 0,
     mongoMs: 0,
     mongoByCollection: new Map(),
+    dbOps: 0,
+    dbMs: 0,
+    dbByTable: new Map(),
+    dbByDialect: new Map(),
     meta: {},
     inflight: inflightCount,
     cpu: process.cpuUsage(),

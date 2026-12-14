@@ -1,6 +1,7 @@
 'use client';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import React, { useEffect, useMemo, useState } from 'react';
+import { useMemoizedFn } from 'ahooks';
 import { Flex, Box, Button, useDisclosure } from '@chakra-ui/react';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
@@ -76,6 +77,21 @@ const UsageTable = () => {
     teamId: userInfo?.team.teamId,
     canManage: userInfo?.team.permission.hasManagePer ?? false,
     filters: filterParams
+  });
+
+  const hasActiveSubjectFilter =
+    controller.canManageMembers && controller.subjectFilter.ids.length > 0;
+  const hasActiveSourceFilter = Boolean(controller.requestParams.sources?.length);
+  const hasActiveFilters = hasActiveSubjectFilter || hasActiveSourceFilter;
+
+  // 仅清空主体与来源筛选项，保留用户当前选择的时间范围。
+  const clearFilters = useMemoizedFn(() => {
+    if (hasActiveSubjectFilter) {
+      controller.clear();
+    }
+    if (hasActiveSourceFilter) {
+      setSourceFilter(createMultiSelectFilter());
+    }
   });
 
   const Tabs = useMemo(
@@ -168,7 +184,12 @@ const UsageTable = () => {
           flexDirection={'column'}
         >
           {usageTab === UsageTabEnum.detail && (
-            <UsageTableList controller={controller} Tabs={Tabs} Selectors={Selectors} />
+            <UsageTableList
+              controller={controller}
+              Tabs={Tabs}
+              Selectors={Selectors}
+              onClearFilters={hasActiveFilters ? clearFilters : undefined}
+            />
           )}
           {usageTab === UsageTabEnum.dashboard && (
             <UsageDashboard controller={controller} Tabs={Tabs} Selectors={Selectors} />

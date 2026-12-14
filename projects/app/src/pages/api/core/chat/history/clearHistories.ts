@@ -1,5 +1,9 @@
 import type { NextApiResponse } from 'next';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { ClearChatHistoriesSchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
@@ -22,19 +26,21 @@ export async function handler(req: ApiRequestProps, _res: NextApiResponse) {
   });
   if (!match) return Promise.reject(ChatErrEnum.unAuthChat);
 
-  // find chatIds
-  const list = await MongoChat.find(match, 'chatId').lean();
+  const chatRepo = injectRepo(ChatRepoToken);
+  const chatIds = await chatRepo.listActiveChatIdsByHistoryScope({ scope: match });
+  if (chatIds.length === 0) return;
 
-  await MongoChat.updateMany(
-    {
-      ...match,
-      chatId: { $in: list.map((item) => item.chatId) }
+  await runInTransaction(
+    async (tx) => {
+      await chatRepo.softDeleteByHistoryScope({ scope: match, chatIds, tx });
+      await workflowCheckpointService.deleteByChats({
+        sourceType: match.sourceType,
+        sourceId: match.sourceId,
+        chatIds,
+        tx
+      });
     },
-    {
-      $set: {
-        deleteTime: new Date()
-      }
-    }
+    { repos: [ChatRepoToken, WorkflowCheckpointRepoToken] }
   );
 }
 

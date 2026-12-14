@@ -279,4 +279,26 @@ describe('presignDraftChatFilePostUrl', () => {
 
     expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
   });
+
+  it('rejects when authChatTargetCrud returns undefined uid', async () => {
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      teamId: 'team-id',
+      uid: undefined
+    });
+
+    await expect(
+      callHandler({
+        filename: 'notes.txt',
+        appId,
+        chatId,
+        fileSelectConfig: {
+          canSelectFile: true
+        }
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    expect(mocks.createUploadChatFileURL).not.toHaveBeenCalled();
+  });
 });

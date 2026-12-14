@@ -8,7 +8,6 @@ import { getOpenTelemetrySink } from '@fastgpt-sdk/otel/logger';
 vi.hoisted(() => vi.resetModules());
 vi.unmock('@fastgpt/service/common/logger');
 vi.unmock('@fastgpt/service/common/response');
-vi.mock('@fastgpt/service/support/permission/auth/common', () => ({ clearCookie: vi.fn() }));
 vi.mock('@fastgpt/service/common/profiling', () => ({ markProfileError: vi.fn() }));
 
 import { processError } from '@fastgpt/service/common/response';
@@ -84,8 +83,7 @@ describe('processError Axios error logging', () => {
         code: 500,
         httpStatus: 500,
         statusText: 'error',
-        message: marker,
-        shouldClearCookie: false
+        message: marker
       });
       expect(error.config).toBe(config);
       expect(error.response).toBe(response);

@@ -5,6 +5,10 @@ import {
 } from '@fastgpt/service/core/chat/generationLease';
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import {
   createChatStopController,
@@ -21,8 +25,20 @@ import {
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import {
+  countChatItemDocs,
+  findChatItemDocById,
+  findChatItemDocs,
+  findOneChatItemDoc,
+  insertChatItemDoc,
+  insertChatItemDocs
+} from '@test/utils/chatItemFixture';
+import {
+  countChatDocs,
+  findOneChatDoc,
+  insertChatDoc,
+  updateOneChatDoc
+} from '@test/utils/chatFixture';
 import {
   ChatSourceEnum,
   ChatFileTypeEnum,
@@ -30,15 +46,38 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import { failChatRound } from '@fastgpt/service/core/chat/saveChat';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import {
+  WORKFLOW_INTERRUPT_EXPIRED_ERROR,
+  workflowCheckpointService
+} from '@fastgpt/service/core/workflow/checkpoint/service';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { UserError } from '@fastgpt/global/common/error/utils';
+
+const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
 
 const createPrepareParams = (
   overrides?: Partial<PrepareChatRoundParams>,
@@ -67,7 +106,7 @@ const createPrepareParams = (
 const createPreChatRoundParams = (
   overrides?: Partial<PreChatRoundParams>,
   ids?: { appId?: string; teamId?: string; tmbId?: string }
-): PreChatRoundParams => createPrepareParams(overrides, ids);
+): PreChatRoundParams & { chatId: string } => createPrepareParams(overrides, ids);
 
 describe('prepare chat round', () => {
   let testAppId: string;
@@ -75,9 +114,11 @@ describe('prepare chat round', () => {
   let testTmbId: string;
 
   beforeEach(async () => {
-    const user = await MongoUser.create({
-      username: 'test-user',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user',
+        password: 'test-password'
+      }
     });
     const team = await MongoTeam.create({
       name: 'Test Team',
@@ -88,14 +129,16 @@ describe('prepare chat round', () => {
     });
     testTeamId = String(team._id);
 
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 
@@ -136,7 +179,7 @@ describe('prepare chat round', () => {
       expect(result.shouldFinalizePreparedRound).toBe(true);
       expect(params.userContent.dataId).toBe('generated-round-data-id');
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: result.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: result.chatId });
       expect(chatItems).toHaveLength(2);
       expect(chatItems.map((item) => item.dataId)).toEqual([
         'generated-round-data-id',
@@ -164,8 +207,8 @@ describe('prepare chat round', () => {
         shouldPersistChatRound: false,
         shouldFinalizePreparedRound: false
       });
-      expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
-      expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
+      expect(await countChatDocs({ appId: testAppId })).toBe(0);
+      expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
     } finally {
       await result.releaseGenerationLease?.();
     }
@@ -190,7 +233,7 @@ describe('prepare chat round', () => {
       expect(stoppedPrepared.stopped).toBe(true);
       expect(stoppedPrepared.shouldPersistChatRound).toBe(false);
       expect(
-        await MongoChatItem.countDocuments({
+        await countChatItemDocs({
           appId: testAppId,
           chatId: preModerationParams.chatId
         })
@@ -204,18 +247,16 @@ describe('prepare chat round', () => {
       { chatId: 'stop-after-entry-moderation-chat' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    const originalCreate = MongoChatItem.create.bind(MongoChatItem);
-    const createSpy = vi
-      .spyOn(MongoChatItem, 'create')
-      .mockImplementationOnce(async (...args: any[]) => {
-        const created = await (originalCreate as (...params: any[]) => Promise<any>)(...args);
-        await setAgentRuntimeStop({
-          sourceType: postModerationParams.sourceType,
-          sourceId: postModerationParams.sourceId,
-          chatId: postModerationParams.chatId!
-        });
-        return created;
+    chatItemRepoOverrides.createMany = async (createParams) => {
+      delete chatItemRepoOverrides.createMany;
+      const created = await injectRepo(ChatItemRepoToken).createMany(createParams);
+      await setAgentRuntimeStop({
+        sourceType: postModerationParams.sourceType,
+        sourceId: postModerationParams.sourceId,
+        chatId: postModerationParams.chatId!
       });
+      return created;
+    };
     let prepared: Awaited<ReturnType<typeof preChatRound>> | undefined;
     try {
       prepared = await preChatRound(postModerationParams);
@@ -231,7 +272,7 @@ describe('prepare chat round', () => {
         await controller.cleanup();
       }
     } finally {
-      createSpy.mockRestore();
+      resetDalRepoOverrides(chatItemRepoOverrides);
       await prepared?.releaseGenerationLease?.();
     }
   });
@@ -239,7 +280,7 @@ describe('prepare chat round', () => {
   it('aborts entry moderation on stop without persisting unmoderated input, releases lease, and preserves existing chat history', async () => {
     const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
     const chatId = 'stop-during-entry-moderation-chat';
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId,
       teamId: testTeamId,
@@ -249,7 +290,7 @@ describe('prepare chat round', () => {
       title: 'Existing Topic',
       variables: { customer: 'alice' }
     });
-    await MongoChatItem.create([
+    await insertChatItemDocs([
       {
         teamId: testTeamId,
         tmbId: testTmbId,
@@ -334,12 +375,12 @@ describe('prepare chat round', () => {
         })
       ).toBe(false);
 
-      const persistedItems = await MongoChatItem.find({ appId: testAppId, chatId }).lean();
+      const persistedItems = await findChatItemDocs({ appId: testAppId, chatId });
       expect(persistedItems).toHaveLength(2);
       expect(persistedItems.every((item) => item.dataId === 'round-1')).toBe(true);
       expect(JSON.stringify(persistedItems)).not.toContain('unmoderated draft text');
 
-      const persistedChat = await MongoChat.findOne({ appId: testAppId, chatId }).lean();
+      const persistedChat = await findOneChatDoc({ appId: testAppId, chatId });
       expect(persistedChat?.title).toBe('Existing Topic');
       expect(persistedChat?.variables).toEqual({ customer: 'alice' });
     } finally {
@@ -362,7 +403,7 @@ describe('prepare chat round', () => {
       expect(result.shouldFinalizePreparedRound).toBe(true);
       expect(params.userContent.dataId).toBe(result.responseChatItemId);
 
-      const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId });
+      const chatItems = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(chatItems).toHaveLength(2);
       expect(new Set(chatItems.map((item) => item.dataId))).toEqual(
         new Set([result.responseChatItemId])
@@ -381,7 +422,7 @@ describe('prepare chat round', () => {
       },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -392,7 +433,7 @@ describe('prepare chat round', () => {
       updateTime: originalUpdateTime
     });
 
-    const release = await tryStartChatGenerationLease({
+    const lease = await tryStartChatGenerationLease({
       sourceType: params.sourceType,
       sourceId: params.sourceId,
       chatId: params.chatId!
@@ -400,15 +441,13 @@ describe('prepare chat round', () => {
     try {
       await expect(preChatRound(params)).rejects.toBe(ChatErrEnum.chatIsGenerating);
 
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean();
+      const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
       expect(chat?.sourceName).toBe('original-source-name');
       expect(chat?.updateTime?.getTime()).toBe(originalUpdateTime.getTime());
       expect(chat).not.toHaveProperty('chatGenerateStatus');
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        0
-      );
+      expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(0);
     } finally {
-      await release?.();
+      await lease?.release();
     }
   });
 
@@ -430,7 +469,7 @@ describe('prepare chat round', () => {
         publishSource: { type: ChatSourceEnum.api, id: testTmbId }
       });
       if (interactive) {
-        await MongoChatItem.create({
+        await insertChatItemDoc({
           appId: testAppId,
           sourceType: ChatSourceTypeEnum.app,
           teamId: testTeamId,
@@ -440,19 +479,41 @@ describe('prepare chat round', () => {
           dataId: 'previous-ai',
           value: []
         });
+        await workflowCheckpointService.saveSuspendedCheckpoint({
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId: params.chatId!,
+          aiChatItemDataId: 'previous-ai',
+          scopes: {},
+          pendingInterrupts: [
+            {
+              interruptId: 'int-publish-source',
+              scopePath: 'root',
+              continuationMode: 'submit',
+              priority: 1,
+              rootEntryNodeId: 'select_node',
+              sourceNodeId: 'select_node',
+              prompt: {
+                type: 'userSelect',
+                params: {
+                  description: '',
+                  userSelectOptions: [{ key: 'a', value: 'A' }]
+                }
+              }
+            }
+          ]
+        });
       }
-      const prepared = await preChatRound({
-        ...params,
-        ...(interactive ? { interactive: { type: 'userSelect', params: {} } as any } : {})
-      });
+      const prepared = await preChatRound(params);
       try {
-        const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean();
+        const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
         expect(String(chat?.publishSource?.id)).toBe(testAppId);
         expect(chat?.sourceName).toBe('本次渠道');
         expect(prepared.responseChatItemId).toBe(
           interactive ? 'previous-ai' : params.responseChatItemId
         );
-        const count = await MongoChatItem.countDocuments({
+        const count = await countChatItemDocs({
           appId: testAppId,
           chatId: params.chatId
         });
@@ -466,8 +527,7 @@ describe('prepare chat round', () => {
         });
         expect(
           String(
-            (await MongoChat.findOne({ appId: testAppId, chatId: params.chatId }).lean())
-              ?.publishSource?.id
+            (await findOneChatDoc({ appId: testAppId, chatId: params.chatId }))?.publishSource?.id
           )
         ).toBe(testAppId);
       } finally {
@@ -493,10 +553,10 @@ describe('prepare chat round', () => {
         name: ChatGeneratingConflictError.name,
         data: { responseChatItemId: 'active-A' }
       });
-      const records = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId }).lean();
+      const records = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(records).toHaveLength(2);
       expect(records.every((item) => item.dataId === 'active-A')).toBe(true);
-      expect(await MongoChatItem.countDocuments({ dataId: 'rejected-B' })).toBe(0);
+      expect(await countChatItemDocs({ dataId: 'rejected-B' })).toBe(0);
     } finally {
       await active.releaseGenerationLease?.();
     }
@@ -514,8 +574,8 @@ describe('prepare chat round', () => {
       const prepared = await preChatRound(params);
       expect(prepared.shouldPersistChatRound).toBe(true);
       expect(prepared.shouldFinalizePreparedRound).toBe(true);
-      expect(await MongoChat.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(1);
-      const items = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId }).lean();
+      expect(await countChatDocs({ appId: testAppId, chatId: params.chatId })).toBe(1);
+      const items = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
       expect(items.map((item) => item.obj).sort()).toEqual(
         [ChatRoleEnum.Human, ChatRoleEnum.AI].sort()
       );
@@ -530,7 +590,7 @@ describe('prepare chat round', () => {
       { chatId: 'legacy-status-chat', responseChatItemId: 'legacy-new-round' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    const chat = await MongoChat.create({
+    const chat = await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -539,7 +599,7 @@ describe('prepare chat round', () => {
       source: params.source,
       title: 'Existing title'
     });
-    await MongoChat.collection.updateOne({ _id: chat._id }, { $set: { chatGenerateStatus: 0 } });
+    await updateOneChatDoc({ _id: chat._id }, { $set: { chatGenerateStatus: 0 } });
     const prepared = await preChatRound(params);
     try {
       expect(prepared.shouldFinalizePreparedRound).toBe(true);
@@ -562,7 +622,7 @@ describe('prepare chat round', () => {
       { responseChatItemId: 'duplicated-ai-data-id' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -588,7 +648,7 @@ describe('prepare chat round', () => {
       })
     ).rejects.toThrow('Chat dataId already exists: duplicated-ai-data-id');
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).toBeNull();
 
     // 准备失败必须释放 Redis 租约，使同一会话可以立即重试。
@@ -605,7 +665,7 @@ describe('prepare chat round', () => {
       { responseChatItemId: 'client-new-data-id' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    await MongoChat.create({
+    await insertChatDoc({
       appId: testAppId,
       chatId: params.chatId,
       teamId: testTeamId,
@@ -613,7 +673,7 @@ describe('prepare chat round', () => {
       sourceType: ChatSourceTypeEnum.app,
       source: params.source
     });
-    await MongoChatItem.create({
+    await insertChatItemDoc({
       teamId: testTeamId,
       tmbId: testTmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -625,6 +685,31 @@ describe('prepare chat round', () => {
         {
           text: {
             content: 'pending interactive'
+          }
+        }
+      ]
+    });
+    await workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId: params.chatId!,
+      aiChatItemDataId: 'previous-ai-data-id',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-select-reuse',
+          scopePath: 'root',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_node',
+          sourceNodeId: 'select_node',
+          prompt: {
+            type: 'userSelect',
+            params: {
+              description: '',
+              userSelectOptions: [{ key: 'a', value: 'A' }]
+            }
           }
         }
       ]
@@ -641,26 +726,180 @@ describe('prepare chat round', () => {
       outLinkUid: params.outLinkUid,
       userContent: params.userContent,
       responseChatItemId: params.responseChatItemId,
-      interactive: {
-        type: 'userSelect',
-        params: {}
-      } as any
+      interruptId: 'int-select-reuse'
     });
     try {
       expect(result.responseChatItemId).toBe('previous-ai-data-id');
       expect(result.shouldFinalizePreparedRound).toBe(false);
-      // 客户端传入的新 ID 不等于最终复用的 AI，冲突恢复必须刷新并复用已有记录。
+      expect(result.activeCheckpoint?.aiChatItemDataId).toBe('previous-ai-data-id');
+      expect(result.answeringInterrupt?.interruptId).toBe('int-select-reuse');
+      // 持锁后通过 updateRecovery 原子更新为 reusePreviousAi，并发发送返回精确冲突恢复目标。
       await expect(preChatRound(params)).rejects.toMatchObject({
         name: ChatGeneratingConflictError.name,
         data: { reusePreviousAi: true }
       });
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        1
-      );
+      expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(1);
     } finally {
       await result.releaseGenerationLease?.();
     }
   });
+
+  it('rejects explicit expired or mismatched interruptId with UserError and releases lease', async () => {
+    const params = createPreChatRoundParams(
+      {
+        chatId: 'expired-interrupt-chat',
+        responseChatItemId: 'client-new-data-id',
+        interruptId: 'int-stale-id'
+      },
+      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+    );
+
+    await expect(preChatRound(params)).rejects.toThrow(UserError);
+    await expect(preChatRound(params)).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+    expect(await countChatItemDocs({ appId: testAppId, chatId: params.chatId })).toBe(0);
+    const statuses = await getChatGenerationStatuses({
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      chatIds: [params.chatId!]
+    });
+    expect(statuses.get(params.chatId!)).toBe(ChatGenerateStatusEnum.done);
+  });
+
+  it.each(['submit', 'query'] as const)(
+    'cancels active %s checkpoint on interruptAction=cancel, persists cancelled status, and rejects stale cancel',
+    async (mode) => {
+      const chatId = `cancel-interrupt-chat-${mode}`;
+      const prompt =
+        mode === 'query'
+          ? {
+              type: 'agentAsk' as const,
+              params: {
+                toolCallId: 'ask-cancel-1',
+                arguments: JSON.stringify({
+                  reason: '',
+                  blockerType: 'user_choice',
+                  questions: [
+                    {
+                      question: 'Pick?',
+                      options: [
+                        { summary: 'A', value: 'a' },
+                        { summary: 'B', value: 'b' }
+                      ]
+                    }
+                  ]
+                })
+              }
+            }
+          : {
+              type: 'userSelect' as const,
+              params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+            };
+      const base = { appId: testAppId, teamId: testTeamId, tmbId: testTmbId };
+
+      await insertChatDoc({
+        ...base,
+        chatId,
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.online
+      });
+      await insertChatItemDoc({
+        ...base,
+        sourceType: ChatSourceTypeEnum.app,
+        chatId,
+        dataId: 'prior-ai-cancel',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              ...prompt,
+              interruptId: 'int-cancel-1',
+              continuationMode: mode,
+              status: 'pending'
+            }
+          }
+        ]
+      });
+      await workflowCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId: 'prior-ai-cancel',
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-cancel-1',
+            scopePath: 'root',
+            continuationMode: mode,
+            priority: 1,
+            rootEntryNodeId: 'n1',
+            sourceNodeId: 'n1',
+            prompt
+          }
+        ]
+      });
+
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            {
+              chatId,
+              responseChatItemId: 'stale-round',
+              interruptId: 'stale-id',
+              interruptAction: 'cancel'
+            },
+            base
+          )
+        )
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(await countChatItemDocs({ appId: testAppId, chatId })).toBe(1);
+      expect(
+        (
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          })
+        )?.pendingInterrupts[0]?.interruptId
+      ).toBe('int-cancel-1');
+
+      const prepared = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            responseChatItemId: 'fresh-round-after-cancel',
+            interruptId: 'int-cancel-1',
+            interruptAction: 'cancel'
+          },
+          base
+        )
+      );
+      try {
+        expect(prepared).toMatchObject({
+          shouldFinalizePreparedRound: true,
+          responseChatItemId: 'fresh-round-after-cancel'
+        });
+        expect(prepared.activeCheckpoint).toBeUndefined();
+        expect(
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          })
+        ).toBeNull();
+        const updatedPrior = await findOneChatItemDoc({
+          appId: testAppId,
+          chatId,
+          dataId: 'prior-ai-cancel'
+        });
+        expect(
+          updatedPrior?.obj === ChatRoleEnum.AI && updatedPrior.value[0].interactive?.status
+        ).toBe('cancelled');
+      } finally {
+        await prepared.releaseGenerationLease?.();
+      }
+    }
+  );
 
   it.each([
     { sourceType: ChatSourceTypeEnum.app, nested: true },
@@ -689,7 +928,7 @@ describe('prepare chat round', () => {
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-      await MongoChat.create({
+      await insertChatDoc({
         appId: testAppId,
         chatId: params.chatId,
         teamId: testTeamId,
@@ -697,7 +936,7 @@ describe('prepare chat round', () => {
         sourceType: params.sourceType,
         source: params.source
       });
-      await MongoChatItem.create({
+      await insertChatItemDoc({
         teamId: testTeamId,
         tmbId: testTmbId,
         sourceType: params.sourceType,
@@ -708,49 +947,61 @@ describe('prepare chat round', () => {
         value: []
       });
 
-      const ask: WorkflowInteractiveResponseType = {
-        type: 'agentAsk',
-
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: {
-          toolCallId: 'chat-agent-helper-ask',
-          arguments: JSON.stringify({
-            reason: 'Collect requirements',
-            blockerType: 'user_choice',
-            questions: [
-              {
-                question: 'Audience?',
-                options: [
-                  { summary: 'A', value: 'A' },
-                  { summary: 'B', value: 'B' }
-                ]
-              }
-            ]
-          })
+      const askInterrupt: PendingInterruptEntry = {
+        interruptId: 'chat-agent-helper-ask',
+        scopePath: nested ? 'root/child_app/child/agent_1' : 'root/agent_1',
+        continuationMode: 'query',
+        priority: 1,
+        rootEntryNodeId: nested ? 'child_app' : 'agent_1',
+        sourceNodeId: 'agent_1',
+        ...(nested ? { parentToolCallId: 'tool_1' } : {}),
+        prompt: {
+          type: 'agentAsk',
+          params: {
+            toolCallId: 'chat-agent-helper-ask',
+            arguments: JSON.stringify({
+              reason: 'Collect requirements',
+              blockerType: 'user_choice',
+              questions: [
+                {
+                  question: 'Audience?',
+                  options: [
+                    { summary: 'A', value: 'A' },
+                    { summary: 'B', value: 'B' }
+                  ]
+                }
+              ]
+            })
+          }
         }
       };
+      await workflowCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: params.sourceType,
+        sourceId: testAppId,
+        chatId: params.chatId!,
+        aiChatItemDataId: 'previous-helper-ai-data-id',
+        scopes: {},
+        pendingInterrupts: [askInterrupt]
+      });
+
       const result = await preChatRound({
         ...params,
-        interactive: nested
-          ? {
-              type: 'childrenInteractive',
-              entryNodeIds: [],
-              memoryEdges: [],
-              nodeOutputs: [],
-              params: { childrenResponse: ask }
-            }
-          : ask
+        interruptId: 'chat-agent-helper-ask'
       });
       try {
         expect(result.responseChatItemId).toBe('client-new-data-id');
         expect(result.shouldFinalizePreparedRound).toBe(true);
-        const records = await MongoChatItem.find({
-          appId: testAppId,
-          chatId: params.chatId,
-          sourceType: params.sourceType
-        }).sort({ _id: 1 });
+        expect(result.answeringInterrupt?.continuationMode).toBe('query');
+        expect(result.answeringInterrupt?.parentToolCallId).toBe(nested ? 'tool_1' : undefined);
+        const records = await findChatItemDocs(
+          {
+            appId: testAppId,
+            chatId: params.chatId,
+            sourceType: params.sourceType
+          },
+          { sort: { _id: 1 } }
+        );
         expect(records.map((record) => [record.obj, record.dataId])).toEqual([
           [ChatRoleEnum.AI, 'previous-helper-ai-data-id'],
           [ChatRoleEnum.Human, 'client-new-data-id'],
@@ -770,20 +1021,28 @@ describe('prepare chat round', () => {
           responseChatItemId: result.responseChatItemId,
           error: new Error('Resume failed')
         });
-        const refreshedHuman = await MongoChatItem.findById(human._id).lean();
+        const refreshedHuman = await findChatItemDocById(human._id);
         if (refreshedHuman?.obj !== ChatRoleEnum.Human) throw new Error('User record disappeared');
         expect(refreshedHuman?.value).toEqual(human.value);
         expect(refreshedHuman?.hideInUI).toBe(false);
-        const failedAi = await MongoChatItem.findById(records[2]._id).lean();
+        const failedAi = await findChatItemDocById(records[2]._id);
         if (failedAi?.obj !== ChatRoleEnum.AI) throw new Error('Expected the new AI record');
         expect(failedAi?.errorMsg).toBe('Resume failed');
+        // 抛错后原断点仍保持 active，支持直接重试
+        expect(
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: params.sourceType,
+            sourceId: testAppId,
+            chatId: params.chatId!
+          })
+        ).not.toBeNull();
       } finally {
         await result.releaseGenerationLease?.();
       }
     }
   );
 
-  it('should release the lease when interactive continue has no previous AI item', async () => {
+  it('should release the lease when interactive continue has no undeleted previous AI item', async () => {
     const params = createPreChatRoundParams(
       {
         chatId: 'interactive-missing-ai-chat-id',
@@ -791,18 +1050,46 @@ describe('prepare chat round', () => {
       },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
+    // 即使存在被软删的 AI 消息，也必须按 deleteTime: null 严格排除
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId: params.chatId,
+      dataId: 'soft-deleted-ai',
+      deleteTime: new Date(),
+      obj: ChatRoleEnum.AI,
+      value: []
+    });
+    await workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId: params.chatId!,
+      aiChatItemDataId: 'soft-deleted-ai',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-orphan',
+          scopePath: 'root',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: '', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
 
-    await expect(
-      preChatRound({
-        ...params,
-        interactive: {
-          type: 'userSelect',
-          params: {}
-        } as any
-      })
-    ).rejects.toThrow(`Interactive continue chat item not found: ${params.chatId}`);
+    await expect(preChatRound(params)).rejects.toThrow(
+      `Interactive continue chat item not found: ${params.chatId}`
+    );
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).toBeNull();
     const statuses = await getChatGenerationStatuses({
       sourceType: params.sourceType,
@@ -810,99 +1097,6 @@ describe('prepare chat round', () => {
       chatIds: [params.chatId!]
     });
     expect(statuses.get(params.chatId!)).toBe(ChatGenerateStatusEnum.done);
-    expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(0);
-  });
-
-  it('should treat agentAsk interactive as a new round', async () => {
-    const params = createPreChatRoundParams(
-      {
-        responseChatItemId: 'agent-plan-query-data-id'
-      },
-      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-    );
-
-    const result = await preChatRound({
-      ...params,
-      interactive: {
-        type: 'agentAsk',
-
-        params: {
-          toolCallId: 'call_ask',
-          arguments: JSON.stringify({
-            reason: '',
-            blockerType: 'user_choice',
-            questions: [
-              {
-                question: 'Need more input',
-                options: [
-                  { summary: 'Use repo', value: 'Use repo' },
-                  { summary: 'Use docs', value: 'Use docs' },
-                  { summary: 'Use defaults', value: 'Use defaults' }
-                ]
-              }
-            ]
-          })
-        }
-      } as any
-    });
-    try {
-      expect(result.responseChatItemId).toBe('agent-plan-query-data-id');
-      expect(result.shouldFinalizePreparedRound).toBe(true);
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        2
-      );
-    } finally {
-      await result.releaseGenerationLease?.();
-    }
-  });
-
-  it('should treat an agentAsk nested in a child tool as a new round', async () => {
-    const params = createPreChatRoundParams(
-      {
-        responseChatItemId: 'nested-agent-query-data-id'
-      },
-      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-    );
-
-    const result = await preChatRound({
-      ...params,
-      interactive: {
-        type: 'toolChildrenInteractive',
-        params: {
-          toolCallId: 'tool_1',
-          childrenResponse: {
-            type: 'agentAsk',
-
-            params: {
-              toolCallId: 'call_ask',
-              arguments: JSON.stringify({
-                reason: '',
-                blockerType: 'user_choice',
-                questions: [
-                  {
-                    question: 'Need more input',
-                    options: [
-                      { summary: 'Use repo', value: 'Use repo' },
-                      { summary: 'Use docs', value: 'Use docs' },
-                      { summary: 'Use defaults', value: 'Use defaults' }
-                    ]
-                  }
-                ]
-              })
-            }
-          }
-        }
-      } as any
-    });
-    try {
-      expect(result.responseChatItemId).toBe('nested-agent-query-data-id');
-      expect(result.shouldFinalizePreparedRound).toBe(true);
-      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId: params.chatId })).toBe(
-        2
-      );
-    } finally {
-      await result.releaseGenerationLease?.();
-    }
   });
 
   it('should prepare chat and placeholders without persisting runtime status', async () => {
@@ -930,11 +1124,11 @@ describe('prepare chat round', () => {
     expect(params.userContent.dataId).toBeDefined();
     expect(params.userContent.dataId).toBe(responseChatItemId);
 
-    const chat = await MongoChat.findOne({ appId: testAppId, chatId: params.chatId });
+    const chat = await findOneChatDoc({ appId: testAppId, chatId: params.chatId });
     expect(chat).not.toHaveProperty('chatGenerateStatus');
     expect(chat?.hasBeenRead).toBe(false);
 
-    const chatItems = await MongoChatItem.find({ appId: testAppId, chatId: params.chatId });
+    const chatItems = await findChatItemDocs({ appId: testAppId, chatId: params.chatId });
     expect(chatItems).toHaveLength(2);
 
     const humanItem = chatItems.find((item) => item.obj === ChatRoleEnum.Human);
@@ -952,7 +1146,7 @@ describe('prepare chat round', () => {
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
 
-    await MongoChat.create({
+    await insertChatDoc({
       chatId: params.chatId,
       appId: testAppId,
       teamId: testTeamId,
@@ -992,8 +1186,8 @@ describe('prepare chat round', () => {
 
     expect(result.shouldGenerateTitle).toBe(false);
     expect(params.userContent.dataId).toBeUndefined();
-    expect(await MongoChat.countDocuments({ appId: testAppId })).toBe(0);
-    expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
+    expect(await countChatDocs({ appId: testAppId })).toBe(0);
+    expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
   });
 
   it('should strip persisted file URLs before creating human placeholder', async () => {
@@ -1020,12 +1214,15 @@ describe('prepare chat round', () => {
     await updateChatPublishSource(params);
     await prepareChatRound(params);
 
-    const humanItem = await MongoChatItem.findOne({
+    const humanItem = await findOneChatItemDoc({
       appId: testAppId,
       chatId: params.chatId,
       obj: ChatRoleEnum.Human
     });
-    expect(humanItem?.value[0].file?.url).toBe('');
+    if (humanItem?.obj !== ChatRoleEnum.Human) {
+      throw new Error('Expected Human chat item');
+    }
+    expect(humanItem.value[0].file?.url).toBe('');
     expect(params.userContent.value[0].file?.url).toBe('https://signed-url.example/report.pdf');
   });
 

@@ -36,7 +36,7 @@ description: 团队管理员从 Marketplace 或本地插件包安装、更新和
 
 界面右上角的 **+ 安装工具** 按钮需要同时满足“当前账号为团队管理员或所有者”且“系统已开启**允许团队上传插件**”才会显示；若部署环境配置了关闭插件市场（`disableMarketplace`），下拉菜单只显示**从本地安装**。
 
-准备自定义安装包时，作者可按[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing#构建检查和打包)完成交付。系统管理员统一安装的流程见[系统工具管理](/zh-CN/guide/build/tools/system-plugins/upload_system_tool)。
+准备自定义安装包时，作者可按[调试、打包与发布](/plugin/debugging-and-publishing#构建检查和打包)完成交付。系统管理员统一安装的流程见[系统工具管理](/guide/build/tools/system-plugins/upload_system_tool)。
 
 ## 从 Marketplace 安装
 
@@ -109,4 +109,4 @@ Marketplace 中存在新版本时，插件卡片或详情会显示更新入口�
 - 自定义插件接入外部 URL、账号或密钥时，应遵循团队的数据安全规范。
 - 升级前检查版本说明，在测试应用中验证输入输出兼容性。
 - 卸载插件前检查其在工作流和 Agent 中的引用，避免影响线上任务。
-- 团队插件安装、权限与密钥隔离的常见排查请见[应用、对话与插件常见问题](/zh-CN/guide/build/faq#团队插件安装与管理)。
+- 团队插件安装、权限与密钥隔离的常见排查请见[应用、对话与插件常见问题](/guide/build/faq#团队插件安装与管理)。

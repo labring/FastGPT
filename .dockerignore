@@ -53,3 +53,4 @@ document/.source/
 Dockerfile*
 .dockerignore
 README.md
+test-case

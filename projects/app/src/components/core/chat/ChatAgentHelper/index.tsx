@@ -120,6 +120,7 @@ const ChatAgentHelperChatBox = ({
   const onStartChat = async ({
     messages,
     responseChatItemId,
+    interruptId,
     controller,
     generatingMessage
   }: StartChatFnProps) => {
@@ -132,6 +133,7 @@ const ChatAgentHelperChatBox = ({
       data: {
         chatId,
         responseChatItemId,
+        ...(interruptId ? { interruptId } : {}),
         appId,
         messages,
         metadata: {

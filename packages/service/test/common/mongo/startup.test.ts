@@ -28,6 +28,7 @@ vi.mock('@fastgpt/service/common/logger', () => ({
 }));
 vi.mock('@fastgpt/service/common/profiling', () => ({
   isProfiling: () => false,
+  recordDbOperation: vi.fn(),
   recordMongoOperation: vi.fn()
 }));
 

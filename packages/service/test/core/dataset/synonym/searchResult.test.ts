@@ -1,5 +1,6 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import {
   attachSynonymMappingsToSearchResults,
   searchSynonymSnapshot,
@@ -7,18 +8,26 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/searchResult';
 import { buildSynonymMatcher } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 const mocks = vi.hoisted(() => ({
-  find: vi.fn(),
-  select: vi.fn(),
-  lean: vi.fn(),
+  findSynonymSnapshotsByIds: vi.fn(),
+  datasetDataRepoOverrides: {} as Partial<DatasetDataRepository>,
   matcher: vi.fn(),
   config: vi.fn()
 }));
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: { find: mocks.find }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetDataRepository',
+    overrides: mocks.datasetDataRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/dataset/data/controller', () => ({
   formatDatasetDataTextValue: ({ q, a }: { q: string; a?: string }) => ({ q, a })
 }));
@@ -51,9 +60,8 @@ const run = (results = [item()]) =>
 beforeEach(() => {
   vi.clearAllMocks();
   serviceEnv.DATASET_SYNONYM_ENABLED = true;
-  mocks.find.mockReturnValue({ select: mocks.select });
-  mocks.select.mockReturnValue({ lean: mocks.lean });
-  mocks.lean.mockResolvedValue([]);
+  mocks.findSynonymSnapshotsByIds.mockReset().mockResolvedValue([]);
+  mocks.datasetDataRepoOverrides.findSynonymSnapshotsByIds = mocks.findSynonymSnapshotsByIds;
   mocks.config.mockResolvedValue(null);
   mocks.matcher.mockImplementation(async ({ fileVersion }: { fileVersion: number }) => ({
     ...buildSynonymMatcher([
@@ -71,6 +79,10 @@ beforeEach(() => {
   }));
 });
 
+afterEach(() => {
+  resetDalRepoOverrides(mocks.datasetDataRepoOverrides);
+});
+
 afterAll(() => {
   serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
 });
@@ -81,7 +93,7 @@ describe('synonym search result enrichment', () => {
     const [result] = await run();
     expect(result).not.toHaveProperty('synonymMappings');
     expect(Object.getOwnPropertySymbols(result)).toEqual([]);
-    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
     expect(mocks.matcher).not.toHaveBeenCalled();
   });
   it('preserves actual case variants and groups matcher loads by version', async () => {
@@ -90,7 +102,7 @@ describe('synonym search result enrichment', () => {
     expect(results[1].synonymMappings).toEqual({ ALIAS: 'standard-1', alias: 'standard-1' });
     expect(results[2].synonymMappings).toEqual({ alias: 'standard-2' });
     expect(mocks.matcher).toHaveBeenCalledTimes(2);
-    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
     expect(Object.getOwnPropertySymbols(results[0])).toEqual([]);
   });
   it('returns an empty map for reliable snapshots without matches or an index version', async () => {
@@ -117,13 +129,15 @@ describe('synonym search result enrichment', () => {
   });
   it('checks external content against tenant-scoped database snapshots', async () => {
     const { [searchSynonymSnapshot]: snapshot, ...external } = item();
-    mocks.lean.mockResolvedValue([{ _id: id, ...snapshot, updateTime: external.updateTime }]);
+    mocks.findSynonymSnapshotsByIds.mockResolvedValue([
+      { _id: id, ...snapshot, updateTime: external.updateTime }
+    ]);
     const [result] = await run([external]);
     expect(result.synonymMappings).toEqual({ ALIAS: 'standard-1', alias: 'standard-1' });
-    expect(mocks.find).toHaveBeenCalledWith({
+    expect(mocks.findSynonymSnapshotsByIds).toHaveBeenCalledWith({
       teamId,
-      datasetId: { $in: [datasetId] },
-      _id: { $in: [id] }
+      datasetIds: [datasetId],
+      ids: [id]
     });
     expect((await run([{ ...external, q: 'stale body' }]))[0].synonymMappings).toBeUndefined();
     const variants = await run([
@@ -138,8 +152,8 @@ describe('synonym search result enrichment', () => {
   it('does not fabricate fields for pseudo ids or database read failures', async () => {
     const { [searchSynonymSnapshot]: snapshot, ...external } = item();
     expect((await run([{ ...external, id: 'sql-result' }]))[0].synonymMappings).toBeUndefined();
-    expect(mocks.find).not.toHaveBeenCalled();
-    mocks.lean.mockRejectedValue(new Error('read failed'));
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
+    mocks.findSynonymSnapshotsByIds.mockRejectedValue(new Error('read failed'));
     expect((await run([external]))[0].synonymMappings).toBeUndefined();
   });
   it('caps mappings deterministically without internal metadata', async () => {
@@ -181,7 +195,7 @@ describe('synonym search result enrichment', () => {
       synonymMappings: { alias: 'standard' }
     });
     expect(Object.getOwnPropertySymbols(result)).toEqual([]);
-    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
     expect(mocks.matcher).not.toHaveBeenCalled();
     expect(mocks.config).not.toHaveBeenCalled();
   });
@@ -190,7 +204,7 @@ describe('synonym search result enrichment', () => {
     const { [searchSynonymSnapshot]: snapshot, ...external } = item();
     const [result] = await run([{ ...external, synonymMappings: {} }]);
     expect(result.synonymMappings).toEqual({});
-    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
   });
 
   it('ignores upstream mappings that belong to a dataset outside the requested scope', async () => {
@@ -199,7 +213,7 @@ describe('synonym search result enrichment', () => {
       { ...external, datasetId: '654a4107c32f3bf5f9984532', synonymMappings: { alias: 'other' } }
     ]);
     expect(result.synonymMappings).toBeUndefined();
-    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.findSynonymSnapshotsByIds).not.toHaveBeenCalled();
     expect(mocks.matcher).not.toHaveBeenCalled();
   });
 

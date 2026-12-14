@@ -6,7 +6,7 @@ import {
   getReadableCollectionIds,
   type CollectionPermissionItemType
 } from '@fastgpt/service/support/permission/collection/auth';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { describe, expect, it } from 'vitest';
 
@@ -39,7 +39,7 @@ describe('collection permission batch resolution', () => {
       }
     ];
 
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.collection,
         teamId: users.owner.teamId,

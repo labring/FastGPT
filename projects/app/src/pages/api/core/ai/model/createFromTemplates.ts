@@ -18,14 +18,15 @@ async function handler(
     bodySchema: CreateModelsFromTemplatesBodySchema
   }).body;
 
-  const { tmbId, teamId } = await authModelScope({ req, channelType });
+  const { userId, tmbId, teamId } = await authModelScope({ req, channelType });
 
   const result = await createModelsFromTemplates({
     templates,
     channelIds,
     channelType,
     teamId,
-    tmbId
+    tmbId,
+    audit: { userId, teamId, tmbId }
   });
 
   return CreateModelsFromTemplatesResponseSchema.parse(result);

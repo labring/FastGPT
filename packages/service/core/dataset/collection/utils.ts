@@ -1,15 +1,24 @@
 import { isProVersion } from '../../../common/system/constants';
-import { MongoDatasetCollection } from './schema';
-import { readChunkImagePrefixIdForRebuild, updateApiFileCollectionSyncMetadata } from './entity';
+import {
+  readChunkImagePrefixIdForRebuild,
+  updateApiFileCollectionSyncMetadata
+} from './entity';
 import type { ClientSession } from '../../../common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type {
+  DatasetCollectionBasicMetaDTO,
+  DatasetCollectionDeleteDetailDTO,
+  DatasetCollectionDTO,
+  DatasetCollectionIdDatasetDTO
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { datasetCollectionTagService } from '../tag/service';
 import {
   type CollectionTagLabelType,
   type CollectionTagValueType,
-  type CollectionWithDatasetType,
+  type CollectionWithDatasetEntityType,
   type DatasetCollectionTagType
 } from '@fastgpt/global/core/dataset/type';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -26,7 +35,11 @@ import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { createCollectionAndInsertData, delCollection } from './controller';
+import {
+  createCollectionAndInsertData,
+  delCollection,
+  resolveCollectionSubtreeNodeView
+} from './controller';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
 import { getCollectionCollaborators } from '../../../support/permission/collection/collaborator';
@@ -42,6 +55,31 @@ import { getApiDatasetRequest } from '../apiDataset/index';
 /**
  * get all collection by top collectionId
  */
+export async function findCollectionAndChild(params: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  fields: '_id teamId name type datasetId fileId metadata parentId apiFileId apiFileParentId';
+}): Promise<DatasetCollectionDeleteDetailDTO[]>;
+export async function findCollectionAndChild(params: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  fields?: '_id parentId name metadata';
+}): Promise<DatasetCollectionBasicMetaDTO[]>;
+export async function findCollectionAndChild(params: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  fields?: string;
+}): Promise<
+  Array<
+    | DatasetCollectionIdDatasetDTO
+    | DatasetCollectionBasicMetaDTO
+    | DatasetCollectionDeleteDetailDTO
+    | DatasetCollectionDTO
+  >
+>;
 export async function findCollectionAndChild({
   teamId,
   datasetId,
@@ -52,15 +90,35 @@ export async function findCollectionAndChild({
   datasetId: string;
   collectionId: string;
   fields?: string;
-}) {
+}): Promise<
+  Array<
+    | DatasetCollectionIdDatasetDTO
+    | DatasetCollectionBasicMetaDTO
+    | DatasetCollectionDeleteDetailDTO
+    | DatasetCollectionDTO
+  >
+> {
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetId = String(datasetId);
+  const normalizedCollectionId = String(collectionId);
+  const view = resolveCollectionSubtreeNodeView(fields);
+
   async function find(id: string) {
     // find children
-    const children = await MongoDatasetCollection.find(
-      { teamId, datasetId, parentId: id },
-      fields
-    ).lean();
+    const children = await collectionRepo.listSubtreeNodesByParent({
+      teamId: normalizedTeamId,
+      datasetId: normalizedDatasetId,
+      parentId: id,
+      view
+    });
 
-    let collections = children;
+    let collections: Array<
+      | DatasetCollectionIdDatasetDTO
+      | DatasetCollectionBasicMetaDTO
+      | DatasetCollectionDeleteDetailDTO
+      | DatasetCollectionDTO
+    > = children;
 
     for (const child of children) {
       const grandChildrenIds = await find(child._id);
@@ -70,8 +128,8 @@ export async function findCollectionAndChild({
     return collections;
   }
   const [collection, childCollections] = await Promise.all([
-    MongoDatasetCollection.findById(collectionId, fields).lean(),
-    find(collectionId)
+    collectionRepo.findSubtreeNodeById({ id: normalizedCollectionId, view }),
+    find(normalizedCollectionId)
   ]);
 
   if (!collection) {
@@ -367,7 +425,7 @@ export const collectionTagsToTagLabel = async ({
  * 未命中或时间不可信时才读正文（强制绕过缓存），由 MD5 决定是否重建。
  */
 export const syncCollection = async (
-  collection: CollectionWithDatasetType,
+  collection: CollectionWithDatasetEntityType,
   options: {
     /** 每日同步从远端列表带入的修改时间；缺省时手动路径可补查一次详情 */
     apiFileUpdateTime?: Date;

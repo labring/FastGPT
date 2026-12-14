@@ -13,7 +13,7 @@ import type {
   ResolvedCredential
 } from '../../shared/types';
 import { DEFAULT_FASTGPT_BASE_URL, normalizeBaseUrl } from '../../shared/url';
-
+import { decodeSessionCredential } from './session-credentials';
 export type ResolvedAuthContext = {
   profileName: string;
   profile?: CliProfileConfig;
@@ -120,12 +120,12 @@ export async function resolveEffectiveAuth({
     }
 
     if (profile.authType === 'token') {
+      const decoded = decodeSessionCredential(secret);
       return {
         source: 'profile',
-        authType: 'token',
-        secret,
+        ...decoded,
         kind: 'token',
-        sessionExpiresAt: profile.sessionExpiresAt
+        sessionExpiresAt: decoded.localRefreshExpiresAt ?? profile.sessionExpiresAt
       };
     }
 

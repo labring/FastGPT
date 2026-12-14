@@ -252,4 +252,34 @@ describe('ConnectivityTestInput', () => {
     expect(container.textContent).not.toContain('admin:probe_connected');
     expect(container.querySelector('button')?.getAttribute('data-loading')).toBe('false');
   });
+
+  it('parses probe responses with ProbeConnectionResponseSchema and degrades unknown future errorCode to unknown copy', async () => {
+    mocks.post.mockResolvedValueOnce({
+      connected: false,
+      responseTimeMs: 2,
+      errorCode: 'future_code'
+    });
+    await act(async () =>
+      root.render(React.createElement(ConnectivityTestInput, { value: 'https://example.test' }))
+    );
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.textContent).toContain('admin:probe_failed');
+    expect(container.textContent).toContain('admin:probe_error_unknown');
+
+    // 省略 errorCode 时沿用服务端返回文案，不虚构 unknown 提示。
+    mocks.post.mockResolvedValueOnce({
+      connected: false,
+      responseTimeMs: 3,
+      error: 'custom probe error'
+    });
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.textContent).toContain('custom probe error');
+    expect(container.textContent).not.toContain('admin:probe_error_unknown');
+
+    // 响应结构损坏时降级为通用请求失败文案，不抛出未捕获异常。
+    mocks.post.mockResolvedValueOnce({});
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.textContent).toContain('admin:probe_failed');
+    expect(container.textContent).toContain('admin:probe_request_failed');
+  });
 });

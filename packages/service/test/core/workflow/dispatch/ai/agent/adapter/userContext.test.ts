@@ -8,7 +8,7 @@ import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { filterDatasetsByTmbId } from '@fastgpt/service/core/dataset/utils';
 import { useUserContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/adapter/userContext';
 import {
@@ -18,17 +18,28 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/reminder';
 import type { DeployedSkillInfo } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/types';
 
+const { listSummariesByIdsMock, datasetRepoOverrides } = vi.hoisted(() => {
+  const listSummariesByIdsMock = vi.fn<DatasetRepository['listSummariesByIds']>(async () => []);
+  const datasetRepoOverrides: Partial<DatasetRepository> = {
+    listSummariesByIds: listSummariesByIdsMock
+  };
+  return { listSummariesByIdsMock, datasetRepoOverrides };
+});
+
 vi.mock('@fastgpt/global/common/time/timezone', () => ({
   getSystemTime: vi.fn(() => '2026-05-14 10:00:00 Thursday')
 }));
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/schema')>()),
-  MongoDataset: {
-    find: vi.fn(() => ({
-      lean: vi.fn(async () => [])
-    }))
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: datasetRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/dataset/utils', () => ({
   filterDatasetsByTmbId: vi.fn(async ({ datasetIds }) => datasetIds)
 }));
@@ -119,7 +130,7 @@ const getUserContextMessagesForTest = async ({
 };
 
 describe('buildAgentLoopCoreInputFilesPrompt', () => {
-  it('serializes document, media and unknown files with their usage guidance', () => {
+  it('serializes document, media and unknown files as stable metadata without read_files induction', () => {
     const result = buildAgentLoopCoreInputFilesPrompt([
       {
         name: 'guide.pdf',
@@ -155,14 +166,14 @@ describe('buildAgentLoopCoreInputFilesPrompt', () => {
     expect(result).toContain('<url>https://files.example.com/voice.mp3</url>');
     expect(result).toContain('<url>https://files.example.com/demo.mp4</url>');
     expect(result).not.toContain('<id>');
+    expect(result).not.toContain('<attached>');
+    expect(result).not.toContain('read_files');
     expect(result).toContain('<type>image</type>');
     expect(result).toContain('<type>audio</type>');
     expect(result).toContain('<type>video</type>');
     expect(result).toContain('<type>document</type>');
     expect(result).toContain('<type>unknown</type>');
     expect(result).toContain('<url>/files/archive.zip</url>');
-    expect(result).toContain('若内容已随当前消息附带，请直接查看或收听并回答，无需调用 read_files');
-    expect(result).toContain('不要使用 read_files 读取');
     expect(result).not.toContain('<type>file</type>');
   });
 
@@ -192,6 +203,27 @@ describe('buildAgentLoopCoreInputFilesPrompt', () => {
 
   it('returns empty string when there are no files', () => {
     expect(buildAgentLoopCoreInputFilesPrompt()).toBe('');
+  });
+
+  it('preserves sandboxPath metadata alongside pure file entries', () => {
+    const result = buildAgentLoopCoreInputFilesPrompt([
+      {
+        name: 'voice.mp3',
+        type: ChatFileTypeEnum.audio,
+        url: 'https://files.example.com/voice.mp3',
+        sandboxPath: '/home/sandbox/workspace/user_files/voice.mp3'
+      }
+    ]);
+
+    expect(result).toContain('## 对话文件');
+    expect(result).toContain('<name>voice.mp3</name>');
+    expect(result).toContain('<type>audio</type>');
+    expect(result).toContain('<url>https://files.example.com/voice.mp3</url>');
+    expect(result).toContain(
+      '<sandboxPath>/home/sandbox/workspace/user_files/voice.mp3</sandboxPath>'
+    );
+    expect(result).not.toContain('<attached>');
+    expect(result).not.toContain('read_files');
   });
 });
 
@@ -352,14 +384,13 @@ describe('buildAgentLoopCoreUserReminderInput', () => {
 
 describe('useUserContext', () => {
   it('rewrites histories and current input with direct model URLs', async () => {
-    vi.mocked(MongoDataset.find).mockReturnValueOnce({
-      lean: vi.fn(async () => [
-        {
-          _id: 'dataset_1',
-          intro: '后端读取到的知识库介绍'
-        }
-      ])
-    } as any);
+    listSummariesByIdsMock.mockResolvedValueOnce([
+      {
+        _id: 'dataset_1',
+        name: '',
+        intro: '后端读取到的知识库介绍'
+      }
+    ]);
 
     await runWithContextAsync(
       {
@@ -482,15 +513,13 @@ describe('useUserContext', () => {
   });
 
   it('authorizes datasets before loading metadata without a resource snapshot', async () => {
-    vi.mocked(MongoDataset.find).mockReturnValueOnce({
-      lean: vi.fn(async () => [
-        {
-          _id: 'dataset_1',
-          name: '后端知识库名',
-          intro: '后端知识库介绍'
-        }
-      ])
-    } as any);
+    listSummariesByIdsMock.mockResolvedValueOnce([
+      {
+        _id: 'dataset_1',
+        name: '后端知识库名',
+        intro: '后端知识库介绍'
+      }
+    ]);
 
     await runWithContextAsync(
       {
@@ -515,14 +544,9 @@ describe('useUserContext', () => {
           datasetIds: ['dataset_1'],
           tmbId: 'tmb_1'
         });
-        expect(MongoDataset.find).toHaveBeenCalledWith(
-          {
-            _id: {
-              $in: ['dataset_1']
-            }
-          },
-          'name intro'
-        );
+        expect(listSummariesByIdsMock).toHaveBeenCalledWith({
+          ids: ['dataset_1']
+        });
 
         const { text } = chatValue2RuntimePrompt(result.currentUserMessage.value);
         expect(text).toContain('<id>dataset_1</id>');
@@ -534,15 +558,13 @@ describe('useUserContext', () => {
 
   it('filters unauthorized datasets before loading backend metadata', async () => {
     vi.mocked(filterDatasetsByTmbId).mockResolvedValueOnce(['dataset_1']);
-    vi.mocked(MongoDataset.find).mockReturnValueOnce({
-      lean: vi.fn(async () => [
-        {
-          _id: 'dataset_1',
-          name: '可读知识库',
-          intro: '可读介绍'
-        }
-      ])
-    } as any);
+    listSummariesByIdsMock.mockResolvedValueOnce([
+      {
+        _id: 'dataset_1',
+        name: '可读知识库',
+        intro: '可读介绍'
+      }
+    ]);
 
     await runWithContextAsync(
       {
@@ -567,14 +589,9 @@ describe('useUserContext', () => {
           maxFileAmount: 20
         });
 
-        expect(MongoDataset.find).toHaveBeenCalledWith(
-          {
-            _id: {
-              $in: ['dataset_1']
-            }
-          },
-          'name intro'
-        );
+        expect(listSummariesByIdsMock).toHaveBeenCalledWith({
+          ids: ['dataset_1']
+        });
 
         const { text } = chatValue2RuntimePrompt(result.currentUserMessage.value);
         expect(text).toContain('<id>dataset_1</id>');

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { countDatasetCollectionsByDatasetIds } from '@fastgpt/service/core/dataset/collection/entity';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 
 const teamId = new Types.ObjectId('65f000000000000000000101');
 const otherTeamId = new Types.ObjectId('65f000000000000000000102');
@@ -26,17 +28,18 @@ const collection = ({
   parentId?: Types.ObjectId;
   name: string;
 }) => ({
-  teamId: team,
-  tmbId,
-  datasetId: dataset,
+  teamId: String(team),
+  tmbId: String(tmbId),
+  datasetId: String(dataset),
   type,
   name,
-  ...(parentId ? { parentId } : {})
+  nameSortKey: buildDatasetCollectionNameSortKey(name),
+  ...(parentId ? { parentId: String(parentId) } : {})
 });
 
 describe('countDatasetCollectionsByDatasetIds', () => {
   beforeEach(async () => {
-    await MongoDatasetCollection.deleteMany({});
+    await connectionMongo.connection.db!.collection('dataset_collections').deleteMany({});
   });
 
   afterEach(() => {
@@ -44,18 +47,20 @@ describe('countDatasetCollectionsByDatasetIds', () => {
   });
 
   it('counts non-folder collections only, including nested files', async () => {
-    await MongoDatasetCollection.collection.insertMany([
-      collection({ type: DatasetCollectionTypeEnum.folder, name: 'folder' }),
-      collection({ type: DatasetCollectionTypeEnum.file, name: 'file' }),
-      collection({ type: DatasetCollectionTypeEnum.link, name: 'link' }),
-      collection({ type: DatasetCollectionTypeEnum.virtual, name: 'virtual' }),
-      collection({ type: DatasetCollectionTypeEnum.images, name: 'images' }),
-      collection({
-        type: DatasetCollectionTypeEnum.file,
-        parentId: folderId,
-        name: 'nested file'
-      })
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        collection({ type: DatasetCollectionTypeEnum.folder, name: 'folder' }),
+        collection({ type: DatasetCollectionTypeEnum.file, name: 'file' }),
+        collection({ type: DatasetCollectionTypeEnum.link, name: 'link' }),
+        collection({ type: DatasetCollectionTypeEnum.virtual, name: 'virtual' }),
+        collection({ type: DatasetCollectionTypeEnum.images, name: 'images' }),
+        collection({
+          type: DatasetCollectionTypeEnum.file,
+          parentId: folderId,
+          name: 'nested file'
+        })
+      ]
+    });
 
     const counts = await countDatasetCollectionsByDatasetIds({
       teamId: String(teamId),
@@ -66,15 +71,17 @@ describe('countDatasetCollectionsByDatasetIds', () => {
   });
 
   it('counts each dataset independently and returns 0 for datasets without collections', async () => {
-    await MongoDatasetCollection.collection.insertMany([
-      collection({ type: DatasetCollectionTypeEnum.file, name: 'a-1' }),
-      collection({ type: DatasetCollectionTypeEnum.file, name: 'a-2' }),
-      collection({
-        dataset: otherDatasetId,
-        type: DatasetCollectionTypeEnum.folder,
-        name: 'b-folder'
-      })
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        collection({ type: DatasetCollectionTypeEnum.file, name: 'a-1' }),
+        collection({ type: DatasetCollectionTypeEnum.file, name: 'a-2' }),
+        collection({
+          dataset: otherDatasetId,
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'b-folder'
+        })
+      ]
+    });
 
     const counts = await countDatasetCollectionsByDatasetIds({
       teamId: String(teamId),
@@ -87,14 +94,16 @@ describe('countDatasetCollectionsByDatasetIds', () => {
   });
 
   it('ignores collections from another team', async () => {
-    await MongoDatasetCollection.collection.insertMany([
-      collection({
-        dataset: otherTeamDatasetId,
-        team: otherTeamId,
-        type: DatasetCollectionTypeEnum.file,
-        name: 'other team file'
-      })
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        collection({
+          dataset: otherTeamDatasetId,
+          team: otherTeamId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'other team file'
+        })
+      ]
+    });
 
     const counts = await countDatasetCollectionsByDatasetIds({
       teamId: String(teamId),
@@ -107,7 +116,10 @@ describe('countDatasetCollectionsByDatasetIds', () => {
   it.each([{ datasetIds: [] }, { datasetIds: ['invalid-dataset-id'] }])(
     'returns zero counts without querying mongo when there are no valid dataset IDs: $datasetIds',
     async ({ datasetIds }) => {
-      const aggregateSpy = vi.spyOn(MongoDatasetCollection, 'aggregate');
+      await injectRepo(DatasetCollectionRepoToken).existsById({ id: String(datasetId) });
+      const model = connectionMongo.models.dataset_collections;
+      expect(model).toBeDefined();
+      const aggregateSpy = vi.spyOn(model, 'aggregate');
 
       await expect(
         countDatasetCollectionsByDatasetIds({ teamId: String(teamId), datasetIds })

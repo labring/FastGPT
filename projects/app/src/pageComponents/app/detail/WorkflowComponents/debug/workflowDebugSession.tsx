@@ -16,7 +16,7 @@ import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { ChatItemMiniType, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowDebugResponse } from '@fastgpt/global/openapi/core/workflow/api';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { DebugCheckpoint } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   failDebugStep,
   getDebugStepNodeStatus,
@@ -42,7 +42,8 @@ export type DebugDataType = {
   variables: Record<string, any>;
   history?: ChatItemMiniType[];
   query?: UserChatItemValueItemType[];
-  workflowInteractiveResponse?: WorkflowInteractiveResponseType;
+  interruptId?: string;
+  debugCheckpoint?: DebugCheckpoint;
   usageId?: string;
   /** 调试会话内文件上传与调试运行共用的 chatId */
   chatId?: string;
@@ -128,7 +129,7 @@ export const createWorkflowDebugData = ({
   };
 };
 
-/** 保存单步调试结果，并保留后续节点和交互续跑所需的 chatId。 */
+/** 保存单步调试结果，并保留后续节点和嵌套交互续跑所需的 chatId 与 debugCheckpoint。 */
 export const createNextWorkflowDebugData = ({
   debugData,
   response
@@ -141,6 +142,7 @@ export const createNextWorkflowDebugData = ({
     skipNodeQueue?: DebugDataType['skipNodeQueue'];
     newVariables: DebugDataType['variables'];
     usageId?: DebugDataType['usageId'];
+    debugCheckpoint?: DebugDataType['debugCheckpoint'];
   };
 }): DebugDataType => ({
   runtimeNodes: response.memoryNodes,
@@ -149,6 +151,7 @@ export const createNextWorkflowDebugData = ({
   skipNodeQueue: response.skipNodeQueue,
   variables: response.newVariables,
   usageId: response.usageId,
+  debugCheckpoint: response.debugCheckpoint,
   chatId: debugData.chatId
 });
 
@@ -257,7 +260,8 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
           skipNodeQueue,
           nodeResponses,
           newVariables,
-          usageId
+          usageId,
+          debugCheckpoint
         } = await postWorkflowDebug({
           nodes: runtimeNodes,
           edges: debugData.runtimeEdges,
@@ -272,13 +276,15 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
           appId,
           chatConfig: appDetail.chatConfig,
           usageId: debugData.usageId,
-          chatId: debugData.chatId
+          chatId: debugData.chatId,
+          ...(debugData.interruptId ? { interruptId: debugData.interruptId } : {}),
+          ...(debugData.debugCheckpoint ? { debugCheckpoint: debugData.debugCheckpoint } : {})
         });
 
         if (generation !== debugGenerationRef.current || requestRuntime?.isDisposed()) return;
 
         // 4. Store debug result
-        // memoryNodes 和 memoryEdges 包含完整响应，同时保留续跑所需的 chatId。
+        // memoryNodes、memoryEdges 和 debugCheckpoint 包含续跑状态，同时保留 chatId。
         setWorkflowDebugData(
           createNextWorkflowDebugData({
             debugData,
@@ -288,7 +294,8 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
               entryNodeIds: nextEntryNodeIds,
               skipNodeQueue,
               newVariables,
-              usageId
+              usageId,
+              debugCheckpoint
             }
           })
         );

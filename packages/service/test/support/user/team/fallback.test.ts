@@ -1,18 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
+import {
+  TeamMemberCollectionName,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
-const { accountCancellationRepoOverrides } = vi.hoisted(
+const { accountCancellationRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(
   (): {
     accountCancellationRepoOverrides: Partial<
       Pick<AccountCancellationRepository, 'findActiveByUserIds'>
     >;
-  } => ({ accountCancellationRepoOverrides: {} })
+    teamMemberRepoOverrides: Partial<Pick<TeamMemberRepository, 'listActiveTeamIdsByUser'>>;
+  } => ({ accountCancellationRepoOverrides: {}, teamMemberRepoOverrides: {} })
 );
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -20,10 +27,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withCancellation = createDalRepoContainerMock({
     actual,
     tokenName: 'AccountCancellationRepository',
     overrides: accountCancellationRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withCancellation,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
   });
 });
 
@@ -39,12 +51,17 @@ const [actualDalContainer, { getUserFallbackTeam }, { getActiveAccountCancellati
 const realAccountCancellationRepo = actualDalContainer.injectRepo(AccountCancellationRepoToken);
 
 describe('getUserFallbackTeam', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeEach(async () => {
     resetDalRepoOverrides(accountCancellationRepoOverrides);
+    resetDalRepoOverrides(teamMemberRepoOverrides);
     vi.restoreAllMocks();
     await Promise.all([
       connectionMongo.connection.collection('account_cancellation').deleteMany({}),
-      MongoTeamMember.deleteMany({}),
+      connectionMongo.connection.collection(TeamMemberCollectionName).deleteMany({}),
       MongoTeam.deleteMany({})
     ]);
   });
@@ -55,18 +72,35 @@ describe('getUserFallbackTeam', () => {
       { name: 'Owner team', ownerId: userId },
       { name: 'Joined team', ownerId: new Types.ObjectId() }
     ]);
-    const [ownerMember] = await MongoTeamMember.create([
-      { teamId: ownerTeam._id, userId, name: 'Owner', status: 'active' },
-      { teamId: joinedTeam._id, userId, name: 'Member', status: 'active' }
-    ]);
-    const memberFindSpy = vi.spyOn(MongoTeamMember, 'find');
+    const [ownerMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(ownerTeam._id),
+          userId: String(userId),
+          name: 'Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Owner'),
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId: String(joinedTeam._id),
+          userId: String(userId),
+          name: 'Member',
+          nameSortKey: buildTeamMemberNameSortKey('Member'),
+          status: TeamMemberStatusEnum.active
+        }
+      ]
+    });
+    const listActiveSpy = vi.fn(
+      actualDalContainer.injectRepo(TeamMemberRepoToken).listActiveTeamIdsByUser
+    );
+    teamMemberRepoOverrides.listActiveTeamIdsByUser = listActiveSpy;
 
     await expect(getUserFallbackTeam({ userId: String(userId) })).resolves.toEqual({
       teamId: String(ownerTeam._id),
-      tmbId: String(ownerMember._id)
+      tmbId: ownerMember._id
     });
 
-    expect(memberFindSpy).not.toHaveBeenCalled();
+    expect(listActiveSpy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -80,10 +114,24 @@ describe('getUserFallbackTeam', () => {
         { name: 'Owner team', ownerId: userId, ...ownerTeamData },
         { name: 'Joined team', ownerId: new Types.ObjectId() }
       ]);
-      const [, joinedMember] = await MongoTeamMember.create([
-        { teamId: ownerTeam._id, userId, name: 'Owner', status: 'active' },
-        { teamId: joinedTeam._id, userId, name: 'Member', status: 'active' }
-      ]);
+      const [, joinedMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
+        items: [
+          {
+            teamId: String(ownerTeam._id),
+            userId: String(userId),
+            name: 'Owner',
+            nameSortKey: buildTeamMemberNameSortKey('Owner'),
+            status: TeamMemberStatusEnum.active
+          },
+          {
+            teamId: String(joinedTeam._id),
+            userId: String(userId),
+            name: 'Member',
+            nameSortKey: buildTeamMemberNameSortKey('Member'),
+            status: TeamMemberStatusEnum.active
+          }
+        ]
+      });
 
       await expect(
         getUserFallbackTeam({
@@ -92,7 +140,7 @@ describe('getUserFallbackTeam', () => {
         })
       ).resolves.toEqual({
         teamId: String(joinedTeam._id),
-        tmbId: String(joinedMember._id)
+        tmbId: joinedMember._id
       });
     }
   );
@@ -103,14 +151,28 @@ describe('getUserFallbackTeam', () => {
       { name: 'Owner team', ownerId: userId },
       { name: 'Joined team', ownerId: new Types.ObjectId() }
     ]);
-    const [, joinedMember] = await MongoTeamMember.create([
-      { teamId: ownerTeam._id, userId, name: 'Owner', status: 'leave' },
-      { teamId: joinedTeam._id, userId, name: 'Member', status: 'active' }
-    ]);
+    const [, joinedMember] = await actualDalContainer.injectRepo(TeamMemberRepoToken).createMany({
+      items: [
+        {
+          teamId: String(ownerTeam._id),
+          userId: String(userId),
+          name: 'Owner',
+          nameSortKey: buildTeamMemberNameSortKey('Owner'),
+          status: TeamMemberStatusEnum.leave
+        },
+        {
+          teamId: String(joinedTeam._id),
+          userId: String(userId),
+          name: 'Member',
+          nameSortKey: buildTeamMemberNameSortKey('Member'),
+          status: TeamMemberStatusEnum.active
+        }
+      ]
+    });
 
     await expect(getUserFallbackTeam({ userId: String(userId) })).resolves.toEqual({
       teamId: String(joinedTeam._id),
-      tmbId: String(joinedMember._id)
+      tmbId: joinedMember._id
     });
   });
 
@@ -124,10 +186,11 @@ describe('getUserFallbackTeam', () => {
 describe('getActiveAccountCancellationsByTeams', () => {
   beforeEach(async () => {
     resetDalRepoOverrides(accountCancellationRepoOverrides);
+    resetDalRepoOverrides(teamMemberRepoOverrides);
     vi.restoreAllMocks();
     await Promise.all([
       connectionMongo.connection.collection('account_cancellation').deleteMany({}),
-      MongoTeamMember.deleteMany({}),
+      connectionMongo.connection.collection(TeamMemberCollectionName).deleteMany({}),
       MongoTeam.deleteMany({})
     ]);
   });

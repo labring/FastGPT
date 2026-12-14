@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { AuditListItemType } from '@fastgpt/global/openapi/support/user/team/audit/api';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -120,6 +121,28 @@ describe('AuditLog resource column', () => {
               name: 'NewName'
             }
           ]
+        },
+        {
+          _id: 'unknown-audit',
+          sourceMember: { name: 'Alice', status: TeamMemberStatusEnum.active },
+          timestamp: new Date(),
+          scope: 'unknown',
+          event: 'unknown',
+          metadata: { note: 'future-audit' },
+          resources: [
+            {
+              type: 'unknown',
+              id,
+              name: 'Future Widget'
+            },
+            {
+              type: 'unknown',
+              currentType: AuditResourceTypeEnum.app,
+              id: 'demo',
+              name: 'Future Widget With Live Type',
+              avatar: '/future-widget.png'
+            }
+          ]
         }
       ] as AuditListItemType[];
 
@@ -157,6 +180,11 @@ describe('AuditLog resource column', () => {
       expect(html).toContain('Legacy Tool');
       expect(html).not.toContain('account_team:resource_');
       expect(html).toContain('account_team:audit_detail_rename');
+      expect(html).toContain('common:UnKnow');
+      expect(html).toContain('Future Widget');
+      expect(html).toContain('Future Widget With Live Type');
+      expect(html).not.toContain('appId=demo');
+      expect(html).not.toContain('/future-widget.png');
       expect(html).toContain('>-</td>');
     }
   );

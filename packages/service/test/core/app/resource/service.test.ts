@@ -25,8 +25,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -104,18 +106,20 @@ describe('resource snapshots stay within their team', () => {
       teamId: otherTeamId,
       tmbId
     });
-    const dataset = await MongoDataset.create({
-      name: 'Foreign dataset',
-      teamId: otherTeamId,
-      tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Foreign dataset',
+        teamId: otherTeamId,
+        tmbId
+      }
     });
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Foreign Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: otherTeamId,
       tmbId
     });
-    const systemSkill = await MongoAgentSkills.create({
+    const systemSkill = await insertAgentSkillDoc({
       name: 'System Skill',
       source: AgentSkillSourceEnum.system,
       tmbId
@@ -180,10 +184,12 @@ describe('resource snapshots stay within their team', () => {
   });
 
   it('blocks root debug on a foreign dataset already present in the draft and strips it on save', async () => {
-    const dataset = await MongoDataset.create({
-      name: 'Old foreign reference',
-      teamId: otherTeamId,
-      tmbId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Old foreign reference',
+        teamId: otherTeamId,
+        tmbId
+      }
     });
     const resources = [{ type: 'dataset' as const, id: String(dataset._id) }];
     mocks.getAppDraftVersion.mockResolvedValue({ resources });
@@ -198,6 +204,73 @@ describe('resource snapshots stay within their team', () => {
       resolveAppResourcesByPermission({ ...args, teamId: otherTeamId, blockOnUnauthorized: true })
     ).resolves.toEqual(resources);
   });
+
+  it('preserves existing skill snapshots during publish and draft save even when unrelated skill fields are corrupted', async () => {
+    const teamSkillId = new Types.ObjectId();
+    const systemSkillId = new Types.ObjectId();
+    const foreignSkillId = new Types.ObjectId();
+
+    await connectionMongo.connection.db!.collection('agent_skills').insertMany([
+      {
+        _id: teamSkillId,
+        source: AgentSkillSourceEnum.personal,
+        name: 12345,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      },
+      {
+        _id: systemSkillId,
+        source: AgentSkillSourceEnum.system,
+        name: 67890,
+        deleteTime: null
+      },
+      {
+        _id: foreignSkillId,
+        source: AgentSkillSourceEnum.personal,
+        name: 11111,
+        teamId: new Types.ObjectId(otherTeamId),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      }
+    ]);
+
+    const allowedSnapshot = [
+      { type: 'skill' as const, id: teamSkillId.toHexString() },
+      { type: 'skill' as const, id: systemSkillId.toHexString() }
+    ];
+    const foreignSnapshot = [{ type: 'skill' as const, id: foreignSkillId.toHexString() }];
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        resources: allowedSnapshot,
+        teamId
+      })
+    ).resolves.toEqual([]);
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        resources: [...allowedSnapshot, ...foreignSnapshot],
+        teamId
+      })
+    ).resolves.toEqual([
+      {
+        resource: foreignSnapshot[0],
+        error: SkillErrEnum.unAuthSkill
+      }
+    ]);
+
+    // 发布（blockOnUnauthorized: true）与保存草稿（blockOnUnauthorized: false）均保留已有权限快照中的有效归属技能，不被异常 name 剔除或误报 unAuthSkill。
+    mocks.getAppDraftVersion.mockResolvedValue({ resources: allowedSnapshot });
+    const baseArgs = { appId: 'app-skill-snapshot', teamId, tmbId, extracted: allowedSnapshot };
+    await expect(
+      resolveAppResourcesByPermission({ ...baseArgs, blockOnUnauthorized: true })
+    ).resolves.toEqual(allowedSnapshot);
+    await expect(
+      resolveAppResourcesByPermission({ ...baseArgs, blockOnUnauthorized: false })
+    ).resolves.toEqual(allowedSnapshot);
+    expect(mocks.authSkillByTmbId).not.toHaveBeenCalled();
+  });
 });
 
 describe('App dataset references require an available index model', () => {
@@ -205,11 +278,13 @@ describe('App dataset references require an available index model', () => {
   const tmbId = '65f000000000000000000021';
 
   it('rejects a knowledge base whose embedding model is unavailable', async () => {
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an available index model',
-      teamId,
-      tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an available index model',
+        teamId,
+        tmbId,
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const handle = createModelHandle({
       models: [],
@@ -230,11 +305,13 @@ describe('App dataset references require an available index model', () => {
 
   it('rejects an active embedding model outside the actor authorized set', async () => {
     const modelId = 'unauthorized-embedding-model';
-    const dataset = await MongoDataset.create({
-      name: 'Dataset with an unauthorized index model',
-      teamId,
-      tmbId,
-      vectorModelId: modelId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset with an unauthorized index model',
+        teamId,
+        tmbId,
+        vectorModelId: modelId
+      }
     });
     const handle = createModelHandle({
       models: [
@@ -266,11 +343,13 @@ describe('App dataset references require an available index model', () => {
 
   it('rejects a disabled embedding model', async () => {
     const modelId = 'disabled-embedding-model';
-    const dataset = await MongoDataset.create({
-      name: 'Dataset with an unauthorized index model',
-      teamId,
-      tmbId,
-      vectorModelId: modelId
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset with an unauthorized index model',
+        teamId,
+        tmbId,
+        vectorModelId: modelId
+      }
     });
     const handle = createModelHandle({
       models: [
@@ -1357,15 +1436,19 @@ describe('prepareAppWorkflowResources', () => {
   });
 
   it('preserves unchanged verified tool dataset bindings across degraded draft saves', async () => {
-    const verifiedDataset = await MongoDataset.create({
-      teamId,
-      tmbId: '65f000000000000000000099',
-      name: 'Verified Tool Dataset'
+    const verifiedDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: '65f000000000000000000099',
+        name: 'Verified Tool Dataset'
+      }
     });
-    const unverifiedDataset = await MongoDataset.create({
-      teamId,
-      tmbId: '65f000000000000000000099',
-      name: 'Unverified Tool Dataset'
+    const unverifiedDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: '65f000000000000000000099',
+        name: 'Unverified Tool Dataset'
+      }
     });
 
     const buildDatasetToolNodes = (datasetIds: string[]) => [

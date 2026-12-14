@@ -10,7 +10,7 @@ import {
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { responseWrite } from '@fastgpt/service/common/response';
+import { responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -191,6 +191,7 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
     });
   } catch (error) {
     logger.error('Failed to optimize workflow code', { error });
+    sseErrRes(res, error);
   }
   res.end();
 }

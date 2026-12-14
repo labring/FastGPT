@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { createAIModel, findAIModelDocById } from '@test/utils/aiModelFixture';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
@@ -102,18 +102,16 @@ describe('cache pricing with real HTTP/SSE and MongoDB', () => {
           ]
         }
       };
-      const [saved] = await MongoAIModel.create([
-        {
-          model: 'cache-test',
-          name: 'Cache test',
-          provider: 'openai',
-          type: ModelTypeEnum.llm,
-          scope: ModelScopeEnum.system,
-          config: { maxContext: 100000, maxResponse: 10000, quoteMaxToken: 80000 },
-          ...pricing
-        }
-      ]);
-      const stored = await MongoAIModel.findById(saved._id).lean();
+      const saved = await createAIModel({
+        model: 'cache-test',
+        name: 'Cache test',
+        provider: 'openai',
+        type: ModelTypeEnum.llm,
+        scope: ModelScopeEnum.system,
+        config: { maxContext: 100000, maxResponse: 10000, quoteMaxToken: 80000 },
+        ...pricing
+      });
+      const stored = await findAIModelDocById(saved._id);
       const model = formatDbModelToRuntimeModel(stored!, { fallbackProvider: true });
       if (model.type !== ModelTypeEnum.llm) throw new Error('Expected LLM model');
       const writes = vi.spyOn(recordController, 'saveLLMRequestRecord');

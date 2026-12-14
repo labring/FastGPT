@@ -1,11 +1,13 @@
 import handler from '@/pages/api/core/app/toolSet/listV2';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type {
   ListToolSetV2BodyType,
   ListToolSetV2ResponseType
 } from '@fastgpt/global/openapi/core/app/toolSet/api';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { createAppVersionDoc } from '@test/utils/appVersionFixture';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -14,7 +16,12 @@ import { describe, expect, it } from 'vitest';
 describe('POST /api/core/app/toolSet/listV2', () => {
   it('filters and paginates HTTP toolset children after authentication', async () => {
     const user = await getUser(`toolset-list-v2-${getNanoid(6)}`);
-    const toolNode = {
+    const toolNode: StoreNodeItemType = {
+      nodeId: 'http-toolset-root',
+      name: 'HTTP toolset',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      inputs: [],
+      outputs: [],
       toolConfig: {
         httpToolSet: {
           toolList: [
@@ -47,7 +54,7 @@ describe('POST /api/core/app/toolSet/listV2', () => {
       tmbId: user.tmbId,
       modules: [toolNode]
     });
-    const version = await MongoAppVersion.create({
+    const version = await createAppVersionDoc({
       tmbId: user.tmbId,
       appId: app._id,
       nodes: [toolNode],

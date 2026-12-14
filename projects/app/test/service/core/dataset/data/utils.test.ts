@@ -1,27 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getRootUser } from '@test/datas/users';
 import { hasSameValue } from '@/service/core/dataset/data/utils';
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 
 const createDatasetContext = async () => {
   const root = await getRootUser();
-  const dataset = await MongoDataset.create({
-    name: 'test dataset',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    type: DatasetTypeEnum.dataset,
-    vectorModel: 'text-embedding-3-small',
-    agentModel: 'gpt-4o-mini'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'test dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      type: DatasetTypeEnum.dataset,
+      vectorModel: 'text-embedding-3-small',
+      agentModel: 'gpt-4o-mini'
+    }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'test collection',
-    type: DatasetCollectionTypeEnum.file,
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    datasetId: dataset._id
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'test collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('test collection'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id)
+      }
+    ]
   });
 
   return { root, dataset, collection };
@@ -31,7 +40,7 @@ describe('hasSameValue', () => {
   it('should resolve when no data has identical q and a in the same collection', async () => {
     const { root, dataset, collection } = await createDatasetContext();
 
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -55,7 +64,7 @@ describe('hasSameValue', () => {
   it('should reject when identical q and a already exist', async () => {
     const { root, dataset, collection } = await createDatasetContext();
 
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,

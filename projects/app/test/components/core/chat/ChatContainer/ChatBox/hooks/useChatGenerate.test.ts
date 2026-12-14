@@ -32,8 +32,9 @@ import type {
   ChatSiteItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
+import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -575,7 +576,6 @@ describe('useChatGenerate.sendPrompt', () => {
   )(
     'creates and retries a structured user reply for $action (paginated: $paginated)',
     async ({ action, paginated }) => {
-      const runtime = { entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
       const select: UserChatSelectType =
         action === 'agentAsk'
           ? {
@@ -589,12 +589,13 @@ describe('useChatGenerate.sendPrompt', () => {
           : action === 'revise'
             ? { type: 'workflowBuilderPreview', action: action, reviseText: 'Add a review branch' }
             : { type: 'workflowBuilderPreview', action: action };
-      const interactive: WorkflowInteractiveResponseType =
+      const interactive: ClientInteractiveCard =
         action === 'agentAsk'
           ? {
-              ...runtime,
               type: 'agentAsk',
-
+              interruptId: 'int-ask-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'ask-1',
                 arguments: JSON.stringify({
@@ -613,9 +614,10 @@ describe('useChatGenerate.sendPrompt', () => {
               }
             }
           : {
-              ...runtime,
               type: 'workflowBuilderPreview',
-
+              interruptId: 'int-preview-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'preview-1',
                 arguments: JSON.stringify({
@@ -648,6 +650,7 @@ describe('useChatGenerate.sendPrompt', () => {
       expect(user.value).toEqual([{ select }]);
       expect(user.hideInUI).toBe(false);
       expect(ai.dataId).not.toBe('previous-ai');
+      expect(mocks.start.mock.calls[0][0].interruptId).toBe(interactive.interruptId);
       expect(
         mocks.start.mock.calls[0][0].messages.filter(
           (message: { role: string }) => message.role === 'user'
@@ -831,6 +834,37 @@ describe('useChatGenerate.sendPrompt', () => {
     await act(async () => request.resolve({ responseText: '' }));
   });
 
+  it('preserves displayOnly on streamed toolCall so sub-agent sandbox tools do not trigger useAgentSandbox', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+
+    await act(async () =>
+      generate.generatingMessage({
+        event: SseResponseEventEnum.toolCall,
+        responseValueId: 'tool-sub-1',
+        displayOnly: true,
+        tool: {
+          id: 'tool-sub-1',
+          toolName: 'Shell',
+          toolAvatar: '',
+          functionName: 'sandbox_shell',
+          params: '{}'
+        }
+      })
+    );
+
+    const response = records.at(-1);
+    expect(response?.obj).toBe(ChatRoleEnum.AI);
+    if (response?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI response');
+    expect(response.value).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'tool-sub-1', displayOnly: true })])
+    );
+    expect(addStatisticalDataToHistoryItem(response).useAgentSandbox).not.toBe(true);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
   it('ignores orphan tool deltas and merges later results by tool ID without touching other values', async () => {
     const request = Promise.withResolvers<{ responseText: string }>();
     mocks.start.mockReturnValueOnce(request.promise);
@@ -894,6 +928,89 @@ describe('useChatGenerate.sendPrompt', () => {
     expect(response.value).toEqual([
       { id: tool.id, tools: [{ ...tool, params: '{}', response: 'confirmed' }] },
       { id: 'answer-after-tool', text: { content: 'Keep this answer' } }
+    ]);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  const makePlan = (planId: string, status: 'in_progress' | 'done' = 'in_progress') => ({
+    planId,
+    name: `Plan ${planId}`,
+    steps: [{ id: `s_${planId}`, name: 'Step', status }]
+  });
+  const startAiStream = async (
+    value: Extract<ChatSiteItemType, { obj: ChatRoleEnum.AI }>['value']
+  ) => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+    await act(async () =>
+      setRecords((s) => s.map((item) => (item.obj === ChatRoleEnum.AI ? { ...item, value } : item)))
+    );
+    return request;
+  };
+  const emitPlan = (plan: ReturnType<typeof makePlan>, responseValueId?: string) =>
+    generate.generatingMessage({ event: SseResponseEventEnum.plan, responseValueId, plan });
+  const emitAnswer = (
+    responseValueId: string,
+    payload: { reasoningText?: string; text?: string }
+  ) =>
+    generate.generatingMessage({ event: SseResponseEventEnum.answer, responseValueId, ...payload });
+  const getAiValue = () => {
+    const response = records.at(-1);
+    if (response?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI response');
+    return response.value;
+  };
+
+  it('isolates multiple plans by planId and updates legacy empty-planId plans by responseValueId', async () => {
+    const request = await startAiStream([]);
+    const [p1, p1Done, p2, legacyV1, legacyV2, legacyOther] = [
+      makePlan('plan_1'),
+      makePlan('plan_1', 'done'),
+      makePlan('plan_2'),
+      makePlan(''),
+      makePlan('', 'done'),
+      makePlan('')
+    ];
+
+    await act(async () => {
+      emitPlan(p1, 'plan_1');
+      emitPlan(p2, 'plan_2');
+      emitPlan(p1Done, 'plan_1');
+      emitPlan(legacyV1, 'legacy-stream-1');
+      emitPlan(legacyV2, 'legacy-stream-1');
+      emitPlan(legacyOther, 'legacy-stream-2');
+    });
+    expect(getAiValue()).toEqual([
+      { id: 'plan_1', plan: p1Done },
+      { id: 'plan_2', plan: p2 },
+      { id: 'legacy-stream-1', plan: legacyV2 },
+      { id: 'legacy-stream-2', plan: legacyOther }
+    ]);
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  it('updates resumed plans in place by planId while skipping displayOnly plans and separating reasoning blocks', async () => {
+    const [existingPlan, updatedPlan] = [makePlan('plan_resume'), makePlan('plan_resume', 'done')];
+    const request = await startAiStream([
+      { id: 'plan-turn2', plan: existingPlan, displayOnly: true },
+      { id: 'plan-turn1', plan: existingPlan }
+    ]);
+
+    await act(async () => {
+      emitAnswer('answer-1', { reasoningText: 'First reasoning.' });
+      emitAnswer('answer-1', { text: 'Step 1.' });
+      emitPlan(updatedPlan, 'plan_resume');
+      emitAnswer('answer-2', { reasoningText: 'Second reasoning.' });
+      emitAnswer('answer-2', { text: 'Step 2.' });
+      await vi.advanceTimersByTimeAsync(150);
+    });
+
+    expect(getAiValue()).toEqual([
+      { id: 'plan-turn2', plan: existingPlan, displayOnly: true },
+      { id: 'plan_resume', plan: updatedPlan },
+      { id: 'answer-1', reasoning: { content: 'First reasoning.' }, text: { content: 'Step 1.' } },
+      { id: 'answer-2', reasoning: { content: 'Second reasoning.' }, text: { content: 'Step 2.' } }
     ]);
     await act(async () => request.resolve({ responseText: '' }));
   });

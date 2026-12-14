@@ -235,6 +235,7 @@ for (const [locale, homeOrigin, timestamp] of [
       locale === 'zh-CN'
         ? [
             '    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/single-locale" />',
+            '    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/single-locale" />',
             '    <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/single-locale" />'
           ].join('\n')
         : [
@@ -249,6 +250,7 @@ for (const [locale, homeOrigin, timestamp] of [
     <loc>${docsOrigin}/guide</loc>
     <lastmod>${timestamp}</lastmod>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/guide" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/guide" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/guide" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/guide" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/guide" />
@@ -257,6 +259,7 @@ for (const [locale, homeOrigin, timestamp] of [
     <loc>${docsOrigin}/fallback</loc>
     <lastmod>2026-10-01T00:00:00Z</lastmod>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/fallback" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/fallback" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/fallback" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/fallback" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/fallback" />
@@ -264,6 +267,7 @@ for (const [locale, homeOrigin, timestamp] of [
   <url>
     <loc>${docsOrigin}/undated</loc>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://doc.fastgpt.cn/undated" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://doc.fastgpt.cn/undated" />
     <xhtml:link rel="alternate" hreflang="zh" href="https://doc.fastgpt.cn/undated" />
     <xhtml:link rel="alternate" hreflang="en" href="https://doc.fastgpt.io/undated" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://doc.fastgpt.io/undated" />
@@ -319,7 +323,14 @@ for (const [homeOrigin, docsOrigin] of [
     });
     const response = GET();
     assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get('cache-control'),
+      'public, max-age=300, s-maxage=3600, must-revalidate'
+    );
     const text = await response.text();
+    assert.ok(!/User-Agent:\s*bingbot/i.test(text), 'robots.txt must not block bingbot');
+    assert.ok(!/User-Agent:\s*googlebot/i.test(text), 'robots.txt must not block Googlebot');
+    assert.ok(!/^Disallow:\s*\/\s*$/m.test(text), 'robots.txt must not disallow root');
     for (const agent of [
       '*',
       'OAI-SearchBot',
@@ -1187,6 +1198,78 @@ test('middleware resolves section landings, language roots, and historical paths
       `https://${crossHost}/openapi/intro?tab=auth`
     );
 
+    const localeAliasCases = [
+      ['zh-Hans', 'doc.fastgpt.cn'],
+      ['zh-hans', 'doc.fastgpt.cn'],
+      ['zh-sg', 'doc.fastgpt.cn'],
+      ['en-US', 'doc.fastgpt.io'],
+      ['en-us', 'doc.fastgpt.io']
+    ];
+    for (const [alias, targetHost] of localeAliasCases) {
+      const aliasPage = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/openapi/intro?tab=auth`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasPage.status, 301, `${host}/${alias}/openapi/intro must 301`);
+      assert.equal(
+        aliasPage.headers.get('location'),
+        `https://${targetHost}/openapi/intro?tab=auth`
+      );
+
+      const aliasRoot = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/?utm_source=test`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasRoot.status, 301, `${host}/${alias}/ must 301`);
+      assert.equal(
+        aliasRoot.headers.get('location'),
+        `https://${targetHost}/guide/getting-started?utm_source=test`
+      );
+
+      const aliasLegacyDocs = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/docs/introduction`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasLegacyDocs.status, 301, `${host}/${alias}/docs/introduction must 301`);
+      assert.equal(
+        aliasLegacyDocs.headers.get('location'),
+        `https://${targetHost}/guide/getting-started`
+      );
+
+      const aliasMd = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/openapi/intro.md?raw=1`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasMd.status, 301, `${host}/${alias}/openapi/intro.md must 301`);
+      assert.equal(
+        aliasMd.headers.get('location'),
+        `https://${targetHost}/openapi/intro.md?raw=1`
+      );
+
+      const aliasLlms = ownerMiddleware(
+        new NextRequest(`https://${host}/${alias}/llms-full.txt?v=1`, {
+          headers: { host }
+        })
+      );
+      assert.equal(aliasLlms.status, 301, `${host}/${alias}/llms-full.txt must 301`);
+      assert.equal(aliasLlms.headers.get('location'), `https://${targetHost}/llms-full.txt?v=1`);
+    }
+
+    const zhHantPass = ownerMiddleware(
+      new NextRequest(`https://${host}/zh-Hant/openapi/intro`, {
+        headers: { host }
+      })
+    );
+    assert.equal(zhHantPass.status, 200, `${host}/zh-Hant/* must not redirect as Simplified Chinese`);
+    assert.equal(
+      zhHantPass.headers.get('x-middleware-rewrite'),
+      `https://${host}/${ownerLocale}/zh-Hant/openapi/intro`
+    );
+
     const rootHit = ownerMiddleware(
       new NextRequest(`https://${host}/?utm_source=home`, { headers: { host } })
     );
@@ -1423,4 +1506,23 @@ test('openapi.json and [lang]/openapi.json serve locale-isolated OpenAPI 3.1 spe
     { params: Promise.resolve({ lang: 'fr' }) }
   );
   assert.equal(unknownRes.status, 404);
+});
+
+test('next.config.ts attaches X-Robots-Tag: noindex to raw deploy and skill assets', async () => {
+  const nextConfigMod = loadModule('../next.config.ts', {
+    imports: {
+      'fumadocs-mdx/next': { createMDX: () => (cfg) => cfg }
+    }
+  });
+  const headerRules = await nextConfigMod.default.headers();
+  const findRule = (source) => headerRules.find((rule) => rule.source === source);
+
+  for (const source of ['/deploy/:path*', '/cli/skill.md', '/skills/:path*']) {
+    const rule = findRule(source);
+    assert.ok(rule, `Missing headers rule for ${source}`);
+    assert.ok(
+      rule.headers.some((h) => h.key === 'X-Robots-Tag' && h.value === 'noindex'),
+      `Expected X-Robots-Tag: noindex on ${source}`
+    );
+  }
 });

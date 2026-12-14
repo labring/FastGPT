@@ -5,10 +5,11 @@ import {
   DatasetTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import type { CollectionWithDatasetType } from '@fastgpt/global/core/dataset/type';
+import type { CollectionWithDatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
   API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
@@ -54,10 +55,10 @@ vi.mock('@fastgpt/service/support/permission/collection/controller', async (impo
 }));
 
 const ids = {
-  team: new Types.ObjectId('65f000000000000000000201'),
-  tmb: new Types.ObjectId('65f000000000000000000202'),
-  dataset: new Types.ObjectId('65f000000000000000000203'),
-  collection: new Types.ObjectId('65f000000000000000000204')
+  team: '65f000000000000000000201',
+  tmb: '65f000000000000000000202',
+  dataset: '65f000000000000000000203',
+  collection: '65f000000000000000000204'
 };
 const remoteTime = new Date('2024-11-26T03:05:24.759Z');
 const remoteMs = remoteTime.getTime();
@@ -78,12 +79,12 @@ const makeCollection = (
     name?: string;
     type?: DatasetCollectionTypeEnum;
   } = {}
-): CollectionWithDatasetType => ({
+): CollectionWithDatasetEntityType => ({
   // 契约类型是字符串 ID（ObjectId 只用于落库/查询），只补齐 syncCollection 读取的字段
-  _id: String(ids.collection),
-  teamId: String(ids.team),
-  tmbId: String(ids.tmb),
-  datasetId: String(ids.dataset),
+  _id: ids.collection,
+  teamId: ids.team,
+  tmbId: ids.tmb,
+  datasetId: ids.dataset,
   parentId: null,
   createTime: new Date(0),
   updateTime: new Date(0),
@@ -94,10 +95,10 @@ const makeCollection = (
   hashRawText: 'hashRawText' in overrides ? overrides.hashRawText : hashStr(rawText),
   metadata: overrides.metadata ?? {},
   dataset: {
-    _id: String(ids.dataset),
+    _id: ids.dataset,
     parentId: null,
-    teamId: String(ids.team),
-    tmbId: String(ids.tmb),
+    teamId: ids.team,
+    tmbId: ids.tmb,
     createTime: new Date(0),
     updateTime: new Date(0),
     inheritPermission: true,
@@ -109,22 +110,34 @@ const makeCollection = (
   }
 });
 
-const seedCollection = async (overrides: Record<string, unknown> = {}) =>
-  MongoDatasetCollection.collection.insertOne({
-    _id: ids.collection,
-    teamId: ids.team,
-    tmbId: ids.tmb,
-    datasetId: ids.dataset,
-    type: DatasetCollectionTypeEnum.apiFile,
-    apiFileId: 'doc',
-    name: 'Doc',
-    hashRawText: hashStr(rawText),
-    chunkImagePrefixId: 'image-prefix',
-    metadata: {},
-    ...overrides
+const seedCollection = async (
+  overrides: { metadata?: Record<string, unknown>; hashRawText?: string } = {}
+) => {
+  await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        _id: ids.collection,
+        teamId: ids.team,
+        tmbId: ids.tmb,
+        datasetId: ids.dataset,
+        type: DatasetCollectionTypeEnum.apiFile,
+        apiFileId: 'doc',
+        name: 'Doc',
+        nameSortKey: buildDatasetCollectionNameSortKey('Doc'),
+        chunkImagePrefixId: 'image-prefix',
+        metadata: {},
+        hashRawText: hashStr(rawText),
+        ...overrides
+      }
+    ]
   });
+};
 
-const readStored = async () => MongoDatasetCollection.findOne({ _id: ids.collection }).lean();
+const readStored = () =>
+  injectRepo(DatasetCollectionRepoToken).findById({
+    id: ids.collection,
+    datasetId: ids.dataset
+  });
 
 beforeEach(async () => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
@@ -134,7 +147,10 @@ beforeEach(async () => {
     results: { insertLen: 1 },
     createCollectionParams
   }));
-  await MongoDatasetCollection.deleteMany({});
+  await injectRepo(DatasetCollectionRepoToken).deleteByDatasets({
+    teamId: ids.team,
+    datasetIds: [ids.dataset]
+  });
 });
 
 describe('syncCollection updateTime 预筛', () => {

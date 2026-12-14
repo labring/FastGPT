@@ -1,5 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { NextAPI } from '@/service/middleware/entry';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ChunkSettingModeEnum,
   ChunkTriggerConfigTypeEnum,
@@ -19,8 +21,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -34,7 +38,6 @@ import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
@@ -81,9 +84,11 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
         per: TeamDatasetCreatePermissionVal
       });
 
+  const datasetRepo = injectRepo(DatasetRepoToken);
   await checkCreateResourceParent({
     parentId,
-    findResource: (id) => MongoDataset.findOne({ _id: id, teamId }, '_id parentId type').lean(),
+    findResource: (id) =>
+      datasetRepo.findParentLinkById({ id: String(id), teamId: String(teamId) }),
     isFolder: false,
     isFolderType: (type) => type === DatasetTypeEnum.folder
   });
@@ -122,7 +127,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   // 预生成 datasetId 并将 S3 复制移出配额锁与 Mongo 事务：
   // 目标副本带 24h temporary TTL，由事务内 createCollectionAndInsertData 原子移除转永久；
   // 原临时文件自带上传 TTL 兜底，不提前删除，避免超额或事务回滚导致原文件丢失无法重试。
-  const datasetId = new Types.ObjectId();
+  const datasetId = createEntityId();
   const preparedFiles: Array<{ name: string; newKey: string }> = [];
 
   if (files.length > 0) {
@@ -154,26 +159,25 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
       await checkTeamDatasetLimit(teamId);
 
       return mongoSessionRun(async (session) => {
+        const tx = bridgeClientSessionToDbSession(session, 'main');
         // 1. Create dataset
-        const [dataset] = await MongoDataset.create(
-          [
-            {
-              _id: datasetId,
-              ...parseParentIdInMongo(parentId),
-              name,
-              teamId,
-              tmbId,
-              vectorModelId: vectorModelData.modelId,
-              agentModelId: agentModelData.modelId,
-              ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
-              avatar,
-              intro: '',
-              type: DatasetTypeEnum.dataset,
-              ...(sangforFileParseConfig && { sangforFileParseConfig })
-            }
-          ],
-          { session, ordered: true }
-        );
+        const dataset = await datasetRepo.create({
+          data: {
+            _id: datasetId,
+            parentId: parentId ? String(parentId) : null,
+            name,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            vectorModelId: vectorModelData.modelId,
+            agentModelId: agentModelData.modelId,
+            ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
+            avatar,
+            intro: '',
+            type: DatasetTypeEnum.dataset,
+            ...(sangforFileParseConfig && { sangforFileParseConfig })
+          },
+          tx
+        });
 
         // 2. Create permission
         await createResourceDefaultCollaborators({

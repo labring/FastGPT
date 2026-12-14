@@ -1,5 +1,5 @@
 import { chats2GPTMessages, filterToolMessages } from '@fastgpt/global/core/chat/adapt';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import type { HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import type { AgentLoopRuntime } from '../../../../../../ai/llm/agentLoop/domain/runtime';
 import { askUserToolName } from '../../../../../../ai/llm/agentLoop/domain/systemTool/ask';
@@ -12,7 +12,7 @@ import {
 } from '../../../../../../ai/llm/agentLoop/domain/systemTool/plan';
 
 export type BuildAgentLoopCoreRequestMessagesParams = {
-  messages: ChatItemMiniType[];
+  messages: readonly HistoricalChatItemType[];
   removeSystemMessages?: boolean;
 };
 

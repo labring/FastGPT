@@ -59,6 +59,7 @@ ${editionOverview}
     headers: {
       'Content-Type': 'text/markdown; charset=utf-8',
       'Content-Language': locale,
+      'Cache-Control': 'public, max-age=300, s-maxage=3600, must-revalidate',
       Link: `<${canonicalUrl}>; rel="canonical"`,
       'X-Robots-Tag': getLlmsRobotsTag()
     }

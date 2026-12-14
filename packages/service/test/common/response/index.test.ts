@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { z } from 'zod';
 import { ApiRequestInputParseError } from '../../../common/zod/requestParseError';
 import { getOpenTelemetrySink } from '@fastgpt-sdk/otel/logger';
@@ -55,7 +56,8 @@ type JsonResResponse = Parameters<typeof jsonRes>[0];
 const createMockJsonResponse = (): JsonResResponse => {
   const partial: Partial<JsonResResponse> = {
     status: vi.fn<JsonResResponse['status']>().mockReturnThis(),
-    json: vi.fn<JsonResResponse['json']>()
+    json: vi.fn<JsonResResponse['json']>(),
+    setHeader: vi.fn<JsonResResponse['setHeader']>()
   };
   return partial as JsonResResponse;
 };
@@ -664,12 +666,14 @@ describe('getSseErrorResponse logging', () => {
     expect(logger.info).not.toHaveBeenCalled();
   });
 
-  it('keeps specified SSE error fields including httpStatus consistent with OpenAPI examples', () => {
+  it('keeps specified SSE error fields including httpStatus consistent without clearing newer session cookies', () => {
     const authError = new UserError(ERROR_ENUM.unAuthorization);
     const authResponse = getSseErrorResponse(authError);
+    const authRes = createMockJsonResponse();
+    jsonRes(authRes, { error: authError });
 
     expect(JSON.parse(authResponse.data)).toEqual(ERROR_RESPONSE[ERROR_ENUM.unAuthorization]);
-    expect(authResponse.shouldClearCookie).toBe(true);
+    expect(authRes.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything());
     expect(logger.error).not.toHaveBeenCalled();
 
     const initError = new UserError(SandboxErrEnum.agentSandboxInitializing);
@@ -705,7 +709,7 @@ describe('Provider error response messages', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 500, message: expected, data: null })
     );
-    expect(processError({ error }).shouldClearCookie).toBe(false);
+    expect(res.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything());
     expect(JSON.parse(getSseErrorResponse(error).data).message).toBe(expected);
   });
 
@@ -797,5 +801,28 @@ describe('SSE error response profiling', () => {
 
     expect(res.write).toHaveBeenCalled();
     expect(profilingMocks.markProfileError).toHaveBeenCalledWith(error);
+  });
+
+  it('sets SSE headers before writing when headers have not been sent and skips them once sent', () => {
+    const { res: unsent } = createNextHttpContext();
+    const unsentSetHeader = vi.spyOn(unsent, 'setHeader');
+    const unsentWrite = vi.spyOn(unsent, 'write').mockReturnValue(true);
+
+    sseErrRes(unsent, 'session_access_expired');
+    expect(unsentSetHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream;charset=utf-8');
+    expect(unsentSetHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
+    expect(unsent.getHeader('Content-Type')).toBe('text/event-stream;charset=utf-8');
+    expect(unsent.getHeader('Cache-Control')).toBe('no-cache, no-transform');
+    expect(unsentWrite).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+
+    const { res: sent } = createNextHttpContext();
+    sent.flushHeaders();
+    expect(sent.headersSent).toBe(true);
+    const sentSetHeader = vi.spyOn(sent, 'setHeader');
+    const sentWrite = vi.spyOn(sent, 'write').mockReturnValue(true);
+
+    sseErrRes(sent, 'session_access_expired');
+    expect(sentSetHeader).not.toHaveBeenCalled();
+    expect(sentWrite).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
   });
 });

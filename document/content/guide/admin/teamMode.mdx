@@ -81,7 +81,7 @@ import { Alert } from '@/components/docs/Alert';
 
 在已配置商业版 License 与 SSO 服务地址、并开启同步模式的情况下，外部成员系统的成员会自动同步到 FastGPT 中。
 
-具体的同步方式和规则请参考 [SSO & 外部成员同步](/zh-CN/guide/admin/sso)。
+具体的同步方式和规则请参考 [SSO & 外部成员同步](/guide/admin/sso)。
 
 ## 配置
 
@@ -112,7 +112,7 @@ environment:
 
 <Alert context="warning">
 
-从 **V4.17.x 及以下版本升级到 V4.18.0+** 时，原保存在数据库中的团队模式不再生效，管理后台也不再提供或接受团队模式修改。升级前曾使用多团队（`multi`）或同步模式（`sync`）的商业版部署，请在升级启动前务必在 `fastgpt-pro` 中配置对应的 `TEAM_MODE`。其余环境变量参见[环境变量说明（V4.18.0+）](/zh-CN/self-host/config/env4180)。
+从 **V4.17.x 及以下版本升级到 V4.18.0+** 时，原保存在数据库中的团队模式不再生效，管理后台也不再提供或接受团队模式修改。升级前曾使用多团队（`multi`）或同步模式（`sync`）的商业版部署，请在升级启动前务必在 `fastgpt-pro` 中配置对应的 `TEAM_MODE`。其余环境变量参见[环境变量说明（V4.18.0+）](/self-host/config/env4180)。
 
 </Alert>
 

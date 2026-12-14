@@ -9,13 +9,13 @@ description: 选择 FastGPT 插件开发路径，了解工具插件、模型预�
 
 | 开发目标               | 开始阅读                                              | 交付方式                                         |
 | ---------------------- | ----------------------------------------------------- | ------------------------------------------------ |
-| 创建第一个工具插件     | [快速开始](/zh-CN/plugin/quick-start)                 | 本地验证后生成 `.pkg` 工具包                     |
-| 实现单工具或工具集     | [工具开发指南](/zh-CN/plugin/system-tool-development) | SDK 定义、调试、构建与打包                       |
-| 接入或开发内容审核     | [内容审核指南](/zh-CN/plugin/moderation)              | 管理台策略配置、审查环节及 `moderation` 插件扩展 |
-| 增加模型或供应商预设   | [模型预设指南](/zh-CN/plugin/model-presets)           | 修改插件仓库中的静态配置并提交变更               |
-| 开发智能体技能 (Skill) | [技能开发教程](/zh-CN/guide/build/skill/development)  | 在沙盒中编写并在应用中绑定执行                   |
+| 创建第一个工具插件     | [快速开始](/plugin/quick-start)                 | 本地验证后生成 `.pkg` 工具包                     |
+| 实现单工具或工具集     | [工具开发指南](/plugin/system-tool-development) | SDK 定义、调试、构建与打包                       |
+| 接入或开发内容审核     | [内容审核指南](/plugin/moderation)              | 管理台策略配置、审查环节及 `moderation` 插件扩展 |
+| 增加模型或供应商预设   | [模型预设指南](/plugin/model-presets)           | 修改插件仓库中的静态配置并提交变更               |
+| 开发智能体技能 (Skill) | [技能开发教程](/guide/build/skill/development)  | 在沙盒中编写并在应用中绑定执行                   |
 
-安装现成插件请阅读[团队安装与管理](/zh-CN/plugin/team-installation)。系统管理员（使用 `root` 账号登录的用户，界面左侧底部有**管理员**入口）可进入[系统工具管理](/zh-CN/guide/build/tools/system-plugins/upload_system_tool)和[插件运行时配置](/zh-CN/plugin/runtime)。
+安装现成插件请阅读[团队安装与管理](/plugin/team-installation)。系统管理员（使用 `root` 账号登录的用户，界面左侧底部有**管理员**入口）可进入[系统工具管理](/guide/build/tools/system-plugins/upload_system_tool)和[插件运行时配置](/plugin/runtime)。
 
 推荐开发基线环境：FastGPT v4.15.0+，FastGPT Plugin v1.0.0+，Node.js 22（`>= 22.23.2`），pnpm 10。
 
@@ -68,15 +68,15 @@ FastGPT Plugin 将插件服务、SDK 和 CLI 集中在[独立仓库](https://git
 
 ## 插件市场与使用边界
 
-工具作者完成验证后，按[发布流程](/zh-CN/plugin/debugging-and-publishing#发布流程)选择社区、官方或私有渠道。团队内交付也可以通过上传 `.pkg` 完成。Marketplace 的查找、权限确认和安装操作见[团队安装指南](/zh-CN/plugin/team-installation#从-marketplace-安装)。
+工具作者完成验证后，按[发布流程](/plugin/debugging-and-publishing#发布流程)选择社区、官方或私有渠道。团队内交付也可以通过上传 `.pkg` 完成。Marketplace 的查找、权限确认和安装操作见[团队安装指南](/plugin/team-installation#从-marketplace-安装)。
 
 ## 插件安装与管理
 
 | 管理范围                     | 负责角色                  | 操作指南                                                                   |
 | ---------------------------- | ------------------------- | -------------------------------------------------------------------------- |
-| 团队安装、更新和删除         | 团队管理员或所有者        | [团队安装与管理插件](/zh-CN/plugin/team-installation)                      |
-| 全系统安装与配置             | 系统管理员（`root` 账号） | [系统工具管理](/zh-CN/guide/build/tools/system-plugins/upload_system_tool) |
-| 运行容量、环境变量与服务排障 | 部署运维人员              | [插件运行时配置](/zh-CN/plugin/runtime)                                    |
+| 团队安装、更新和删除         | 团队管理员或所有者        | [团队安装与管理插件](/plugin/team-installation)                      |
+| 全系统安装与配置             | 系统管理员（`root` 账号） | [系统工具管理](/guide/build/tools/system-plugins/upload_system_tool) |
+| 运行容量、环境变量与服务排障 | 部署运维人员              | [插件运行时配置](/plugin/runtime)                                    |
 
 ### 插件元数据的多语言展示
 
@@ -84,11 +84,11 @@ FastGPT Plugin 将插件服务、SDK 和 CLI 集中在[独立仓库](https://git
 
 ## 打包与运行时
 
-工具插件以 `.pkg` 文件交付，并由插件服务的 `local-pool` 进程池运行。打包产物与 SDK 入口见[插件包与 SDK 参考](/zh-CN/plugin/package-reference)，进程容量与环境变量见[插件运行时配置](/zh-CN/plugin/runtime#local-pool-运行时)。
+工具插件以 `.pkg` 文件交付，并由插件服务的 `local-pool` 进程池运行。打包产物与 SDK 入口见[插件包与 SDK 参考](/plugin/package-reference)，进程容量与环境变量见[插件运行时配置](/plugin/runtime#local-pool-运行时)。
 
 ## 开发与分发
 
-工具开发从[首个工具教程](/zh-CN/plugin/quick-start)开始，完成实现后进入[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing)。模型预设通过仓库中的静态配置提交变更，按[模型预设指南](/zh-CN/plugin/model-presets)完成验证。
+工具开发从[首个工具教程](/plugin/quick-start)开始，完成实现后进入[调试、打包与发布](/plugin/debugging-and-publishing)。模型预设通过仓库中的静态配置提交变更，按[模型预设指南](/plugin/model-presets)完成验证。
 
 ## 参考
 

@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { quotaLock, type QuotaLockResource } from '@fastgpt/dal/redis/lease/quotaLock';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { MongoApp } from '../../core/app/schema';
-import { MongoDataset } from '../../core/dataset/schema';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -17,7 +18,6 @@ import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
 
 /** 将应用类型映射为配额锁对应的资源域，确保普通应用、工具与文件夹互不阻塞。 */
 export const getAppQuotaResource = (type: AppTypeEnum): 'app' | 'tool' | 'appFolder' => {
@@ -95,15 +95,11 @@ export const checkTeamDatasetFolderLimit = async ({
   teamId: string;
   amount?: number;
 }) => {
-  const folderCount = await MongoDataset.countDocuments({
-    teamId,
+  const folderCount = await injectRepo(DatasetRepoToken).count({
+    teamId: String(teamId),
     type: DatasetTypeEnum.folder
   });
   const maxDatasetFolderAmount = getSystemInstanceConfig().resource.datasetFolderMaxAmount;
-  logInstanceConfigRead({
-    callsite: 'runtime.support.permission.teamLimit.checkTeamDatasetFolderLimit',
-    fields: [{ path: 'resource.datasetFolderMaxAmount', value: maxDatasetFolderAmount }]
-  });
   if (folderCount + amount > maxDatasetFolderAmount) {
     return Promise.reject(TeamErrEnum.datasetFolderAmountNotEnough);
   }
@@ -165,10 +161,6 @@ export const checkTeamAppTypeLimit = async ({
       }
     });
     const maxAppFolderAmount = getSystemInstanceConfig().resource.appFolderMaxAmount;
-    logInstanceConfigRead({
-      callsite: 'runtime.support.permission.teamLimit.checkTeamAppTypeLimit',
-      fields: [{ path: 'resource.appFolderMaxAmount', value: maxAppFolderAmount }]
-    });
     if (folderCount + amount > maxAppFolderAmount) {
       return Promise.reject(TeamErrEnum.appFolderAmountNotEnough);
     }
@@ -200,11 +192,12 @@ export const checkDatasetIndexLimit = async ({
 };
 
 export const checkTeamDatasetLimit = async (teamId: string) => {
+  const datasetRepo = injectRepo(DatasetRepoToken);
   const [{ standard }, datasetCount] = await Promise.all([
     getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
-    MongoDataset.countDocuments({
-      teamId,
-      type: { $ne: DatasetTypeEnum.folder }
+    datasetRepo.count({
+      teamId: String(teamId),
+      excludeFolder: true
     })
   ]);
 
@@ -216,8 +209,8 @@ export const checkTeamDatasetLimit = async (teamId: string) => {
   // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致。
   const maxDatasets = getSystemInstanceConfig().license.data?.maxDatasets;
   if (maxDatasets && typeof maxDatasets === 'number') {
-    const totalDatasets = await MongoDataset.countDocuments({
-      type: { $ne: DatasetTypeEnum.folder }
+    const totalDatasets = await datasetRepo.count({
+      excludeFolder: true
     });
     if (totalDatasets >= maxDatasets) {
       return Promise.reject(SystemErrEnum.licenseDatasetAmountLimit);

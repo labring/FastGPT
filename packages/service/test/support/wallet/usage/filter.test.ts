@@ -1,19 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import type { MemberGroupRepository } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import type { OrgRepository } from '@fastgpt/dal/db/repos/org/repo.type';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
+
+const { memberGroupRepoOverrides, orgRepoOverrides } = vi.hoisted(() => ({
+  memberGroupRepoOverrides: {} as Partial<MemberGroupRepository>,
+  orgRepoOverrides: {} as Partial<OrgRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [actual, { createDalRepoContainerMock }] = await Promise.all([
+    importOriginal<typeof import('@fastgpt/dal/db/container')>(),
+    import('../../../utils/dalRepoMock')
+  ]);
+  const withMemberGroupMock = createDalRepoContainerMock({
+    actual,
+    tokenName: 'MemberGroupRepository',
+    overrides: memberGroupRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withMemberGroupMock,
+    tokenName: 'OrgRepository',
+    overrides: orgRepoOverrides
+  });
+});
 import {
-  buildUsageMatch,
+  buildUsageTeamFilter,
   getUsageDepartmentSubtreeIds
 } from '@fastgpt/service/support/wallet/usage/filter/utils';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import {
   getUsageFilterOptions,
   resolveUsageScope
 } from '@fastgpt/service/support/wallet/usage/filter/service';
-import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { UsageSubjectFilterSchema } from '@fastgpt/global/support/wallet/usage/filter';
@@ -37,22 +64,62 @@ const fixture = async () => {
   const teamId = id(),
     otherTeamId = id();
   await MongoTeam.create({ _id: teamId, name: 'Team', ownerId: id() });
-  const members = await MongoTeamMember.create([
-    { teamId, userId: id(), name: 'Direct', status: 'active' },
-    { teamId, userId: id(), name: 'A member', status: 'active' },
-    { teamId, userId: id(), name: 'B member', status: 'leave' },
-    { teamId, userId: id(), name: 'Both', status: 'forbidden' },
-    { teamId: otherTeamId, userId: id(), name: 'Foreign', status: 'active' }
-  ]);
-  await MongoOrgModel.create(tree.map((item) => ({ ...item, teamId })));
-  await MongoOrgMemberModel.create([
-    { teamId, orgId: parentId, tmbId: members[0]._id },
-    { teamId, orgId: aId, tmbId: members[1]._id },
-    { teamId, orgId: bId, tmbId: members[2]._id },
-    { teamId, orgId: aId, tmbId: members[3]._id },
-    { teamId, orgId: bId, tmbId: members[3]._id },
-    { teamId, orgId: bId, tmbId: members[4]._id }
-  ]);
+  const members = await injectRepo(TeamMemberRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        userId: id(),
+        name: 'Direct',
+        nameSortKey: buildTeamMemberNameSortKey('Direct'),
+        status: TeamMemberStatusEnum.active
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'A member',
+        nameSortKey: buildTeamMemberNameSortKey('A member'),
+        status: TeamMemberStatusEnum.active
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'B member',
+        nameSortKey: buildTeamMemberNameSortKey('B member'),
+        status: TeamMemberStatusEnum.leave
+      },
+      {
+        teamId,
+        userId: id(),
+        name: 'Both',
+        nameSortKey: buildTeamMemberNameSortKey('Both'),
+        status: TeamMemberStatusEnum.forbidden
+      },
+      {
+        teamId: otherTeamId,
+        userId: id(),
+        name: 'Foreign',
+        nameSortKey: buildTeamMemberNameSortKey('Foreign'),
+        status: TeamMemberStatusEnum.active
+      }
+    ]
+  });
+  await connectionMongo.connection.collection('team_orgs').insertMany(
+    tree.map((item) => ({
+      ...item,
+      _id: new Types.ObjectId(item._id),
+      teamId: new Types.ObjectId(teamId)
+    }))
+  );
+  await injectRepo(OrgMemberRepoToken).createMany({
+    items: [
+      { teamId, orgId: parentId, tmbId: String(members[0]._id) },
+      { teamId, orgId: aId, tmbId: String(members[1]._id) },
+      { teamId, orgId: bId, tmbId: String(members[2]._id) },
+      { teamId, orgId: aId, tmbId: String(members[3]._id) },
+      { teamId, orgId: bId, tmbId: String(members[3]._id) },
+      { teamId, orgId: bId, tmbId: String(members[4]._id) }
+    ]
+  });
   const base = {
     teamId,
     tmbId: String(members[0]._id),
@@ -117,8 +184,12 @@ describe('usage department subtree selection', () => {
 
 describe('usage scope resolution', () => {
   it('short circuits self before any organizational lookup', async () => {
-    const org = vi.spyOn(MongoOrgModel, 'find'),
-      groups = vi.spyOn(MongoMemberGroupModel, 'find');
+    const listTreeDisplaysByTeamSpy = vi.fn<OrgRepository['listTreeDisplaysByTeam']>();
+    const listDisplaysByIdsSpy = vi.fn<MemberGroupRepository['listDisplaysByIds']>();
+    const findDisplayPageByTeamSpy = vi.fn<MemberGroupRepository['findDisplayPageByTeam']>();
+    orgRepoOverrides.listTreeDisplaysByTeam = listTreeDisplaysByTeamSpy;
+    memberGroupRepoOverrides.listDisplaysByIds = listDisplaysByIdsSpy;
+    memberGroupRepoOverrides.findDisplayPageByTeam = findDisplayPageByTeamSpy;
     try {
       const result = await resolveUsageScope({
         teamId: id(),
@@ -135,14 +206,15 @@ describe('usage scope resolution', () => {
         subjectFilter: { type: 'member', ids: [] },
         selectedItems: []
       });
-      expect(org).not.toHaveBeenCalled();
-      expect(groups).not.toHaveBeenCalled();
+      expect(listTreeDisplaysByTeamSpy).not.toHaveBeenCalled();
+      expect(listDisplaysByIdsSpy).not.toHaveBeenCalled();
+      expect(findDisplayPageByTeamSpy).not.toHaveBeenCalled();
       expect(
         (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).options
       ).toEqual([]);
     } finally {
-      org.mockRestore();
-      groups.mockRestore();
+      resetDalRepoOverrides(orgRepoOverrides);
+      resetDalRepoOverrides(memberGroupRepoOverrides);
     }
   });
 
@@ -175,12 +247,16 @@ describe('usage scope resolution', () => {
   });
 
   it('queries current relationships for historical scope and never widens an empty department', async () => {
-    const { base, members } = await fixture();
+    const { base, teamId, members } = await fixture();
     const request = {
       ...base,
       subjectFilter: { type: 'department' as const, ids: [aId] }
     };
-    await MongoOrgMemberModel.updateOne({ orgId: aId, tmbId: members[1]._id }, { orgId: bId });
+    const orgMemberRepo = injectRepo(OrgMemberRepoToken);
+    await orgMemberRepo.deleteOne({ teamId, orgId: aId, tmbId: String(members[1]._id) });
+    await orgMemberRepo.createMany({
+      items: [{ teamId, orgId: bId, tmbId: String(members[1]._id) }]
+    });
     expect((await resolveUsageScope(request)).scope).toEqual({
       kind: 'members',
       ids: [String(members[3]._id)]
@@ -198,7 +274,7 @@ describe('usage scope resolution', () => {
   it('resets all department selection for a deleted browsing directory, but only removes invalid selected nodes in queries', async () => {
     const { base, teamId } = await fixture();
     const subjectFilter = { type: 'department' as const, ids: [aId, emptyId] };
-    await MongoOrgModel.deleteOne({ _id: aId });
+    await injectRepo(OrgRepoToken).deleteById({ id: aId, teamId });
     const queried = await resolveUsageScope({ ...base, subjectFilter });
     expect(queried.context).toMatchObject({
       subjectFilter: { type: 'department', ids: [emptyId] },
@@ -254,13 +330,19 @@ describe('usage scope resolution', () => {
 
   it('validates groups, intersects corrupt relations, and resolves implicit default group membership', async () => {
     const { base, teamId, members } = await fixture();
-    const groups = await MongoMemberGroupModel.create([
-      { teamId, name: 'Group' },
-      { teamId, name: 'Empty' },
-      { teamId, name: DefaultGroupName }
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const groups = await Promise.all([
+      memberGroupRepo.create({ data: { teamId, name: 'Group' } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Empty' } }),
+      memberGroupRepo.create({ data: { teamId, name: DefaultGroupName } })
     ]);
-    await MongoGroupMemberModel.create(
-      [2, 4].map((i) => ({ groupId: groups[0]._id, tmbId: members[i]._id }))
+    await Promise.all(
+      [2, 4].map((i) =>
+        groupMemberRepo.create({
+          data: { groupId: groups[0]._id, tmbId: String(members[i]._id) }
+        })
+      )
     );
     const groupScope = async (ids: string[]) =>
       resolveUsageScope({ ...base, subjectFilter: { type: 'group', ids } });
@@ -284,14 +366,16 @@ describe('usage scope resolution', () => {
   it('canonicalizes department IDs and browsing directories', async () => {
     const { base, teamId, members } = await fixture();
     const orgId = 'abcdef000000000000000003';
-    await MongoOrgModel.create({
-      _id: orgId,
-      teamId,
+    await connectionMongo.connection.collection('team_orgs').insertOne({
+      _id: new Types.ObjectId(orgId),
+      teamId: new Types.ObjectId(teamId),
       name: 'Selected department',
       path: '/root',
       pathId: 'selected'
     });
-    await MongoOrgMemberModel.create({ teamId, orgId, tmbId: members[0]._id });
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, orgId, tmbId: String(members[0]._id) }]
+    });
     const result = await resolveUsageScope({
       ...base,
       subjectFilter: { type: 'department', ids: [orgId.toUpperCase()] },
@@ -353,10 +437,11 @@ describe('usage scope resolution', () => {
       ).options
     ).toEqual([]);
 
-    const groups = await MongoMemberGroupModel.create([
-      { teamId, name: DefaultGroupName },
-      { teamId, name: 'Default group 2' },
-      { teamId, name: 'Other' }
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groups = await Promise.all([
+      memberGroupRepo.create({ data: { teamId, name: DefaultGroupName } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Default group 2' } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Other' } })
     ]);
     const groupResult = await resolveUsageScope({
       ...base,
@@ -373,12 +458,72 @@ describe('usage scope resolution', () => {
     expect(first.options).toMatchObject([{ id: String(groups[0]._id), isDefault: true }]);
     expect(first).toMatchObject({ total: 2, hasMore: true });
   });
+
+  it('keeps legacy groups with corrupted updateTime selectable in usage scope and filter options', async () => {
+    const { base, teamId, members } = await fixture();
+    const legacyGroupId = new Types.ObjectId();
+    const legacyGroupHex = legacyGroupId.toHexString();
+    await connectionMongo.connection.collection('team_member_groups').insertOne({
+      _id: legacyGroupId,
+      teamId: new Types.ObjectId(teamId),
+      name: 'Legacy Bad Date Group',
+      avatar: '/imgs/legacy-usage-group.png',
+      updateTime: 'not-a-date'
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: legacyGroupHex,
+        tmbId: String(members[2]._id)
+      }
+    });
+
+    const scoped = await resolveUsageScope({
+      ...base,
+      subjectFilter: { type: 'group', ids: [legacyGroupHex] }
+    });
+    expect(scoped.scope).toEqual({
+      kind: 'members',
+      ids: [String(members[2]._id)]
+    });
+    expect(scoped.context).toMatchObject({
+      subjectFilter: { type: 'group', ids: [legacyGroupHex] },
+      notices: [],
+      selectionChanged: false,
+      resetPagination: false
+    });
+    expect(scoped.context.selectedItems).toMatchObject([
+      {
+        id: legacyGroupHex,
+        name: 'Legacy Bad Date Group',
+        avatar: '/imgs/legacy-usage-group.png',
+        isDefault: false
+      }
+    ]);
+
+    const options = await getUsageFilterOptions({
+      result: scoped,
+      teamId,
+      searchKey: 'Legacy Bad Date',
+      offset: 0,
+      pageSize: 10
+    });
+    expect(options.total).toBe(1);
+    expect(options.hasMore).toBe(false);
+    expect(options.options).toMatchObject([
+      {
+        id: legacyGroupHex,
+        name: 'Legacy Bad Date Group',
+        avatar: '/imgs/legacy-usage-group.png',
+        isDefault: false
+      }
+    ]);
+  });
 });
 
-describe('usage common match', () => {
-  it('uses ObjectIds, closed date bounds, OR sources and escaped case insensitive name search', () => {
+describe('usage common filter', () => {
+  it('builds DB-agnostic filter with closed date bounds, legacy empty sources, and raw projectName', () => {
     const teamId = id();
-    const match = buildUsageMatch({
+    const filter = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'self', tmbId: aId },
       filters: {
@@ -387,21 +532,36 @@ describe('usage common match', () => {
         projectName: 'App.[a]'
       }
     });
-    expect(match.teamId).toBeInstanceOf(Types.ObjectId);
-    expect(match.tmbId).toBeInstanceOf(Types.ObjectId);
-    expect(match.time).toEqual({
-      $gte: new Date('2026-10-31T16:00:00Z'),
-      $lte: new Date('2026-11-01T15:59:59.999Z')
+    expect(filter).toEqual({
+      teamId,
+      scope: { kind: 'self', tmbId: aId },
+      dateStart: new Date('2026-10-31T16:00:00Z'),
+      dateEnd: new Date('2026-11-01T15:59:59.999Z'),
+      projectName: 'App.[a]'
     });
-    expect(match.appName?.$regex.test('APP.[a]')).toBe(true);
-    expect(match.appName?.$regex.test('Appxa')).toBe(false);
-    expect(match.source).toEqual({ $exists: true });
 
-    const unrestricted = buildUsageMatch({
+    const modernEmptySources = buildUsageTeamFilter({
+      teamId,
+      scope: { kind: 'all' },
+      filters: {
+        dateStart: '2026-11-01T00:00:00Z',
+        dateEnd: '2026-11-02T00:00:00Z',
+        sources: []
+      }
+    });
+    expect(modernEmptySources.sources).toBeUndefined();
+
+    const legacyEmptySources = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'none' },
-      filters: { dateStart: '2026-11-01T00:00:00Z', dateEnd: '2026-11-02T00:00:00Z' }
+      filters: {
+        dateStart: '2026-11-01T00:00:00Z',
+        dateEnd: '2026-11-02T00:00:00Z',
+        sources: []
+      },
+      legacy: true
     });
-    expect(unrestricted.tmbId).toEqual({ $in: [] });
+    expect(legacyEmptySources.scope).toEqual({ kind: 'none' });
+    expect(legacyEmptySources.sources).toEqual([]);
   });
 });

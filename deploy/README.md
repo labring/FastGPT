@@ -4,7 +4,7 @@
 
 | 目录 | FastGPT 版本 | 对象存储 |
 | --- | --- | --- |
-| `main` | `v4.18.0` | RustFS |
+| `main` | `v4.18.1` | RustFS |
 | `v4.17` | `v4.17.7` | RustFS |
 | `v4.16` | `v4.16.2` | RustFS |
 

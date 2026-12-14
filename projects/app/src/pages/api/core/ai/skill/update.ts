@@ -1,8 +1,13 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { updateSkill, updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
+import {
+  updateSkill,
+  updateParentFoldersUpdateTime,
+  type UpdateSkillData
+} from '@fastgpt/service/core/ai/skill/manage';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   AgentSkillCategoryEnum,
@@ -18,7 +23,7 @@ import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/aud
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { isValidObjectId } from 'mongoose';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { moveSkill } from '@/service/core/ai/skill/move';
@@ -34,7 +39,7 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
     bodySchema: UpdateSkillBodySchema
   }).body;
 
-  if (!skillId || !isValidObjectId(skillId)) {
+  if (!skillId || !isValidEntityId(skillId)) {
     return Promise.reject(SkillErrEnum.invalidSkillId);
   }
 
@@ -88,7 +93,7 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
     }
   }
 
-  const updateData: Record<string, any> = {};
+  const updateData: UpdateSkillData = {};
   if (name !== undefined) updateData.name = name.trim();
   if (description !== undefined) updateData.description = description.trim();
   if (category !== undefined) updateData.category = category;
@@ -97,7 +102,11 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      const previousSkill = await updateSkill({ skillId, data: updateData, session });
+      const previousSkill = await updateSkill({
+        skillId,
+        data: updateData,
+        tx
+      });
       if (!previousSkill) {
         return Promise.reject(SkillErrEnum.unExist);
       }
@@ -111,7 +120,7 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
         );
       }
     },
-    { dialect: 'mongo' }
+    { repos: [AgentSkillRepoToken] }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

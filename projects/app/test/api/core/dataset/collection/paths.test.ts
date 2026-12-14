@@ -1,17 +1,37 @@
 import { describe, it, expect } from 'vitest';
 import { getDatasetCollectionPaths } from '@fastgpt/service/core/dataset/collection/paths';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 
 describe('getDatasetCollectionPaths', () => {
   const fixture = async () => {
     const { owner } = await getFakeUsers(1);
     const scope = { teamId: owner.teamId, datasetId: new Types.ObjectId().toHexString() };
-    const create = (name: string, parentId?: string, type = DatasetCollectionTypeEnum.folder) =>
-      MongoDatasetCollection.create({ ...scope, tmbId: owner.tmbId, name, parentId, type });
+    const create = async (
+      name: string,
+      parentId?: string,
+      type = DatasetCollectionTypeEnum.folder
+    ) => {
+      const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(scope.teamId),
+            datasetId: scope.datasetId,
+            tmbId: String(owner.tmbId),
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
+            parentId,
+            type
+          }
+        ]
+      });
+      return created;
+    };
     return { scope, owner, create };
   };
 
@@ -41,7 +61,12 @@ describe('getDatasetCollectionPaths', () => {
       const { scope, create } = await fixture();
       const a = await create('A');
       const b = cycle === 'self' ? a : await create('B', String(a._id));
-      await MongoDatasetCollection.updateOne({ _id: a._id }, { parentId: b._id });
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(a._id) },
+          { $set: { parentId: new Types.ObjectId(b._id) } }
+        );
       const paths = await getDatasetCollectionPaths({ ...scope, parentId: String(a._id) });
       expect(paths.map(({ parentId }) => parentId)).toEqual(
         cycle === 'self' ? [String(a._id)] : [String(b._id), String(a._id)]
@@ -66,12 +91,14 @@ describe('getDatasetCollectionPaths', () => {
       const { scope, create } = await fixture();
       const parent = await create('invalid-parent');
       const child = await create('child', String(parent._id));
-      await MongoDatasetCollection.updateOne(
-        { _id: parent._id },
+      await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+        { _id: new Types.ObjectId(parent._id) },
         {
-          ...(mismatch === 'team' ? { teamId: new Types.ObjectId() } : {}),
-          ...(mismatch === 'dataset' ? { datasetId: new Types.ObjectId() } : {}),
-          ...(mismatch === 'type' ? { type: DatasetCollectionTypeEnum.virtual } : {})
+          $set: {
+            ...(mismatch === 'team' ? { teamId: new Types.ObjectId() } : {}),
+            ...(mismatch === 'dataset' ? { datasetId: new Types.ObjectId() } : {}),
+            ...(mismatch === 'type' ? { type: DatasetCollectionTypeEnum.virtual } : {})
+          }
         }
       );
       expect(await getDatasetCollectionPaths({ ...scope, parentId: String(child._id) })).toEqual([
@@ -82,30 +109,48 @@ describe('getDatasetCollectionPaths', () => {
 
   it('skips legacy SYSTEM_ROOT sentinel when building breadcrumb paths', async () => {
     const { scope, owner } = await fixture();
-    const sentinel = await MongoDatasetCollection.create({
-      ...scope,
-      tmbId: owner.tmbId,
-      name: 'ROOT_FOLDER',
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'SYSTEM_ROOT'
+    const [sentinel] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(scope.teamId),
+          datasetId: scope.datasetId,
+          tmbId: String(owner.tmbId),
+          name: 'ROOT_FOLDER',
+          nameSortKey: buildDatasetCollectionNameSortKey('ROOT_FOLDER'),
+          type: DatasetCollectionTypeEnum.folder,
+          apiFileId: 'SYSTEM_ROOT'
+        }
+      ]
     });
-    const folder = await MongoDatasetCollection.create({
-      ...scope,
-      tmbId: owner.tmbId,
-      name: 'folder-a',
-      parentId: sentinel._id,
-      type: DatasetCollectionTypeEnum.folder,
-      apiFileId: 'dir-a',
-      apiFileParentId: 'SYSTEM_ROOT'
+    const [folder] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(scope.teamId),
+          datasetId: scope.datasetId,
+          tmbId: String(owner.tmbId),
+          name: 'folder-a',
+          nameSortKey: buildDatasetCollectionNameSortKey('folder-a'),
+          parentId: sentinel._id,
+          type: DatasetCollectionTypeEnum.folder,
+          apiFileId: 'dir-a',
+          apiFileParentId: 'SYSTEM_ROOT'
+        }
+      ]
     });
-    const file = await MongoDatasetCollection.create({
-      ...scope,
-      tmbId: owner.tmbId,
-      name: 'doc-1',
-      parentId: folder._id,
-      type: DatasetCollectionTypeEnum.apiFile,
-      apiFileId: 'doc-1',
-      apiFileParentId: 'dir-a'
+    const [file] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId: String(scope.teamId),
+          datasetId: scope.datasetId,
+          tmbId: String(owner.tmbId),
+          name: 'doc-1',
+          nameSortKey: buildDatasetCollectionNameSortKey('doc-1'),
+          parentId: folder._id,
+          type: DatasetCollectionTypeEnum.apiFile,
+          apiFileId: 'doc-1',
+          apiFileParentId: 'dir-a'
+        }
+      ]
     });
 
     expect(await getDatasetCollectionPaths({ ...scope, parentId: String(file._id) })).toEqual([

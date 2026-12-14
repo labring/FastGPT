@@ -30,6 +30,7 @@ async function handler(req: ApiRequestProps): Promise<string> {
   const resolvedSourceId = authRes.sourceId;
 
   if (
+    !authRes.uid ||
     !isAuthorizedChatFileS3Key({
       key,
       sourceType,

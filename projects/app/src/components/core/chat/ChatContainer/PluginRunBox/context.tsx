@@ -477,6 +477,7 @@ const PluginRunContextInner = ({
         status,
         name,
         tool,
+        displayOnly,
         nodeResponse,
         variables,
         title
@@ -565,7 +566,8 @@ const PluginRunContextInner = ({
             }
           } else if (event === SseResponseEventEnum.toolCall && tool) {
             const val: AIChatItemValueItemType = {
-              tools: [tool]
+              tools: [tool],
+              ...(displayOnly ? { displayOnly: true } : {})
             };
             return {
               ...item,

@@ -1,6 +1,10 @@
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
 
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
@@ -8,18 +12,24 @@ const mocks = vi.hoisted(() => ({
   getChatItemResponseData: vi.fn()
 }));
 
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: chatItemRepoOverrides
+  });
+});
+
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (handler: unknown) => handler
 }));
 
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: mocks.authChatTargetCrud
-}));
-
-vi.mock('@fastgpt/service/core/chat/chatItemSchema', () => ({
-  MongoChatItem: {
-    findOne: mocks.findChatItem
-  }
 }));
 
 vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', () => ({
@@ -42,14 +52,13 @@ const callHandler = () =>
   } as ApiRequestProps);
 
 const mockChatItem = (chatItem: Record<string, any> | null) => {
-  mocks.findChatItem.mockReturnValue({
-    lean: () => Promise.resolve(chatItem)
-  });
+  mocks.findChatItem.mockResolvedValue(chatItem);
 };
 
 describe('getResData handler', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    chatItemRepoOverrides.findAiInlineResponseByDataId = mocks.findChatItem;
 
     mocks.authChatTargetCrud.mockResolvedValue({
       sourceType: ChatSourceTypeEnum.app,
@@ -57,6 +66,10 @@ describe('getResData handler', () => {
       showCite: true
     });
     mocks.getChatItemResponseData.mockResolvedValue([{ id: 'persisted-root' }]);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(chatItemRepoOverrides);
   });
 
   it('uses unified responseData reader with legacy inline responseData as fallback', async () => {
@@ -101,16 +114,12 @@ describe('getResData handler', () => {
     expect(mocks.authChatTargetCrud).toHaveBeenCalledWith(
       expect.objectContaining({ sourceType, sourceId, chatId, authToken: true })
     );
-    expect(mocks.findChatItem).toHaveBeenCalledWith(
-      expect.objectContaining({
-        appId: sourceId,
-        sourceType,
-        chatId,
-        dataId,
-        obj: ChatRoleEnum.AI
-      }),
-      expect.any(String)
-    );
+    expect(mocks.findChatItem).toHaveBeenCalledWith({
+      sourceType,
+      sourceId,
+      chatId,
+      dataId
+    });
     expect(mocks.getChatItemResponseData).toHaveBeenCalledWith({
       sourceType,
       sourceId,

@@ -36,7 +36,6 @@ import {
   SseResponseEventEnum,
   DispatchNodeResponseKeyEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
-import { appendWorkflowInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   FlowNodeInputTypeEnum,
@@ -576,7 +575,9 @@ describe('getHistories', () => {
           {
             interactive: {
               type: 'agentAsk',
-
+              interruptId: 'ask_1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'ask_1',
                 arguments: JSON.stringify({
@@ -593,7 +594,7 @@ describe('getHistories', () => {
                   ]
                 })
               }
-            } as any
+            }
           }
         ]
       }
@@ -613,18 +614,16 @@ describe('getHistories', () => {
         value: [
           {
             interactive: {
-              type: 'toolChildrenInteractive',
+              type: 'userSelect',
+              interruptId: 'int_tool_select',
+              continuationMode: 'submit',
+              status: 'pending',
+              parentToolCallId: 'tool_1',
               params: {
-                toolCallId: 'tool_1',
-                childrenResponse: {
-                  type: 'userSelect',
-                  params: {
-                    description: 'Choose one',
-                    userSelectOptions: []
-                  }
-                }
+                description: 'Choose one',
+                userSelectOptions: []
               }
-            } as any
+            }
           }
         ]
       }
@@ -645,7 +644,9 @@ describe('getHistories', () => {
           {
             interactive: {
               type: 'agentAsk',
-
+              interruptId: 'ask_1',
+              continuationMode: 'query',
+              status: 'submitted',
               params: {
                 toolCallId: 'ask_1',
                 arguments: JSON.stringify({
@@ -713,9 +714,9 @@ describe('getHistories', () => {
           modelResponseId: 'ask-response',
           interactive: {
             type: 'agentAsk',
-            entryNodeIds: [],
-            memoryEdges: [],
-            nodeOutputs: [],
+            interruptId: 'ask-1',
+            continuationMode: 'query',
+            status: 'pending',
             params: {
               toolCallId: 'ask-1',
               arguments: JSON.stringify({
@@ -2445,52 +2446,5 @@ describe('runtimeSummaryToNodeSummary', () => {
       errorCount: 1,
       errorText: 'failed'
     });
-  });
-});
-
-describe('appendWorkflowInteractiveValue', () => {
-  it('does not create circular references when nodeOutputs share the existing interactive value item', () => {
-    const childAskInteractive = {
-      type: 'agentAsk' as const,
-      params: {
-        toolCallId: 'call_ask_1',
-        arguments: '{"questions":[]}'
-      }
-    };
-    const sharedValueItem: any = {
-      interactive: childAskInteractive
-    };
-    const values: any[] = [sharedValueItem];
-    const rootInteractive: any = {
-      type: 'childrenInteractive',
-      params: {
-        childrenResponse: childAskInteractive
-      },
-      entryNodeIds: ['sub_wf'],
-      memoryEdges: [],
-      nodeOutputs: [
-        {
-          nodeId: 'sub_wf',
-          key: NodeOutputKeyEnum.history,
-          value: [
-            {
-              obj: ChatRoleEnum.AI,
-              value: [sharedValueItem]
-            }
-          ]
-        }
-      ]
-    };
-
-    appendWorkflowInteractiveValue({
-      values,
-      interactive: rootInteractive
-    });
-
-    expect(values[0]).not.toBe(sharedValueItem);
-    expect(values[0].interactive).toBe(rootInteractive);
-    expect(sharedValueItem.interactive).toBe(childAskInteractive);
-    expect(() => JSON.stringify(values)).not.toThrow();
-    expect(() => JSON.stringify(rootInteractive)).not.toThrow();
   });
 });

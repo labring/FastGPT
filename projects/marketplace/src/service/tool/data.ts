@@ -2,7 +2,7 @@ import type { ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getDownloadCounts } from '../downloadCount';
-import { compareVersions, pluginRepo } from '../plugin/repo';
+import { compareVersions, MARKETPLACE_TOOL_LIST_CACHE_TTL_MS, pluginRepo } from '../plugin/repo';
 import type { MarketplaceToolManifestSchemaType } from '../mongo/models/tool';
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
@@ -18,7 +18,6 @@ export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var toolListData: MarketplaceToolListDataItem[];
   var expire: Date;
 }
@@ -159,7 +158,7 @@ export const getToolList = async ({
   }
 
   if (!global.toolListData || global.toolListData.length === 0 || global.expire < new Date()) {
-    global.expire = new Date(Date.now() + 1000 * 10 * 60); // 10 minutes
+    global.expire = new Date(Date.now() + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS);
     const tools = await getToolListFromRepo({ type: 'tool' });
     if (tools.length > 0) {
       global.toolListData = tools;

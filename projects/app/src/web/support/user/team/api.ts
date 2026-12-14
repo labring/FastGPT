@@ -18,7 +18,8 @@ import type {
 import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
 import type {
   GetTeamPlanStatusResponse,
-  GetTeamPlanEntitlementsResponse
+  GetTeamPlanEntitlementsResponse,
+  SwitchTeamResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import type {
@@ -37,7 +38,7 @@ export const postCreateTeam = (data: CreateTeamProps) =>
 export const putUpdateTeam = (data: UpdateTeamProps) =>
   PUT({ url: `/support/user/team/update`, data });
 export const putSwitchTeam = (teamId: string) =>
-  PUT<string>({ url: `/proApi/support/user/team/switch`, data: { teamId } });
+  PUT<SwitchTeamResponseType>({ url: `/proApi/support/user/team/switch`, data: { teamId } });
 export const putTransferTeamOwnership = (userId: string) =>
   PUT({ url: `/proApi/support/user/team/changeOwner`, data: { userId } });
 

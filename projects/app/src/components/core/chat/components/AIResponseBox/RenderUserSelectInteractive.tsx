@@ -1,5 +1,5 @@
 import { Box } from '@chakra-ui/react';
-import type { UserSelectInteractive } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import React from 'react';
 import { SelectOptionsComponent } from '../Interactive/InteractiveComponents';
 import {
@@ -13,11 +13,12 @@ import { useChatInstanceActions } from '../../ChatContainer/context/chatInstance
 const RenderUserSelectInteractive = React.memo(function RenderUserSelectInteractive({
   interactive
 }: {
-  interactive: UserSelectInteractive;
+  interactive: Extract<ClientInteractiveCard, { type: 'userSelect' }>;
 }) {
   const { continueInteractive } = useChatInstanceActions();
   const [submittedAnswer, setSubmittedAnswer] = React.useState('');
   const effectiveAnswer = interactive.params.userSelectedVal || submittedAnswer;
+  const isReadOnly = interactive.status !== 'pending' || !!effectiveAnswer;
   const {
     isOptionsExpanded,
     selectedAnswerPlacement,
@@ -39,10 +40,12 @@ const RenderUserSelectInteractive = React.memo(function RenderUserSelectInteract
             ...interactive.params,
             userSelectedVal: effectiveAnswer
           }}
+          isDisabled={isReadOnly}
           onSelect={(value) => {
+            if (isReadOnly) return;
             setSubmittedAnswer(value);
             collapseOptions();
-            continueInteractive({ text: value });
+            continueInteractive({ text: value, interruptId: interactive.interruptId });
           }}
         />
       )}

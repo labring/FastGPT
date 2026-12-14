@@ -56,6 +56,13 @@ describe('parseLocale', () => {
     }
   );
 
+  it.each(['ar', 'ar-SA', 'ar-sa', 'AR_EG', 'ar-AE'])(
+    'should normalize Arabic locale %s to ar',
+    (locale) => {
+      expect(parseLocale(locale)).toBe('ar');
+    }
+  );
+
   it('should normalize English and Chinese locale variants', () => {
     expect(parseLocale('en-US')).toBe('en');
     expect(parseLocale('zh_hant_tw')).toBe('zh-Hant');
@@ -108,6 +115,7 @@ describe('parseI18nString', () => {
   it('should accept legacy translation objects without zh-CN', () => {
     expect(parseI18nString({ en: 'Hello' }, 'ko-KR')).toBe('Hello');
     expect(parseI18nString({ en: 'Hello' }, 'tr-TR')).toBe('Hello');
+    expect(parseI18nString({ en: 'Hello' }, 'ar')).toBe('Hello');
   });
 
   it('falls back to an empty string when all translations are omitted', () => {

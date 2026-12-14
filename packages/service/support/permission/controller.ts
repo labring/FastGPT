@@ -1,4 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ClientSession } from '../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getGroupsByTmbId } from './memberGroup/controllers';
@@ -7,16 +10,15 @@ import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { getOrgIdSetWithParentByTmbId } from './org/controllers';
 import { getCollaboratorId, sumPer } from '@fastgpt/global/support/permission/utils';
 import { type SyncChildrenPermissionResourceType } from './inheritPermission';
-import { resourcePermissionRepo } from './repository/resourcePermissionRepo';
-import { createResourcePermissions } from './resourcePermissionService';
+import { resourcePermissionService } from './resourcePermissionService';
 import type {
   CollaboratorItemDetailType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
-import { MongoUser } from '../../support/user/schema';
-import { MongoOrgModel } from './org/orgSchema';
-import { MongoMemberGroupModel } from './memberGroup/memberGroupSchema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { DEFAULT_ORG_AVATAR, DEFAULT_TEAM_AVATAR } from '@fastgpt/global/common/system/constants';
 
 /**
@@ -43,19 +45,23 @@ export const getTmbPermission = async ({
       resourceId: string;
     }
 )): Promise<PermissionValueType | undefined> => {
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedTmbId = String(tmbId);
+  const normalizedResourceId = resourceId !== undefined ? String(resourceId) : undefined;
+
   // Personal permission has the highest priority
-  const tmbPer = (
-    await resourcePermissionRepo.findOne({
-      resourceType: resourceType as PerResourceTypeEnum,
-      teamId,
-      resourceId,
-      collaborator: { tmbId },
-      session
-    })
-  )?.permission;
+  const tmbPer = await resourcePermissionRepo.findPermission({
+    resourceType: resourceType as PerResourceTypeEnum,
+    teamId: normalizedTeamId,
+    resourceId: normalizedResourceId,
+    collaborator: { tmbId: normalizedTmbId },
+    tx
+  });
 
   // could be 0
-  if (tmbPer !== undefined) {
+  if (tmbPer !== null) {
     return tmbPer;
   }
 
@@ -63,24 +69,32 @@ export const getTmbPermission = async ({
   const [groups, orgIds] = await (async () => {
     if (session) {
       // 同一个事务 session 不支持并行查询；无事务时仍保留原有并发读取。
-      const groups = await getGroupsByTmbId({ tmbId, teamId, session });
-      const orgIds = await getOrgIdSetWithParentByTmbId({ tmbId, teamId, session });
+      const groups = await getGroupsByTmbId({
+        tmbId: normalizedTmbId,
+        teamId: normalizedTeamId,
+        session
+      });
+      const orgIds = await getOrgIdSetWithParentByTmbId({
+        tmbId: normalizedTmbId,
+        teamId: normalizedTeamId,
+        session
+      });
       return [groups, orgIds] as const;
     }
     return Promise.all([
-      getGroupsByTmbId({ tmbId, teamId }),
-      getOrgIdSetWithParentByTmbId({ tmbId, teamId })
+      getGroupsByTmbId({ tmbId: normalizedTmbId, teamId: normalizedTeamId }),
+      getOrgIdSetWithParentByTmbId({ tmbId: normalizedTmbId, teamId: normalizedTeamId })
     ]);
   })();
   const permissions = await resourcePermissionRepo.findByCollaborators({
     resourceType: resourceType as PerResourceTypeEnum,
-    teamId,
-    resourceId,
+    teamId: normalizedTeamId,
+    resourceId: normalizedResourceId,
     collaborators: [
       ...groups.map((group) => ({ groupId: String(group._id) })),
       ...Array.from(orgIds).map((orgId) => ({ orgId: String(orgId) }))
     ],
-    session
+    tx
   });
 
   return sumPer(...permissions.map((item) => item.permission));
@@ -105,23 +119,26 @@ export const getTmbPermissionMap = async ({
   groupIds: string[];
   orgIds: string[];
 }): Promise<Map<string, PermissionValueType>> => {
-  const ids = [...new Set(resourceIds)];
+  const normalizedTeamId = String(teamId);
+  const normalizedTmbId = String(tmbId);
+  const ids = [...new Set(resourceIds.map(String))];
   const personal = new Map<string, PermissionValueType>();
   const inherited = new Map<string, PermissionValueType>();
+  const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
   for (let offset = 0; offset < ids.length; offset += 1000) {
     const rows = await resourcePermissionRepo.findByResourceIdsAndCollaborators({
       resourceType,
       resourceIds: ids.slice(offset, offset + 1000),
-      teamId,
+      teamId: normalizedTeamId,
       collaborators: [
-        { tmbId },
-        ...groupIds.map((groupId) => ({ groupId })),
-        ...orgIds.map((orgId) => ({ orgId }))
+        { tmbId: normalizedTmbId },
+        ...groupIds.map((groupId) => ({ groupId: String(groupId) })),
+        ...orgIds.map((orgId) => ({ orgId: String(orgId) }))
       ]
     });
     for (const row of rows) {
       const id = String(row.resourceId);
-      if (String(row.tmbId ?? '') === tmbId) personal.set(id, row.permission);
+      if (String(row.tmbId ?? '') === normalizedTmbId) personal.set(id, row.permission);
       else inherited.set(id, sumPer(inherited.get(id) ?? 0, row.permission) ?? 0);
     }
   }
@@ -149,14 +166,14 @@ export async function getResourceOwnedClbs({
       resourceId: ParentIdType;
     }
 )) {
-  return resourcePermissionRepo.findByResource({
+  return injectRepo(ResourcePermissionRepoToken).findByResource({
     resourceId:
       resourceId === null || resourceId === undefined || resourceId === ''
         ? undefined
         : String(resourceId),
     resourceType: resourceType as PerResourceTypeEnum,
-    teamId,
-    session
+    teamId: String(teamId),
+    tx: bridgeClientSessionToDbSession(session, 'main')
   });
 }
 
@@ -174,11 +191,11 @@ export async function getResourceOwnedClbsByResourceIds({
 }) {
   if (resourceIds.length === 0) return [];
 
-  return resourcePermissionRepo.findByResourceIds({
+  return injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     resourceType: resourceType as PerResourceTypeEnum,
-    teamId,
-    resourceIds,
-    session
+    teamId: String(teamId),
+    resourceIds: resourceIds.map(String),
+    tx: bridgeClientSessionToDbSession(session, 'main')
   });
 }
 
@@ -200,18 +217,24 @@ export const getClbsInfo = async ({
   for (const clb of clbs) {
     if (clb.tmbId) tmbIds.push(clb.tmbId);
     if (clb.orgId) orgIds.push(clb.orgId);
-    if (clb.groupId) groupIds.push(clb.groupId);
+    if (clb.groupId) groupIds.push(String(clb.groupId));
   }
 
   const [tmbInfos, orgInfos, groupInfos] = await Promise.all([
     tmbIds.length > 0
-      ? MongoTeamMember.find({ _id: { $in: tmbIds }, teamId }, '_id name avatar userId').lean()
+      ? injectRepo(TeamMemberRepoToken).listDisplaysWithUserByIds({
+          teamId: String(teamId),
+          ids: tmbIds.map(String)
+        })
       : [],
     orgIds.length > 0
-      ? MongoOrgModel.find({ _id: { $in: orgIds }, teamId }, '_id name avatar').lean()
+      ? injectRepo(OrgRepoToken).listDisplaysByIds({
+          teamId: String(teamId),
+          ids: orgIds.map(String)
+        })
       : [],
     groupIds.length > 0
-      ? MongoMemberGroupModel.find({ _id: { $in: groupIds }, teamId }, '_id name avatar').lean()
+      ? injectRepo(MemberGroupRepoToken).listDisplaysByIds({ teamId: String(teamId), groupIds })
       : []
   ]);
 
@@ -220,12 +243,12 @@ export const getClbsInfo = async ({
   );
 
   // userId -> username; batch query avoids N+1
-  const userIds = tmbInfos.map((info) => info.userId).filter(Boolean);
+  const userIds = tmbInfos.map((info) => info.userId).filter((id): id is string => Boolean(id));
   const users =
     showUsername && userIds.length > 0
-      ? await MongoUser.find({ _id: { $in: userIds } }, '_id username').lean()
+      ? await injectRepo(UserRepoToken).listUsernamesByIds({ ids: userIds })
       : [];
-  const userIdToUsername = new Map(users.map((u) => [u._id.toString(), u.username || undefined]));
+  const userIdToUsername = new Map(users.map((u) => [u._id, u.username || undefined]));
 
   return clbs.map((clb) => {
     const info = infoMap.get(getCollaboratorId(clb));
@@ -262,5 +285,10 @@ export const createResourceDefaultCollaborators = async ({
   session: ClientSession;
   tmbId: string;
 }) => {
-  await createResourcePermissions({ resource, resourceType, session, tmbId });
+  await resourcePermissionService.createResourcePermissions({
+    resource,
+    resourceType,
+    session,
+    tmbId
+  });
 };

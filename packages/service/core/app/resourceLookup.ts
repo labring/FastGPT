@@ -1,13 +1,16 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import {
+  type AppVersionResourceMatcher,
+  type AppVersionWorkflowDTO
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import type {
   AppResourcesType,
   AppResourceType,
   AppSchemaType
 } from '@fastgpt/global/core/app/type';
-import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { connectionMongo, Types } from '../../common/mongo';
 import { MongoApp } from './schema';
-import { MongoAppVersion } from './version/schema';
-import { buildAppResourceMongoQuery } from './resource/utils';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
@@ -110,39 +113,27 @@ export const findPublishedAppVersionId = async ({
 
 type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };
 
-const findPublishedVersionModelResourceQuery = ({
-  versionIds,
-  modelIds
-}: PublishedVersionModelResourceQuery) => {
-  const resourceQuery = modelIds
-    ? buildAppResourceMongoQuery({ type: 'model', ids: modelIds })
-    : { resources: { $elemMatch: { type: 'model' } } };
-  const query = MongoAppVersion.find(
-    { _id: { $in: versionIds }, ...resourceQuery },
-    { _id: 1, resources: 1 }
-  );
-  // 候选查询覆盖历史大写实体 ID，调用方仍按规范化 ID 精确匹配。
-  return modelIds ? query.collation({ locale: 'en', strength: 2 }) : query;
-};
-
 /** 批量读取发布版本的模型资源快照。 */
 export const findPublishedVersionModelResources = async (
   params: PublishedVersionModelResourceQuery
 ): Promise<Map<string, AppResourcesType | undefined>> => {
   if (params.versionIds.length === 0) return new Map();
-  const versions = await findPublishedVersionModelResourceQuery(params).lean();
-  return new Map(versions.map(({ _id, resources }) => [String(_id), resources]));
+  const versions = await injectRepo(AppVersionRepoToken).findModelResourcesByIds({
+    ids: params.versionIds,
+    modelIds: params.modelIds
+  });
+  return new Map(versions.map(({ _id, resources }) => [_id, resources]));
 };
 
 /** 流式读取模型资源快照，供存在性检查命中后短路。 */
 export async function* iteratePublishedVersionModelResources(
   params: PublishedVersionModelResourceQuery
 ): AsyncGenerator<AppResourcesType | undefined> {
-  const cursor = findPublishedVersionModelResourceQuery(params).lean().cursor();
-  try {
-    for await (const { resources } of cursor) yield resources;
-  } finally {
-    await cursor.close();
+  for await (const { resources } of injectRepo(AppVersionRepoToken).iterateModelResourcesByIds({
+    ids: params.versionIds,
+    modelIds: params.modelIds
+  })) {
+    yield resources;
   }
 }
 
@@ -153,10 +144,10 @@ export const findAppVersionResources = async ({
   appId,
   versionId
 }: AppVersionLookup): Promise<AppResourcesType | undefined> => {
-  const version = await MongoAppVersion.findOne(
-    { _id: versionId, appId },
-    { _id: 1, resources: 1 }
-  ).lean();
+  const version = await injectRepo(AppVersionRepoToken).findResourcesByIdAndAppId({
+    id: versionId,
+    appId
+  });
   return version?.resources;
 };
 
@@ -165,13 +156,13 @@ export const findAppVersionWorkflow = async ({
   appId,
   versionId
 }: AppVersionLookup): Promise<Pick<
-  AppVersionSchemaType,
+  AppVersionWorkflowDTO,
   'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots' | 'resources'
 > | null> =>
-  MongoAppVersion.findOne(
-    { _id: versionId, appId },
-    { nodes: 1, edges: 1, chatConfig: 1, referenceSnapshots: 1, resources: 1 }
-  ).lean();
+  injectRepo(AppVersionRepoToken).findWorkflowByIdAndAppId({
+    id: versionId,
+    appId
+  });
 
 /** Map an App type to the resource kind persisted in published App resources. */
 export const getAppPublishedResourceType = (type: string): 'agent' | 'tool' | undefined => {
@@ -192,11 +183,13 @@ const findMatchedTeamAppsByPublishedResources = async ({
   teamId: string;
   resourceIdsByType: PublishedResourceIdsByType;
 }) => {
-  const resourceQueries = Array.from(resourceIdsByType).flatMap(([type, resourceIds]) => {
-    const ids = Array.from(resourceIds);
-    return ids.length > 0 ? [buildAppResourceMongoQuery({ type, ids })] : [];
-  });
-  if (resourceQueries.length === 0) return [];
+  const matchers: AppVersionResourceMatcher[] = Array.from(resourceIdsByType).flatMap(
+    ([type, resourceIds]) => {
+      const ids = Array.from(resourceIds);
+      return ids.length > 0 ? [{ type, ids }] : [];
+    }
+  );
+  if (matchers.length === 0) return [];
 
   const apps = await MongoApp.find(publishedAppScope(teamId), {
     parentId: 1,
@@ -214,18 +207,17 @@ const findMatchedTeamAppsByPublishedResources = async ({
   const versionIds = Array.from(new Set(apps.map((app) => String(app.publishedVersionId))));
   if (versionIds.length === 0) return [];
 
-  const matchedVersions = await MongoAppVersion.find(
-    {
-      _id: { $in: versionIds },
-      $or: resourceQueries
-    },
-    { _id: 1, resources: 1 }
-  ).lean();
+  const matchedVersions = await injectRepo(
+    AppVersionRepoToken
+  ).findResourcesByIdsAndResourceMatchers({
+    ids: versionIds,
+    matchers
+  });
   if (matchedVersions.length === 0) return [];
 
   const resourcesByVersionId = new Map<string, PublishedAppResource[]>(
     matchedVersions.map((version) => [
-      String(version._id),
+      version._id,
       (version.resources ?? []) as PublishedAppResource[]
     ])
   );

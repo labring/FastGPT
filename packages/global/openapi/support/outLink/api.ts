@@ -1,7 +1,13 @@
 import z from 'zod';
 import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
+import { strictEnum } from '../../../common/zod/enum';
 import { PublishChannelEnum } from '../../../support/outLink/constant';
-import { WechatAppSchema, WechatConnectionErrorSchema } from '../../../support/outLink/type';
+import {
+  PublishChannelQuerySchema,
+  PublishChannelReadSchema,
+  WechatAppSchema,
+  WechatConnectionErrorReadSchema
+} from '../../../support/outLink/type';
 import { OutLinkBrandConfigSchema } from '../../../support/outLink/branding';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 
@@ -69,7 +75,7 @@ export const OutLinkSchema = z.object({
   name: z.string().meta({ description: '发布渠道名称' }),
   usagePoints: z.number().optional().default(0).meta({ description: '累计使用积分' }),
   lastTime: z.coerce.date().optional().meta({ description: '最后使用时间' }),
-  type: z.enum(PublishChannelEnum).meta({ description: '发布渠道类型' }),
+  type: PublishChannelReadSchema.meta({ description: '发布渠道类型' }),
   showCite: z.boolean().optional().default(false).meta({ description: '是否显示引用' }),
   showRunningStatus: z
     .boolean()
@@ -105,7 +111,7 @@ export const OutLinkListQuerySchema = z.object({
     example: '68ad85a7463006c963799a05',
     description: '应用 ID'
   }),
-  type: z.enum(PublishChannelEnum).meta({
+  type: PublishChannelQuerySchema.meta({
     example: PublishChannelEnum.share,
     description: '发布渠道类型'
   })
@@ -123,7 +129,7 @@ const WechatOutLinkListItemSchema = OutLinkSchema.extend({
         example: 'online'
       }),
       isBound: z.boolean().meta({ example: true, description: '是否已绑定微信账号' }),
-      errorReason: WechatConnectionErrorSchema.optional().meta({
+      errorReason: WechatConnectionErrorReadSchema.meta({
         description: '服务端识别的微信连接异常原因',
         example: 'request_failed'
       })
@@ -135,18 +141,30 @@ const WechatOutLinkListItemSchema = OutLinkSchema.extend({
 });
 export type WechatOutLinkListItemType = z.infer<typeof WechatOutLinkListItemSchema>;
 
+const OutLinkListItemUnionSchema = z.discriminatedUnion('type', [
+  WechatOutLinkListItemSchema,
+  OutLinkSchema.extend({
+    type: PublishChannelReadSchema.unwrap().exclude([PublishChannelEnum.wechat]).meta({
+      description: '发布渠道类型',
+      example: 'share'
+    })
+  })
+]);
+
+// 列表响应读边界兼容未知历史或未来渠道类型：先把未识别 type 归一化为 'unknown'，再交由 discriminatedUnion 分支校验。
+const OutLinkListItemSchema = z.preprocess((value) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    ...record,
+    type: PublishChannelReadSchema.parse(record.type)
+  };
+}, OutLinkListItemUnionSchema);
+
 export const OutLinkListResponseSchema = z
-  .array(
-    z.discriminatedUnion('type', [
-      WechatOutLinkListItemSchema,
-      OutLinkSchema.extend({
-        type: OutLinkSchema.shape.type.exclude([PublishChannelEnum.wechat]).meta({
-          description: '发布渠道类型',
-          example: 'share'
-        })
-      })
-    ])
-  )
+  .array(OutLinkListItemSchema)
   .meta({ description: '发布渠道列表' });
 export type OutLinkListResponseType = z.infer<typeof OutLinkListResponseSchema>;
 
@@ -202,15 +220,21 @@ export type OutLinkCountResponseType = z.infer<typeof OutLinkCountResponseSchema
  * Tags: ['发布渠道']
  * ============================================================================ */
 
-const NonSharePublishChannelSchema = z.enum([
-  PublishChannelEnum.iframe,
-  PublishChannelEnum.apikey,
-  PublishChannelEnum.feishu,
-  PublishChannelEnum.dingtalk,
-  PublishChannelEnum.wecom,
-  PublishChannelEnum.officialAccount,
-  PublishChannelEnum.playground
-]);
+const NonSharePublishChannelSchema = strictEnum(
+  [
+    PublishChannelEnum.iframe,
+    PublishChannelEnum.apikey,
+    PublishChannelEnum.feishu,
+    PublishChannelEnum.dingtalk,
+    PublishChannelEnum.wecom,
+    PublishChannelEnum.officialAccount,
+    PublishChannelEnum.playground
+  ],
+  {
+    reason:
+      '创建发布渠道写路径入参及 discriminatedUnion 判别键，拒绝非法渠道并由 parseApiInput 返回 400'
+  }
+);
 
 export const OutLinkCreateBodySchema = z.discriminatedUnion('type', [
   ShareOutLinkEditSchema.omit({ _id: true }).extend({

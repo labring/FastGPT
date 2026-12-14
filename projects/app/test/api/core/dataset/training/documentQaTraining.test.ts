@@ -3,6 +3,8 @@ import trainingDetailHandler from '@/pages/api/core/dataset/collection/trainingD
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -11,11 +13,11 @@ import {
   DatasetCollectionDataProcessModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { countDatasetDataDocs, findDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -31,11 +33,21 @@ vi.mock('@fastgpt/service/core/ai/llm/request', async (importOriginal) => ({
 
 const createQaContext = async () => {
   const fixture = await createDatasetCollectionFixture();
-  const { root, dataset, scope } = fixture;
+  const { root, scope } = fixture;
   const models = getModelTestDefaults();
-  await dataset.updateOne({
-    $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-  });
+  if (models.embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: models.embedding.modelId
+    });
+  }
+  if (models.llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: models.llm.modelId }
+    });
+  }
 
   const push = () =>
     Call(pushHandler, {
@@ -64,8 +76,8 @@ it('reports pending QA without precreating index rows or writing a legacy QA tas
       slowestTrainingStatus: CollectionTrainingStatusEnum.running
     }
   });
-  expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countDatasetDataDocs({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -120,17 +132,22 @@ it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', 
       },
       { timeout: 10_000 }
     );
-    const rows = await MongoDatasetData.find({ collectionId: scope.collectionId })
-      .sort({ q: -1 })
-      .lean();
+    const rows = await findDatasetDataDocs(
+      { collectionId: scope.collectionId },
+      { sort: { q: -1 } }
+    );
     expect(rows.map(({ q, a }) => ({ q, a: a?.trim() }))).toEqual([
       { q: 'Who owns the document?', a: 'The team.' },
       { q: 'What is indexed?', a: 'Its content.' }
     ]);
     expect(rows.every((row) => row.indexStatus === undefined && row.indexes.length > 0)).toBe(true);
     expect(generateQa).toHaveBeenCalledTimes(1);
-    expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+    ).toBe(1);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
   } finally {
     release.resolve();
     await closeRedisRuntime();
@@ -207,14 +224,14 @@ it.skipIf(!redisUrl)(
 
       await vi.waitFor(
         async () => {
-          const rows = await MongoDatasetData.find({ collectionId }).lean();
+          const rows = await findDatasetDataDocs({ collectionId });
           expect(rows.map(({ q }) => q).sort()).toEqual([
             'Direct index content',
             'What is the recovered content?'
           ]);
-          expect(rows.every(({ indexStatus, indexes }) => !indexStatus && indexes.length > 0)).toBe(
-            true
-          );
+          expect(
+            rows.every(({ indexStatus, indexes }) => !indexStatus && (indexes?.length ?? 0) > 0)
+          ).toBe(true);
           expect(await datasetQaTrainingService.findById({ id: retry._id })).toBeNull();
           expect(await datasetQaTrainingService.findById({ id: other._id })).toMatchObject({
             status: 'error'

@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@fastgpt/service/support/permission/resourcePermissionService', () => ({
-  findResourceKeysByCollaboratorsPermission: mocks.findResourceKeysByCollaboratorsPermission
+  resourcePermissionService: {
+    findResourceKeysByCollaboratorsPermission: mocks.findResourceKeysByCollaboratorsPermission
+  }
 }));
 vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', () => ({
   getGroupsByTmbId: mocks.getGroupsByTmbId

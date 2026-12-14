@@ -80,6 +80,10 @@ const ChatRecordsList = ({
     ChatFeedbackContext,
     (value) => value?.onCloseCustomFeedback
   );
+  const pendingFeedbackIds = useContextSelector(
+    ChatFeedbackContext,
+    (value) => value?.pendingFeedbackIds
+  );
 
   const canMergeAiProcessingRecord = useCallback((item: ChatSiteItemType) => {
     if (item.obj !== ChatRoleEnum.AI || item.hideInUI || item.deleteTime) return false;
@@ -249,6 +253,8 @@ const ChatRecordsList = ({
                                   label={t('common:core.app.feedback.close custom feedback')}
                                 >
                                   <Checkbox
+                                    isChecked={false}
+                                    isDisabled={pendingFeedbackIds?.includes(item.dataId)}
                                     onChange={onCloseCustomFeedback?.(item, i)}
                                     icon={<MyIcon name={'common/check'} w={'12px'} />}
                                   >

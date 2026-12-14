@@ -44,18 +44,24 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  insertDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import queueHandler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   ReadRoleVal,
@@ -101,7 +107,7 @@ describe('collection training status api', () => {
     async (mode, pending, running, failed) => {
       const context = await createDatasetCollectionFixture();
       const { root, scope } = context;
-      const [waiting, processing, error] = await MongoDatasetData.create([
+      const [waiting, processing, error] = await insertDatasetDataDocs([
         { ...scope, q: 'Waiting', indexStatus: pending },
         { ...scope, q: 'Processing', indexStatus: running },
         { ...scope, q: 'Failed', indexStatus: running, indexError: true }
@@ -139,13 +145,13 @@ describe('collection training status api', () => {
         code: 200,
         data: { indexStatus: failed }
       });
-      expect((await MongoDatasetData.findById(processing._id).lean())?.indexStatus).toBe(running);
+      expect((await findDatasetDataDocById(processing._id))?.indexStatus).toBe(running);
     }
   );
 
   it('shows pending rebuild status without any training task', async () => {
     const context = await createDatasetCollectionFixture();
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       ...context.scope,
       q: 'pending',
       indexStatus: DatasetDataIndexStatusEnum.rebuildIndexPending
@@ -164,22 +170,29 @@ describe('collection training status api', () => {
   it('returns each collection effective permission instead of the dataset permission', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'permission-test',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'permission-test',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
-    const collection = await MongoDatasetCollection.create({
-      name: 'writable-collection',
-      type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      datasetId: dataset._id
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'writable-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('writable-collection'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(users.owner.teamId),
+          tmbId: String(users.owner.tmbId),
+          datasetId: dataset._id
+        }
+      ]
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,
@@ -236,16 +249,19 @@ describe('collection training status api', () => {
 
   it('should expose unified active/final error/slowest status in list and detail', async () => {
     const { root, dataset, collection } = await createDatasetCollectionFixture();
-    const [emptyCollection, readyCollection] = await MongoDatasetCollection.create(
-      ['empty', 'ready'].map((name) => ({
+    const [emptyCollection, readyCollection] = await injectRepo(
+      DatasetCollectionRepoToken
+    ).createMany({
+      items: ['empty', 'ready'].map((name) => ({
         name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
         type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
         datasetId: dataset._id
       }))
-    );
-    await MongoDatasetData.create(
+    });
+    await insertDatasetDataDocs(
       ['ready-1', 'ready-2'].map((q) => ({
         teamId: root.teamId,
         tmbId: root.tmbId,
@@ -256,7 +272,7 @@ describe('collection training status api', () => {
       }))
     );
 
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       teamId: root.teamId,
       tmbId: root.tmbId,
       datasetId: dataset._id,
@@ -265,16 +281,19 @@ describe('collection training status api', () => {
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning,
       indexError: true
     });
-    await collection.updateOne({
-      $set: {
-        training: {
-          status: 'active',
-          usageId: String(new Types.ObjectId()),
-          revision: 1,
-          parse: { status: 'active' }
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      {
+        $set: {
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
+          }
         }
       }
-    });
+    );
 
     const listRes = await Call<unknown, unknown, ListCollectionV2ResponseType>(listHandler, {
       auth: root,
@@ -336,16 +355,19 @@ describe('collection training status api', () => {
   it('counts QA and parsing for the authorized collection only', async () => {
     const current = await createDatasetCollectionFixture();
     const foreign = await createDatasetCollectionFixture();
-    await current.collection.updateOne({
-      $set: {
-        training: {
-          status: 'active',
-          usageId: String(new Types.ObjectId()),
-          revision: 1,
-          parse: { status: 'active' }
+    await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+      { _id: new Types.ObjectId(current.collection._id) },
+      {
+        $set: {
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
+          }
         }
       }
-    });
+    );
     await datasetQaTrainingService.createMany({
       items: [
         {

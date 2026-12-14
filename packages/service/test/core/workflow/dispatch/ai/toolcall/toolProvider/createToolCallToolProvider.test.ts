@@ -20,6 +20,7 @@ import {
 import { createToolCallToolProvider } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/toolProvider/createToolCallToolProvider';
 import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
   captureTestWorkflowContext,
   createTestWorkflowFileContext,
@@ -57,6 +58,7 @@ const createProvider = async (overrides: Record<string, any> = {}) => {
   const {
     variableContext,
     memoryContext,
+    checkpointContext,
     checkIsStopping = () => false,
     workflowProps: workflowPropsOverrides,
     ...providerOverrides
@@ -68,6 +70,7 @@ const createProvider = async (overrides: Record<string, any> = {}) => {
       mcpClientMemory: {},
       variableContext,
       memoryContext,
+      checkpointContext,
       workflowStreamResponse,
       fileContext: await createTestWorkflowFileContext()
     },
@@ -191,8 +194,7 @@ describe('createToolCallToolProvider', () => {
         await provider.executeTool({ call: createCall('success'), messages: [] });
       } else {
         await provider.executeInteractiveTool!({
-          childrenResponse: { entryNodeIds: ['search'] },
-          toolParams: { toolCallId: 'success' }
+          toolCallId: 'success'
         } as any);
       }
       expect(parent.toStoreRecord()).toEqual({
@@ -313,24 +315,43 @@ describe('createToolCallToolProvider', () => {
           })
         ]
       };
-      const provider = await createProvider(providerOptions);
+      const pauseCheckpointContext = createWorkflowCheckpointContext();
+      const provider = await createProvider({
+        ...providerOptions,
+        checkpointContext: pauseCheckpointContext
+      });
       const updateNode = vi.spyOn(callbackMap, FlowNodeTypeEnum.variableUpdate);
       const paused = await provider.executeTool({ call: createCall('pause'), messages: [] });
-      expect(paused.interactive).toMatchObject({ type: 'toolChildrenInteractive' });
+      expect(paused.interactive).toEqual([
+        expect.objectContaining({
+          sourceNodeId: 'pause',
+          parentToolCallId: 'pause',
+          prompt: expect.objectContaining({
+            type: kind === 'form' ? 'userInput' : 'userSelect'
+          })
+        })
+      ]);
       expect(provider.getToolRunTimes()).toBeGreaterThan(0);
       expect(parent.get('counter')).toBe(42);
       expect(workflowStreamResponse).toHaveBeenCalledWith(
         workflowSseEvent.updateVariables({ counter: 42 })
       );
+      const resumeCheckpointContext = createWorkflowCheckpointContext({
+        checkpoint: {
+          scopes: pauseCheckpointContext.snapshotScopes(),
+          pendingInterrupts: paused.interactive!
+        },
+        answeringInterrupt: paused.interactive![0]
+      });
       const resumedProvider = await createProvider({
         ...providerOptions,
+        checkpointContext: resumeCheckpointContext,
         workflowProps: {
           query: [{ text: { content: kind === 'form' ? '{"value":"resume"}' : 'YES' } }]
         }
       });
       const resumed = await resumedProvider.executeInteractiveTool!({
-        toolCallId: 'pause',
-        childrenResponse: (paused.interactive as any).params.childrenResponse
+        toolCallId: 'pause'
       } as any);
       expect(resumed.interactive).toBeUndefined();
       expect(resumed.response).toContain('42');
@@ -596,17 +617,14 @@ describe('createToolCallToolProvider', () => {
       ).toEqual(stream ? expect.any(Function) : undefined);
 
       // 子流程暂停后恢复也必须继承同一流式设置，不能在恢复入口重新禁流。
-      const childrenResponse = { type: 'userInput', entryNodeIds: ['search'] };
       runWorkflowMock.mockClear();
       await provider.executeInteractiveTool!({
-        childrenResponse,
         toolCallId: 'call_search'
       } as any);
       expect(runWorkflowMock).toHaveBeenCalledWith(
         expect.objectContaining({
           stream,
-          nodeResponseParentId: 'toolcall_response',
-          lastInteractive: childrenResponse
+          nodeResponseParentId: 'toolcall_response'
         })
       );
       expect(

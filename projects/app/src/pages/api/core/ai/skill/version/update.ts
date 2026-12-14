@@ -1,7 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -21,7 +21,7 @@ async function handler(
     req,
     bodySchema: UpdateSkillVersionBodySchema
   }).body;
-  await authSkill({ skillId, req, per: WritePermissionVal, authToken: true, authApiKey: true });
+  await authSkillNode({ skillId, req, per: WritePermissionVal, authToken: true, authApiKey: true });
 
   const updated = await injectRepo(AgentSkillsVersionRepoToken).updateVersionNameByIdAndSkillId({
     id: versionId,

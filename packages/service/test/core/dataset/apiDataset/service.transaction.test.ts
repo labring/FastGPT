@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { LEGACY_SYSTEM_ROOT_API_FILE_ID } from '@fastgpt/service/core/dataset/apiDataset/utils';
 
 // 全局 mock 会把事务降级成无 session 的普通执行；这里验证真实事务的提交/回滚语义。
@@ -10,9 +13,10 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const { disableApiDatasetSyncAllInSession } =
   await import('@fastgpt/service/core/dataset/apiDataset/service');
-const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
-const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { buildDatasetCollectionNameSortKey } =
+  await import('@fastgpt/service/core/dataset/collection/sortKey');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 const seedLegacySystemRootFixture = async () => {
   const teamId = String(new Types.ObjectId());
@@ -21,45 +25,54 @@ const seedLegacySystemRootFixture = async () => {
   const sentinelId = String(new Types.ObjectId());
   const childId = String(new Types.ObjectId());
 
-  await MongoDataset.create({
-    _id: datasetId,
-    teamId,
-    tmbId,
-    name: 'legacy-system-root-dataset',
-    type: DatasetTypeEnum.apiDataset,
-    syncAll: true,
-    syncScopeVersion: 1,
-    collectionPermissionEnabled: true,
-    apiDatasetServer: {
-      apiServer: { baseUrl: 'https://example.com' }
+  await injectRepo(DatasetRepoToken).create({
+    data: {
+      _id: datasetId,
+      teamId,
+      tmbId,
+      name: 'legacy-system-root-dataset',
+      type: DatasetTypeEnum.apiDataset,
+      syncAll: true,
+      collectionPermissionEnabled: true,
+      apiDatasetServer: {
+        apiServer: { baseUrl: 'https://example.com' }
+      }
     }
   });
+  await connectionMongo.connection
+    .collection('datasets')
+    .updateOne({ _id: new Types.ObjectId(datasetId) }, { $set: { syncScopeVersion: 1 } });
 
-  await MongoDatasetCollection.create({
-    _id: sentinelId,
-    teamId,
-    tmbId,
-    datasetId,
-    name: 'SYSTEM_ROOT',
-    type: DatasetCollectionTypeEnum.folder,
-    apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-    inheritPermission: false
+  await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        _id: sentinelId,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'SYSTEM_ROOT',
+        nameSortKey: buildDatasetCollectionNameSortKey('SYSTEM_ROOT'),
+        type: DatasetCollectionTypeEnum.folder,
+        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        inheritPermission: false
+      },
+      {
+        _id: childId,
+        teamId,
+        tmbId,
+        datasetId,
+        parentId: sentinelId,
+        name: 'child-doc',
+        nameSortKey: buildDatasetCollectionNameSortKey('child-doc'),
+        type: DatasetCollectionTypeEnum.apiFile,
+        apiFileId: 'file-1',
+        apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        inheritPermission: true
+      }
+    ]
   });
 
-  await MongoDatasetCollection.create({
-    _id: childId,
-    teamId,
-    tmbId,
-    datasetId,
-    parentId: sentinelId,
-    name: 'child-doc',
-    type: DatasetCollectionTypeEnum.apiFile,
-    apiFileId: 'file-1',
-    apiFileParentId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-    inheritPermission: true
-  });
-
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceId: sentinelId,
@@ -85,19 +98,21 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
       })
     ).rejects.toThrow('abort outer transaction');
 
-    const dataset = await MongoDataset.findById(datasetId).lean();
+    const dataset = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(datasetId) });
     expect(dataset?.syncAll).toBe(true);
     expect(dataset?.syncScopeVersion).toBe(1);
 
-    const sentinel = await MongoDatasetCollection.findById(sentinelId).lean();
+    const sentinel = await injectRepo(DatasetCollectionRepoToken).findById({ id: sentinelId });
     expect(sentinel).not.toBeNull();
 
-    const child = await MongoDatasetCollection.findById(childId).lean();
+    const child = await injectRepo(DatasetCollectionRepoToken).findById({ id: childId });
     expect(String(child?.parentId)).toBe(sentinelId);
     expect(child?.inheritPermission).toBe(true);
     expect(child?.apiFileParentId).toBe(LEGACY_SYSTEM_ROOT_API_FILE_ID);
 
-    const sentinelAclCount = await MongoResourcePermission.countDocuments({
+    const sentinelAclCount = await countResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId
@@ -116,19 +131,21 @@ describe('disableApiDatasetSyncAllInSession transaction boundary', () => {
       });
     });
 
-    const dataset = await MongoDataset.findById(datasetId).lean();
+    const dataset = await connectionMongo.connection
+      .collection('datasets')
+      .findOne({ _id: new Types.ObjectId(datasetId) });
     expect(dataset?.syncAll).toBe(false);
     expect(dataset?.syncScopeVersion).toBe(2);
 
-    const sentinel = await MongoDatasetCollection.findById(sentinelId).lean();
+    const sentinel = await injectRepo(DatasetCollectionRepoToken).findById({ id: sentinelId });
     expect(sentinel).toBeNull();
 
-    const child = await MongoDatasetCollection.findById(childId).lean();
+    const child = await injectRepo(DatasetCollectionRepoToken).findById({ id: childId });
     expect(child?.parentId).toBeNull();
     expect(child?.inheritPermission).toBe(false);
     expect(child?.apiFileParentId).toBeUndefined();
 
-    const sentinelAclCount = await MongoResourcePermission.countDocuments({
+    const sentinelAclCount = await countResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId

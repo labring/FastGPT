@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import {
   SystemPluginToolReadSchema,
   type SystemPluginToolDTO,
@@ -27,19 +28,20 @@ const mocks = vi.hoisted(() => ({
   findByPluginId: vi.fn<SystemPluginToolRepository['findByPluginId']>(),
   findByPluginIds: vi.fn<SystemPluginToolRepository['findByPluginIds']>(),
   listAllSystemTools: vi.fn<SystemPluginToolRepository['listAll']>(),
-  findAppVersions: vi.fn(),
+  listNonAutoSaveNamesByAppId: vi.fn<AppVersionRepository['listNonAutoSaveNamesByAppId']>(),
   findAppById: vi.fn(),
   getAppLatestVersion: vi.fn(),
   getAppVersionById: vi.fn(),
   checkIsLatestVersion: vi.fn()
 }));
 
-const { systemToolOverrides } = vi.hoisted(
+const { systemToolOverrides, appVersionOverrides } = vi.hoisted(
   (): {
     systemToolOverrides: Partial<
       Pick<SystemPluginToolRepository, 'findByPluginId' | 'findByPluginIds' | 'listAll'>
     >;
-  } => ({ systemToolOverrides: {} })
+    appVersionOverrides: Partial<Pick<AppVersionRepository, 'listNonAutoSaveNamesByAppId'>>;
+  } => ({ systemToolOverrides: {}, appVersionOverrides: {} })
 );
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
@@ -56,10 +58,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('../../../../utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
+  const withSystemTool = createDalRepoContainerMock({
     actual,
     tokenName: 'SystemPluginToolRepository',
     overrides: systemToolOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withSystemTool,
+    tokenName: 'AppVersionRepository',
+    overrides: appVersionOverrides
   });
 });
 
@@ -75,12 +82,6 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion,
   getAppVersionById: mocks.getAppVersionById,
   checkIsLatestVersion: mocks.checkIsLatestVersion
-}));
-
-vi.mock('@fastgpt/service/core/app/version/schema', () => ({
-  MongoAppVersion: {
-    find: mocks.findAppVersions
-  }
 }));
 
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
@@ -153,13 +154,16 @@ beforeEach(() => {
   mocks.findByPluginId.mockResolvedValue(null);
   mocks.findByPluginIds.mockResolvedValue([]);
   mocks.listAllSystemTools.mockResolvedValue([]);
+  mocks.listNonAutoSaveNamesByAppId.mockResolvedValue([]);
   systemToolOverrides.findByPluginId = mocks.findByPluginId;
   systemToolOverrides.findByPluginIds = mocks.findByPluginIds;
   systemToolOverrides.listAll = mocks.listAllSystemTools;
+  appVersionOverrides.listNonAutoSaveNamesByAppId = mocks.listNonAutoSaveNamesByAppId;
 });
 
 afterEach(() => {
   resetDalRepoOverrides(systemToolOverrides);
+  resetDalRepoOverrides(appVersionOverrides);
 });
 
 describe('SystemToolRepo.getSystemToolList', () => {
@@ -1593,7 +1597,6 @@ describe('SystemToolRepo.getVersions', () => {
         versionName: 'Workflow v1'
       }
     ];
-    const sortAppVersions = vi.fn().mockResolvedValue(sortedAppVersions);
 
     mocks.findByPluginId.mockResolvedValue(
       createSystemToolDto({
@@ -1603,9 +1606,7 @@ describe('SystemToolRepo.getVersions', () => {
         }
       })
     );
-    mocks.findAppVersions.mockReturnValue({
-      sort: sortAppVersions
-    });
+    mocks.listNonAutoSaveNamesByAppId.mockResolvedValue(sortedAppVersions);
 
     const versions = await SystemToolRepo.getInstance().getVersions({
       pluginId: 'commercial-workflow-tool'
@@ -1621,7 +1622,9 @@ describe('SystemToolRepo.getVersions', () => {
         versionDescription: 'Workflow v1'
       }
     ]);
-    expect(sortAppVersions).toHaveBeenCalledWith({ time: -1, _id: -1 });
+    expect(mocks.listNonAutoSaveNamesByAppId).toHaveBeenCalledWith({
+      appId: '507f1f77bcf86cd799439011'
+    });
   });
 
   it('lists commercial plugin versions from commercial source', async () => {

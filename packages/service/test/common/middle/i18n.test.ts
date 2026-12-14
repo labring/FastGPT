@@ -31,6 +31,9 @@ describe('getLocale', () => {
     for (const locale of ['tr', 'tr-TR', 'tr-tr', 'TR_TR']) {
       expect(getLocale(request({ [FASTGPT_LANGUAGE_HEADER]: locale }))).toBe(LangEnum.tr_TR);
     }
+    for (const locale of ['ar', 'ar-SA', 'ar-sa', 'AR_EG']) {
+      expect(getLocale(request({ [FASTGPT_LANGUAGE_HEADER]: locale }))).toBe(LangEnum.ar);
+    }
   });
 
   it('falls back to English for unsupported or missing languages', () => {

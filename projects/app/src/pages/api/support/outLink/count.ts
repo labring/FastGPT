@@ -1,5 +1,7 @@
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { OutLinkTypeCountDTO } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -24,6 +26,10 @@ const countTypes = [
 
 type OutLinkCountType = (typeof countTypes)[number];
 
+const countTypeSet: ReadonlySet<string> = new Set(countTypes);
+const isOutLinkCountType = (type: OutLinkTypeCountDTO['type']): type is OutLinkCountType =>
+  type !== UNKNOWN_ENUM_VALUE && countTypeSet.has(type);
+
 /** 获取侧栏展示的发布渠道连接数，缺失渠道补零。 */
 async function handler(
   req: ApiRequestProps<undefined, OutLinkCountQueryType>
@@ -39,21 +45,11 @@ async function handler(
     per: ManagePermissionVal
   });
 
-  const groupedCounts = await MongoOutLink.aggregate<{ _id: OutLinkCountType; count: number }>([
-    {
-      $match: {
-        teamId: new Types.ObjectId(teamId),
-        appId: new Types.ObjectId(appId),
-        type: { $in: countTypes }
-      }
-    },
-    {
-      $group: {
-        _id: '$type',
-        count: { $sum: 1 }
-      }
-    }
-  ]);
+  const groupedCounts = await injectRepo(OutLinkRepoToken).countByTeamAppAndTypes({
+    teamId,
+    appId,
+    types: countTypes
+  });
   const counts: Record<OutLinkCountType, number> = {
     [PublishChannelEnum.share]: 0,
     [PublishChannelEnum.feishu]: 0,
@@ -63,8 +59,10 @@ async function handler(
     [PublishChannelEnum.officialAccount]: 0
   };
 
-  groupedCounts.forEach(({ _id, count }) => {
-    counts[_id] = count;
+  groupedCounts.forEach(({ type, count }) => {
+    if (isOutLinkCountType(type)) {
+      counts[type] = count;
+    }
   });
 
   return OutLinkCountResponseSchema.parse(counts);

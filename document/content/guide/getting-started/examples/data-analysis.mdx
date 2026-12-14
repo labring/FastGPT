@@ -43,7 +43,7 @@ B,Social,12,1800,600
    ```
 
 4. 在调试区点击上传文件，选择 `sales.csv`，等待上传完成。输入“请分析附件：按产品汇总销量，按渠道汇总收入、广告费和广告 ROI，并生成汇总 CSV 和收入图表。”。
-5. 展开“已处理”步骤，检查读取文件和执行命令的输入、输出。依赖缺失时检查安装结果或配置[启动脚本](/zh-CN/guide/build/agentv2/vm#虚拟机生命周期)。
+5. 展开“已处理”步骤，检查读取文件和执行命令的输入、输出。依赖缺失时检查安装结果或配置[启动脚本](/guide/build/agentv2/vm#虚拟机生命周期)。
 6. 点击调试区右上角的 **虚拟机** 图标按钮，检查 `channel_summary.csv` 和 `revenue.png`。图片可在文件面板预览和下载；CSV 可通过回答中的文件链接下载。
 
 ![销售分析配置、产品销量与渠道 ROI 结果](/imgs/optimized/current/data-analysis-result.png.webp)
@@ -67,4 +67,4 @@ ROI 使用 `(revenue - ad_cost) / ad_cost`，仅包含广告成本。Search 的�
 
 把同一输入、指标定义和人工预期值保存为回归样本。替换模型、提示词或执行镜像后重复运行，检查文件可读性、计算正确性和产物可用性。
 
-[返回入门路径](/zh-CN/guide/getting-started)
+[返回入门路径](/guide/getting-started)

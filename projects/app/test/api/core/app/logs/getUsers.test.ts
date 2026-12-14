@@ -1,14 +1,19 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import * as getUsers from '@/pages/api/core/app/logs/getUsers';
 import * as listApi from '@/pages/api/core/app/logs/list';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { Call } from '@test/utils/request';
 import type {
   GetLogUsersBody,
@@ -45,9 +50,11 @@ describe('getUsers API', () => {
 
   beforeEach(async () => {
     // Create test user
-    const user = await MongoUser.create({
-      username: 'test-user-logs',
-      password: 'test-password'
+    const user = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-user-logs',
+        password: 'test-password'
+      }
     });
     testUserId = String(user._id);
 
@@ -62,14 +69,16 @@ describe('getUsers API', () => {
     testTeamId = String(team._id);
 
     // Create team member
-    const teamMember = await MongoTeamMember.create({
-      teamId: team._id,
-      userId: user._id,
-      name: 'Test Member Logs',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const teamMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(team._id),
+        userId: String(user._id),
+        name: 'Test Member Logs',
+        nameSortKey: buildTeamMemberNameSortKey('Test Member Logs'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     testTmbId = String(teamMember._id);
 
@@ -162,17 +171,21 @@ describe('getUsers API', () => {
   });
 
   it('returns a protected share visitor as an out-link filter that finds their chat', async () => {
-    const visitor = await MongoUser.create({
-      username: 'protected-share-visitor',
-      password: 'test-password'
+    const visitor = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'protected-share-visitor',
+        password: 'test-password'
+      }
     });
-    const visitorMember = await MongoTeamMember.create({
-      teamId: testTeamId,
-      userId: visitor._id,
-      name: 'Protected Share Visitor',
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: false
+    const visitorMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(visitor._id),
+        name: 'Protected Share Visitor',
+        nameSortKey: buildTeamMemberNameSortKey('Protected Share Visitor'),
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     const visitorTmbId = String(visitorMember._id);
     const now = new Date();
@@ -186,7 +199,7 @@ describe('getUsers API', () => {
       ],
       now
     );
-    await MongoChat.create({
+    await insertChatDoc({
       chatId: 'protected-share-chat',
       appId: testAppId,
       teamId: testTeamId,
@@ -230,9 +243,11 @@ describe('getUsers API', () => {
   });
 
   it('does not resolve an out-link UID to a member from another team', async () => {
-    const foreignUser = await MongoUser.create({
-      username: 'foreign-user-logs',
-      password: 'test-password'
+    const foreignUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'foreign-user-logs',
+        password: 'test-password'
+      }
     });
     const foreignTeam = await MongoTeam.create({
       name: 'Foreign Team Logs',
@@ -241,14 +256,16 @@ describe('getUsers API', () => {
       createTime: new Date(),
       balance: 0
     });
-    const foreignMember = await MongoTeamMember.create({
-      teamId: foreignTeam._id,
-      userId: foreignUser._id,
-      name: 'Foreign Member',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: true
+    const foreignMember = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: String(foreignTeam._id),
+        userId: String(foreignUser._id),
+        name: 'Foreign Member',
+        nameSortKey: buildTeamMemberNameSortKey('Foreign Member'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
     const now = new Date();
     const foreignTmbId = String(foreignMember._id);
@@ -279,18 +296,22 @@ describe('getUsers API', () => {
     const now = new Date();
 
     // Create another team member
-    const user2 = await MongoUser.create({
-      username: 'john-doe',
-      password: 'test-password'
+    const user2 = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'john-doe',
+        password: 'test-password'
+      }
     });
-    const teamMember2 = await MongoTeamMember.create({
-      teamId: testTeamId,
-      userId: user2._id,
-      name: 'John Doe',
-      role: TeamMemberRoleEnum.owner,
-      status: 'active',
-      createTime: new Date(),
-      defaultTeam: false
+    const teamMember2 = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(user2._id),
+        name: 'John Doe',
+        nameSortKey: buildTeamMemberNameSortKey('John Doe'),
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
     });
 
     // Create chats

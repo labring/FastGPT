@@ -1,9 +1,13 @@
 /* v8 ignore file */
 import { ModelScopeEnum, ModelTypeEnum, REASONING_EFFORT_LEVELS } from '../constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
-export const ReasoningEffortLevelSchema = z.enum(REASONING_EFFORT_LEVELS).meta({
+export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
+  reason:
+    '思考等级用于模型创建/更新/JSON 导入写校验与回填校验，读边界已在 transform.ts 预先过滤未知等级'
+}).meta({
   description: '模型支持的思考等级，取值对齐 AI Proxy 思考等级配置',
   example: 'medium'
 });
@@ -33,9 +37,13 @@ export type ModelPriceTierType = z.infer<typeof ModelPriceTierSchema>;
 
 /** STT 与 TTS 支持独立计价口径；其他类型仍由模型类型确定分母。 */
 export const ModelPricingSchema = z.object({
-  type: z.enum(['duration', 'characters', 'tokens']).optional().meta({
-    description: 'STT/TTS 计价类型'
-  }),
+  type: strictEnum(['duration', 'characters', 'tokens'], {
+    reason: '计价口径决定扣费分母并直接用于 DAL 写入契约，拒绝非法计价类型落库'
+  })
+    .optional()
+    .meta({
+      description: 'STT/TTS 计价类型'
+    }),
   inputPrice: ModelPriceTierSchema.shape.inputPrice.optional(),
   outputPrice: ModelPriceTierSchema.shape.outputPrice.optional(),
   tiers: z
@@ -160,11 +168,16 @@ export type TTSModelConfigType = z.infer<typeof TTSModelConfigSchema>;
 export const STTModelConfigSchema = z.object({});
 export type STTModelConfigType = z.infer<typeof STTModelConfigSchema>;
 
+/** 模型作用域写契约：缺省时由文档 Schema 默认为 `system`，显式传入非法值必须拒绝。 */
+export const ModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
+  reason: '模型作用域决定 system/team 权限分桶与创建/更新写校验，拒绝非法值静默降级为 system'
+});
+
 const AIModelDocumentBaseSchema = PriceTypeSchema.extend({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
   name: z.string().trim().min(1),
-  scope: z.nativeEnum(ModelScopeEnum).default(ModelScopeEnum.system),
+  scope: ModelScopeWriteSchema.default(ModelScopeEnum.system),
   sortOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().meta({
     description: '同一作用域内的模型展示 rank，数值越小越靠前'
   }),

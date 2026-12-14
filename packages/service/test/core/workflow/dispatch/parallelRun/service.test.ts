@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   clampParallelConcurrency,
   clampParallelRetryTimes,
@@ -315,15 +316,49 @@ describe('parallelRun/service', () => {
       }
     });
 
-    it('有 workflowInteractiveResponse → success=false（静默忽略）', () => {
-      const response = makeDispatchFlowResponse({
-        workflowInteractiveResponse: { type: 'formInput', params: {} } as any
-      });
+    it.each([
+      {
+        name: 'paymentPause → aiPointsNotEnough',
+        prompt: { type: 'paymentPause' as const, params: { description: 'Insufficient balance' } },
+        priority: 0 as const,
+        expectedError: TeamErrEnum.aiPointsNotEnough
+      },
+      {
+        name: 'userSelect → parallel_task_interactive_not_supported',
+        prompt: {
+          type: 'userSelect' as const,
+          params: { description: 'Choose', userSelectOptions: [] }
+        },
+        priority: 1 as const,
+        expectedError: 'workflow:parallel_task_interactive_not_supported'
+      }
+    ])(
+      '有 workflowSuspendResult ($name) → success=false',
+      ({ prompt, priority, expectedError }) => {
+        const response = makeDispatchFlowResponse({
+          workflowSuspendResult: {
+            scopes: {},
+            pendingInterrupts: [
+              {
+                interruptId: 'int_1',
+                scopePath: 'root',
+                rootEntryNodeId: 'n1',
+                priority,
+                continuationMode: 'submit',
+                prompt
+              }
+            ]
+          } as any
+        });
 
-      const result = parseTaskResponse({ index: 1, response });
-      expect(result.success).toBe(false);
-      expect(result.index).toBe(1);
-    });
+        const result = parseTaskResponse({ index: 1, response });
+        expect(result.success).toBe(false);
+        expect(result.index).toBe(1);
+        if (!result.success) {
+          expect(result.error).toBe(expectedError);
+        }
+      }
+    );
 
     it('无 nestedEnd 响应 → success=false（子工作流未到达终点）', () => {
       const response = makeDispatchFlowResponse({

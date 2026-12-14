@@ -11,7 +11,11 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type { ChatItemMiniType, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatItemMiniType,
+  HistoricalChatItemType,
+  UserChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
 import { getFileMaxSize } from '@fastgpt/service/common/file/utils';
@@ -1164,6 +1168,65 @@ describe('prepareWorkflowFileContext', () => {
     expect((histories[0].value[0] as UserChatItemValueItemType).file?.url).toBe(
       '/uploading/report.pdf'
     );
+  });
+
+  it('narrows HistoricalChatItemType with unsigned Human file and sparse legacy AI tool into ChatItemMiniType', async () => {
+    const historicalItems: HistoricalChatItemType[] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            file: {
+              type: ChatFileTypeEnum.file,
+              key: privateKey,
+              name: 'spec.pdf'
+            }
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            tool: {
+              id: 'legacy-tool-1',
+              hideDetails: true
+            }
+          }
+        ],
+        userGoodFeedback: null,
+        userBadFeedback: null
+      }
+    ];
+
+    const prepared = await prepareWorkflowFileContext({
+      query: [],
+      histories: historicalItems,
+      scope,
+      maxFileAmount: 2,
+      getPreviewUrl: vi.fn().mockResolvedValue('https://files.example.com/signed-historical')
+    });
+
+    const narrowedHuman = prepared.histories[0];
+    expect(narrowedHuman.obj).toBe(ChatRoleEnum.Human);
+    if (narrowedHuman.obj === ChatRoleEnum.Human) {
+      expect(narrowedHuman.value[0]?.file).toMatchObject({
+        key: privateKey,
+        name: 'spec.pdf',
+        url: 'https://files.example.com/signed-historical'
+      });
+    }
+
+    const narrowedAi = prepared.histories[1];
+    expect(narrowedAi.obj).toBe(ChatRoleEnum.AI);
+    if (narrowedAi.obj === ChatRoleEnum.AI) {
+      expect(narrowedAi.userGoodFeedback).toBeUndefined();
+      expect(narrowedAi.userBadFeedback).toBeUndefined();
+      expect(narrowedAi.value[0]?.tool).toMatchObject({
+        id: 'legacy-tool-1',
+        hideDetails: true
+      });
+    }
   });
 });
 

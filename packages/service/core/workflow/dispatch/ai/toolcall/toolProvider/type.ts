@@ -1,5 +1,5 @@
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type {
   AgentLoopReadFileExecutor,
   AgentLoopDatasetSearchExecutor
@@ -10,7 +10,7 @@ import type { ToolInfo } from '../hooks/useToolCatalog';
 
 export type ToolCallToolProvider = AgentLoopCoreToolProvider<
   ToolNodeItemType,
-  WorkflowInteractiveResponseType
+  PendingInterruptEntry[]
 > & {
   finalMessages: ChatCompletionMessageParam[];
   getToolInfo: (name: string) => ToolInfo | undefined;

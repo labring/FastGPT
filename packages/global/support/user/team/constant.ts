@@ -46,7 +46,3 @@ export const effectiveTeamMemberStatuses = [
   TeamMemberStatusEnum.active,
   TeamMemberStatusEnum.forbidden
 ] as const;
-
-export const notLeaveStatus = {
-  $eq: TeamMemberStatusEnum.active
-};

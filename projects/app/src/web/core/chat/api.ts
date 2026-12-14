@@ -1,4 +1,5 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
+import { assertResponseObject } from '@/web/common/api/readBoundary';
 import type {
   InitOutLinkChatQueryType,
   InitOutLinkChatResponseType
@@ -18,7 +19,10 @@ import type {
   StopV2ChatResponse
 } from '@fastgpt/global/openapi/core/chat/controler/api';
 import type { GetRecentlyUsedAppsResponseType } from '@fastgpt/global/openapi/core/chat/api';
-import { toChatAuthQueryInput } from '@/web/core/chat/utils';
+import {
+  normalizeOptionalChatGenerateStatusField,
+  toChatAuthQueryInput
+} from '@/web/core/chat/utils';
 
 export const getRecentlyUsedApps = () =>
   GET<GetRecentlyUsedAppsResponseType>({
@@ -27,15 +31,27 @@ export const getRecentlyUsedApps = () =>
   });
 
 /**
- * 获取初始化聊天内容
+ * 获取初始化聊天内容，并在读边界归一化跨版本数字生成态。
  */
-export const getInitChatInfo = (data: InitChatQueryType) =>
-  GET<InitChatResponseType>({ url: `/core/chat/init`, params: data });
-export const getInitOutLinkChatInfo = (data: InitOutLinkChatQueryType) =>
-  GET<InitOutLinkChatResponseType>({
-    url: `/core/chat/outLink/init`,
-    params: toChatAuthQueryInput(data)
-  });
+export const getInitChatInfo = async (data: InitChatQueryType): Promise<InitChatResponseType> =>
+  normalizeOptionalChatGenerateStatusField(
+    assertResponseObject(
+      await GET<InitChatResponseType>({ url: `/core/chat/init`, params: data }),
+      'init chat'
+    )
+  );
+export const getInitOutLinkChatInfo = async (
+  data: InitOutLinkChatQueryType
+): Promise<InitOutLinkChatResponseType> =>
+  normalizeOptionalChatGenerateStatusField(
+    assertResponseObject(
+      await GET<InitOutLinkChatResponseType>({
+        url: `/core/chat/outLink/init`,
+        params: toChatAuthQueryInput(data)
+      }),
+      'init outLink chat'
+    )
+  );
 
 /** 上报外链品牌事件；成功表示接口已完成处理，不依赖第三方统计脚本。 */
 export const postOutLinkBrandTrack = (data: PushOutLinkBrandTrackBodyType) =>
@@ -64,5 +80,10 @@ export const deleteFavouriteApp = (data: { id: string }) =>
   DELETE<null>({ url: '/proApi/core/chat/setting/favourite/delete', data });
 
 /* Chat controller */
-export const postStopV2Chat = (data: StopV2ChatParams) =>
-  POST<StopV2ChatResponse>({ url: '/v2/chat/stop', data });
+export const postStopV2Chat = async (data: StopV2ChatParams): Promise<StopV2ChatResponse> =>
+  normalizeOptionalChatGenerateStatusField(
+    assertResponseObject(
+      await POST<StopV2ChatResponse>({ url: '/v2/chat/stop', data }),
+      'stop chat'
+    )
+  );

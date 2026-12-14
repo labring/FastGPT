@@ -17,13 +17,21 @@ import { updateModelStatusProbeConfig } from '@fastgpt/service/core/ai/modelStat
 async function handler(
   req: ApiRequestProps<UpdateModelStatusProbeConfigBody>
 ): Promise<ModelStatusProbeConfigResponse> {
-  await authSystemAdmin({ req });
+  const actor = await authSystemAdmin({ req });
   const body = parseApiInput({
     req,
     bodySchema: UpdateModelStatusProbeConfigBodySchema
   }).body;
 
-  return ModelStatusProbeConfigResponseSchema.parse(await updateModelStatusProbeConfig(body));
+  return ModelStatusProbeConfigResponseSchema.parse(
+    await updateModelStatusProbeConfig(body, {
+      audit: {
+        userId: actor.userId,
+        teamId: actor.teamId,
+        tmbId: actor.tmbId
+      }
+    })
+  );
 }
 
 export default NextAPI(handler);

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { AgentNodeResponseDisplay } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/interface';
+import {
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const { getFileContentByUrlMock } = vi.hoisted(() => ({
   getFileContentByUrlMock: vi.fn()
@@ -186,4 +191,122 @@ describe('dispatchWorkflowReadFiles', () => {
     expect(JSON.parse(result.response)).toHaveLength(7);
     expect(result.nodeResponse.readFiles.at(-1)?.url).toBe('https://files.example.com/7.pdf');
   });
+
+  it('returns corrective observation without invoking parser when a directly attached media file is passed', async () => {
+    const audioUrl = 'https://files.example.com/v2-abc.mp3';
+    const fileContext = await createTestWorkflowFileContext();
+    fileContext.registerExternalFile({
+      name: 'scene-010.mp3',
+      type: ChatFileTypeEnum.audio,
+      url: audioUrl
+    });
+
+    const result = await runWithTestWorkflowContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () =>
+        dispatchWorkflowReadFiles({
+          files: [{ url: audioUrl }],
+          teamId: 'team_1',
+          tmbId: 'tmb_1',
+          maxFileAmount: 20,
+          attachedMediaUrls: new Map([[audioUrl, ChatFileTypeEnum.audio]])
+        })
+    );
+
+    expect(getFileContentByUrlMock).not.toHaveBeenCalled();
+    expect(JSON.parse(result.response)).toEqual([
+      {
+        name: 'scene-010.mp3',
+        content: '',
+        error:
+          'This audio file is already attached directly in the conversation message. Understand it directly and answer the user without calling read_files.'
+      }
+    ]);
+  });
+
+  it('returns corrective observation for unregistered media delivered directly in the outbound message', async () => {
+    const imageUrl = 'https://files.example.com/extracted-photo.png';
+    const result = await dispatchWorkflowReadFiles({
+      files: [{ url: imageUrl }],
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      maxFileAmount: 20,
+      attachedMediaUrls: new Map([[imageUrl, ChatFileTypeEnum.image]])
+    });
+
+    expect(getFileContentByUrlMock).not.toHaveBeenCalled();
+    expect(JSON.parse(result.response)).toEqual([
+      {
+        name: imageUrl,
+        content: '',
+        error:
+          'This image file is already attached directly in the conversation message. Understand it directly and answer the user without calling read_files.'
+      }
+    ]);
+  });
+
+  it('does not claim a fileContext-registered media file is attached when it is absent from outbound attachedMediaUrls', async () => {
+    const strippedHistoryAudioUrl = 'https://files.example.com/history-voice.mp3';
+    const fileContext = await createTestWorkflowFileContext();
+    fileContext.registerExternalFile({
+      name: 'history-voice.mp3',
+      type: ChatFileTypeEnum.audio,
+      url: strippedHistoryAudioUrl
+    });
+
+    const result = await runWithTestWorkflowContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () =>
+        dispatchWorkflowReadFiles({
+          files: [{ url: strippedHistoryAudioUrl }],
+          teamId: 'team_1',
+          tmbId: 'tmb_1',
+          maxFileAmount: 20,
+          attachedMediaUrls: new Map()
+        })
+    );
+
+    expect(getFileContentByUrlMock).not.toHaveBeenCalled();
+    expect(JSON.parse(result.response)).toEqual([
+      {
+        name: 'history-voice.mp3',
+        content: '',
+        error:
+          'read_files only reads text document files (such as PDF, DOCX, TXT, CSV) and does not parse audio files.'
+      }
+    ]);
+  });
+
+  it.each([
+    'https://files.example.com/scan.png?filename=report.pdf',
+    'https://files.example.com/scan.png'
+  ])(
+    'preserves document parsing path for unregistered external URL %s even with media pathname suffix',
+    async (docUrl) => {
+      getFileContentByUrlMock.mockResolvedValue({
+        name: 'report.pdf',
+        content: 'parsed pdf text'
+      });
+
+      const result = await dispatchWorkflowReadFiles({
+        files: [{ url: docUrl }],
+        teamId: 'team_1',
+        tmbId: 'tmb_1',
+        maxFileAmount: 20,
+        attachedMediaUrls: new Map()
+      });
+
+      expect(getFileContentByUrlMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: docUrl
+        })
+      );
+      expect(JSON.parse(result.response)).toEqual([
+        {
+          name: 'report.pdf',
+          content: 'parsed pdf text'
+        }
+      ]);
+    }
+  );
 });

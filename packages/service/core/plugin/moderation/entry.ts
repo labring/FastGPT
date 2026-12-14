@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import type {
   ModerationRuntimeContext,
-  SystemModerationPolicyType
+  SystemModerationPolicyReadType
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { workflowSystemVariables } from '@fastgpt/global/core/workflow/node/constant';
 import { checkContentByPolicy, isModerationHookEnabled } from './checker';
@@ -79,7 +79,7 @@ export type CheckEntryModerationParams = {
   /** 本次注入的全局变量与表单输入 */
   variables?: Record<string, any>;
   /** 全局审核策略（可选） */
-  policy?: SystemModerationPolicyType;
+  policy?: SystemModerationPolicyReadType;
   /** 业务上下文 */
   context?: ModerationRuntimeContext;
   /** 主动停止信号；触发后立即终止入口审核并抛弃在审内容 */

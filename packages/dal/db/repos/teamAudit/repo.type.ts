@@ -1,15 +1,20 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import {
+import type {
   AdminAuditEventEnum,
-  TeamAuditEventList,
-  type TeamAuditEvent
+  TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
 import {
+  AdminAuditEventReadSchema,
+  AdminAuditEventWriteSchema,
   AuditResourcesSchema,
   normalizeStoredAuditResources,
-  type AuditResourceType
+  TeamAuditEventWriteSchema,
+  TeamAuditScopeReadSchema,
+  TeamAuditScopeWriteSchema,
+  type AuditResourceType,
+  type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -27,13 +32,7 @@ export const DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT = 500;
 /** 过期审计日志归档 Keyset 分页单页条数上限。 */
 export const MAX_TEAM_AUDIT_ARCHIVE_LIMIT = 1000;
 
-export const TeamAuditScopeValues = ['member', 'system'] as const;
-export type TeamAuditScope = (typeof TeamAuditScopeValues)[number];
-
-const TeamAuditScopeSchema = z.enum(TeamAuditScopeValues);
-const TeamAuditEventSchema = z.enum(TeamAuditEventList);
-const AdminAuditEventSchema = z.enum(AdminAuditEventEnum);
-const AllAuditEventSchema = z.union([TeamAuditEventSchema, AdminAuditEventSchema]);
+const AllAuditEventWriteSchema = z.union([TeamAuditEventWriteSchema, AdminAuditEventWriteSchema]);
 
 const StoredAuditResourcesReadSchema = z
   .array(z.record(z.string(), z.unknown()))
@@ -44,13 +43,15 @@ const TeamAuditReadBaseFields = {
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  scope: optionalNullToUndefined(TeamAuditScopeSchema),
   timestamp: PersistedDateSchema,
   event: z.string().min(1),
   metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
 };
 
-const omitUndefinedOptionalFields = <TResources extends object | null>({
+const omitUndefinedOptionalFields = <
+  TScope extends TeamAuditScopeRead,
+  TResources extends object | null
+>({
   tmbId,
   scope,
   resources,
@@ -59,7 +60,7 @@ const omitUndefinedOptionalFields = <TResources extends object | null>({
   _id: string;
   teamId: string;
   tmbId?: string;
-  scope?: TeamAuditScope;
+  scope?: TScope;
   timestamp: Date;
   event: string;
   resources?: TResources;
@@ -71,39 +72,46 @@ const omitUndefinedOptionalFields = <TResources extends object | null>({
   ...(resources !== undefined ? { resources } : {})
 });
 
-/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId 与历史未知事件原文）。 */
+/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId、跨版本未知 scope 与历史未知事件原文）。 */
 export const TeamAuditReadSchema = z
   .object({
     ...TeamAuditReadBaseFields,
+    scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
     resources: StoredAuditResourcesReadSchema
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditDTO = z.infer<typeof TeamAuditReadSchema>;
 
-/** 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，显式 null 原样保留，仅省略缺省字段）。 */
+/**
+ * 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，显式 null 原样保留，仅省略缺省字段）。
+ * 作用域维持严格枚举校验：在 pro 归档 JSONL 尚未透传 `scope` 前，未识别的跨版本作用域由 Warn & Skip 跳过并留在 MongoDB，防止归档后误删唯一副本。
+ */
 export const TeamAuditArchiveReadSchema = z
   .object({
     ...TeamAuditReadBaseFields,
+    scope: optionalNullToUndefined(TeamAuditScopeWriteSchema),
     // 冷归档须与旧投影行为一致：显式 `resources: null` 原样保留，仅省略缺省字段。
     resources: z.array(z.record(z.string(), z.unknown())).nullish()
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;
 
-/** 系统管理员操作日志读契约（强约束存在操作人成员 ID 与管理员事件枚举，投影不含 resources）。 */
+/** 系统管理员操作日志读契约（强约束存在操作人成员 ID；未识别历史/跨版本管理员事件与作用域回退为 `'unknown'`，兼容可选资源快照）。 */
 export const AdminAuditLogReadSchema = z
   .object({
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     tmbId: EntityIdSchema,
-    scope: optionalNullToUndefined(TeamAuditScopeSchema),
+    scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
     timestamp: PersistedDateSchema,
-    event: AdminAuditEventSchema,
+    event: AdminAuditEventReadSchema,
+    resources: StoredAuditResourcesReadSchema,
     metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
   })
-  .transform(({ scope, ...rest }) => ({
+  .transform(({ scope, resources, ...rest }) => ({
     ...rest,
-    ...(scope !== undefined ? { scope } : {})
+    ...(scope !== undefined ? { scope } : {}),
+    ...(resources !== undefined ? { resources } : {})
   }));
 export type AdminAuditLogDTO = z.infer<typeof AdminAuditLogReadSchema>;
 
@@ -111,7 +119,7 @@ const CreateTeamAuditBaseFields = {
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   timestamp: PersistedDateSchema.optional(),
-  event: AllAuditEventSchema,
+  event: AllAuditEventWriteSchema,
   resources: AuditResourcesSchema.optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 };
@@ -147,6 +155,14 @@ export type TeamAuditFilterParams = {
   events?: readonly TeamAuditEvent[];
 };
 
+/** 管理员审计列表与导出共用的筛选参数。 */
+export type AdminAuditFilterParams = {
+  dateStart?: Date;
+  dateEnd?: Date;
+  tmbIds?: readonly string[];
+  events?: readonly AdminAuditEventEnum[];
+};
+
 export type TeamAuditRepository = {
   create: (params: { data: CreateTeamAuditWriteInput } & DbWriteOptions) => Promise<TeamAuditDTO>;
   insertMany: (
@@ -154,13 +170,22 @@ export type TeamAuditRepository = {
   ) => Promise<void>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
   findAdminPage: (
-    params: {
-      tmbIds?: readonly string[];
-      events?: readonly AdminAuditEventEnum[];
+    params: AdminAuditFilterParams & {
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: AdminAuditLogDTO[] }>;
+  countAdminLogs: (params: AdminAuditFilterParams & DbReadOptions) => Promise<number>;
+  findAdminLogIds: (
+    params: AdminAuditFilterParams & {
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+  findAdminLogsByIds: (
+    params: {
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<AdminAuditLogDTO[]>;
   findTeamPage: (
     params: TeamAuditFilterParams & {
       offset?: number;

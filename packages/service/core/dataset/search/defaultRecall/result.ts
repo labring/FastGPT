@@ -2,6 +2,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 import { datasetSearchResultConcat } from '@fastgpt/global/core/dataset/search/utils';
+import type { DatasetDataRecallItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import type {
   DatasetCollectionSchemaType,
   DatasetDataSchemaType,
@@ -21,8 +22,11 @@ export const buildSearchResultItem = ({
   score,
   includeIndexes = false
 }: {
-  data: DatasetDataSchemaType;
-  collection: DatasetCollectionSchemaType;
+  data: DatasetDataRecallItemDTO | DatasetDataSchemaType;
+  collection: Pick<
+    DatasetCollectionSchemaType,
+    'name' | 'fileId' | 'rawLink' | 'apiFileId' | 'externalFileId' | 'externalFileUrl'
+  >;
   score: SearchDataResponseItemType['score'];
   includeIndexes?: boolean;
 }): SearchDataResponseItemType => {

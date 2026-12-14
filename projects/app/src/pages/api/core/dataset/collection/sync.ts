@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { NextAPI } from '@/service/middleware/entry';
@@ -6,7 +8,6 @@ import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
 import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -52,19 +53,16 @@ async function handler(req: ApiRequestProps): Promise<SyncCollectionResponseType
   // 不能用入参里的旧 id。链接类没有外部权限来源，不入队。
   // 入队是旁路：失败只告警（函数内部吞掉），不影响内容同步结果。
   if (collection.apiFileId && isPermissionSyncDataset(collection.dataset.apiDatasetServer)) {
-    const synced = await MongoDatasetCollection.findOne(
-      {
-        teamId: collection.teamId,
-        datasetId: collection.datasetId,
-        apiFileId: collection.apiFileId
-      },
-      '_id'
-    ).lean();
+    const syncedId = await injectRepo(DatasetCollectionRepoToken).findIdByApiFileId({
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      apiFileId: collection.apiFileId
+    });
 
-    if (synced) {
+    if (syncedId) {
       await enqueueDatasetPermissionSync({
         datasetId: String(collection.datasetId),
-        collectionIds: [String(synced._id)]
+        collectionIds: [syncedId]
       });
     }
   }

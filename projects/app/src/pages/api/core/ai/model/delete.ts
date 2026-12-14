@@ -15,14 +15,15 @@ async function handler(req: ApiRequestProps<DeleteModelsBody>): Promise<void> {
   }).body;
 
   const {
-    actor: { tmbId, teamId }
+    actor: { userId, tmbId, teamId }
   } = await authModelConfig({ req, modelIds, channelType });
 
   await deleteModels({
     modelIds,
     channelType,
     teamId,
-    tmbId
+    tmbId,
+    audit: { userId, teamId, tmbId }
   });
 }
 

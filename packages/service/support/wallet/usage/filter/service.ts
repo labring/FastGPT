@@ -1,19 +1,19 @@
-import {
-  UsageFilterContextSchema,
-  type UsageSubjectFilter,
-  type UsageFilterOption
+import type {
+  UsageSubjectFilter,
+  UsageFilterOption
 } from '@fastgpt/global/support/wallet/usage/filter';
-import type { TeamMemberSchema } from '@fastgpt/global/support/user/team/type';
+import { UsageFilterContextSchema } from '@fastgpt/global/support/wallet/usage/filter';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { MongoOrgModel } from '../../../permission/org/orgSchema';
-import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
-import { MongoMemberGroupModel } from '../../../permission/memberGroup/memberGroupSchema';
-import { MongoGroupMemberModel } from '../../../permission/memberGroup/groupMemberSchema';
-import { MongoTeamMember } from '../../../user/team/teamMemberSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { LEGACY_TEAM_MEMBER_WAITING_STATUS } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { MongoTeam } from '../../../user/team/teamSchema';
-import { Types } from '../../../../common/mongo';
 import { getTeamMemberMap } from '../../../user/team/utils';
 import { formatSourceMember } from '../../../user/utils';
 import {
@@ -104,13 +104,12 @@ export const resolveUsageScope = async ({
     if (subjectFilter.ids.length === 0) {
       return { scope: { kind: 'all' }, context, departments: [] };
     }
-    const groups = await MongoMemberGroupModel.find({
-      teamId,
-      _id: { $in: subjectFilter.ids }
-    })
-      .read('primary')
-      .lean();
-    const map = new Map(groups.map((group) => [String(group._id), group]));
+    const groups = await injectRepo(MemberGroupRepoToken).listDisplaysByIds({
+      teamId: String(teamId),
+      groupIds: subjectFilter.ids,
+      useReadReplica: false
+    });
+    const map = new Map(groups.map((group) => [group._id, group]));
     const ids = subjectFilter.ids.filter((id) => map.has(id));
     if (ids.length !== subjectFilter.ids.length) {
       context.notices.push('GROUP_INVALID');
@@ -135,21 +134,20 @@ export const resolveUsageScope = async ({
           ? { kind: 'members', ids: allIds as [string, ...string[]] }
           : { kind: 'none' };
       }
-      const relations = await MongoGroupMemberModel.find({ groupId: { $in: ids } })
-        .select('tmbId')
-        .read('primary')
-        .lean();
-      return memberScope([...new Set(relations.map((item) => String(item.tmbId)))]);
+      const relations = await injectRepo(GroupMemberRepoToken).listByGroupIds({
+        groupIds: ids,
+        useReadReplica: false
+      });
+      return memberScope([...new Set(relations.map((item) => item.tmbId))]);
     })();
     return { scope, context, departments: [] };
   }
 
   // 1. 读取当前团队全部部门，并校验浏览目录与已选部门有效性。
-  const rawDepartments = await MongoOrgModel.find({ teamId })
-    .select('_id path pathId name avatar')
-    .read('primary')
-    .lean();
-  const departments = rawDepartments.map((item) => ({ ...item, _id: String(item._id) }));
+  const departments = await injectRepo(OrgRepoToken).listTreeDisplaysByTeam({
+    teamId: String(teamId),
+    useReadReplica: false
+  });
   const departmentMap = new Map(departments.map((item) => [item._id, item]));
   const directoryId = departmentDirectoryId?.toLowerCase();
   const pathReset =
@@ -188,12 +186,13 @@ export const resolveUsageScope = async ({
 
   // 3. 将所选部门展开为包含下属子部门的完整集合，再按团队交集解析成员范围。
   const subtreeIds = getUsageDepartmentSubtreeIds({ departments, ids });
-  const relations = await MongoOrgMemberModel.find({ teamId, orgId: { $in: [...subtreeIds] } })
-    .select('tmbId')
-    .read('primary')
-    .lean();
+  const relationTmbIds = await injectRepo(OrgMemberRepoToken).listTmbIdsByTeamAndOrgIds({
+    teamId: String(teamId),
+    orgIds: [...subtreeIds],
+    useReadReplica: false
+  });
   return {
-    scope: await memberScope([...new Set(relations.map((item) => String(item.tmbId)))]),
+    scope: await memberScope([...new Set(relationTmbIds)]),
     context,
     departments,
     directoryId: nextDirectoryId
@@ -230,66 +229,49 @@ export const getUsageFilterOptions = async ({
   const regex = new RegExp(replaceRegChars(effectiveSearchKey), 'i');
 
   if (context.subjectFilter.type === 'member') {
-    const where = {
-      teamId: new Types.ObjectId(teamId),
-      ...(effectiveSearchKey ? { name: regex } : {})
-    };
-    const [members, total] = await Promise.all([
-      MongoTeamMember.aggregate<TeamMemberSchema>([
-        { $match: where },
-        {
-          $addFields: {
-            statusOrder: {
-              $switch: {
-                branches: [
-                  { case: { $eq: ['$status', 'active'] }, then: 1 },
-                  { case: { $eq: ['$status', 'pendingLeave'] }, then: 2 },
-                  { case: { $eq: ['$status', 'leave'] }, then: 3 },
-                  { case: { $eq: ['$status', 'forbidden'] }, then: 4 }
-                ],
-                default: 5
-              }
-            }
-          }
-        },
-        { $sort: { statusOrder: 1, _id: 1 } },
-        { $skip: effectiveOffset },
-        { $limit: pageSize }
-      ]).read('primary'),
-      MongoTeamMember.countDocuments(where).read('primary')
-    ]);
+    const { list: members, total } = await injectRepo(
+      TeamMemberRepoToken
+    ).findUsageFilterPageByTeam({
+      teamId: String(teamId),
+      searchKey: effectiveSearchKey,
+      offset: effectiveOffset,
+      pageSize,
+      useReadReplica: false
+    });
     return {
       ...empty,
       total,
       hasMore: effectiveOffset + members.length < total,
-      options: members.map((item) => ({ id: String(item._id), ...formatSourceMember(item) }))
+      options: members.map((item) => ({
+        id: item._id,
+        ...formatSourceMember({
+          name: item.name,
+          avatar: item.avatar,
+          status: item.status === LEGACY_TEAM_MEMBER_WAITING_STATUS ? undefined : item.status
+        })
+      }))
     };
   }
 
   if (context.subjectFilter.type === 'group') {
-    const where = {
-      teamId,
+    const { list: groups, total } = await injectRepo(MemberGroupRepoToken).findDisplayPageByTeam({
+      teamId: String(teamId),
       ...(effectiveSearchKey
         ? {
-            name: regex.test(defaultGroupName) ? { $in: [regex, DefaultGroupName] } : regex
+            searchKey: effectiveSearchKey,
+            ...(regex.test(defaultGroupName) ? { includeExactNames: [DefaultGroupName] } : {})
           }
-        : {})
-    };
-    const [groups, total] = await Promise.all([
-      MongoMemberGroupModel.find(where)
-        .sort({ _id: 1 })
-        .skip(effectiveOffset)
-        .limit(pageSize)
-        .read('primary')
-        .lean(),
-      MongoMemberGroupModel.countDocuments(where).read('primary')
-    ]);
+        : {}),
+      offset: effectiveOffset,
+      limit: pageSize,
+      useReadReplica: false
+    });
     return {
       ...empty,
       total,
       hasMore: effectiveOffset + groups.length < total,
       options: groups.map((item) => ({
-        id: String(item._id),
+        id: item._id,
         ...formatSourceMember(item),
         isDefault: item.name === DefaultGroupName
       }))

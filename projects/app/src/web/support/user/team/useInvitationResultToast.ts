@@ -1,14 +1,18 @@
 import { useEffect } from 'react';
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useUserStore } from '@/web/support/user/useUserStore';
 
 const INVITATION_RESULT_TOAST_KEY = 'fastgpt:invitation-result-toast';
+const InvitationResultToastStatusSchema = strictEnum(['info', 'success'], {
+  reason: '邀请结果写入仅允许已知提示状态，读取非法值直接丢弃'
+});
 const InvitationResultToastSchema = z.object({
   userId: z.string().min(1),
   teamId: z.string().min(1),
-  status: z.enum(['info', 'success'])
+  status: InvitationResultToastStatusSchema
 });
 
 /** 暂存邀请处理结果，供目标团队页面初始化后展示；存储不可用时不阻断团队切换。 */

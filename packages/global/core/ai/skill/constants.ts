@@ -15,10 +15,6 @@ export enum AgentSkillCategoryEnum {
   other = 'other'
 }
 
-export const agentSkillsCollectionName = 'agent_skills';
-
-export const agentSkillsVersionCollectionName = 'agent_skills_versions';
-
 export enum AgentSkillCreationStatusEnum {
   creating = 'creating',
   ready = 'ready',

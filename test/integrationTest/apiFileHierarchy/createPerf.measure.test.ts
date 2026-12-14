@@ -6,7 +6,7 @@
  * - provider（getApiDatasetRequest）：真实延迟不可控，遍历段只计 listFiles 调用次数
  * - 知识库模型解析（dataset/model）：纯内存查表，非 I/O
  * - checkDatasetIndexLimit：套餐初始化依赖全局配置无法在测试环境走通；
- *   它内部那次 MongoTeamSub.find 由 measurePrimitives 单独微测量后补齐
+ *   它内部那次团队订阅查询由 measurePrimitives 单独微测量后补齐
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -81,14 +81,14 @@ vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => ({
   ...(await importOriginal<object>())
 }));
 
-import { Types } from '@fastgpt/service/common/mongo';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { createRemoteTree, generateRemoteTree } from '@test/fixtures/apiDataset/tree';
 
@@ -97,10 +97,6 @@ import { createRemoteTree, generateRemoteTree } from '@test/fixtures/apiDataset/
  * file 与 folder 路径都用 insertMany，并分别统计实际批次数。
  */
 const opCounts = { collectionCreate: 0, collectionInsertMany: 0, usageInsertMany: 0 };
-
-const originalCollectionCreate = MongoDatasetCollection.create.bind(MongoDatasetCollection);
-const originalCollectionInsertMany = MongoDatasetCollection.insertMany.bind(MongoDatasetCollection);
-const originalUsageInsertMany = MongoUsage.insertMany.bind(MongoUsage);
 
 /** 4 层结构：根目录 -> L1 -> L2 -> L3 -> 文件 */
 type Shape = { l1: number; l2: number; l3: number; filesPerLeaf: number };
@@ -136,14 +132,16 @@ const runCreate = async (shape: Shape) => {
   const teamId = String(new Types.ObjectId());
   const tmbId = String(new Types.ObjectId());
   // 创建路径会在事务内锁定权限开关，测量输入必须是真实存在的知识库。
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'Creation measurement',
-    type: 'apiDataset',
-    apiDatasetServer: { apiServer: { basePath: 'ROOT' } },
-    collectionPermissionEnabled: process.env.MEASURE_COLLECTION_PERMISSION_ENABLED === '1',
-    chunkSettings: {}
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'Creation measurement',
+      type: DatasetTypeEnum.apiDataset,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://measure.local', basePath: 'ROOT' } },
+      collectionPermissionEnabled: process.env.MEASURE_COLLECTION_PERMISSION_ENABLED === '1',
+      chunkSettings: {}
+    }
   });
   const startedAt = Date.now();
   const result = await createApiDatasetCollection({
@@ -155,7 +153,7 @@ const runCreate = async (shape: Shape) => {
     trainingType: 'chunk',
     teamId,
     tmbId,
-    dataset: { ...dataset.toObject(), permission: { hasManagePer: true } } as any
+    dataset: { ...dataset, permission: { hasManagePer: true } } as any
   } as any);
   const wallMs = Date.now() - startedAt;
 
@@ -164,9 +162,10 @@ const runCreate = async (shape: Shape) => {
 
   // 耗时之外验证实际提交：正文和目录均落库，每篇正文绑定待解析轮次和独立账单。
   expect(result).toEqual({ successCount: files + folders, failedCount: 0 });
-  const collections = await MongoDatasetCollection.find({ datasetId: dataset._id })
-    .select('_id type parentId apiFileId training')
-    .lean();
+  const collections = await injectRepo(DatasetCollectionRepoToken).listByDataset({
+    teamId,
+    datasetId: String(dataset._id)
+  });
   expect(collections).toHaveLength(files + folders);
   expect(new Set(collections.map((item) => item.apiFileId)).size).toBe(collections.length);
   const byId = new Map(collections.map((item) => [String(item._id), item]));
@@ -180,9 +179,14 @@ const runCreate = async (shape: Shape) => {
       expect(parent?.apiFileId).toBe(remoteParent);
     } else expect(remoteParent).toBe('ROOT');
   }
-  const bills = await MongoUsage.find({ teamId, trainingCollectionId: { $exists: true } })
-    .select('_id trainingCollectionId')
-    .lean();
+  const bills =
+    (await connectionMongo.connection.db
+      ?.collection('usages')
+      .find(
+        { teamId: new Types.ObjectId(teamId), trainingCollectionId: { $exists: true } },
+        { projection: { _id: 1, trainingCollectionId: 1 } }
+      )
+      .toArray()) ?? [];
   expect(bills).toHaveLength(files);
   const billsByCollection = new Map(
     bills.map((bill) => [String(bill.trainingCollectionId), String(bill._id)])
@@ -195,10 +199,10 @@ const runCreate = async (shape: Shape) => {
     });
     expect(training?.usageId).toBe(billsByCollection.get(String(_id)));
   }
-  const permissions = await MongoResourcePermission.find({
+  const permissions = await findResourcePermissionDocs({
     teamId,
     resourceType: PerResourceTypeEnum.collection
-  }).lean();
+  });
   if (dataset.collectionPermissionEnabled) {
     expect(permissions).toHaveLength(collections.length);
     expect(
@@ -226,18 +230,19 @@ const runCreate = async (shape: Shape) => {
 
 /** 微测量：非事务单次 Mongo 往返（用于补齐被 mock 掉的 checkDatasetIndexLimit 内部那次 find） */
 const measurePrimitives = async () => {
-  const teamId = new Types.ObjectId();
+  const teamId = new Types.ObjectId().toHexString();
+  const teamSubRepo = injectRepo(TeamSubscriptionRepoToken);
   const rounds = 200;
   const warmupRounds = 50;
 
   // 预热：首次访问该 collection 会触发建索引/连接，计入平均值会让单次往返虚高
   for (let i = 0; i < warmupRounds; i++) {
-    await MongoTeamSub.find({ teamId }).lean();
+    await teamSubRepo.listByTeam({ teamId });
   }
 
   const startedAt = Date.now();
   for (let i = 0; i < rounds; i++) {
-    await MongoTeamSub.find({ teamId }).lean();
+    await teamSubRepo.listByTeam({ teamId });
   }
   const totalMs = Date.now() - startedAt;
 
@@ -253,17 +258,29 @@ const shapeFromEnv = (): Shape => ({
 
 describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测量', () => {
   beforeAll(() => {
-    vi.spyOn(MongoDatasetCollection, 'create').mockImplementation(((...args: any[]) => {
-      opCounts.collectionCreate++;
-      return (originalCollectionCreate as any)(...args);
-    }) as any);
-    vi.spyOn(MongoDatasetCollection, 'insertMany').mockImplementation(((...args: any[]) => {
-      opCounts.collectionInsertMany++;
-      return (originalCollectionInsertMany as any)(...args);
-    }) as any);
-    vi.spyOn(MongoUsage, 'insertMany').mockImplementation((...args) => {
-      opCounts.usageInsertMany++;
-      return originalUsageInsertMany(...args);
+    const originalNativeInsertOne = connectionMongo.mongo.Collection.prototype.insertOne;
+    const originalNativeInsertMany = connectionMongo.mongo.Collection.prototype.insertMany;
+    vi.spyOn(connectionMongo.mongo.Collection.prototype, 'insertOne').mockImplementation(function (
+      this: InstanceType<typeof connectionMongo.mongo.Collection>,
+      ...args: Parameters<typeof originalNativeInsertOne>
+    ) {
+      if (this.collectionName === 'dataset_collections') {
+        opCounts.collectionCreate++;
+      }
+      return originalNativeInsertOne.apply(this, args);
+    });
+    // 在 Mongo 原生集合 insertMany 上按目标集合统计真实分片写入批次（DAL 每 500 条执行一次物理写入）。
+    vi.spyOn(connectionMongo.mongo.Collection.prototype, 'insertMany').mockImplementation(function (
+      this: InstanceType<typeof connectionMongo.mongo.Collection>,
+      ...args: Parameters<typeof originalNativeInsertMany>
+    ) {
+      if (this.collectionName === 'dataset_collections') {
+        opCounts.collectionInsertMany++;
+      }
+      if (this.collectionName === 'usages') {
+        opCounts.usageInsertMany++;
+      }
+      return originalNativeInsertMany.apply(this, args);
     });
   });
 

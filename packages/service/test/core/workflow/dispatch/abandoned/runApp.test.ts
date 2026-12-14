@@ -11,6 +11,7 @@ import {
   VariableInputEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { WorkflowVariableState } from '../../../../../core/workflow/dispatch/context/variables';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
   createNodeSummary,
   summarizeRuntimeNodeResponses
@@ -103,7 +104,7 @@ describe('abandoned dispatchAppRequest', () => {
       resources: []
     });
     runWorkflowMock.mockImplementation(async (args: any) => {
-      expect(args.lastInteractive).toBeUndefined();
+      expect(getCapturedTestWorkflowContext(args).checkpointContext?.isOnResumePath()).toBe(false);
       expect(args.query).toEqual(
         expect.arrayContaining([expect.objectContaining({ text: { content: 'hello' } })])
       );
@@ -131,6 +132,25 @@ describe('abandoned dispatchAppRequest', () => {
       };
     });
 
+    const parentInterrupt = {
+      interruptId: 'parent-int',
+      scopePath: 'root/parent-input',
+      rootEntryNodeId: 'parent-input',
+      sourceNodeId: 'parent-input',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: '', inputForm: [] }
+      }
+    };
+    const parentCheckpointContext = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {},
+        pendingInterrupts: [parentInterrupt]
+      },
+      answeringInterrupt: parentInterrupt
+    });
     const nodeSummary = createNodeSummary();
     const result = await dispatchAppRequest({
       runningAppInfo: {
@@ -146,7 +166,7 @@ describe('abandoned dispatchAppRequest', () => {
       workflowStreamResponse: vi.fn(),
       histories: [],
       query: [{ text: { content: 'parent selection' } }],
-      lastInteractive: { type: 'userInput', entryNodeIds: ['parent-input'] },
+      checkpointContext: parentCheckpointContext,
       variableContext: parentVariableState,
       params: {
         [NodeInputKeyEnum.userChatInput]: 'hello',

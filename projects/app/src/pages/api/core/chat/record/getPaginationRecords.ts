@@ -1,12 +1,13 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import {
-  chatItemResponsePreviewProjection,
   sanitizeOutLinkChatHistoryItem,
   transformPreviewHistories
 } from '@/global/core/chat/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -80,20 +81,37 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
   const commonField =
     'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg';
   const fieldMap = {
-    [GetChatTypeEnum.normal]: `${commonField} ${loadCustomFeedbacks ? 'customFeedbacks' : ''}`,
+    [GetChatTypeEnum.normal]: loadCustomFeedbacks
+      ? (`${commonField} customFeedbacks` as const)
+      : commonField,
     [GetChatTypeEnum.outLink]: commonField,
     [GetChatTypeEnum.home]: commonField
-  };
+  } as const;
 
-  const { total, histories: sourceHistories } = await getChatItems({
+  const {
+    total,
+    histories: rawHistories,
+    hasMoreNext
+  } = await getChatItems({
     sourceType: resolvedSourceType,
     sourceId: resolvedSourceId,
     chatId,
     field: fieldMap[type],
     offset,
     limit: pageSize,
-    nodeResponseMode: isPlugin ? 'full' : 'preview',
-    nodeResponsePreviewProjection: chatItemResponsePreviewProjection
+    nodeResponseMode: isPlugin ? 'full' : 'preview'
+  });
+
+  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 轻量队首 interruptId 对账，非尾页零查询投影。
+  const sourceHistories = await reconcilePendingInteractiveCards({
+    histories: rawHistories,
+    hasMoreNext,
+    loadActiveInterruptId: () =>
+      workflowCheckpointService.findActiveHeadInterruptIdByChat({
+        sourceType: resolvedSourceType,
+        sourceId: resolvedSourceId,
+        chatId
+      })
   });
 
   // Presign file urls

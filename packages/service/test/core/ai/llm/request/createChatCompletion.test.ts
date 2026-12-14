@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import OpenAI from '@fastgpt/global/core/ai';
-import { isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { getErrText, isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
+import { ModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { createStreamResponse } from '@fastgpt/service/core/ai/llm/request/response/stream';
 import * as aiUtils from '@fastgpt/service/core/ai/utils';
@@ -477,6 +479,186 @@ describe('createChatCompletion', () => {
     ).rejects.toBeTruthy();
 
     expect(mockLogger.error).toHaveBeenCalledWith('LLM response error', expect.anything());
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'DashScope text moderation block',
+      status: 400,
+      code: 'data_inspection_failed',
+      type: 'data_inspection_failed',
+      message: '400 Input text data may contain inappropriate content.',
+      expectedCode: ModelErrEnum.contentBlocked
+    },
+    {
+      name: 'unsafe image_url moderation block',
+      status: 400,
+      code: 'image_url_unsafe',
+      type: 'unsafe_request',
+      message: '400 the content of image_url.url field is unsafe',
+      expectedCode: ModelErrEnum.contentBlocked
+    },
+    {
+      name: 'multimodal content download failure',
+      status: 400,
+      code: 'invalid_parameter_error',
+      type: 'invalid_request_error',
+      message:
+        '400 <400> InternalError.Algo.InvalidParameter: Failed to download multimodal content',
+      expectedCode: ModelErrEnum.imageDownloadFailed
+    },
+    {
+      name: 'fetch object failed',
+      status: 400,
+      code: 'invalid_argument',
+      type: 'invalid_request_error',
+      message: '400 fetch object failed',
+      expectedCode: ModelErrEnum.imageDownloadFailed
+    },
+    {
+      name: 'invalid base64 image url',
+      status: 400,
+      code: 'invalid_argument',
+      type: 'invalid_request_error',
+      message: '400 invalid base64 url',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'UnidentifiedImageError',
+      status: 400,
+      code: 'invalid_parameter_error',
+      type: 'invalid_request_error',
+      message:
+        '400 An error occurred in model serving, error message is: [The image format is illegal and cannot be opened: UnidentifiedImageError]',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'DashScope image length and width restriction',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message:
+        '400 <400> InternalError.Algo.InvalidParameter: The image length and width do not meet the model restrictions. [height:1 or width:1 must be larger than 10]',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'Chinese image dimension limit exceeded',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message: '400 图片尺寸超过最大限制',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'Chinese text length limit exceeded',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message: '400 文本长度超过最大限制',
+      expectedCode: ModelErrEnum.inputTooLong
+    },
+    {
+      name: 'input token limit exceeded',
+      status: 400,
+      code: 'invalid_argument',
+      type: 'invalid_request_error',
+      message: '400 input token limit is 1048576',
+      expectedCode: ModelErrEnum.inputTooLong
+    },
+    {
+      name: 'DashScope input length range exceeded',
+      status: 400,
+      code: 'invalid_parameter_error',
+      type: 'invalid_request_error',
+      message:
+        '400 <400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 1000000]',
+      expectedCode: ModelErrEnum.inputTooLong
+    }
+  ])(
+    'normalizes fixed upstream error ($name) to ModelErrEnum and logs warn instead of error',
+    async ({ status, code, type, message, expectedCode }) => {
+      const rawUpstreamText = message.replace(/^400 /, '');
+      const upstreamError = Object.assign(new Error(message), {
+        status,
+        code,
+        type,
+        error: { code, type, message: rawUpstreamText }
+      });
+      const create = vi.fn().mockRejectedValue(upstreamError);
+      mockApi({ create });
+
+      const body = createBody();
+      body.messages = [{ role: 'user', content: 'sensitive-user-prompt-body' }];
+
+      const err = await createChatCompletion({
+        modelData: createModel(),
+        body
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(ModelRequestError);
+      expect(err).toMatchObject({
+        message: expectedCode,
+        errorCode: expectedCode,
+        upstreamStatus: status,
+        cause: upstreamError
+      });
+      expect(getErrText(err)).toContain('common:code_error.model_error.');
+      expect(mockLogger.warn).toHaveBeenCalledWith('LLM upstream error', {
+        model: 'gpt-4o',
+        errorCategory: expect.any(String),
+        errorCode: expectedCode,
+        upstreamStatus: status,
+        upstreamCode: code,
+        upstreamType: type
+      });
+      const loggedWarnText = JSON.stringify(mockLogger.warn.mock.calls);
+      expect(loggedWarnText).not.toContain('sensitive-user-prompt-body');
+      expect(loggedWarnText).not.toContain(rawUpstreamText);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    }
+  );
+
+  it('should keep retryable 400 image download 500 failure as an error instead of fixed rejection', async () => {
+    const transientDownloadError = Object.assign(
+      new Error("400 Failed to download images: 500, message='Internal Server Error'"),
+      {
+        status: 400,
+        code: 'BadRequest',
+        type: 'upstream_error'
+      }
+    );
+    const create = vi.fn().mockRejectedValue(transientDownloadError);
+    mockApi({ create });
+
+    await expect(
+      createChatCompletion({ modelData: createModel(), body: createBody() })
+    ).rejects.toBe(transientDownloadError);
+
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+      'LLM response error',
+      expect.anything()
+    );
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it('should keep invalid_argument / invalidRequest as an error instead of downgrading to warn', async () => {
+    const invalidArgumentError = Object.assign(new Error('400 inner error'), {
+      status: 400,
+      code: 'invalid_argument',
+      type: 'invalid_request_error'
+    });
+    const create = vi.fn().mockRejectedValue(invalidArgumentError);
+    mockApi({ create });
+
+    await expect(
+      createChatCompletion({ modelData: createModel(), body: createBody() })
+    ).rejects.toBe(invalidArgumentError);
+
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+      'LLM response error',
+      expect.anything()
+    );
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 });

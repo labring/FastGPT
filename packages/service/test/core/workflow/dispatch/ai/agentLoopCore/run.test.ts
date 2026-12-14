@@ -1,5 +1,8 @@
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import type { AgentLoopEvent } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { runAgentLoopApplication } from '@fastgpt/service/core/ai/llm/agentLoop/application/run';
+import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
 import {
   runAgentLoopCore,
   runAgentLoopCoreWithSummary
@@ -187,92 +190,73 @@ describe('runAgentLoopCore', () => {
     ]);
   });
 
-  it('collects event assistantResponses before forwarding runtime events', async () => {
+  it('collects event assistantResponses, compacts multi-request plans in place, and forwards runtime events', async () => {
     const eventTarget: any[] = [];
     const forwardedEvents: any[] = [];
+    const mkPlan = (status: 'pending' | 'done') => ({
+      planId: 'plan_1',
+      name: 'Implementation plan',
+      description: null,
+      steps: [{ id: 'step_1', name: 'Implement plan events', status }]
+    });
+    const planDone = mkPlan('done');
+    const searchCall = {
+      id: 'call_search',
+      type: 'function' as const,
+      function: { name: 'search', arguments: '{"q":"FastGPT"}' }
+    };
 
     runAgentLoopMock.mockImplementation(async ({ runtime }) => {
-      runtime.emitEvent({
-        type: 'answer_delta',
-        text: 'hello'
-      });
-      runtime.emitEvent({
-        type: 'tool_call',
-        call: {
-          id: 'call_search',
-          type: 'function',
-          function: {
-            name: 'search',
-            arguments: '{"q":"FastGPT"}'
-          }
-        }
-      });
-      runtime.emitEvent({
-        type: 'tool_run_end',
-        call: {
-          id: 'call_search',
-          type: 'function',
-          function: {
-            name: 'search',
-            arguments: '{"q":"FastGPT"}'
-          }
+      const events: AgentLoopEvent[] = [
+        { type: 'llm_request_start', requestIndex: 0, responseId: 'resp_1', modelName: 'gpt-4' },
+        { type: 'answer_delta', text: 'hello' },
+        { type: 'tool_call', call: searchCall },
+        { type: 'tool_run_end', call: searchCall, response: 'tool result', seconds: 0.1 },
+        { type: 'llm_request_start', requestIndex: 1, responseId: 'resp_2', modelName: 'gpt-4' },
+        {
+          type: 'plan_operation',
+          operation: 'set_plan',
+          success: true,
+          message: 'plan created',
+          id: 'call_plan',
+          params: '{}',
+          plan: mkPlan('pending')
         },
-        response: 'tool result',
-        seconds: 0.1
-      });
-      runtime.emitEvent({
-        type: 'plan_operation',
-        operation: 'set_plan',
-        success: true,
-        message: 'plan created',
-        id: 'call_plan',
-        params: '{"name":"Implementation plan","steps":["Implement plan events"]}',
-        plan: {
-          planId: 'plan_1',
-          name: 'Implementation plan',
-          description: null,
-          steps: [
-            {
-              id: 'step_1',
-              name: 'Implement plan events',
-              status: 'pending'
-            }
-          ]
+        { type: 'llm_request_start', requestIndex: 2, responseId: 'resp_3', modelName: 'gpt-4' },
+        {
+          type: 'plan_operation',
+          operation: 'update_steps',
+          success: true,
+          message: 'plan done',
+          id: 'call_plan_done',
+          params: '{}',
+          plan: planDone
         }
-      });
-
+      ];
+      for (const event of events) {
+        runtime.emitEvent(event);
+      }
       return {
         status: 'done',
         completeMessages: [],
         assistantMessages: [],
-        requestIds: ['req_1'],
+        requestIds: ['req_1', 'req_2', 'req_3'],
         finishReason: 'stop',
         usages: []
       };
     });
 
     const result = await runAgentLoopCore({
-      input: {
-        messages: []
-      },
+      input: { messages: [] },
       runtime: {
-        llmParams: {
-          model: 'gpt-4'
-        },
-        toolCatalog: {
-          runtimeTools: []
-        },
+        llmParams: { model: 'gpt-4' },
+        toolCatalog: { runtimeTools: [] },
         executeTool: vi.fn(),
-        emitEvent: (event) => {
-          forwardedEvents.push(event);
-        }
+        emitEvent: (event: unknown) => forwardedEvents.push(event)
       } as any,
       assistantResponses: {
         eventTarget,
-        getEventToolInfo: () => ({
-          name: 'Search',
-          avatar: 'search-avatar'
-        }),
+        getEventToolInfo: () => ({ name: 'Search', avatar: 'search-avatar' }),
         metaEventNames: {
           setPlanToolName: 'agent_set_plan',
           updatePlanToolName: 'agent_update_plan'
@@ -280,37 +264,55 @@ describe('runAgentLoopCore', () => {
       }
     });
 
-    expect(eventTarget).toMatchObject([
+    expect(eventTarget).toHaveLength(3);
+    expect(forwardedEvents.map((e) => e.type)).toEqual([
+      'llm_request_start',
+      'answer_delta',
+      'tool_call',
+      'tool_run_end',
+      'llm_request_start',
+      'plan_operation',
+      'llm_request_start',
+      'plan_operation'
+    ]);
+    expect(result.assistantResponses).toMatchObject([
       {
+        modelResponseId: 'resp_1',
         text: { content: 'hello' },
+        tools: [{ id: 'call_search', response: 'tool result' }]
+      },
+      {
+        modelResponseId: 'resp_2',
+        hideInUI: false,
+        plan: planDone,
         tools: [
-          { id: 'call_search', response: 'tool result' },
           {
             id: 'call_plan',
             functionName: 'agent_set_plan',
             response: 'plan created',
             hideInUI: true
           }
-        ],
-        plan: { planId: 'plan_1', steps: [{ status: 'pending' }] }
+        ]
+      },
+      {
+        modelResponseId: 'resp_3',
+        hideInUI: true,
+        tools: [
+          {
+            id: 'call_plan_done',
+            functionName: 'agent_update_plan',
+            response: 'plan done',
+            hideInUI: true
+          }
+        ]
       }
     ]);
-    expect(forwardedEvents).toEqual([
-      expect.objectContaining({
-        type: 'answer_delta'
-      }),
-      expect.objectContaining({
-        type: 'tool_call'
-      }),
-      expect.objectContaining({
-        type: 'tool_run_end'
-      }),
-      expect.objectContaining({
-        type: 'plan_operation',
-        id: 'call_plan'
+    expect(result.assistantResponses[2]).not.toHaveProperty('plan');
+    expect(
+      readAgentLoopCoreActivePlan({
+        histories: [{ obj: ChatRoleEnum.AI, value: result.assistantResponses }]
       })
-    ]);
-    expect(result.assistantResponses).toEqual(eventTarget);
+    ).toBeUndefined();
   });
 
   it('uses configured file read directories for outward events and persisted responses', async () => {

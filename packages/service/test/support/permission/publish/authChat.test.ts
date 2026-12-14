@@ -1,5 +1,7 @@
 import { setTestProLicense } from '../../../utils/instanceConfig';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/authLink';
 import { authOutLinkInit, authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 import {
@@ -8,9 +10,7 @@ import {
 } from '@fastgpt/service/support/permission/publish/authChat';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { notLeaveStatus } from '@fastgpt/global/support/user/team/constant';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import {
@@ -36,11 +36,19 @@ vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
   parseHeaderCert: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: {
-    findOne: vi.fn()
-  }
-}));
+const teamMemberRepoOverrides = vi.hoisted<Partial<TeamMemberRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberRepoOverrides
+  });
+});
 
 const outLinkConfig = {
   _id: 'out-link-id',
@@ -75,10 +83,12 @@ describe('authOutLink', () => {
       tmbId: 'current-team-member-id',
       isRoot: false
     } as any);
-    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ _id: 'link-team-member-id' })
-    } as any);
+    teamMemberRepoOverrides.findActiveIdByTeamAndUser = vi.fn(async () => 'link-team-member-id');
     vi.mocked(authAppByTmbId).mockResolvedValue({} as any);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(teamMemberRepoOverrides);
   });
 
   it('keeps anonymous links accessible without a login', async () => {
@@ -118,10 +128,9 @@ describe('authOutLink', () => {
     });
 
     expect(parseHeaderCert).toHaveBeenCalledWith({ req, authToken: true });
-    expect(MongoTeamMember.findOne).toHaveBeenCalledWith({
-      userId: 'user-id',
+    expect(teamMemberRepoOverrides.findActiveIdByTeamAndUser).toHaveBeenCalledWith({
       teamId: 'team-id',
-      status: notLeaveStatus
+      userId: 'user-id'
     });
     expect(authAppByTmbId).toHaveBeenCalledWith({
       tmbId: 'link-team-member-id',
@@ -153,7 +162,7 @@ describe('authOutLink', () => {
       per: ReadPermissionVal,
       isRoot: true
     });
-    expect(MongoTeamMember.findOne).not.toHaveBeenCalled();
+    expect(teamMemberRepoOverrides.findActiveIdByTeamAndUser).not.toHaveBeenCalled();
     expect(result.uid).toBe('root-member-id');
   });
 
@@ -181,9 +190,7 @@ describe('authOutLink', () => {
       outLinkConfig: { ...outLinkConfig, allowAnonymous: false },
       appId: 'app-id'
     } as any);
-    vi.mocked(MongoTeamMember.findOne).mockReturnValueOnce({
-      lean: vi.fn().mockResolvedValue(null)
-    } as any);
+    vi.mocked(teamMemberRepoOverrides.findActiveIdByTeamAndUser!).mockResolvedValueOnce(null);
 
     await expect(
       authOutLink({
@@ -228,10 +235,12 @@ describe('authOutLinkChatStart', () => {
       tmbId: 'current-team-member-id',
       isRoot: false
     } as any);
-    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ _id: 'link-team-member-id' })
-    } as any);
+    teamMemberRepoOverrides.findActiveIdByTeamAndUser = vi.fn(async () => 'link-team-member-id');
     vi.mocked(authAppByTmbId).mockResolvedValue({} as any);
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(teamMemberRepoOverrides);
   });
 
   afterAll(() => {
@@ -307,9 +316,7 @@ describe('authOutLinkChatStart', () => {
       outLinkConfig: { ...outLinkConfig, allowAnonymous: false },
       appId: 'app-id'
     } as any);
-    vi.mocked(MongoTeamMember.findOne).mockReturnValueOnce({
-      lean: vi.fn().mockResolvedValue(null)
-    } as any);
+    vi.mocked(teamMemberRepoOverrides.findActiveIdByTeamAndUser!).mockResolvedValueOnce(null);
 
     await expect(
       authOutLinkChatStart({

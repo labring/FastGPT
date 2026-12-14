@@ -1,12 +1,42 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type {
+  CreateDatasetCollectionWriteInput,
+  DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { listActiveTeamTrainingCollectionsPage } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { clearDatasetDataCollection, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
+
+const { datasetCollectionRepoOverrides, actualInjectRepo } = vi.hoisted(() => ({
+  datasetCollectionRepoOverrides: {} as Partial<DatasetCollectionRepository>,
+  actualInjectRepo: {
+    current: undefined as typeof import('@fastgpt/dal/db/container').injectRepo | undefined
+  }
+}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  actualInjectRepo.current = actual.injectRepo;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: datasetCollectionRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(datasetCollectionRepoOverrides);
+});
 
 const teamA = new Types.ObjectId('65f000000000000000000201');
 const teamB = new Types.ObjectId('65f000000000000000000202');
@@ -14,7 +44,7 @@ const tmbId = new Types.ObjectId('65f000000000000000000203');
 const datasetA = new Types.ObjectId('65f000000000000000000204');
 const datasetB = new Types.ObjectId('65f000000000000000000205');
 
-const createCollection = ({
+const createCollection = async ({
   teamId = teamA,
   datasetId = teamId === teamA ? datasetA : datasetB,
   name,
@@ -23,22 +53,29 @@ const createCollection = ({
   teamId?: Types.ObjectId;
   datasetId?: Types.ObjectId;
   name: string;
-  training?: Record<string, unknown>;
-}) =>
-  MongoDatasetCollection.create({
-    teamId,
-    tmbId,
-    datasetId,
-    name,
-    type: DatasetCollectionTypeEnum.file,
-    training
+  training?: CreateDatasetCollectionWriteInput['training'];
+}) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        datasetId: String(datasetId),
+        name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
+        type: DatasetCollectionTypeEnum.file,
+        ...(training !== undefined ? { training } : {})
+      }
+    ]
   });
+  return created;
+};
 
 describe('team-level dataset training progress locks', () => {
   beforeEach(async () => {
     await Promise.all([
-      MongoDatasetCollection.deleteMany({}),
-      MongoDatasetData.deleteMany({}),
+      connectionMongo.connection.db!.collection('dataset_collections').deleteMany({}),
+      clearDatasetDataCollection(),
       datasetQaTrainingService.deleteMany({ teamId: String(teamA) }),
       datasetQaTrainingService.deleteMany({ teamId: String(teamB) })
     ]);
@@ -167,7 +204,7 @@ describe('team-level dataset training progress locks', () => {
             }
           ]
         }),
-        MongoDatasetData.create([
+        insertDatasetDataDocs([
           {
             teamId: teamA,
             tmbId,
@@ -205,7 +242,8 @@ describe('team-level dataset training progress locks', () => {
         })
       ).toBe(false);
       expect(
-        (await MongoDatasetCollection.findById(siblingActiveParse._id).lean())?.training
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: siblingActiveParse._id }))
+          ?.training
       ).toMatchObject({ status: 'active', runId: 'run-sibling', revision: 2 });
 
       expect(
@@ -224,6 +262,7 @@ describe('team-level dataset training progress locks', () => {
         })
       ).toBe(false);
 
+      const collectionRepo = injectRepo(DatasetCollectionRepoToken);
       const [
         ownedAfter,
         siblingParseAfter,
@@ -235,15 +274,15 @@ describe('team-level dataset training progress locks', () => {
         pausedAfter,
         otherAfter
       ] = await Promise.all([
-        MongoDatasetCollection.findById(owned._id).lean(),
-        MongoDatasetCollection.findById(siblingActiveParse._id).lean(),
-        MongoDatasetCollection.findById(siblingActiveQa._id).lean(),
-        MongoDatasetCollection.findById(siblingActiveIndex._id).lean(),
-        MongoDatasetCollection.findById(failedParseOnly._id).lean(),
-        MongoDatasetCollection.findById(failedQaOnly._id).lean(),
-        MongoDatasetCollection.findById(failedIndexOnly._id).lean(),
-        MongoDatasetCollection.findById(alreadyPaused._id).lean(),
-        MongoDatasetCollection.findById(otherTeam._id).lean()
+        collectionRepo.findById({ id: owned._id }),
+        collectionRepo.findById({ id: siblingActiveParse._id }),
+        collectionRepo.findById({ id: siblingActiveQa._id }),
+        collectionRepo.findById({ id: siblingActiveIndex._id }),
+        collectionRepo.findById({ id: failedParseOnly._id }),
+        collectionRepo.findById({ id: failedQaOnly._id }),
+        collectionRepo.findById({ id: failedIndexOnly._id }),
+        collectionRepo.findById({ id: alreadyPaused._id }),
+        collectionRepo.findById({ id: otherTeam._id })
       ]);
 
       expect(ownedAfter?.training).toMatchObject({
@@ -311,14 +350,17 @@ describe('team-level dataset training progress locks', () => {
     ]);
 
     const observedDuringTx: Array<string | undefined> = [];
-    const originalUpdateMany = MongoDatasetCollection.updateMany.bind(MongoDatasetCollection);
-    const updateManySpy = vi
-      .spyOn(MongoDatasetCollection, 'updateMany')
-      .mockImplementationOnce(async (filter, update, options) => {
+    datasetCollectionRepoOverrides.pauseTeamActiveParseTrainingRuns = vi
+      .fn<DatasetCollectionRepository['pauseTeamActiveParseTrainingRuns']>()
+      .mockImplementationOnce(async (params) => {
         // 事务提交前，外部主库读无法观测到 owned 已暂停，恢复入口不能提前插入改回 active。
-        const externalDoc = await MongoDatasetCollection.findById(owned._id).read('primary').lean();
+        const externalDoc = await connectionMongo.connection
+          .db!.collection('dataset_collections')
+          .findOne({ _id: new Types.ObjectId(owned._id) }, { readPreference: 'primary' });
         observedDuringTx.push(externalDoc?.training?.status);
-        return originalUpdateMany(filter, update, options);
+        return actualInjectRepo.current!(
+          DatasetCollectionRepoToken
+        ).pauseTeamActiveParseTrainingRuns(params);
       });
 
     try {
@@ -330,16 +372,20 @@ describe('team-level dataset training progress locks', () => {
         })
       ).toBe(true);
       expect(observedDuringTx).toEqual(['active']);
-      expect((await MongoDatasetCollection.findById(owned._id).lean())?.training).toMatchObject({
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: owned._id }))?.training
+      ).toMatchObject({
         status: 'paused_capacity',
         revision: 2
       });
-      expect((await MongoDatasetCollection.findById(sibling._id).lean())?.training).toMatchObject({
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: sibling._id }))?.training
+      ).toMatchObject({
         status: 'paused_capacity',
         revision: 2
       });
     } finally {
-      updateManySpy.mockRestore();
+      resetDalRepoOverrides(datasetCollectionRepoOverrides);
     }
   });
 
@@ -378,27 +424,41 @@ describe('team-level dataset training progress locks', () => {
       })
     ]);
 
-    const page1 = await listActiveTeamTrainingCollectionsPage({ teamId: String(teamA), limit: 2 });
-    const page2 = await listActiveTeamTrainingCollectionsPage({
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    const page1 = await collectionRepo.listActiveTeamTrainingPage({
       teamId: String(teamA),
-      afterId: page1[page1.length - 1]?.collectionId,
       limit: 2
     });
-    const page3 = await listActiveTeamTrainingCollectionsPage({
+    const page2 = await collectionRepo.listActiveTeamTrainingPage({
       teamId: String(teamA),
-      afterId: page2[page2.length - 1]?.collectionId,
+      afterId: page1.nextCursor,
       limit: 2
     });
-    expect(page1).toHaveLength(2);
-    expect(page2).toHaveLength(2);
-    expect(page3).toHaveLength(1);
-    expect([...page1, ...page2, ...page3].map(({ collectionId }) => collectionId).sort()).toEqual(
-      [owned._id, parseSibling._id, col1._id, col2._id, col3._id].map(String).sort()
-    );
+    const page3 = await collectionRepo.listActiveTeamTrainingPage({
+      teamId: String(teamA),
+      afterId: page2.nextCursor,
+      limit: 2
+    });
+    expect(page1.items).toHaveLength(2);
+    expect(page1.nextCursor).toBe(page1.items[page1.items.length - 1]?.collectionId);
+    expect(page2.items).toHaveLength(2);
+    expect(page2.nextCursor).toBe(page2.items[page2.items.length - 1]?.collectionId);
+    expect(page3.items).toHaveLength(1);
+    expect(page3.nextCursor).toBeUndefined();
+    expect(
+      [...page1.items, ...page2.items, ...page3.items]
+        .map(({ collectionId }) => collectionId)
+        .sort()
+    ).toEqual([owned._id, parseSibling._id, col1._id, col2._id, col3._id].map(String).sort());
 
     // 删除无解析工作的 3 个集合，验证待解析兄弟集合直接原地暂停、不会进入分页拉取。
-    await MongoDatasetCollection.deleteMany({ _id: { $in: [col1._id, col2._id, col3._id] } });
-    const findSpy = vi.spyOn(MongoDatasetCollection, 'find');
+    await injectRepo(DatasetCollectionRepoToken).deleteByIds({
+      collectionIds: [col1._id, col2._id, col3._id]
+    });
+    const listPageSpy = vi.fn<DatasetCollectionRepository['listActiveTeamTrainingPage']>((params) =>
+      actualInjectRepo.current!(DatasetCollectionRepoToken).listActiveTeamTrainingPage(params)
+    );
+    datasetCollectionRepoOverrides.listActiveTeamTrainingPage = listPageSpy;
     try {
       expect(
         await pauseTeamDatasetTrainingRuns({
@@ -408,12 +468,12 @@ describe('team-level dataset training progress locks', () => {
         })
       ).toBe(true);
       expect(
-        (await MongoDatasetCollection.findById(parseSibling._id).lean())?.training
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: parseSibling._id }))?.training
       ).toMatchObject({ status: 'paused_capacity' });
       // 第一页返回空数组即终止，未拉回任何待解析文档。
-      expect(findSpy).toHaveBeenCalledTimes(1);
+      expect(listPageSpy).toHaveBeenCalledTimes(1);
     } finally {
-      findSpy.mockRestore();
+      resetDalRepoOverrides(datasetCollectionRepoOverrides);
     }
   });
 });

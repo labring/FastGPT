@@ -6,7 +6,7 @@ import {
   AgentPlanStatusSchema,
   AgentPlanStepStatusSchema
 } from '../../../../../core/ai/agent/type';
-import { InteractiveNodeResponseTypeSchema } from '../../../../../core/workflow/template/system/interactive/type';
+import { ClientInteractiveCardSchema } from '../../../../../core/workflow/template/system/interactive/type';
 import { SseResponseEventEnum } from '../../../../../core/workflow/runtime/constants';
 import {
   ChatHistoryItemResSchema,
@@ -96,7 +96,7 @@ describe.each(['v1', 'v2'] as const)('completion response examples %s', (version
     for (const data of events.get('skillCall')!)
       expect(SkillModuleResponseItemSchema.safeParse(data.skill).success).toBe(true);
     for (const data of events.get('interactive')!)
-      expect(InteractiveNodeResponseTypeSchema.safeParse(data.interactive).success).toBe(true);
+      expect(ClientInteractiveCardSchema.safeParse(data.interactive).success).toBe(true);
     if (version === 'v2')
       for (const data of events.get('flowNodeResponse')!)
         expect(ChatHistoryItemResSchema.safeParse(data).success).toBe(true);
@@ -117,18 +117,7 @@ describe.each(['v1', 'v2'] as const)('completion response examples %s', (version
       frames('interactive')
         .map(({ data }) => data.interactive.type)
         .sort()
-    ).toEqual(
-      [
-        'userSelect',
-        'userInput',
-        'agentAsk',
-        'paymentPause',
-        'childrenInteractive',
-        'toolChildrenInteractive',
-        'loopInteractive',
-        'loopRunInteractive'
-      ].sort()
-    );
+    ).toEqual(['userSelect', 'userInput', 'agentAsk', 'paymentPause'].sort());
     expect(
       frames('planStatus')
         .map(({ data }) => data.planStatus.status)
@@ -157,8 +146,16 @@ describe.each(['v1', 'v2'] as const)('completion response examples %s', (version
     for (const key of ['interactiveUserSelect', 'interactiveUserInput'] as const) {
       const json = examples.json[key].value.choices[0].message.content[0];
       const interactive = parseFrames(examples.sse[key].value)[0].data.interactive;
-      expect(interactive).toEqual(json.interactive);
-      expect(Object.keys(interactive).sort()).toEqual(['params', 'type']);
+      expect(interactive.type).toBe(json.interactive.type);
+      expect(interactive.params).toEqual(json.interactive.params);
+      expect(Object.keys(json.interactive).sort()).toEqual(['params', 'type']);
+      expect(Object.keys(interactive).sort()).toEqual([
+        'continuationMode',
+        'interruptId',
+        'params',
+        'status',
+        'type'
+      ]);
       expect('type' in json).toBe(version === 'v1');
     }
   });

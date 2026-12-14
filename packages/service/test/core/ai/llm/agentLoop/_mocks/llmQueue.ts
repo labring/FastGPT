@@ -3,7 +3,10 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall
 } from '@fastgpt/global/core/ai/llm/type';
-import type { BlockedToolCallReason } from '@fastgpt/service/core/ai/llm/request/types';
+import type {
+  BlockedToolCallReason,
+  LLMAttachedMediaMap
+} from '@fastgpt/service/core/ai/llm/request/types';
 import type { Mock } from 'vitest';
 
 type CreateLLMResponseArgs = {
@@ -27,6 +30,7 @@ type LLMQueueItem = {
   inputTokens?: number;
   outputTokens?: number;
   usedUserOpenAIKey?: boolean;
+  attachedMediaUrls?: LLMAttachedMediaMap;
 };
 
 type LLMQueueEntry = LLMQueueItem | ((args: CreateLLMResponseArgs) => LLMQueueItem);
@@ -126,6 +130,7 @@ export const mockCreateLLMResponseQueue = (createLLMResponseMock: Mock, queue: L
         usedUserOpenAIKey: item.usedUserOpenAIKey ?? false
       },
       requestMessages: args.body.messages,
+      ...(item.attachedMediaUrls ? { attachedMediaUrls: item.attachedMediaUrls } : {}),
       assistantMessage,
       completeMessages: [...args.body.messages, assistantMessage]
     };

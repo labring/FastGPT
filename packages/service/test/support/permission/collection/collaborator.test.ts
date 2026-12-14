@@ -2,36 +2,48 @@ import { describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { updateCollectionCollaboratorsWithAuth } from '@fastgpt/service/support/permission/collection/collaborator';
 
 /** 建一个托管 dataset 及其 collection，并写入一条现有 ACL 用于观察是否被改写。 */
 const createManagedCollection = async ({ permissionSync }: { permissionSync: boolean }) => {
   const teamId = String(new Types.ObjectId());
   const tmbId = String(new Types.ObjectId());
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'collaborator-guard',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: true,
-    apiDatasetServer: {
-      apiServer: { baseUrl: 'https://example.com' },
-      permissionSync
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'collaborator-guard',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: true,
+      apiDatasetServer: {
+        apiServer: { baseUrl: 'https://example.com' },
+        permissionSync
+      }
     }
   });
-  const collection = await MongoDatasetCollection.create({
-    teamId,
-    datasetId: dataset._id,
-    tmbId,
-    name: 'file',
-    type: DatasetCollectionTypeEnum.file,
-    inheritPermission: false
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId: String(dataset._id),
+        tmbId,
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.file,
+        inheritPermission: false
+      }
+    ]
   });
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceId: String(collection._id),
@@ -65,11 +77,11 @@ describe('updateCollectionCollaboratorsWithAuth permission sync guard', () => {
     ).rejects.toBe(DatasetErrEnum.permissionSyncManaged);
 
     expect(authorize).not.toHaveBeenCalled();
-    const rows = await MongoResourcePermission.find({
+    const rows = await findResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: String(collection._id)
-    }).lean();
+    });
     expect(rows).toHaveLength(1);
     expect(rows[0].permission).toBe(OwnerRoleVal);
   });

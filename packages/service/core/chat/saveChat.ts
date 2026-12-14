@@ -11,42 +11,49 @@ import {
   ChatRoleEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { MongoChatItem } from './chatItemSchema';
-import { MongoChat } from './chatSchema';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
-import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
-import { checkInteractiveResponseStatus } from '@fastgpt/global/core/chat/utils';
 import { pushChatLog } from './pushChatLog';
 import {
   FlowNodeTypeEnum,
   FlowNodeInputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { extractDeepestInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
-import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
-import type { ClientSession } from '../../common/mongo';
-import { writePrimary } from '../../common/mongo/utils';
+import {
+  chatValue2RuntimePrompt,
+  compactAssistantPlanSnapshots,
+  hasAIChatSemanticValue,
+  hideInternalOnlyAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
 import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
   isSkipSaveChatId,
-  stripUserContentFileUrls
+  sealLegacyTailInteractiveInTx,
+  stripUserContentFileUrls,
+  updateChatItemInteractiveCardStatus
 } from './utils/prepare';
 import { persistChatFiles } from './utils/persistChatFiles';
-import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
+import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
+import { workflowCheckpointService } from '../workflow/checkpoint/service';
+import type { WorkflowSuspendResult } from '../workflow/checkpoint/type';
 
 const logger = getLogger(LogCategories.MODULE.CHAT);
 
@@ -77,6 +84,134 @@ export type Props = ChatSourceParams & {
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
   durationSeconds: number; //s
   errorMsg?: string;
+  /** 本轮恢复所依赖的权威活跃断点（query 恢复走 finalizeChatRound 或 submit 恢复走 updateInteractiveChat）。 */
+  activeCheckpoint?: WorkflowCheckpointDomainDTO;
+  /** 本轮正在回答的目标中断项。 */
+  answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮执行命中挂起或存在 carryover 时，由引擎返回的新断点载荷。 */
+  workflowSuspendResult?: WorkflowSuspendResult;
+  /** 本轮关联的 usageId，挂起时写入断点供后续续跑复用。 */
+  usageId?: string;
+  /** 本轮因用户主动停止而中止时为 true，同事务立即删除活跃断点。 */
+  stopped?: boolean;
+};
+
+export type UpdateInteractiveChatProps = Props & {
+  activeCheckpoint: WorkflowCheckpointDomainDTO;
+  answeringInterrupt: PendingInterruptEntry;
+  shouldFinalizePreparedRound?: boolean;
+};
+
+/** 在同一事务内同步工作流断点生命周期：Stop 立即物理删除、新挂起原位覆写、完成按模式删除或转 24h consumed。 */
+const syncWorkflowCheckpointInTx = async ({
+  teamId,
+  sourceType,
+  sourceId,
+  chatId,
+  aiChatItemDataId,
+  usageId,
+  activeCheckpoint,
+  answeringInterrupt,
+  workflowSuspendResult,
+  stopped,
+  tx
+}: {
+  teamId: string;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  aiChatItemDataId: string;
+  usageId?: string;
+  activeCheckpoint?: WorkflowCheckpointDomainDTO;
+  answeringInterrupt?: PendingInterruptEntry;
+  workflowSuspendResult?: WorkflowSuspendResult;
+  stopped?: boolean;
+  tx: DbSession;
+}) => {
+  if (stopped) {
+    if (activeCheckpoint) {
+      await workflowCheckpointService.deleteById({ id: activeCheckpoint._id, tx });
+    } else {
+      await workflowCheckpointService.deleteByChat({ sourceType, sourceId, chatId, tx });
+    }
+    return;
+  }
+
+  const hasNextSuspend = Boolean(
+    workflowSuspendResult && workflowSuspendResult.pendingInterrupts.length > 0
+  );
+  if (!activeCheckpoint && !hasNextSuspend) {
+    return;
+  }
+
+  // 同一事务内校验会话仍未删除（与上方 ChatRepository 写操作串行化）；软删/硬删优先于迟到的断点写入。
+  const activeChatExists = await injectRepo(ChatRepoToken).existsByScope({
+    sourceType,
+    sourceId,
+    chatId,
+    activeOnly: true,
+    tx
+  });
+  if (!activeChatExists) {
+    await workflowCheckpointService.deleteByChat({ sourceType, sourceId, chatId, tx });
+    return;
+  }
+
+  const answeredMode = activeCheckpoint
+    ? (answeringInterrupt?.continuationMode ??
+      activeCheckpoint.pendingInterrupts[0]?.continuationMode ??
+      'submit')
+    : undefined;
+  const answeredInterruptId =
+    answeringInterrupt?.interruptId ?? activeCheckpoint?.pendingInterrupts[0]?.interruptId;
+
+  // query 模式真实回答后同事务将原 AI 提问卡落盘为 submitted，确保过期/取消与真实答复可严格区分。
+  if (activeCheckpoint && answeredMode === 'query' && answeredInterruptId) {
+    await updateChatItemInteractiveCardStatus({
+      sourceType,
+      sourceId,
+      chatId,
+      aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+      interruptIds: [answeredInterruptId],
+      fromStatus: 'pending',
+      toStatus: 'submitted',
+      tx
+    });
+  }
+
+  if (hasNextSuspend && workflowSuspendResult) {
+    // 回答 query 断点后紧接着再次暂停：先将原断点转为 24h consumed（释放单活槽位），再写入新活跃断点，
+    // 保证软删本轮回答后仍可重开原 Ask 断点。
+    if (activeCheckpoint && answeredMode === 'query') {
+      await workflowCheckpointService.completeCheckpoint({
+        checkpoint: activeCheckpoint,
+        continuationMode: 'query',
+        answeredByDataId: aiChatItemDataId,
+        tx
+      });
+    }
+    await workflowCheckpointService.saveSuspendedCheckpoint({
+      teamId,
+      sourceType,
+      sourceId,
+      chatId,
+      aiChatItemDataId,
+      usageId: usageId ?? activeCheckpoint?.usageId,
+      scopes: workflowSuspendResult.scopes,
+      pendingInterrupts: workflowSuspendResult.pendingInterrupts,
+      tx
+    });
+    return;
+  }
+
+  if (activeCheckpoint) {
+    await workflowCheckpointService.completeCheckpoint({
+      checkpoint: activeCheckpoint,
+      continuationMode: answeredMode,
+      answeredByDataId: aiChatItemDataId,
+      tx
+    });
+  }
 };
 
 const beforeProcess = (props: Props) => {
@@ -189,8 +324,7 @@ const pushAppChatLogRound = async ({
  */
 const getRuntimeChatSummary = (summary?: WorkflowRuntimeSummaryType): ChatSummaryType => ({
   llmInputTokens: summary?.llmInputTokens ?? 0,
-  llmOutputTokens: summary?.llmOutputTokens ?? 0,
-  ...(summary?.hasAgentSandbox ? { hasAgentSandbox: true } : {})
+  llmOutputTokens: summary?.llmOutputTokens ?? 0
 });
 
 /**
@@ -290,10 +424,11 @@ export const finalizeChatRound = async (props: Props) => {
   const runtimeChatSummary = getRuntimeChatSummary(props.workflowRuntimeSummary);
   const chatSource = {
     sourceType: props.sourceType,
-    sourceId: props.sourceId
+    sourceId: String(props.sourceId)
   };
-  const sourceWriteFields = buildChatSourceWriteFields(chatSource);
   const appSourceId = chatSource.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   if (isSkipSaveChatId(chatId)) return;
 
@@ -320,116 +455,120 @@ export const finalizeChatRound = async (props: Props) => {
   });
   const now = new Date();
 
-  await mongoSessionRun(async (session) => {
-    const chat = await MongoChat.findOne(
-      {
-        ...buildChatSourceQuery(chatSource),
-        chatId
-      },
-      '_id metadata'
-    )
-      .session(session)
-      .lean();
+  await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
+      const chat = await chatRepo.findMetadataBySourceChatId({
+        ...chatSource,
+        chatId,
+        tx
+      });
 
-    if (!chat) {
-      throw new Error(`Pending chat round chat not found: ${chatId}`);
-    }
+      if (!chat) {
+        throw new Error(`Pending chat round chat not found: ${chatId}`);
+      }
 
-    const metadataUpdate = mergeChatMetadata({
-      existingMetadata: chat.metadata,
-      metadata,
-      systemMetadata,
-      source
-    });
+      const metadataUpdate = mergeChatMetadata({
+        existingMetadata: chat.metadata,
+        metadata,
+        systemMetadata,
+        source
+      });
 
-    // 这里不是新增 chat items，而是把 prepare 阶段创建的占位记录替换成最终内容。
-    // obj 是 chat item 的角色标识，只用于查询定位，不在 finalize 阶段修改。
-    const humanUpdate = { ...(processedContent[0] as Record<string, unknown>) };
-    const aiUpdate = { ...(processedContent[1] as Record<string, unknown>) };
-    delete humanUpdate.obj;
-    delete aiUpdate.obj;
-
-    // MongoDB Node.js 驱动不支持同一事务中的并行操作；串行更新避免 DDM 事务 staging 栈失衡。
-    const humanDoc = await MongoChatItem.findOneAndUpdate(
-      {
-        ...buildChatSourceQuery(chatSource),
+      // 这里不是新增 chat items，而是把 prepare 阶段创建的占位记录替换成最终内容。
+      // obj 是 chat item 的角色标识，只用于查询定位，不在 finalize 阶段修改。
+      // MongoDB Node.js 驱动不支持同一事务中的并行操作；串行更新避免 DDM 事务 staging 栈失衡。
+      const humanItemId = await chatItemRepo.finalizePreparedItem({
+        ...chatSource,
         chatId,
         dataId: humanDataId,
-        obj: ChatRoleEnum.Human
-      },
-      {
-        $set: humanUpdate
-      },
-      {
-        session,
-        new: true
-      }
-    );
-    const aiDoc = await MongoChatItem.findOneAndUpdate(
-      { ...buildChatSourceQuery(chatSource), chatId, dataId: aiDataId, obj: ChatRoleEnum.AI },
-      {
-        $set: aiUpdate
-      },
-      {
-        session,
-        new: true
-      }
-    );
-
-    if (!humanDoc || !aiDoc) {
-      throw new Error(`Pending chat round items not found: ${chatId}`);
-    }
-
-    // chat 记录在 prepare 阶段已经存在，这里补齐运行结果相关的会话级字段并释放 generating 状态。
-    await MongoChat.updateOne(
-      {
-        ...buildChatSourceQuery(chatSource),
-        chatId
-      },
-      {
-        $set: {
-          teamId,
-          tmbId,
-          ...sourceWriteFields,
-          appVersionId: versionId,
-          chatId,
-          variableList,
-          welcomeText,
-          variables: variables || {},
-          pluginInputs,
-          outLinkUid,
-          metadata: metadataUpdate,
-          ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {}),
-          updateTime: now,
-          hasBeenRead: false
+        obj: ChatRoleEnum.Human,
+        data: {
+          dataId: humanDataId,
+          value: userContent.value,
+          hideInUI: userContent.hideInUI
         },
-        $inc: {
-          'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-          'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-          ...(errorCount > 0 ? { errorCount } : {})
-        }
-      },
-      {
-        session
-      }
-    );
-
-    await persistChatFiles({
-      contents: processedContent,
-      variables,
-      variableList,
-      session
-    });
-
-    if (chatSource.sourceType === ChatSourceTypeEnum.app) {
-      pushChatLog({
-        chatId,
-        chatItemIdHuman: String(humanDoc._id),
-        chatItemIdAi: String(aiDoc._id),
-        appId: appSourceId
+        tx
       });
-    }
-  });
+      const aiItemId = await chatItemRepo.finalizePreparedItem({
+        ...chatSource,
+        chatId,
+        dataId: aiDataId,
+        obj: ChatRoleEnum.AI,
+        data: {
+          dataId: aiDataId,
+          value: aiResponse.value,
+          memories: aiResponse.memories,
+          userGoodFeedback: aiResponse.userGoodFeedback,
+          userBadFeedback: aiResponse.userBadFeedback,
+          customFeedbacks: aiResponse.customFeedbacks,
+          adminFeedback: aiResponse.adminFeedback,
+          isFeedbackRead: aiResponse.isFeedbackRead,
+          durationSeconds: aiResponse.durationSeconds,
+          errorMsg: aiResponse.errorMsg,
+          citeCollectionIds: aiResponse.citeCollectionIds
+        },
+        tx
+      });
+
+      if (!humanItemId || !aiItemId) {
+        throw new Error(`Pending chat round items not found: ${chatId}`);
+      }
+
+      // chat 记录在 prepare 阶段已经存在，这里补齐运行结果相关的会话级字段并释放 generating 状态。
+      await chatRepo.finalizeRound({
+        data: {
+          ...chatSource,
+          chatId,
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
+          ...(variableList !== undefined ? { variableList } : {}),
+          ...(welcomeText !== undefined ? { welcomeText } : {}),
+          variables: variables || {},
+          ...(pluginInputs !== undefined ? { pluginInputs } : {}),
+          ...(outLinkUid !== undefined ? { outLinkUid } : {}),
+          metadata: metadataUpdate,
+          updateTime: now,
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount
+        },
+        tx
+      });
+
+      await persistChatFiles({
+        contents: processedContent,
+        variables,
+        variableList,
+        session: session!
+      });
+
+      await syncWorkflowCheckpointInTx({
+        teamId: String(teamId),
+        sourceType: chatSource.sourceType,
+        sourceId: chatSource.sourceId,
+        chatId,
+        aiChatItemDataId: aiDataId,
+        usageId: props.usageId,
+        activeCheckpoint: props.activeCheckpoint,
+        answeringInterrupt: props.answeringInterrupt,
+        workflowSuspendResult: props.workflowSuspendResult,
+        stopped: props.stopped,
+        tx
+      });
+
+      if (chatSource.sourceType === ChatSourceTypeEnum.app) {
+        pushChatLog({
+          chatId,
+          chatItemIdHuman: humanItemId,
+          chatItemIdAi: aiItemId,
+          appId: appSourceId
+        });
+      }
+    },
+    { dialect: 'mongo' }
+  );
 
   // App 统计日志不是主链路强依赖，失败只记录日志，不影响 chat item 和 chat 主数据保存。
   if (chatSource.sourceType === ChatSourceTypeEnum.app) {
@@ -455,7 +594,7 @@ export const failChatRound = async (params: FailChatRoundParams) => {
   const { chatId, responseChatItemId, error } = params;
   const chatSource = {
     sourceType: params.sourceType,
-    sourceId: params.sourceId
+    sourceId: String(params.sourceId)
   };
 
   if (isSkipSaveChatId(chatId)) return;
@@ -463,40 +602,30 @@ export const failChatRound = async (params: FailChatRoundParams) => {
   try {
     const now = new Date();
     const errorMsg = getErrText(error);
+    const chatRepo = injectRepo(ChatRepoToken);
+    const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-    await mongoSessionRun(async (session) => {
-      await MongoChat.updateOne(
-        { ...buildChatSourceQuery(chatSource), chatId },
-        {
-          $set: {
-            updateTime: now,
-            hasBeenRead: false
-          }
-        },
-        {
-          session
-        }
-      );
+    await runInTransaction(
+      async (tx) => {
+        await chatRepo.markRoundFailed({
+          ...chatSource,
+          chatId,
+          updateTime: now,
+          tx
+        });
 
-      if (responseChatItemId) {
-        await MongoChatItem.updateOne(
-          {
-            ...buildChatSourceQuery(chatSource),
+        if (responseChatItemId) {
+          await chatItemRepo.setAiErrorMsg({
+            ...chatSource,
             chatId,
             dataId: responseChatItemId,
-            obj: ChatRoleEnum.AI
-          },
-          {
-            $set: {
-              errorMsg
-            }
-          },
-          {
-            session
-          }
-        );
-      }
-    });
+            errorMsg,
+            tx
+          });
+        }
+      },
+      { repos: [ChatRepoToken, ChatItemRepoToken] }
+    );
   } catch (saveError) {
     logger.error('Failed to mark chat round as error', { chatId, error: saveError });
   }
@@ -527,21 +656,18 @@ export const pushChatRecords = async (props: Props) => {
   const runtimeChatSummary = getRuntimeChatSummary(workflowRuntimeSummary);
   const chatSource = {
     sourceType: props.sourceType,
-    sourceId: props.sourceId
+    sourceId: String(props.sourceId)
   };
-  const sourceWriteFields = buildChatSourceWriteFields(chatSource);
   const appSourceId = chatSource.sourceId;
 
   if (!chatId || isSkipSaveChatId(chatId)) return;
 
   try {
-    const chat = await MongoChat.findOne(
-      {
-        ...buildChatSourceQuery(chatSource),
-        chatId
-      },
-      '_id metadata'
-    );
+    const chatRepo = injectRepo(ChatRepoToken);
+    const chat = await chatRepo.findMetadataBySourceChatId({
+      ...chatSource,
+      chatId
+    });
 
     const metadataUpdate = mergeChatMetadata({
       existingMetadata: chat?.metadata,
@@ -567,71 +693,106 @@ export const pushChatRecords = async (props: Props) => {
     });
     const processedContent = [userContent, aiResponse];
 
-    await mongoSessionRun(async (session) => {
-      const [{ _id: chatItemIdHuman }, { _id: chatItemIdAi }] = await MongoChatItem.create(
-        processedContent.map((item) => ({
+    const chatItemRepo = injectRepo(ChatItemRepoToken);
+
+    await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        await sealLegacyTailInteractiveInTx({
+          ...chatSource,
           chatId,
-          teamId,
-          tmbId,
-          ...sourceWriteFields,
-          ...item
-        })),
-        { session, ordered: true, ...writePrimary }
-      );
-
-      await MongoChat.updateOne(
-        {
-          ...buildChatSourceQuery(chatSource),
-          chatId
-        },
-        {
-          $set: {
-            teamId,
-            tmbId,
-            ...sourceWriteFields,
-            appVersionId: versionId,
-            chatId,
-            variableList,
-            welcomeText,
-            variables: variables || {},
-            pluginInputs,
-            outLinkUid,
-            metadata: metadataUpdate,
-            ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {}),
-            updateTime: new Date()
-          },
-          $setOnInsert: {
-            createTime: new Date()
-          },
-          $inc: {
-            'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-            'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-            ...(errorCount > 0 ? { errorCount } : {})
-          }
-        },
-        {
-          session,
-          upsert: true,
-          ...writePrimary
-        }
-      );
-
-      await persistChatFiles({
-        contents: processedContent,
-        variables,
-        variableList,
-        session
-      });
-
-      if (chatSource.sourceType === ChatSourceTypeEnum.app) {
-        pushChatLog({
-          chatId,
-          chatItemIdHuman: String(chatItemIdHuman),
-          chatItemIdAi: String(chatItemIdAi),
-          appId: appSourceId
+          tx
         });
-      }
-    });
+        const [{ _id: chatItemIdHuman }, { _id: chatItemIdAi }] = await chatItemRepo.createMany({
+          items: [
+            {
+              chatId,
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              sourceType: chatSource.sourceType,
+              sourceId: String(chatSource.sourceId),
+              dataId: userContent.dataId,
+              obj: userContent.obj,
+              value: userContent.value,
+              hideInUI: userContent.hideInUI
+            },
+            {
+              chatId,
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              sourceType: chatSource.sourceType,
+              sourceId: String(chatSource.sourceId),
+              dataId: aiResponse.dataId,
+              obj: aiResponse.obj,
+              value: aiResponse.value,
+              memories: aiResponse.memories,
+              userGoodFeedback: aiResponse.userGoodFeedback,
+              userBadFeedback: aiResponse.userBadFeedback,
+              customFeedbacks: aiResponse.customFeedbacks,
+              adminFeedback: aiResponse.adminFeedback,
+              isFeedbackRead: aiResponse.isFeedbackRead,
+              durationSeconds: aiResponse.durationSeconds,
+              errorMsg: aiResponse.errorMsg,
+              citeCollectionIds: aiResponse.citeCollectionIds
+            }
+          ],
+          tx
+        });
+
+        const now = new Date();
+        await chatRepo.upsertPushRound({
+          data: {
+            ...chatSource,
+            chatId,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...(versionId !== undefined ? { appVersionId: String(versionId) } : {}),
+            ...(variableList !== undefined ? { variableList } : {}),
+            ...(welcomeText !== undefined ? { welcomeText } : {}),
+            variables: variables || {},
+            ...(pluginInputs !== undefined ? { pluginInputs } : {}),
+            ...(outLinkUid !== undefined ? { outLinkUid } : {}),
+            metadata: metadataUpdate,
+            now,
+            llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+            llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+            errorCountDelta: errorCount
+          },
+          tx
+        });
+
+        await persistChatFiles({
+          contents: processedContent,
+          variables,
+          variableList,
+          session: session!
+        });
+
+        await syncWorkflowCheckpointInTx({
+          teamId: String(teamId),
+          sourceType: chatSource.sourceType,
+          sourceId: chatSource.sourceId,
+          chatId,
+          aiChatItemDataId: aiResponse.dataId || String(chatItemIdAi),
+          usageId: props.usageId,
+          activeCheckpoint: props.activeCheckpoint,
+          answeringInterrupt: props.answeringInterrupt,
+          workflowSuspendResult: props.workflowSuspendResult,
+          stopped: props.stopped,
+          tx
+        });
+
+        if (chatSource.sourceType === ChatSourceTypeEnum.app) {
+          pushChatLog({
+            chatId,
+            chatItemIdHuman: String(chatItemIdHuman),
+            chatItemIdAi: String(chatItemIdAi),
+            appId: appSourceId
+          });
+        }
+      },
+      { dialect: 'mongo' }
+    );
 
     // Create app chat data log
     if (chatSource.sourceType === ChatSourceTypeEnum.app) {
@@ -657,17 +818,19 @@ export const pushChatRecords = async (props: Props) => {
 };
 
 /**
- * 保存交互回复：Ask/Preview 的 query 直接完成新的 Human/AI 轮次，不回写原问题；
- * submit 将交互状态和续跑结果合并到当前 AI 消息。
+ * 保存交互回复：
+ * - query 模式（agentAsk / workflowBuilderPreview）：委托 finalizeChatRound 完成新 Human/AI 轮次，
+ *   同事务将原 AI 提问卡落盘为 submitted 并将原断点转为 consumed（24h），若本轮再次挂起则再写入新活跃断点；
+ * - submit 模式（userSelect / userInput / paymentPause）：按 activeCheckpoint.aiChatItemDataId
+ *   （deleteTime: null）与 answeringInterrupt.interruptId 精确更新卡片、合并续跑结果，
+ *   并同事务物理删除已完成断点或原位覆写新挂起断点。
  */
 export const updateInteractiveChat = async ({
-  interactive,
+  activeCheckpoint,
+  answeringInterrupt,
   shouldFinalizePreparedRound = false,
   ...props
-}: Props & {
-  interactive: WorkflowInteractiveResponseType;
-  shouldFinalizePreparedRound?: boolean;
-}) => {
+}: UpdateInteractiveChatProps) => {
   beforeProcess(props);
 
   const {
@@ -683,42 +846,36 @@ export const updateInteractiveChat = async ({
   const runtimeChatSummary = getRuntimeChatSummary(props.workflowRuntimeSummary);
   const chatSource = {
     sourceType: props.sourceType,
-    sourceId: props.sourceId
+    sourceId: String(props.sourceId)
   };
   const appSourceId = chatSource.sourceId;
   if (!chatId || isSkipSaveChatId(chatId)) return;
+
+  if (answeringInterrupt.continuationMode === 'query') {
+    if (!shouldFinalizePreparedRound) {
+      throw new Error('Prepared chat round is required for interactive query');
+    }
+
+    return finalizeChatRound({
+      ...props,
+      activeCheckpoint,
+      answeringInterrupt
+    });
+  }
 
   const { variables: variableList } = getAppChatConfig({
     chatConfig: appChatConfig,
     isPublicFetch: false
   });
 
-  // Get interactive value
-  interactive.params = interactive.params || {};
-
-  // Get interactive response
   const { text: userInteractiveVal } = chatValue2RuntimePrompt(userContent.value);
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
 
-  // 如果是发送一条新的 user 消息，必须由调用方提前 prepare 本轮 Human/AI 占位记录。
-  const status = checkInteractiveResponseStatus({
-    interactive,
-    input: userInteractiveVal
-  });
-  // 提取嵌套在子流程里的交互节点
-  const finalInteractive = extractDeepestInteractive(interactive);
-  if (status === 'query') {
-    if (!shouldFinalizePreparedRound) {
-      throw new Error('Prepared chat round is required for interactive query');
-    }
-
-    return finalizeChatRound(props);
-  }
-
-  const chatItem = await MongoChatItem.findOne({
-    ...buildChatSourceQuery(chatSource),
+  const chatItem = await chatItemRepo.findActiveAiForInteractiveUpdate({
+    ...chatSource,
     chatId,
-    obj: ChatRoleEnum.AI
-  }).sort({ _id: -1 });
+    dataId: activeCheckpoint.aiChatItemDataId
+  });
   if (!chatItem || chatItem.obj !== ChatRoleEnum.AI) return;
 
   const parsedUserInteractiveVal = (() => {
@@ -734,19 +891,16 @@ export const updateInteractiveChat = async ({
     errorMsg,
     workflowRuntimeSummary: props.workflowRuntimeSummary
   });
+  let nextValue = [...(chatItem.value as AIChatItemValueItemType[])];
 
-  /**
-   * child interactive 恢复时合并需要原位更新的展示数据：
-   * 1. 按 toolCallId 回填上一轮的 tool response。
-   * 2. 按 planId 覆盖完整计划快照，保证刷新后只展示最新计划。
-   */
+  /** child interactive 恢复时按 toolCallId 回填上一轮的 tool response。 */
   const mergeExistingAssistantResponses = (
     value: AIChatItemValueItemType[]
   ): AIChatItemValueItemType[] => {
     const updateExistingTool = (incomingTool: ToolModuleResponseItemType) => {
       if (!incomingTool.id) return false;
 
-      for (const item of chatItem.value) {
+      for (const item of nextValue) {
         const existingTool = item.tools?.find((tool) => tool.id === incomingTool.id);
         if (existingTool) {
           existingTool.response = incomingTool.response;
@@ -772,206 +926,211 @@ export const updateInteractiveChat = async ({
       return false;
     };
 
-    const updateExistingPlan = (incomingPlan: AIChatItemValueItemType['plan']) => {
-      const existingPlanIndex = chatItem.value.findLastIndex(
-        (item) => Object.prototype.hasOwnProperty.call(item, 'plan') && item.plan !== undefined
-      );
-      if (existingPlanIndex < 0) return false;
-
-      chatItem.value = chatItem.value.flatMap((item, index) => {
-        if (!Object.prototype.hasOwnProperty.call(item, 'plan') || item.plan === undefined) {
-          return [item];
-        }
-
-        const itemWithoutPlan = Object.fromEntries(
-          Object.entries(item).filter(
-            ([key, itemValue]) => key !== 'plan' && itemValue !== undefined && itemValue !== null
-          )
-        ) as AIChatItemValueItemType;
-        if (index === existingPlanIndex) {
-          return [{ ...itemWithoutPlan, plan: incomingPlan }];
-        }
-
-        const hasRemainingValue = Object.entries(itemWithoutPlan).some(
-          ([key, itemValue]) => key !== 'id' && itemValue !== undefined && itemValue !== null
-        );
-        return hasRemainingValue ? [itemWithoutPlan] : [];
-      });
-      return true;
-    };
-
-    const hasRemainingSemanticValue = (item: AIChatItemValueItemType) =>
-      Object.entries(item).some(([key, itemValue]) => {
-        // id 只是工具容器的关联键，不能单独构成一条可持久化的 assistant value。
-        if (
-          [
-            'id',
-            'tools',
-            'modelResponseId',
-            'toolCallIds',
-            'hideInUI',
-            'hideReason',
-            'displayOnly'
-          ].includes(key)
-        )
-          return false;
-        return itemValue !== undefined && itemValue !== null;
-      });
-
     return value.flatMap((item) => {
-      const hasPlan = Object.prototype.hasOwnProperty.call(item, 'plan') && item.plan !== undefined;
-      if (hasPlan && updateExistingPlan(item.plan)) {
-        const restItem = Object.fromEntries(
-          Object.entries(item).filter(([key]) => key !== 'plan')
-        ) as AIChatItemValueItemType;
-        const hasRemainingValue = Object.values(restItem).some(
-          (itemValue) => itemValue !== undefined && itemValue !== null
-        );
-
-        if (!hasRemainingValue) return [];
-        item = restItem;
-      }
-
       if (!item.tools?.length) return [item];
 
       const unmergedTools = item.tools.filter((tool) => !updateExistingTool(tool));
       if (unmergedTools.length === item.tools.length) return [item];
 
-      const mergedItem = {
-        ...item,
-        tools: unmergedTools.length ? unmergedTools : undefined
-      };
-      if (unmergedTools.length === 0 && !hasRemainingSemanticValue(mergedItem)) return [];
+      const { tools: _removedTools, ...rest } = item;
+      const mergedItem: AIChatItemValueItemType = unmergedTools.length
+        ? { ...rest, tools: unmergedTools }
+        : rest;
+      if (unmergedTools.length === 0 && !hasAIChatSemanticValue(mergedItem)) return [];
 
-      return [mergedItem];
+      return [hideInternalOnlyAIChatValue(mergedItem)];
     });
   };
 
   /*
-    在原来 chat_items 上更新。
-    1. 更新交互响应结果
-    2. 合并 chat_item 数据
-    3. 合并 chat_item_response 数据
+    在原来 chat_items 上按 interruptId 精确更新：
+    1. 更新或移除对应的扁平 ClientInteractiveCard（不依赖最后一项下标，彻底消除 paymentPause pop 崩溃）；
+    2. 合并续跑产出的 assistant value、memories、citations 与耗时；
+    3. 同事务提交 chatItem、MongoChat、文件转正与工作流断点收口。
   */
-  // Update interactive value
   {
-    if (finalInteractive.type === 'userSelect') {
-      finalInteractive.params.userSelectedVal = userInteractiveVal;
-    } else if (
-      finalInteractive.type === 'userInput' &&
-      typeof parsedUserInteractiveVal === 'object'
-    ) {
-      finalInteractive.params.inputForm = finalInteractive.params.inputForm.map((item) => {
-        const itemValue = parsedUserInteractiveVal[item.key];
-        if (itemValue === undefined) return item;
+    const targetIndex = nextValue.findIndex(
+      (item) => item.interactive?.interruptId === answeringInterrupt.interruptId
+    );
 
-        // 如果是密码类型，加密后存储
-        if (item.type === FlowNodeInputTypeEnum.password) {
-          const decryptedVal = anyValueDecrypt(itemValue);
-          if (typeof decryptedVal === 'string') {
-            return {
-              ...item,
-              value: encryptSecretValue({ value: decryptedVal })
-            };
+    if (answeringInterrupt.prompt.type === 'paymentPause') {
+      if (targetIndex !== -1) {
+        const { interactive: _removed, ...rest } = nextValue[targetIndex];
+        if (hasAIChatSemanticValue(rest)) {
+          nextValue[targetIndex] = rest;
+        } else {
+          nextValue.splice(targetIndex, 1);
+        }
+      }
+    } else if (targetIndex !== -1) {
+      const existingCard = nextValue[targetIndex].interactive;
+      if (existingCard?.type === 'userSelect') {
+        const { pendingInterruptCount: _omit, ...restCard } = existingCard;
+        nextValue[targetIndex] = {
+          ...nextValue[targetIndex],
+          interactive: {
+            ...restCard,
+            status: 'submitted',
+            params: {
+              ...restCard.params,
+              userSelectedVal: userInteractiveVal
+            }
           }
-          return {
-            ...item,
-            value: itemValue
-          };
-        }
-
-        if (item.type === FlowNodeInputTypeEnum.fileSelect) {
-          return {
-            ...item,
-            value: normalizeChatFileStoreValues(itemValue)
-          };
-        }
-
-        return {
-          ...item,
-          value: itemValue
         };
-      });
-      finalInteractive.params.submitted = true;
-    } else if (finalInteractive.type === 'paymentPause') {
-      chatItem.value.pop();
-    }
+      } else if (existingCard?.type === 'userInput') {
+        const { pendingInterruptCount: _omit, ...restCard } = existingCard;
+        const nextInputForm =
+          typeof parsedUserInteractiveVal === 'object' && parsedUserInteractiveVal !== null
+            ? restCard.params.inputForm.map((item) => {
+                const itemValue = parsedUserInteractiveVal[item.key];
+                if (itemValue === undefined) return item;
 
-    // 将最新的 interactive 赋值给最后一条消息（最后一条必然是带交互的消息）
-    chatItem.value[chatItem.value.length - 1].interactive = interactive;
+                // 如果是密码类型，加密后存储
+                if (item.type === FlowNodeInputTypeEnum.password) {
+                  const decryptedVal = anyValueDecrypt(itemValue);
+                  if (typeof decryptedVal === 'string') {
+                    return {
+                      ...item,
+                      value: encryptSecretValue({ value: decryptedVal })
+                    };
+                  }
+                  return {
+                    ...item,
+                    value: itemValue
+                  };
+                }
+
+                if (item.type === FlowNodeInputTypeEnum.fileSelect) {
+                  return {
+                    ...item,
+                    value: normalizeChatFileStoreValues(itemValue)
+                  };
+                }
+
+                return {
+                  ...item,
+                  value: itemValue
+                };
+              })
+            : restCard.params.inputForm;
+
+        nextValue[targetIndex] = {
+          ...nextValue[targetIndex],
+          interactive: {
+            ...restCard,
+            status: 'submitted',
+            params: {
+              ...restCard.params,
+              inputForm: nextInputForm,
+              submitted: true
+            }
+          }
+        };
+      }
+    }
   }
+
+  let nextCustomFeedbacks: string[] | undefined;
+  let nextCiteCollectionIds: string[] | undefined;
+  let nextMemories: Record<string, unknown> | undefined;
+  let nextDurationSeconds: number;
 
   // Update current items
   {
     if (aiContent.customFeedbacks) {
-      chatItem.customFeedbacks = chatItem.customFeedbacks
+      nextCustomFeedbacks = chatItem.customFeedbacks
         ? [...chatItem.customFeedbacks, ...aiContent.customFeedbacks]
         : aiContent.customFeedbacks;
     }
     if (aiContent.value) {
       const mergedAiContentValue = mergeExistingAssistantResponses(aiContent.value);
-      chatItem.value = chatItem.value
-        ? [...chatItem.value, ...mergedAiContentValue]
-        : mergedAiContentValue;
+      nextValue = compactAssistantPlanSnapshots([...nextValue, ...mergedAiContentValue]);
     }
     if (aiResponse.citeCollectionIds) {
-      chatItem.citeCollectionIds = chatItem.citeCollectionIds
+      nextCiteCollectionIds = chatItem.citeCollectionIds
         ? [...chatItem.citeCollectionIds, ...aiResponse.citeCollectionIds]
         : aiResponse.citeCollectionIds;
     }
 
     if (aiContent.memories) {
-      chatItem.memories = mergeWorkflowMemories({
+      nextMemories = mergeWorkflowMemories({
         baseline: chatItem.memories,
         entries: aiContent.memories,
         rootSource: chatSource
       });
     }
 
-    chatItem.durationSeconds = chatItem.durationSeconds
+    nextDurationSeconds = chatItem.durationSeconds
       ? +(chatItem.durationSeconds + durationSeconds).toFixed(2)
       : durationSeconds;
   }
 
-  chatItem.markModified('value');
-  await mongoSessionRun(async (session) => {
-    await chatItem.save({ session });
-    await MongoChat.updateOne(
-      {
-        ...buildChatSourceQuery(chatSource),
-        chatId
-      },
-      {
-        $set: {
-          variables,
-          updateTime: new Date(),
+  await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
+      const updated = await chatItemRepo.updateInteractiveAiItem({
+        id: chatItem._id,
+        expectedVersion: chatItem.version,
+        data: {
+          value: nextValue,
+          durationSeconds: nextDurationSeconds,
+          ...(nextCustomFeedbacks !== undefined ? { customFeedbacks: nextCustomFeedbacks } : {}),
+          ...(nextCiteCollectionIds !== undefined
+            ? { citeCollectionIds: nextCiteCollectionIds }
+            : {}),
+          ...(nextMemories !== undefined ? { memories: nextMemories } : {})
+        },
+        tx
+      });
+      if (!updated) {
+        // chatItem 在事务外读取，抛普通 Error 立即回滚中止，避免误判为瞬态写冲突触发无效重试。
+        throw new Error(
+          `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
+        );
+      }
+      // 更新交互式工作流节点后的 chat 会话变量与沙箱元数据。
+      await injectRepo(ChatRepoToken).updateInteractiveRound({
+        data: {
+          ...chatSource,
+          chatId,
+          ...(variables !== undefined ? { variables } : {}),
           ...(props.source === ChatSourceEnum.test &&
           typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
             ? {
-                [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]:
-                  props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
+                appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
               }
             : {}),
-          ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {})
+          updateTime: new Date(),
+          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+          errorCountDelta: errorCount
         },
-        $inc: {
-          'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,
-          'summary.llmOutputTokens': runtimeChatSummary.llmOutputTokens,
-          ...(errorCount > 0 ? { errorCount } : {})
-        }
-      },
-      {
-        session
-      }
-    );
+        tx
+      });
 
-    await persistChatFiles({
-      contents: [userContent, aiContent],
-      variables,
-      variableList,
-      session
-    });
-  });
+      await persistChatFiles({
+        contents: [userContent, aiContent],
+        variables,
+        variableList,
+        session: session!
+      });
+
+      await syncWorkflowCheckpointInTx({
+        teamId: String(teamId),
+        sourceType: chatSource.sourceType,
+        sourceId: chatSource.sourceId,
+        chatId,
+        aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+        usageId: props.usageId,
+        activeCheckpoint,
+        answeringInterrupt,
+        workflowSuspendResult: props.workflowSuspendResult,
+        stopped: props.stopped,
+        tx
+      });
+    },
+    { dialect: 'mongo' }
+  );
 
   // Push app chat data logs
   if (chatSource.sourceType !== ChatSourceTypeEnum.app) {

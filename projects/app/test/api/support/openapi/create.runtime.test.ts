@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenApiDomainDTO, OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 
@@ -30,7 +31,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  const overrides: Partial<OpenApiRepository> = {
+  const openApiOverrides: Partial<OpenApiRepository> = {
     countForCreateQuota: async () => fixture.records.length,
     create: async ({ data }) => {
       const record: OpenApiDomainDTO = {
@@ -58,18 +59,23 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       return true;
     }
   };
+  const teamMemberOverrides: Partial<TeamMemberRepository> = {
+    existsActiveOrPendingLeaveByIdAndTeam: async () => true,
+    existsByIdAndTeam: async () => true
+  };
   return createDalRepoContainerMock({
-    actual,
-    tokenName: 'OpenApiRepository',
-    overrides
+    actual: createDalRepoContainerMock({
+      actual,
+      tokenName: 'OpenApiRepository',
+      overrides: openApiOverrides
+    }),
+    tokenName: 'TeamMemberRepository',
+    overrides: teamMemberOverrides
   });
 });
 vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
   MongoTeam: { exists: vi.fn(async () => ({ _id: 'team-owned' })) }
-}));
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: { exists: vi.fn(async () => ({ _id: 'member-owned' })) }
 }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: vi.fn() }));
 vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({

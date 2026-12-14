@@ -59,13 +59,13 @@ export default function TrafficPage(): JSX.Element {
             <AreaChartComponent
               data={trafficData.registeredUserCount}
               startDateValue={trafficData.startUserCount}
-              title={'总用户数'}
+              title={t('admin:total_users')}
               enableIncremental={false}
               defaultDisplayMode="cumulative"
               lines={[
                 {
                   dataKey: 'count',
-                  name: '总用户数',
+                  name: t('admin:total_users'),
                   color: theme.colors.blue['500']
                 }
               ]}
@@ -77,11 +77,11 @@ export default function TrafficPage(): JSX.Element {
           <Box {...ChartsBoxStyles} mt={4}>
             <AreaChartComponent
               data={trafficData.registeredUserCount}
-              title={'注册用户数'}
+              title={t('admin:registered_users')}
               lines={[
                 {
                   dataKey: 'count',
-                  name: '注册用户数',
+                  name: t('admin:registered_users'),
                   color: theme.colors.blue['500']
                 }
               ]}

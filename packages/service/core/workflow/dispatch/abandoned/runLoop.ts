@@ -1,4 +1,5 @@
 /* Abandoned */
+import z from 'zod';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
@@ -6,11 +7,16 @@ import { runWorkflow } from '..';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { type AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { cloneDeep } from 'lodash-es';
-import { type WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getNestedEndOutputValue } from '../loop/service';
 import { getWorkflowMaxLoopTimes } from '../../constants';
-import { collectResponseFeedbacks, injectNestedStartInputs, pushSubWorkflowUsage } from '../utils';
+import {
+  collectResponseFeedbacks,
+  injectNestedStartInputs,
+  pushSubWorkflowUsage,
+  removeUnfinishedInteractiveHistories
+} from '../utils';
 import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
 import { getWorkflowContext, runWithContext } from '../context';
 
@@ -22,12 +28,17 @@ type Response = DispatchNodeResultType<{
   [NodeOutputKeyEnum.nestedArrayResult]: Array<any>;
 }>;
 
+const LegacyLoopCheckpointStateSchema = z.object({
+  currentIndex: z.number().int().nonnegative(),
+  loopResult: z.array(z.any())
+});
+
 export const dispatchLoop = async (props: Props): Promise<Response> => {
-  const { checkIsStopping } = getWorkflowContext();
+  const parentContext = getWorkflowContext();
+  const { checkIsStopping, checkpointContext } = parentContext;
   const {
     params,
     runtimeEdges,
-    lastInteractive,
     runtimeNodes,
     node: { name }
   } = props;
@@ -43,15 +54,15 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     return Promise.reject(`Input array length cannot be greater than ${maxLength}`);
   }
 
-  let interactiveData =
-    lastInteractive?.type === 'loopInteractive' ? lastInteractive?.params : undefined;
-  let lastIndex = interactiveData?.currentIndex;
+  const restoredState = checkpointContext?.readNodeState(LegacyLoopCheckpointStateSchema);
+  const resumeIndex = restoredState?.currentIndex;
 
-  // 已知问题：旧 Loop 恢复时会继续写入历史 loopResult；为保持旧流程行为暂不复制。
-  const outputValueArr = interactiveData ? interactiveData.loopResult : [];
+  const outputValueArr = restoredState ? [...restoredState.loopResult] : [];
   const assistantResponses: AIChatItemValueItemType[] = [];
   const customFeedbacks: string[] = [];
-  let interactiveResponse: WorkflowInteractiveResponseType | undefined = undefined;
+  let pendingInterrupts: PendingInterruptEntry[] | undefined;
+  let hasCompletedResumeIteration = false;
+  let iterationHistories = props.histories;
   let index = 0;
 
   for await (const item of loopInputArray) {
@@ -59,31 +70,35 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       break;
     }
     // Skip already looped
-    if (lastIndex && index < lastIndex) {
+    if (resumeIndex !== undefined && !hasCompletedResumeIteration && index < resumeIndex) {
       index++;
       continue;
     }
 
-    // It takes effect only once in current loop
-    const isInteractiveResponseIndex = !!interactiveData && index === interactiveData?.currentIndex;
+    const isResumeIteration =
+      Boolean(restoredState) && !hasCompletedResumeIteration && index === resumeIndex;
 
     // Init entry
-    if (isInteractiveResponseIndex) {
-      // 已知问题：旧 Loop 会直接修改并传递父级 runtimeNodes；该弃用节点暂时保留兼容行为。
+    if (isResumeIteration) {
       runtimeNodes.forEach((node) => {
-        if (interactiveData?.childrenResponse?.entryNodeIds.includes(node.nodeId)) {
-          node.isEntry = true;
-        }
+        node.isEntry = false;
       });
     } else {
+      runtimeNodes.forEach((node) => {
+        node.isEntry = false;
+      });
       injectNestedStartInputs({ nodes: runtimeNodes, childrenNodeIdList, item, index });
     }
 
+    const currentIterationIndex = index;
     index++;
 
-    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计。
-    const parentContext = getWorkflowContext();
+    const bodyCheckpointContext = checkpointContext?.forkScope('body', {
+      bypass: !isResumeIteration
+    });
+    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计与断点作用域。
     const iterationContext = parentContext.getChildContext({
+      checkpointContext: bodyCheckpointContext,
       nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         ...(props.nodeResponseParentId !== undefined
@@ -94,17 +109,16 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     const response = await runWithContext(iterationContext, () =>
       runWorkflow({
         ...props,
-        lastInteractive: interactiveData?.childrenResponse,
+        histories: iterationHistories,
+        checkpointContext: bodyCheckpointContext,
         runtimeNodes,
-        runtimeEdges: cloneDeep(
-          storeEdges2RuntimeEdges(runtimeEdges, interactiveData?.childrenResponse)
-        )
+        runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(runtimeEdges))
       })
     );
     const childSummary = getWorkflowRuntimeSummary(response);
 
     // Concat runtime response
-    if (!response.workflowInteractiveResponse) {
+    if (!response.workflowSuspendResult) {
       outputValueArr.push(getNestedEndOutputValue(response));
     }
     assistantResponses.push(...response.assistantResponses);
@@ -118,35 +132,40 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       llmInputTokens: childSummary.llmInputTokens,
       llmOutputTokens: childSummary.llmOutputTokens,
       totalPoints: iterationPoints,
-      citeCollectionIds: childSummary.citeCollectionIds,
-      hasAgentSandbox: childSummary.hasAgentSandbox
+      citeCollectionIds: childSummary.citeCollectionIds
     });
 
     collectResponseFeedbacks(response, customFeedbacks);
 
     // handle interactive response
-    if (response.workflowInteractiveResponse) {
-      interactiveResponse = response.workflowInteractiveResponse;
+    if (response.workflowSuspendResult) {
+      pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
+      checkpointContext?.writeNodeState({
+        currentIndex: currentIterationIndex,
+        loopResult: outputValueArr
+      });
       break;
     }
 
-    // Clear last interactive data, avoid being influenced by the previous round of interaction
-    interactiveData = undefined;
-    lastIndex = undefined;
+    if (isResumeIteration) {
+      bodyCheckpointContext?.clearScope();
+      hasCompletedResumeIteration = true;
+      iterationHistories = removeUnfinishedInteractiveHistories(iterationHistories);
+    }
+  }
+
+  if (!pendingInterrupts && !checkIsStopping()) {
+    checkpointContext?.clearScope();
   }
 
   return {
     data: {
       [NodeOutputKeyEnum.nestedArrayResult]: outputValueArr
     },
-    [DispatchNodeResponseKeyEnum.interactive]: interactiveResponse
+    [DispatchNodeResponseKeyEnum.interactive]: pendingInterrupts
       ? {
-          type: 'loopInteractive',
-          params: {
-            currentIndex: index - 1,
-            childrenResponse: interactiveResponse,
-            loopResult: outputValueArr
-          }
+          type: 'suspended',
+          pendingInterrupts
         }
       : undefined,
     [DispatchNodeResponseKeyEnum.assistantResponses]: assistantResponses,

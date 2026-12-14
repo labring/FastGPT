@@ -74,11 +74,11 @@ export default function PaymentPage(): JSX.Element {
           <Box {...ChartsBoxStyles}>
             <AreaChartComponent
               data={paysData.payAmounts}
-              title={'付费金额'}
+              title={t('admin:payment_amount')}
               lines={[
                 {
                   dataKey: 'totalCount',
-                  name: '付费金额',
+                  name: t('admin:payment_amount'),
                   color: theme.colors.blue['500']
                 }
               ]}
@@ -94,7 +94,7 @@ export default function PaymentPage(): JSX.Element {
           <Box {...ChartsBoxStyles} mt={4}>
             <AreaChartComponent
               data={paysData.orderAmounts}
-              title={'订单数'}
+              title={t('admin:orders')}
               HeaderLeftChildren={
                 <FillRowTabs<'all' | 'success'>
                   list={[
@@ -110,7 +110,7 @@ export default function PaymentPage(): JSX.Element {
               lines={[
                 {
                   dataKey: orderAmountField,
-                  name: '订单数',
+                  name: t('admin:orders'),
                   color: theme.colors.blue['500']
                 }
               ]}
@@ -126,11 +126,11 @@ export default function PaymentPage(): JSX.Element {
           <Box {...ChartsBoxStyles} mt={4}>
             <AreaChartComponent
               data={paysData.payTeams}
-              title={'付费团队数'}
+              title={t('admin:paying_teams')}
               lines={[
                 {
                   dataKey: 'totalCount',
-                  name: '付费团队数',
+                  name: t('admin:paying_teams'),
                   color: theme.colors.blue['500']
                 }
               ]}

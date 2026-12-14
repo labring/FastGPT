@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { addSourceMember, clearWebSyncLimit } from '../../../support/user/utils';
 import { MongoTeam } from '../../../support/user/team/teamSchema';
-import { MongoUser } from '../../../support/user/schema';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
 
 vi.mock('../../../support/user/team/teamSchema', () => ({
@@ -14,18 +13,9 @@ vi.mock('../../../support/user/team/utils', () => ({
   getTeamMemberMap: vi.fn()
 }));
 
-vi.mock('../../../support/user/schema', () => ({
-  MongoUser: {
-    find: vi.fn()
-  }
-}));
-
 describe('support user utils', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(MongoUser.find).mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    } as any);
   });
 
   it('clears website sync limit timestamp', async () => {

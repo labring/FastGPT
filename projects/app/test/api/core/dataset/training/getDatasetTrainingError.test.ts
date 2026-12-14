@@ -17,11 +17,13 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { insertDatasetDataDoc, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -37,25 +39,30 @@ describe('dataset training error list test', () => {
       owner,
       members: [reader]
     } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'Collection error permissions',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Collection error permissions',
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const datasetId = String(dataset._id);
     const scope = { teamId: owner.teamId, tmbId: owner.tmbId, datasetId };
-    const [restricted, readable] = await MongoDatasetCollection.create(
-      ['Restricted', 'Readable'].map((name) => ({
-        ...scope,
+    const [restricted, readable] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: ['Restricted', 'Readable'].map((name) => ({
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        datasetId,
         name,
+        nameSortKey: buildDatasetCollectionNameSortKey(name),
         type: DatasetCollectionTypeEnum.file,
         inheritPermission: false
       }))
-    );
-    await MongoResourcePermission.create([
+    });
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: owner.teamId,
@@ -73,7 +80,7 @@ describe('dataset training error list test', () => {
     ]);
 
     const createError = (collectionId: string, q: string) =>
-      MongoDatasetData.create({
+      insertDatasetDataDoc({
         ...scope,
         collectionId,
         q,
@@ -125,7 +132,7 @@ describe('dataset training error list test', () => {
       { type: DatasetDataIndexTypeEnum.question, text: 'Generated question draft' }
     ];
     const builtIndex = { type: DatasetDataIndexTypeEnum.custom, text: 'Indexed text' };
-    const [initialError, rebuildError] = await MongoDatasetData.create([
+    const [initialError, rebuildError] = await insertDatasetDataDocs([
       {
         ...scope,
         q: 'First index',
@@ -161,45 +168,49 @@ describe('dataset training error list test', () => {
 
   it('should paginate error collections and load more chunks inside one collection', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
-    });
-    const [fileCollection, linkCollection] = await MongoDatasetCollection.create([
-      {
-        name: 'file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id,
-        updateTime: new Date('2025-01-01')
-      },
-      {
-        name: 'link',
-        type: DatasetCollectionTypeEnum.link,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id,
-        rawLink: 'https://example.com',
-        updateTime: new Date('2025-01-02')
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
       }
-    ]);
+    });
+    const [fileCollection, linkCollection] = await injectRepo(
+      DatasetCollectionRepoToken
+    ).createMany({
+      items: [
+        {
+          name: 'file',
+          nameSortKey: buildDatasetCollectionNameSortKey('file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id),
+          updateTime: new Date('2025-01-01'),
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'error', errorMsg: 'file parse error' }
+          }
+        },
+        {
+          name: 'link',
+          nameSortKey: buildDatasetCollectionNameSortKey('link'),
+          type: DatasetCollectionTypeEnum.link,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id),
+          rawLink: 'https://example.com',
+          updateTime: new Date('2025-01-02')
+        }
+      ]
+    });
 
     const scope = { teamId: root.teamId, tmbId: root.tmbId, datasetId: dataset._id };
-    await fileCollection.updateOne({
-      $set: {
-        training: {
-          status: 'active',
-          usageId: String(new Types.ObjectId()),
-          revision: 1,
-          parse: { status: 'error', errorMsg: 'file parse error' }
-        }
-      }
-    });
-    await MongoDatasetData.create({
+    await insertDatasetDataDoc({
       ...scope,
       collectionId: fileCollection._id,
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning,
@@ -303,22 +314,28 @@ describe('dataset training error list test', () => {
 
   it('uses the common default and returns more than 20 collections when requested', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
-    const collections = await MongoDatasetCollection.insertMany(
-      Array.from({ length: 21 }, (_, index) => ({
-        name: `error-${index}`,
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id
-      }))
-    );
+    const collections = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: Array.from({ length: 21 }, (_, index) => {
+        const name = `error-${index}`;
+        return {
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id)
+        };
+      })
+    });
     await datasetQaTrainingService.createMany({
       items: collections.map((collection) => ({
         teamId: String(root.teamId),

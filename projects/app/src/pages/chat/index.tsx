@@ -1,3 +1,4 @@
+import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import NextHead from '@/components/common/NextHead';
 import { Box, Flex } from '@chakra-ui/react';
@@ -21,9 +22,9 @@ import HomeChatWindow from '@/pageComponents/chat/ChatWindow/HomeChatWindow';
 import { ChatPageContext, ChatPageContextProvider } from '@/web/core/chat/context/chatPageContext';
 import ChatAllApp from '@/pageComponents/chat/ChatAllApp';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { LoginSuccessResponseType } from '@fastgpt/global/openapi/support/user/account/login/api';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
 import { AUTH_ERROR_EVENT_NAME } from '@/web/common/api/request';
@@ -299,21 +300,17 @@ export default Render;
 
 export async function getServerSideProps(context: any) {
   const appId = context?.query?.appId || '';
-  const shouldInitUserInfo = !!context.req?.cookies?.fastgpt_token;
+  // Access Cookie 的 Max-Age 与 Refresh 对齐；即使 Access 已过 15 分钟，仍触发 SSR 初始化并由 RT 静默续约。
+  const cookies = context.req?.cookies;
+  const shouldInitUserInfo = Boolean(cookies?.[SESSION_ACCESS_COOKIE_NAME]);
 
   const chatQuoteReaderConfig = await (async () => {
     try {
       if (!appId) return null;
 
-      const config = await MongoOutLink.findOne(
-        {
-          appId,
-          type: PublishChannelEnum.playground
-        },
-        'showRunningStatus showSkillReferences showCite showFullText canDownloadSource showWholeResponse'
-      ).lean();
-
-      return config;
+      return await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
+        appId
+      });
     } catch (error) {
       logger.error('getServerSideProps failed', { error, appId });
       return null;

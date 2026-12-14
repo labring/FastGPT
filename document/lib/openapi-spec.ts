@@ -35,6 +35,7 @@ export function getOpenApiSpecHeaders(lang: FastGPTDocsLocale): Record<string, s
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Content-Language': lang,
+    'Cache-Control': 'public, max-age=300, s-maxage=3600, must-revalidate',
     'X-Robots-Tag': isPreviewDocsSite() ? 'noindex, nofollow' : 'noindex'
   };
 }

@@ -127,6 +127,7 @@ const AppChatWindow = () => {
       variables,
       controller,
       responseChatItemId,
+      interruptId,
       generatingMessage
     }: StartChatFnProps) => {
       if (!appId) {
@@ -139,6 +140,7 @@ const AppChatWindow = () => {
           messages: histories,
           variables,
           responseChatItemId,
+          ...(interruptId ? { interruptId } : {}),
           appId,
           chatId,
           retainDatasetCite: isShowCite,

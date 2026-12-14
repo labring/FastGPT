@@ -3,11 +3,8 @@ import type {
   AIChatItemValueItemType,
   ToolModuleResponseItemType
 } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import {
-  NodeOutputKeyEnum,
-  WorkflowIOValueTypeEnum
-} from '@fastgpt/global/core/workflow/constants';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   getLangfuseStepStartAttributes,
@@ -95,21 +92,26 @@ describe('serializeLangfuseTraceOutput', () => {
     ]);
   });
 
-  it('drops interactive resume snapshots and keeps only structural metadata', () => {
-    const interactive: WorkflowInteractiveResponseType = {
+  it('projects flat userInput card to structural metadata only', () => {
+    const interactive: ClientInteractiveCard = {
       type: 'userInput',
-      entryNodeIds: ['workflowStartNodeId'],
-      memoryEdges: [],
-      nodeOutputs: [
-        {
-          nodeId: 'workflowStartNodeId',
-          key: NodeOutputKeyEnum.userChatInput,
-          value: 'full user input'
-        }
-      ],
+      interruptId: 'int-user-input-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      sourceNodeId: 'formNodeId',
       params: {
         description: '请补充信息',
-        inputForm: []
+        inputForm: [
+          {
+            key: 'name',
+            label: '姓名',
+            type: FlowNodeInputTypeEnum.input,
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: true,
+            value: '敏感用户输入'
+          }
+        ],
+        submitted: false
       }
     };
 
@@ -119,21 +121,31 @@ describe('serializeLangfuseTraceOutput', () => {
       {
         interactive: {
           type: 'userInput',
-          params: { inputForm: [] }
+          params: {
+            inputForm: [
+              {
+                key: 'name',
+                type: FlowNodeInputTypeEnum.input,
+                required: true
+              }
+            ]
+          }
         }
       }
     ]);
-    // 说明可经编辑器变量展开携带用户输入，不上报。
+    // 说明、标签与运行时值均可携带用户输入，不上报。
     expect(serialized).not.toContain('description');
     expect(serialized).not.toContain('请补充信息');
+    expect(serialized).not.toContain('敏感用户输入');
+    expect(serialized).not.toContain('int-user-input-1');
   });
 
-  it('drops variable-expanded descriptions for userSelect', () => {
-    const interactive: WorkflowInteractiveResponseType = {
+  it('drops variable-expanded descriptions and options for userSelect', () => {
+    const interactive: ClientInteractiveCard = {
       type: 'userSelect',
-      entryNodeIds: ['userSelectNodeId'],
-      memoryEdges: [],
-      nodeOutputs: [],
+      interruptId: 'int-select-1',
+      continuationMode: 'submit',
+      status: 'pending',
       params: {
         // 运行态说明由编辑器变量展开，可携带工作流开始节点的完整用户输入。
         description: '请确认：帮我查一下内部的机密项目进度',
@@ -159,148 +171,48 @@ describe('serializeLangfuseTraceOutput', () => {
     expect(serialized).not.toContain('description');
   });
 
-  it('drops loop continuation snapshots and keeps only the final display interactive', () => {
-    const interactive: WorkflowInteractiveResponseType = {
+  it('drops malformed or legacy wrapped interactive payloads from trace output', () => {
+    const legacyWrapped = {
       type: 'loopRunInteractive',
-      entryNodeIds: ['loopRunNodeId'],
-      memoryEdges: [],
-      nodeOutputs: [
-        {
-          nodeId: 'loopRunNodeId',
-          key: NodeOutputKeyEnum.userChatInput,
-          value: 'internal resume input'
-        }
-      ],
       params: {
-        // 前序轮次快照：包含上游用户输入与各轮原始 customOutputs，不得进入 trace。
-        loopHistory: [
-          {
-            iteration: 0,
-            success: true,
-            customOutputs: {
-              [NodeOutputKeyEnum.userChatInput]: '上一轮用户输入',
-              answer: '上一轮模型回复'
-            }
-          }
-        ],
+        loopHistory: [{ iteration: 0, customOutputs: { secret: '上一轮用户输入' } }],
         childrenResponse: {
           type: 'userSelect',
-          entryNodeIds: ['userSelectNodeId'],
-          memoryEdges: [],
-          nodeOutputs: [
-            {
-              nodeId: 'userSelectNodeId',
-              key: NodeOutputKeyEnum.userChatInput,
-              value: 'internal select input'
-            }
-          ],
-          params: {
-            description: '请选择下一步操作',
-            userSelectOptions: [
-              { key: 'optionA', value: 'A' },
-              { key: 'optionB', value: 'B' }
-            ]
-          }
-        },
-        iteration: 1,
-        pendingIterationSummary: { internal: 'state' }
+          params: { description: 'secret', userSelectOptions: [] }
+        }
       }
     };
 
-    const serialized = serializeLangfuseTraceOutput([{ interactive }]);
-
-    // 动态选项可引用上游文本，仅保留交互类型，说明与选项值不上报。
-    expect(JSON.parse(serialized)).toEqual([
-      {
-        interactive: {
-          type: 'userSelect',
-          params: {}
-        }
-      }
+    const serialized = Reflect.apply(serializeLangfuseTraceOutput, undefined, [
+      [{ interactive: legacyWrapped, text: { content: 'fallback' } }]
     ]);
-    // 脱敏不变量：续跑快照、上游用户输入、说明、选项值与调度状态不得出现在序列化结果中。
+
+    expect(JSON.parse(serialized)).toEqual([{ text: { content: 'fallback' } }]);
     expect(serialized).not.toContain('loopHistory');
     expect(serialized).not.toContain('上一轮用户输入');
-    expect(serialized).not.toContain('customOutputs');
-    expect(serialized).not.toContain('pendingIterationSummary');
-    expect(serialized).not.toContain('entryNodeIds');
-    expect(serialized).not.toContain('nodeOutputs');
-    expect(serialized).not.toContain('userSelectOptions');
-    expect(serialized).not.toContain('description');
-    expect(serialized).not.toContain('请选择下一步操作');
-    expect(serialized).not.toContain('optionA');
-  });
-
-  it('drops loopResult snapshots for loopInteractive and keeps only the leaf params', () => {
-    const interactive: WorkflowInteractiveResponseType = {
-      type: 'loopInteractive',
-      entryNodeIds: ['loopNodeId'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      params: {
-        loopResult: [{ answer: '上一轮模型回复' }],
-        childrenResponse: {
-          type: 'userInput',
-          entryNodeIds: ['formNodeId'],
-          memoryEdges: [],
-          nodeOutputs: [],
-          params: {
-            description: '请补充表单',
-            inputForm: [
-              {
-                key: 'name',
-                label: '姓名',
-                type: FlowNodeInputTypeEnum.input,
-                valueType: WorkflowIOValueTypeEnum.string,
-                required: true
-              }
-            ],
-            submitted: false
-          }
-        },
-        currentIndex: 1
-      }
-    };
-
-    expect(JSON.parse(serializeLangfuseTraceOutput([{ interactive }]))).toEqual([
-      {
-        interactive: {
-          type: 'userInput',
-          params: {
-            // 表单只保留结构元数据：字段名/类型/必填；说明、标签、valueType 与 submitted 不上报。
-            inputForm: [
-              {
-                key: 'name',
-                type: FlowNodeInputTypeEnum.input,
-                required: true
-              }
-            ]
-          }
-        }
-      }
-    ]);
   });
 
   it('drops agentAsk tool arguments and keeps only the tool call id', () => {
-    const interactive: WorkflowInteractiveResponseType = {
+    const interactive: ClientInteractiveCard = {
       type: 'agentAsk',
-      entryNodeIds: ['agentNodeId'],
-      memoryEdges: [],
-      nodeOutputs: [
-        {
-          nodeId: 'agentNodeId',
-          key: NodeOutputKeyEnum.userChatInput,
-          value: '上游用户输入'
-        }
-      ],
+      interruptId: 'call-1',
+      continuationMode: 'query',
+      status: 'pending',
       params: {
         toolCallId: 'call-1',
         // 模型原始工具参数可携带会话上下文，不得进入 trace。
         arguments: JSON.stringify({
           reason: '需要用户补充信息',
-          blockerType: 'missing_required_input',
-          question: '请确认目标城市',
-          options: ['北京', '上海']
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question: '请确认目标城市',
+              options: [
+                { summary: '北京', value: '北京' },
+                { summary: '上海', value: '上海' }
+              ]
+            }
+          ]
         })
       }
     };

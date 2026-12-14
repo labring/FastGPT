@@ -20,9 +20,13 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -33,16 +37,18 @@ const setupDataset = async () => {
   const users = await getFakeUsers(2);
   const [owner, collaborator] = users.members;
   const teamId = users.owner.teamId;
-  const dataset = await MongoDataset.create({
-    name: 'inherit-permission',
-    type: DatasetTypeEnum.dataset,
-    teamId,
-    tmbId: owner.tmbId,
-    agentModel: 'gpt-5',
-    vectorModel: 'text-embedding-ada-002',
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'inherit-permission',
+      type: DatasetTypeEnum.dataset,
+      teamId: String(teamId),
+      tmbId: String(owner.tmbId),
+      agentModel: 'gpt-5',
+      vectorModel: 'text-embedding-ada-002',
+      collectionPermissionEnabled: true
+    }
   });
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.dataset,
     teamId,
     resourceId: dataset._id,
@@ -60,10 +66,11 @@ const collectionPermissions = async ({
   teamId: string;
   collectionId: string;
 }) => {
-  const rows = await MongoResourcePermission.find(
-    { resourceType: PerResourceTypeEnum.collection, teamId, resourceId: collectionId },
-    'tmbId permission'
-  ).lean();
+  const rows = await findResourcePermissionDocs({
+    resourceType: PerResourceTypeEnum.collection,
+    teamId,
+    resourceId: collectionId
+  });
   return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
 };
 
@@ -86,7 +93,9 @@ const createCollection = async ({
     auth: owner,
     body: { datasetId, name: 'child', type, inheritPermission }
   });
-  const collection = await MongoDatasetCollection.findById(res.data).lean();
+  const collection = res.data
+    ? await injectRepo(DatasetCollectionRepoToken).findById({ id: res.data })
+    : null;
   return { res, collection };
 };
 

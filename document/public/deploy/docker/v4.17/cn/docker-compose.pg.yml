@@ -93,7 +93,7 @@ x-vec-config: &x-vec-config
 
 services:
   fastgpt-vector:
-    image: docker.m.daocloud.io/pgvector/pgvector:0.8.7-pg18
+    image: ghcr.dockerproxy.net/labring/fastgpt-pg:0.8.7-pg18
     container_name: fastgpt-pg
     restart: always
     networks:
@@ -197,7 +197,7 @@ services:
     volumes:
       - fastgpt-redis:/data
   fastgpt-rustfs:
-    image: docker.m.daocloud.io/rustfs/rustfs:1.0.4
+    image: ghcr.dockerproxy.net/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:

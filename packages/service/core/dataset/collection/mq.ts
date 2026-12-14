@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { Job } from '@fastgpt/dal/redis/bullmq';
-import { MongoDatasetCollection } from './schema';
-import { getLogger, LogCategories } from '../../../common/logger';
 import { collectionUpdateMQService, type CollectionUpdateJobData } from '@fastgpt/dal/redis/bullmq';
+import { getLogger, LogCategories } from '../../../common/logger';
 
 export type { CollectionUpdateJobData } from '@fastgpt/dal/redis/bullmq';
 
@@ -17,17 +18,10 @@ export const initCollectionUpdateWorker = () => {
 
     try {
       // Update collection updateTime and other operations
-      await MongoDatasetCollection.updateOne(
-        {
-          _id: collectionId
-        },
-        {
-          $set: {
-            updateTime: new Date()
-            // TODO: 更新统计数据
-          }
-        }
-      );
+      await injectRepo(DatasetCollectionRepoToken).updateMetadataById({
+        id: String(collectionId),
+        updateTime: new Date()
+      });
 
       logger.debug('Collection updated', {
         collectionId

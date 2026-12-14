@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { NextAPI } from '@/service/middleware/entry';
@@ -9,7 +10,6 @@ import {
   GetHistoryStatusResponseSchema,
   type GetHistoryStatusResponseType
 } from '@fastgpt/global/openapi/core/chat/history/api';
-import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { buildChatHistoryMatch } from '@/service/core/chat/history';
 
@@ -36,23 +36,15 @@ export async function handler(
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  if (match.appId && !ObjectIdSchema.safeParse(match.appId).success) {
-    return GetHistoryStatusResponseSchema.parse({ list: [] });
-  }
-
-  const data = await MongoChat.find(
-    {
-      ...match,
-      chatId: { $in: chatIds },
-      deleteTime: null
-    },
-    'chatId updateTime hasBeenRead'
-  ).lean();
+  const data = await injectRepo(ChatRepoToken).listHistoryStatuses({
+    scope: match,
+    chatIds
+  });
 
   // 读取异常必须上抛，避免轮询把未知状态覆盖成空闲；只查询权限过滤后的会话。
   const generationStatuses = await getChatGenerationStatuses({
     sourceType: sourceType ?? ChatSourceTypeEnum.app,
-    sourceId: String(match.appId),
+    sourceId: match.sourceId,
     chatIds: data.map((item) => item.chatId),
     fallbackOnError: false
   });

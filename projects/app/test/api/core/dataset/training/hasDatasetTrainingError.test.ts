@@ -3,8 +3,10 @@ import handler, {
   type hasDatasetTrainingErrorResponse
 } from '@/pages/api/core/dataset/training/hasDatasetTrainingError';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -15,19 +17,26 @@ type EmptyBody = Record<string, never>;
 describe('dataset training error existence test', () => {
   it('should only report final or blocked training errors', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
-    const collection = await MongoDatasetCollection.create({
-      name: 'test',
-      type: DatasetCollectionTypeEnum.file,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      datasetId: dataset._id
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'test',
+          nameSortKey: buildDatasetCollectionNameSortKey('test'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id)
+        }
+      ]
     });
 
     const [qa] = await datasetQaTrainingService.createMany({

@@ -14,12 +14,13 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { authEval } from '@fastgpt/service/support/permission/evaluation/auth';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
+import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
 
 describe('authEval', () => {
   const createReq = ({
@@ -50,27 +51,34 @@ describe('authEval', () => {
 
   it('enforces member status on creator and deleted-app paths for Web sessions while allowing personal API key unless forbidden before pendingLeave', async () => {
     const suffix = new Types.ObjectId().toHexString();
-    const [ownerUser, creatorUser, colleagueUser] = await MongoUser.create([
-      { username: `eval-owner-${suffix}`, password: 'pwd' },
-      { username: `eval-creator-${suffix}`, password: 'pwd' },
-      { username: `eval-colleague-${suffix}`, password: 'pwd' }
-    ]);
+    const [ownerUser, creatorUser, colleagueUser] = await injectRepo(UserRepoToken).createMany({
+      items: [
+        { username: `eval-owner-${suffix}`, password: 'pwd' },
+        { username: `eval-creator-${suffix}`, password: 'pwd' },
+        { username: `eval-colleague-${suffix}`, password: 'pwd' }
+      ]
+    });
     const team = await MongoTeam.create({ name: 'Eval Auth Team', ownerId: ownerUser._id });
-    const [creatorTmb, colleagueTmb] = await MongoTeamMember.create([
-      {
-        teamId: team._id,
-        userId: creatorUser._id,
-        name: 'Creator',
-        role: TeamMemberRoleEnum.owner,
-        status: TeamMemberStatusEnum.active
-      },
-      {
-        teamId: team._id,
-        userId: colleagueUser._id,
-        name: 'Colleague',
-        status: TeamMemberStatusEnum.active
-      }
-    ]);
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const [creatorTmb, colleagueTmb] = await teamMemberRepo.createMany({
+      items: [
+        {
+          teamId: String(team._id),
+          userId: String(creatorUser._id),
+          name: 'Creator',
+          nameSortKey: buildTeamMemberNameSortKey('Creator'),
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        },
+        {
+          teamId: String(team._id),
+          userId: String(colleagueUser._id),
+          name: 'Colleague',
+          nameSortKey: buildTeamMemberNameSortKey('Colleague'),
+          status: TeamMemberStatusEnum.active
+        }
+      ]
+    });
     const evaluation = await injectRepo(EvaluationRepoToken).create({
       teamId: String(team._id),
       tmbId: String(creatorTmb._id),
@@ -102,10 +110,12 @@ describe('authEval', () => {
     });
 
     // 进入 pendingLeave 后：Web 会话在创建者快路径与已删应用分支均被拦截；个人 API Key 仍可用。
-    await MongoTeamMember.updateMany(
-      { _id: { $in: [creatorTmbId, colleagueTmbId] } },
-      { $set: { status: TeamMemberStatusEnum.pendingLeave } }
-    );
+    await teamMemberRepo.batchUpdateStatusByIds({
+      teamId,
+      ids: [creatorTmbId, colleagueTmbId],
+      status: TeamMemberStatusEnum.pendingLeave,
+      updateTime: new Date()
+    });
     await expect(run(creatorTmbId, AuthUserTypeEnum.token)).rejects.toBe(TeamErrEnum.unAuthTeam);
     await expect(run(colleagueTmbId, AuthUserTypeEnum.token)).rejects.toBe(TeamErrEnum.unAuthTeam);
     await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).resolves.toMatchObject({
@@ -117,10 +127,14 @@ describe('authEval', () => {
     });
 
     // 进入 pendingLeave 前已被手动停用的成员，个人 API Key 亦保持拦截。
-    await MongoTeamMember.updateOne(
-      { _id: creatorTmbId },
-      { $set: { forbiddenBeforePendingLeave: true } }
-    );
+    await teamMemberRepo.batchUpdateStatusByIds({
+      teamId,
+      ids: [creatorTmbId],
+      expectedStatus: TeamMemberStatusEnum.pendingLeave,
+      status: TeamMemberStatusEnum.pendingLeave,
+      setForbiddenBeforePendingLeave: true,
+      updateTime: new Date()
+    });
     await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).rejects.toBe(TeamErrEnum.unAuthTeam);
   });
 });

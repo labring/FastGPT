@@ -15,7 +15,8 @@ import {
   SseResponseEventEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getLastInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
+import { createWorkflowCheckpointContext } from '../../../workflow/checkpoint/context';
+import { reconcilePendingInteractiveCards } from '../../../chat/interactiveCard';
 import {
   ChatWorkflowSseResponseSchema,
   type ChatWorkflowSseResponseType
@@ -106,7 +107,9 @@ export async function runSkillDebugChat({
       responseChatItemId: responseChatItemIdFromBody = getNanoid(),
       messages = [],
       modelId,
-      systemPrompt = ''
+      systemPrompt = '',
+      interruptId,
+      interruptAction
     } = body;
     skillId = parsedSkillId;
     const chatSource = {
@@ -164,7 +167,6 @@ export async function runSkillDebugChat({
     });
 
     const newHistories = concatHistories(histories, chatMessages);
-    const interactive = getLastInteractiveValue(newHistories);
     const chatConfig = {
       fileSelectConfig: skillDebugFileSelectConfig
     };
@@ -189,7 +191,8 @@ export async function runSkillDebugChat({
       source: ChatSourceEnum.test,
       userContent: workflowUserQuestion,
       responseChatItemId: responseChatItemIdFromBody,
-      interactive
+      interruptId,
+      interruptAction
     });
     const runningChatId = preparedRound.chatId;
     const finalResponseChatItemId = preparedRound.responseChatItemId;
@@ -230,13 +233,31 @@ export async function runSkillDebugChat({
       modelId: modelData.modelId
     });
 
+    const checkpointContext = createWorkflowCheckpointContext(
+      preparedRound.activeCheckpoint
+        ? {
+            checkpoint: preparedRound.activeCheckpoint,
+            answeringInterrupt: preparedRound.answeringInterrupt
+          }
+        : undefined
+    );
+    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
+    const reconciledHistories = await reconcilePendingInteractiveCards({
+      histories: newHistories,
+      hasMoreNext: false,
+      activeCheckpoint: preparedRound.activeCheckpoint ?? null
+    });
+
     const {
       flatNodeResponses,
       assistantResponses,
       system_memories,
       durationSeconds,
       customFeedbacks,
-      workflowRuntimeSummary
+      workflowRuntimeSummary,
+      workflowSuspendResult,
+      usageId: workflowUsageId,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res: options.workflowResponse,
@@ -244,6 +265,7 @@ export async function runSkillDebugChat({
       requestOrigin: req.headers.origin,
       mode: 'test',
       usageSource: UsageSourceEnum.fastgpt,
+      usageId: preparedRound.activeCheckpoint?.usageId,
       uid: tmbId,
       runningAppInfo: {
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -264,9 +286,9 @@ export async function runSkillDebugChat({
       query: removeEmptyUserInput(workflowQuery),
       maxFileAmount,
       maxBytesPerFile,
-      lastInteractive: interactive,
+      checkpointContext,
       chatConfig,
-      histories: newHistories,
+      histories: reconciledHistories,
       stream: true,
       workflowStreamResponse: streamResponseContext.responseWrite,
       responseDetail: true,
@@ -339,12 +361,16 @@ export async function runSkillDebugChat({
       aiContent: aiResponse,
       durationSeconds,
       workflowRuntimeSummary,
-      systemMetadata: { originIp }
+      systemMetadata: { originIp },
+      workflowSuspendResult,
+      usageId: workflowUsageId,
+      stopped
     };
 
-    if (interactive) {
+    if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
       await updateInteractiveChat({
-        interactive,
+        activeCheckpoint: preparedRound.activeCheckpoint,
+        answeringInterrupt: preparedRound.answeringInterrupt,
         shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
         ...saveParams
       });

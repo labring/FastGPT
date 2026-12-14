@@ -2,8 +2,8 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { CollectionListSortByEnum } from '@fastgpt/global/openapi/core/dataset/collection/api';
-import z from 'zod';
 import { CliArgumentError } from '../../../shared/errors';
 import {
   parseIdListOption,
@@ -15,6 +15,17 @@ import {
 } from '../../../shared/input';
 import type { CliCommandSpec } from '../../pipeline';
 import { confirmDestructiveAction, requireActiveClient, resolveIdArg } from '../shared/helpers';
+
+const CollectionSortOrderSchema = strictEnum(['asc', 'desc'], {
+  reason: 'CLI --sort-order 参数严格校验，拒绝非法排序方向'
+});
+const CreateCollectionTypeSchema = strictEnum(
+  [DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual],
+  { reason: 'CLI 写操作 --type 参数严格校验，仅允许创建 folder 或 virtual 集合' }
+);
+const CollectionTrainingTypeSchema = strictEnum(DatasetCollectionDataProcessModeEnum, {
+  reason: 'CLI 写操作 --training-type 参数严格校验，拒绝非法训练模式'
+});
 
 /**
  * 知识库集合命令组（System OpenAPI）：list / get / create / create-text / create-link / create-file / update / delete。
@@ -104,7 +115,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
             : undefined;
         const sortOrder =
           typeof options.sortOrder === 'string'
-            ? z.enum(['asc', 'desc']).parse(options.sortOrder)
+            ? CollectionSortOrderSchema.parse(options.sortOrder)
             : undefined;
 
         return container.datasetCollectionService.list({
@@ -227,11 +238,9 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
           throw new CliArgumentError('Collection --name is required.');
         }
 
-        const colType = z
-          .enum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual])
-          .parse(
-            typeof options.type === 'string' ? options.type : DatasetCollectionTypeEnum.virtual
-          );
+        const colType = CreateCollectionTypeSchema.parse(
+          typeof options.type === 'string' ? options.type : DatasetCollectionTypeEnum.virtual
+        );
 
         return container.datasetCollectionService.create({
           client: activeClient,
@@ -356,7 +365,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? CollectionTrainingTypeSchema.parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createText({
@@ -449,7 +458,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
 
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? CollectionTrainingTypeSchema.parse(options.trainingType)
             : undefined;
 
         return container.datasetCollectionService.createLink({
@@ -541,7 +550,7 @@ export function createDatasetCollectionCommandSpecs(): CliCommandSpec[] {
         const file = await container.fileIo.readBinaryFile(filePath);
         const trainingType =
           typeof options.trainingType === 'string'
-            ? z.enum(DatasetCollectionDataProcessModeEnum).parse(options.trainingType)
+            ? CollectionTrainingTypeSchema.parse(options.trainingType)
             : undefined;
 
         const input = {

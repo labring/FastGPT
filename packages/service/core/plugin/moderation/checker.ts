@@ -1,4 +1,5 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationExceptionActionEnum,
@@ -8,13 +9,25 @@ import {
 import type {
   CheckContentByPolicyParams,
   CheckContentByPolicyResult,
-  SystemModerationPolicyType
+  SystemModerationPolicyReadType
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { checkModerationContent } from '../../../thirdProvider/fastgptPlugin/moderation';
 import { getEnabledModerationRuntime, getModerationPolicy } from './service';
 import { moderationRecordService } from './record/service';
 import { appendNodeModerationRecord } from './collector';
 import { raceWithAbortSignal } from '../../../common/system/abort';
+
+/** 将读契约中的未知疑似风险动作收窄为保守的 fail-closed 拦截策略。 */
+const resolveEffectiveRiskAction = (
+  action: SystemModerationPolicyReadType['strategy']['suspectedRiskAction']
+): ModerationRiskActionEnum =>
+  action === UNKNOWN_ENUM_VALUE ? ModerationRiskActionEnum.blockAndLog : action;
+
+/** 将读契约中的未知服务异常动作收窄为保守的 fail-closed 拦截策略。 */
+const resolveEffectiveExceptionAction = (
+  action: SystemModerationPolicyReadType['strategy']['serviceExceptionAction']
+): ModerationExceptionActionEnum =>
+  action === UNKNOWN_ENUM_VALUE ? ModerationExceptionActionEnum.block : action;
 
 /**
  * 判断指定阶段的审核 Hook 是否在策略中启用
@@ -24,7 +37,7 @@ export const isModerationHookEnabled = ({
   policy
 }: {
   stage: `${ModerationStageEnum}` | ModerationStageEnum;
-  policy: SystemModerationPolicyType;
+  policy: SystemModerationPolicyReadType;
 }): boolean => {
   if (!policy.enabled) return false;
 
@@ -180,13 +193,15 @@ export const checkContentByPolicy = async ({
         break;
       case 'suspected':
         action =
-          policy.strategy.suspectedRiskAction === ModerationRiskActionEnum.passAndLog
+          resolveEffectiveRiskAction(policy.strategy.suspectedRiskAction) ===
+          ModerationRiskActionEnum.passAndLog
             ? ModerationActionEnum.pass
             : actionOnBlock;
         break;
       case 'error':
         action =
-          policy.strategy.serviceExceptionAction === ModerationExceptionActionEnum.pass
+          resolveEffectiveExceptionAction(policy.strategy.serviceExceptionAction) ===
+          ModerationExceptionActionEnum.pass
             ? ModerationActionEnum.pass
             : actionOnBlock;
         break;
@@ -294,7 +309,7 @@ const handleServiceException = ({
   pluginId
 }: {
   err: unknown;
-  policy: SystemModerationPolicyType;
+  policy: SystemModerationPolicyReadType;
   text: string;
   stage: ModerationStageEnum;
   targetField?: string;
@@ -305,7 +320,8 @@ const handleServiceException = ({
 }): CheckContentByPolicyResult => {
   const errorMessage = getErrText(err);
   const action =
-    policy.strategy.serviceExceptionAction === ModerationExceptionActionEnum.pass
+    resolveEffectiveExceptionAction(policy.strategy.serviceExceptionAction) ===
+    ModerationExceptionActionEnum.pass
       ? ModerationActionEnum.pass
       : actionOnBlock;
 

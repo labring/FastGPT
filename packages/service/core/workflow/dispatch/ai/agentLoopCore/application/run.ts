@@ -3,7 +3,7 @@ import type { AgentLoopInput, AgentLoopRuntime } from '../../../../../ai/llm/age
 import { runAgentLoop } from '../../../../../ai/llm/agentLoop/interface';
 import { createAgentLoopCoreAssistantEventCollector } from '../adapter/assistantResponses/eventCollector';
 import { summarizeAgentLoopCoreResult, type AgentLoopCoreOutputSummary } from './output/result';
-import { compactAgentLoopCorePlanSnapshots } from './output/assistantResponses';
+import { compactAssistantPlanSnapshots } from '@fastgpt/global/core/chat/adapt';
 import type { AgentLoopCoreResult } from '../domain/result';
 import type { AgentLoopCoreToolDisplayInfo } from '../domain/toolInfo';
 
@@ -77,7 +77,7 @@ export const runAgentLoopCore = async <TChildrenResponse = unknown>({
     if (target) target.inputContext = inputContext;
     else eventAssistantResponses.push({ inputContext, hideInUI: true });
   }
-  const assistantResponseValues = compactAgentLoopCorePlanSnapshots([
+  const assistantResponseValues = compactAssistantPlanSnapshots([
     ...(assistantResponses?.extraResponses ?? []),
     ...eventAssistantResponses
   ]);

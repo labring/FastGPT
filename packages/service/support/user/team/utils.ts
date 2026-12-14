@@ -1,10 +1,65 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import {
+  LEGACY_TEAM_MEMBER_WAITING_STATUS,
+  type TeamMemberAuditDisplayDTO,
+  type TeamMemberDisplayDTO,
+  type TeamMemberDTO,
+  type TeamMemberNameDTO,
+  type TeamMemberStoredStatus
+} from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import { Types, type ClientSession } from '../../../common/mongo';
-import { MongoTeamMember } from './teamMemberSchema';
-import { MongoTeam } from './teamSchema';
-import { type UserModelSchema } from '@fastgpt/global/support/user/type';
-import { type TeamSchema } from '@fastgpt/global/support/user/team/type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import type {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
+import type { Types, ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import { MongoTeam } from './teamSchema';
+
+export type TeamMemberMapEntry = {
+  _id: string;
+  teamId?: string;
+  userId?: string;
+  name?: string;
+  isSetMemberName?: boolean;
+  role?: TeamMemberRoleEnum;
+  status?: TeamMemberStatusEnum;
+  avatar?: string;
+  createTime?: Date;
+  updateTime?: Date;
+};
+
+const toBusinessMemberStatus = (
+  status?: TeamMemberStoredStatus
+): TeamMemberStatusEnum | undefined =>
+  status === LEGACY_TEAM_MEMBER_WAITING_STATUS ? undefined : status;
+
+const normalizeMapEntry = (
+  item: TeamMemberNameDTO | TeamMemberDisplayDTO | TeamMemberAuditDisplayDTO | TeamMemberDTO
+): TeamMemberMapEntry => {
+  const entry: TeamMemberMapEntry = {
+    _id: item._id,
+    name: item.name
+  };
+  if ('avatar' in item) {
+    entry.avatar = item.avatar;
+  }
+  if ('status' in item) {
+    entry.status = toBusinessMemberStatus(item.status);
+  }
+  if ('teamId' in item) {
+    entry.teamId = item.teamId;
+    entry.userId = item.userId;
+    entry.isSetMemberName = item.isSetMemberName;
+    entry.role = item.role;
+    entry.createTime = item.createTime;
+    entry.updateTime = item.updateTime;
+  }
+  return entry;
+};
 
 /**
  * 按团队 ID 批量查询团队名称，返回以规范化团队 ID 为键的映射。
@@ -37,90 +92,116 @@ export async function getTeamMemberMap({
   memberIds?: Array<string | Types.ObjectId>;
   fields?: string;
   session?: ClientSession;
-}) {
-  const objectIds = memberIds
-    ?.filter((id) => Types.ObjectId.isValid(id))
-    .map((id) => new Types.ObjectId(id));
-  if (memberIds && !objectIds?.length) return new Map();
+}): Promise<Map<string, TeamMemberMapEntry>> {
+  const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const normalizedTeamId = teamId !== undefined ? String(teamId) : undefined;
 
-  const members = await MongoTeamMember.find(
-    {
-      ...(teamId ? { teamId } : {}),
-      ...(objectIds ? { _id: { $in: objectIds } } : {})
-    },
-    fields,
-    { session }
-  ).lean();
-  return new Map(members.map((member) => [String(member._id), member]));
+  if (memberIds !== undefined) {
+    const ids = toUniqueEntityIds(memberIds.map((id) => String(id)));
+    if (ids.length === 0) return new Map();
+
+    if (fields === '_id' && normalizedTeamId !== undefined) {
+      const matchedIds = await teamMemberRepo.listIdsByTeamAndIds({
+        teamId: normalizedTeamId,
+        ids,
+        tx
+      });
+      return new Map(matchedIds.map((id) => [id, { _id: id }]));
+    }
+
+    const members = await (() => {
+      if (fields === '_id' || fields === '_id name') {
+        return teamMemberRepo.listNamesByIds({ ids, teamId: normalizedTeamId, tx });
+      }
+      if (fields === '_id name avatar' || fields === '_id avatar name') {
+        return teamMemberRepo.listDisplaysByIds({ ids, teamId: normalizedTeamId, tx });
+      }
+      if (fields === '_id name avatar status') {
+        return teamMemberRepo.listAuditDisplaysByIds({ ids, teamId: normalizedTeamId, tx });
+      }
+      return teamMemberRepo.listByIds({ ids, teamId: normalizedTeamId, tx });
+    })();
+
+    return new Map(members.map((member) => [member._id, normalizeMapEntry(member)]));
+  }
+
+  if (normalizedTeamId === undefined) {
+    return new Map();
+  }
+
+  if (fields === '_id') {
+    const matchedIds = await teamMemberRepo.listIdsByTeam({ teamId: normalizedTeamId, tx });
+    return new Map(matchedIds.map((id) => [id, { _id: id }]));
+  }
+
+  const members =
+    fields === '_id name' || fields === '_id name avatar' || fields === '_id avatar name'
+      ? await teamMemberRepo.listDisplaysByTeam({ teamId: normalizedTeamId, tx })
+      : await teamMemberRepo.listByTeam({ teamId: normalizedTeamId, tx });
+
+  return new Map(members.map((member) => [member._id, normalizeMapEntry(member)]));
 }
 
 export async function getUserIdByTmbId(tmbId: string) {
-  const tmb = await MongoTeamMember.findById(tmbId, 'userId').lean();
+  const tmb = tmbId
+    ? await injectRepo(TeamMemberRepoToken).findUserIdById({ id: String(tmbId) })
+    : null;
   if (!tmb) return Promise.reject(TeamErrEnum.notUser);
-  return String(tmb.userId);
+  return tmb.userId;
 }
 
 /**
  * 根据成员 ID 查询工作流运行人信息及团队外部账号/全局变量配置。
- * 一次性连表读取 user（username/contact/timezone）与 team（name/openaiAccount/externalWorkflowVariables），
+ * 并行回表 user（username/contact/timezone）与 team（name/openaiAccount/externalWorkflowVariables），
  * 避免工作流启动阶段重复查询同一成员的团队与用户信息。
  */
 export async function getRunningUserInfoByTmbId(tmbId: string) {
-  if (tmbId) {
-    const tmb = await MongoTeamMember.findById(tmbId, 'teamId name userId') // team_members name is the user's name
-      .populate<{ team: TeamSchema; user: UserModelSchema }>([
-        {
-          path: 'team',
-          select: 'name openaiAccount externalWorkflowVariables'
-        },
-        {
-          path: 'user',
-          select: 'username contact timezone'
-        }
-      ])
-      .lean();
-
-    if (!tmb) return Promise.reject(TeamErrEnum.notUser);
-
-    return {
-      username: tmb.user.username,
-      teamName: tmb.team.name,
-      memberName: tmb.name,
-      contact: tmb.user.contact || '',
-      teamId: tmb.teamId,
-      tmbId: tmb._id,
-      timezone: tmb.user.timezone,
-      externalProvider: {
-        openaiAccount: tmb.team.openaiAccount,
-        externalWorkflowVariables: tmb.team.externalWorkflowVariables
-      }
-    };
+  if (!tmbId) {
+    return Promise.reject(TeamErrEnum.notUser);
   }
 
-  return Promise.reject(TeamErrEnum.notUser);
+  const tmb = await injectRepo(TeamMemberRepoToken).findIdentityAndNameById({ id: String(tmbId) });
+  if (!tmb) return Promise.reject(TeamErrEnum.notUser);
+
+  const [team, user] = await Promise.all([
+    MongoTeam.findById(tmb.teamId, 'name openaiAccount externalWorkflowVariables').lean(),
+    injectRepo(UserRepoToken).findRunningInfoById({ id: tmb.userId })
+  ]);
+  if (!team || !user) return Promise.reject(TeamErrEnum.notUser);
+
+  return {
+    username: user.username,
+    teamName: team.name,
+    memberName: tmb.name,
+    contact: user.contact || '',
+    teamId: tmb.teamId,
+    tmbId: tmb._id,
+    timezone: user.timezone ?? 'Asia/Shanghai',
+    externalProvider: {
+      openaiAccount: team.openaiAccount,
+      externalWorkflowVariables: team.externalWorkflowVariables
+    }
+  };
 }
 
 export async function getUserChatInfo(tmbId: string) {
-  const tmb = await MongoTeamMember.findById(tmbId, 'userId teamId')
-    .populate<{ user: UserModelSchema; team: TeamSchema }>([
-      {
-        path: 'user',
-        select: 'timezone'
-      },
-      {
-        path: 'team',
-        select: 'openaiAccount externalWorkflowVariables'
-      }
-    ])
-    .lean();
-
+  const tmb = tmbId
+    ? await injectRepo(TeamMemberRepoToken).findIdentityById({ id: String(tmbId) })
+    : null;
   if (!tmb) return Promise.reject(TeamErrEnum.notUser);
 
+  const [team, user] = await Promise.all([
+    MongoTeam.findById(tmb.teamId, 'openaiAccount externalWorkflowVariables').lean(),
+    injectRepo(UserRepoToken).findTimezoneById({ id: tmb.userId })
+  ]);
+  if (!team || !user) return Promise.reject(TeamErrEnum.notUser);
+
   return {
-    timezone: tmb.user.timezone,
+    timezone: user.timezone ?? 'Asia/Shanghai',
     externalProvider: {
-      openaiAccount: tmb.team.openaiAccount,
-      externalWorkflowVariables: tmb.team.externalWorkflowVariables
+      openaiAccount: team.openaiAccount,
+      externalWorkflowVariables: team.externalWorkflowVariables
     }
   };
 }

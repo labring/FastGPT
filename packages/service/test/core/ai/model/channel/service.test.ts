@@ -45,6 +45,8 @@ import {
   getChannelTypeMetas
 } from '@fastgpt/service/core/ai/model/channel/service';
 import { resetChannelCache } from '@fastgpt/service/core/ai/model/channel/cache';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
 const TEAM_ID = '60000000000000000000000b';
 const TMB_ID = '60000000000000000000000a';
@@ -612,6 +614,47 @@ describe('channel service', () => {
       ).rejects.toBe(ModelErrEnum.channelNotExist);
 
       expect(mocks.group.batchDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateChannel audit diffing', () => {
+    it('skips audit when submitted patch values match the current channel snapshot and logs only actually changed fields', async () => {
+      const current = makeChannel(1, { name: 'Alpha', priority: 5 });
+      mocks.group.get.mockResolvedValue(current);
+      mocks.group.list.mockResolvedValue({ channels: [current], total: 1 });
+      mocks.group.update.mockResolvedValue(undefined);
+
+      const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      const audit = { userId: 'u-1', teamId: TEAM_ID, tmbId: TMB_ID };
+      try {
+        await updateChannel({
+          id: 1,
+          channelType: 'team',
+          tmbId: TMB_ID,
+          channelData: { priority: 5 },
+          audit
+        });
+        expect(addAuditSpy).not.toHaveBeenCalled();
+
+        await updateChannel({
+          id: 1,
+          channelType: 'team',
+          tmbId: TMB_ID,
+          channelData: { priority: 10 },
+          audit
+        });
+        expect(addAuditSpy).toHaveBeenCalledTimes(1);
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId: TEAM_ID,
+            tmbId: TMB_ID,
+            event: AuditEventEnum.UPDATE_MODEL_CHANNEL,
+            params: { changedFields: ['priority'] }
+          })
+        );
+      } finally {
+        addAuditSpy.mockRestore();
+      }
     });
   });
 });

@@ -1,4 +1,12 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type {
+  AppVersionDTO,
+  AppVersionWorkflowDTO
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type AppResourcesType, type AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
@@ -16,16 +24,23 @@ import {
   isInteractiveNodeType
 } from '@fastgpt/global/core/workflow/node/constant';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
-import { Types, type ClientSession } from '../../../common/mongo';
-import { MongoTransactionConflictError } from '../../../common/mongo/sessionRun';
+import { type ClientSession } from '../../../common/mongo';
+import {
+  bridgeClientSessionToDbSession,
+  MongoTransactionConflictError
+} from '../../../common/mongo/sessionRun';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import { resolveStoredAppResources } from '../resource/utils';
 import { MongoApp } from '../schema';
-import { MongoAppVersion } from './schema';
 
-type VersionResourceSource = Pick<AppVersionSchemaType, 'nodes' | 'chatConfig' | 'resources'> & {
-  resourceRefs?: unknown;
-};
+type VersionResourceSource = Partial<Pick<AppVersionDTO, 'resources' | 'resourceRefs'>>;
+export type AppVersionWorkflowInput = Pick<AppVersionDTO, '_id' | 'nodes' | 'edges'> &
+  Partial<
+    Pick<
+      AppVersionDTO,
+      'chatConfig' | 'referenceSnapshots' | 'versionName' | 'resources' | 'resourceRefs'
+    >
+  >;
 type NormalizedWorkflow = ReturnType<typeof migrateWorkflowToCurrent>;
 export type AppVersionWorkflow = NormalizedWorkflow & {
   versionId?: string;
@@ -36,8 +51,8 @@ export type AppPublishedWorkflow = Pick<AppVersionSchemaType, 'nodes'>;
 
 const getVersionResourceSnapshot = (
   version: VersionResourceSource,
-  nodes = version.nodes,
-  chatConfig = version.chatConfig
+  nodes: NormalizedWorkflow['nodes'],
+  chatConfig: NormalizedWorkflow['chatConfig']
 ): AppResourcesType =>
   resolveStoredAppResources({
     resources: version.resources,
@@ -188,7 +203,7 @@ const normalizeStoredVersionWorkflow = (
  * 缺失或非法的 resources 会按该版本内容回退提取，确保快照始终合法。
  */
 export const normalizeAppVersionWorkflow = (
-  version: AppVersionSchemaType,
+  version: AppVersionWorkflowInput,
   appType?: AppTypeEnum
 ): AppVersionWorkflow => {
   // 历史版本只迁移该版本自身的系统配置节点，不继承当前应用 chatConfig，
@@ -269,25 +284,19 @@ const normalizeLegacyAppWorkflow = (app?: AppVersionLookupApp | null): AppVersio
  */
 export const getAppLatestVersion = async (appId: string, app?: AppVersionLookupApp) => {
   const migrationApp = await loadApp(appId, app);
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
   const publishedVersion =
-    migrationApp?.publishedVersionId &&
-    Types.ObjectId.isValid(String(migrationApp.publishedVersionId))
-      ? await MongoAppVersion.findOne({
-          _id: migrationApp.publishedVersionId,
-          appId
-        }).lean()
+    migrationApp?.publishedVersionId && isValidEntityId(String(migrationApp.publishedVersionId))
+      ? await appVersionRepo.findByIdAndAppId({
+          id: String(migrationApp.publishedVersionId),
+          appId: String(appId)
+        })
       : null;
   const version =
     publishedVersion ??
-    (await MongoAppVersion.findOne({
-      appId,
-      isPublish: true
-    })
-      .sort({
-        time: -1,
-        _id: -1
-      })
-      .lean());
+    (await appVersionRepo.findLatestPublishedByAppId({
+      appId: String(appId)
+    }));
 
   if (version) return normalizeAppVersionWorkflow(version, migrationApp?.type);
   return normalizeLegacyAppWorkflow(migrationApp);
@@ -306,9 +315,11 @@ export const getAppDraftWorkflow = async (appId: string, app?: AppVersionLookupA
 
 /** 读取当前最新 Version，作为保存增量鉴权的 baseline。 */
 export const getAppDraftVersion = async (appId: string, session?: ClientSession) => {
-  const query = MongoAppVersion.findOne({ appId }).sort({ time: -1, _id: -1 });
-  if (session) query.session(session);
-  return query.lean();
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  return injectRepo(AppVersionRepoToken).findLatestByAppId({
+    appId: String(appId),
+    tx
+  });
 };
 
 /**
@@ -330,54 +341,39 @@ export const updateAppPublishedVersion = async ({
   const app = await MongoApp.findById(appId, 'publishedVersionId').session(session).lean();
   if (!app) throw AppErrEnum.unExist;
 
-  const pointerVersion =
-    app.publishedVersionId && Types.ObjectId.isValid(String(app.publishedVersionId))
-      ? await MongoAppVersion.findOne(
-          {
-            _id: app.publishedVersionId,
-            appId
-          },
-          '_id'
-        )
-          .session(session)
-          .lean()
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+  const pointerVersionId =
+    app.publishedVersionId && isValidEntityId(String(app.publishedVersionId))
+      ? await appVersionRepo.findIdByIdAndAppId({
+          id: String(app.publishedVersionId),
+          appId: String(appId),
+          tx
+        })
       : null;
-  const version =
-    pointerVersion ??
-    (await MongoAppVersion.findOne(
-      {
-        appId,
-        isPublish: true
-      },
-      '_id'
-    )
-      .sort({ time: -1, _id: -1 })
-      .session(session)
-      .lean());
+  const versionId =
+    pointerVersionId ??
+    (await appVersionRepo.findLatestPublishedIdByAppId({
+      appId: String(appId),
+      tx
+    }));
 
-  if (!version) throw AppErrEnum.unExist;
+  if (!versionId) throw AppErrEnum.unExist;
 
-  const versionUpdateResult = await MongoAppVersion.updateOne(
-    {
-      _id: version._id,
-      appId
-    },
-    {
-      $set: {
-        nodes,
-        resources
-      }
-    },
-    { session }
-  );
-  if (versionUpdateResult.matchedCount !== 1) {
+  const versionUpdated = await appVersionRepo.updateNodesAndResourcesByIdAndAppId({
+    id: versionId,
+    appId: String(appId),
+    data: { nodes, resources },
+    tx
+  });
+  if (!versionUpdated) {
     throw new MongoTransactionConflictError(
       new Error('Published app version changed during tool set update')
     );
   }
 
   const expectedPublishedVersionId =
-    app.publishedVersionId && Types.ObjectId.isValid(String(app.publishedVersionId))
+    app.publishedVersionId && isValidEntityId(String(app.publishedVersionId))
       ? app.publishedVersionId
       : undefined;
   const appFilter = expectedPublishedVersionId
@@ -389,13 +385,13 @@ export const updateAppPublishedVersion = async ({
         _id: appId,
         $or: [{ publishedVersionId: null }, { publishedVersionId: { $exists: false } }]
       };
-  const shouldRepairPublishedVersion = !pointerVersion;
+  const shouldRepairPublishedVersion = !pointerVersionId;
   const appUpdateResult = await MongoApp.updateOne(
     appFilter,
     {
       $set: {
         updateTime: new Date(),
-        ...(shouldRepairPublishedVersion ? { publishedVersionId: version._id } : {})
+        ...(shouldRepairPublishedVersion ? { publishedVersionId: versionId } : {})
       }
     },
     { session }
@@ -406,7 +402,7 @@ export const updateAppPublishedVersion = async ({
     );
   }
 
-  return version._id;
+  return versionId;
 };
 
 /** 批量读取 App 当前正式 Version，供运行时入口复用同一份版本选择逻辑。 */
@@ -415,66 +411,55 @@ export const getAppPublishedWorkflowMap = async (
 ): Promise<Map<string, AppPublishedWorkflow>> => {
   if (apps.length === 0) return new Map<string, AppPublishedWorkflow>();
 
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
   const pointerIds = apps
     .map((app) => app.publishedVersionId)
-    .filter((id): id is NonNullable<typeof id> => !!id && Types.ObjectId.isValid(String(id)));
+    .filter((id): id is NonNullable<typeof id> => !!id && isValidEntityId(String(id)))
+    .map((id) => String(id));
 
-  const versionById = new Map<string, AppVersionSchemaType>();
-  const versionByAppId = new Map<string, AppVersionSchemaType>();
+  const versionById = new Map<string, AppVersionWorkflowDTO>();
+  const versionByAppId = new Map<string, AppVersionWorkflowDTO>();
 
   if (pointerIds.length > 0) {
-    const versions = await MongoAppVersion.find({ _id: { $in: pointerIds } }).lean();
-    versions.forEach((version) => versionById.set(String(version._id), version));
+    const versions = await appVersionRepo.findWorkflowsByIds({ ids: pointerIds });
+    versions.forEach((version) => versionById.set(normalizeEntityId(version._id), version));
   }
 
   const isPointerVersionForApp = (
     app: AppSchemaType,
-    version?: AppVersionSchemaType
-  ): version is AppVersionSchemaType => !!version && String(version.appId) === String(app._id);
+    version?: AppVersionWorkflowDTO
+  ): version is AppVersionWorkflowDTO =>
+    !!version && normalizeEntityId(version.appId) === normalizeEntityId(String(app._id));
 
   const appsNeedingLatestPublish = apps
     .filter((app) => {
-      if (!app.publishedVersionId || !Types.ObjectId.isValid(String(app.publishedVersionId))) {
+      if (!app.publishedVersionId || !isValidEntityId(String(app.publishedVersionId))) {
         return true;
       }
-      return !isPointerVersionForApp(app, versionById.get(String(app.publishedVersionId)));
+      return !isPointerVersionForApp(
+        app,
+        versionById.get(normalizeEntityId(String(app.publishedVersionId)))
+      );
     })
-    .map((app) => app._id);
+    .map((app) => String(app._id));
 
   if (appsNeedingLatestPublish.length > 0) {
-    const latestPublished = await MongoAppVersion.aggregate<{
-      _id: unknown;
-      doc: AppVersionSchemaType;
-    }>([
-      {
-        $match: {
-          appId: {
-            $in: appsNeedingLatestPublish.map((id) =>
-              Types.ObjectId.isValid(String(id)) ? new Types.ObjectId(String(id)) : id
-            )
-          },
-          isPublish: true
-        }
-      },
-      { $sort: { time: -1, _id: -1 } },
-      {
-        $group: {
-          _id: '$appId',
-          doc: { $first: '$$ROOT' }
-        }
-      }
-    ]);
-    latestPublished.forEach((item) => versionByAppId.set(String(item._id), item.doc));
+    const latestPublished = await appVersionRepo.findLatestPublishedWorkflowsByAppIds({
+      appIds: appsNeedingLatestPublish
+    });
+    latestPublished.forEach((version) =>
+      versionByAppId.set(normalizeEntityId(version.appId), version)
+    );
   }
 
   return new Map(
     apps.map((app) => {
       const pointerVersion = app.publishedVersionId
-        ? versionById.get(String(app.publishedVersionId))
+        ? versionById.get(normalizeEntityId(String(app.publishedVersionId)))
         : undefined;
       const version = isPointerVersionForApp(app, pointerVersion)
         ? pointerVersion
-        : versionByAppId.get(String(app._id));
+        : versionByAppId.get(normalizeEntityId(String(app._id)));
       return [
         String(app._id),
         { nodes: version ? normalizeStoredVersionWorkflow(version, app.type).nodes : [] }
@@ -492,22 +477,29 @@ export const getInteractiveAppIdSet = async (
 ): Promise<Set<string>> => {
   const pointerIds = apps
     .map((app) => app.publishedVersionId)
-    .filter((id): id is NonNullable<typeof id> => !!id && Types.ObjectId.isValid(String(id)));
+    .filter((id): id is NonNullable<typeof id> => !!id && isValidEntityId(String(id)))
+    .map((id) => String(id));
   if (pointerIds.length === 0) return new Set<string>();
 
-  const versions = await MongoAppVersion.find(
-    { _id: { $in: pointerIds } },
-    { _id: 1, appId: 1, nodes: 1 }
-  ).lean();
-  const versionById = new Map(versions.map((version) => [String(version._id), version]));
+  const versions = await injectRepo(AppVersionRepoToken).findNodesByIds({ ids: pointerIds });
+  const versionById = new Map(versions.map((version) => [normalizeEntityId(version._id), version]));
   const ids = new Set<string>();
 
   for (const app of apps) {
     const version = app.publishedVersionId
-      ? versionById.get(String(app.publishedVersionId))
+      ? versionById.get(normalizeEntityId(String(app.publishedVersionId)))
       : undefined;
-    if (!version || String(version.appId) !== String(app._id)) continue;
-    if ((version.nodes ?? []).some((node) => isInteractiveNodeType(node.flowNodeType))) {
+    if (!version || normalizeEntityId(version.appId) !== normalizeEntityId(String(app._id))) {
+      continue;
+    }
+    if (
+      (version.nodes ?? []).some(
+        (node) =>
+          isPlainRecord(node) &&
+          typeof node.flowNodeType === 'string' &&
+          isInteractiveNodeType(node.flowNodeType)
+      )
+    ) {
       ids.add(String(app._id));
     }
   }
@@ -524,11 +516,11 @@ export const getAppVersionById = async ({
   versionId?: string;
   app?: AppVersionLookupApp;
 }) => {
-  if (versionId && Types.ObjectId.isValid(versionId)) {
-    const version = await MongoAppVersion.findOne({
-      _id: versionId,
-      appId
-    }).lean();
+  if (versionId && isValidEntityId(versionId)) {
+    const version = await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+      id: versionId,
+      appId: String(appId)
+    });
 
     if (version) return normalizeAppVersionWorkflow(version, await loadAppType(appId, app));
   }
@@ -543,17 +535,13 @@ export const checkIsLatestVersion = async ({
   appId: string;
   versionId: string;
 }) => {
-  if (!Types.ObjectId.isValid(versionId)) {
+  if (!isValidEntityId(versionId)) {
     return false;
   }
-  const version = await MongoAppVersion.findOne(
-    {
-      appId,
-      isPublish: true,
-      _id: { $gt: new Types.ObjectId(versionId) }
-    },
-    '_id'
-  ).lean();
+  const hasNewerPublished = await injectRepo(AppVersionRepoToken).existsPublishedAfterId({
+    appId: String(appId),
+    afterId: versionId
+  });
 
-  return !version;
+  return !hasNewerPublished;
 };

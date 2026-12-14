@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { updateApiKeyUsedTime } from './tools';
 import type { OpenApiSchema } from '@fastgpt/global/support/openapi/type';
@@ -9,8 +10,6 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { resolveApiKeyScope } from './utils';
 import { MongoApp } from '../../core/app/schema';
 import { MongoTeam } from '../user/team/teamSchema';
-import { MongoTeamMember } from '../user/team/teamMemberSchema';
-import { buildActiveOrPendingLeaveMemberFilter } from '../user/team/controller';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 
@@ -80,15 +79,20 @@ export async function authOpenApiKey({
     // 应用凭证独立于成员 ACL/活跃状态，仅校验同团队归属记录存在；
     // 个人凭证在 active 与非停用转入的 pendingLeave 暂存期间保持可用（直至确认离职置 disabled: true / status: leave），
     // 手动停用（含停用后转入 pendingLeave）与正式离开（leave）均拒绝。
-    const [team, member] = await Promise.all([
+    const teamMemberRepo = injectRepo(TeamMemberRepoToken);
+    const [team, memberExists] = await Promise.all([
       MongoTeam.exists({ _id: openApi.teamId, deleteTime: null }),
-      MongoTeamMember.exists({
-        _id: openApi.tmbId,
-        teamId: openApi.teamId,
-        ...(scope.type === ApiKeyTypeEnum.personal ? buildActiveOrPendingLeaveMemberFilter() : {})
-      })
+      scope.type === ApiKeyTypeEnum.personal
+        ? teamMemberRepo.existsActiveOrPendingLeaveByIdAndTeam({
+            id: String(openApi.tmbId),
+            teamId: String(openApi.teamId)
+          })
+        : teamMemberRepo.existsByIdAndTeam({
+            id: String(openApi.tmbId),
+            teamId: String(openApi.teamId)
+          })
     ]);
-    if (!team || !member) throw ERROR_ENUM.unAuthApiKey;
+    if (!team || !memberExists) throw ERROR_ENUM.unAuthApiKey;
 
     if (isProVersion()) {
       assertOpenApiLimit(openApi);

@@ -63,15 +63,3 @@ export const buildMarketplacePageUrl = ({
 
   return queryString ? `${pathname}?${queryString}` : pathname;
 };
-
-export const getMarketplaceDetailQueryFromSearch = (search: string): MarketplaceDetailQuery => {
-  const searchParams = new URLSearchParams(search);
-  const pluginId = getSingleQueryValue(searchParams.get('pluginId') ?? undefined);
-
-  if (!pluginId) return {};
-
-  return {
-    pluginId,
-    version: getSingleQueryValue(searchParams.get('version') ?? undefined)
-  };
-};

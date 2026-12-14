@@ -4,7 +4,7 @@ import {
   DatasetDataIndexStatusEnum,
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import type { getRootUser } from '@test/datas/users';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 
@@ -31,7 +31,7 @@ import getQuoteDataHandler from '@/pages/api/core/dataset/data/getQuoteData';
 /** 建立真实的数据行，用于验证 authDatasetData 的状态判断本身。 */
 const createData = async (indexStatus?: DatasetDataStoredIndexStatus, indexError?: boolean) => {
   const { root, dataset, collection } = await createDatasetCollectionFixture();
-  const data = await MongoDatasetData.create({
+  const data = await insertDatasetDataDoc({
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,

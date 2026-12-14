@@ -3,13 +3,13 @@ title: 交互挂起恢复与文件传参 API 流程
 description: 通过 OpenAPI 处理工作流交互节点（用户选择 / 表单输入）的挂起、断点恢复，以及全局变量与多模态文件传参。
 ---
 
-当工作流包含[用户选择（`userSelect`）](/zh-CN/guide/build/workflow/nodes/user-selection)或[表单输入（`formInput`）](/zh-CN/guide/build/workflow/nodes/form_input)节点，或需要传入前置全局变量、文档与图片链接时，客户端需按以下契约与 `/api/v2/chat/completions`（或 `/api/v1/chat/completions`）交互。
+当工作流包含[用户选择（`userSelect`）](/guide/build/workflow/nodes/user-selection)或[表单输入（`formInput`）](/guide/build/workflow/nodes/form_input)节点，或需要传入前置全局变量、文档与图片链接时，客户端需按以下契约与 `/api/v2/chat/completions`（或 `/api/v1/chat/completions`）交互。
 
 ## 一、全局变量与多模态文件传参
 
 ### 1. 注入全局变量（`variables`）
 
-在请求体的 `variables` 对象中，按应用声明的[全局变量 Key](/zh-CN/guide/build/workflow/variables) 传入对应类型的值：
+在请求体的 `variables` 对象中，按应用声明的[全局变量 Key](/guide/build/workflow/variables) 传入对应类型的值：
 
 ```json
 {
@@ -119,4 +119,4 @@ data: [DONE]
 | 第二次提交后从流程开头重新执行而非从断点恢复 | 第二次请求遗漏了 `chatId` 或传入了新的 `chatId`；必须保持同一 `chatId`                                                                                |
 | 表单恢复报错或字段为空                       | `formInput` 的恢复消息 `content` 必须是序列化后的 JSON 字符串，且键名需与 `inputForm` 中的字段 `key` 一致                                             |
 
-下一步：通过[业务系统集成应用](/zh-CN/openapi/best-practices/app-integration)完成业务系统接入与会话管理。
+下一步：通过[业务系统集成应用](/openapi/best-practices/app-integration)完成业务系统接入与会话管理。

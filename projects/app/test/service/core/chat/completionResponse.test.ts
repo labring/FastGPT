@@ -78,31 +78,6 @@ describe('formatCompletionResponseContent', () => {
     }
   );
 
-  it.each(['toolChildrenInteractive', 'loopRunInteractive'] as const)(
-    'redacts malformed runtime wrappers: %s',
-    (type) => {
-      const result = Reflect.apply(formatCompletionResponseContent, undefined, [
-        {
-          responseContent: [
-            {
-              interactive: {
-                type,
-                params: {
-                  childrenResponse: null,
-                  toolParams: { memoryRequestMessages: ['private-input'] },
-                  loopHistory: ['private-history']
-                }
-              }
-            }
-          ],
-          detail: true,
-          includeLegacyType: false
-        }
-      ]);
-      expect(result).toEqual([{ interactive: { type, params: {} } }]);
-    }
-  );
-
   it('keeps plain single text response OpenAI compatible', () => {
     const result = formatCompletionResponseContent({
       detail: true,
@@ -123,13 +98,16 @@ describe('formatCompletionResponseContent', () => {
   });
 
   it('adds type to v1 interactive detail values', () => {
-    const interactive = {
+    const interactive: NonNullable<AIChatItemValueItemType['interactive']> = {
       type: 'userSelect',
+      interruptId: 'int-v1-select',
+      continuationMode: 'submit',
+      status: 'pending',
       params: {
         description: '请选择',
-        userSelectOptions: [{ label: 'A', value: 'A' }]
+        userSelectOptions: [{ key: 'opt_a', value: 'A' }]
       }
-    } as AIChatItemValueItemType['interactive'];
+    };
 
     const result = formatCompletionResponseContent({
       detail: true,
@@ -144,7 +122,10 @@ describe('formatCompletionResponseContent', () => {
     expect(result).toEqual([
       {
         type: 'interactive',
-        interactive
+        interactive: {
+          type: 'userSelect',
+          params: interactive.params
+        }
       }
     ]);
   });
@@ -230,34 +211,18 @@ describe('formatCompletionResponseContent', () => {
     ]);
   });
 
-  it('returns only public interactive fields and extracts deepest child interactive', () => {
+  it('returns only public { type, params } fields from flat ClientInteractiveCard', () => {
     const interactive: AIChatItemValueItemType['interactive'] = {
-      type: 'childrenInteractive',
-      entryNodeIds: ['parent'],
-      interactiveId: 'internal-interactive-id',
-      nodeResponseId: 'internal-node-response-id',
-      memoryEdges: [
-        {
-          source: 'parent',
-          sourceHandle: 'parent-source',
-          target: 'child',
-          targetHandle: 'child-target',
-          status: 'active'
-        }
-      ],
-      nodeOutputs: [{ nodeId: 'parent', key: 'output', value: 'v' }],
+      type: 'userInput',
+      interruptId: 'int-card-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      sourceNodeId: 'form_node_1',
+      parentToolCallId: 'tool_call_1',
+      pendingInterruptCount: 2,
       params: {
-        childrenResponse: {
-          type: 'userInput',
-          entryNodeIds: ['child'],
-          interactiveId: 'child-interactive-id',
-          memoryEdges: [{ id: 'child-edge' }],
-          nodeOutputs: [{ id: 'child-output' }],
-          params: {
-            description: '填写信息',
-            inputForm: []
-          }
-        }
+        description: '填写信息',
+        inputForm: []
       }
     };
 
@@ -285,13 +250,16 @@ describe('formatCompletionResponseContent', () => {
   });
 
   it('preserves interactive payload while hiding silent text and reasoning when hideInUI is true', () => {
-    const interactive = {
+    const interactive: AIChatItemValueItemType['interactive'] = {
       type: 'agentAsk',
+      interruptId: 'call_ask_silent',
+      continuationMode: 'query',
+      status: 'pending',
       params: {
         toolCallId: 'call_ask_silent',
         arguments: '{"reason":"Need choice","blockerType":"user_choice","questions":[]}'
       }
-    } as AIChatItemValueItemType['interactive'];
+    };
 
     const result = formatCompletionResponseContent({
       detail: true,
@@ -308,33 +276,9 @@ describe('formatCompletionResponseContent', () => {
 
     expect(result).toEqual([
       {
-        interactive
-      }
-    ]);
-  });
-
-  it('stops extracting cyclic child interactive and strips childrenResponse', () => {
-    const interactive = {
-      type: 'childrenInteractive',
-      params: {}
-    } as Record<string, any>;
-    interactive.params.childrenResponse = interactive;
-
-    const result = formatCompletionResponseContent({
-      detail: true,
-      includeLegacyType: false,
-      responseContent: [
-        {
-          interactive: interactive as AIChatItemValueItemType['interactive']
-        }
-      ]
-    });
-
-    expect(result).toEqual([
-      {
         interactive: {
-          type: 'childrenInteractive',
-          params: {}
+          type: 'agentAsk',
+          params: interactive.params
         }
       }
     ]);

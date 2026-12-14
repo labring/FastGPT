@@ -8,8 +8,11 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { getRootUser } from '@test/datas/users';
 import {
   addModelTestModel,
@@ -64,27 +67,36 @@ const createParse = async ({
   apiDatasetServer?: DatasetSchemaType['apiDatasetServer'];
 } = {}) => {
   const user = await getRootUser();
-  const dataset = await MongoDataset.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    name: 'parse models',
-    agentModelId,
-    vlmModelId,
-    vectorModelId,
-    apiDatasetServer
-  });
-  const collection = await MongoDatasetCollection.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    datasetId: dataset._id,
-    name: 'source',
-    type,
-    fileId,
-    apiFileId,
-    trainingType,
-    paragraphChunkAIMode,
-    imageIndex,
-    autoIndexes
+  const dataset = DatasetSchema.parse(
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'parse models',
+        agentModelId,
+        vlmModelId,
+        vectorModelId,
+        apiDatasetServer
+      }
+    })
+  );
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        datasetId: String(dataset._id),
+        name: 'source',
+        nameSortKey: buildDatasetCollectionNameSortKey('source'),
+        type,
+        fileId,
+        apiFileId,
+        trainingType,
+        paragraphChunkAIMode,
+        imageIndex,
+        autoIndexes
+      }
+    ]
   });
   return () =>
     prepareDatasetCollectionParse({
@@ -239,6 +251,29 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
 
     // 行解析依赖原始 CSV：默认的 formatText 是 Markdown 表格，表头匹配不上会得到 0 条。
     expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ getFormatText: false }));
+  });
+
+  it('preserves sparse XLSX backup rows and their metadata during reparsing', async () => {
+    const parse = await createParse({
+      trainingType: DatasetCollectionDataProcessModeEnum.backup,
+      paragraphChunkAIMode: ParagraphChunkAIModeEnum.force
+    });
+    mocks.read.mockResolvedValueOnce({
+      title: 'backup.xlsx',
+      rawText: '',
+      importedTable: {
+        chunks: [{ q: 'Question', a: 'Answer', indexes: ['Index'], metadata: { rank: 1 } }],
+        rawTextLength: 32
+      }
+    });
+    const prepared = await parse();
+    expect(prepared).toMatchObject({
+      collectionUpdate: { name: 'backup.xlsx', rawTextLength: 32 },
+      trainingData: [{ q: 'Question', a: 'Answer', metadata: { rank: 1 } }]
+    });
+    expect(prepared?.collectionUpdate).not.toHaveProperty('hashRawText');
+    expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ backupParse: true }));
+    expect(mocks.paragraph).not.toHaveBeenCalled();
   });
 
   it('does not request raw CSV for non-CSV chunk collections', async () => {

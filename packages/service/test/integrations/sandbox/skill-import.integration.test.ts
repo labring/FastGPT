@@ -8,7 +8,7 @@ import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVe
 import { Types } from '@fastgpt/service/common/mongo';
 import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
 import { getS3SkillSource, S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteOneAgentSkillDoc, findAgentSkillById } from '@test/utils/agentSkillFixture';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
 import {
   getSkillEditRuntimeContext,
@@ -161,7 +161,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
     });
 
     const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-    const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+    const importedSkill = await findAgentSkillById(skillId);
     const skillVersion = importedSkill?.currentVersionId
       ? await versionRepo.findByIdAndSkillId({
           id: String(importedSkill.currentVersionId),
@@ -205,7 +205,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       }
       await getS3SkillSource().client.deleteObject({ key: skillVersion.storageKey });
       await versionRepo.deleteBySkillIds({ skillIds: [skillId] });
-      await MongoAgentSkills.deleteOne({ _id: skillId });
+      await deleteOneAgentSkillDoc({ _id: skillId });
     }
 
     expect(await findSandboxInstanceBySandboxId(sandboxId)).toBeNull();

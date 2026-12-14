@@ -140,10 +140,9 @@ export const contentProps = (
 export const confirmedPreview: AIChatItemValueItemType = {
   interactive: {
     type: 'workflowBuilderPreview',
-
-    entryNodeIds: [],
-    memoryEdges: [],
-    nodeOutputs: [],
+    interruptId: 'int-preview-1',
+    continuationMode: 'query',
+    status: 'submitted',
     params: {
       toolCallId: 'preview-1',
       arguments: JSON.stringify({

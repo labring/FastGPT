@@ -2,7 +2,9 @@ import z from 'zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { NumSchema } from '../../../../../common/zod';
 import { InvoiceStatusEnum } from '../../../../../support/wallet/bill/invoice/constants';
+import { InvoiceStatusReadSchema } from '../../../../../support/wallet/bill/invoice/type';
 import { BillTypeEnum } from '../../../../../support/wallet/bill/constants';
+import { BillTypeReadSchema } from '../../../../../support/wallet/bill/type';
 import { PaginationResponseSchema, PaginationSchema } from '../../../../api';
 
 /* ============================================================================
@@ -70,7 +72,7 @@ export const InvoiceRecordSchema = z
     _id: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b139', description: '发票记录 ID' }),
     teamId: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b138', description: '团队 ID' }),
     amount: NumSchema.meta({ example: 9900, description: '开票金额' }),
-    status: z.nativeEnum(InvoiceStatusEnum).meta({
+    status: InvoiceStatusReadSchema.meta({
       example: InvoiceStatusEnum.submitted,
       description: '发票状态：1-申请中，2-已完成'
     }),
@@ -121,9 +123,10 @@ export const UnInvoiceListItemSchema = z
       description: '待开票订单 ID'
     }),
     price: NumSchema.meta({ example: 9900, description: '订单金额' }),
-    type: z
-      .enum(BillTypeEnum)
-      .meta({ example: BillTypeEnum.standSubPlan, description: '订单类型' }),
+    type: BillTypeReadSchema.meta({
+      example: BillTypeEnum.standSubPlan,
+      description: '订单类型'
+    }),
     createTime: z.coerce.date().meta({
       example: '2026-01-01T00:00:00.000Z',
       description: '订单创建时间'

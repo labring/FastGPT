@@ -3,8 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { createInstance } from 'i18next';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { theme } from '@fastgpt/web/styles/theme';
+import zhCommon from '@fastgpt/web/i18n/zh-CN/common.json';
 import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type {
@@ -12,11 +13,20 @@ import type {
   SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 
-const mocks = vi.hoisted(() => ({ data: undefined as SystemMigrationListResponse | undefined }));
+const mocks = vi.hoisted(() => ({
+  data: undefined as SystemMigrationListResponse | undefined,
+  get: vi.fn(),
+  queryFn: undefined as (() => Promise<SystemMigrationListResponse>) | undefined
+}));
 const i18n = createInstance();
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: mocks.data, isFetching: false, isError: false, refetch: vi.fn() })
+  useQuery: (queryKey: unknown, queryFn?: () => Promise<SystemMigrationListResponse>) => {
+    if (Array.isArray(queryKey) && queryKey[0] === 'systemMigrationList' && queryFn) {
+      mocks.queryFn = queryFn;
+    }
+    return { data: mocks.data, isFetching: false, isError: false, refetch: vi.fn() };
+  }
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: i18n.t.bind(i18n) })
@@ -28,18 +38,45 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn(
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Textarea/JsonEditor', () => ({ default: () => null }));
-vi.mock('@/web/common/system/migrations/api', () => ({
-  getSystemMigrationList: vi.fn(),
-  getSystemMigrationFailedRecords: vi.fn(),
-  retrySystemMigration: vi.fn(),
-  startSystemMigration: vi.fn()
+vi.mock('@/web/common/api/request', () => ({
+  GET: mocks.get,
+  POST: vi.fn()
 }));
 
 import SystemMigrationsPage from '@/pageComponents/admin/config/Migration';
 
+const testMigrationsI18n = {
+  'migrations.20260903_sample_backfill.name': '回填示例数据',
+  'migrations.20260903_sample_backfill.description': '回填示例数据描述',
+  'migrations.20260903_sample_backfill.items': '示例集合',
+  'migrations.20260903_sample_config.name': '初始化示例配置',
+  'migrations.20260903_sample_config.description': '初始化示例配置描述',
+  'migrations.20260903_sample_config.result':
+    '已完成 {{migratedDomainCount}} 个域、清理 {{removedFieldCount}} 个字段，跳过 {{skippedConfigCount}} 个旧配置项（涉及 {{skippedDomainCount}} 个域：{{skippedPaths}}）。',
+  'migrations.20260903_sample_key.name': '回填示例密钥类型',
+  'migrations.20260903_sample_key.description': '回填示例密钥类型描述',
+  'migrations.20260903_sample_manual.name': '手动执行示例迁移',
+  'migrations.20260903_sample_manual.description': '手动执行示例迁移描述',
+  'migrations.20260903_sample_index.name': '初始化示例索引',
+  'migrations.20260903_sample_index.description': '初始化示例索引描述'
+};
+
 beforeAll(async () => {
   vi.stubGlobal('React', React);
-  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { system_migration: zhMigration } } });
+  await i18n.init({
+    lng: 'zh-CN',
+    resources: {
+      'zh-CN': {
+        common: zhCommon,
+        system_migration: { ...zhMigration, ...testMigrationsI18n }
+      }
+    }
+  });
+});
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.data = undefined;
+  mocks.queryFn = undefined;
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -49,12 +86,11 @@ const renderProgress = (progress: Omit<SystemMigrationProgressListItem, 'key' | 
     serverTime: new Date(),
     migrations: [
       {
-        id: '20261104_backfill_chat_publish_source',
-        version: '4.18.0',
+        id: '20260903_sample_backfill',
+        version: '4.19.0',
         order: 1,
-        nameKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.name',
-        descriptionKey:
-          'system_migration:migrations.20261104_backfill_chat_publish_source.description',
+        nameKey: 'system_migration:migrations.20260903_sample_backfill.name',
+        descriptionKey: 'system_migration:migrations.20260903_sample_backfill.description',
         blockStartup: false,
         independent: true,
         status: SystemMigrationStatusEnum.running,
@@ -62,7 +98,7 @@ const renderProgress = (progress: Omit<SystemMigrationProgressListItem, 'key' | 
         progress: progress.map((item, index) => ({
           ...item,
           key: `stage-${index}`,
-          labelKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.chats'
+          labelKey: 'system_migration:migrations.20260903_sample_backfill.items'
         }))
       }
     ]
@@ -79,17 +115,17 @@ const renderSucceededResult = (params: Record<string, string | number>) => {
     serverTime: new Date(),
     migrations: [
       {
-        id: '20261116_migrate_system_configs',
-        version: '4.18.0',
+        id: '20260903_sample_config',
+        version: '4.19.0',
         order: 1,
-        nameKey: 'system_migration:migrations.20261116_migrate_system_configs.name',
-        descriptionKey: 'system_migration:migrations.20261116_migrate_system_configs.description',
+        nameKey: 'system_migration:migrations.20260903_sample_config.name',
+        descriptionKey: 'system_migration:migrations.20260903_sample_config.description',
         blockStartup: true,
         independent: false,
         status: SystemMigrationStatusEnum.succeeded,
         failedRecordCount: 0,
         result: {
-          key: 'system_migration:migrations.20261116_migrate_system_configs.result',
+          key: 'system_migration:migrations.20260903_sample_config.result',
           params
         },
         progress: []
@@ -175,10 +211,10 @@ describe('migration stage progress', () => {
       migrations: [
         {
           id: 'm-succeeded',
-          version: '4.18.0',
+          version: '4.19.0',
           order: 1,
-          nameKey: 'system_migration:migrations.20261116_migrate_system_configs.name',
-          descriptionKey: 'system_migration:migrations.20261116_migrate_system_configs.description',
+          nameKey: 'system_migration:migrations.20260903_sample_config.name',
+          descriptionKey: 'system_migration:migrations.20260903_sample_config.description',
           blockStartup: true,
           independent: false,
           status: SystemMigrationStatusEnum.succeeded,
@@ -187,11 +223,10 @@ describe('migration stage progress', () => {
         },
         {
           id: 'm-pending',
-          version: '4.18.0',
+          version: '4.19.0',
           order: 2,
-          nameKey: 'system_migration:migrations.20261104_backfill_openapi_key_type.name',
-          descriptionKey:
-            'system_migration:migrations.20261104_backfill_openapi_key_type.description',
+          nameKey: 'system_migration:migrations.20260903_sample_key.name',
+          descriptionKey: 'system_migration:migrations.20260903_sample_key.description',
           blockStartup: false,
           independent: true,
           status: SystemMigrationStatusEnum.pending,
@@ -200,11 +235,10 @@ describe('migration stage progress', () => {
         },
         {
           id: 'm-running',
-          version: '4.18.0',
+          version: '4.19.0',
           order: 3,
-          nameKey: 'system_migration:migrations.20261104_backfill_chat_publish_source.name',
-          descriptionKey:
-            'system_migration:migrations.20261104_backfill_chat_publish_source.description',
+          nameKey: 'system_migration:migrations.20260903_sample_backfill.name',
+          descriptionKey: 'system_migration:migrations.20260903_sample_backfill.description',
           blockStartup: false,
           independent: true,
           status: SystemMigrationStatusEnum.running,
@@ -214,10 +248,10 @@ describe('migration stage progress', () => {
         },
         {
           id: 'm-waiting',
-          version: '4.18.0',
+          version: '4.19.0',
           order: 4,
-          nameKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.name',
-          descriptionKey: 'system_migration:migrations.20261110_migrate_sql_fulltext.description',
+          nameKey: 'system_migration:migrations.20260903_sample_manual.name',
+          descriptionKey: 'system_migration:migrations.20260903_sample_manual.description',
           blockStartup: false,
           independent: false,
           status: SystemMigrationStatusEnum.waiting,
@@ -226,11 +260,10 @@ describe('migration stage progress', () => {
         },
         {
           id: 'm-failed',
-          version: '4.18.0',
+          version: '4.19.0',
           order: 5,
-          nameKey: 'system_migration:migrations.20261022_initialize_dataset_vector_indexes.name',
-          descriptionKey:
-            'system_migration:migrations.20261022_initialize_dataset_vector_indexes.description',
+          nameKey: 'system_migration:migrations.20260903_sample_index.name',
+          descriptionKey: 'system_migration:migrations.20260903_sample_index.description',
           blockStartup: false,
           independent: false,
           status: SystemMigrationStatusEnum.failed,
@@ -248,15 +281,111 @@ describe('migration stage progress', () => {
     try {
       const text = dom.window.document.body.textContent ?? '';
       const orderedNames = [
-        zhMigration['migrations.20261022_initialize_dataset_vector_indexes.name'],
-        zhMigration['migrations.20261110_migrate_sql_fulltext.name'],
-        zhMigration['migrations.20261104_backfill_chat_publish_source.name'],
-        zhMigration['migrations.20261104_backfill_openapi_key_type.name'],
-        zhMigration['migrations.20261116_migrate_system_configs.name']
+        testMigrationsI18n['migrations.20260903_sample_index.name'],
+        testMigrationsI18n['migrations.20260903_sample_manual.name'],
+        testMigrationsI18n['migrations.20260903_sample_backfill.name'],
+        testMigrationsI18n['migrations.20260903_sample_key.name'],
+        testMigrationsI18n['migrations.20260903_sample_config.name']
       ];
       const positions = orderedNames.map((name) => text.indexOf(name));
       expect(positions.every((pos) => pos >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('renders raw cross-version task and stage statuses from the real list query boundary as unknown badges without crashing or exposing write actions', async () => {
+    const serverTime = new Date('2026-12-10T04:00:00.000Z');
+    // 模拟旧版管理页经真实 HTTP 列表读取边界收到新版后端 JSON 响应（含未识别任务态、阶段态及 ISO 时间字符串）。
+    const rawPayload = JSON.parse(
+      JSON.stringify({
+        serverTime,
+        migrations: [
+          {
+            id: 'm-raw-future-task',
+            version: '4.19.0',
+            order: 1,
+            nameKey: 'system_migration:migrations.20260903_sample_manual.name',
+            descriptionKey: 'system_migration:migrations.20260903_sample_manual.description',
+            blockStartup: false,
+            independent: false,
+            status: 'paused_future',
+            failedRecordCount: 0,
+            progress: [
+              {
+                key: 'stage-task-future',
+                labelKey: 'system_migration:migrations.20260903_sample_backfill.items',
+                status: SystemMigrationStatusEnum.pending
+              }
+            ]
+          },
+          {
+            id: 'm-raw-future-stage',
+            version: '4.19.0',
+            order: 2,
+            nameKey: 'system_migration:migrations.20260903_sample_backfill.name',
+            descriptionKey: 'system_migration:migrations.20260903_sample_backfill.description',
+            blockStartup: false,
+            independent: true,
+            status: SystemMigrationStatusEnum.running,
+            leaseExpireAt: new Date('2026-12-10T04:05:00.000Z'),
+            failedRecordCount: 0,
+            progress: [
+              {
+                key: 'stage-future',
+                labelKey: 'system_migration:migrations.20260903_sample_backfill.items',
+                status: 'paused_future',
+                current: 2,
+                total: 10
+              }
+            ]
+          },
+          {
+            id: 'm-succeeded',
+            version: '4.19.0',
+            order: 3,
+            nameKey: 'system_migration:migrations.20260903_sample_config.name',
+            descriptionKey: 'system_migration:migrations.20260903_sample_config.description',
+            blockStartup: true,
+            independent: false,
+            status: SystemMigrationStatusEnum.succeeded,
+            failedRecordCount: 0,
+            progress: []
+          }
+        ]
+      })
+    );
+    mocks.get.mockResolvedValueOnce(rawPayload);
+
+    // 捕获页面实际传给 useQuery 的列表读取函数，再将真实边界归一化后的结果交回页面渲染。
+    renderToStaticMarkup(
+      React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+    );
+    expect(mocks.queryFn).toBeDefined();
+    mocks.data = await mocks.queryFn!();
+    expect(mocks.get).toHaveBeenCalledWith({ url: '/admin/migrations/list' });
+
+    let markup = '';
+    expect(() => {
+      markup = renderToStaticMarkup(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      );
+    }).not.toThrow();
+
+    const dom = new JSDOM(markup);
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      // 任务未知态与阶段未知态各自渲染一枚中性「未知」徽标，且未知任务排在已完成任务之后、不展示启动/重试按钮。
+      expect(text.match(new RegExp(zhCommon.UnKnow, 'g'))).toHaveLength(2);
+      expect(text).not.toContain(zhMigration.start_migration);
+      expect(text).not.toContain(zhMigration.retry_migration);
+      expect(
+        dom.window.document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')
+      ).toBe('20');
+      expect(
+        text.indexOf(testMigrationsI18n['migrations.20260903_sample_config.name'])
+      ).toBeLessThan(text.indexOf(testMigrationsI18n['migrations.20260903_sample_manual.name']));
     } finally {
       dom.window.close();
     }

@@ -2,6 +2,9 @@ import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import {
   CollectionTrainingStatusEnum,
@@ -9,8 +12,11 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import {
+  countDatasetDataDocs,
+  findOneDatasetDataDoc,
+  getDatasetDataMongoModel
+} from '@test/utils/datasetDataFixture';
 import * as trainingProgress from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -28,11 +34,21 @@ vi.mock('@fastgpt/service/core/dataset/collection/mq', async (importOriginal) =>
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 async function createIndexDocument() {
-  const { dataset, root, scope } = await createDatasetCollectionFixture();
+  const { root, scope } = await createDatasetCollectionFixture();
   const { embedding, llm } = getModelTestDefaults();
-  await dataset.updateOne({
-    $set: { vectorModelId: embedding?.modelId, agentModelId: llm?.modelId }
-  });
+  if (embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+  }
+  if (llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: llm.modelId }
+    });
+  }
   const { collectionId } = scope;
   return {
     collectionId,
@@ -46,9 +62,10 @@ async function createIndexDocument() {
         }
       }),
     detail: () => Call(detailHandler, { auth: root, query: { id: collectionId } }),
-    training: async () => (await MongoDatasetCollection.findById(collectionId).lean())?.training,
+    training: async () =>
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training,
     countPending: () =>
-      MongoDatasetData.countDocuments({
+      countDatasetDataDocs({
         collectionId,
         indexStatus: DatasetDataIndexStageEnum.index
       })
@@ -57,14 +74,24 @@ async function createIndexDocument() {
 
 it.skipIf(!redisUrl)('retries the same document job with bounded exponential backoff', async () => {
   const redis = await openTrainingQueue(redisUrl);
-  const findIndexWork = vi.spyOn(MongoDatasetData, 'find');
+  const findIndexWork = vi.spyOn(getDatasetDataMongoModel(), 'find');
 
   try {
-    const { dataset, root, scope } = await createDatasetCollectionFixture();
+    const { root, scope } = await createDatasetCollectionFixture();
     const models = getModelTestDefaults();
-    await dataset.updateOne({
-      $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-    });
+    if (models.embedding?.modelId) {
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: models.embedding.modelId
+      });
+    }
+    if (models.llm?.modelId) {
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: { agentModelId: models.llm.modelId }
+      });
+    }
     const queue = datasetTrainingMQService.getQueue();
     await queue.pause();
     expect(
@@ -101,7 +128,7 @@ it.skipIf(!redisUrl)('retries the same document job with bounded exponential bac
       { attempt: 2, delay: 2000 }
     ]);
     expect(mockGetVectors).toHaveBeenCalledOnce();
-    const data = await MongoDatasetData.findOne(scope).lean();
+    const data = await findOneDatasetDataDoc(scope);
     expect(data?.indexes).toHaveLength(1);
     expect(data).not.toHaveProperty('indexError');
   } finally {
@@ -161,7 +188,7 @@ it.skipIf(!redisUrl)(
     const chunkCount = 129;
     const firstGroup = Promise.withResolvers<void>();
     const lastChunk = Promise.withResolvers<void>();
-    const indexReads = vi.spyOn(MongoDatasetData, 'find');
+    const indexReads = vi.spyOn(getDatasetDataMongoModel(), 'find');
     const cleanup = vi
       .spyOn(trainingProgress, 'clearDatasetTrainingProgress')
       .mockRejectedValueOnce(new Error('Temporary item progress cleanup failure'));

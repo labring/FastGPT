@@ -2,10 +2,10 @@ import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/typ
 import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type { AgentLoopChildrenInteractiveParams } from './interactive';
 
-export type AgentLoopInput<TChildrenResponse = unknown> = {
+export type AgentLoopInput<_TChildrenResponse = unknown> = {
   messages: ChatCompletionMessageParam[];
   systemPrompt?: string;
   activePlan?: AgentPlanType;
   userAnswer?: string;
-  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams<TChildrenResponse>;
+  childrenInteractiveParams?: AgentLoopChildrenInteractiveParams;
 };

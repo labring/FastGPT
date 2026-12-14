@@ -15,12 +15,14 @@ import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dis
 import type { WorkflowRuntimeControl } from '@fastgpt/service/core/workflow/dispatch/context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
+import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 
 type TestWorkflowContextProps = Partial<WorkflowRuntimeControl> & {
   checkIsStopping?: () => boolean;
   stopSignal?: AbortSignal;
   workflowStreamResponse?: WorkflowResponseType;
   memoryContext?: WorkflowMemoryContext;
+  checkpointContext?: WorkflowCheckpointContext;
   runtimeControl?: Partial<WorkflowRuntimeControl>;
   variableContext?: WorkflowVariableStateLike;
   nodeResponseSink?: WorkflowNodeResponseContext | WorkflowNodeResponseOutputLike;
@@ -133,6 +135,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
     stopSignal,
     variableContext,
     memoryContext,
+    checkpointContext,
     workflowStreamResponse,
     nodeResponseSink,
     runtimeControl,
@@ -176,6 +179,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
       },
       ...(variableContext ? { variableContext } : {}),
       ...(initialMemoryContext ? { memoryContext: initialMemoryContext } : {}),
+      ...('checkpointContext' in props ? { checkpointContext } : {}),
       nodeResponseSink: newWorkflow
         ? responseContext.getChildContext({
             workflowRuntimeSummary: createWorkflowRuntimeSummary(),

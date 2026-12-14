@@ -1,13 +1,22 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../../package.json';
 import { runCli } from '../../src/cli/run';
 import type { Prompter, SelectOption } from '../../src/infra/ui/prompter';
 import type { CliFetchFn } from '../../src/shared/types';
+import {
+  createFileConfigRepository,
+  type ConfigRepository
+} from '../../src/infra/config/config-repository';
+import { withCredentialLock } from '../../src/infra/secrets/credential-lock';
+import { createDefaultSecretStore } from '../../src/infra/secrets/secret-store';
+import type { SecretStore } from '../../src/infra/secrets/types';
+import { encodeSessionCredential } from '../../src/domain/auth/session-credentials';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
 const OBJECT_ID_USER = '68ad85a7463006c963799a01';
 const OBJECT_ID_TEAM = '68ad85a7463006c963799a02';
@@ -109,7 +118,10 @@ async function execCli({
   fetchFn,
   stdinText = '',
   prompter,
-  openExternal
+  openExternal,
+  env = {},
+  configRepo,
+  secretStore
 }: {
   argv: string[];
   configDir: string;
@@ -118,6 +130,9 @@ async function execCli({
   stdinText?: string;
   prompter?: Prompter;
   openExternal?: (path: string) => Promise<boolean>;
+  env?: NodeJS.ProcessEnv;
+  configRepo?: ConfigRepository;
+  secretStore?: SecretStore;
 }) {
   const stdoutLines: string[] = [];
   const stderrLines: string[] = [];
@@ -126,9 +141,12 @@ async function execCli({
     argv,
     env: {
       FASTGPT_CONFIG_DIR: configDir,
-      FASTGPT_SECRET_STORE: 'file'
+      FASTGPT_SECRET_STORE: 'file',
+      ...env
     },
     isTTY,
+    configRepo,
+    secretStore,
     fetchFn,
     prompter,
     readStdin: async () => stdinText,
@@ -145,6 +163,272 @@ async function execCli({
 }
 
 describe('CLI auth command integration', () => {
+  const seedTokenProfile = async ({
+    accessTtlMs = 30_000,
+    dual = true,
+    rawSecret
+  }: {
+    accessTtlMs?: number;
+    dual?: boolean;
+    rawSecret?: string;
+  } = {}) => {
+    const configDir = await makeConfigDir();
+    const repo = createFileConfigRepository({ configDir });
+    const secrets = createDefaultSecretStore({
+      configDir,
+      env: { FASTGPT_SECRET_STORE: 'file' }
+    });
+    const now = Date.now();
+    const session = {
+      sessionId: `${OBJECT_ID_USER}:device`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + accessTtlMs,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      contextVersion: 1,
+      generation: 1
+    };
+    const token = `at.${session.sessionId}.1.1.${'a'.repeat(43)}`;
+    const auth = {
+      authType: 'token' as const,
+      secret: token,
+      refreshToken: `rt.${session.sessionId}.1.1.${'b'.repeat(43)}`,
+      session
+    };
+    await repo.write({
+      schemaVersion: 1,
+      currentProfile: 'default',
+      profiles: {
+        default: { baseUrl: 'https://cloud.fastgpt.cn/api', authType: 'token', updatedAt: now }
+      }
+    });
+    await secrets.setSecret('default', rawSecret ?? (dual ? encodeSessionCredential(auth) : token));
+    return { configDir, repo, secrets, session, auth, now };
+  };
+
+  const whoamiTokenResp = ({
+    session,
+    teamId = OBJECT_ID_TEAM,
+    teamName = 'Team'
+  }: {
+    session: { refreshExpiresAt: number } & Record<string, unknown>;
+    teamId?: string;
+    teamName?: string;
+  }) =>
+    jsonResp({
+      authType: 'token',
+      user: { userId: OBJECT_ID_USER, username: 'alice', avatar: null },
+      team: {
+        teamId,
+        teamName,
+        tmbId: OBJECT_ID_TMB,
+        role: 'owner',
+        permission: fullPermission
+      },
+      isRoot: false,
+      session: { ...session, expiresAt: session.refreshExpiresAt }
+    });
+
+  it.each(['baseUrl', 'login'] as const)(
+    'rejects a switch-team command whose stored %s changes while it waits for the credential lock',
+    async (mutation) => {
+      const { configDir, repo, secrets } = await seedTokenProfile({
+        rawSecret: 'original-session'
+      });
+      let observed!: () => void;
+      const resolvedSnapshot = new Promise<void>((resolve) => {
+        observed = resolve;
+      });
+      const secretStore = {
+        ...secrets,
+        getSecret: async (profile: string) => {
+          const snapshot = await secrets.getSecret(profile);
+          observed();
+          return snapshot;
+        }
+      };
+      const fetchFn = vi.fn();
+      let pending!: ReturnType<typeof execCli>;
+      await withCredentialLock({
+        configDir,
+        fn: async () => {
+          pending = execCli({
+            argv: [
+              'auth',
+              'switch-team',
+              OBJECT_ID_TEAM_2,
+              '--base-url',
+              'https://alias.fastgpt.test/api'
+            ],
+            configDir,
+            configRepo: repo,
+            secretStore,
+            fetchFn
+          });
+          // 先让命令解析旧 Profile，再让已经持锁的另一个写入者提交变更。
+          await resolvedSnapshot;
+          if (mutation === 'login') await secrets.setSecret('default', 'replacement-session');
+          else {
+            const { config } = await repo.read();
+            config.profiles.default.baseUrl = 'https://replacement.fastgpt.test/api';
+            await repo.write(config);
+          }
+        }
+      });
+      const result = await pending;
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stderr).error.code).toBe('AUTH_CONFLICT');
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(
+        mutation === 'login'
+          ? await secrets.getSecret('default')
+          : (await repo.read()).config.profiles.default.baseUrl
+      ).toBe(mutation === 'login' ? 'replacement-session' : 'https://replacement.fastgpt.test/api');
+    }
+  );
+
+  it.each([
+    { source: 'flag', dual: true, command: 'whoami' },
+    { source: 'env', dual: true, command: 'switch-team' },
+    { source: 'flag', dual: false, command: 'whoami' }
+  ] as const)(
+    'uses a $source URL override for $command with a stored Token (dual=$dual)',
+    async ({ source, dual, command }) => {
+      const { configDir, repo, session, now } = await seedTokenProfile({ dual });
+      const alias = 'https://alias.fastgpt.test/api';
+      const paths: string[] = [];
+      let currentSession = session;
+      const result = await execCli({
+        argv: [
+          ...(command === 'whoami' ? ['whoami'] : ['auth', 'switch-team', OBJECT_ID_TEAM_2]),
+          ...(source === 'flag' ? ['--base-url', alias] : [])
+        ],
+        configDir,
+        env: source === 'env' ? { FASTGPT_BASE_URL: alias } : {},
+        fetchFn: async (input) => {
+          const request = input as Request;
+          expect(request.url.startsWith(alias + '/')).toBe(true);
+          paths.push(new URL(request.url).pathname);
+          if (request.url.endsWith('/session/refresh')) {
+            currentSession = { ...session, generation: 2, accessExpiresAt: now + 900_000 };
+            return jsonResp({
+              status: 'rotated',
+              token: `at.${session.sessionId}.1.2.${'c'.repeat(43)}`,
+              refreshToken: `rt.${session.sessionId}.1.2.${'d'.repeat(43)}`,
+              session: currentSession
+            });
+          }
+          if (request.url.endsWith('/team/switch')) {
+            currentSession = { ...currentSession, contextVersion: 2, generation: 3 };
+            return jsonResp({
+              token: `at.${session.sessionId}.2.3.${'e'.repeat(43)}`,
+              refreshToken: `rt.${session.sessionId}.2.3.${'f'.repeat(43)}`,
+              session: currentSession
+            });
+          }
+          return whoamiTokenResp({
+            session: currentSession,
+            teamId: command === 'whoami' ? OBJECT_ID_TEAM : OBJECT_ID_TEAM_2
+          });
+        }
+      });
+      expect(result.exitCode).toBe(0);
+      expect(paths).toEqual([
+        ...(dual ? ['/api/support/user/account/session/refresh'] : []),
+        ...(command === 'switch-team' ? ['/api/proApi/support/user/team/switch'] : []),
+        '/api/support/user/account/whoami'
+      ]);
+      expect((await repo.read()).config.profiles.default.user?.username).toBe('alice');
+      expect((await repo.read()).config.profiles.default.baseUrl).toBe(
+        'https://cloud.fastgpt.cn/api'
+      );
+    }
+  );
+
+  it('switches a stored session team through server Access expiry with one recovery', async () => {
+    const { configDir, repo, secrets, session, now } = await seedTokenProfile({
+      accessTtlMs: 900_000
+    });
+    let refreshes = 0;
+    let switches = 0;
+    const next = {
+      token: `at.${session.sessionId}.2.3.${'c'.repeat(43)}`,
+      refreshToken: `rt.${session.sessionId}.2.3.${'d'.repeat(43)}`,
+      session: { ...session, contextVersion: 2, generation: 3, accessExpiresAt: now + 900_000 }
+    };
+    const result = await execCli({
+      argv: ['auth', 'switch-team', OBJECT_ID_TEAM_2],
+      configDir,
+      fetchFn: async (input) => {
+        const request = input as Request;
+        if (request.url.endsWith('/session/refresh')) {
+          refreshes++;
+          return jsonResp({
+            status: 'rotated',
+            token: `at.${session.sessionId}.1.2.${'e'.repeat(43)}`,
+            refreshToken: `rt.${session.sessionId}.1.2.${'f'.repeat(43)}`,
+            session: { ...session, generation: 2, accessExpiresAt: now + 900_000 }
+          });
+        }
+        if (request.url.endsWith('/team/switch')) {
+          switches++;
+          expect(await request.json()).toEqual({ teamId: OBJECT_ID_TEAM_2 });
+          if (switches === 1)
+            return Response.json(
+              { code: 401, statusText: SessionErrEnum.accessExpired },
+              { status: 401 }
+            );
+          return jsonResp(next);
+        }
+        return whoamiTokenResp({
+          session: next.session,
+          teamId: OBJECT_ID_TEAM_2,
+          teamName: 'New team'
+        });
+      }
+    });
+    expect(result.exitCode).toBe(0);
+    expect(refreshes).toBe(1);
+    expect(switches).toBe(2);
+    expect((await secrets.getSecret('default'))?.includes(next.refreshToken)).toBe(true);
+    expect((await repo.read()).config.profiles.default.team?.teamId).toBe(OBJECT_ID_TEAM_2);
+  });
+
+  it('does not let a late whoami response overwrite a concurrent team switch', async () => {
+    const { configDir, repo, secrets, session, auth } = await seedTokenProfile({
+      accessTtlMs: 900_000
+    });
+    const result = await execCli({
+      argv: ['whoami'],
+      configDir,
+      fetchFn: async () => {
+        await secrets.setSecret(
+          'default',
+          encodeSessionCredential({
+            ...auth,
+            secret: `at.${session.sessionId}.2.2.${'c'.repeat(43)}`,
+            refreshToken: `rt.${session.sessionId}.2.2.${'d'.repeat(43)}`,
+            session: { ...session, contextVersion: 2, generation: 2 }
+          })
+        );
+        const { config } = await repo.read();
+        await repo.write({
+          ...config,
+          profiles: {
+            default: {
+              ...config.profiles.default,
+              team: { teamId: OBJECT_ID_TEAM_2, teamName: 'New team', tmbId: OBJECT_ID_TMB }
+            }
+          }
+        });
+        return whoamiTokenResp({ session, teamName: 'Old team' });
+      }
+    });
+    expect(result.exitCode).toBe(0);
+    expect((await repo.read()).config.profiles.default.team?.teamId).toBe(OBJECT_ID_TEAM_2);
+  });
+
   it.each([404, 200])(
     'reports an unsupported CLI server when whoami returns code 404 with HTTP %i',
     async (status) => {
@@ -295,15 +579,26 @@ describe('CLI auth command integration', () => {
     const expectedSha = createHash('sha256').update(rawPassword, 'utf8').digest('hex');
     const seenCaptchaPaths: string[] = [];
     let activeTeamId = OBJECT_ID_TEAM;
+    const now = Date.now();
+    let currentLifecycle = {
+      sessionId: `${OBJECT_ID_USER}:dev`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 7 * 86400 * 1000,
+      absoluteExpiresAt: now + 30 * 86400 * 1000,
+      generation: 1,
+      contextVersion: 1
+    };
 
     const mockFetch: CliFetchFn = async (input) => {
       const url = input instanceof Request ? input.url : String(input);
       const body = input instanceof Request && input.body ? await input.clone().json() : undefined;
 
-      if (url.includes('/support/user/account/preLogin')) {
+      if (url.includes('/support/user/account/session/preLogin')) {
         return jsonResp({ code: 'pre-123' });
       }
-      if (url.endsWith('/support/user/account/loginByPassword')) {
+      if (url.endsWith('/support/user/account/session/loginByPassword')) {
         expect(body.password).toBe(expectedSha);
         expect(body.code).toBe('pre-123');
         return jsonResp({
@@ -315,21 +610,31 @@ describe('CLI auth command integration', () => {
           expiredAt: '2026-11-10T16:00:00.000Z'
         });
       }
-      if (url.endsWith('/support/user/account/login/verification/captcha')) {
+      if (url.endsWith('/support/user/account/session/login/verification/captcha')) {
         return jsonResp({ captchaImage: 'data:image/png;base64,iVBORw0KGgo=' });
       }
-      if (url.endsWith('/support/user/account/login/verification/sendCode')) {
+      if (url.endsWith('/support/user/account/session/login/verification/sendCode')) {
         expect(body).toEqual({ challenge: 'chal-1', captcha: 'ABCD' });
         return jsonResp({ message: 'sent' });
       }
-      if (url.endsWith('/support/user/account/login/verification/verify')) {
+      if (url.endsWith('/support/user/account/session/login/verification/verify')) {
         expect(body).toEqual({ challenge: 'chal-1', code: '654321' });
-        return jsonResp({ user: sampleUser, token: `${OBJECT_ID_USER}:tok-2fa` });
+        return jsonResp({
+          user: sampleUser,
+          token: `at.${OBJECT_ID_USER}:dev.1.1.${'a'.repeat(39)}-2fa`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.1.1.${'b'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/proApi/support/user/team/switch')) {
         expect(body).toEqual({ teamId: OBJECT_ID_TEAM_2 });
         activeTeamId = OBJECT_ID_TEAM_2;
-        return jsonResp(`${OBJECT_ID_USER}:tok-team2`);
+        currentLifecycle = { ...currentLifecycle, contextVersion: 2, generation: 2 };
+        return jsonResp({
+          token: `at.${OBJECT_ID_USER}:dev.2.2.${'c'.repeat(43)}`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.2.2.${'d'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/support/user/account/whoami')) {
         return jsonResp({
@@ -348,12 +653,16 @@ describe('CLI auth command integration', () => {
           },
           isRoot: false,
           session: {
-            createdAt: Date.now(),
-            expiresAt: Date.now() + 7 * 86400 * 1000
+            ...currentLifecycle,
+            expiresAt: currentLifecycle.refreshExpiresAt
           }
         });
       }
-      if (url.endsWith('/support/user/account/loginout')) {
+      if (url.endsWith('/support/user/account/session/logout')) {
+        const request = input as Request;
+        expect(request.headers.get('x-fastgpt-session-transport')).toBe('header');
+        expect(request.headers.get('x-fastgpt-refresh-token')).toMatch(/^rt\./);
+        expect(request.headers.get('cookie')).toBeNull();
         return jsonResp(null);
       }
 
@@ -592,5 +901,460 @@ describe('CLI auth command integration', () => {
     const parsedErr = JSON.parse(res.stderr);
     expect(parsedErr.command).toBe('whoami');
     expect(res.stderr).not.toContain(rawSecret);
+  });
+
+  it('preserves full untouched future profile JSON (including nested user.locale/team.region and unknown enums) across auth switch, config set, login, and logout', async () => {
+    const configDir = await makeConfigDir();
+    const configPath = join(configDir, 'config.json');
+    const futureProfile = {
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'future@fastgpt.in',
+        locale: 'zh-CN'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Future Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'cn'
+      },
+      futureProfileMeta: { tier: 'enterprise' },
+      updatedAt: 2000
+    };
+    const localProfile = {
+      baseUrl: 'http://localhost:3000/api',
+      authType: 'token',
+      storageMode: 'file',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'local@fastgpt.in',
+        locale: 'en-US'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Local Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'us'
+      },
+      updatedAt: 1000
+    };
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        futureTopFlag: 'keep',
+        currentProfile: 'future',
+        profiles: {
+          future: futureProfile,
+          local: localProfile
+        }
+      }),
+      'utf8'
+    );
+
+    // 1. auth switch local must not drop user.locale, team.region, unknown enums, or extra fields on future.
+    const switchRes = await execCli({ argv: ['auth', 'switch', 'local'], configDir });
+    expect(switchRes.exitCode).toBe(0);
+
+    const rawAfterSwitch = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterSwitch).toEqual({
+      schemaVersion: 1,
+      futureTopFlag: 'keep',
+      currentProfile: 'local',
+      profiles: {
+        future: futureProfile,
+        local: localProfile
+      }
+    });
+
+    // 2. Using a profile whose authType degraded to undefined still fails closed.
+    const whoamiFuture = await execCli({
+      argv: ['whoami', '--profile', 'future', '--format', 'json'],
+      configDir
+    });
+    expect(whoamiFuture.exitCode).toBe(3);
+    expect(JSON.parse(whoamiFuture.stderr).error.code).toBe('AUTH_REQUIRED');
+
+    // 3. config set on future updates only baseUrl + updatedAt, keeping user.locale, team.region, unknown enums, and local intact.
+    const updateUrlRes = await execCli({
+      argv: ['config', 'set', 'baseUrl', 'https://updated.fastgpt.in/api', '--profile', 'future'],
+      configDir
+    });
+    expect(updateUrlRes.exitCode).toBe(0);
+
+    const rawAfterConfigSet = JSON.parse(await readFile(configPath, 'utf8'));
+    const updatedFutureProfile = rawAfterConfigSet.profiles.future;
+    expect(updatedFutureProfile).toEqual({
+      ...futureProfile,
+      baseUrl: 'https://updated.fastgpt.in/api',
+      updatedAt: expect.any(Number)
+    });
+    expect(rawAfterConfigSet.profiles.local).toEqual(localProfile);
+
+    // 4. login on local replaces local while preserving the entire untouched future profile JSON.
+    const loginLocalRes = await execCli({
+      argv: [
+        'login',
+        '--base-url',
+        'http://localhost:3000',
+        '--api-key',
+        'fastgpt-local-key-1234567890abcdef1234',
+        '--profile',
+        'local'
+      ],
+      configDir,
+      fetchFn: async () =>
+        jsonResp({
+          authType: 'apikey',
+          apiKeyType: 'personal',
+          user: { userId: OBJECT_ID_USER, username: 'alice@fastgpt.in' },
+          team: {
+            teamId: OBJECT_ID_TEAM,
+            teamName: 'Core Team',
+            tmbId: OBJECT_ID_TMB,
+            role: 'owner',
+            permission: fullPermission
+          },
+          apiKey: {
+            id: OBJECT_ID_KEY,
+            name: 'Local Key',
+            maskedKey: '******1234',
+            authProxy: false,
+            limit: { expiredTime: null, maxUsagePoints: -1, usagePoints: 0, remainingPoints: null }
+          }
+        })
+    });
+    expect(loginLocalRes.exitCode).toBe(0);
+
+    const rawAfterLoginLocal = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterLoginLocal.futureTopFlag).toBe('keep');
+    expect(rawAfterLoginLocal.profiles.future).toEqual(updatedFutureProfile);
+    expect(rawAfterLoginLocal.profiles.local).toMatchObject({
+      baseUrl: 'http://localhost:3000/api',
+      authType: 'apikey',
+      apiKeyType: 'personal'
+    });
+
+    // 5. logout on future explicitly clears future's auth fields while leaving local untouched.
+    const logoutFutureRes = await execCli({
+      argv: ['logout', '--profile', 'future'],
+      configDir
+    });
+    expect(logoutFutureRes.exitCode).toBe(0);
+
+    const rawAfterLogout = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterLogout.profiles.future).toEqual({
+      baseUrl: 'https://updated.fastgpt.in/api',
+      updatedAt: expect.any(Number)
+    });
+    expect(rawAfterLogout.profiles.local).toEqual(rawAfterLoginLocal.profiles.local);
+  });
+
+  it('refreshes identity cache and clears stale identity keys in whoami and switch-team while preserving unrelated profile fields on disk', async () => {
+    const configDir = await makeConfigDir();
+    const configPath = join(configDir, 'config.json');
+    const secrets = createDefaultSecretStore({
+      configDir,
+      env: { FASTGPT_SECRET_STORE: 'file' }
+    });
+    const now = Date.now();
+    const initialSession = {
+      sessionId: `${OBJECT_ID_USER}:localdev`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      contextVersion: 1,
+      generation: 1
+    };
+    const initialToken = `at.${initialSession.sessionId}.1.1.${'a'.repeat(43)}`;
+    const initialAuth = {
+      authType: 'token' as const,
+      secret: initialToken,
+      refreshToken: `rt.${initialSession.sessionId}.1.1.${'b'.repeat(43)}`,
+      session: initialSession
+    };
+    const switchedSession = {
+      ...initialSession,
+      contextVersion: 2,
+      generation: 2,
+      refreshExpiresAt: now + 700_000_000
+    };
+    const switchedToken = `at.${initialSession.sessionId}.2.2.${'c'.repeat(43)}`;
+    const switchedRefreshToken = `rt.${initialSession.sessionId}.2.2.${'d'.repeat(43)}`;
+    const apiKeySecret = 'fastgpt-personal-local-1234567890abcdef';
+    const retryAt = now + 60_000;
+
+    const futureProfile = {
+      baseUrl: 'https://cloud.fastgpt.in/api',
+      authType: 'oauth2',
+      apiKeyType: 'team',
+      storageMode: 'vault',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'future@fastgpt.in',
+        locale: 'zh-CN'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Future Team',
+        tmbId: OBJECT_ID_TMB,
+        region: 'cn'
+      },
+      futureProfileMeta: { tier: 'enterprise' },
+      updatedAt: 2000
+    };
+
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        futureTopFlag: 'keep',
+        currentProfile: 'future',
+        profiles: {
+          future: futureProfile,
+          local: {
+            baseUrl: 'http://localhost:3000/api',
+            allowInsecureHttp: true,
+            authType: 'token',
+            apiKeyType: 'app',
+            apiKeyName: 'Stale Key',
+            boundAppId: OBJECT_ID_KEY,
+            boundAppName: 'Stale App',
+            maskedSecret: '******old0',
+            user: {
+              userId: OBJECT_ID_USER,
+              username: 'old-local',
+              locale: 'en-US'
+            },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Old Local Team',
+              tmbId: OBJECT_ID_TMB,
+              region: 'us'
+            },
+            isRoot: true,
+            sessionExpiresAt: now + 10_000,
+            refreshRetryAt: retryAt,
+            storageMode: 'file',
+            futureProfileMeta: { region: 'cn' },
+            updatedAt: 1000
+          },
+          'api-local': {
+            baseUrl: 'http://localhost:3000/api',
+            allowInsecureHttp: true,
+            authType: 'apikey',
+            apiKeyType: 'app',
+            apiKeyName: 'Old App Key',
+            boundAppId: OBJECT_ID_KEY,
+            boundAppName: 'Old Bound App',
+            maskedSecret: '******old1',
+            user: {
+              userId: OBJECT_ID_USER,
+              username: 'old-api-user',
+              locale: 'ja-JP'
+            },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Old API Team',
+              tmbId: OBJECT_ID_TMB,
+              region: 'jp'
+            },
+            isRoot: true,
+            sessionExpiresAt: now + 10_000,
+            storageMode: 'file',
+            futureProfileMeta: { region: 'cn' },
+            updatedAt: 1000
+          }
+        }
+      }),
+      'utf8'
+    );
+    await secrets.setSecret('local', encodeSessionCredential(initialAuth));
+    await secrets.setSecret('api-local', apiKeySecret);
+
+    // 1. whoami --profile local refreshes token identity cache, clears stale apikey keys, and preserves futureProfileMeta & other profiles.
+    const whoamiTokenRes = await execCli({
+      argv: ['whoami', '--profile', 'local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'token',
+            user: { userId: OBJECT_ID_USER, username: 'alice-refreshed', avatar: null },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'Refreshed Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            isRoot: false,
+            session: { ...initialSession, expiresAt: initialSession.refreshExpiresAt }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(whoamiTokenRes.exitCode).toBe(0);
+
+    const rawAfterWhoamiToken = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterWhoamiToken.futureTopFlag).toBe('keep');
+    expect(rawAfterWhoamiToken.profiles.future).toEqual(futureProfile);
+    expect(rawAfterWhoamiToken.profiles.local).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'token',
+      maskedSecret: expect.stringMatching(/^\*{6}/),
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-refreshed'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'Refreshed Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      isRoot: false,
+      sessionExpiresAt: initialSession.refreshExpiresAt,
+      refreshRetryAt: retryAt,
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('apiKeyType' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('apiKeyName' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('boundAppId' in rawAfterWhoamiToken.profiles.local).toBe(false);
+    expect('boundAppName' in rawAfterWhoamiToken.profiles.local).toBe(false);
+
+    // 2. switch-team on local updates team/session cache and preserves futureProfileMeta & untouched sibling profiles.
+    const switchTeamRes = await execCli({
+      argv: ['auth', 'switch-team', OBJECT_ID_TEAM_2, '--profile', 'local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/proApi/support/user/team/switch')) {
+          return jsonResp({
+            token: switchedToken,
+            refreshToken: switchedRefreshToken,
+            session: switchedSession
+          });
+        }
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'token',
+            user: { userId: OBJECT_ID_USER, username: 'alice-switched', avatar: null },
+            team: {
+              teamId: OBJECT_ID_TEAM_2,
+              teamName: 'Switched Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            isRoot: false,
+            session: { ...switchedSession, expiresAt: switchedSession.refreshExpiresAt }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(switchTeamRes.exitCode).toBe(0);
+
+    const rawAfterSwitchTeam = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterSwitchTeam.futureTopFlag).toBe('keep');
+    expect(rawAfterSwitchTeam.profiles.future).toEqual(futureProfile);
+    expect(rawAfterSwitchTeam.profiles.local).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'token',
+      maskedSecret: expect.stringMatching(/^\*{6}/),
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-switched'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM_2,
+        teamName: 'Switched Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      isRoot: false,
+      sessionExpiresAt: switchedSession.refreshExpiresAt,
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('refreshRetryAt' in rawAfterSwitchTeam.profiles.local).toBe(false);
+
+    // 3. whoami --profile api-local refreshes apikey cache, clears stale boundApp/session/isRoot keys, and preserves futureProfileMeta.
+    const whoamiApiRes = await execCli({
+      argv: ['whoami', '--profile', 'api-local'],
+      configDir,
+      fetchFn: async (input) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith('/support/user/account/whoami')) {
+          return jsonResp({
+            authType: 'apikey',
+            apiKeyType: 'personal',
+            user: { userId: OBJECT_ID_USER, username: 'alice-api' },
+            team: {
+              teamId: OBJECT_ID_TEAM,
+              teamName: 'API Team',
+              tmbId: OBJECT_ID_TMB,
+              role: 'owner',
+              permission: fullPermission
+            },
+            apiKey: {
+              id: OBJECT_ID_KEY,
+              name: 'Fresh Personal Key',
+              maskedKey: '******cdef',
+              authProxy: false,
+              limit: {
+                expiredTime: null,
+                maxUsagePoints: -1,
+                usagePoints: 0,
+                remainingPoints: null
+              }
+            }
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }
+    });
+    expect(whoamiApiRes.exitCode).toBe(0);
+
+    const rawAfterWhoamiApi = JSON.parse(await readFile(configPath, 'utf8'));
+    expect(rawAfterWhoamiApi.futureTopFlag).toBe('keep');
+    expect(rawAfterWhoamiApi.profiles.future).toEqual(futureProfile);
+    expect(rawAfterWhoamiApi.profiles.local).toEqual(rawAfterSwitchTeam.profiles.local);
+    expect(rawAfterWhoamiApi.profiles['api-local']).toEqual({
+      baseUrl: 'http://localhost:3000/api',
+      allowInsecureHttp: true,
+      authType: 'apikey',
+      apiKeyType: 'personal',
+      apiKeyName: 'Fresh Personal Key',
+      maskedSecret: 'fastgpt-******cdef',
+      user: {
+        userId: OBJECT_ID_USER,
+        username: 'alice-api'
+      },
+      team: {
+        teamId: OBJECT_ID_TEAM,
+        teamName: 'API Team',
+        tmbId: OBJECT_ID_TMB
+      },
+      storageMode: 'file',
+      futureProfileMeta: { region: 'cn' },
+      updatedAt: expect.any(Number)
+    });
+    expect('boundAppId' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('boundAppName' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('isRoot' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
+    expect('sessionExpiresAt' in rawAfterWhoamiApi.profiles['api-local']).toBe(false);
   });
 });

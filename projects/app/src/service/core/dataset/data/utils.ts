@@ -1,4 +1,5 @@
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 
 /**
  * Same value judgment
@@ -16,15 +17,15 @@ export async function hasSameValue({
   q: string;
   a?: string;
 }) {
-  const count = await MongoDatasetData.countDocuments({
-    teamId,
-    datasetId,
-    collectionId,
+  const exists = await injectRepo(DatasetDataRepoToken).existsExactContent({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
     q,
     a
   });
 
-  if (count > 0) {
+  if (exists) {
     return Promise.reject('已经存在完全一致的数据');
   }
 }

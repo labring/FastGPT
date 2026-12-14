@@ -7,9 +7,11 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { insertDatasetDataDoc, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -31,31 +33,34 @@ describe('training error list test', () => {
 
   it('should return final error list in collection scope', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
-    });
-    const collection = await MongoDatasetCollection.create({
-      name: 'test',
-      type: DatasetCollectionTypeEnum.file,
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      datasetId: dataset._id
-    });
-    await collection.updateOne({
-      $set: {
-        training: {
-          status: 'active',
-          usageId: String(new Types.ObjectId()),
-          revision: 1,
-          parse: { status: 'error', errorMsg: 'parse should sort before rebuild' }
-        }
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
       }
     });
-    await MongoDatasetData.insertMany(
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'test',
+          nameSortKey: buildDatasetCollectionNameSortKey('test'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id),
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'error', errorMsg: 'parse should sort before rebuild' }
+          }
+        }
+      ]
+    });
+    await insertDatasetDataDocs(
       Array.from({ length: 11 }, (_, chunkIndex) => ({
         teamId: root.teamId,
         tmbId: root.tmbId,
@@ -94,17 +99,20 @@ describe('training error list test', () => {
     'reports unfinished parse, QA and index work as blocked while the collection is %s',
     async (status, expectedErrorMsg) => {
       const { root, collection, scope } = await createDatasetCollectionFixture();
-      await collection.updateOne({
-        $set: {
-          training: {
-            status,
-            pausedAt: new Date(),
-            usageId: String(new Types.ObjectId()),
-            revision: 1,
-            parse: { status: 'active' }
+      await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        {
+          $set: {
+            training: {
+              status,
+              pausedAt: new Date(),
+              usageId: String(new Types.ObjectId()),
+              revision: 1,
+              parse: { status: 'active' }
+            }
           }
         }
-      });
+      );
       const [[qa], data] = await Promise.all([
         datasetQaTrainingService.createMany({
           items: [
@@ -118,7 +126,7 @@ describe('training error list test', () => {
             }
           ]
         }),
-        MongoDatasetData.create({
+        insertDatasetDataDoc({
           ...scope,
           q: 'Pending data',
           indexStatus: DatasetDataIndexStageEnum.index

@@ -118,9 +118,8 @@ export const processDatasetVectorIndex = async (
       onBuilding: async () => {
         // 清理通知可能早于专用 PG 连接建立；此时尚无会话可终止，由建图前检查挡住旧创建任务。
         if (await getDatasetVectorIndexQueue().getJob(`${scope.datasetId}-cleanup`)) return false;
-        const result = await updateIndexState({ provider, scope, state: 'building' });
         // deleteTime 条件与状态更新原子判断，挡住进入删除流程前已领取的陈旧任务。
-        return result.matchedCount > 0;
+        return await updateIndexState({ provider, scope, state: 'building' });
       },
       onRemoving: async () => {
         await updateIndexState({ provider, scope, state: 'removing' });

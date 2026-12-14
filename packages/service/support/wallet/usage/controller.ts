@@ -1,9 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { IncrementUsageItemWriteInput } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AIModelDataType, STTModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   STTBillableUsageSchema,
@@ -19,9 +21,7 @@ import type {
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { MongoUsage } from './schema';
 import { formatModelChars2Points } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.WALLET.USAGE);
@@ -134,7 +134,7 @@ export const createChatUsageRecord = async ({
   appName,
   appId,
   skillId,
-  pluginId,
+  pluginId: _pluginId,
   teamId,
   tmbId,
   source
@@ -147,22 +147,18 @@ export const createChatUsageRecord = async ({
   tmbId: string;
   source: UsageSourceEnum;
 }) => {
-  const [{ _id: usageId }] = await MongoUsage.create(
-    [
-      {
-        teamId,
-        tmbId,
-        appId,
-        skillId,
-        pluginId,
-        appName,
-        source,
-        totalPoints: 0
-      }
-    ],
-    { ordered: true }
-  );
-  return String(usageId);
+  const created = await injectRepo(UsageRepoToken).create({
+    data: {
+      teamId: String(teamId),
+      tmbId: String(tmbId),
+      ...(appId ? { appId: String(appId) } : {}),
+      ...(skillId ? { skillId: String(skillId) } : {}),
+      appName,
+      source,
+      totalPoints: 0
+    }
+  });
+  return created._id;
 };
 export const pushChatItemUsage = ({
   teamId,
@@ -248,11 +244,6 @@ const trainingUsageItemNames = {
   [UsageItemTypeEnum.training_imageIndex]: i18nT('account_usage:image_index'),
   [UsageItemTypeEnum.training_imageParse]: i18nT('account_usage:image_parse')
 };
-
-/** 复用账单的 Mongo 版本号串行化明细补齐和计费，零积分写入也占同一把锁。 */
-export const buildTrainingUsageBillIncrement = (totalPoints: number) => ({
-  $inc: { totalPoints, __v: 1 }
-});
 
 /** 构造 DB 无关的训练用量累加输入；模型可以在建单后变更，因此按实际模型按需补建明细。 */
 export const buildUsageItemIncrementInput = ({
@@ -395,6 +386,46 @@ export const getTrainingUsageItems = ({
     ...(vllmModelId ? { vlm: { modelId: vllmModelId } } : {})
   });
 
+/** 文档账单绑定或追加工作时，在同一事务内按阶段和模型补齐预建明细。 */
+export const ensureTrainingUsageItems = async (
+  input: Parameters<typeof getTrainingUsageItems>[0],
+  tx?: DbSession
+): Promise<void> => {
+  if (!tx) {
+    return runInTransaction((tx) => ensureTrainingUsageItems(input, tx), {
+      repos: [UsageRepoToken, UsageItemRepoToken]
+    });
+  }
+  const teamId = String(input.teamId);
+  const usageId = String(input.usageId);
+  const usageItemRepo = injectRepo(UsageItemRepoToken);
+  const existing = await usageItemRepo.listTrainingKeysByUsageId({ teamId, usageId, tx });
+  const missing = getTrainingUsageItems({ ...input, teamId, usageId }).filter(
+    ({ itemType, modelId }) => {
+      const normalizedModelId = modelId !== undefined ? normalizeEntityId(modelId) : undefined;
+      return !existing.some(
+        (item) =>
+          item.itemType === itemType &&
+          (item.modelId !== undefined ? normalizeEntityId(item.modelId) : undefined) ===
+            normalizedModelId
+      );
+    }
+  );
+  if (missing.length > 0) {
+    // 读到缺项后先写父账单版本号（不改时间）；若结算已创建该明细，写冲突会让事务重读。
+    const matched = await injectRepo(UsageRepoToken).incrementPoints({
+      teamId,
+      usageId,
+      totalPointsDelta: 0,
+      bumpVersion: true,
+      touchTime: false,
+      tx
+    });
+    if (!matched) throw new Error('Document training usage no longer exists');
+    await usageItemRepo.createMany({ items: missing, tx });
+  }
+};
+
 export const createTrainingUsage = async ({
   teamId,
   tmbId,
@@ -418,24 +449,21 @@ export const createTrainingUsage = async ({
   tx?: DbSession;
 }): Promise<{ usageId: string }> => {
   const create = async (tx: DbSession) => {
-    const session = bridgeDbSessionToClientSession(tx);
-    const [result] = await MongoUsage.create(
-      [
-        {
-          teamId,
-          tmbId,
-          source: billSource,
-          appName,
-          ...(trainingCollectionId && { trainingCollectionId }),
-          totalPoints: 0
-        }
-      ],
-      { session, ordered: true }
-    );
+    const created = await injectRepo(UsageRepoToken).create({
+      data: {
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        source: billSource,
+        appName,
+        ...(trainingCollectionId ? { trainingCollectionId: String(trainingCollectionId) } : {}),
+        totalPoints: 0
+      },
+      tx
+    });
     await injectRepo(UsageItemRepoToken).createMany({
       items: getTrainingUsageItems({
         teamId: String(teamId),
-        usageId: String(result._id),
+        usageId: created._id,
         vectorModelId,
         agentModelId,
         vllmModelId
@@ -443,9 +471,11 @@ export const createTrainingUsage = async ({
       tx
     });
 
-    return { usageId: String(result._id) };
+    return { usageId: created._id };
   };
-  return tx ? create(tx) : runInTransaction(create, { dialect: 'mongo' });
+  return tx
+    ? create(tx)
+    : runInTransaction(create, { repos: [UsageRepoToken, UsageItemRepoToken] });
 };
 
 /** 批量建立文档训练账单，明细和账户由调用方事务一起提交。 */
@@ -465,26 +495,27 @@ export const createTrainingUsages = async (
   if (bills.length === 0) return [];
   if (!tx) {
     return runInTransaction((tx) => createTrainingUsages({ teamId, tmbId, bills, ...models }, tx), {
-      dialect: 'mongo'
+      repos: [UsageRepoToken, UsageItemRepoToken]
     });
   }
-  const session = bridgeDbSessionToClientSession(tx);
+  const usageRepo = injectRepo(UsageRepoToken);
+  const usageItemRepo = injectRepo(UsageItemRepoToken);
   const ids: string[] = [];
   const batchSize = 1000;
 
   for (let offset = 0; offset < bills.length; offset += batchSize) {
-    const usages = await MongoUsage.insertMany(
-      bills.slice(offset, offset + batchSize).map((bill) => ({
-        ...bill,
-        teamId,
-        tmbId,
+    const usageIds = await usageRepo.createMany({
+      items: bills.slice(offset, offset + batchSize).map((bill) => ({
+        appName: bill.appName,
+        trainingCollectionId: String(bill.trainingCollectionId),
+        teamId: String(teamId),
+        tmbId: String(tmbId),
         source: UsageSourceEnum.training,
         totalPoints: 0
       })),
-      { session, ordered: true }
-    );
-    const usageIds = usages.map(({ _id }) => String(_id));
-    await injectRepo(UsageItemRepoToken).createMany({
+      tx
+    });
+    await usageItemRepo.createMany({
       items: usageIds.flatMap((usageId) =>
         getTrainingUsageItems({ teamId: String(teamId), usageId, ...models })
       ),
@@ -510,24 +541,21 @@ export const createEvaluationUsage = async ({
 }) => {
   const { usageId } = await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx);
-      const [{ _id: usageId }] = await MongoUsage.create(
-        [
-          {
-            teamId,
-            tmbId,
-            appName,
-            source: UsageSourceEnum.evaluation,
-            totalPoints: 0
-          }
-        ],
-        { session, ordered: true }
-      );
+      const created = await injectRepo(UsageRepoToken).create({
+        data: {
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          appName,
+          source: UsageSourceEnum.evaluation,
+          totalPoints: 0
+        },
+        tx
+      });
       await injectRepo(UsageItemRepoToken).createMany({
         items: [
           {
             teamId: String(teamId),
-            usageId: String(usageId),
+            usageId: created._id,
             itemType: UsageItemTypeEnum.evaluation_generateAnswer,
             name: i18nT('account_usage:generate_answer'),
             amount: 0,
@@ -535,7 +563,7 @@ export const createEvaluationUsage = async ({
           },
           {
             teamId: String(teamId),
-            usageId: String(usageId),
+            usageId: created._id,
             itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
             name: i18nT('account_usage:answer_accuracy'),
             amount: 0,
@@ -547,9 +575,9 @@ export const createEvaluationUsage = async ({
         tx
       });
 
-      return { usageId: String(usageId) };
+      return { usageId: created._id };
     },
-    { dialect: 'mongo' }
+    { repos: [UsageRepoToken, UsageItemRepoToken] }
   );
 
   return { usageId };

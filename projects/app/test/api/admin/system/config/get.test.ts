@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { updateDomainConfig } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
-import { findOneSystemInstanceConfigDoc } from '@test/utils/systemInstanceConfigFixture';
+import {
+  findOneSystemInstanceConfigDoc,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   GetDomainConfigResponseSchema,
@@ -104,5 +107,28 @@ describe('instance config get API', () => {
     } finally {
       Object.assign(serviceEnv, { STORAGE_VENDOR: originalVendor });
     }
+  });
+
+  it('degrades unknown persisted updatedBy.actor to unknown while preserving domain config', async () => {
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: 4,
+      overrides: { publicUrl: 'https://future.example.com' },
+      updatedBy: {
+        actor: 'future_actor',
+        userId: 'u-future',
+        username: 'future-bot'
+      }
+    });
+
+    const result = await getConfig({ query: { domain: 'site' } });
+    expect(result.revision).toBe(4);
+    expect(result.overrides).toEqual({ publicUrl: 'https://future.example.com' });
+    expect(result.effectiveConfig).toEqual({ publicUrl: 'https://future.example.com' });
+    expect(result.updatedBy).toEqual({
+      actor: 'unknown',
+      userId: 'u-future',
+      username: 'future-bot'
+    });
   });
 });

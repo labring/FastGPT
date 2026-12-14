@@ -11,7 +11,7 @@ import {
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
-import { clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -23,9 +23,7 @@ import {
   SystemInstanceConfigRawDocReadSchema,
   SystemInstanceConfigScopeVersionReadSchema,
   UpdateDomainByRevisionCasWriteSchema,
-  UpdateRawSystemInstanceConfigCasWriteSchema,
   UpsertDomainOverridesWriteSchema,
-  UpsertRawDomainIfMissingWriteSchema,
   isValidOverrideDotPath,
   type CompareAndSetOverridesByRevisionWriteInput,
   type CreateSystemInstanceConfigWriteInput,
@@ -36,9 +34,7 @@ import {
   type SystemInstanceConfigRepository,
   type SystemInstanceConfigScopeVersionDTO,
   type UpdateDomainByRevisionCasWriteInput,
-  type UpdateRawSystemInstanceConfigCasWriteInput,
-  type UpsertDomainOverridesWriteInput,
-  type UpsertRawDomainIfMissingWriteInput
+  type UpsertDomainOverridesWriteInput
 } from '../repo.type';
 import { systemInstanceConfigMongoCollection, type SystemInstanceConfigMongoDoc } from './schema';
 
@@ -631,32 +627,6 @@ export class MongoSystemInstanceConfigRepository
     };
   }
 
-  async listRawDocuments({
-    domains: rawDomains,
-    limit: rawLimit,
-    tx
-  }: {
-    domains?: readonly string[];
-    limit?: number;
-    tx?: DbSession;
-  } = {}): Promise<SystemInstanceConfigRawDocDTO[]> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const limit = clampQueryLimit(rawLimit, { defaultLimit: 500, maxLimit: 1000 });
-    const domains = rawDomains ? dedupeNonEmptyStrings(rawDomains) : undefined;
-    const filter: Record<string, unknown> =
-      domains && domains.length > 0 ? { domain: { $in: domains } } : {};
-
-    const docs = await this.getRawCollection()
-      .find(filter, {
-        ...readOpts,
-        projection: SYSTEM_INSTANCE_CONFIG_PROJECTION,
-        limit
-      })
-      .toArray();
-
-    return docs.map((doc) => this.parseRow(doc, SystemInstanceConfigRawDocReadSchema));
-  }
-
   async findRawByDomain({
     domain,
     includeStringIdFallback = false,
@@ -680,150 +650,8 @@ export class MongoSystemInstanceConfigRepository
     return this.parseNullable(doc, SystemInstanceConfigRawDocReadSchema);
   }
 
-  async findRawById({
-    id,
-    tx
-  }: {
-    id: string;
-    tx?: DbSession;
-  }): Promise<SystemInstanceConfigRawDocDTO | null> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const doc = await this.getRawCollection().findOne(
-      { _id: this.buildRawIdFilter(id) },
-      {
-        ...readOpts,
-        projection: SYSTEM_INSTANCE_CONFIG_PROJECTION
-      }
-    );
-    return this.parseNullable(doc, SystemInstanceConfigRawDocReadSchema);
-  }
-
-  async updateRawByCas({
-    data,
-    tx
-  }: {
-    data: UpdateRawSystemInstanceConfigCasWriteInput;
-    tx?: DbSession;
-  }): Promise<{ matchedCount: number; modifiedCount: number }> {
-    const txOpts = this.txOpts(tx);
-    const parsed = UpdateRawSystemInstanceConfigCasWriteSchema.parse(data);
-    const now = parsed.updatedAt ?? new Date();
-
-    const filter = {
-      _id: this.buildRawIdFilter(parsed.id),
-      ...(parsed.domain !== undefined ? { domain: parsed.domain } : {}),
-      ...(parsed.matchMissingRevision
-        ? { revision: { $exists: false } }
-        : parsed.expectedRevision !== undefined
-          ? { revision: parsed.expectedRevision }
-          : { revision: null })
-    };
-
-    const setFields: Record<string, unknown> = {
-      ...(parsed.setPatchEntries ? toOverrideDotSetFields(parsed.setPatchEntries) : {}),
-      ...(parsed.setOverrides !== undefined ? { overrides: parsed.setOverrides } : {}),
-      ...(parsed.explicitDefaultPaths !== undefined
-        ? { explicitDefaultPaths: parsed.explicitDefaultPaths }
-        : {}),
-      ...(parsed.updatedBy !== undefined ? { updatedBy: parsed.updatedBy } : {}),
-      updatedAt: now
-    };
-
-    const update: Record<string, unknown> = {
-      $set: setFields,
-      $inc: { revision: 1 }
-    };
-
-    const result = await this.getRawCollection().updateOne(filter, update, txOpts);
-    return {
-      matchedCount: result.matchedCount ?? 0,
-      modifiedCount: result.modifiedCount ?? 0
-    };
-  }
-
-  async upsertRawDomainIfMissing({
-    data,
-    tx
-  }: {
-    data: UpsertRawDomainIfMissingWriteInput;
-    tx?: DbSession;
-  }): Promise<{ upserted: boolean }> {
-    const txOpts = this.txOpts(tx);
-    const parsed = UpsertRawDomainIfMissingWriteSchema.parse(data);
-    const now = parsed.updatedAt ?? new Date();
-    const createdAt = parsed.createdAt ?? now;
-
-    const setOnInsert: Record<string, unknown> = {
-      domain: parsed.domain,
-      schemaVersion: parsed.schemaVersion,
-      revision: parsed.revision,
-      overrides: parsed.overrides === undefined ? {} : parsed.overrides,
-      explicitDefaultPaths: parsed.explicitDefaultPaths ?? [],
-      ...(parsed.updatedBy !== undefined ? { updatedBy: parsed.updatedBy } : {}),
-      createdAt,
-      updatedAt: now
-    };
-
-    const result = await this.withUniqueConflict(
-      () =>
-        this.getRawCollection().updateOne(
-          { domain: parsed.domain },
-          { $setOnInsert: setOnInsert },
-          { ...txOpts, upsert: true }
-        ),
-      { constraint: 'domain_1' }
-    );
-
-    return { upserted: (result.upsertedCount ?? 0) > 0 };
-  }
-
-  async deleteRawByCas({
-    id,
-    domain,
-    expectedRevision,
-    matchMissingRevision = false,
-    tx
-  }: {
-    id: string;
-    domain: string;
-    expectedRevision?: number;
-    matchMissingRevision?: boolean;
-    tx?: DbSession;
-  }): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const result = await this.getRawCollection().deleteOne(
-      {
-        _id: this.buildRawIdFilter(id),
-        domain,
-        ...(matchMissingRevision
-          ? { revision: { $exists: false } }
-          : expectedRevision !== undefined
-            ? { revision: expectedRevision }
-            : { revision: null })
-      },
-      txOpts
-    );
-    return result.deletedCount ?? 0;
-  }
-
   async ensureDomainUniqueIndex(): Promise<void> {
     this.assertRuntimeOpen(`ensure indexes on Mongo collection "${this.tableName}"`);
     await this.model.createIndexes();
-  }
-
-  async hasDomainUniqueIndex(): Promise<boolean> {
-    this.assertRuntimeOpen(`inspect indexes on Mongo collection "${this.tableName}"`);
-    const indexes = await this.model.collection.indexes();
-    return indexes.some(
-      (index) =>
-        index.unique === true &&
-        typeof index.key === 'object' &&
-        index.key !== null &&
-        Object.keys(index.key).length === 1 &&
-        'domain' in index.key &&
-        index.key.domain === 1 &&
-        !index.partialFilterExpression &&
-        !index.sparse
-    );
   }
 }

@@ -4,9 +4,10 @@
  * 队列与去重键定义在 DAL `redis/bullmq/services/datasetPermissionSync`；processor 由 pro 注入，
  * 这里只负责入队、状态读取与 worker 绑定。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetPermissionSyncMQService } from '@fastgpt/dal/redis/bullmq/services/datasetPermissionSync';
 import type { DatasetPermissionSyncJobData } from '@fastgpt/dal/redis/bullmq/services/datasetPermissionSync';
-import { MongoDataset } from '../schema';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { datasetPermissionSyncProcessor } from './processor';
@@ -22,13 +23,10 @@ const logger = getLogger(LogCategories.MODULE.DATASET);
  */
 export const enqueueDatasetPermissionSync = async (data: DatasetPermissionSyncJobData) => {
   try {
-    const dataset = await MongoDataset.findOne(
-      {
-        _id: data.datasetId,
-        $or: [{ deleteTime: null }, { deleteTime: { $exists: false } }]
-      },
-      'apiDatasetServer'
-    ).lean();
+    const dataset = await injectRepo(DatasetRepoToken).findApiServerById({
+      datasetId: String(data.datasetId),
+      activeOnly: true
+    });
     if (!dataset || !isPermissionSyncDataset(dataset.apiDatasetServer)) return;
 
     await datasetPermissionSyncMQService.addJob(data);

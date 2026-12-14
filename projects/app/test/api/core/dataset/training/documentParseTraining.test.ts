@@ -19,15 +19,21 @@ import {
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocs,
+  findOneDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { getRootUser } from '@test/datas/users';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -46,16 +52,20 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
 }));
 
 const sourceLink = 'https://example.com/document';
+const getDatasetCollectionsRaw = () =>
+  connectionMongo.connection.db!.collection('dataset_collections');
 
 const createParseContext = async () => {
   const root = await getRootUser();
   const models = getModelTestDefaults();
-  const dataset = await MongoDataset.create({
-    name: 'Document training',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: models.embedding?.modelId,
-    agentModelId: models.llm?.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Document training',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding?.modelId,
+      agentModelId: models.llm?.modelId
+    }
   });
   const settings = {
     datasetId: String(dataset._id),
@@ -87,8 +97,8 @@ it('reports a pending link parse without inserting a legacy parse task', async (
       slowestTrainingStatus: CollectionTrainingStatusEnum.running
     }
   });
-  expect(await MongoDatasetData.countDocuments({ collectionId })).toBe(0);
-  expect(await MongoDatasetTraining.countDocuments({ collectionId })).toBe(0);
+  expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -132,12 +142,12 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
           });
           expect((await queue.getDeduplicationJobId(collectionId)) ?? undefined).toBeUndefined();
           expect(
-            (await MongoDatasetCollection.findById(collectionId).lean())?.training
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training
           ).toBeUndefined();
         },
         { timeout: 10_000 }
       );
-      const indexed = await MongoDatasetData.find({ collectionId }).lean();
+      const indexed = await findDatasetDataDocs({ collectionId });
       expect(indexed).toHaveLength(1);
       expect(indexed[0]).toMatchObject({
         q: rawText,
@@ -154,8 +164,12 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
           sourceId: source === 'file' ? fileId : sourceLink
         })
       );
-      expect(await MongoUsage.countDocuments({ teamId: root.teamId })).toBe(1);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(root.teamId) })
+      ).toBe(1);
+      expect(await countLegacyDatasetTrainingDocs({ collectionId })).toBe(0);
     } finally {
       read.mockRestore();
       await closeRedisRuntime();
@@ -221,10 +235,12 @@ it.skipIf(!redisUrl)(
               errorCounts: { parse: 1 }
             }
           });
-          expect(await MongoDatasetCollection.findById(collectionId).lean()).toMatchObject({
+          expect(
+            await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })
+          ).toMatchObject({
             training: { parse: { status: 'error', errorMsg: 'Source cannot be read' } }
           });
-          const [data] = await MongoDatasetData.find({ collectionId }).lean();
+          const [data] = await findDatasetDataDocs({ collectionId });
           expect(data).toMatchObject({
             q: 'Independently appended text',
             indexes: expect.arrayContaining([
@@ -265,8 +281,8 @@ it.skipIf(!redisUrl)(
       const created = await createLink();
       expect(created.code).toBe(200);
       const { collectionId } = created.data;
-      await MongoDatasetCollection.updateOne(
-        { _id: collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(collectionId) },
         { $set: { 'training.parse': { status: 'error', errorMsg: 'Previous parse failed' } } }
       );
       expect(
@@ -293,7 +309,7 @@ it.skipIf(!redisUrl)(
       await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith(jobId, 1), {
         timeout: 8000
       });
-      expect(await MongoDatasetData.findOne({ collectionId, q: rawText }).lean()).toMatchObject({
+      expect(await findOneDatasetDataDoc({ collectionId, q: rawText })).toMatchObject({
         indexes: [expect.objectContaining({ dataId: expect.any(String) })]
       });
       expect(mockGetVectors).toHaveBeenCalledTimes(2);
@@ -342,8 +358,8 @@ it.skipIf(!redisUrl)(
       expect(b1.code).toBe(200);
 
       // 已有显式解析失败的集合在团队容量暂停后必须保留原报错，且不被误标为容量暂停提示。
-      await MongoDatasetCollection.updateOne(
-        { _id: a3.data.collectionId },
+      await getDatasetCollectionsRaw().updateOne(
+        { _id: new Types.ObjectId(a3.data.collectionId) },
         { $set: { 'training.parse': { status: 'error', errorMsg: 'Previous parse error' } } }
       );
 
@@ -389,7 +405,7 @@ it.skipIf(!redisUrl)(
                 list: [{ _id: collectionId, errorMsg: expectedErrorMsg }]
               }
             });
-            const doc = await MongoDatasetCollection.findById(collectionId).lean();
+            const doc = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId });
             expect(doc?.training).toMatchObject({
               status: 'paused_capacity',
               parse: { status: 'active' }
@@ -407,14 +423,17 @@ it.skipIf(!redisUrl)(
             }
           });
           expect(
-            (await MongoDatasetCollection.findById(b1.data.collectionId).lean())?.training
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: b1.data.collectionId }))
+              ?.training
           ).toBeUndefined();
         },
         { timeout: 10_000 }
       );
 
       // 已有显式失败且无可执行工作的集合保持 active，保留原错误文案且不透出 pausedStatus。
-      expect(await MongoDatasetCollection.findById(a3.data.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: a3.data.collectionId })
+      ).toMatchObject({
         training: {
           status: 'active',
           parse: { status: 'error', errorMsg: 'Previous parse error' }
@@ -440,7 +459,9 @@ it.skipIf(!redisUrl)(
       expect(
         (await queue.getDeduplicationJobId(a1.data.collectionId)) ?? undefined
       ).toBeUndefined();
-      expect(await MongoDatasetCollection.findById(a1.data.collectionId).lean()).toMatchObject({
+      expect(
+        await injectRepo(DatasetCollectionRepoToken).findById({ id: a1.data.collectionId })
+      ).toMatchObject({
         training: { status: 'paused_capacity', parse: { status: 'active' } }
       });
       expect(read).toHaveBeenCalledTimes(1);
@@ -461,7 +482,8 @@ it.skipIf(!redisUrl)(
               }
             });
             expect(
-              (await MongoDatasetCollection.findById(collectionId).lean())?.training
+              (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))
+                ?.training
             ).toBeUndefined();
           }
         },
@@ -507,12 +529,17 @@ it.skipIf(!redisUrl)(
       expect(a2.code).toBe(200);
       expect(b1.code).toBe(200);
 
-      const indexOnlyCollection = await MongoDatasetCollection.create({
-        teamId: teamA.root.teamId,
-        tmbId: teamA.root.tmbId,
-        datasetId: teamA.dataset._id,
-        name: 'Team A index collection',
-        type: DatasetCollectionTypeEnum.virtual
+      const [indexOnlyCollection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+        items: [
+          {
+            teamId: String(teamA.root.teamId),
+            tmbId: String(teamA.root.tmbId),
+            datasetId: String(teamA.dataset._id),
+            name: 'Team A index collection',
+            nameSortKey: buildDatasetCollectionNameSortKey('Team A index collection'),
+            type: DatasetCollectionTypeEnum.virtual
+          }
+        ]
       });
       expect(
         await Call(pushHandler, {
@@ -540,7 +567,7 @@ it.skipIf(!redisUrl)(
       await vi.waitFor(
         async () => {
           for (const collectionId of [a1.data.collectionId, a2.data.collectionId]) {
-            const doc = await MongoDatasetCollection.findById(collectionId).lean();
+            const doc = await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId });
             expect(doc?.training).toMatchObject({
               status: 'paused_unpaid',
               parse: { status: 'active' }
@@ -548,7 +575,9 @@ it.skipIf(!redisUrl)(
             expect(doc?.training?.pausedAt).toBeInstanceOf(Date);
             expect(doc?.training).not.toHaveProperty('runId');
           }
-          const indexDoc = await MongoDatasetCollection.findById(indexOnlyCollection._id).lean();
+          const indexDoc = await injectRepo(DatasetCollectionRepoToken).findById({
+            id: indexOnlyCollection._id
+          });
           expect(indexDoc?.training).toMatchObject({ status: 'paused_unpaid' });
           expect(indexDoc?.training).not.toHaveProperty('runId');
 
@@ -628,7 +657,7 @@ it.skipIf(!redisUrl)(
       await vi.waitFor(
         async () => {
           expect(
-            await MongoDatasetCollection.findById(large.data.collectionId).lean()
+            await injectRepo(DatasetCollectionRepoToken).findById({ id: large.data.collectionId })
           ).toMatchObject({
             training: {
               status: 'active',
@@ -644,18 +673,17 @@ it.skipIf(!redisUrl)(
             }
           });
           expect(
-            (await MongoDatasetCollection.findById(small.data.collectionId).lean())?.training
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: small.data.collectionId }))
+              ?.training
           ).toBeUndefined();
         },
         { timeout: 10_000 }
       );
 
-      expect(await MongoDatasetData.countDocuments({ collectionId: large.data.collectionId })).toBe(
-        0
-      );
-      expect(await MongoDatasetData.find({ collectionId: small.data.collectionId }).lean()).toEqual(
-        [expect.objectContaining({ q: smallText })]
-      );
+      expect(await countDatasetDataDocs({ collectionId: large.data.collectionId })).toBe(0);
+      expect(await findDatasetDataDocs({ collectionId: small.data.collectionId })).toEqual([
+        expect.objectContaining({ q: smallText })
+      ]);
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
       limitSpy?.mockRestore();

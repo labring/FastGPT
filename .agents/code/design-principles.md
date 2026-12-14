@@ -5,7 +5,8 @@
 ## 适用与判定
 
 - **适用范围**：新增或修改的方案与实现。复用旧组件的可接受边界不在此列，也不借此重构存量代码。
-- **开发自检**：中大型、跨层或涉及数据模型的改动，编码前先写清权威数据源、核心不变量和更简方案，再逐条对照下列原则。
+- **编码前自检**：指出参考的现行实现、谁消费结果、本次要改变和保留的行为。按改动选择一个能暴露错误方案的具体例子，并写清在哪里观察结果。例如，同一次响应里先创建两个计划再追问，保存并刷新后，用户仍应能回答原追问。
+- 涉及状态流转、持久化或跨层改动时，写清权威数据源、核心不变量和更简方案。仅展开会改变结果的组合，如旧实例写入后由新实例读取、取消与完成同时发生。将这些例子用于实现验证和 PR 的边界说明。
 - **审查定级**：
   - 违反原则并导致确定缺陷（数据错写或丢失、状态失真、越权、计费错误），或在本 PR 增量中新增了确定的重复维护、残骸代码、不生效的契约 → `必须修复`（类别：方案 / 收敛）。
   - 依赖产品取舍或证据不足 → `讨论项`；收益有限 → `非阻塞建议`。
@@ -88,7 +89,7 @@
 
 ### 变更通知：Redis Pub/Sub 唤醒 + 定时兜底
 
-- **复用**：用 [`SignalPubSubChannel`](../../packages/dal/redis/caches/pubSubSync.ts) 定义信号通道，在事务提交后发布（如[知识库训练唤醒](../../packages/service/core/dataset/training/wakeup.ts)），见[多库仓储架构](../design/common/dal/multi-db-repository-architecture.md)；不新增 Mongo Change Streams。
+- **复用**：用 [`SignalPubSubChannel`](../../packages/dal/redis/caches/pubSubSync.ts) 定义信号通道，在事务提交后发布，通道的发布与订阅用法见[测试](../../packages/dal/test/redis/pubSubSync.test.ts)，见[多库仓储架构](../design/common/dal/multi-db-repository-architecture.md)；不新增 Mongo Change Streams。
 - **约束**：信号只表示“有变化，去查一下”，不携带权威状态，消费者始终从数据库读取最新数据；消息可能丢失，必须配周期任务对账兜底。
 
 ### 缓存与配置版本

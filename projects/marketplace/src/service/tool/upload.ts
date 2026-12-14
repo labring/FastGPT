@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -35,19 +36,22 @@ const uploadParsedFile = async ({
   source,
   pluginId,
   version,
-  etag
+  etag,
+  publishId
 }: {
   file: ParsedPkgFile;
   source: string;
   pluginId: string;
   version: string;
   etag: string;
+  publishId: string;
 }) => {
   const objectKey = getPluginAssetObjectKey({
     source,
     pluginId,
     version,
     etag,
+    publishId,
     filePath: [file.filename]
   });
 
@@ -78,6 +82,8 @@ export const uploadMarketplacePkg = async ({
   source?: string;
 }) => {
   const source = MarketplacePkgSourceSchema.parse(rawSource);
+  // 为每次上传分配独立 publishId，使本次在途 S3 写入与已提交或已删除的对象键完全隔离。
+  const publishId = randomUUID();
 
   const [parsedPkg, parseError] = await parsePkg({
     input: buffer,
@@ -87,6 +93,7 @@ export const uploadMarketplacePkg = async ({
         pluginId,
         version,
         etag,
+        publishId,
         filePath
       });
       return [getPublicURLByKey(objectKey), null];
@@ -112,63 +119,18 @@ export const uploadMarketplacePkg = async ({
     source,
     pluginId: tool.pluginId,
     version: tool.version,
-    filename: pkgFilename
+    filename: pkgFilename,
+    publishId
   });
   const downloadUrl = getPkgDownloadURLByKey(pkgObjectKey);
-
-  await Promise.all([
-    uploadPkgToS3({
-      objectKey: pkgObjectKey,
-      buffer,
-      filename: pkgFilename
-    }),
-    ...(parsedPkg.files.readme
-      ? [
-          uploadParsedFile({
-            file: parsedPkg.files.readme,
-            source,
-            pluginId: tool.pluginId,
-            version: tool.version,
-            etag: tool.etag
-          })
-        ]
-      : []),
-    ...Object.values(parsedPkg.files.readmes ?? {}).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    ),
-    ...(parsedPkg.files.logos ?? []).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    ),
-    ...(parsedPkg.files.assets ?? []).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    )
-  ]);
-
   const now = new Date();
-  const record = MarketplaceToolManifestZodSchema.parse({
+  const parsedRecord = MarketplaceToolManifestZodSchema.parse({
     type: parsedPkg.info.type,
     pluginId: tool.pluginId,
     version: tool.version,
     etag: tool.etag,
     source,
+    publishId,
     tool,
     downloadObjectKey: pkgObjectKey,
     downloadUrl,
@@ -180,7 +142,73 @@ export const uploadMarketplacePkg = async ({
     updateTime: now
   });
 
-  await pluginRepo.publishToolManifest(record);
+  // 通过单一仓储入口在跨进程版本锁内完成隔离对象上传、服务端租约核验与索引提交；
+  // 并发上传使用 Promise.allSettled，确保即使部分附件失败也会等所有在途写入结束后再清理并释放锁。
+  const record = await pluginRepo.publishToolVersion({
+    record: {
+      ...parsedRecord,
+      publishId
+    },
+    uploadObjects: async () => {
+      const uploadTasks: Array<Promise<void>> = [
+        uploadPkgToS3({
+          objectKey: pkgObjectKey,
+          buffer,
+          filename: pkgFilename
+        }),
+        ...(parsedPkg.files.readme
+          ? [
+              uploadParsedFile({
+                file: parsedPkg.files.readme,
+                source,
+                pluginId: tool.pluginId,
+                version: tool.version,
+                etag: tool.etag,
+                publishId
+              })
+            ]
+          : []),
+        ...Object.values(parsedPkg.files.readmes ?? {}).map((file) =>
+          uploadParsedFile({
+            file,
+            source,
+            pluginId: tool.pluginId,
+            version: tool.version,
+            etag: tool.etag,
+            publishId
+          })
+        ),
+        ...(parsedPkg.files.logos ?? []).map((file) =>
+          uploadParsedFile({
+            file,
+            source,
+            pluginId: tool.pluginId,
+            version: tool.version,
+            etag: tool.etag,
+            publishId
+          })
+        ),
+        ...(parsedPkg.files.assets ?? []).map((file) =>
+          uploadParsedFile({
+            file,
+            source,
+            pluginId: tool.pluginId,
+            version: tool.version,
+            etag: tool.etag,
+            publishId
+          })
+        )
+      ];
+
+      const uploadResults = await Promise.allSettled(uploadTasks);
+      const failedUpload = uploadResults.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
+      if (failedUpload) {
+        throw failedUpload.reason;
+      }
+    }
+  });
 
   await refreshToolList();
 

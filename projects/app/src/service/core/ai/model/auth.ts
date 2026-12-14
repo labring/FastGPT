@@ -53,14 +53,14 @@ export const authModelScope = async ({
   channelType: ChannelType;
 }) => {
   const isTeam = channelType === 'team';
-  const { teamId, tmbId, isRoot } = await authUserPer({
+  const { userId, teamId, tmbId, isRoot } = await authUserPer({
     req,
     authToken: true,
     per: isTeam ? TeamModelCreatePermissionVal : undefined
   });
   if (isTeam) await assertTeamModelEnabled();
   else if (!isRoot) throw ModelErrEnum.rootOnlyPermit;
-  return { teamId, tmbId };
+  return { userId, teamId, tmbId };
 };
 
 /**
@@ -80,8 +80,14 @@ export const authModelConfig = async ({
   channelType: ChannelType;
 }) => {
   // 1. 登录鉴权 + 配置权限
-  const { teamId, tmbId, isRoot, tmb } = await authUserPer({ req, authToken: true });
-  const actor = { teamId, tmbId, isRoot, teamPermission: tmb.permission };
+  const { userId, teamId, tmbId, isRoot, tmb } = await authUserPer({ req, authToken: true });
+  const actor = {
+    userId,
+    teamId,
+    tmbId,
+    isRoot,
+    teamPermission: tmb.permission
+  };
   const { handle, models } = await assertAuthModels({ actor, modelIds, action: 'config' });
 
   // 2. 作用域一致性

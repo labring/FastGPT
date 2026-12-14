@@ -73,11 +73,11 @@ export default function ActivePage(): JSX.Element {
           <Box {...ChartsBoxStyles}>
             <AreaChartComponent
               data={activeData.chatItemAmounts}
-              title={'总对话数'}
+              title={t('admin:total_chats')}
               lines={[
                 {
                   dataKey: 'totalCount',
-                  name: '总对话数',
+                  name: t('admin:total_chats'),
                   color: theme.colors.blue['500']
                 }
               ]}
@@ -93,11 +93,11 @@ export default function ActivePage(): JSX.Element {
           <Box {...ChartsBoxStyles} mt={4}>
             <AreaChartComponent
               data={activeData.chatAmounts}
-              title={'总会话数'}
+              title={t('admin:total_sessions')}
               lines={[
                 {
                   dataKey: 'totalCount',
-                  name: '总会话数',
+                  name: t('admin:total_sessions'),
                   color: theme.colors.blue['500']
                 }
               ]}

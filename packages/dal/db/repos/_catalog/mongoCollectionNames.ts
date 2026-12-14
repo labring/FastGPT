@@ -5,9 +5,17 @@
  * 或在业务仓储中重复手写物理集合字符串。
  */
 export const DAL_MONGO_COLLECTION_NAMES = {
+  datasets: 'datasets',
   datasetCollections: 'dataset_collections',
   datasetDatas: 'dataset_datas',
   datasetQaTrainings: 'dataset_qa_trainings',
   evals: 'evals',
-  evalItems: 'eval_items'
+  evalItems: 'eval_items',
+  groupMembers: 'team_group_members',
+  memberGroups: 'team_member_groups',
+  orgMembers: 'team_org_members',
+  orgs: 'team_orgs',
+  teamMembers: 'team_members',
+  teams: 'teams',
+  users: 'users'
 } as const;

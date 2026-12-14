@@ -27,7 +27,7 @@ async function handler(req: ApiRequestProps): Promise<getAppChatLogsResponseType
     body
   });
 
-  if (empty) {
+  if (empty || !where) {
     return GetAppChatLogsResponseSchema.parse({ list: [], total: 0 });
   }
 

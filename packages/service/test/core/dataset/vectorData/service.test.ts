@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const mocks = vi.hoisted(() => ({ count: vi.fn(), removeIndex: vi.fn(), provider: 'pg' }));
@@ -26,14 +27,27 @@ beforeEach(() => {
 describe('getDatasetVectorSearchData', () => {
   it('reads one metadata snapshot, deduplicates datasets and keeps counts outside Mongo', async () => {
     const teamId = String(new Types.ObjectId());
-    const datasets = await MongoDataset.create(
-      ['none', 'ready'].map((pgIndex) => ({
-        teamId,
-        tmbId: new Types.ObjectId(),
-        name: pgIndex,
-        type: DatasetTypeEnum.dataset,
-        ...(pgIndex === 'ready' ? { vectorData: { pgIndex, pgIndexCheckedAt: new Date() } } : {})
-      }))
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const datasets = await Promise.all(
+      (['none', 'ready'] as const).map(async (pgIndex) => {
+        const created = await datasetRepo.create({
+          data: {
+            teamId,
+            tmbId: String(new Types.ObjectId()),
+            name: pgIndex,
+            type: DatasetTypeEnum.dataset
+          }
+        });
+        if (pgIndex === 'ready') {
+          await connectionMongo.connection
+            .collection('datasets')
+            .updateOne(
+              { _id: new Types.ObjectId(created._id) },
+              { $set: { vectorData: { pgIndex, pgIndexCheckedAt: new Date() } } }
+            );
+        }
+        return created;
+      })
     );
     const datasetIds = datasets.map((d) => String(d._id));
     const result = await getDatasetVectorSearchData({
@@ -54,7 +68,13 @@ describe('getDatasetVectorSearchData', () => {
       { datasetId: datasetIds[1], rows: 50, pgIndex: 'ready' },
       { datasetId: datasetIds[0], rows: 50, pgIndex: 'none' }
     ]);
-    expect((await MongoDataset.findById(datasetIds[0]).lean())?.vectorData).toBeUndefined();
+    expect(
+      (
+        await connectionMongo.connection
+          .collection('datasets')
+          .findOne({ _id: new Types.ObjectId(datasetIds[0]) })
+      )?.vectorData
+    ).toBeUndefined();
     expect(
       await getDatasetVectorSearchData({ teamId: String(new Types.ObjectId()), datasetIds })
     ).toEqual([]);
@@ -71,13 +91,18 @@ describe('getDatasetVectorSearchData', () => {
 
   it('bounds concurrent cold counts to four', async () => {
     const teamId = String(new Types.ObjectId());
-    const datasets = await MongoDataset.create(
-      Array.from({ length: 9 }, () => ({
-        teamId,
-        tmbId: new Types.ObjectId(),
-        name: 'vectors',
-        type: DatasetTypeEnum.dataset
-      }))
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const datasets = await Promise.all(
+      Array.from({ length: 9 }, () =>
+        datasetRepo.create({
+          data: {
+            teamId,
+            tmbId: String(new Types.ObjectId()),
+            name: 'vectors',
+            type: DatasetTypeEnum.dataset
+          }
+        })
+      )
     );
     let active = 0;
     let maxActive = 0;

@@ -24,10 +24,9 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
-import {
-  findResourceKeysByCollaboratorsPermission,
-  getResourcePermissionsByResourceIds
-} from '@fastgpt/service/support/permission/resourcePermissionService';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   ListAppV2BodySchema,
@@ -74,17 +73,18 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
     ]);
     const groupIds = groups.map((item) => String(item._id));
     const orgIds = Array.from(orgSet).map(String);
-    const readableResourceIds = await findResourceKeysByCollaboratorsPermission({
-      resourceType: PerResourceTypeEnum.app,
-      teamId,
-      tmbId,
-      groupIds,
-      orgIds,
-      permission: ReadPermissionVal,
-      matchLogic: 'or',
-      personalPermissionPriority: true,
-      rolePerMap: AppRolePerMap
-    });
+    const readableResourceIds =
+      await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
+        resourceType: PerResourceTypeEnum.app,
+        teamId,
+        tmbId,
+        groupIds,
+        orgIds,
+        permission: ReadPermissionVal,
+        matchLogic: 'or',
+        personalPermissionPriority: true,
+        rolePerMap: AppRolePerMap
+      });
     return { readableResourceIds, groupIds, orgIds };
   })();
 
@@ -261,9 +261,9 @@ async function handler(req: ApiRequestProps<ListAppV2BodyType>): Promise<ListApp
     }
   }
 
-  const pageRoleList = await getResourcePermissionsByResourceIds({
+  const pageRoleList = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     resourceType: PerResourceTypeEnum.app,
-    teamId,
+    teamId: String(teamId),
     resourceIds: myApps.map((app) => String(app._id))
   });
   const interactiveAppIds = await getInteractiveAppIdSet(myApps);

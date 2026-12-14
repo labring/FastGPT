@@ -12,7 +12,7 @@ import {
 import { type ClientSession } from '../../../../common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
-import { MongoUser } from '../../schema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
@@ -116,19 +116,15 @@ export const updatePassword = async ({
 
     if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
-    const updateResult = await MongoUser.updateOne(
-      // 改密成功可完成 inactive 账号激活，但绝不能把管理员禁用的账号重新启用。
-      { _id: userId, status: { $ne: UserStatusEnum.forbidden } },
-      {
-        $set: {
-          password: newPassword,
-          passwordUpdateTime: new Date(),
-          status: UserStatusEnum.active
-        }
-      },
-      { session }
-    );
-    if (updateResult.matchedCount !== 1) throw new Error('Failed to update password');
+    const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
+      id: userId,
+      password: newPassword,
+      passwordUpdateTime: new Date(),
+      excludeStatus: UserStatusEnum.forbidden,
+      nextStatus: UserStatusEnum.active,
+      tx
+    });
+    if (!updated) throw new Error('Failed to update password');
 
     const deletedCount = await tmpDataRepo.deleteActiveByDataId({
       dataId,
@@ -158,22 +154,16 @@ export const updateRootPassword = async ({
       await assertOldPasswordMatches({ userId, oldPassword, session });
     }
 
-    const updateResult = await MongoUser.updateOne(
-      {
-        _id: userId,
-        username: 'root',
-        status: { $ne: UserStatusEnum.forbidden }
-      },
-      {
-        $set: {
-          password: newPassword,
-          passwordUpdateTime: new Date(),
-          status: UserStatusEnum.active
-        }
-      },
-      { session }
-    );
-    if (updateResult.matchedCount !== 1) throw new Error('Failed to update password');
+    const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
+      id: userId,
+      password: newPassword,
+      passwordUpdateTime: new Date(),
+      requireUsername: 'root',
+      excludeStatus: UserStatusEnum.forbidden,
+      nextStatus: UserStatusEnum.active,
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
+    if (!updated) throw new Error('Failed to update password');
   });
 
 /** 未激活账号首次设置密码；仅此路径无需旧密码，并在成功后标记账号已激活。 */
@@ -185,29 +175,29 @@ export const activateAccount = async ({
   newPassword: string;
 }) =>
   mongoSessionRun(async (session) => {
-    const isActivationPending = await MongoUser.exists({
-      _id: userId,
-      status: UserStatusEnum.inactive
-    }).session(session);
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const userRepo = injectRepo(UserRepoToken);
+    const isActivationPending = await userRepo.existsByIdAndStatus({
+      id: userId,
+      status: UserStatusEnum.inactive,
+      tx
+    });
     if (!isActivationPending) {
       throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
     }
 
-    const updateResult = await MongoUser.updateOne(
-      { _id: userId, status: UserStatusEnum.inactive },
-      {
-        $set: {
-          password: newPassword,
-          passwordUpdateTime: new Date(),
-          status: UserStatusEnum.active
-        }
-      },
-      { session }
-    );
-    if (updateResult.matchedCount !== 1) throw new Error('Failed to update password');
+    const updated = await userRepo.updatePasswordWithStatusGuard({
+      id: userId,
+      password: newPassword,
+      passwordUpdateTime: new Date(),
+      expectedStatus: UserStatusEnum.inactive,
+      nextStatus: UserStatusEnum.active,
+      tx
+    });
+    if (!updated) throw new Error('Failed to update password');
   });
 
-/** 拒绝与持久化密码不匹配的旧密码；Schema setter 负责把单层摘要对齐为存储格式。 */
+/** 拒绝与持久化密码不匹配的旧密码；UserRepository 负责把单层摘要对齐为存储格式。 */
 export const assertOldPasswordMatches = async ({
   userId,
   oldPassword,
@@ -217,7 +207,10 @@ export const assertOldPasswordMatches = async ({
   oldPassword: string;
   session?: ClientSession;
 }) => {
-  const query = MongoUser.exists({ _id: userId, password: oldPassword });
-  if (session) query.session(session);
-  if (!(await query)) throw new UserError(UserErrEnum.oldPasswordError);
+  const matched = await injectRepo(UserRepoToken).existsByIdAndPassword({
+    id: userId,
+    password: oldPassword,
+    tx: session ? bridgeClientSessionToDbSession(session, 'main') : undefined
+  });
+  if (!matched) throw new UserError(UserErrEnum.oldPasswordError);
 };

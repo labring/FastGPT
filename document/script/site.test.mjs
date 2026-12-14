@@ -230,7 +230,12 @@ for (const [locale, host] of [
       assert.ok(!/<link\b[^>]*\shreflang=/i.test(html));
       assert.ok(hasLanguageSwitchAnchor(html, alternateLocale, `/${alternateLocale}/openapi/intro`));
     } else {
-      for (const [alternate, alternateHost] of [['zh-CN', 'doc.fastgpt.cn'], ['en', 'doc.fastgpt.io']]) {
+      for (const [alternate, alternateHost] of [
+        ['zh-CN', 'doc.fastgpt.cn'],
+        ['zh-Hans', 'doc.fastgpt.cn'],
+        ['zh', 'doc.fastgpt.cn'],
+        ['en', 'doc.fastgpt.io']
+      ]) {
         assert.ok(html.includes(`<link rel="alternate" hrefLang="${alternate}" href="https://${alternateHost}/openapi/intro"`));
       }
       assert.ok(

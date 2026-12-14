@@ -8,6 +8,7 @@ import { findDalContractPurityViolationsInSource } from '../../packages/dal/cont
 import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
 import { noDirectS3DeleteRule } from './noDirectS3Delete.mjs';
 import { noS3IoInTransactionRule } from './noS3IoInTransaction.mjs';
+import { noRawZodEnumRule } from './noRawZodEnum.mjs';
 
 const repoRequire = createRequire(import.meta.url);
 const eslintRequire = createRequire(fs.realpathSync(repoRequire.resolve('eslint/package.json')));
@@ -1727,6 +1728,7 @@ export const fastgptEslintPlugin = {
     'no-duplicate-imports': noDuplicateImportsRule,
     'exported-max-params': exportedMaxParamsRule,
     'no-t-as-any': noTAsAnyRule,
-    'no-unsafe-type-assertion': noUnsafeTypeAssertionRule
+    'no-unsafe-type-assertion': noUnsafeTypeAssertionRule,
+    'no-raw-zod-enum': noRawZodEnumRule
   }
 };

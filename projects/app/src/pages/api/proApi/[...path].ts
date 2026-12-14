@@ -6,11 +6,20 @@ import { buildSameOriginUrl } from '@fastgpt/service/common/security/network';
 import { Readable } from 'stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
+import {
+  resolveDeprecatedProAccountRoute,
+  sendDeprecatedAccountRouteResponse
+} from '@/service/support/user/account/deprecatedSessionRoutes';
 
 /** 原样转发 Pro API 的请求和响应流；等待回包结束，避免 NextAPI 抢先生成默认 JSON。 */
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
   try {
     const { path = [], ...query } = req.query as any;
+    const deprecatedReplacement = resolveDeprecatedProAccountRoute(path);
+    if (deprecatedReplacement) {
+      sendDeprecatedAccountRouteResponse({ res, replacement: deprecatedReplacement });
+      return;
+    }
     const requestPath = `/api/${path?.join('/')}?${new URLSearchParams(query).toString()}`;
 
     if (!requestPath) {
@@ -40,7 +49,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     const isFileRoute = path[0] === 'system' && (path[1] === 'img' || path[1] === 'file');
     const request = new Request(targetUrl, {
-      // @ts-ignore
+      // @ts-expect-error Node fetch RequestInit requires duplex for streamed bodies
       duplex: 'half',
       method: req.method,
       headers,
@@ -53,9 +62,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
     response.headers.forEach((value, key) => {
       const lowerKey = key.toLowerCase();
-      if (lowerKey === 'content-encoding' || lowerKey === 'transfer-encoding') return;
+      if (
+        lowerKey === 'content-encoding' ||
+        lowerKey === 'transfer-encoding' ||
+        lowerKey === 'set-cookie'
+      )
+        return;
       res.setHeader(key, value);
     });
+
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) res.setHeader('Set-Cookie', cookies);
 
     res.status(response.status);
 

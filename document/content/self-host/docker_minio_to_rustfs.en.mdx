@@ -49,8 +49,8 @@ x-rustfs-secret-key: &x-rustfs-secret-key 'YOUR_NEW_SECRET_KEY'
 
 ```yaml
   fastgpt-rustfs:
-    image: rustfs/rustfs:1.0.4
-    # In mainland China, use docker.m.daocloud.io/rustfs/rustfs:1.0.4
+    image: ghcr.io/rustfs/rustfs:1.0.4
+    # In mainland China, use ghcr.dockerproxy.net/rustfs/rustfs:1.0.4
     container_name: fastgpt-rustfs
     restart: always
     ports:

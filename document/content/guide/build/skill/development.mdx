@@ -85,7 +85,7 @@ AI 辅助生成使用当前选中的模型并消耗积分；遇到方案问题�
 
 - **自动保存**：编辑器自带自动保存机制，代码修改完成后，系统会自动同步并写入后台沙盒中。
 - **实时状态刷新**：无论是编辑保存、在终端安装依赖包，还是后台进程生成了新文件，中间的文件树都会实时感知并刷新，同步展示最新状态。
-- **变更隔离**：此处进行的所有代码修改仅在调试区即时生效，不会直接影响到线上已发布运行的应用。若需应用最新的代码，需要先点击“发布”生成正式版本，具体发布逻辑请详见 [版本与发布](/zh-CN/guide/build/skill/version)。
+- **变更隔离**：此处进行的所有代码修改仅在调试区即时生效，不会直接影响到线上已发布运行的应用。若需应用最新的代码，需要先点击“发布”生成正式版本，具体发布逻辑请详见 [版本与发布](/guide/build/skill/version)。
 
 ### 2.3 终端双向交互
 
@@ -119,13 +119,13 @@ bob@example.org
 
 ### 3.3 实时文件导出
 
-你可以点击页面 **左上角** 技能名称右侧下拉菜单中的 **导出配置**，系统会按需拉起或恢复沙盒，并将当前工作区实时打包为 ZIP 压缩包下载到本地（无需提前存在 `SKILL.md`，且会保留 `.gitignore` 中忽略的普通工作区文件），方便完整备份或分享（具体排除细节见 [Skill 包格式与运行时规范](/zh-CN/guide/build/skill/package-reference)）。
+你可以点击页面 **左上角** 技能名称右侧下拉菜单中的 **导出配置**，系统会按需拉起或恢复沙盒，并将当前工作区实时打包为 ZIP 压缩包下载到本地（无需提前存在 `SKILL.md`，且会保留 `.gitignore` 中忽略的普通工作区文件），方便完整备份或分享（具体排除细节见 [Skill 包格式与运行时规范](/guide/build/skill/package-reference)）。
 
 ---
 
 ## 4. 相关阅读
 
-- 目录规范与元数据定义：[Skill 包格式与运行时规范](/zh-CN/guide/build/skill/package-reference)
-- 依赖安装与前置环境准备：[初始化脚本](/zh-CN/guide/build/skill/initialization)
-- 版本快照保存与回滚切换：[版本与发布](/zh-CN/guide/build/skill/version)
-- 在 Agent 中绑定与调用：[在 Agent 中使用 Skill](/zh-CN/guide/build/skill/integration)
+- 目录规范与元数据定义：[Skill 包格式与运行时规范](/guide/build/skill/package-reference)
+- 依赖安装与前置环境准备：[初始化脚本](/guide/build/skill/initialization)
+- 版本快照保存与回滚切换：[版本与发布](/guide/build/skill/version)
+- 在 Agent 中绑定与调用：[在 Agent 中使用 Skill](/guide/build/skill/integration)

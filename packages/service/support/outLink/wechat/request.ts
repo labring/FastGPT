@@ -18,7 +18,9 @@ const CDN_DOMAIN = 'cdn.weixin.qq.com';
 type WechatEndpoint = 'ilink' | 'media';
 
 export class WechatRequestPolicyError extends UserError {
-  constructor(public readonly reason: Exclude<WechatConnectionErrorType, 'request_failed'>) {
+  constructor(
+    public readonly reason: Extract<WechatConnectionErrorType, 'invalid_url' | 'private_address'>
+  ) {
     super(
       reason === 'private_address'
         ? PRIVATE_URL_TEXT

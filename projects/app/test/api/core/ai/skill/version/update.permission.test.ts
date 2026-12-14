@@ -3,8 +3,8 @@ import handler from '@/pages/api/core/ai/skill/version/update';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertAgentSkillDocs } from '@test/utils/agentSkillFixture';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   PerResourceTypeEnum,
@@ -26,7 +26,7 @@ describe('skill/version/update permission', () => {
     owner = await getUser(`skill-version-owner-${getNanoid(6)}`);
     writer = await getUser(`skill-version-writer-${getNanoid(6)}`, owner.teamId);
 
-    const [writableSkill, protectedSkill] = await MongoAgentSkills.create([
+    const [writableSkill, protectedSkill] = await insertAgentSkillDocs([
       {
         name: 'Writable Skill',
         source: AgentSkillSourceEnum.personal,
@@ -43,7 +43,7 @@ describe('skill/version/update permission', () => {
     writableSkillId = String(writableSkill._id);
     protectedSkillId = String(protectedSkill._id);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: writableSkillId,

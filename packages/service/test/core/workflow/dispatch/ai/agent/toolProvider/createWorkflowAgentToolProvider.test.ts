@@ -1,3 +1,4 @@
+import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowAgentToolProvider as createWorkflowAgentToolProviderWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/toolProvider';
 import {
@@ -158,14 +159,7 @@ describe('createWorkflowAgentToolProvider', () => {
                   function: { name: 'search', arguments: '{}' }
                 },
                 messages: [],
-                toolCallId: 'call',
-                childrenResponse: {
-                  type: 'userSelect' as const,
-                  params: { description: '', userSelectOptions: [] },
-                  entryNodeIds: ['select'],
-                  memoryEdges: [],
-                  nodeOutputs: []
-                }
+                toolCallId: 'call'
               };
               return method === 'executeTool'
                 ? provider.executeTool(params)
@@ -281,22 +275,25 @@ describe('createWorkflowAgentToolProvider', () => {
   });
 
   it('resumes an interactive workflow tool with the original call data', async () => {
-    const nextInteractive = {
-      type: 'userInput',
-      entryNodeIds: ['input_2']
+    const nextInterrupt = {
+      interruptId: 'int_input_2',
+      scopePath: 'root/agent/call_search/child',
+      sourceNodeId: 'input_2',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: '', inputForm: [] }
+      }
     };
     const executeToolMock = vi.fn().mockResolvedValue({
       response: 'waiting again',
-      interactive: nextInteractive
+      interactive: [nextInterrupt]
     });
     const provider = createWorkflowAgentToolProvider({
       context: createContext(),
       executeToolFactory: vi.fn(() => executeToolMock) as any
     });
-    const previousInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['select_1']
-    };
 
     await expect(
       provider.executeInteractiveTool?.({
@@ -309,24 +306,21 @@ describe('createWorkflowAgentToolProvider', () => {
           }
         } as any,
         messages: [{ role: 'user', content: 'search FastGPT' }],
-        childrenResponse: previousInteractive as any,
         toolCallId: 'call_search'
       })
     ).resolves.toEqual({
       response: 'waiting again',
-      interactive: {
-        type: 'toolChildrenInteractive',
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: { childrenResponse: nextInteractive, toolCallId: 'call_search' }
-      }
+      interactive: [
+        {
+          ...nextInterrupt,
+          parentToolCallId: 'call_search'
+        }
+      ]
     });
     expect(executeToolMock).toHaveBeenCalledWith({
       callId: 'call_search',
       toolId: 'search',
-      args: '{"q":"FastGPT"}',
-      lastInteractive: previousInteractive
+      args: '{"q":"FastGPT"}'
     });
   });
 
@@ -347,14 +341,64 @@ describe('createWorkflowAgentToolProvider', () => {
     const provider = createWorkflowAgentToolProvider({
       context: createContext({
         usageId: 'usage_1',
-        requestOrigin: 'https://fastgpt.example.com'
+        requestOrigin: 'https://fastgpt.example.com',
+        params: {
+          model: 'gpt-4',
+          aiChatVision: true,
+          aiChatAudio: true,
+          aiChatVideo: false
+        },
+        modelData: {
+          modelId: '68ad85a7463006c963799a42',
+          model: 'gpt-4',
+          name: 'gpt-4',
+          config: {
+            maxContext: 128000,
+            maxResponse: 8192,
+            quoteMaxToken: 30000,
+            vision: true,
+            audio: true,
+            video: true
+          }
+        }
       })
     });
 
     expect(provider.readFileExecutor).toBeDefined();
 
+    const attachedMediaUrls = new Map([
+      ['https://files.example.com/photo.png', ChatFileTypeEnum.image],
+      ['https://files.example.com/voice.mp3', ChatFileTypeEnum.audio]
+    ] as const);
+
     const result = await provider.readFileExecutor!({
-      messages: [],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: 'https://files.example.com/photo.png' } },
+            {
+              type: 'file_url',
+              name: 'voice.mp3',
+              url: 'https://files.example.com/voice.mp3',
+              fileType: ChatFileTypeEnum.audio
+            },
+            {
+              type: 'file_url',
+              name: 'clip.mp4',
+              url: 'https://files.example.com/clip.mp4',
+              fileType: ChatFileTypeEnum.video
+            },
+            {
+              type: 'file_url',
+              name: 'doc.pdf',
+              url: 'https://files.example.com/doc.pdf',
+              fileType: ChatFileTypeEnum.document
+            }
+          ]
+        }
+      ],
+      attachedMediaUrls,
       call: {
         id: 'call_read',
         type: 'function',
@@ -374,7 +418,8 @@ describe('createWorkflowAgentToolProvider', () => {
         ],
         teamId: 'team_1',
         tmbId: 'tmb_1',
-        usageId: 'usage_1'
+        usageId: 'usage_1',
+        attachedMediaUrls
       })
     );
     expect(result.metadata).toEqual(

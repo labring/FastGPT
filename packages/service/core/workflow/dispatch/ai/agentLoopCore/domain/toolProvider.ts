@@ -53,7 +53,7 @@ export type AgentLoopCoreToolProvider<TRawTool = unknown, TChildrenResponse = un
     params: AgentLoopCoreToolExecuteParams
   ) => Promise<AgentLoopCoreToolRunResult<TChildrenResponse>>;
   executeInteractiveTool?: (
-    params: AgentLoopInteractiveToolExecuteParams<TChildrenResponse>
+    params: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopCoreToolRunResult<TChildrenResponse>>;
 };
 

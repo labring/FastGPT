@@ -25,6 +25,11 @@ const errorContent = {
     title: 'Dil kaynakları yüklenemedi. Sayfayı yenileyip tekrar dene.',
     refresh: 'Sayfayı yenile',
     unknownError: 'Bilinmeyen hata'
+  },
+  ar: {
+    title: 'تعذّر تحميل موارد اللغة. حدّث الصفحة وحاول مرة أخرى.',
+    refresh: 'تحديث الصفحة',
+    unknownError: 'خطأ غير معروف'
   }
 } as const;
 

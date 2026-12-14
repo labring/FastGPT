@@ -22,6 +22,12 @@ describe('createWorkflowTemplateBundle', () => {
       ['Selamlaşma', 'xxx hakkında sorular', 'Diğer sorular']
     ],
     [
+      'ar',
+      'البداية',
+      'النموذج الذي تستخدمه عقدة الذكاء الاصطناعي هذه',
+      ['تحية', 'سؤال حول xxx', 'أسئلة أخرى']
+    ],
+    [
       'unknown',
       'Start',
       'Model used by this AI node',

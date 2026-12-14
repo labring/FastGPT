@@ -3,7 +3,7 @@ title: 内容审核指南
 description: 介绍 FastGPT 内容审核的插件化架构、管理后台策略配置、三大审查环节、处置策略及自定义插件扩展方式。
 ---
 
-> 本文档适用于 FastGPT v4.18.0 及以上版本。从旧版商业版内置审查升级的部署，请同步参阅[内容审核升级与迁移指南](/zh-CN/self-host/migration/content-moderation)。
+> 本文档适用于 FastGPT v4.18.0 及以上版本。从旧版商业版内置审查升级的部署，请同步参阅[内容审核升级与迁移指南](/self-host/migration/content-moderation)。
 
 FastGPT 将内容审核（Content Moderation）抽象为独立插件类型 `moderation`，由 `fastgpt-plugin` 插件服务统一托管运行。平台管理员可在后台一站式配置审核服务、生效环节、疑似风险与异常降级策略；开发者也可基于 `@fastgpt-plugin/sdk-factory` 编写适配器插件，接入内部安全网关或第三方内容审核服务。
 
@@ -31,7 +31,7 @@ FastGPT 将内容审核（Content Moderation）抽象为独立插件类型 `mode
 
 1. 打开 **是否开启内容审核** 开关（默认关闭）。
 2. 在插件列表区域安装审核插件：
-   - **从插件市场添加**：跳转到插件市场审核分类（`/config/tool/marketplace?type=moderation`），可直接安装官方提供的 **百度内容安全**（`baidu`）、**阿里云内容安全**（`aliyun`）、**腾讯云内容安全**（`tencent`）、**关键词审核**（`keyword`）或 **旧版自定义审核兼容**（`legacy-custom-censor`，适配旧版配置方式详见[内容审核升级与迁移指南](/zh-CN/self-host/migration/content-moderation)）插件。
+   - **从插件市场添加**：跳转到插件市场审核分类（`/config/tool/marketplace?type=moderation`），可直接安装官方提供的 **百度内容安全**（`baidu`）、**阿里云内容安全**（`aliyun`）、**腾讯云内容安全**（`tencent`）、**关键词审核**（`keyword`）或 **旧版自定义审核兼容**（`legacy-custom-censor`，适配旧版配置方式详见[内容审核升级与迁移指南](/self-host/migration/content-moderation)）插件。
    - **从本地安装**：上传自行打包或离线分发的 `.pkg` / `.zip` 插件包。
 3. 点击目标插件右侧的 **配置参数**，按插件声明的表单填写厂商凭据或策略 ID：
    - 标记为敏感字段的密钥在服务端采用 AES-256-GCM 加密存储，接口和界面均做脱敏展示，修改时需填写新值，留空则保留已有密钥或按插件校验规则清理。
@@ -78,7 +78,7 @@ FastGPT 将内容审核（Content Moderation）抽象为独立插件类型 `mode
 
 如需接入自建安全网关或未内置的第三方审核服务，可基于 FastGPT 插件体系扩展 `moderation` 类型插件：
 
-- **环境准备与打包发布**：Node.js/pnpm 环境、目录约定、本地调试与 `.pkg` 打包上架流程与工具插件一致，请参见[系统工具开发指南](/zh-CN/plugin/system-tool-development)与[调试、打包与发布](/zh-CN/plugin/debugging-and-publishing)。
+- **环境准备与打包发布**：Node.js/pnpm 环境、目录约定、本地调试与 `.pkg` 打包上架流程与工具插件一致，请参见[系统工具开发指南](/plugin/system-tool-development)与[调试、打包与发布](/plugin/debugging-and-publishing)。
 - **脚手架与核心契约**：执行 `npx @fastgpt-plugin/cli create my-moderation --type moderation` 生成模板；入口使用 `defineModeration()` 与 `defineModerationManifest()`，通过 `secretSchema` 声明凭据与厂商策略 ID，接收同步文本 `input.content` 并返回标准 `verdict`（`pass` / `block` / `suspected` / `error`）与 `hits`。上游请求异常应捕获后返回 `ctx.moderationError('...')`，避免直接抛出。
 
 使用 Claude Code、Codex 或其他 Coding Agent 开发时，可直接复制以下提示词：

@@ -3,13 +3,17 @@ import createKey from '@/pages/api/support/openapi/create';
 import listKeys from '@/pages/api/support/openapi/list';
 import copyKey from '@/pages/api/support/openapi/copy';
 import updateKey from '@/pages/api/support/openapi/update';
-import { backfillOpenApiKeyTypeRecord } from '@/migration/tasks/4180/20261104_backfill_openapi_key_type/service';
 import deleteKey from '@/pages/api/support/openapi/delete';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs,
+  updateOneResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import {
   ManageRoleVal,
   ReadRoleVal,
@@ -44,7 +48,7 @@ beforeEach(async () => {
     tmbId: owner.tmbId
   });
   appId = String(app._id);
-  await MongoResourcePermission.create(
+  await insertResourcePermissionDocs(
     admins.map((member) => ({
       resourceType: 'app',
       teamId: member.teamId,
@@ -56,46 +60,42 @@ beforeEach(async () => {
 });
 
 describe('application administrators share key management', () => {
-  it.each([undefined, 'personal'])(
-    'keeps migrated historical default-app keys private to their member (%s)',
-    async (type) => {
-      const [member, otherAdmin] = admins;
-      const openApiRepo = injectRepo(OpenApiRepoToken);
-      const key = await insertRawOpenApiDoc({
-        teamId: member.teamId,
-        tmbId: member.tmbId,
-        apiKey: 'legacy-default-app-secret',
-        name: 'historical personal key',
-        appId: appId.toUpperCase(),
-        ...(type ? { type } : {})
-      });
-      await MongoResourcePermission.deleteMany({ resourceId: appId, tmbId: member.tmbId });
-      const id = String(key._id);
-      await backfillOpenApiKeyTypeRecord(id);
-      const ownList = await Call(listKeys, { auth: member });
-      expect(ownList.error).toBeUndefined();
-      expect(ownList.data).toEqual([
-        expect.objectContaining({
-          _id: id,
-          type: 'personal',
-          defaultAppId: appId,
-          authProxy: false
-        })
-      ]);
-      expect(ownList.data[0].appId).toBeUndefined();
-      const appList = await Call(listKeys, { auth: otherAdmin, query: { type: 'app', appId } });
-      expect(appList.data).toEqual([]);
-      expect((await Call(copyKey, { auth: member, body: { id } })).data).toBe(
-        'legacy-default-app-secret'
-      );
-      expect((await Call(copyKey, { auth: otherAdmin, body: { id } })).error).toBeDefined();
-      const updated = await Call(updateKey, { auth: member, body: { _id: id, name: 'updated' } });
-      expect(updated.error).toBeUndefined();
-      expect((await openApiRepo.findById({ id }))?.appId).toBe(appId);
-      expect((await Call(deleteKey, { auth: otherAdmin, query: { id } })).error).toBeDefined();
-      expect((await Call(deleteKey, { auth: member, query: { id } })).error).toBeUndefined();
-    }
-  );
+  it('keeps historical default-app personal keys private to their member', async () => {
+    const [member, otherAdmin] = admins;
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const key = await insertRawOpenApiDoc({
+      teamId: member.teamId,
+      tmbId: member.tmbId,
+      apiKey: 'legacy-default-app-secret',
+      name: 'historical personal key',
+      type: ApiKeyTypeEnum.personal,
+      appId: appId.toUpperCase()
+    });
+    await deleteResourcePermissionDocs({ resourceId: appId, tmbId: member.tmbId });
+    const id = String(key._id);
+    const ownList = await Call(listKeys, { auth: member });
+    expect(ownList.error).toBeUndefined();
+    expect(ownList.data).toEqual([
+      expect.objectContaining({
+        _id: id,
+        type: 'personal',
+        defaultAppId: appId,
+        authProxy: false
+      })
+    ]);
+    expect(ownList.data[0].appId).toBeUndefined();
+    const appList = await Call(listKeys, { auth: otherAdmin, query: { type: 'app', appId } });
+    expect(appList.data).toEqual([]);
+    expect((await Call(copyKey, { auth: member, body: { id } })).data).toBe(
+      'legacy-default-app-secret'
+    );
+    expect((await Call(copyKey, { auth: otherAdmin, body: { id } })).error).toBeDefined();
+    const updated = await Call(updateKey, { auth: member, body: { _id: id, name: 'updated' } });
+    expect(updated.error).toBeUndefined();
+    expect((await openApiRepo.findById({ id }))?.appId).toBe(appId);
+    expect((await Call(deleteKey, { auth: otherAdmin, query: { id } })).error).toBeDefined();
+    expect((await Call(deleteKey, { auth: member, query: { id } })).error).toBeUndefined();
+  });
 
   it('lets each administrator view, copy, edit and delete the other administrator’s application key', async () => {
     for (const [index, admin] of admins.entries()) {
@@ -146,7 +146,7 @@ describe('application administrators share key management', () => {
 
   it('rejects every management operation after the creator loses application management permission', async () => {
     const admin = admins[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: admin.teamId,
       resourceId: null,
@@ -165,10 +165,10 @@ describe('application administrators share key management', () => {
     const id = key._id;
     // 使用、编辑、日志查看和无权限都不等于管理；团队创建权限和创建人身份不能替代应用权限。
     for (const permission of [0, ReadRoleVal, WriteRoleVal, AppReadChatLogRoleVal]) {
-      await MongoResourcePermission.updateOne(
-        { resourceType: 'app', resourceId: appId, tmbId: admin.tmbId },
-        { $set: { permission } }
-      );
+      await updateOneResourcePermissionDoc({
+        filter: { resourceType: 'app', resourceId: appId, tmbId: admin.tmbId },
+        update: { $set: { permission } }
+      });
       const calls = [
         () => Call(createKey, { auth: admin, body: { type: 'app', appId, name: 'forbidden' } }),
         () => Call(listKeys, { auth: admin, query: { type: 'app', appId } }),

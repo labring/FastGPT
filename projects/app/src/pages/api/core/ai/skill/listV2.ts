@@ -2,7 +2,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
 import {
   getAgentSkillFolderAccess,
@@ -44,7 +44,7 @@ async function handler(req: ApiRequestProps<ListSkillsV2Query>): Promise<ListSki
             folderId: currentFolderId
           });
     if (!folderAccess?.canBrowse) {
-      await authSkill({
+      await authSkillNode({
         req,
         authToken: true,
         authApiKey: true,

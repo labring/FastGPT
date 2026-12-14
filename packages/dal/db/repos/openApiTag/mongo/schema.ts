@@ -1,5 +1,5 @@
 import { Schema, type Types } from 'mongoose';
-import { OpenApiTagTypeSchema } from '@fastgpt/global/openapi/support/openapi/tag';
+import { OPEN_API_TAG_TYPES } from '@fastgpt/global/openapi/support/openapi/tag';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DEFAULT_OPEN_API_TAG_ORDER, OPEN_API_TAG_NAME_MAX_LENGTH } from '../repo.type';
 
@@ -37,7 +37,7 @@ const OpenApiTagMongoSchema = new Schema(
     },
     type: {
       type: String,
-      enum: [...OpenApiTagTypeSchema.options],
+      enum: [...OPEN_API_TAG_TYPES],
       required: true
     },
     order: {

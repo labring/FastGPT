@@ -15,11 +15,15 @@ import {
   PublishMcpToolSetAppBodySchema,
   type PublishAppResponseType
 } from '@fastgpt/global/openapi/core/app/version/api';
-import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import type { ClientSession } from '@fastgpt/service/common/mongo';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
@@ -29,11 +33,11 @@ import {
 } from '@fastgpt/service/core/app/controller';
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
-  normalizeAppWorkflow
+  normalizeAppWorkflow,
+  type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
@@ -148,7 +152,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
 
   /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
   const createSaveResponse = async (
-    savedVersion: AppVersionSchemaType | undefined
+    savedVersion: AppVersionWorkflowInput | undefined
   ): Promise<PublishAppResponseType> => {
     if (!savedVersion) return;
 
@@ -168,15 +172,10 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   if (autoSave) {
     const savedVersion = await mongoSessionRun(async (session) => {
       const metadata = await resolveSaveMetadata(session);
-      const version = await MongoAppVersion.findOneAndUpdate(
-        {
-          appId,
-          isAutoSave: true
-        },
-        {
+      const version = await injectRepo(AppVersionRepoToken).upsertAutoSave({
+        data: {
           tmbId,
           appId,
-          isAutoSave: true,
           nodes: normalizedWorkflow.nodes,
           edges: normalizedWorkflow.edges,
           chatConfig: normalizedWorkflow.chatConfig,
@@ -184,9 +183,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           time: new Date(),
           ...metadata
         },
-
-        { session, upsert: true, new: true }
-      );
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       const updateResult = await MongoApp.updateOne(
         { _id: appId },
@@ -194,7 +192,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         { session }
       );
       if (updateResult.matchedCount !== 1) throw AppErrEnum.unExist;
-      return returnWorkflow ? version.toObject() : undefined;
+      return returnWorkflow ? version : undefined;
     });
 
     updateParentFoldersUpdateTime({
@@ -229,21 +227,19 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     }
 
     // create version histories
-    const [version] = await MongoAppVersion.create(
-      [
-        {
-          appId,
-          nodes: normalizedWorkflow.nodes,
-          edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
-          isPublish,
-          versionName,
-          tmbId,
-          ...metadata
-        }
-      ],
-      { session, ordered: true }
-    );
+    const version = await injectRepo(AppVersionRepoToken).create({
+      data: {
+        appId,
+        nodes: normalizedWorkflow.nodes,
+        edges: normalizedWorkflow.edges,
+        chatConfig: normalizedWorkflow.chatConfig,
+        isPublish,
+        versionName,
+        tmbId,
+        ...metadata
+      },
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
 
     // update app
     const setUpdate = {
@@ -273,7 +269,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       }
     );
     if (updateResult.matchedCount !== 1) throw AppErrEnum.unExist;
-    return returnWorkflow ? version.toObject() : undefined;
+    return returnWorkflow ? version : undefined;
   });
 
   updateParentFoldersUpdateTime({

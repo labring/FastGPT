@@ -1,23 +1,22 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillListItemDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
-import { MongoAgentSkills } from '../model/schema';
 
 /**
  * Get a live skill by ID.
  */
-export async function getSkillById(skillId: string): Promise<AgentSkillSchemaType | null> {
-  const skill = await MongoAgentSkills.findOne({
-    _id: skillId,
-    deleteTime: null
-  }).lean();
-
-  return skill as AgentSkillSchemaType | null;
+export async function getSkillById(skillId: string): Promise<AgentSkillListItemDTO | null> {
+  return injectRepo(AgentSkillRepoToken).findActiveById({
+    id: skillId,
+    includeRuntimeSkills: true
+  });
 }
 
 /**
  * 按 Skill ID 批量查询名称与软删除标记（包含已软删除记录），返回以规范化 Skill ID 为键的映射。
- * 自动过滤非法 ID 并去重，使用主库窄投影读取以避免从库复制延迟误判缺失。
+ * 自动过滤非法 ID 并去重，使用主库极窄 3 字段（`_id`/`name`/`deleteTime`）读取以避免从库复制延迟误判缺失或因 `avatar`/`type` 等无关脏字段丢行。
  */
 export async function getSkillNameAndDeletedMap(
   ids: ReadonlyArray<string | null | undefined>
@@ -25,17 +24,17 @@ export async function getSkillNameAndDeletedMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const skills = await MongoAgentSkills.find(
-    { _id: { $in: uniqueIds } },
-    { _id: 1, name: 1, deleteTime: 1 }
-  ).lean<Array<{ _id: unknown; name?: string; deleteTime?: Date | null }>>();
+  const skills = await injectRepo(AgentSkillRepoToken).findNameStatusesByIds({
+    ids: uniqueIds,
+    includeDeleted: true
+  });
 
   return new Map(
     skills.map((skill) => [
-      String(skill._id),
+      skill._id,
       {
         name: skill.name ?? '',
-        deleted: skill.deleteTime !== null && skill.deleteTime !== undefined
+        deleted: skill.deleteTime !== null
       }
     ])
   );
@@ -48,9 +47,8 @@ export async function getSkillNameAndDeletedMap(
  * full permission and inheritance semantics.
  */
 export async function canModifySkill(skillId: string, tmbId: string): Promise<boolean> {
-  const skill = await MongoAgentSkills.findOne({
-    _id: skillId,
-    deleteTime: null
+  const skill = await injectRepo(AgentSkillRepoToken).findNodeById({
+    id: skillId
   });
 
   if (!skill) {
@@ -61,5 +59,5 @@ export async function canModifySkill(skillId: string, tmbId: string): Promise<bo
     return false;
   }
 
-  return skill.tmbId?.toString() === tmbId;
+  return skill.tmbId === tmbId;
 }

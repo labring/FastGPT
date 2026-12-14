@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ClientSession } from '../../../common/mongo';
@@ -6,7 +8,6 @@ import {
   bridgeDbSessionToClientSession
 } from '../../../common/mongo/sessionRun';
 import { normalizePagination } from '../../../common/api/pagination';
-import { MongoDatasetData } from '../data/schema';
 import { hasDatasetTrainingTask } from '../training/orchestration';
 import {
   assertDatasetSynonymEnabled,
@@ -34,7 +35,6 @@ export const cleanupUnusedDatasetSynonymMappings = async (
 
   if (!serviceEnv.DATASET_SYNONYM_ENABLED) return;
 
-  const effectiveSession = session ?? bridgedClientSession;
   const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
 
   const config = await datasetSynonymService.getConfig({
@@ -43,11 +43,12 @@ export const cleanupUnusedDatasetSynonymMappings = async (
     tx: effectiveTx
   });
   if (!config) return;
-  const historicalData = await MongoDatasetData.exists({
-    teamId,
-    datasetId,
-    synonymVersion: { $ne: config.version }
-  }).session(effectiveSession ?? null);
+  const historicalData = await injectRepo(DatasetDataRepoToken).existsBySynonymVersionNotEqual({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    version: config.version,
+    tx: effectiveTx
+  });
   if (historicalData) return;
 
   const deletedCount = await datasetSynonymService.deleteMappingsBelowVersion({

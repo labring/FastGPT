@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { GetDatasetDataListResponse } from '@fastgpt/global/openapi/core/dataset/data/api';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { Types } from '@fastgpt/service/common/mongo';
+import { insertDatasetDataDoc, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
 const ids = vi.hoisted(() => ({
   teamId: '68ad85a7463006c963799a01',
@@ -37,7 +37,7 @@ const listData = async (pagination: {
 
 describe('dataset data list pagination', () => {
   beforeEach(async () => {
-    await MongoDatasetData.create([
+    await insertDatasetDataDocs([
       ...Array.from({ length: 65 }, (_, index) => ({
         ...ids,
         q: `record ${index + 1}`,
@@ -118,7 +118,7 @@ describe('dataset data list pagination', () => {
 
   it('falls back to the ObjectId timestamp for data created before createTime existed', async () => {
     const legacyId = new Types.ObjectId();
-    await MongoDatasetData.collection.insertOne({
+    await insertDatasetDataDoc({
       _id: legacyId,
       teamId: new Types.ObjectId(ids.teamId),
       tmbId: new Types.ObjectId(ids.tmbId),
@@ -126,8 +126,9 @@ describe('dataset data list pagination', () => {
       collectionId: new Types.ObjectId(ids.collectionId),
       q: 'legacy record without createTime',
       a: '',
-      chunkIndex: 999
-    } as any);
+      chunkIndex: 999,
+      createTime: null
+    });
 
     const result = await listData({ searchText: 'legacy record without createTime' });
 

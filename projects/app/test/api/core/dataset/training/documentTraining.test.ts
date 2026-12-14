@@ -12,16 +12,23 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import {
+  countDatasetDataDocs,
+  findDatasetDataDocById,
+  findDatasetDataDocs,
+  getDatasetDataMongoModel
+} from '@test/utils/datasetDataFixture';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { mockVectorInsert } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -34,10 +41,20 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 const createPushContext = async () => {
   const fixture = await createDatasetCollectionFixture();
   const models = getModelTestDefaults();
-  await fixture.dataset.updateOne({
-    $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-  });
   const { root, scope } = fixture;
+  if (models.embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: models.embedding.modelId
+    });
+  }
+  if (models.llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: models.llm.modelId }
+    });
+  }
 
   const push = (
     q: string,
@@ -74,12 +91,13 @@ it('reports pending ordinary indexes without creating a legacy training task', a
   expect(pushed.code).toBe(200);
   expect(pushed.data).toMatchObject({ insertLen: 1, dataIds: [expect.any(String)] });
   const [dataId] = pushed.data.dataIds;
-  expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+  expect(await findDatasetDataDocById(dataId)).toMatchObject({
     draftIndexes: [draft],
     indexes: []
   });
+  const DatasetDataModel = getDatasetDataMongoModel();
   expect(
-    new MongoDatasetData({
+    new DatasetDataModel({
       ...scope,
       indexStatus: DatasetDataIndexStageEnum.index,
       indexes: [{ ...draft, dataId: '' }]
@@ -96,17 +114,19 @@ it('reports pending ordinary indexes without creating a legacy training task', a
     slowestTrainingStatus: CollectionTrainingStatusEnum.running,
     finalErrorAmount: 0
   });
-  expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+  expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 });
 
 it('honors the first training bill and rejects attempts to overwrite it', async () => {
   const { push, detail, scope } = await createPushContext();
   const createBill = async () =>
-    MongoUsage.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      totalPoints: 0,
-      source: UsageSourceEnum.training
+    injectRepo(UsageRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        totalPoints: 0,
+        source: UsageSourceEnum.training
+      }
     });
   const [first, other] = await Promise.all([createBill(), createBill()]);
   const billId = String(first._id);
@@ -119,7 +139,9 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
   const malformed = await push('Chunk with an invalid bill ID', { billId: 'not-an-id' });
   expect(malformed.error).toMatchObject({ statusCode: 400 });
   expect(await detail()).toMatchObject({ code: 200, data: { activeTrainingAmount: 2 } });
-  const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
+  const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+    id: scope.collectionId
+  });
   expect(collection?.training?.usageId).toBe(billId);
   expect(
     (
@@ -130,18 +152,27 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
     ).filter((item) => item.itemType === UsageItemTypeEnum.training_vector)
   ).toHaveLength(1);
 
-  const sibling = await MongoDatasetCollection.create({
-    ...scope,
-    name: 'Other document',
-    type: DatasetCollectionTypeEnum.file
+  const [sibling] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: scope.datasetId,
+        name: 'Other document',
+        nameSortKey: buildDatasetCollectionNameSortKey('Other document'),
+        type: DatasetCollectionTypeEnum.file
+      }
+    ]
   });
   const reused = await push('Chunk in another document', {
     billId,
     collectionId: String(sibling._id)
   });
   expect(reused.error).toMatchObject({ statusCode: 400 });
-  expect(await MongoDatasetData.countDocuments({ collectionId: sibling._id })).toBe(0);
-  expect((await MongoDatasetCollection.findById(sibling._id).lean())?.training).toBeUndefined();
+  expect(await countDatasetDataDocs({ collectionId: sibling._id })).toBe(0);
+  expect(
+    (await injectRepo(DatasetCollectionRepoToken).findById({ id: sibling._id }))?.training
+  ).toBeUndefined();
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
@@ -178,13 +209,16 @@ it.skipIf(!redisUrl)(
           .filter((job) => job.data.collectionId.toLowerCase() === scope.collectionId)
           .map((job) => job.data)
       ).toEqual([{ collectionId: scope.collectionId }]);
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
-      expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(
-        0
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
+      expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
+      const pendingRows = await findDatasetDataDocs(
+        { collectionId: scope.collectionId },
+        { sort: { q: 1 } }
       );
-      const pendingRows = await MongoDatasetData.find({ collectionId: scope.collectionId })
-        .sort({ q: 1 })
-        .lean();
       expect(pendingRows.map((row) => row.trainingIndexSize)).toEqual([128, 256]);
       expect(await detail()).toMatchObject({
         code: 200,
@@ -241,7 +275,7 @@ it.skipIf(!redisUrl)(
             code: 200,
             data: { queuedCounts: { index: 0 }, trainingCounts: { index: 0 }, trainedCount: 3 }
           });
-          const rows = await MongoDatasetData.find({ collectionId: scope.collectionId }).lean();
+          const rows = await findDatasetDataDocs({ collectionId: scope.collectionId });
           expect(rows).toHaveLength(3);
           for (const row of rows) {
             expect(row.indexStatus).toBeUndefined();
@@ -266,10 +300,9 @@ it.skipIf(!redisUrl)(
                 call.texts.length > 0
             )
           ).toHaveLength(3);
-          expect(
-            await MongoDatasetDataText.countDocuments({ collectionId: scope.collectionId })
-          ).toBe(0);
-          const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
+          const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+            id: scope.collectionId
+          });
           expect(collection?.training).toBeUndefined();
           expect(
             (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined

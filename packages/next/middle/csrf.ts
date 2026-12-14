@@ -1,5 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { FASTGPT_WEB_REQUEST_HEADER } from '../../global/common/system/constants';
+import {
+  SESSION_ACCESS_COOKIE_NAME,
+  SESSION_REFRESH_COOKIE_NAME
+} from '../../global/support/user/session/constants';
 
 type RequestHeaders = Headers | Record<string, string | string[] | undefined>;
 type WebRequest = {
@@ -21,12 +25,19 @@ const getHeader = (headers: RequestHeaders, name: string) => {
   return Array.isArray(value) ? value.join(',') : value;
 };
 
-const hasCookie = (cookie: string | undefined, name: string) =>
-  cookie?.split(';').some((item) => item.trim().startsWith(`${name}=`)) ?? false;
-
 /** 判断登录 Cookie 请求是否需要 Web 请求标记。 */
-export const shouldValidateWebRequest = (req: WebRequest) =>
-  hasCookie(getHeader(req.headers, 'cookie'), 'fastgpt_token');
+export const shouldValidateWebRequest = (req: WebRequest) => {
+  const cookie = getHeader(req.headers, 'cookie');
+  return (
+    cookie?.split(';').some((item) => {
+      const trimmed = item.trim();
+      return (
+        trimmed.startsWith(`${SESSION_ACCESS_COOKIE_NAME}=`) ||
+        trimmed.startsWith(`${SESSION_REFRESH_COOKIE_NAME}=`)
+      );
+    }) ?? false
+  );
+};
 
 /** 校验登录 Cookie 请求是否带有由 FastGPT Web 客户端添加的标记。 */
 export const isValidWebRequest = (req: WebRequest) => {

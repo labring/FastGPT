@@ -1,7 +1,8 @@
-import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import type { DatasetDataRecallItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { recallFullTextFromVectorStore } from '../../../common/vectorDB/controller';
 import type { FullTextSearchProps, FullTextSearchItem } from '../../../common/vectorDB/type';
-import { findActiveDatasetDataByVectorIds } from './mongo/dataQuery';
 
 /**
  * 召回 over-fetch：单条业务块可能对应多条索引向量，按 dataId 去重前扩大候选预算（2 倍起，上限 500）。
@@ -10,7 +11,7 @@ export const FULL_TEXT_OVER_FETCH_FACTOR = 2;
 export const FULL_TEXT_OVER_FETCH_MAX = 500;
 
 export type VectorFullTextDocHit = FullTextSearchItem & {
-  data: DatasetDataSchemaType;
+  data: DatasetDataRecallItemDTO;
 };
 
 /**
@@ -46,14 +47,15 @@ export const searchVectorFullTextDocs = async (
     const roundResults: VectorFullTextDocHit[] = [];
     const seen = new Set<string>();
     if (hitCollectionIds.length > 0) {
-      const docs = await findActiveDatasetDataByVectorIds({
-        teamId: props.teamId,
-        datasetIds: props.datasetIds,
+      const docs = await injectRepo(DatasetDataRepoToken).findRecallItemsByVectorIds({
+        teamId: String(props.teamId),
+        datasetIds: props.datasetIds.map(String),
         collectionIds: hitCollectionIds,
-        vectorIds: scopedHits.map((hit) => hit.id)
+        vectorIds: scopedHits.map((hit) => String(hit.id)),
+        useReadReplica: false
       });
 
-      const mapping = new Map<string, DatasetDataSchemaType>();
+      const mapping = new Map<string, DatasetDataRecallItemDTO>();
       for (const doc of docs) {
         for (const index of doc.indexes ?? []) {
           mapping.set(`${String(doc.collectionId)}:${String(index.dataId)}`, doc);

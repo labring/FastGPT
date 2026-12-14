@@ -1,25 +1,20 @@
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { documentIndexTrainingModes } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { Types } from '@fastgpt/service/common/mongo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   GetCollectionTrainingDetailQuerySchema,
   GetCollectionTrainingDetailResponseSchema,
   type GetCollectionTrainingDetailResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/api';
-import {
-  datasetDataRunningRebuildCountFields,
-  datasetDataStatusCountFields,
-  documentIndexTrainingModes,
-  type DatasetDataStatusCounts
-} from '@fastgpt/service/core/dataset/data/query';
 
 const defaultCounts: Record<TrainingModeEnum, number> = {
   chunk: 0, // 保留公开接口的阶段键
@@ -48,39 +43,18 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionTrainingDetai
     authApiKey: true
   });
 
-  const match = {
-    teamId: new Types.ObjectId(collection.teamId),
-    datasetId: new Types.ObjectId(collection.datasetId),
-    collectionId: new Types.ObjectId(collection._id)
-  };
-
-  const [document, [dataStatus], [qaCounts]] = await Promise.all([
-    MongoDatasetCollection.findOne(
-      { _id: match.collectionId, teamId: match.teamId, datasetId: match.datasetId },
-      {
-        'training.status': 1,
-        'training.parse.status': 1,
-        'training.runId': 1,
-        'training.runningItems': 1
-      }
-    )
-      .read('primary')
-      .lean(),
-    MongoDatasetData.aggregate<
-      DatasetDataStatusCounts & {
-        rebuildIndexRunningCount: number;
-        rebuildSynonymRunningCount: number;
-      }
-    >([
-      { $match: match },
-      {
-        $group: {
-          _id: null,
-          ...datasetDataStatusCountFields,
-          ...datasetDataRunningRebuildCountFields
-        }
-      }
-    ]),
+  const [document, dataStatus, [qaCounts]] = await Promise.all([
+    injectRepo(DatasetCollectionRepoToken).findTrainingStatusById({
+      id: String(collection._id),
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      includeRunning: true
+    }),
+    injectRepo(DatasetDataRepoToken).getCollectionTrainingDetailCounts({
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      collectionId: String(collection._id)
+    }),
     countDatasetQaTrainingByCollection({
       teamId: collection.teamId,
       datasetId: collection.datasetId,

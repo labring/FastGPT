@@ -4,6 +4,8 @@ import {
   initDatasetTrainingWorker,
   reconcileDatasetTraining
 } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { collectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -16,15 +18,14 @@ import {
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { serviceEnv } from '@fastgpt/service/env';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -57,7 +58,7 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
         }
       ]
     });
-    await MongoDatasetData.create({ ...scope, q: '如何退钱', synonymVersion: 2 });
+    await insertDatasetDataDoc({ ...scope, q: '如何退钱', synonymVersion: 2 });
     const [failedQa] = await datasetQaTrainingService.createMany({
       items: [
         {
@@ -71,7 +72,9 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
       ]
     });
     const training = { status: 'active', revision: 1, usageId: String(new Types.ObjectId()) };
-    await collection.updateOne({ $set: { training } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { training } });
 
     await reconcileDatasetTraining(collectionId);
 
@@ -83,7 +86,9 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
       })
     ).resolves.toEqual([]);
     expect(await datasetQaTrainingService.exists({ id: failedQa._id })).toBe(true);
-    expect((await MongoDatasetCollection.findById(collectionId).lean())?.training).toMatchObject({
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId }))?.training
+    ).toMatchObject({
       status: 'active',
       usageId: training.usageId
     });
@@ -105,13 +110,19 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
   serviceEnv.DATASET_SYNONYM_ENABLED = true;
 
   try {
-    const { root, dataset, scope } = await createDatasetCollectionFixture();
+    const { root, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
     if (!llm || !embedding) throw new Error('Default test models are not initialized');
-    await dataset.updateOne({
-      $set: { vectorModelId: embedding.modelId, agentModelId: llm.modelId }
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
     });
-    const data = await MongoDatasetData.create({
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: llm.modelId }
+    });
+    const data = await insertDatasetDataDoc({
       ...scope,
       q: '如何退钱',
       indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed,
@@ -146,7 +157,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
         .filter(({ data }) => data.collectionId === scope.collectionId)
         .map(({ data }) => data)
     ).toEqual([{ collectionId: scope.collectionId }]);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 
     await initDatasetTrainingWorker();
     await vi.waitFor(
@@ -162,7 +173,8 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
           (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined
         ).toBeUndefined();
         expect(
-          (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+          (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+            ?.training
         ).toBeUndefined();
         expect(await collectionUpdates.getJobs(['delayed', 'waiting'])).toEqual(
           expect.arrayContaining([
@@ -178,7 +190,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
     expect(mockGetVectors).toHaveBeenCalledWith(
       expect.objectContaining({ inputs: [{ type: 'text', input: '如何退款' }] })
     );
-    const indexed = await MongoDatasetData.findById(data._id).lean();
+    const indexed = await findDatasetDataDocById(data._id);
     expect(indexed).toMatchObject({
       synonymVersion: 1,
       indexes: [
@@ -187,8 +199,12 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
       ]
     });
     expect(indexed?.indexStatus).toBeUndefined();
-    expect(indexed?.indexes[0].dataId).not.toBe('old-refund-vector');
-    expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+    expect(indexed?.indexes?.[0].dataId).not.toBe('old-refund-vector');
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+    ).toBe(1);
   } finally {
     serviceEnv.DATASET_SYNONYM_ENABLED = previousSynonymEnabled;
     await closeRedisRuntime();

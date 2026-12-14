@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getChannelList, getChannelPageList, putChannel } from '@/web/core/ai/model/channel';
+import {
+  channelListItemToChannelInfo,
+  getChannelList,
+  getChannelPageList,
+  putChannel
+} from '@/web/core/ai/model/channel';
+import { ChannelStatusEnum } from '@fastgpt/global/core/ai/model/channel';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import type { ChannelListItem } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 
@@ -56,8 +62,49 @@ describe('channel list requests', () => {
     expect(get).toHaveBeenCalledTimes(1);
 
     const params = { channelType: 'system' as const, pageNum: 3, pageSize: 2 };
-    expect(await getChannelPageList(params)).toBe(empty);
+    expect(await getChannelPageList(params)).toEqual(empty);
     expect(get).toHaveBeenLastCalledWith({ url: '/core/ai/model/channel/list', params });
+  });
+
+  it('normalizes unknown channel status and configured protocol at HTTP read boundary without fabricating omitted configs', async () => {
+    get.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          id: 1,
+          name: 'future-status',
+          type: 1,
+          status: 99,
+          models: [],
+          relatedModelCount: 0
+        },
+        {
+          id: 2,
+          name: 'future-protocol',
+          type: 1,
+          status: ChannelStatusEnum.ChannelStatusAutoDisabled,
+          models: [],
+          configs: { chat_upstream_protocol: 'legacy_protocol', vendor_flag: true },
+          relatedModelCount: 0
+        }
+      ]
+    });
+
+    const page = await getChannelPageList({ channelType: 'system', pageNum: 1, pageSize: 20 });
+    expect(page.list[0]?.status).toBe(ChannelStatusEnum.ChannelStatusUnknown);
+    expect(page.list[0]?.configs).toBeUndefined();
+    expect(page.list[1]?.status).toBe(ChannelStatusEnum.ChannelStatusAutoDisabled);
+    expect(page.list[1]?.configs).toEqual({
+      chat_upstream_protocol: 'auto',
+      vendor_flag: true
+    });
+
+    expect(
+      channelListItemToChannelInfo({
+        ...page.list[0]!,
+        status: 99 as ChannelStatusEnum
+      }).status
+    ).toBe(ChannelStatusEnum.ChannelStatusUnknown);
   });
 
   it('omits undefined key in putChannel while preserving explicit empty string to clear key', async () => {

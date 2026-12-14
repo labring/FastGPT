@@ -1,4 +1,5 @@
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { authOutLinkCrud } from '@fastgpt/service/support/permission/publish/authLink';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -31,7 +32,7 @@ async function handler(
     per: ManagePermissionVal
   });
 
-  await MongoOutLink.deleteOne({ _id: id, teamId });
+  await injectRepo(OutLinkRepoToken).deleteById({ id, teamId });
   if (outLink.type === 'wechat') await removeWechatPollJob(outLink.shareId);
 
   (async () => {

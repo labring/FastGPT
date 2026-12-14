@@ -12,7 +12,7 @@ import {
   DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionTreeNodeReadSchema
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
-import { UserLookupReadSchema } from '@fastgpt/dal/db/repos/user/repo.type';
+import { UserUsernameReadSchema } from '@fastgpt/dal/db/repos/user/repo.type';
 import {
   TeamMemberIdReadSchema,
   TeamMemberUserIdReadSchema
@@ -164,7 +164,7 @@ describe('API dataset DAL narrow read schemas', () => {
     expect(
       parseRepoRows({
         table: 'users',
-        schema: UserLookupReadSchema,
+        schema: UserUsernameReadSchema,
         rows: [
           { _id: { toString: () => userId }, username: 'alice' },
           { _id: 'not-an-object-id', username: 'broken' }

@@ -3,7 +3,7 @@ import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import { ModerationRecordSchema } from '@fastgpt/global/core/plugin/moderation/type';
+import { ModerationVerdictValues } from '@fastgpt/global/core/plugin/moderation/type';
 import { defineMongoCollection } from '../../../mongo/collection';
 
 export const ModerationRecordCollectionName = 'system_moderation_records';
@@ -62,7 +62,7 @@ const ModerationRecordMongoSchema = new Schema(
     provider: { type: String },
     verdict: {
       type: String,
-      enum: [...ModerationRecordSchema.shape.verdict.options],
+      enum: [...ModerationVerdictValues],
       required: true
     },
     keywords: {

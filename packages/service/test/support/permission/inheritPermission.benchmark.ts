@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type Mock } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ManageRoleVal,
@@ -8,14 +8,24 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  ResourcePermissionService,
+  resourcePermissionService
+} from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
+import {
+  countResourcePermissionDocs,
+  getResourcePermissionCollection,
+  insertResourcePermissionDocs,
+  type ResourcePermissionRawDocInput
+} from '@test/utils/resourcePermissionFixture';
 
 /**
  * 资源权限继承同步性能基准（真实 mongo）。
@@ -39,7 +49,7 @@ import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
  */
 
 type FakeUsers = Awaited<ReturnType<typeof getFakeUsers>>;
-type PatchResources = typeof resourcePermissionRepo.patchResources;
+type PatchResources = ResourcePermissionRepository['patchResources'];
 
 const PER = PerResourceTypeEnum.app;
 
@@ -52,7 +62,7 @@ const bench = async (fn: () => Promise<void>) => {
   return performance.now() - start;
 };
 
-const countPatches = (patchSpy: MockInstance<PatchResources>) => {
+const countPatches = (patchSpy: Mock<PatchResources>) => {
   const summary = { insert: 0, update: 0, delete: 0, total: 0 };
   for (const [args] of patchSpy.mock.calls) {
     for (const patch of args.patches) {
@@ -76,11 +86,19 @@ const runMeasuredSync = async ({
   newCollaborators: CollaboratorItemType[];
 }) => {
   const findSpy = vi.spyOn(MongoApp, 'find');
-  const patchSpy = vi.spyOn(resourcePermissionRepo, 'patchResources');
+  const realRepo = injectRepo(ResourcePermissionRepoToken);
+  const patchSpy = vi.fn<PatchResources>((params) => realRepo.patchResources(params));
+  const trackedRepo = new Proxy(realRepo, {
+    get(target, prop, receiver) {
+      if (prop === 'patchResources') return patchSpy;
+      return Reflect.get(target, prop, receiver);
+    }
+  });
+  const trackedService = new ResourcePermissionService({ resourcePermissionRepo: trackedRepo });
   try {
     const ms = await bench(async () => {
       await mongoSessionRun(async (session) => {
-        await updateResourceCollaborators({
+        await trackedService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
           resourceModel: MongoApp,
           resourceType: PER,
@@ -124,16 +142,17 @@ const createAppsBulk = async (
     inheritPermission: app.inheritPermission ?? true
   }));
   const aclRows = docs.map((doc) => ({
-    teamId,
+    _id: new Types.ObjectId(),
+    teamId: new Types.ObjectId(teamId),
     resourceType: PER,
     resourceId: doc._id,
-    tmbId,
+    tmbId: new Types.ObjectId(tmbId),
     permission: OwnerRoleVal
   }));
 
   await mongoSessionRun(async (session) => {
     await MongoApp.insertMany(docs, { session });
-    await MongoResourcePermission.insertMany(aclRows, { session });
+    await getResourcePermissionCollection().insertMany(aclRows, { session });
   });
 
   return docs.map((doc) => String(doc._id));
@@ -222,7 +241,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
         [String(m1.tmbId), ReadRoleVal]
       ])
     );
-    const totalRows = await MongoResourcePermission.countDocuments({ teamId, resourceType: PER });
+    const totalRows = await countResourcePermissionDocs({ teamId, resourceType: PER });
 
     expect(patchSummary).toEqual({ insert: 10000, update: 0, delete: 0, total: 10000 });
     expect(findCalls).toBe(2); // 根→children，children→空
@@ -260,7 +279,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
       // setup（不记时）：先把 children 物化为 [owner, m0 Read, m1 Write]
       await mongoSessionRun(async (session) => {
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
           resourceModel: MongoApp,
           resourceType: PER,
@@ -291,7 +310,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
         ])
       );
       expect(sample.some((row) => row.tmbId === String(m1.tmbId))).toBe(false);
-      const totalRows = await MongoResourcePermission.countDocuments({ teamId, resourceType: PER });
+      const totalRows = await countResourcePermissionDocs({ teamId, resourceType: PER });
 
       expect(patchSummary).toEqual({ insert: 5000, update: 5000, delete: 5000, total: 15000 });
       expect(findCalls).toBe(2);
@@ -346,7 +365,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
           [String(m1.tmbId), ReadRoleVal]
         ])
       );
-      const totalRows = await MongoResourcePermission.countDocuments({ teamId, resourceType: PER });
+      const totalRows = await countResourcePermissionDocs({ teamId, resourceType: PER });
 
       const descendants = allIds.length - 1;
       expect(patchSummary).toEqual({
@@ -381,7 +400,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
     // setup（不记时）：先物化 children
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
         resourceModel: MongoApp,
         resourceType: PER,
@@ -435,7 +454,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
       ];
 
       await mongoSessionRun(async (session) => {
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
           resourceModel: MongoApp,
           resourceType: PER,
@@ -459,7 +478,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
         resourceType: PER
       });
       expect(toPermissionMap(sample)).toEqual(new Map([[String(users.owner.tmbId), OwnerRoleVal]]));
-      const totalRows = await MongoResourcePermission.countDocuments({ teamId, resourceType: PER });
+      const totalRows = await countResourcePermissionDocs({ teamId, resourceType: PER });
 
       expect(patchSummary).toEqual({ insert: 0, update: 0, delete: 10000, total: 10000 });
       expect(findCalls).toBe(2);
@@ -624,7 +643,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
       // 未命中残差 = i%20 ∈ {1,3,7,11,13,17}（共 3000 个）
       const RESIDUES = new Set([1, 3, 7, 11, 13, 17]);
       const resourceIds = Array.from({ length: RESOURCE_COUNT }, () => new Types.ObjectId());
-      const rows: Record<string, unknown>[] = [];
+      const rows: ResourcePermissionRawDocInput[] = [];
       const noMatchIdx: number[] = [];
 
       for (let i = 0; i < RESOURCE_COUNT; i++) {
@@ -682,29 +701,42 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
       // setup（不记时）：分批插入 5w + 3k 行
       for (let i = 0; i < rows.length; i += 2000) {
-        await MongoResourcePermission.insertMany(rows.slice(i, i + 2000));
+        await insertResourcePermissionDocs(rows.slice(i, i + 2000));
       }
-      const totalRows = await MongoResourcePermission.countDocuments({
+      const totalRows = await countResourcePermissionDocs({
         teamId,
         resourceType: RESOURCE_TYPE
       });
       expect(totalRows).toBe(RESOURCE_COUNT * 5 + noMatchIdx.length);
 
+      // 触发 DAL 模型绑定以确保 15 条存量索引就绪，使 explain 统计命中生产同款 IXSCAN
+      await injectRepo(ResourcePermissionRepoToken).findByResource({
+        teamId,
+        resourceType: PerResourceTypeEnum.team
+      });
+
+      const teamObjectId = new Types.ObjectId(teamId);
+      const resourceObjectIds = resourceIds.map((id) => new Types.ObjectId(id));
+      const queryTmbObjectId = new Types.ObjectId(queryTmbId);
+      const queryOrgObjectIds = queryOrgIds.map((id) => new Types.ObjectId(id));
+
       // 复刻 buildPermissionQuery，唯一变量是 `permission: { $bitsAnySet: 0b111 }` 有无
       const baseQuery = (groupIds: string[], withBitsFilter: boolean) => ({
         resourceType: RESOURCE_TYPE,
-        teamId,
-        resourceId: { $in: resourceIds },
+        teamId: teamObjectId,
+        resourceId: { $in: resourceObjectIds },
         ...(withBitsFilter ? { permission: { $bitsAnySet: 0b111 } } : {}),
         $or: [
-          { tmbId: queryTmbId },
-          ...(groupIds.length ? [{ groupId: { $in: groupIds } }] : []),
-          ...(queryOrgIds.length ? [{ orgId: { $in: queryOrgIds } }] : [])
+          { tmbId: queryTmbObjectId },
+          ...(groupIds.length
+            ? [{ groupId: { $in: groupIds.map((id) => new Types.ObjectId(id)) } }]
+            : []),
+          ...(queryOrgObjectIds.length ? [{ orgId: { $in: queryOrgObjectIds } }] : [])
         ]
       });
 
       const distinctCount = async (q: Record<string, unknown>) => {
-        const ids = await MongoResourcePermission.distinct('resourceId', q);
+        const ids = await getResourcePermissionCollection().distinct('resourceId', q);
         return (ids as unknown[]).length;
       };
 
@@ -725,7 +757,9 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
         // 一次性 explain：对比两种查询的执行计划/扫描量（帮助解释耗时差异）
         const explainStats = async (q: Record<string, unknown>) => {
-          const res = (await MongoResourcePermission.find(q).explain('executionStats')) as any;
+          const res = (await getResourcePermissionCollection()
+            .find(q)
+            .explain('executionStats')) as any;
           const s = res.executionStats;
           const win = res.queryPlanner.winningPlan;
           const firstStage = win.inputStage ??

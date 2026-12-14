@@ -9,10 +9,12 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   authApiFileImportChanges,
   type ApiFileImportChanges
@@ -24,12 +26,14 @@ const fixture = async () => {
   const users = await getFakeUsers(1);
   const actor = users.members[0];
   const teamId = String(users.owner.teamId);
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId: users.owner.tmbId,
-    name: 'dataset',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: true
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId: String(users.owner.tmbId),
+      name: 'dataset',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: true
+    }
   });
   const datasetId = String(dataset._id);
   const acl = async (
@@ -37,41 +41,54 @@ const fixture = async () => {
     permission: number,
     resourceType = PerResourceTypeEnum.collection
   ) =>
-    mongoSessionRun((session) =>
-      resourcePermissionRepo.replaceResource({
-        teamId,
-        resourceType,
-        resourceId,
-        session,
-        collaborators: [
-          { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
-          ...(permission ? [{ tmbId: String(actor.tmbId), permission }] : [])
-        ]
-      })
+    runInTransaction(
+      (tx) =>
+        injectRepo(ResourcePermissionRepoToken).replaceResource({
+          teamId,
+          resourceType,
+          resourceId,
+          tx,
+          collaborators: [
+            { tmbId: String(users.owner.tmbId), permission: OwnerRoleVal },
+            ...(permission ? [{ tmbId: String(actor.tmbId), permission }] : [])
+          ]
+        }),
+      { repos: [ResourcePermissionRepoToken] }
     );
   await acl(datasetId, WriteRoleVal, PerResourceTypeEnum.dataset);
-  const source = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'restricted',
-    type: DatasetCollectionTypeEnum.folder,
-    inheritPermission: false
+  const [source, target] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'restricted',
+        nameSortKey: buildDatasetCollectionNameSortKey('restricted'),
+        type: DatasetCollectionTypeEnum.folder,
+        inheritPermission: false
+      },
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'target',
+        nameSortKey: buildDatasetCollectionNameSortKey('target'),
+        type: DatasetCollectionTypeEnum.folder
+      }
+    ]
   });
-  const target = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'target',
-    type: DatasetCollectionTypeEnum.folder
-  });
-  const file = await MongoDatasetCollection.create({
-    teamId,
-    datasetId,
-    tmbId: users.owner.tmbId,
-    name: 'file',
-    type: DatasetCollectionTypeEnum.apiFile,
-    parentId: source._id
+  const [file] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        datasetId,
+        tmbId: String(users.owner.tmbId),
+        name: 'file',
+        nameSortKey: buildDatasetCollectionNameSortKey('file'),
+        type: DatasetCollectionTypeEnum.apiFile,
+        parentId: source._id
+      }
+    ]
   });
   await acl(String(source._id), 0);
   await acl(String(target._id), ManageRoleVal);
@@ -168,20 +185,27 @@ describe('authApiFileImportChanges', () => {
 
   it('即使目标目录可写，也拒绝跨知识库落位', async () => {
     const { call, acl, teamId, owner } = await fixture();
-    const foreign = await MongoDataset.create({
-      teamId,
-      tmbId: owner.tmbId,
-      name: 'foreign',
-      type: DatasetTypeEnum.dataset,
-      collectionPermissionEnabled: true
+    const foreign = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: String(owner.tmbId),
+        name: 'foreign',
+        type: DatasetTypeEnum.dataset,
+        collectionPermissionEnabled: true
+      }
     });
     await acl(String(foreign._id), WriteRoleVal, PerResourceTypeEnum.dataset);
-    const folder = await MongoDatasetCollection.create({
-      teamId,
-      datasetId: foreign._id,
-      tmbId: owner.tmbId,
-      type: DatasetCollectionTypeEnum.folder,
-      name: 'foreign-folder'
+    const [folder] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          datasetId: String(foreign._id),
+          tmbId: String(owner.tmbId),
+          type: DatasetCollectionTypeEnum.folder,
+          name: 'foreign-folder',
+          nameSortKey: buildDatasetCollectionNameSortKey('foreign-folder')
+        }
+      ]
     });
     await acl(String(folder._id), WriteRoleVal);
     await expect(call({ creationParentIds: [String(folder._id)] })).rejects.toBe(
@@ -197,9 +221,7 @@ describe('authApiFileImportChanges', () => {
 
   it('开启 Dataset.syncAll 要求知识库 Manage 权限，仅 Write 时拒绝', async () => {
     const { call, acl, datasetId } = await fixture();
-    await expect(call({ enableDatasetSyncAll: true })).rejects.toBe(
-      DatasetErrEnum.unAuthDataset
-    );
+    await expect(call({ enableDatasetSyncAll: true })).rejects.toBe(DatasetErrEnum.unAuthDataset);
     await acl(datasetId, ManageRoleVal, PerResourceTypeEnum.dataset);
     await expect(call({ enableDatasetSyncAll: true })).resolves.toBeUndefined();
   });

@@ -3,11 +3,10 @@ import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { NextAPI } from '@/service/middleware/entry';
-import type { ClientTeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getVectorCountByTeamId } from '@fastgpt/service/common/vectorDB/controller';
 import { countEffectiveTeamMembers } from '@fastgpt/service/support/user/team/controller';
 import { appRegistrationService } from '@fastgpt/service/support/appRegistration/service';
@@ -34,7 +33,7 @@ async function handler(
     });
   }
 
-  const planStatusResult: ClientTeamPlanStatusType | undefined = await (async () => {
+  const planStatusResult = await (async () => {
     try {
       const { teamId } = await authCert({
         req,
@@ -60,9 +59,9 @@ async function handler(
             $in: AppTypeList
           }
         }),
-        MongoDataset.countDocuments({
-          teamId,
-          type: { $ne: DatasetTypeEnum.folder }
+        injectRepo(DatasetRepoToken).count({
+          teamId: String(teamId),
+          excludeFolder: true
         }),
         getVectorCountByTeamId(teamId),
         appRegistrationService.countTeamRegistrations({ teamId })

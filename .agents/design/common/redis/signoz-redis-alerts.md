@@ -245,10 +245,8 @@ Failed to enqueue skill creation job, marked skill creation failed
 Failed to resume pending skill creation jobs
 Failed to resume marked skill delete jobs
 Reply job failed
-Wechat getUpdates request failed
-getUpdates API error
-Schedule next poll (completed) failed
-Schedule next poll (failed) failed
+Too many failures, stop polling
+Schedule next Wechat poll failed
 ```
 
 - 严重度和阈值按业务 SLA，默认 `>= 3/5 分钟`。

@@ -1,20 +1,20 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { createModel, updateModelStatus } from '@fastgpt/service/core/ai/model/service';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import {
   assertAuthModels,
   authModels,
@@ -24,8 +24,12 @@ import {
   clearAllMemberModelsCache,
   clearMemberModelsCache
 } from '@fastgpt/service/support/permission/model/cache';
-import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { clearAIModelCollections } from '@test/utils/aiModelFixture';
+import {
+  clearResourcePermissionCollection,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import {
   clearTmpDataCollection,
   getTmpDataCollection,
@@ -72,7 +76,7 @@ const draft = {
   config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
 };
 const grant = (modelId: string, memberId: string) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.model,
     resourceId: modelId,
     teamId,
@@ -84,13 +88,12 @@ const getModelIds = async (targetTeamId = teamId) =>
 
 beforeEach(async () => {
   await Promise.all([
-    MongoAIModel.deleteMany({}),
-    MongoAIModelCatalog.deleteMany({}),
-    MongoResourcePermission.deleteMany({}),
+    clearAIModelCollections(),
+    clearResourcePermissionCollection(),
     clearTmpDataCollection(),
-    MongoGroupMemberModel.deleteMany({}),
-    MongoMemberGroupModel.deleteMany({}),
-    MongoOrgMemberModel.deleteMany({})
+    connectionMongo.connection.collection('team_group_members').deleteMany({}),
+    connectionMongo.connection.collection('team_member_groups').deleteMany({}),
+    connectionMongo.connection.collection('team_org_members').deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
   clearTeamModelCatalogCache();
@@ -191,17 +194,23 @@ describe('authModels', () => {
     expect(await authModels({ actor, modelIds, action: 'use' })).toEqual([]);
   });
   it('uses collaborator grants from groups and direct organizations, including when personal ACL is zero', async () => {
-    const group = await MongoMemberGroupModel.create({ teamId, name: 'Group' });
-    await MongoGroupMemberModel.create({ tmbId, groupId: group._id, role: 'member' });
-    const orgId = new Types.ObjectId();
-    await MongoOrgMemberModel.create({ teamId, tmbId, orgId });
+    const group = await injectRepo(MemberGroupRepoToken).create({
+      data: { teamId, name: 'Group' }
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: { tmbId, groupId: group._id, role: 'member' }
+    });
+    const orgId = new Types.ObjectId().toHexString();
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, tmbId, orgId }]
+    });
     const first = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
     const second = await createModel({
       ...owner,
       tmbId: otherTmbId,
       modelData: { ...draft, model: 'second' }
     });
-    await MongoResourcePermission.insertMany([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.model,
         resourceId: first.modelId,

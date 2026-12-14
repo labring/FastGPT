@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import {
   getDatasetCollectionPermissionEnabled,
   lockDatasetCollectionPermissionState,
@@ -11,14 +12,18 @@ import {
   assertCollectionPermissionEditable
 } from '@fastgpt/service/support/permission/collection/datasetSwitch';
 
+const rawDatasets = () => connectionMongo.connection.collection('datasets');
+
 const createDataset = async (enabled: boolean) => {
   const teamId = String(new Types.ObjectId());
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId: String(new Types.ObjectId()),
-    name: 'permissions',
-    type: DatasetTypeEnum.dataset,
-    collectionPermissionEnabled: enabled
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId: String(new Types.ObjectId()),
+      name: 'permissions',
+      type: DatasetTypeEnum.dataset,
+      collectionPermissionEnabled: enabled
+    }
   });
   return { teamId, datasetId: String(dataset._id) };
 };
@@ -55,9 +60,10 @@ describe('lockDatasetCollectionPermissionState', () => {
         )
       ).toBe(enabled);
       expect(
-        await MongoDataset.findById(props.datasetId)
-          .select('collectionPermissionEnabled collectionPermissionVersion')
-          .lean()
+        await rawDatasets().findOne(
+          { _id: new Types.ObjectId(props.datasetId) },
+          { projection: { collectionPermissionEnabled: 1, collectionPermissionVersion: 1 } }
+        )
       ).toMatchObject({
         collectionPermissionEnabled: enabled,
         collectionPermissionVersion: version
@@ -66,14 +72,14 @@ describe('lockDatasetCollectionPermissionState', () => {
   });
   it('历史记录缺少版本字段时首次锁定自动初始化，无需迁移', async () => {
     const props = await createDataset(false);
-    await MongoDataset.collection.updateOne(
+    await rawDatasets().updateOne(
       { _id: new Types.ObjectId(props.datasetId) },
       { $unset: { collectionPermissionVersion: 1 } }
     );
     await realTransaction((session) => lockDatasetCollectionPermissionState({ ...props, session }));
-    expect(
-      await MongoDataset.collection.findOne({ _id: new Types.ObjectId(props.datasetId) })
-    ).toMatchObject({ collectionPermissionVersion: 1 });
+    expect(await rawDatasets().findOne({ _id: new Types.ObjectId(props.datasetId) })).toMatchObject(
+      { collectionPermissionVersion: 1 }
+    );
   });
   it('不存在或跨团队的知识库不能获取锁', async () => {
     const props = await createDataset(false);
@@ -109,8 +115,8 @@ describe('setDatasetCollectionPermissionEnabled / assertDatasetCollectionPermiss
 
 describe('assertCollectionPermissionEditable', () => {
   const enablePermissionSync = (datasetId: string) =>
-    MongoDataset.updateOne(
-      { _id: datasetId },
+    rawDatasets().updateOne(
+      { _id: new Types.ObjectId(datasetId) },
       {
         $set: {
           'apiDatasetServer.apiServer': { baseUrl: 'https://example.com' },
@@ -139,7 +145,10 @@ describe('assertCollectionPermissionEditable', () => {
     const props = await createDataset(false);
     await realTransaction((session) => assertCollectionPermissionEditable({ ...props, session }));
     expect(
-      await MongoDataset.findById(props.datasetId).select('collectionPermissionVersion').lean()
+      await rawDatasets().findOne(
+        { _id: new Types.ObjectId(props.datasetId) },
+        { projection: { collectionPermissionVersion: 1 } }
+      )
     ).toMatchObject({ collectionPermissionVersion: 1 });
 
     await enablePermissionSync(props.datasetId);
@@ -147,7 +156,10 @@ describe('assertCollectionPermissionEditable', () => {
       realTransaction((session) => assertCollectionPermissionEditable({ ...props, session }))
     ).rejects.toBe(DatasetErrEnum.permissionSyncManaged);
     expect(
-      await MongoDataset.findById(props.datasetId).select('collectionPermissionVersion').lean()
+      await rawDatasets().findOne(
+        { _id: new Types.ObjectId(props.datasetId) },
+        { projection: { collectionPermissionVersion: 1 } }
+      )
     ).toMatchObject({ collectionPermissionVersion: 1 });
   });
 
@@ -169,8 +181,8 @@ describe('assertCollectionPermissionEditable', () => {
     // 修正前守卫是只读查询：开启托管的事务会在协作者事务仍打开时提交，
     // 已放行的 ACL 写入随后照常落地。现在两者争用同一 dataset 文档的写锁。
     const enableTx = realTransaction((session) =>
-      MongoDataset.updateOne(
-        { _id: props.datasetId },
+      rawDatasets().updateOne(
+        { _id: new Types.ObjectId(props.datasetId) },
         { $set: { 'apiDatasetServer.permissionSync': true } },
         { session }
       )

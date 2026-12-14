@@ -79,7 +79,7 @@ describe('getRequiredI18nLanguages', () => {
     expect(getRequiredI18nLanguages(LangEnum.zh_CN)).toEqual([LangEnum.zh_CN]);
   });
 
-  it.each([LangEnum.en, LangEnum.zh_Hant, LangEnum.ko_KR, LangEnum.tr_TR])(
+  it.each([LangEnum.en, LangEnum.zh_Hant, LangEnum.ko_KR, LangEnum.tr_TR, LangEnum.ar])(
     'appends Simplified Chinese fallback for %s',
     (language) => {
       expect(getRequiredI18nLanguages(language)).toEqual([language, LangEnum.zh_CN]);
@@ -104,6 +104,10 @@ describe('getLangMapping', () => {
       expect(getLangMapping(locale)).toBe(LangEnum.tr_TR);
     }
   );
+
+  it.each(['ar', 'ar-SA', 'ar-sa', 'AR_EG'])('maps Arabic locale variant %s to ar', (locale) => {
+    expect(getLangMapping(locale)).toBe(LangEnum.ar);
+  });
 
   it('falls back to English for unsupported locale', () => {
     expect(getLangMapping('fr-FR')).toBe(LangEnum.en);

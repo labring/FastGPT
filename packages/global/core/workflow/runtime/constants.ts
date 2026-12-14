@@ -18,7 +18,8 @@ export enum SseResponseEventEnum {
 
   // Agent
   plan = 'plan', // plan response
-  planStatus = 'planStatus', // plan lifecycle status
+  /** @deprecated 旧版流式计划状态事件，当前不再发送；请直接监听 plan 事件。 */
+  planStatus = 'planStatus', // legacy plan lifecycle status
 
   // Sandbox lifecycle
   sandboxStatus = 'sandboxStatus', // sandbox lifecycle phase notification

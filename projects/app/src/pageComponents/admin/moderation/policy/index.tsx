@@ -23,6 +23,7 @@ import {
   postAdminSaveModerationConfig,
   postAdminUpdateModerationPolicy
 } from '@/web/core/plugin/admin/moderation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DEFAULT_MODERATION_STREAM_INTERVAL,
   ModerationRiskActionEnum,
@@ -31,7 +32,8 @@ import {
 import {
   DefaultSystemModerationPolicy,
   type AdminModerationPluginItemType,
-  type SystemModerationPolicyType
+  type SystemModerationPolicyReadType,
+  type SystemModerationPolicyUpdateType
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { useModerationPolicyDraftStore } from '@/web/core/plugin/admin/moderation/policyDraft';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
@@ -43,13 +45,35 @@ import dynamic from 'next/dynamic';
 
 const ImportPluginModal = dynamic(() => import('@/pageComponents/admin/config/ImportPluginModal'));
 
+/**
+ * 将页面持有的策略读状态转为写请求载荷：
+ * 未被管理员显式改选为已知枚举值的未知动作（`'unknown'`）从请求体中省略，
+ * 交由服务端在事务中保留已持久化的原始动作值。
+ */
+const buildModerationPolicyUpdatePayload = (
+  policy: SystemModerationPolicyReadType
+): SystemModerationPolicyUpdateType => ({
+  ...policy,
+  strategy: {
+    streamInterval: policy.strategy.streamInterval,
+    ...(policy.strategy.suspectedRiskAction !== UNKNOWN_ENUM_VALUE
+      ? { suspectedRiskAction: policy.strategy.suspectedRiskAction }
+      : {}),
+    ...(policy.strategy.serviceExceptionAction !== UNKNOWN_ENUM_VALUE
+      ? { serviceExceptionAction: policy.strategy.serviceExceptionAction }
+      : {})
+  }
+});
+
 export const ModerationPolicy = () => {
   const router = useRouter();
   const { toast } = useToast();
   const { t } = useSafeTranslation();
 
-  const [policy, setPolicy] = useState<SystemModerationPolicyType>(DefaultSystemModerationPolicy);
-  const policyRef = useRef<SystemModerationPolicyType>(DefaultSystemModerationPolicy);
+  const [policy, setPolicy] = useState<SystemModerationPolicyReadType>(
+    DefaultSystemModerationPolicy
+  );
+  const policyRef = useRef<SystemModerationPolicyReadType>(DefaultSystemModerationPolicy);
   const draftRevisionRef = useRef(0);
   const syncedRevisionRef = useRef(0);
   const [plugins, setPlugins] = useState<AdminModerationPluginItemType[]>([]);
@@ -65,9 +89,11 @@ export const ModerationPolicy = () => {
   const savingPolicyRef = useRef(false);
   const [deletingPlugin, setDeletingPlugin] = useState(false);
   const deletingPluginRef = useRef(false);
-  const persistedPolicyRef = useRef<SystemModerationPolicyType | null>(null);
-  const [persistedPolicy, setPersistedPolicy] = useState<SystemModerationPolicyType | null>(null);
-  const setPersistedPolicyState = (next: SystemModerationPolicyType | null) => {
+  const persistedPolicyRef = useRef<SystemModerationPolicyReadType | null>(null);
+  const [persistedPolicy, setPersistedPolicy] = useState<SystemModerationPolicyReadType | null>(
+    null
+  );
+  const setPersistedPolicyState = (next: SystemModerationPolicyReadType | null) => {
     persistedPolicyRef.current = next;
     setPersistedPolicy(next);
   };
@@ -100,8 +126,8 @@ export const ModerationPolicy = () => {
    */
   const updatePolicy = (
     updater:
-      | SystemModerationPolicyType
-      | ((prev: SystemModerationPolicyType) => SystemModerationPolicyType),
+      | SystemModerationPolicyReadType
+      | ((prev: SystemModerationPolicyReadType) => SystemModerationPolicyReadType),
     options?: { markDraftDirty?: boolean }
   ) => {
     if (options?.markDraftDirty !== false) {
@@ -203,7 +229,9 @@ export const ModerationPolicy = () => {
         }
 
         const revisionAtSubmit = draftRevisionRef.current;
-        const updated = await postAdminUpdateModerationPolicy(currentPolicy);
+        const updated = await postAdminUpdateModerationPolicy(
+          buildModerationPolicyUpdatePayload(currentPolicy)
+        );
         setPersistedPolicyState(updated ?? currentPolicy);
         syncedRevisionRef.current = revisionAtSubmit;
         // 使用 allSettled 避免回读失败覆盖“保存成功”状态，回读错误由各自请求提示
@@ -252,7 +280,9 @@ export const ModerationPolicy = () => {
     // 2. 仅当最新草稿仍处于开启状态且尚未持久化开启时，提交策略持久化并防止响应覆盖更晚编辑
     if (nextPolicy.enabled && !persistedPolicyRef.current?.enabled) {
       const revisionAtSubmit = draftRevisionRef.current;
-      const updated = await postAdminUpdateModerationPolicy(nextPolicy);
+      const updated = await postAdminUpdateModerationPolicy(
+        buildModerationPolicyUpdatePayload(nextPolicy)
+      );
       setPersistedPolicyState(updated ?? nextPolicy);
       syncedRevisionRef.current = revisionAtSubmit;
       if (updated && draftRevisionRef.current === revisionAtSubmit) {
@@ -779,7 +809,16 @@ export const ModerationPolicy = () => {
                 <MySelect
                   width={'100%'}
                   isDisabled={isPolicyBusy}
-                  value={policy.strategy.suspectedRiskAction}
+                  value={
+                    policy.strategy.suspectedRiskAction === UNKNOWN_ENUM_VALUE
+                      ? undefined
+                      : policy.strategy.suspectedRiskAction
+                  }
+                  placeholder={
+                    policy.strategy.suspectedRiskAction === UNKNOWN_ENUM_VALUE
+                      ? t('admin:moderation.unknown_action_keep_current')
+                      : undefined
+                  }
                   list={[
                     {
                       label: t('admin:moderation.risk_pass_and_log'),
@@ -811,7 +850,16 @@ export const ModerationPolicy = () => {
                 <MySelect
                   width={'100%'}
                   isDisabled={isPolicyBusy}
-                  value={policy.strategy.serviceExceptionAction}
+                  value={
+                    policy.strategy.serviceExceptionAction === UNKNOWN_ENUM_VALUE
+                      ? undefined
+                      : policy.strategy.serviceExceptionAction
+                  }
+                  placeholder={
+                    policy.strategy.serviceExceptionAction === UNKNOWN_ENUM_VALUE
+                      ? t('admin:moderation.unknown_action_keep_current')
+                      : undefined
+                  }
                   list={[
                     {
                       label: t('admin:moderation.exception_pass'),

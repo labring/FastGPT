@@ -8,11 +8,22 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { buildApiFileRecords, toApiFileDirId } from '@fastgpt/service/core/dataset/apiDataset/tree';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type {
+  CreateDatasetCollectionWriteInput,
+  DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -20,6 +31,31 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+
+const datasetCollectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: datasetCollectionRepoOverrides
+  });
+});
+
+const createCollectionDoc = async (
+  item: Omit<CreateDatasetCollectionWriteInput, 'nameSortKey'>
+) => {
+  const [created] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [{ ...item, nameSortKey: buildDatasetCollectionNameSortKey(item.name) }]
+  });
+  return created;
+};
+
+const findCollectionById = (id: string) => injectRepo(DatasetCollectionRepoToken).findById({ id });
 
 /**
  * 建立 dataset 与一个 file collection：dataset owner 与 collection owner 分离，用于验证删除门槛。
@@ -36,19 +72,21 @@ const createDatasetWithCollection = async ({
   collectionTmbId: string;
   collectionPermissionEnabled?: boolean;
 }) => {
-  const dataset = await MongoDataset.create({
-    name: 'delete-permission',
-    teamId,
-    tmbId: datasetTmbId,
-    vectorModel: 'test',
-    agentModel: 'test',
-    collectionPermissionEnabled
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'delete-permission',
+      teamId: String(teamId),
+      tmbId: String(datasetTmbId),
+      vectorModel: 'test',
+      agentModel: 'test',
+      collectionPermissionEnabled
+    }
   });
-  const collection = await MongoDatasetCollection.create({
+  const collection = await createCollectionDoc({
     name: 'file',
     type: DatasetCollectionTypeEnum.file,
-    teamId,
-    tmbId: collectionTmbId,
+    teamId: String(teamId),
+    tmbId: String(collectionTmbId),
     datasetId: dataset._id
   });
 
@@ -59,7 +97,10 @@ describe('delete collection permission', () => {
   beforeEach(() => {
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    resetDalRepoOverrides(datasetCollectionRepoOverrides);
+    vi.restoreAllMocks();
+  });
 
   it('records each selected collection once without expanding implicitly deleted descendants', async () => {
     const { owner } = await getFakeUsers(1);
@@ -68,18 +109,18 @@ describe('delete collection permission', () => {
       datasetTmbId: owner.tmbId,
       collectionTmbId: owner.tmbId
     });
-    const folder = await MongoDatasetCollection.create({
+    const folder = await createCollectionDoc({
       name: 'folder',
       type: DatasetCollectionTypeEnum.folder,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id
     });
-    const child = await MongoDatasetCollection.create({
+    const child = await createCollectionDoc({
       name: 'implicit-child',
       type: DatasetCollectionTypeEnum.file,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       datasetId: dataset._id,
       parentId: folder._id
     });
@@ -98,8 +139,10 @@ describe('delete collection permission', () => {
 
     expect(response.code).toBe(200);
     expect(
-      await MongoDatasetCollection.countDocuments({
-        _id: { $in: [collection._id, folder._id, child._id] }
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        _id: {
+          $in: [collection._id, folder._id, child._id].map((id) => new Types.ObjectId(id))
+        }
       })
     ).toBe(0);
     expect(addAuditLog).toHaveBeenCalledExactlyOnceWith(
@@ -125,10 +168,12 @@ describe('delete collection permission', () => {
       collectionTmbId: member.tmbId
     });
     // 脏数据：collection.fileId 指向另一个 dataset 的 key
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf' } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        { $set: { fileId: 'dataset/507f1f77bcf86cd799439099/foreign.pdf' } }
+      );
 
     const response = await Call(deleteHandler, {
       auth: member,
@@ -154,10 +199,9 @@ describe('delete collection permission', () => {
       const ownFileId = managed
         ? `dataset/${dataset._id}/chunk-images/${'1'.repeat(24)}/file/${'a'.repeat(32)}.png`
         : `dataset/${dataset._id}/own.pdf`;
-      await MongoDatasetCollection.updateOne(
-        { _id: collection._id },
-        { $set: { fileId: ownFileId } }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { fileId: ownFileId } });
 
       const response = await Call(deleteHandler, {
         auth: member,
@@ -185,18 +229,18 @@ describe('delete collection permission', () => {
       datasetTmbId: member.tmbId,
       collectionTmbId: member.tmbId
     });
-    const imgCollection = await MongoDatasetCollection.create({
+    const imgCollection = await createCollectionDoc({
       name: 'images-collection',
       type: DatasetCollectionTypeEnum.images,
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(member.tmbId),
       datasetId: dataset._id
     });
 
     const ownImageId = `dataset/${dataset._id}/valid-image.png`;
     const foreignImageId = 'dataset/507f1f77bcf86cd799439099/foreign-image.png';
 
-    await MongoDatasetData.create([
+    await insertDatasetDataDocs([
       {
         teamId: users.owner.teamId,
         datasetId: dataset._id,
@@ -244,7 +288,7 @@ describe('delete collection permission', () => {
       collectionTmbId: member.tmbId,
       collectionPermissionEnabled: true
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: String(collection._id),
@@ -258,9 +302,11 @@ describe('delete collection permission', () => {
     });
 
     expect(response.code, JSON.stringify(response)).toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.toBeNull();
     // 删除只作用于集合同身，dataset 保留
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.not.toBeNull();
+    await expect(
+      injectRepo(DatasetRepoToken).findById({ id: dataset._id })
+    ).resolves.not.toBeNull();
   });
 
   it('deletes the collection when the caller is the collection owner (permission disabled)', async () => {
@@ -273,7 +319,7 @@ describe('delete collection permission', () => {
       collectionTmbId: collectionOwner.tmbId
     });
     // 关闭态无 collection ACL 行：owner 由 collection.tmbId 命中产生，仅需 dataset read 门槛
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.owner.teamId,
       resourceId: String(collection.datasetId),
@@ -287,7 +333,7 @@ describe('delete collection permission', () => {
     });
 
     expect(response.code, JSON.stringify(response)).toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.toBeNull();
   });
 
   it('rejects a manage collaborator even though manage implies write', async () => {
@@ -300,7 +346,7 @@ describe('delete collection permission', () => {
       collectionTmbId: collectionOwner.tmbId,
       collectionPermissionEnabled: true
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       // 协作者必须先通过 dataset read 门槛，才能进入 collection 级权限校验
       {
         resourceType: PerResourceTypeEnum.dataset,
@@ -324,7 +370,7 @@ describe('delete collection permission', () => {
     });
 
     expect(response.code).not.toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
   });
 
   it('rejects the dataset owner when the collection belongs to another member', async () => {
@@ -344,7 +390,7 @@ describe('delete collection permission', () => {
 
     // 关闭态 dataset owner 的 role 被 cap 为 manage，不得透传为 collection owner
     expect(response.code).not.toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
   });
 });
 
@@ -352,7 +398,10 @@ describe('delete collection by body locating mode', () => {
   beforeEach(() => {
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    resetDalRepoOverrides(datasetCollectionRepoOverrides);
+    vi.restoreAllMocks();
+  });
 
   const fixture = async () => {
     const users = await getFakeUsers(1);
@@ -362,11 +411,11 @@ describe('delete collection by body locating mode', () => {
       datasetTmbId: member.tmbId,
       collectionTmbId: member.tmbId
     });
-    const child = await MongoDatasetCollection.create({
+    const child = await createCollectionDoc({
       name: 'child',
       type: DatasetCollectionTypeEnum.file,
-      teamId: users.owner.teamId,
-      tmbId: member.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(member.tmbId),
       datasetId: dataset._id,
       parentId: collection._id
     });
@@ -382,8 +431,8 @@ describe('delete collection by body locating mode', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.toBeNull();
+    await expect(findCollectionById(child._id)).resolves.toBeNull();
   });
 
   it.each([undefined, {}])(
@@ -398,8 +447,8 @@ describe('delete collection by body locating mode', () => {
       });
 
       expect(response.code).toBe(200);
-      await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
-      await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.toBeNull();
+      await expect(findCollectionById(collection._id)).resolves.toBeNull();
+      await expect(findCollectionById(child._id)).resolves.toBeNull();
     }
   );
 
@@ -407,11 +456,11 @@ describe('delete collection by body locating mode', () => {
     'keeps query.id priority over the valid body %s branch',
     async (mode) => {
       const { member, dataset, collection } = await fixture();
-      const other = await MongoDatasetCollection.create({
+      const other = await createCollectionDoc({
         name: 'kept',
         type: DatasetCollectionTypeEnum.apiFile,
-        teamId: member.teamId,
-        tmbId: member.tmbId,
+        teamId: String(member.teamId),
+        tmbId: String(member.tmbId),
         datasetId: dataset._id,
         apiFileId: 'external-kept'
       });
@@ -428,8 +477,8 @@ describe('delete collection by body locating mode', () => {
       });
 
       expect(response.code).toBe(200);
-      await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
-      await expect(MongoDatasetCollection.findById(other._id).lean()).resolves.not.toBeNull();
+      await expect(findCollectionById(collection._id)).resolves.toBeNull();
+      await expect(findCollectionById(other._id)).resolves.not.toBeNull();
     }
   );
 
@@ -445,8 +494,8 @@ describe('delete collection by body locating mode', () => {
       });
 
       expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
-      await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
-      await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.not.toBeNull();
+      await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
+      await expect(findCollectionById(child._id)).resolves.not.toBeNull();
     }
   );
 
@@ -459,8 +508,8 @@ describe('delete collection by body locating mode', () => {
 
     expect(response.code).not.toBe(200);
     expect(response.error).toBe(CommonErrEnum.missingParams);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
-    await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
+    await expect(findCollectionById(child._id)).resolves.not.toBeNull();
   });
 
   it.each([
@@ -488,11 +537,11 @@ describe('delete collection by body locating mode', () => {
     ]
   ])('rejects locating params %s before deleting anything', async (_, buildBody) => {
     const { member, dataset, collection, child } = await fixture();
-    const other = await MongoDatasetCollection.create({
+    const other = await createCollectionDoc({
       name: 'other',
       type: DatasetCollectionTypeEnum.file,
-      teamId: member.teamId,
-      tmbId: member.tmbId,
+      teamId: String(member.teamId),
+      tmbId: String(member.tmbId),
       datasetId: dataset._id
     });
 
@@ -508,9 +557,9 @@ describe('delete collection by body locating mode', () => {
     // 拒绝必须发生在任何数据变更前：两个集合和子文档都保留
     expect(response.code).not.toBe(200);
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
-    await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.not.toBeNull();
-    await expect(MongoDatasetCollection.findById(other._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
+    await expect(findCollectionById(child._id)).resolves.not.toBeNull();
+    await expect(findCollectionById(other._id)).resolves.not.toBeNull();
   });
 });
 
@@ -518,7 +567,10 @@ describe('delete collection by apiFileId', () => {
   beforeEach(() => {
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    resetDalRepoOverrides(datasetCollectionRepoOverrides);
+    vi.restoreAllMocks();
+  });
 
   const fixture = async () => {
     const users = await getFakeUsers(1);
@@ -528,10 +580,15 @@ describe('delete collection by apiFileId', () => {
       datasetTmbId: member.tmbId,
       collectionTmbId: member.tmbId
     });
-    const createCollection = (data: Record<string, any>) =>
-      MongoDatasetCollection.create({
-        teamId: users.owner.teamId,
-        tmbId: member.tmbId,
+    const createCollection = (
+      data: Omit<
+        CreateDatasetCollectionWriteInput,
+        'teamId' | 'tmbId' | 'datasetId' | 'nameSortKey'
+      >
+    ) =>
+      createCollectionDoc({
+        teamId: String(users.owner.teamId),
+        tmbId: String(member.tmbId),
         datasetId: dataset._id,
         ...data
       });
@@ -583,15 +640,15 @@ describe('delete collection by apiFileId', () => {
     const idByApiFileId = new Map<string, string>();
     for (const record of records) {
       if (skipApiFileIds.includes(record.apiFileId)) continue;
-      const created = await MongoDatasetCollection.create({
+      const created = await createCollectionDoc({
         name: record.name,
         type:
           record.type === 'folder'
             ? DatasetCollectionTypeEnum.folder
             : DatasetCollectionTypeEnum.apiFile,
-        teamId,
-        tmbId: record.type === 'folder' ? tmbId : (bodyTmbId ?? tmbId),
-        datasetId,
+        teamId: String(teamId),
+        tmbId: String(record.type === 'folder' ? tmbId : (bodyTmbId ?? tmbId)),
+        datasetId: String(datasetId),
         apiFileId: record.apiFileId,
         apiFileParentId: record.apiFileParentId ?? undefined,
         parentId: record.parentDirId ? idByApiFileId.get(record.parentDirId)! : null,
@@ -626,9 +683,9 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(folder._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(untouched._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(folder._id)).resolves.toBeNull();
+    await expect(findCollectionById(child._id)).resolves.toBeNull();
+    await expect(findCollectionById(untouched._id)).resolves.not.toBeNull();
   });
 
   it('rejects when none of the apiFileIds match', async () => {
@@ -641,7 +698,7 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).not.toBe(200);
     expect(response.error).toBe(DatasetErrEnum.unExistCollection);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
   });
 
   it('only deletes within the given dataset', async () => {
@@ -651,14 +708,18 @@ describe('delete collection by apiFileId', () => {
       datasetTmbId: member.tmbId,
       collectionTmbId: member.tmbId
     });
-    await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { apiFileId: 'shared-file' } }
-    );
-    await MongoDatasetCollection.updateOne(
-      { _id: otherDataset.collection._id },
-      { $set: { apiFileId: 'shared-file' } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(collection._id) },
+        { $set: { apiFileId: 'shared-file' } }
+      );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(otherDataset.collection._id) },
+        { $set: { apiFileId: 'shared-file' } }
+      );
 
     const response = await Call(deleteHandler, {
       auth: member,
@@ -666,10 +727,8 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toBeNull();
-    await expect(
-      MongoDatasetCollection.findById(otherDataset.collection._id).lean()
-    ).resolves.not.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.toBeNull();
+    await expect(findCollectionById(otherDataset.collection._id)).resolves.not.toBeNull();
   });
 
   it('deletes the derived folder and child documents of a file with children', async () => {
@@ -688,10 +747,13 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    const remaining = await MongoDatasetCollection.find({
-      datasetId: dataset._id,
-      apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
-    }).lean();
+    const remaining = await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .find({
+        datasetId: new Types.ObjectId(dataset._id),
+        apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
+      })
+      .toArray();
     expect(remaining).toHaveLength(0);
   });
 
@@ -714,8 +776,8 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).toBe(200);
     expect(
-      await MongoDatasetCollection.countDocuments({
-        datasetId: dataset._id,
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc#dir', 'child'] }
       })
     ).toBe(0);
@@ -746,8 +808,8 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).toBe(200);
     expect(
-      await MongoDatasetCollection.countDocuments({
-        datasetId: dataset._id,
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
     ).toBe(0);
@@ -771,7 +833,7 @@ describe('delete collection by apiFileId', () => {
       childId: 'child'
     });
     // 正文 owner 需要 dataset read 才能走到集合级 owner 校验
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.owner.teamId,
       resourceId: String(dataset._id),
@@ -786,8 +848,8 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).not.toBe(200);
     expect(
-      await MongoDatasetCollection.countDocuments({
-        datasetId: dataset._id,
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
     ).toBe(3);
@@ -816,24 +878,28 @@ describe('delete collection by apiFileId', () => {
       // 两棵子树各插入两层无外部身份的目录，正文 owner 与目录 owner 不同。
       let parentId = idByApiFileId.get(`${fileId}#dir`)!;
       for (let depth = 0; depth < 2; depth++) {
-        const innerFolder = await MongoDatasetCollection.create({
+        const innerFolder = await createCollectionDoc({
           name: `${fileId}-inner-${depth}`,
           type: DatasetCollectionTypeEnum.folder,
-          teamId: users.owner.teamId,
-          tmbId: dirOwner.tmbId,
+          teamId: String(users.owner.teamId),
+          tmbId: String(dirOwner.tmbId),
           datasetId: dataset._id,
           parentId
         });
         parentId = String(innerFolder._id);
         subtreeIds.push(parentId);
       }
-      await MongoDatasetCollection.updateOne(
-        { _id: idByApiFileId.get(fileId) },
-        { $set: { parentId } }
-      );
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(idByApiFileId.get(fileId)!) },
+          { $set: { parentId: new Types.ObjectId(parentId) } }
+        );
     }
 
-    const findSpy = vi.spyOn(MongoDatasetCollection, 'find');
+    const realListIdAndParentByIds = injectRepo(DatasetCollectionRepoToken).listIdAndParentByIds;
+    const listIdAndParentSpy = vi.fn(realListIdAndParentByIds);
+    datasetCollectionRepoOverrides.listIdAndParentByIds = listIdAndParentSpy;
     try {
       const response = await Call(deleteHandler, {
         auth: dirOwner,
@@ -842,16 +908,14 @@ describe('delete collection by apiFileId', () => {
 
       expect(response.code).toBe(200);
       // 性能约束：四个待补齐目录只需两轮读取，每层一次，查询轮次不随目标数增长。
-      const ancestorQuery = expect.objectContaining({ _id: { $in: expect.any(Array) } });
-      const ancestorReads = findSpy.mock.calls.filter(
-        (args: unknown[]) => args[1] === '_id parentId' && ancestorQuery.asymmetricMatch(args[0])
-      );
-      expect(ancestorReads).toHaveLength(2);
+      expect(listIdAndParentSpy).toHaveBeenCalledTimes(2);
       await expect(
-        MongoDatasetCollection.countDocuments({ _id: { $in: subtreeIds } })
+        connectionMongo.connection
+          .db!.collection('dataset_collections')
+          .countDocuments({ _id: { $in: subtreeIds.map((id) => new Types.ObjectId(id)) } })
       ).resolves.toBe(0);
     } finally {
-      findSpy.mockRestore();
+      resetDalRepoOverrides(datasetCollectionRepoOverrides);
     }
   });
 
@@ -875,9 +939,9 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(orphan._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(root._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.not.toBeNull();
+    await expect(findCollectionById(orphan._id)).resolves.toBeNull();
+    await expect(findCollectionById(root._id)).resolves.toBeNull();
+    await expect(findCollectionById(collection._id)).resolves.not.toBeNull();
   });
 
   it('still requires owner when the body was moved outside the derived folder', async () => {
@@ -898,17 +962,19 @@ describe('delete collection by apiFileId', () => {
       childId: 'child'
     });
     // 正文移到派生目录之外：不再由命中目录的子树覆盖，必须独立鉴权
-    const outsideFolder = await MongoDatasetCollection.create({
+    const outsideFolder = await createCollectionDoc({
       name: 'outside',
       type: DatasetCollectionTypeEnum.folder,
-      teamId: users.owner.teamId,
-      tmbId: dirOwner.tmbId,
+      teamId: String(users.owner.teamId),
+      tmbId: String(dirOwner.tmbId),
       datasetId: dataset._id
     });
-    await MongoDatasetCollection.updateOne(
-      { _id: idByApiFileId.get('doc') },
-      { $set: { parentId: outsideFolder._id } }
-    );
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(idByApiFileId.get('doc')!) },
+        { $set: { parentId: new Types.ObjectId(outsideFolder._id) } }
+      );
 
     const response = await Call(deleteHandler, {
       auth: dirOwner,
@@ -917,8 +983,8 @@ describe('delete collection by apiFileId', () => {
 
     expect(response.code).not.toBe(200);
     expect(
-      await MongoDatasetCollection.countDocuments({
-        datasetId: dataset._id,
+      await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
     ).toBe(3);
@@ -938,7 +1004,7 @@ describe('delete collection by apiFileId', () => {
 
   it('flips parent folder syncChildren and Dataset.syncAll to false when deleting a child API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const folder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -959,15 +1025,15 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(child._id).lean()).resolves.toBeNull();
-    expect((await MongoDatasetCollection.findById(folder._id).lean())?.syncChildren).toBe(false);
+    await expect(findCollectionById(child._id)).resolves.toBeNull();
+    expect((await findCollectionById(folder._id))?.syncChildren).toBe(false);
     // 任意层级的 API 节点删除都会先关闭知识库级全量同步总开关
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('flips Dataset.syncAll to false when deleting a root-level API collection', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const rootFile = await createCollection({
       name: 'root-doc',
       type: DatasetCollectionTypeEnum.apiFile,
@@ -980,13 +1046,13 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(rootFile._id).lean()).resolves.toBeNull();
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    await expect(findCollectionById(rootFile._id)).resolves.toBeNull();
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('does not flip syncAll or parent syncChildren when deleting non-API collections', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const apiFolder = await createCollection({
       name: 'api-folder',
       type: DatasetCollectionTypeEnum.folder,
@@ -1009,8 +1075,8 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    expect((await MongoDatasetCollection.findById(apiFolder._id).lean())?.syncChildren).toBe(true);
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(true);
+    expect((await findCollectionById(apiFolder._id))?.syncChildren).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(true);
   });
 
   it('retains derived docA#dir folder with syncChildren=false when deleting its children', async () => {
@@ -1042,17 +1108,15 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(subDoc._id).lean()).resolves.toBeNull();
-    const savedDir = await MongoDatasetCollection.findById(derivedDir._id).lean();
+    await expect(findCollectionById(subDoc._id)).resolves.toBeNull();
+    const savedDir = await findCollectionById(derivedDir._id);
     expect(savedDir?.syncChildren).toBe(false);
-    expect(String((await MongoDatasetCollection.findById(body._id).lean())?.parentId)).toBe(
-      String(derivedDir._id)
-    );
+    expect(String((await findCollectionById(body._id))?.parentId)).toBe(String(derivedDir._id));
   });
 
   it('pauses remote source API parent folder when deleting an API file moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1077,16 +1141,14 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(movedFile._id).lean()).resolves.toBeNull();
-    expect((await MongoDatasetCollection.findById(remoteParent._id).lean())?.syncChildren).toBe(
-      false
-    );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    await expect(findCollectionById(movedFile._id)).resolves.toBeNull();
+    expect((await findCollectionById(remoteParent._id))?.syncChildren).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses derived doc#dir folder when deleting its body moved into a manual folder', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const derivedDir = await createCollection({
       name: 'docB',
       type: DatasetCollectionTypeEnum.folder,
@@ -1111,16 +1173,14 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(movedBody._id).lean()).resolves.toBeNull();
-    expect((await MongoDatasetCollection.findById(derivedDir._id).lean())?.syncChildren).toBe(
-      false
-    );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    await expect(findCollectionById(movedBody._id)).resolves.toBeNull();
+    expect((await findCollectionById(derivedDir._id))?.syncChildren).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses remote source folder and syncAll when deleting an entire manual folder containing moved API files', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const remoteParent = await createCollection({
       name: 'remote-dir',
       type: DatasetCollectionTypeEnum.folder,
@@ -1145,17 +1205,15 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(manualFolder._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(movedFile._id).lean()).resolves.toBeNull();
-    expect((await MongoDatasetCollection.findById(remoteParent._id).lean())?.syncChildren).toBe(
-      false
-    );
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    await expect(findCollectionById(manualFolder._id)).resolves.toBeNull();
+    await expect(findCollectionById(movedFile._id)).resolves.toBeNull();
+    expect((await findCollectionById(remoteParent._id))?.syncChildren).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('pauses only derived doc#dir without pausing outer parent when deleting body inside outer/doc#dir', async () => {
     const { member, dataset, createCollection } = await fixture();
-    await MongoDataset.updateOne({ _id: dataset._id }, { $set: { syncAll: true } });
+    await injectRepo(DatasetRepoToken).markSyncAllEnabled({ datasetId: dataset._id });
     const outer = await createCollection({
       name: 'outer',
       type: DatasetCollectionTypeEnum.folder,
@@ -1185,12 +1243,10 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(body._id).lean()).resolves.toBeNull();
-    expect((await MongoDatasetCollection.findById(derivedDir._id).lean())?.syncChildren).toBe(
-      false
-    );
-    expect((await MongoDatasetCollection.findById(outer._id).lean())?.syncChildren).toBe(true);
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    await expect(findCollectionById(body._id)).resolves.toBeNull();
+    expect((await findCollectionById(derivedDir._id))?.syncChildren).toBe(false);
+    expect((await findCollectionById(outer._id))?.syncChildren).toBe(true);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 
   it('cleans legacy SYSTEM_ROOT sentinel and reparents surviving children when deleting an API file', async () => {
@@ -1221,11 +1277,11 @@ describe('delete collection by apiFileId', () => {
     });
 
     expect(response.code).toBe(200);
-    await expect(MongoDatasetCollection.findById(deletedDoc._id).lean()).resolves.toBeNull();
-    await expect(MongoDatasetCollection.findById(sentinel._id).lean()).resolves.toBeNull();
-    const savedSurviving = await MongoDatasetCollection.findById(survivingDoc._id).lean();
+    await expect(findCollectionById(deletedDoc._id)).resolves.toBeNull();
+    await expect(findCollectionById(sentinel._id)).resolves.toBeNull();
+    const savedSurviving = await findCollectionById(survivingDoc._id);
     expect(savedSurviving?.parentId).toBeNull();
     expect(savedSurviving?.apiFileParentId).toBeUndefined();
-    expect((await MongoDataset.findById(dataset._id).lean())?.syncAll).toBe(false);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.syncAll).toBe(false);
   });
 });

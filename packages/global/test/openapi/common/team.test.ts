@@ -90,8 +90,10 @@ describe('common and team OpenAPI contracts', () => {
   });
 
   it('matches documented methods to current callers', () => {
-    expect(openAPIDocument.paths?.['/support/user/account/loginout']?.get).toBeDefined();
-    expect(openAPIDocument.paths?.['/support/user/account/loginout']?.post).toBeDefined();
+    expect(openAPIDocument.paths?.['/support/user/account/loginout']).toBeUndefined();
+    expect(openAPIDocument.paths?.['/support/user/account/session/logout']?.post).toBeDefined();
+    expect(openAPIDocument.paths?.['/support/user/account/session/refresh']?.post).toBeDefined();
+    expect(openAPIDocument.paths?.['/support/user/account/session/status']?.get).toBeDefined();
     expect(
       openAPIDocument.paths?.['/proApi/support/user/account/updateContact']?.put
     ).toBeDefined();

@@ -136,6 +136,31 @@ describe('/api/admin/pkg/upload', () => {
     });
   });
 
+  it('returns 503 when upload fails due to version lock timeout', async () => {
+    mockUploadForm();
+    const { MarketplaceVersionLockTimeoutError } =
+      await import('../../../../../src/service/plugin/versionLock');
+    uploadMocks.uploadMarketplacePkg.mockRejectedValue(
+      new MarketplaceVersionLockTimeoutError('Marketplace version lock busy for tool-a@1.0.0')
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toEqual({
+      code: 503,
+      message: 'Marketplace version lock busy for tool-a@1.0.0'
+    });
+  });
+
   it('rejects unauthorized upload before parsing form data', async () => {
     const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
     const res = createResponse();

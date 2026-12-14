@@ -4,10 +4,11 @@ import {
   DatasetCollectionTagTypeEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -15,12 +16,14 @@ import { describe, expect, it } from 'vitest';
 describe('collection tag filter options and listV2 tagFilters', () => {
   it('returns used values and filters collections by tag values', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'tag-filter-dataset',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'tag-filter-dataset',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
 
     const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
@@ -38,39 +41,44 @@ describe('collection tag filter options and listV2 tagFilters', () => {
       tagType: DatasetCollectionTagTypeEnum.number
     });
 
-    await MongoDatasetCollection.create([
-      {
-        name: 'prd-file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id,
-        tags: [
-          { tagId: String(docType._id), value: ['PRD'] },
-          { tagId: String(version._id), value: 2 }
-        ]
-      },
-      {
-        name: 'spec-file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id,
-        tags: [{ tagId: String(docType._id), value: ['spec'] }]
-      },
-      {
-        name: 'noise-file',
-        type: DatasetCollectionTypeEnum.file,
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        datasetId: dataset._id,
-        tags: [
-          { tagId: String(docType._id), value: [''] },
-          { tagId: String(version._id), value: 0 },
-          'legacy-id'
-        ]
-      }
-    ]);
+    await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          name: 'prd-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('prd-file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: dataset._id,
+          tags: [
+            { tagId: String(docType._id), value: ['PRD'] },
+            { tagId: String(version._id), value: 2 }
+          ]
+        },
+        {
+          name: 'spec-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('spec-file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: dataset._id,
+          tags: [{ tagId: String(docType._id), value: ['spec'] }]
+        },
+        {
+          name: 'noise-file',
+          nameSortKey: buildDatasetCollectionNameSortKey('noise-file'),
+          type: DatasetCollectionTypeEnum.file,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: dataset._id,
+          tags: [
+            { tagId: String(docType._id), value: [''] },
+            { tagId: String(version._id), value: 0 },
+            'legacy-id'
+          ]
+        }
+      ]
+    });
 
     const optionsRes = await Call(tagFilterOptionsHandler, {
       auth: root,

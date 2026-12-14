@@ -14,22 +14,16 @@ Before reading this guide, make sure you've read the [Model Configuration Guide]
 
 ## 2. Add Models
 
-The system includes built-in MiniMax models. Simply search for `MiniMax` on the `Model Configuration` page and enable the models you need. If you need additional models, you can [add them manually](/en/self-host/config/model/intro#add-a-custom-model).
+Search for `MiniMax-M4` in **Model Configuration** and enable it. If the installed model catalog does not list it, [add a custom language model](/en/self-host/config/model/intro#add-a-custom-model) with `MiniMax-M4` as the model ID. The channel uses this ID when forwarding requests to MiniMax. Before saving the custom model, turn on **Active**, **Vision model**, **Supports tool calling**, and **Model supports thinking**. The last setting lets FastGPT send MiniMax’s `reasoning_content` back on subsequent tool-call turns.
 
-### Built-in Model List
-
-| Model ID                 | Context | Max Output | Description                                                  |
-| ------------------------ | ------- | ---------- | ------------------------------------------------------------ |
-| `MiniMax-M3`             | 512K    | 128K       | Latest flagship model with image input support (**default**) |
-| `MiniMax-M2.7`           | 128K    | 8K         | Previous generation model                                    |
-| `MiniMax-M2.7-highspeed` | 128K    | 8K         | Previous generation low-latency variant                      |
+For the direct MiniMax API, set the context window to **1,000,000 tokens**. M4 supports image input and tool calling. [MiniMax's OpenAI-compatible API guide](https://platform.minimax.io/docs/api-reference/text-openai-api) lists the supported inputs and options.
 
 ## 3. Add a Model provider
 
 On the Model providers page, add a new MiniMax provider:
 
 - Protocol type: Select **MiniMax**
-- Proxy URL: `https://api.minimaxi.com/v1` (for keys created on the China Mainland site `platform.minimaxi.com`; use `https://api.minimax.io/v1` for keys created on the international site)
+- Proxy URL: `https://api.minimax.cn/v1` (for keys created on the China Mainland site `platform.minimaxi.com`; use `https://api.minimax.io/v1` for keys created on the international site)
 - Enter your MiniMax API Key
 - Select the models you just enabled
 

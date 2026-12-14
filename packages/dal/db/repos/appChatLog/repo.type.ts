@@ -1,9 +1,14 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import type { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { ChatIdSchema, ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
+import {
+  ChatIdSchema,
+  ChatSourceReadSchema,
+  ChatSourceWriteSchema
+} from '@fastgpt/global/core/chat/schema';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -16,12 +21,17 @@ export const MAX_APP_CHAT_LOG_USERS_PAGE_LIMIT = 500;
 
 export const AppChatLogDashboardGranularityValues = ['day', 'month', 'quarter'] as const;
 export type AppChatLogDashboardGranularity = (typeof AppChatLogDashboardGranularityValues)[number];
-export const AppChatLogDashboardGranularitySchema = z.enum(AppChatLogDashboardGranularityValues);
+export const AppChatLogDashboardGranularitySchema = strictEnum(
+  AppChatLogDashboardGranularityValues,
+  {
+    reason: 'DAL 看板聚合粒度参数不可静默改桶，非法粒度必须报错'
+  }
+);
 
 /** 统计桶发布渠道读契约：兼容缺失/null 的渠道记录 ID 与历史未知来源值。 */
 export const AppChatLogPublishSourceReadSchema = z
   .object({
-    type: ChatSourceSchema,
+    type: ChatSourceReadSchema,
     id: optionalNullToUndefined(EntityIdSchema)
   })
   .transform(({ id, ...rest }) => ({
@@ -39,7 +49,7 @@ export const AppChatLogReadSchema = z
     chatId: ChatIdSchema,
     userId: z.string(),
     publishSource: optionalNullToUndefined(AppChatLogPublishSourceReadSchema),
-    source: ChatSourceSchema,
+    source: ChatSourceReadSchema,
     sourceName: optionalNullToUndefined(z.string()),
     createTime: PersistedDateSchema,
     updateTime: PersistedDateSchema,
@@ -63,7 +73,7 @@ export type AppChatLogDTO = z.infer<typeof AppChatLogReadSchema>;
 /** 统计桶发布渠道写契约。 */
 export const AppChatLogPublishSourceWriteSchema = z
   .object({
-    type: z.enum(ChatSourceEnum),
+    type: ChatSourceWriteSchema,
     id: EntityIdStringSchema.optional()
   })
   .transform(({ id, ...rest }) => ({
@@ -86,7 +96,7 @@ export const RecordAppChatLogRoundWriteSchema = z.object({
   appId: EntityIdStringSchema,
   chatId: ChatIdSchema.min(1),
   userId: z.string().min(1),
-  source: z.enum(ChatSourceEnum),
+  source: ChatSourceWriteSchema,
   publishSource: AppChatLogPublishSourceWriteSchema.optional(),
   sourceName: z.string().optional(),
   ...BucketMetricsDeltaFields
@@ -175,7 +185,7 @@ export type AppChatLogUserCountBucketDTO = z.infer<typeof AppChatLogUserCountBuc
 /** 周期内分渠道去重用户数聚合行读契约。 */
 export const AppChatLogSourceCountBucketReadSchema = z.object({
   timestamp: z.number().int(),
-  source: ChatSourceSchema,
+  source: ChatSourceReadSchema,
   count: z.number().int().nonnegative()
 });
 export type AppChatLogSourceCountBucketDTO = z.infer<typeof AppChatLogSourceCountBucketReadSchema>;

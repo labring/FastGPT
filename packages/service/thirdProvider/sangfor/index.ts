@@ -8,7 +8,6 @@ import { uploadParsedPdfImage, type ParsedPdfImageKeyOptions } from '../../commo
 import { requestMultipartDocumentParse } from '../../common/file/read/customPdf';
 import { getPdfEnhancedParseTimeoutMs } from '../../common/file/parseTimeout';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
-import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
 
@@ -20,14 +19,6 @@ const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
  */
 const resolveSangforEndpoint = (): { url?: string; key?: string } => {
   const sangfor = getSystemInstanceConfig().providers.documentParse.sangfor;
-  logInstanceConfigRead({
-    callsite: 'runtime.thirdProvider.sangfor.resolveSangforEndpoint',
-    source: sangfor.url ? 'instance-config' : 'schema-default',
-    fields: [
-      { path: 'providers.documentParse.sangfor.url', value: sangfor.url },
-      { path: 'providers.documentParse.sangfor.key', value: sangfor.key }
-    ]
-  });
   return { url: sangfor.url, key: sangfor.key };
 };
 
@@ -35,16 +26,6 @@ const resolveSangforEndpoint = (): { url?: string; key?: string } => {
 export const useSangforParse = (extension: string): boolean => {
   const documentParse = getSystemInstanceConfig().providers.documentParse;
   const provider = documentParse.provider;
-  logInstanceConfigRead({
-    callsite: 'runtime.thirdProvider.sangfor.useSangforParse',
-    fields: [
-      { path: 'providers.documentParse.provider', value: provider },
-      {
-        path: 'providers.documentParse.sangfor.extensions',
-        value: documentParse.sangfor.extensions
-      }
-    ]
-  });
   if (provider !== 'sangfor') return false;
 
   if (!resolveSangforEndpoint().url) return false;
@@ -110,15 +91,6 @@ export const parseFromSangfor = async ({
   try {
     // sangfor.url 由部署方/root 管理员配置，可能指向内网解析服务，复用无 SSRF 拦截的共享解析请求。
     const timeoutMs = getPdfEnhancedParseTimeoutMs();
-    logInstanceConfigRead({
-      callsite: 'runtime.thirdProvider.sangfor.parseFromSangfor',
-      fields: [
-        {
-          path: 'providers.documentParse.customPdf.timeoutSeconds',
-          value: timeoutMs / 1000
-        }
-      ]
-    });
     const response = await requestMultipartDocumentParse({
       url,
       key,

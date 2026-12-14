@@ -45,7 +45,6 @@ import { getWorkflowResourceContext } from '../context';
 import { filterWorkflowToolList } from '../context/resource';
 import { loadWorkflowAppResource } from '../../resource/service';
 import { getSecretValue } from '../../../../common/secret/utils';
-import { getLastInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
 import {
   getSavedToolInputSelectedType,
   initToolInputsTypeByDefaultMode,
@@ -266,18 +265,34 @@ export const getHistories = (
   return [...systemHistories, ...filterHistories];
 };
 
-const getInteractiveChainStartIndex = (histories: ChatItemMiniType[] = []) => {
-  const lastAIIndex = histories.findLastIndex((item) => item.obj === ChatRoleEnum.AI);
-  if (lastAIIndex < 0) return -1;
-  if (!getLastInteractiveValue(histories)) return -1;
+const hasPendingInteractiveCard = (item?: ChatItemMiniType): boolean => {
+  if (!item || item.obj !== ChatRoleEnum.AI) return false;
+  return item.value.some((value) => !value.displayOnly && value.interactive?.status === 'pending');
+};
 
-  let startIndex = lastAIIndex;
-  for (let index = lastAIIndex - 1; index >= 0; index--) {
+const hasQueryInteractiveCard = (item?: ChatItemMiniType): boolean => {
+  if (!item || item.obj !== ChatRoleEnum.AI) return false;
+  return item.value.some(
+    (value) =>
+      !value.displayOnly &&
+      value.interactive &&
+      value.interactive.continuationMode === 'query' &&
+      (value.interactive.status === 'pending' || value.interactive.status === 'submitted')
+  );
+};
+
+const getInteractiveChainStartIndex = (histories: ChatItemMiniType[] = []) => {
+  const lastIndex = histories.length - 1;
+  if (lastIndex < 0) return -1;
+  if (!hasPendingInteractiveCard(histories[lastIndex])) return -1;
+
+  let startIndex = lastIndex;
+  for (let index = lastIndex - 1; index >= 0; index--) {
     if (histories[index].obj !== ChatRoleEnum.Human) continue;
     startIndex = index;
-    // 紧邻交互之后的 Human 是该工具的回答，继续回溯到本次任务的原始输入。
+    // 紧邻 query 模式交互（agentAsk / workflowBuilderPreview）之后的 Human 是该交互的回答，继续回溯到本次任务的原始输入。
     const previous = histories[index - 1];
-    if (!previous || !getLastInteractiveValue([previous])) break;
+    if (!previous || !hasQueryInteractiveCard(previous)) break;
   }
 
   return startIndex;

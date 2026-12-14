@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
-import * as preLoginApi from '@/pages/api/support/user/account/preLogin';
+import * as preLoginApi from '@/pages/api/support/user/account/session/preLogin';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import { Call } from '@test/utils/request';

@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import {
   PASSWORD_CHANGE_SESSION_TTL_SECONDS,
@@ -73,12 +74,14 @@ describe('password change session service', () => {
     let rootUserId: string;
 
     beforeEach(async () => {
-      await MongoUser.deleteMany({ username: 'root' });
-      const user = await MongoUser.create({
-        username: 'root',
-        password: hashStr('current-password')
+      await connectionMongo.connection.collection('users').deleteMany({ username: 'root' });
+      const user = await injectRepo(UserRepoToken).create({
+        data: {
+          username: 'root',
+          password: hashStr('current-password')
+        }
       });
-      rootUserId = String(user._id);
+      rootUserId = user._id;
     });
 
     it('updates the root password when the submitted old password matches', async () => {
@@ -88,7 +91,9 @@ describe('password change session service', () => {
         newPassword: hashStr('next-password')
       });
 
-      const updated = await MongoUser.findById(rootUserId).select('+password').lean();
+      const updated = await connectionMongo.connection
+        .collection('users')
+        .findOne({ _id: new Types.ObjectId(rootUserId) });
       expect(updated?.password).toBe(hashStr(hashStr('next-password')));
     });
 
@@ -101,20 +106,24 @@ describe('password change session service', () => {
         })
       ).rejects.toThrow(UserErrEnum.oldPasswordError);
 
-      const unchanged = await MongoUser.findById(rootUserId).select('+password').lean();
+      const unchanged = await connectionMongo.connection
+        .collection('users')
+        .findOne({ _id: new Types.ObjectId(rootUserId) });
       expect(unchanged?.password).toBe(hashStr(hashStr('current-password')));
       expect(unchanged?.passwordUpdateTime).toBeUndefined();
     });
 
     it('rejects non-root users even if userId exists', async () => {
-      const nonRoot = await MongoUser.create({
-        username: 'non-root-user',
-        password: hashStr('current-password')
+      const nonRoot = await injectRepo(UserRepoToken).create({
+        data: {
+          username: 'non-root-user',
+          password: hashStr('current-password')
+        }
       });
 
       await expect(
         updateRootPassword({
-          userId: String(nonRoot._id),
+          userId: nonRoot._id,
           oldPassword: hashStr('current-password'),
           newPassword: hashStr('next-password')
         })
@@ -123,12 +132,15 @@ describe('password change session service', () => {
   });
 
   it('activates an inactive account after setting a password with a change session', async () => {
-    const user = await MongoUser.create({
-      username: 'update-password-activation',
-      password: hashStr('old-password'),
-      status: UserStatusEnum.inactive
+    const userRepo = injectRepo(UserRepoToken);
+    const user = await userRepo.create({
+      data: {
+        username: 'update-password-activation',
+        password: hashStr('old-password'),
+        status: UserStatusEnum.inactive
+      }
     });
-    const userId = String(user._id);
+    const userId = user._id;
     const loginSessionId = 'login-activation';
     const { sessionId } = await createPasswordChangeSession({ userId, loginSessionId });
 
@@ -139,18 +151,22 @@ describe('password change session service', () => {
       newPassword: hashStr('new-password')
     });
 
-    const updated = await MongoUser.findById(user._id).lean();
-    expect(updated?.status).toBe(UserStatusEnum.active);
-    expect(updated?.passwordUpdateTime).toBeInstanceOf(Date);
+    const updatedIdentity = await userRepo.findIdentityStatusById({ id: user._id });
+    const updatedPasswordCheck = await userRepo.findPasswordCheckById({ id: user._id });
+    expect(updatedIdentity?.status).toBe(UserStatusEnum.active);
+    expect(updatedPasswordCheck?.passwordUpdateTime).toBeInstanceOf(Date);
   });
 
   it('does not activate a forbidden account when its password is changed', async () => {
-    const user = await MongoUser.create({
-      username: 'update-password-forbidden',
-      password: hashStr('old-password'),
-      status: UserStatusEnum.forbidden
+    const userRepo = injectRepo(UserRepoToken);
+    const user = await userRepo.create({
+      data: {
+        username: 'update-password-forbidden',
+        password: hashStr('old-password'),
+        status: UserStatusEnum.forbidden
+      }
     });
-    const userId = String(user._id);
+    const userId = user._id;
     const loginSessionId = 'login-forbidden';
     const { sessionId } = await createPasswordChangeSession({ userId, loginSessionId });
 
@@ -163,7 +179,9 @@ describe('password change session service', () => {
       })
     ).rejects.toThrow('Failed to update password');
 
-    const updated = await MongoUser.findById(user._id).select('+password').lean();
+    const updated = await connectionMongo.connection
+      .collection('users')
+      .findOne({ _id: new Types.ObjectId(user._id) });
     expect(updated?.status).toBe(UserStatusEnum.forbidden);
     expect(updated?.password).toBe(hashStr(hashStr('old-password')));
   });

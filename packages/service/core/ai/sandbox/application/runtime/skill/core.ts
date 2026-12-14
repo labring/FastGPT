@@ -6,6 +6,7 @@
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
 import {
@@ -15,7 +16,6 @@ import {
 import { getLogger, LogCategories } from '../../../../../../common/logger';
 import type { DeployedSkillInfo, DeployedSkillVersion } from './types';
 import { joinSandboxPath } from '../../../utils';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { SKILL_ENTRYPOINT_STATE_LIST_KEY } from '../../../constants';
 import {
   getRuntimeStateValue,
@@ -160,7 +160,10 @@ export const injectAgentSkillFilesToSandbox = async ({
   signal
 }: {
   sandbox: OpenSandboxClient;
-  skills: AgentSkillSchemaType[];
+  skills: Pick<
+    AgentSkillDTO,
+    '_id' | 'name' | 'description' | 'avatar' | 'source' | 'currentVersionId'
+  >[];
   workDirectory: string;
   signal?: AbortSignal;
 }): Promise<DeployedSkillVersion[]> => {

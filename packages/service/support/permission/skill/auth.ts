@@ -1,131 +1,158 @@
-import { MongoAgentSkills } from '../../../core/ai/skill/model/schema';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type {
+  AgentSkillListItemDTO,
+  AgentSkillNodeDTO
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   AuthUserTypeEnum,
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import type { AuthModeType, AuthResponseType } from '../type';
+import { sumPer } from '@fastgpt/global/support/permission/utils';
+import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { parseHeaderCert } from '../auth/common';
 import { getTmbPermission } from '../controller';
-import { sumPer } from '@fastgpt/global/support/permission/utils';
 import {
   shouldInheritResourcePermission,
   toInheritedPermissionValue
 } from '../resourcePermissionPolicy';
-import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
+import type { AuthModeType, AuthResponseType } from '../type';
 
 export type AuthSkillResponse = AuthResponseType<SkillPermission> & {
-  skill: AgentSkillSchemaType & { permission: SkillPermission };
+  skill: AgentSkillListItemDTO & { permission: SkillPermission };
 };
 
-/**
- * Verify skill access permission by tmbId (no request dependency, for internal use).
- *
- * Permission rules:
- * - System skills: read-only for all team members; write/manage are rejected
- * - Team owner or skill creator: owner-level access
- * - Other team members: permission from ResourcePermission table (supports inheritance)
- */
-export const authSkillByTmbId = async ({
-  tmbId,
-  skillId,
-  per,
-  isRoot = false,
-  tmbInfo,
-  allowPendingLeave = true
-}: {
+export type AuthSkillNodeResponse = AuthResponseType<SkillPermission> & {
+  skill: AgentSkillNodeDTO & { permission: SkillPermission };
+};
+
+type AuthSkillByTmbIdParams = {
   tmbId: string;
   skillId: string;
   per: PermissionValueType;
   isRoot?: boolean;
   tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>;
   allowPendingLeave?: boolean;
+};
+
+const authorizeSkillByTmbId = async <TSkill extends AgentSkillNodeDTO>({
+  tmbId,
+  skillId,
+  per,
+  isRoot = false,
+  tmbInfo,
+  allowPendingLeave = true,
+  loadSkill
+}: AuthSkillByTmbIdParams & {
+  loadSkill: (id: string) => Promise<TSkill | null>;
 }): Promise<{
-  skill: AgentSkillSchemaType & { permission: SkillPermission };
+  skill: TSkill & { permission: SkillPermission };
 }> => {
-  const skill = await (async () => {
-    const [{ teamId, permission: tmbPer }, skill] = await Promise.all([
-      tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
-      MongoAgentSkills.findOne({ _id: skillId, deleteTime: null }).lean()
-    ]);
+  const [{ teamId, permission: tmbPer }, skill] = await Promise.all([
+    tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
+    loadSkill(skillId)
+  ]);
 
-    if (!skill) {
-      return Promise.reject(SkillErrEnum.unExist);
-    }
+  if (!skill) {
+    return Promise.reject(SkillErrEnum.unExist);
+  }
 
-    if (isRoot) {
-      return {
+  if (isRoot) {
+    return {
+      skill: {
         ...skill,
         permission: new SkillPermission({ isOwner: true })
-      };
-    }
-
-    // System skills are global read-only resources and do not belong to a team.
-    if (skill.source === AgentSkillSourceEnum.system) {
-      const sysPer = new SkillPermission({ role: ReadRoleVal, isOwner: false });
-      if (!sysPer.checkPer(per)) {
-        return Promise.reject(SkillErrEnum.unAuthSkill);
       }
-      return {
+    };
+  }
+
+  // System skills are global read-only resources and do not belong to a team.
+  if (skill.source === AgentSkillSourceEnum.system) {
+    const sysPer = new SkillPermission({ role: ReadRoleVal, isOwner: false });
+    if (!sysPer.checkPer(per)) {
+      return Promise.reject(SkillErrEnum.unAuthSkill);
+    }
+    return {
+      skill: {
         ...skill,
         permission: sysPer
-      };
-    }
+      }
+    };
+  }
 
-    if (String(skill.teamId) !== teamId) {
-      return Promise.reject(SkillErrEnum.unAuthSkill);
-    }
+  if (String(skill.teamId) !== teamId) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
 
-    // Check if should inherit permission from parent folder
-    const isOwner = tmbPer.isOwner || String(skill.tmbId) === String(tmbId);
-    const isGetParentClb =
-      shouldInheritResourcePermission(skill.inheritPermission) &&
-      skill.type !== AgentSkillTypeEnum.folder &&
-      !!skill.parentId;
-    const [folderPer = 0, myPer = 0] = await Promise.all([
-      isGetParentClb
-        ? getTmbPermission({
-            teamId,
-            tmbId,
-            resourceId: skill.parentId!,
-            resourceType: PerResourceTypeEnum.agentSkill
-          })
-        : 0,
-      getTmbPermission({
-        teamId,
-        tmbId,
-        resourceId: skillId,
-        resourceType: PerResourceTypeEnum.agentSkill
-      })
-    ]);
+  // Check if should inherit permission from parent folder
+  const isOwner = tmbPer.isOwner || String(skill.tmbId) === String(tmbId);
+  const isGetParentClb =
+    shouldInheritResourcePermission(skill.inheritPermission) &&
+    skill.type !== AgentSkillTypeEnum.folder &&
+    !!skill.parentId;
+  const [folderPer = 0, myPer = 0] = await Promise.all([
+    isGetParentClb
+      ? getTmbPermission({
+          teamId,
+          tmbId,
+          resourceId: skill.parentId!,
+          resourceType: PerResourceTypeEnum.agentSkill
+        })
+      : 0,
+    getTmbPermission({
+      teamId,
+      tmbId,
+      resourceId: skillId,
+      resourceType: PerResourceTypeEnum.agentSkill
+    })
+  ]);
 
-    // 父级 owner 在子级只能是 manage；物化快照已含父级贡献，这里只兜底历史缺失快照。
-    const Per = new SkillPermission({
-      role: sumPer(toInheritedPermissionValue(folderPer), myPer),
-      isOwner
-    });
+  // 父级 owner 在子级只能是 manage；物化快照已含父级贡献，这里只兜底历史缺失快照。
+  const Per = new SkillPermission({
+    role: sumPer(toInheritedPermissionValue(folderPer), myPer),
+    isOwner
+  });
 
-    if (!Per.checkPer(per)) {
-      return Promise.reject(SkillErrEnum.unAuthSkill);
-    }
+  if (!Per.checkPer(per)) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
 
-    return {
+  return {
+    skill: {
       ...skill,
       permission: Per
-    };
-  })();
-
-  return { skill };
+    }
+  };
 };
 
 /**
- * Verify skill access permission from an HTTP request (for API route use).
+ * Verify skill access permission by tmbId (no request dependency, for internal use).
+ *
+ * 读取不含 `currentRuntimeSkills` 的基础元数据视图，避免损坏的运行时子技能缓存阻断元数据维护与鉴权。
+ *
+ * Permission rules:
+ * - System skills: read-only for all team members; write/manage are rejected
+ * - Team owner or skill creator: owner-level access
+ * - Other team members: permission from ResourcePermission table (supports inheritance)
+ */
+export const authSkillByTmbId = async (
+  params: AuthSkillByTmbIdParams
+): Promise<{
+  skill: AgentSkillListItemDTO & { permission: SkillPermission };
+}> =>
+  authorizeSkillByTmbId({
+    ...params,
+    loadSkill: (id) => injectRepo(AgentSkillRepoToken).findActiveById({ id })
+  });
+
+/**
+ * Verify skill access permission from an HTTP request (for API routes needing skill metadata).
  */
 export const authSkill = async ({
   skillId,
@@ -148,6 +175,41 @@ export const authSkill = async ({
     per,
     isRoot: result.isRoot,
     allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
+  });
+
+  return {
+    ...result,
+    permission: skill.permission,
+    skill
+  };
+};
+
+/**
+ * 窄节点视图鉴权入口：仅读取权限、目录树与审计所需的核心节点字段（`AgentSkillNodeDTO`），
+ * 供删除、恢复继承、协作者、交接与父目录校验等入口使用，隔离无关历史扩展字段。
+ */
+export const authSkillNode = async ({
+  skillId,
+  per,
+  ...props
+}: AuthModeType & {
+  skillId: string;
+  per: PermissionValueType;
+}): Promise<AuthSkillNodeResponse> => {
+  const result = await parseHeaderCert(props);
+  const { tmbId } = result;
+
+  if (!skillId) {
+    return Promise.reject(SkillErrEnum.unExist);
+  }
+
+  const { skill } = await authorizeSkillByTmbId({
+    tmbId,
+    skillId,
+    per,
+    isRoot: result.isRoot,
+    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey,
+    loadSkill: (id) => injectRepo(AgentSkillRepoToken).findNodeById({ id })
   });
 
   return {

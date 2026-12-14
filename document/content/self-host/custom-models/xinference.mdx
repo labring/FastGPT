@@ -4,7 +4,7 @@ deprecated: true
 description: "使用 Xinference 在本地私有化部署大语言模型、向量模型与重排模型，并接入 FastGPT 系统。"
 ---
 
-本页保留社区模型服务示例及历史 OneAPI/config.json 接入配置。当前部署请通过[模型配置](/zh-CN/self-host/config/model/intro)登记可访问的模型服务，并核对所用版本的模型类型、接口地址、权限和兼容性。
+本页保留社区模型服务示例及历史 OneAPI/config.json 接入配置。当前部署请通过[模型配置](/self-host/config/model/intro)登记可访问的模型服务，并核对所用版本的模型类型、接口地址、权限和兼容性。
 
 [Xinference](https://github.com/xorbitsai/inference) 是一款开源模型推理平台，除了支持 LLM，它还可以部署 Embedding 和 ReRank 模型，这在企业级 RAG 构建中非常关键。同时，Xinference 还提供 Function Calling 等高级功能。还支持分布式部署，也就是说，随着未来应用调用量的增长，它可以进行水平扩展。
 
@@ -101,7 +101,7 @@ xinference launch -n qwen-chat -s 14 -f pytorch
 
 ## 将本地模型接入 One API
 
-历史 One API 方案见下文，当前版本请在[模型配置](/zh-CN/self-host/config/model/intro)中通过 AI Proxy 渠道接入。
+历史 One API 方案见下文，当前版本请在[模型配置](/self-host/config/model/intro)中通过 AI Proxy 渠道接入。
 
 为 `qwen-chat` 添加一个渠道，这里的 Base URL 需要填 Xinference 服务的端点，并且注册 `qwen-chat`（模型的 UID）。
 

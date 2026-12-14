@@ -9,7 +9,7 @@ import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 
 export type ToolListQuery = GetMarketplaceToolVersionsQueryType;
-export type ToolListBody = {};
+export type ToolListBody = Record<string, never>;
 
 export type ToolListResponse = GetMarketplaceToolVersionsResponseType;
 

@@ -1,5 +1,9 @@
+import { fallbackEnum } from '../../../common/zod/enum';
 import type { SourceMemberType } from '../../../support/user/type';
-import type { UsageItemTypeEnum, UsageSourceEnum } from './constants';
+import { UsageSourceEnum, type UsageItemTypeEnum } from './constants';
+
+/** 用量来源读契约（兼容存量及滚动升级期未知来源，未命中枚举值时统一回退为 `'unknown'`）。 */
+export const UsageSourceReadSchema = fallbackEnum(UsageSourceEnum);
 
 export type UsageSchemaType = {
   _id: string;

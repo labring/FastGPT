@@ -1,7 +1,7 @@
 import { ZipArchive } from 'archiver';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ExportSkillQuerySchema } from '@fastgpt/global/openapi/core/ai/skill/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -36,7 +36,7 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
 
   const { skillId } = parseApiInput({ req, querySchema: ExportSkillQuerySchema }).query;
 
-  const { teamId, tmbId, skill } = await authSkill({
+  const { teamId, tmbId, skill } = await authSkillNode({
     req,
     skillId,
     per: ReadPermissionVal,

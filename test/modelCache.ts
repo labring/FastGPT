@@ -1,10 +1,35 @@
+import { asRedisLogicalKey, getRedisRuntime, toPhysicalRedisKey } from '@fastgpt/dal/redis/runtime';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import {
   getCachedSystemModelHandle,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { createModelHandle, type ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import type { SystemDefaultModelType } from '@fastgpt/service/core/ai/type';
+
+const SYSTEM_CATALOG_REDIS_KEY = toPhysicalRedisKey(
+  asRedisLogicalKey(`VERSION_KEY:${SystemCacheKeyEnum.aiModelCatalog}`)
+);
+
+/**
+ * 发布测试目录快照并同步写入测试 Redis 替身的系统目录版本，让生产读路径复用同一新鲜度判断。
+ * 未配置 Redis 运行时的纯单测安全忽略写入，仅发布内存快照。
+ */
+export const publishModelTestHandle = (handle: ModelHandle | undefined) => {
+  if (!handle) {
+    publishSystemModelHandle(undefined);
+    return;
+  }
+  const version = handle.version;
+  try {
+    const result = getRedisRuntime().getCommandConnection().set(SYSTEM_CATALOG_REDIS_KEY, version);
+    if (result && typeof (result as Promise<unknown>).catch === 'function') {
+      void (result as Promise<unknown>).catch(() => {});
+    }
+  } catch {}
+  publishSystemModelHandle(handle, { version });
+};
 
 /** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取。 */
 export const getModelTestDefaults = (): SystemDefaultModelType => {
@@ -31,7 +56,7 @@ export const getModelTestDefaults = (): SystemDefaultModelType => {
 /** 局部覆盖测试目录并发布新快照；未指定的数据保留，避免测试回写冻结的共享对象。 */
 export const setModelTestSnapshot = (patch: Partial<Parameters<typeof createModelHandle>[0]>) => {
   const previous = getCachedSystemModelHandle();
-  publishSystemModelHandle(
+  publishModelTestHandle(
     createModelHandle({
       defaultModels: getModelTestDefaults(),
       configuredDefaultModelIds: previous?.configuredDefaultModelIds ?? {},
@@ -49,7 +74,7 @@ export const setModelTestSnapshot = (patch: Partial<Parameters<typeof createMode
 
 /** 旧测试的 ID/名称索引转换为唯一模型列表；仅作为 fixture 输入，不公开生产 Map。 */
 export const setModelTestMap = (map?: Map<string, AIModelDataType>) => {
-  if (!map) return publishSystemModelHandle(undefined);
+  if (!map) return publishModelTestHandle(undefined);
   setModelTestSnapshot({
     models: [...new Map([...map.values()].map((model) => [model.modelId, model])).values()]
   });

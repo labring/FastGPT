@@ -33,23 +33,25 @@ type UserSelectResponse = DispatchNodeResultType<{
  */
 export const dispatchUserSelect = async (props: Props): Promise<UserSelectResponse> => {
   const {
-    histories,
     isDebugMode = getWorkflowContext().runtimeControl.mode === 'debug',
     node,
     runtimeNodesMap,
     params: { description, userSelectOptions },
-    query,
-    lastInteractive
+    query
   } = props;
-  const { nodeId, isEntry } = node;
+  const { nodeId } = node;
 
   const userSelectOptionInput = node.inputs.find(
     (input) => input.key === NodeInputKeyEnum.userSelectOptions
   );
   const isReferenceMode = !!userSelectOptionInput && nodeInputIsReference(userSelectOptionInput);
 
-  // Interactive node is not the entry node, return interactive result
-  if (!isEntry || lastInteractive?.type !== 'userSelect') {
+  // 严格一次性消费当前作用域的用户选择中断；首次进入、循环回连或后续迭代均返回 undefined 并正常暂停。
+  const consumedInterrupt = getWorkflowContext().checkpointContext?.consumeLeafInterrupt(
+    'userSelect',
+    nodeId
+  );
+  if (!consumedInterrupt) {
     // 旧调试请求没有标记，保留直接传值的用法；有已知来源的单元组仍按引用展开。
     const debugValueOverride = userSelectOptionInput?.debugValueOverride;
     const isDebugLiteral =
@@ -128,8 +130,6 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
     };
   }
 
-  node.isEntry = false;
-
   const { text: userSelectedVal } = chatValue2RuntimePrompt(query);
   const manualOptions = userSelectOptions as UserSelectOptionItemType[];
 
@@ -146,7 +146,6 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
     data: {
       [NodeOutputKeyEnum.selectResult]: userSelectedVal
     },
-    [DispatchNodeResponseKeyEnum.rewriteHistories]: histories.slice(0, -2), // Removes the current session record as the history of subsequent nodes
     [DispatchNodeResponseKeyEnum.skipHandleId]: isReferenceMode
       ? []
       : manualOptions

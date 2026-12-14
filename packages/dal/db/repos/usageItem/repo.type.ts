@@ -5,12 +5,15 @@ import {
   normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
-import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-export const UsageItemTypeSchema = z.enum(UsageItemTypeEnum);
+export const UsageItemTypeSchema = strictEnum(UsageItemTypeEnum, {
+  reason: '用量明细写入契约强校验，拒绝写入非法计费子项类型（读路径已独立容错未知枚举值）'
+});
 
 /**
  * 滚动升级期宽容未知数值枚举，避免新版本写入扩展类型时导致旧版账单读路径丢失明细。
@@ -54,20 +57,6 @@ const OptionalUsedCacheTokensReadSchema = z
   .finite()
   .nullish()
   .transform((val) => (val === null || val === undefined ? undefined : getUsedCacheTokens(val)));
-
-type DefinedFields<T extends Record<string, unknown>> = {
-  [K in keyof T]?: Exclude<T[K], undefined>;
-};
-
-const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): DefinedFields<T> => {
-  const result: DefinedFields<T> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      Reflect.set(result, key, value);
-    }
-  }
-  return result;
-};
 
 const UsageItemDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,

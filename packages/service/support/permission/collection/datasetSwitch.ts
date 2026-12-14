@@ -1,7 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
-import { MongoDataset } from '../../../core/dataset/schema';
 import type { ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 
 /**
  * Dataset 级 collection 权限开关读写。
@@ -31,13 +33,11 @@ export const getDatasetCollectionPermissionEnabled = async ({
   datasetId: string;
   session?: ClientSession;
 }): Promise<boolean> => {
-  const dataset = await MongoDataset.findOne(
-    { _id: datasetId, teamId },
-    'collectionPermissionEnabled',
-    {
-      ...(session ? { session } : {})
-    }
-  ).lean();
+  const dataset = await injectRepo(DatasetRepoToken).findCollectionPermissionFlag({
+    datasetId: String(datasetId),
+    teamId: String(teamId),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
   return dataset?.collectionPermissionEnabled === true;
 };
@@ -56,13 +56,11 @@ export const lockDatasetCollectionPermissionState = async ({
   datasetId: string;
   session: ClientSession;
 }): Promise<boolean> => {
-  const dataset = await MongoDataset.findOneAndUpdate(
-    { _id: datasetId, teamId },
-    { $inc: { collectionPermissionVersion: 1 } },
-    { session, new: true }
-  )
-    .select('collectionPermissionEnabled')
-    .lean();
+  const dataset = await injectRepo(DatasetRepoToken).lockCollectionPermissionFlag({
+    datasetId: String(datasetId),
+    teamId: String(teamId),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
   if (!dataset) throw DatasetErrEnum.unExist;
   return dataset.collectionPermissionEnabled === true;
 };
@@ -77,11 +75,11 @@ export const setDatasetCollectionPermissionEnabled = ({
   enabled: boolean;
   session: ClientSession;
 }) =>
-  MongoDataset.updateOne(
-    { _id: datasetId },
-    { $set: { collectionPermissionEnabled: enabled } },
-    { session }
-  );
+  injectRepo(DatasetRepoToken).setCollectionPermissionEnabled({
+    datasetId: String(datasetId),
+    enabled,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
 /**
  * 断言 dataset 已启用 collection 权限。
@@ -124,15 +122,17 @@ export const assertCollectionPermissionEditable = async ({
   datasetId: string;
   session?: ClientSession;
 }): Promise<void> => {
+  const datasetRepo = injectRepo(DatasetRepoToken);
   const dataset = session
-    ? await MongoDataset.findOneAndUpdate(
-        { _id: datasetId, teamId },
-        { $inc: { collectionPermissionVersion: 1 } },
-        { session, new: true }
-      )
-        .select('apiDatasetServer')
-        .lean()
-    : await MongoDataset.findOne({ _id: datasetId, teamId }, 'apiDatasetServer').lean();
+    ? await datasetRepo.bumpCollectionPermissionVersion({
+        datasetId: String(datasetId),
+        teamId: String(teamId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      })
+    : await datasetRepo.findApiServerById({
+        datasetId: String(datasetId),
+        teamId: String(teamId)
+      });
 
   if (!dataset) return Promise.reject(DatasetErrEnum.unExist);
   if (isPermissionSyncDataset(dataset.apiDatasetServer)) {

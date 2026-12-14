@@ -3,16 +3,38 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { FileUploadLimitsSchema, getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import { GetTeamPlanStatusResponseSchema } from '@fastgpt/global/openapi/support/user/team/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
+
+vi.hoisted(() => vi.resetModules());
+
+const teamSubRepoOverrides = vi.hoisted(() => ({}) as Partial<TeamSubscriptionRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'TeamSubscriptionRepository',
+    overrides: teamSubRepoOverrides
+  });
+});
+
 import {
+  findActiveTeamStandardPlans,
   getTeamCanHideShareBrand,
-  getTeamFileUploadLimits
+  getTeamFileUploadLimits,
+  hasPaidTeamSubscription
 } from '@fastgpt/service/support/wallet/sub/service';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
-import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
-import { Types } from '@fastgpt/service/common/mongo';
 
 beforeEach(() => {
   global.systemInstanceConfig = createDefaultInstanceConfig();
@@ -39,20 +61,148 @@ beforeEach(() => {
     }
   };
 });
-afterEach(() => vi.restoreAllMocks());
+
+afterEach(() => {
+  resetDalRepoOverrides(teamSubRepoOverrides);
+  vi.restoreAllMocks();
+});
+
+describe('findActiveTeamStandardPlans', () => {
+  it('reads only the owning team active standard subscriptions from the primary', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const active = await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01')
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.advanced,
+        expiredTime: new Date('2000-01-01')
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: '507f1f77bcf86cd799439012',
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01')
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.extraPoints,
+        expiredTime: new Date('2099-01-01')
+      }
+    });
+
+    const listCalls: Array<Parameters<TeamSubscriptionRepository['listByTeam']>[0]> = [];
+    const realListByTeam = repo.listByTeam.bind(repo);
+    teamSubRepoOverrides.listByTeam = async (params) => {
+      listCalls.push(params);
+      return realListByTeam(params);
+    };
+
+    const result = await findActiveTeamStandardPlans(teamId);
+
+    expect(result.map((plan) => plan._id)).toEqual([active._id]);
+    expect(listCalls).toEqual([
+      {
+        teamId,
+        type: SubTypeEnum.standard,
+        activeAfter: expect.any(Date),
+        useReadReplica: false
+      }
+    ]);
+  });
+
+  it('returns an empty array when the team has no active standard subscription', async () => {
+    expect(await findActiveTeamStandardPlans(teamId)).toEqual([]);
+  });
+});
+
+describe('hasPaidTeamSubscription', () => {
+  it('returns false when a team has no subscription records or only a free standard plan', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const emptyTeamId = '507f1f77bcf86cd799439021';
+    const freeTeamId = '507f1f77bcf86cd799439022';
+    await repo.create({
+      data: {
+        teamId: freeTeamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        expiredTime: new Date('2099-01-01')
+      }
+    });
+
+    const paidCalls: Array<Parameters<TeamSubscriptionRepository['hasPaidSubscription']>[0]> = [];
+    const realHasPaid = repo.hasPaidSubscription.bind(repo);
+    teamSubRepoOverrides.hasPaidSubscription = async (params) => {
+      paidCalls.push(params);
+      return realHasPaid(params);
+    };
+
+    expect(await hasPaidTeamSubscription(emptyTeamId)).toBe(false);
+    expect(await hasPaidTeamSubscription(freeTeamId)).toBe(false);
+    expect(paidCalls).toEqual([
+      { teamId: emptyTeamId, useReadReplica: false },
+      { teamId: freeTeamId, useReadReplica: false }
+    ]);
+  });
+
+  it('returns true for any non-free standard plan or extra resource pack regardless of expiry', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const paidTeamId = '507f1f77bcf86cd799439023';
+    const extraTeamId = '507f1f77bcf86cd799439024';
+    await repo.create({
+      data: {
+        teamId: paidTeamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2000-01-01')
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: extraTeamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        expiredTime: new Date('2099-01-01')
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: extraTeamId,
+        type: SubTypeEnum.extraPoints,
+        expiredTime: new Date('2000-01-01')
+      }
+    });
+
+    expect(await hasPaidTeamSubscription(paidTeamId)).toBe(true);
+    expect(await hasPaidTeamSubscription(extraTeamId)).toBe(true);
+  });
+});
 
 describe('getTeamCanHideShareBrand', () => {
   it('uses live configuration instead of a stored entitlement snapshot', async () => {
-    const plan = await MongoTeamSub.create({
-      teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.basic,
-      expiredTime: new Date('2099-01-01')
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const plan = await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01')
+      }
     });
-    await MongoTeamSub.collection.updateOne(
-      { _id: new Types.ObjectId(plan._id) },
-      { $set: { canHideShareBrand: false } }
-    );
+    await connectionMongo.connection
+      .collection('team_subscriptions')
+      .updateOne({ _id: new Types.ObjectId(plan._id) }, { $set: { canHideShareBrand: false } });
 
     expect(await getTeamCanHideShareBrand(teamId)).toBe(true);
     getTestInstanceConfig().commercial.subPlans!.standard!.basic!.canHideShareBrand = false;
@@ -60,20 +210,23 @@ describe('getTeamCanHideShareBrand', () => {
   });
 
   it('reads explicit overrides and resumes following live configuration when cleared', async () => {
-    const plan = await MongoTeamSub.create({
-      teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.basic,
-      expiredTime: new Date('2099-01-01'),
-      canHideShareBrandOverride: false
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const plan = await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01'),
+        canHideShareBrandOverride: false
+      }
     });
     expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
 
-    await MongoTeamSub.updateOne({ _id: plan._id }, { $set: { canHideShareBrandOverride: true } });
+    await repo.updateById({ id: plan._id, data: { canHideShareBrandOverride: true } });
     getTestInstanceConfig().commercial.subPlans!.standard!.basic!.canHideShareBrand = false;
     expect(await getTeamCanHideShareBrand(teamId)).toBe(true);
 
-    await MongoTeamSub.updateOne({ _id: plan._id }, { $unset: { canHideShareBrandOverride: 1 } });
+    await repo.updateById({ id: plan._id, data: { canHideShareBrandOverride: null } });
     expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
     getTestInstanceConfig().commercial.subPlans!.standard!.basic!.canHideShareBrand = true;
     expect(await getTeamCanHideShareBrand(teamId)).toBe(true);
@@ -82,48 +235,55 @@ describe('getTeamCanHideShareBrand', () => {
   it.each([StandardSubLevelEnum.custom, StandardSubLevelEnum.free])(
     'does not inherit branding permission from other levels for %s',
     async (currentSubLevel) => {
-      await MongoTeamSub.create({
-        teamId,
-        type: SubTypeEnum.standard,
-        currentSubLevel,
-        expiredTime: new Date('2099-01-01')
+      await injectRepo(TeamSubscriptionRepoToken).create({
+        data: {
+          teamId,
+          type: SubTypeEnum.standard,
+          currentSubLevel,
+          expiredTime: new Date('2099-01-01')
+        }
       });
       expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
     }
   );
 
   it('uses the highest active plan and ignores expired higher plans', async () => {
-    await MongoTeamSub.create([
-      {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    await repo.create({
+      data: {
         teamId,
         type: SubTypeEnum.standard,
         currentSubLevel: StandardSubLevelEnum.basic,
         expiredTime: new Date('2099-01-01')
-      },
-      {
+      }
+    });
+    const advanced = await repo.create({
+      data: {
         teamId,
         type: SubTypeEnum.standard,
         currentSubLevel: StandardSubLevelEnum.advanced,
         expiredTime: new Date('2099-01-01')
       }
-    ]);
+    });
     getTestInstanceConfig().commercial.subPlans!.standard!.advanced!.canHideShareBrand = false;
     expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
 
-    await MongoTeamSub.updateOne(
-      { teamId, currentSubLevel: StandardSubLevelEnum.advanced },
-      { $set: { expiredTime: new Date('2000-01-01') } }
-    );
+    await repo.updateById({
+      id: advanced._id,
+      data: { expiredTime: new Date('2000-01-01') }
+    });
     expect(await getTeamCanHideShareBrand(teamId)).toBe(true);
   });
 
   it('denies hiding without a subscription or current plan configuration', async () => {
     expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
-    await MongoTeamSub.create({
-      teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.basic,
-      expiredTime: new Date('2099-01-01')
+    await injectRepo(TeamSubscriptionRepoToken).create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01')
+      }
     });
     delete getTestInstanceConfig().commercial.subPlans!.standard;
     expect(await getTeamCanHideShareBrand(teamId)).toBe(false);
@@ -132,15 +292,16 @@ describe('getTeamCanHideShareBrand', () => {
   });
 
   it('propagates database errors to the caller', async () => {
-    vi.spyOn(MongoTeamSub, 'find').mockImplementationOnce(() => {
-      throw new Error('primary unavailable');
-    });
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockRejectedValueOnce(new Error('primary unavailable'));
     await expect(getTeamCanHideShareBrand(teamId)).rejects.toThrow('primary unavailable');
   });
 });
 
 describe('getTeamFileUploadLimits', () => {
   it('resolves team overrides, standard plan limits, and system fallback without writing', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
     getTestInstanceConfig().resource.uploadFileMaxSize = 200;
     getTestInstanceConfig().resource.uploadFileMaxAmount = 20;
     getTestInstanceConfig().commercial.subPlans!.standard!.free!.maxUploadFileSize = 15;
@@ -153,15 +314,17 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileSize: 15,
       maxUploadFileCount: 3
     });
-    expect(await MongoTeamSub.countDocuments({ teamId })).toBe(0);
+    expect(await repo.listByTeam({ teamId })).toHaveLength(0);
 
     // 存在标准套餐与团队覆盖值时，团队覆盖优先于套餐配置
-    await MongoTeamSub.create({
-      teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.basic,
-      expiredTime: new Date('2099-01-01'),
-      maxUploadFileSize: 30
+    const plan = await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.basic,
+        expiredTime: new Date('2099-01-01'),
+        maxUploadFileSize: 30
+      }
     });
     expect(await getTeamFileUploadLimits(teamId)).toEqual({
       maxUploadFileSize: 30,
@@ -169,10 +332,10 @@ describe('getTeamFileUploadLimits', () => {
     });
 
     // 存量小数大小/数量覆盖值统一向下取整，分享页与登录套餐状态接口响应契约一致且均可通过校验
-    await MongoTeamSub.updateOne(
-      { teamId },
-      { $set: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 } }
-    );
+    await repo.updateById({
+      id: plan._id,
+      data: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 }
+    });
     const normalizedLimits = await getTeamFileUploadLimits(teamId);
     expect(normalizedLimits).toEqual({
       maxUploadFileSize: 1,
@@ -202,10 +365,10 @@ describe('getTeamFileUploadLimits', () => {
     });
 
     // 已有订阅对应的套餐等级配置被移除时，与 getTeamPlanStatus 统一回退系统资源上限，避免登录页与预签名分叉
-    await MongoTeamSub.updateOne(
-      { teamId },
-      { $set: { maxUploadFileSize: 30, maxUploadFileCount: 8 } }
-    );
+    await repo.updateById({
+      id: plan._id,
+      data: { maxUploadFileSize: 30, maxUploadFileCount: 8 }
+    });
     delete getTestInstanceConfig().commercial.subPlans!.standard!.basic;
     const planStatusWhenConfigRemoved = await getTeamPlanStatus({ teamId });
     expect(planStatusWhenConfigRemoved.standard).toBeUndefined();
@@ -221,11 +384,54 @@ describe('getTeamFileUploadLimits', () => {
     });
 
     // 开源/无套餐配置时回退系统资源上限
-    await MongoTeamSub.deleteMany({ teamId });
+    await repo.deleteByTeam({ teamId });
     getTestInstanceConfig().commercial.subPlans = undefined;
     expect(await getTeamFileUploadLimits(teamId)).toEqual({
       maxUploadFileSize: 200,
       maxUploadFileCount: 20
+    });
+  });
+
+  it('includes active extraPoints subscriptions with legacy BSON null startTime in team balance', async () => {
+    const repo = injectRepo(TeamSubscriptionRepoToken);
+    const future = new Date('2099-01-01T00:00:00.000Z');
+
+    await repo.create({
+      data: {
+        teamId,
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        startTime: new Date('2026-01-01T00:00:00.000Z'),
+        expiredTime: future,
+        totalPoints: 10,
+        surplusPoints: 10
+      }
+    });
+    // 模拟旧管理端传 startTime: "" 经 Mongoose 落库为 BSON null 的有效积分包
+    await connectionMongo.connection.collection('team_subscriptions').insertOne({
+      teamId: new Types.ObjectId(teamId),
+      type: SubTypeEnum.extraPoints,
+      startTime: null,
+      expiredTime: future,
+      totalPoints: 100,
+      surplusPoints: 100
+    });
+
+    const status = await getTeamPlanStatus({ teamId });
+    expect(status.totalPoints).toBe(110);
+    expect(status.usedPoints).toBe(0);
+    expect(
+      GetTeamPlanStatusResponseSchema.parse({
+        ...status,
+        usedMember: 1,
+        usedAppAmount: 0,
+        usedDatasetSize: 0,
+        usedDatasetIndexSize: 0,
+        usedRegistrationCount: 0
+      })
+    ).toMatchObject({
+      totalPoints: 110,
+      usedPoints: 0
     });
   });
 });

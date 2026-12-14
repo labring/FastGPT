@@ -1,71 +1,94 @@
+import {
+  AI_MODEL_CLEARABLE_CONFIG_FIELDS,
+  type AIModelClearableConfigField,
+  type AIModelConfigPatch
+} from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { AIModelDocumentDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { UpdateQuery } from 'mongoose';
 import { isProVersion } from '../../../common/system/constants';
 import { checkUrlSafety } from '../../../common/system/utils';
-import type { AIModelSchemaType } from '../type';
 
 export type EditableModelData = Omit<AIModelDocumentDataType, 'model'> & {
   model?: string;
 };
 
-const optionalModelConfigFields = ['requestUrl', 'requestAuth', 'testMode', 'pricing'] as const;
-
 /**
- * 生成模型配置的替换式更新表达式，清除缺失的可选字段并保护类型、归属和展示顺序。
+ * 生成数据库无关的模型配置替换补丁，清除缺失的可选字段并保护类型、归属和展示顺序。
  * sortOrder 仅由排序接口维护，配置更新即使显式携带该字段也不修改或清除已有 rank。
  */
-export const getModelConfigUpdate = (
-  modelData: EditableModelData
-): UpdateQuery<AIModelSchemaType> => {
-  const mutableModelData = { ...modelData } as Record<string, unknown>;
-  delete mutableModelData.type;
-  delete mutableModelData.scope;
-  delete mutableModelData.tmbId;
-  delete mutableModelData.teamId;
-  delete mutableModelData._id;
-  delete mutableModelData.modelId;
-  delete mutableModelData.sortOrder;
+export const getModelConfigUpdate = (modelData: EditableModelData): AIModelConfigPatch => {
+  const {
+    type: _type,
+    scope: _scope,
+    tmbId: _tmbId,
+    teamId: _teamId,
+    sortOrder: _sortOrder,
+    model,
+    provider,
+    name,
+    isActive,
+    isUpcomingDeprecation,
+    requestUrl,
+    requestAuth,
+    testMode,
+    pricing,
+    config
+  } = modelData;
 
-  if (typeof mutableModelData.model === 'string') {
-    const trimmed = mutableModelData.model.trim();
+  const set: AIModelConfigPatch['set'] = {
+    provider,
+    name,
+    config
+  };
+
+  if (typeof model === 'string') {
+    const trimmed = model.trim();
     if (trimmed.length > 0) {
-      mutableModelData.model = trimmed;
-    } else {
-      delete mutableModelData.model;
+      set.model = trimmed;
     }
-  } else {
-    delete mutableModelData.model;
+  }
+  if (isActive !== undefined) {
+    set.isActive = isActive;
+  }
+  if (isUpcomingDeprecation !== undefined) {
+    set.isUpcomingDeprecation = isUpcomingDeprecation;
   }
 
-  const fieldsToUnset = optionalModelConfigFields.filter((field) => {
-    const value = mutableModelData[field];
+  const clearableValues: Record<AIModelClearableConfigField, unknown> = {
+    requestUrl,
+    requestAuth,
+    testMode,
+    pricing
+  };
+
+  const unset: AIModelClearableConfigField[] = [];
+  for (const field of AI_MODEL_CLEARABLE_CONFIG_FIELDS) {
+    const value = clearableValues[field];
     const isEmptyRequestConfig =
       (field === 'requestUrl' || field === 'requestAuth') &&
       typeof value === 'string' &&
       value.trim().length === 0;
 
-    if (!(field in mutableModelData) || value === undefined || isEmptyRequestConfig) {
-      delete mutableModelData[field];
-      return true;
+    if (!(field in modelData) || value === undefined || isEmptyRequestConfig) {
+      unset.push(field);
+    } else if (field === 'requestUrl') {
+      set.requestUrl = requestUrl;
+    } else if (field === 'requestAuth') {
+      set.requestAuth = requestAuth;
+    } else if (field === 'testMode') {
+      set.testMode = testMode;
+    } else if (field === 'pricing') {
+      set.pricing = pricing;
     }
-    return false;
-  });
+  }
 
   return {
-    $set: mutableModelData,
-    ...(fieldsToUnset.length > 0
-      ? {
-          $unset: Object.fromEntries(fieldsToUnset.map((field) => [field, 1 as const])) as Record<
-            string,
-            1
-          >
-        }
-      : {})
-  } as UpdateQuery<AIModelSchemaType>;
+    set,
+    unset
+  };
 };
 
 /**

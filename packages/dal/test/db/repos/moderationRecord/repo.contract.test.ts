@@ -1,6 +1,7 @@
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   ModerationActionEnum,
   ModerationStageEnum
@@ -26,7 +27,8 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModerationRecordRepoToken } from '@fastgpt/dal/db/repos/moderationRecord/repo';
 import {
   DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
-  MAX_MODERATION_RECORD_PAGE_LIMIT
+  MAX_MODERATION_RECORD_PAGE_LIMIT,
+  type CreateModerationRecordWriteInput
 } from '@fastgpt/dal/db/repos/moderationRecord/repo.type';
 import {
   ModerationRecordCollectionName,
@@ -277,7 +279,6 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         const badNullDateId = createEntityId();
         const badEmptyDateId = createEntityId();
         const badStringIsoDateId = createEntityId();
-        const badVerdictId = createEntityId();
         const badChatIdRowId = createEntityId();
 
         await ctx.insertRawRow({
@@ -319,18 +320,6 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         await ctx.insertRawRow({
           table: ModerationRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badVerdictId),
-            teamId: 'team-corrupt',
-            stage: ModerationStageEnum.entry,
-            content: 'invalid verdict',
-            verdict: 'unknown-verdict',
-            actionTaken: ModerationActionEnum.pass,
-            createTime: new Date('2026-11-30T09:00:00.000Z')
-          }
-        });
-        await ctx.insertRawRow({
-          table: ModerationRecordCollectionName,
-          row: {
             _id: new Types.ObjectId(badChatIdRowId),
             teamId: 'team-corrupt',
             chatId: 'c'.repeat(1025),
@@ -342,18 +331,12 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        for (const badId of [
-          badNullDateId,
-          badEmptyDateId,
-          badStringIsoDateId,
-          badVerdictId,
-          badChatIdRowId
-        ]) {
+        for (const badId of [badNullDateId, badEmptyDateId, badStringIsoDateId, badChatIdRowId]) {
           await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
         }
 
         const page = await repo.findPage({ filter: { teamId: 'team-corrupt' } });
-        expect(page.total).toBe(6);
+        expect(page.total).toBe(5);
         expect(page.list).toEqual([validRecord]);
 
         // 混合场景：09:00 为 ISO 字符串日期，08:00 为 BSON Date，列表与单条读取保持同一口径且带 startTime 不漏有效 BSON Date 行
@@ -418,6 +401,63 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
           mixedLateBson,
           mixedEarlyBson
         ]);
+      });
+
+      it('degrades unknown persisted enums to unknown on read while strictly rejecting invalid enums on write', async () => {
+        const legacyEnumId = createEntityId();
+        const createTime = new Date('2026-11-30T09:00:00.000Z');
+        await ctx.insertRawRow({
+          table: ModerationRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyEnumId),
+            teamId: 'team-legacy-enum',
+            stage: 'legacy_stage',
+            content: 'legacy enum content',
+            verdict: 'legacy_verdict',
+            actionTaken: 'legacy_action',
+            createTime
+          }
+        });
+
+        const loaded = await repo.findById({ id: legacyEnumId });
+        expect(loaded).toMatchObject({
+          _id: legacyEnumId,
+          teamId: 'team-legacy-enum',
+          stage: UNKNOWN_ENUM_VALUE,
+          verdict: UNKNOWN_ENUM_VALUE,
+          actionTaken: UNKNOWN_ENUM_VALUE,
+          content: 'legacy enum content',
+          createTime
+        });
+
+        const page = await repo.findPage({ filter: { teamId: 'team-legacy-enum' } });
+        expect(page).toEqual({ total: 1, list: loaded ? [loaded] : [] });
+
+        const invalidPayloads: unknown[] = [
+          {
+            stage: 'legacy_stage',
+            content: 'bad stage',
+            verdict: 'pass',
+            actionTaken: ModerationActionEnum.pass
+          },
+          {
+            stage: ModerationStageEnum.entry,
+            content: 'bad verdict',
+            verdict: UNKNOWN_ENUM_VALUE,
+            actionTaken: ModerationActionEnum.pass
+          },
+          {
+            stage: ModerationStageEnum.entry,
+            content: 'bad action',
+            verdict: 'pass',
+            actionTaken: 'legacy_action'
+          }
+        ];
+        for (const payload of invalidPayloads) {
+          await expect(
+            repo.create({ data: payload as CreateModerationRecordWriteInput })
+          ).rejects.toThrow();
+        }
       });
 
       it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {

@@ -5,7 +5,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -39,7 +39,7 @@ describe('GET /core/chat/inputGuide/countTotal', () => {
   });
 
   it('allows a member explicitly granted application read access', async () => {
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: member.tmbId,
       resourceType: PerResourceTypeEnum.app,

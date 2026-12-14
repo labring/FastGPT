@@ -17,12 +17,11 @@ const mockGetVectors = vi.hoisted(() => vi.fn());
 const mockRecallFromVectorStore = vi.hoisted(() => vi.fn());
 const mockCreateLLMResponse = vi.hoisted(() => vi.fn());
 const mockReRankRecall = vi.hoisted(() => vi.fn());
-const mockMongoDatasetCollectionFind = vi.hoisted(() => vi.fn());
-const mockMongoDatasetDataFind = vi.hoisted(() => vi.fn());
+const mockListForbidIdsByDatasets = vi.hoisted(() => vi.fn());
+const mockFindRecallSourcesByIds = vi.hoisted(() => vi.fn());
+const mockFindRecallItemsByVectorIds = vi.hoisted(() => vi.fn());
 const mockSearchVectorFullTextDocs = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
-const mockLegacyFullTextSearch = vi.hoisted(() => vi.fn());
-const mockFullTextProvider = vi.hoisted(() => ({ value: 'pg' as string }));
 const mockCountPromptTokens = vi.hoisted(() => vi.fn(async (prompt: string) => prompt.length));
 const mockCountPromptTokensBatch = vi.hoisted(() =>
   vi.fn(async (prompts: string[]) => prompts.map((prompt) => prompt.length))
@@ -104,45 +103,36 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => ({
   countPromptTokensBatch: mockCountPromptTokensBatch
 }));
 
-vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
-  DatasetColCollectionName: 'dataset_collections',
-  MongoDatasetCollection: {
-    find: mockMongoDatasetCollectionFind
-  }
-}));
-
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  DatasetDataCollectionName: 'dataset_datas',
-  MongoDatasetData: {
-    find: mockMongoDatasetDataFind
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const withCollectionMock = createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetCollectionRepository',
+    overrides: {
+      listForbidIdsByDatasets: mockListForbidIdsByDatasets,
+      findRecallSourcesByIds: mockFindRecallSourcesByIds
+    }
+  });
+  return createDalRepoContainerMock({
+    actual: withCollectionMock,
+    tokenName: 'DatasetDataRepository',
+    overrides: {
+      findRecallItemsByVectorIds: mockFindRecallItemsByVectorIds
+    }
+  });
+});
 
 vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
   searchVectorFullTextDocs: mockSearchVectorFullTextDocs
 }));
 
-vi.mock('@fastgpt/service/core/dataset/data/textStore', async (importOriginal) => {
-  const orig =
-    await importOriginal<typeof import('@fastgpt/service/core/dataset/data/textStore')>();
-  return {
-    ...orig,
-    getFullTextStore: () => ({
-      search: mockLegacyFullTextSearch
-    })
-  };
-});
-
 import { searchDatasetData } from '../../../../core/dataset/search/defaultRecall';
 import { reRankSearchResults } from '../../../../core/dataset/search/defaultRecall/rerank';
 import { filterSearchResultsByScore } from '../../../../core/dataset/search/defaultRecall/result';
 import { fullTextRecall } from '../../../../core/dataset/search/defaultRecall/fullTextRecall';
-
-// 默认验证向量库原生全文路径（6 大向量库统一入口）；兼容旧 Mongo 读取在独立用例切到 legacy-mongo 验证。
-vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => mockFullTextProvider.value,
-  shouldWriteMongoFullText: () => mockFullTextProvider.value === 'legacy-mongo'
-}));
 
 afterEach(() => {
   getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
@@ -153,8 +143,6 @@ describe('default recall dataset search', () => {
     vi.clearAllMocks();
     global.systemInstanceConfig!.vector = getDomainDefaultConfig('vector');
     global.systemInstanceConfig!.feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    mockFullTextProvider.value = 'pg';
-    mockLegacyFullTextSearch.mockReset();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
     mockCountPromptTokensBatch.mockImplementation(async (prompts: string[]) =>
       prompts.map((prompt) => prompt.length)
@@ -172,18 +160,9 @@ describe('default recall dataset search', () => {
     mockRecallFromVectorStore.mockResolvedValue({
       results: []
     });
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([])
-      };
-    });
-    mockMongoDatasetDataFind.mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        lean: vi.fn().mockResolvedValue([])
-      }),
-      lean: vi.fn().mockResolvedValue([])
-    });
+    mockListForbidIdsByDatasets.mockResolvedValue([]);
+    mockFindRecallSourcesByIds.mockResolvedValue([]);
+    mockFindRecallItemsByVectorIds.mockResolvedValue([]);
     mockSearchVectorFullTextDocs.mockResolvedValue([]);
   });
 
@@ -245,14 +224,10 @@ describe('default recall dataset search', () => {
         score: 10 - index
       }))
     );
-    mockMongoDatasetDataFind.mockReturnValue({ lean: vi.fn().mockResolvedValue(data) });
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, unknown>) => ({
-      lean: vi
-        .fn()
-        .mockResolvedValue(
-          query.forbid ? [] : [{ _id: '507f1f77bcf86cd799439013', name: 'Fixture' }]
-        )
-    }));
+    mockFindRecallItemsByVectorIds.mockResolvedValue(data);
+    mockFindRecallSourcesByIds.mockResolvedValue([
+      { _id: '507f1f77bcf86cd799439013', name: 'Fixture' }
+    ]);
     const props = {
       metadataFilterEnabled: false,
       histories: [],
@@ -548,37 +523,30 @@ describe('default recall dataset search', () => {
         { id: 'index-filtered', collectionId: 'collection-1', score: 0.1 }
       ]
     });
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([{ _id: 'collection-1', name: 'Source' }])
-      };
-    });
+    mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'collection-1', name: 'Source' }]);
     // 命中结果同时内嵌本库 key 与外库 key：只有归属于召回 datasetIds 的 key 才签发短链。
-    mockMongoDatasetDataFind.mockReturnValueOnce({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: 'data-keep',
-          datasetId: 'dataset-1',
-          collectionId: 'collection-1',
-          updateTime: new Date('2026-01-01'),
-          q: 'Keep ![image](dataset/dataset-1/keep.png) leak ![image](dataset/foreign-dataset/secret.png)',
-          a: '',
-          chunkIndex: 0,
-          indexes: [{ dataId: 'index-keep' }]
-        },
-        {
-          _id: 'data-filtered',
-          datasetId: 'dataset-1',
-          collectionId: 'collection-1',
-          updateTime: new Date('2026-01-01'),
-          q: 'Filtered ![image](dataset/dataset-1/filtered.png)',
-          a: '',
-          chunkIndex: 1,
-          indexes: [{ dataId: 'index-filtered' }]
-        }
-      ])
-    });
+    mockFindRecallItemsByVectorIds.mockResolvedValueOnce([
+      {
+        _id: 'data-keep',
+        datasetId: 'dataset-1',
+        collectionId: 'collection-1',
+        updateTime: new Date('2026-01-01'),
+        q: 'Keep ![image](dataset/dataset-1/keep.png) leak ![image](dataset/foreign-dataset/secret.png)',
+        a: '',
+        chunkIndex: 0,
+        indexes: [{ dataId: 'index-keep' }]
+      },
+      {
+        _id: 'data-filtered',
+        datasetId: 'dataset-1',
+        collectionId: 'collection-1',
+        updateTime: new Date('2026-01-01'),
+        q: 'Filtered ![image](dataset/dataset-1/filtered.png)',
+        a: '',
+        chunkIndex: 1,
+        indexes: [{ dataId: 'index-filtered' }]
+      }
+    ]);
 
     const result = await searchDatasetData({
       metadataFilterEnabled: false,
@@ -631,36 +599,31 @@ describe('default recall dataset search', () => {
           { id: 'index-b', collectionId: 'collection-1', score: 0.8 }
         ]
       });
-      mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-        if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-        return { lean: vi.fn().mockResolvedValue([{ _id: 'collection-1', name: 'Source' }]) };
-      });
-      mockMongoDatasetDataFind.mockReturnValue({
-        lean: vi.fn().mockResolvedValue([
-          {
-            _id: 'data-a',
-            teamId: 'team-1',
-            datasetId: 'dataset-1',
-            collectionId: 'collection-1',
-            updateTime: new Date('2026-01-01'),
-            q: 'A',
-            a: 'alpha',
-            chunkIndex: 0,
-            indexes: [{ dataId: 'index-a' }]
-          },
-          {
-            _id: 'data-b',
-            teamId: 'team-1',
-            datasetId: 'dataset-1',
-            collectionId: 'collection-1',
-            updateTime: new Date('2026-01-01'),
-            q: 'B',
-            a: 'beta',
-            chunkIndex: 1,
-            indexes: [{ dataId: 'index-b' }]
-          }
-        ])
-      });
+      mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'collection-1', name: 'Source' }]);
+      mockFindRecallItemsByVectorIds.mockResolvedValue([
+        {
+          _id: 'data-a',
+          teamId: 'team-1',
+          datasetId: 'dataset-1',
+          collectionId: 'collection-1',
+          updateTime: new Date('2026-01-01'),
+          q: 'A',
+          a: 'alpha',
+          chunkIndex: 0,
+          indexes: [{ dataId: 'index-a' }]
+        },
+        {
+          _id: 'data-b',
+          teamId: 'team-1',
+          datasetId: 'dataset-1',
+          collectionId: 'collection-1',
+          updateTime: new Date('2026-01-01'),
+          q: 'B',
+          a: 'beta',
+          chunkIndex: 1,
+          indexes: [{ dataId: 'index-b' }]
+        }
+      ]);
       // rerank 只保留 data-a
       mockReRankRecall.mockResolvedValue({
         results: [{ id: 'data-a', score: 0.99 }],
@@ -805,9 +768,9 @@ describe('default recall dataset search', () => {
 describe('fullTextRecall engine dispatch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFullTextProvider.value = 'pg';
-    mockLegacyFullTextSearch.mockReset().mockResolvedValue([]);
     mockSearchVectorFullTextDocs.mockReset().mockResolvedValue([]);
+    mockListForbidIdsByDatasets.mockResolvedValue([]);
+    mockFindRecallSourcesByIds.mockResolvedValue([]);
   });
 
   it('TC-13.1 native vector path hydrates from single-pass searchVectorFullTextDocs without re-querying MongoDatasetData', async () => {
@@ -825,12 +788,7 @@ describe('fullTextRecall engine dispatch', () => {
     mockSearchVectorFullTextDocs.mockResolvedValue([
       { data: doc, dataId: doc._id, collectionId: 'col1', score: 2.5 }
     ]);
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([{ _id: 'col1', name: 'Source' }])
-      };
-    });
+    mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'col1', name: 'Source' }]);
 
     const res = await fullTextRecall({
       teamId: '68ad85a7463006c963799a05',
@@ -841,64 +799,14 @@ describe('fullTextRecall engine dispatch', () => {
     });
 
     expect(mockSearchVectorFullTextDocs).toHaveBeenCalledOnce();
-    expect(mockLegacyFullTextSearch).not.toHaveBeenCalled();
-    expect(mockMongoDatasetDataFind).not.toHaveBeenCalled();
+    expect(mockFindRecallItemsByVectorIds).not.toHaveBeenCalled();
     expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
     expect(res.textFullTextRecallResults[0].score).toEqual([
       { type: SearchScoreTypeEnum.fullText, value: 2.5, index: 0 }
     ]);
   });
 
-  it('TC-13.2 legacy-mongo compatibility mode reads legacy store and hydrates MongoDatasetData', async () => {
-    mockFullTextProvider.value = 'legacy-mongo';
-    mockLegacyFullTextSearch.mockResolvedValue([
-      { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 0.9 }
-    ]);
-    mockMongoDatasetDataFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: '68ad85a7463006c963799a05',
-          datasetId: 'd',
-          collectionId: 'col1',
-          updateTime: new Date('2026-01-01'),
-          q: '苹果',
-          a: '一种水果',
-          imageId: 'img1',
-          chunkIndex: 0,
-          indexes: [{ dataId: 'idx1' }]
-        }
-      ])
-    });
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([{ _id: 'col1', name: 'Source' }])
-      };
-    });
-
-    const res = await fullTextRecall({
-      teamId: 't',
-      datasetIds: ['d'],
-      queryGroups: [{ source: 'text', queries: ['苹果'] }],
-      limit: 10,
-      forbidCollectionIdList: []
-    });
-
-    expect(mockSearchVectorFullTextDocs).not.toHaveBeenCalled();
-    expect(mockLegacyFullTextSearch).toHaveBeenCalledWith({
-      teamId: 't',
-      datasetIds: ['d'],
-      query: '苹果',
-      limit: 10,
-      forbidCollectionIdList: [],
-      filterCollectionIdList: undefined
-    });
-    expect(mockMongoDatasetDataFind).toHaveBeenCalledOnce();
-    expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
-  });
-
-  it('TC-13.3 groups imageCaption recall items by dataId across unified vector providers (including milvus)', async () => {
-    mockFullTextProvider.value = 'milvus';
+  it('TC-13.2 groups imageCaption recall items by dataId across unified vector providers (including milvus)', async () => {
     const doc = {
       _id: '68ad85a7463006c963799a05',
       datasetId: 'd',
@@ -913,12 +821,7 @@ describe('fullTextRecall engine dispatch', () => {
     mockSearchVectorFullTextDocs.mockResolvedValue([
       { data: doc, dataId: doc._id, collectionId: 'col1', score: 0.9 }
     ]);
-    mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
-      if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
-      return {
-        lean: vi.fn().mockResolvedValue([{ _id: 'col1', name: 'Source' }])
-      };
-    });
+    mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'col1', name: 'Source' }]);
 
     const res = await fullTextRecall({
       teamId: 't',

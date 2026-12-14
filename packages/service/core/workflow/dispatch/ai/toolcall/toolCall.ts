@@ -6,10 +6,10 @@ import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/co
 import type { DispatchToolModuleProps } from './type';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { normalizeAgentLoopUsages } from '../../../../ai/llm/agentLoop/interface';
-import type {
-  InteractiveNodeResponseType,
-  WorkflowInteractiveResponseType
-} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import {
+  PendingInterruptEntrySchema,
+  type PendingInterruptEntry
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { ToolInfo } from './hooks/useToolCatalog';
 import {
   createAgentLoopCoreRuntimeEnvironment,
@@ -41,7 +41,8 @@ type ResponseType = {
   completeMessages: ChatCompletionMessageParam[];
   assistantResponses: AIChatItemValueItemType[];
   finish_reason: CompletionFinishReason;
-  toolWorkflowInteractiveResponse?: InteractiveNodeResponseType;
+  pausedToolCallId?: string;
+  toolWorkflowPendingInterrupts?: PendingInterruptEntry[];
 };
 
 export const runToolCall = async (props: DispatchToolModuleProps): Promise<ResponseType> => {
@@ -117,7 +118,7 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     (message) => message.role !== ChatCompletionRequestMessageRoleEnum.System
   );
 
-  const runtime = createAgentLoopCoreRuntimeWithEnvironment<WorkflowInteractiveResponseType>({
+  const runtime = createAgentLoopCoreRuntimeWithEnvironment<PendingInterruptEntry[]>({
     teamId: workflowProps.runningUserInfo.teamId,
     fileContext: getWorkflowFileContext(),
     environment: runtimeEnvironment,
@@ -181,20 +182,29 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     usagePush
   });
 
-  const { result: coreResult, summary: outputSummary } =
-    await runAgentLoopCoreWithSummary<WorkflowInteractiveResponseType>({
-      input: buildAgentLoopCoreInput({
-        messages: filterAgentLoopCoreHistoryTools(loopMessages, runtime),
-        systemPrompt,
-        childrenInteractiveParams
-      }),
-      runtime,
-      assistantResponses: {
-        persistInputContext: !childrenInteractiveParams,
-        showReasoning: aiChatReasoning,
-        getEventToolInfo: getToolInfo
-      }
-    });
+  const { result: coreResult, summary: outputSummary } = await runAgentLoopCoreWithSummary<
+    PendingInterruptEntry[]
+  >({
+    input: buildAgentLoopCoreInput({
+      messages: filterAgentLoopCoreHistoryTools(loopMessages, runtime),
+      systemPrompt,
+      childrenInteractiveParams
+    }),
+    runtime,
+    assistantResponses: {
+      persistInputContext: !childrenInteractiveParams,
+      showReasoning: aiChatReasoning,
+      getEventToolInfo: getToolInfo
+    }
+  });
+
+  const parsedPendingInterrupts = PendingInterruptEntrySchema.array().safeParse(
+    outputSummary.pause?.interactive
+  );
+  const toolWorkflowPendingInterrupts =
+    parsedPendingInterrupts.success && parsedPendingInterrupts.data.length > 0
+      ? parsedPendingInterrupts.data
+      : undefined;
 
   return {
     requestIds: outputSummary.requestIds,
@@ -209,6 +219,7 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     completeMessages: outputSummary.completeMessages,
     assistantResponses: outputSummary.assistantResponses,
     finish_reason: outputSummary.finishReason,
-    toolWorkflowInteractiveResponse: outputSummary.interactive
+    pausedToolCallId: toolWorkflowPendingInterrupts ? outputSummary.pause?.toolCallId : undefined,
+    toolWorkflowPendingInterrupts
   };
 };

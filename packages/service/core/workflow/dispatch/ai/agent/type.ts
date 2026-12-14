@@ -7,7 +7,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionToolMessageContentPart
 } from '@fastgpt/global/core/ai/llm/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { NodeSummary } from '../../../types/runtime';
 
 export type DispatchSubAppResponse = {
@@ -18,8 +18,8 @@ export type DispatchSubAppResponse = {
   assistantMessages?: ChatCompletionMessageParam[];
   usages?: ChatNodeUsageType[];
   nodeSummary?: NodeSummary;
-  /** 子工作流暂停时的交互快照，由工作流工具适配层包装后交回 Loop 透传暂停。 */
-  interactive?: WorkflowInteractiveResponseType;
+  /** 子工作流暂停时产出的轻量待处理中断列表（运行态已写入共享 scopes 草稿）。 */
+  interactive?: PendingInterruptEntry[];
   /**
    * 工具自身的运行详情。显式 totalPoints 表示当前响应自身费用；省略时由外层按 usages 计算。
    */

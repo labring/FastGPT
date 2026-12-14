@@ -5,6 +5,7 @@ import type {
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import { getLanguageRequestHeaders } from '@fastgpt/web/i18n/utils';
 import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
+import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { getErrorMessage } from '@fastgpt/global/common/error/utils';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
@@ -44,7 +45,7 @@ export const fetchApiResponse = async ({
   url: string;
   body?: Record<string, any>;
 }) => {
-  const response = await fetch(getWebReqUrl(url), {
+  const response = await fetchWithSession(getWebReqUrl(url), {
     method: body ? 'POST' : 'GET',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),

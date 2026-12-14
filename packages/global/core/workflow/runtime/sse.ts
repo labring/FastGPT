@@ -4,8 +4,8 @@ import type {
   SkillModuleResponseItemType,
   ToolModuleResponseItemType
 } from '../../chat/type';
-import type { AgentPlanStatusType, AgentPlanType } from '../../ai/agent/type';
-import type { WorkflowInteractiveResponseType } from '../template/system/interactive/type';
+import type { AgentPlanType } from '../../ai/agent/type';
+import type { ClientInteractiveCard } from '../template/system/interactive/type';
 import type { WorkflowBuilderVersion } from '../builder/type';
 import { SseResponseEventEnum } from './constants';
 import { textAdaptGptResponse } from './utils';
@@ -26,14 +26,16 @@ export type WorkflowSsePayloadMap = {
     name: string;
   };
   [SseResponseEventEnum.flowNodeResponse]: ChatHistoryItemResType;
-  [SseResponseEventEnum.toolCall]: { tool: ToolModuleResponseItemType };
+  [SseResponseEventEnum.toolCall]: {
+    tool: ToolModuleResponseItemType;
+    displayOnly?: boolean;
+  };
   [SseResponseEventEnum.toolParams]: { tool: WorkflowToolDeltaType };
   [SseResponseEventEnum.toolResponse]: { tool: WorkflowToolDeltaType };
   [SseResponseEventEnum.flowResponses]: Record<string, any>;
   [SseResponseEventEnum.updateVariables]: Record<string, any>;
-  [SseResponseEventEnum.interactive]: { interactive: WorkflowInteractiveResponseType };
+  [SseResponseEventEnum.interactive]: { interactive: ClientInteractiveCard };
   [SseResponseEventEnum.plan]: { plan: AgentPlanType };
-  [SseResponseEventEnum.planStatus]: { planStatus: AgentPlanStatusType };
   [SseResponseEventEnum.sandboxStatus]: SandboxStatusItemType;
   [SseResponseEventEnum.skillCall]: { skill: SkillModuleResponseItemType };
   [SseResponseEventEnum.workflowBuilderVersion]: { version: WorkflowBuilderVersion };
@@ -248,7 +250,7 @@ export const workflowSseEvent = {
    * 输出交互节点配置，前端据此渲染需要用户继续操作的交互表单。
    */
   interactive(
-    interactive: WorkflowInteractiveResponseType
+    interactive: ClientInteractiveCard
   ): WorkflowTypedSseEvent<SseResponseEventEnum.interactive> {
     return {
       event: SseResponseEventEnum.interactive,
@@ -269,27 +271,13 @@ export const workflowSseEvent = {
   },
 
   /**
-   * 输出 Agent 计划内容，使用固定 id 时前端会替换同一条计划展示。
+   * 输出 Agent 计划内容，前端优先按 planId、否则按 stream id 匹配并就地更新同一条计划展示。
    */
   plan(plan: AgentPlanType, id?: string): WorkflowTypedSseEvent<SseResponseEventEnum.plan> {
     return {
       ...(id && { id }),
       event: SseResponseEventEnum.plan,
       data: { plan }
-    };
-  },
-
-  /**
-   * 输出 Agent 计划状态，通常用于标记计划生成、运行或完成状态。
-   */
-  planStatus(
-    planStatus: AgentPlanStatusType,
-    id?: string
-  ): WorkflowTypedSseEvent<SseResponseEventEnum.planStatus> {
-    return {
-      ...(id && { id }),
-      event: SseResponseEventEnum.planStatus,
-      data: { planStatus }
     };
   },
 

@@ -7,7 +7,7 @@ import { ApiReferenceNotice } from '@/components/docs/ApiReferenceNotice';
 
 <ApiReferenceNotice />
 
-准备个人 API Key 和目标知识库的相应读写权限；鉴权方式见 [API 入门](/zh-CN/openapi/intro)。
+准备个人 API Key 和目标知识库的相应读写权限；鉴权方式见 [API 入门](/openapi/intro)。
 
 ## 对象与标识
 
@@ -19,9 +19,9 @@ import { ApiReferenceNotice } from '@/components/docs/ApiReferenceNotice';
 2. 根据来源选择文件、文本、链接或外部知识源的集合创建接口，核对输入格式与处理设置。
 3. 保存返回的知识库及集合标识，通过对应查询接口检查处理状态和失败信息。
 4. 等待处理完成，使用搜索测试接口提交一个答案已知的问题；核对返回文本和集合来源。
-5. 在应用中关联该知识库，按[业务系统集成应用](/zh-CN/openapi/best-practices/app-integration)完成检索到回答的验证。
+5. 在应用中关联该知识库，按[业务系统集成应用](/openapi/best-practices/app-integration)完成检索到回答的验证。
 
-可复用[首个知识库问答](/zh-CN/guide/getting-started/knowledge-qa)的示例资料与预期答案。
+可复用[首个知识库问答](/guide/getting-started/knowledge-qa)的示例资料与预期答案。
 
 ## 示例：导入一段文本并检索
 
@@ -50,9 +50,9 @@ EOF
 
 ## 维护与错误
 
-重复导入、删除和替换会改变应用可检索的数据。批量任务先在小样本上核对接口结果，再处理剩余资料。失败时区分上传、解析、分段、向量处理和权限阶段，保留集合标识与错误信息。标签条件按当前[标签筛选](/zh-CN/guide/dataset/collection_tags)及接口版本核对。
+重复导入、删除和替换会改变应用可检索的数据。批量任务先在小样本上核对接口结果，再处理剩余资料。失败时区分上传、解析、分段、向量处理和权限阶段，保留集合标识与错误信息。标签条件按当前[标签筛选](/guide/dataset/collection_tags)及接口版本核对。
 
-外部来源的同步契约见[第三方知识库](/zh-CN/guide/dataset/third-party/third_dataset)。[历史知识库参数](/zh-CN/openapi/legacy/dataset)保存旧字段和示例，用于版本迁移对照。
+外部来源的同步契约见[第三方知识库](/guide/dataset/third-party/third_dataset)。[历史知识库参数](/openapi/legacy/dataset)保存旧字段和示例，用于版本迁移对照。
 
 ## 开放接口端点参考（System OpenAPI—知识库、集合、数据块与检索）
 
@@ -107,102 +107,102 @@ EOF
 
 <span id="知识库" />
 
-[知识库 ](/zh-CN/openapi/legacy/dataset#知识库)
+[知识库 ](/openapi/legacy/dataset#知识库)
 
 <span id="创建知识库" />
 
-[创建知识库 ](/zh-CN/openapi/legacy/dataset#创建知识库)
+[创建知识库 ](/openapi/legacy/dataset#创建知识库)
 
 <span id="获取知识库列表" />
 
-[获取知识库列表 ](/zh-CN/openapi/legacy/dataset#获取知识库列表)
+[获取知识库列表 ](/openapi/legacy/dataset#获取知识库列表)
 
 <span id="获取知识库详情" />
 
-[获取知识库详情 ](/zh-CN/openapi/legacy/dataset#获取知识库详情)
+[获取知识库详情 ](/openapi/legacy/dataset#获取知识库详情)
 
 <span id="删除知识库" />
 
-[删除知识库 ](/zh-CN/openapi/legacy/dataset#删除知识库)
+[删除知识库 ](/openapi/legacy/dataset#删除知识库)
 
 <span id="集合" />
 
-[集合 ](/zh-CN/openapi/legacy/dataset#集合)
+[集合 ](/openapi/legacy/dataset#集合)
 
 <span id="通用创建参数说明必看" />
 
-[通用创建参数说明（必看）](/zh-CN/openapi/legacy/dataset#通用创建参数说明必看)
+[通用创建参数说明（必看）](/openapi/legacy/dataset#通用创建参数说明必看)
 
 <span id="创建空集合目录" />
 
-[创建空集合/目录 ](/zh-CN/openapi/legacy/dataset#创建空集合目录)
+[创建空集合/目录 ](/openapi/legacy/dataset#创建空集合目录)
 
 <span id="创建一个纯文本集合" />
 
-[创建一个纯文本集合 ](/zh-CN/openapi/legacy/dataset#创建一个纯文本集合)
+[创建一个纯文本集合 ](/openapi/legacy/dataset#创建一个纯文本集合)
 
 <span id="创建一个链接集合" />
 
-[创建一个链接集合 ](/zh-CN/openapi/legacy/dataset#创建一个链接集合)
+[创建一个链接集合 ](/openapi/legacy/dataset#创建一个链接集合)
 
 <span id="创建一个文件集合" />
 
-[创建一个文件集合 ](/zh-CN/openapi/legacy/dataset#创建一个文件集合)
+[创建一个文件集合 ](/openapi/legacy/dataset#创建一个文件集合)
 
 <span id="通过-api-数据集创建集合v1" />
 
-[通过 API 数据集创建集合（V1）](/zh-CN/openapi/legacy/dataset#通过-api-数据集创建集合v1)
+[通过 API 数据集创建集合（V1）](/openapi/legacy/dataset#通过-api-数据集创建集合v1)
 
 <span id="创建一个外部文件库集合商业版" />
 
-[创建一个外部文件库集合（商业版）](/zh-CN/openapi/legacy/dataset#创建一个外部文件库集合商业版)
+[创建一个外部文件库集合（商业版）](/openapi/legacy/dataset#创建一个外部文件库集合商业版)
 
 <span id="获取集合列表" />
 
-[获取集合列表 ](/zh-CN/openapi/legacy/dataset#获取集合列表)
+[获取集合列表 ](/openapi/legacy/dataset#获取集合列表)
 
 <span id="获取集合详情" />
 
-[获取集合详情 ](/zh-CN/openapi/legacy/dataset#获取集合详情)
+[获取集合详情 ](/openapi/legacy/dataset#获取集合详情)
 
 <span id="更新数据集集合信息" />
 
-[更新数据集集合信息 ](/zh-CN/openapi/legacy/dataset#更新数据集集合信息)
+[更新数据集集合信息 ](/openapi/legacy/dataset#更新数据集集合信息)
 
 <span id="删除集合" />
 
-[删除集合 ](/zh-CN/openapi/legacy/dataset#删除集合)
+[删除集合 ](/openapi/legacy/dataset#删除集合)
 
 <span id="数据" />
 
-[数据 ](/zh-CN/openapi/legacy/dataset#数据)
+[数据 ](/openapi/legacy/dataset#数据)
 
 <span id="数据的结构" />
 
-[数据的结构 ](/zh-CN/openapi/legacy/dataset#数据的结构)
+[数据的结构 ](/openapi/legacy/dataset#数据的结构)
 
 <span id="推送数据到训练队列" />
 
-[推送数据到训练队列 ](/zh-CN/openapi/legacy/dataset#推送数据到训练队列)
+[推送数据到训练队列 ](/openapi/legacy/dataset#推送数据到训练队列)
 
 <span id="获取集合的数据列表" />
 
-[获取集合的数据列表 ](/zh-CN/openapi/legacy/dataset#获取集合的数据列表)
+[获取集合的数据列表 ](/openapi/legacy/dataset#获取集合的数据列表)
 
 <span id="获取单条数据详情" />
 
-[获取单条数据详情 ](/zh-CN/openapi/legacy/dataset#获取单条数据详情)
+[获取单条数据详情 ](/openapi/legacy/dataset#获取单条数据详情)
 
 <span id="修改单条数据" />
 
-[修改单条数据 ](/zh-CN/openapi/legacy/dataset#修改单条数据)
+[修改单条数据 ](/openapi/legacy/dataset#修改单条数据)
 
 <span id="删除单条数据" />
 
-[删除单条数据 ](/zh-CN/openapi/legacy/dataset#删除单条数据)
+[删除单条数据 ](/openapi/legacy/dataset#删除单条数据)
 
 <span id="搜索测试" />
 
-[搜索测试 ](/zh-CN/openapi/legacy/dataset#搜索测试)
+[搜索测试 ](/openapi/legacy/dataset#搜索测试)
 
 </details>

@@ -1,3 +1,4 @@
+import type { MarketplacePluginTypeRead } from '@fastgpt/global/core/plugin/marketplace/type';
 import type { PluginTextType } from '@fastgpt/global/core/plugin/type';
 import type { GetMarketplaceToolDetailResponseType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import type { GetTeamToolDetailResponseType } from '@fastgpt/global/openapi/core/plugin/team/tool/api';
@@ -17,7 +18,7 @@ export type ToolDetailVersionType = {
 };
 
 export type ToolDetailExtendedType = {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginTypeRead;
   pluginId: string;
   id?: string;
   toolId?: string;

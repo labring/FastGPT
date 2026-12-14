@@ -3,7 +3,7 @@ title: 插件运行时配置
 description: 面向部署管理员的 local-pool 运行参数、调度边界与环境变量参考
 ---
 
-本文面向 FastGPT 自部署管理员。插件服务负责工具安装、进程管理和请求分发；FastGPT 主服务通过插件服务调用工具。安装入口见[系统工具管理](/zh-CN/guide/build/tools/system-plugins/upload_system_tool)，开发联调环境见[远程调试功能套件配置](/zh-CN/self-host/config/remote-debug-suite)。
+本文面向 FastGPT 自部署管理员。插件服务负责工具安装、进程管理和请求分发；FastGPT 主服务通过插件服务调用工具。安装入口见[系统工具管理](/guide/build/tools/system-plugins/upload_system_tool)，开发联调环境见[远程调试功能套件配置](/self-host/config/remote-debug-suite)。
 
 ## `.pkg` 插件包协议
 
@@ -11,11 +11,11 @@ description: 面向部署管理员的 local-pool 运行参数、调度边界与�
 
 ### 产物目录结构
 
-构建产物与输出位置由插件项目的构建和打包流程决定，详见[插件包与 SDK 参考](/zh-CN/plugin/package-reference#构建产物)。
+构建产物与输出位置由插件项目的构建和打包流程决定，详见[插件包与 SDK 参考](/plugin/package-reference#构建产物)。
 
 ### Manifest 元数据规范
 
-Manifest 由构建流程生成。作者维护的字段与 Schema 声明见[元信息与 Schema](/zh-CN/plugin/package-reference#元信息与-schema)；调整这些定义后需要重新构建并交付安装包。
+Manifest 由构建流程生成。作者维护的字段与 Schema 声明见[元信息与 Schema](/plugin/package-reference#元信息与-schema)；调整这些定义后需要重新构建并交付安装包。
 
 ## local-pool 运行时
 

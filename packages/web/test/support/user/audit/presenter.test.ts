@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { AuditFilterSchema } from '@fastgpt/global/openapi/support/user/team/audit/api';
-import { auditLogMap } from '@fastgpt/web/support/user/audit/constants';
+import { auditLogMap } from '../../../../support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -13,7 +13,7 @@ import {
   resolveAuditResourceAvatar,
   resolveAuditResourceHref,
   resolveAuditResources
-} from '@fastgpt/web/support/user/audit/presenter';
+} from '../../../../support/user/audit/presenter';
 
 const t = (key: string, options?: Record<string, any>) => {
   if (!options) return key;
@@ -887,5 +887,184 @@ describe('audit presenter summary', () => {
         t
       })
     ).toBe('-');
+  });
+
+  it('formats team model, model collaborator, and channel audit events', () => {
+    expect(
+      resolveAuditResourceAvatar({
+        type: AuditResourceTypeEnum.model,
+        id: '68ad85a7463006c963799a01',
+        name: 'Team GPT'
+      })
+    ).toBe('common/model');
+    expect(
+      resolveAuditResourceAvatar({
+        type: AuditResourceTypeEnum.modelChannel,
+        id: '9',
+        name: 'Team Channel'
+      })
+    ).toBe('common/link');
+
+    expect(
+      resolveAuditResources({
+        event: AuditEventEnum.DELETE_MODEL,
+        resources: [
+          {
+            type: AuditResourceTypeEnum.model,
+            id: '68ad85a7463006c963799a01',
+            name: 'Team GPT'
+          }
+        ]
+      })[0]
+    ).toMatchObject({ deleted: true, avatar: 'common/model' });
+
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.UPDATE_MODEL_ORDER,
+        metadata: {},
+        t
+      })
+    ).toBe('-');
+
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.UPDATE_MODEL_COLLABORATOR,
+        metadata: {
+          orgList: ['研发部'],
+          groupList: ['AI 组'],
+          tmbList: ['Alice']
+        },
+        t
+      })
+    ).toBe(
+      [
+        'account_team:audit_detail_collaborator_org(value=研发部)',
+        'account_team:audit_detail_collaborator_group(value=AI 组)',
+        'account_team:audit_detail_collaborator_member(value=Alice)'
+      ].join('\n')
+    );
+
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.UPDATE_MODEL_COLLABORATOR,
+        metadata: { orgList: [], groupList: [], tmbList: [], empty: true },
+        t
+      })
+    ).toBe('account_team:audit_detail_model_collaborator_cleared');
+
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.DELETE_MODEL_CHANNEL,
+        metadata: { channelIds: ['9'], affectedModelCount: 2 },
+        t
+      })
+    ).toBe(
+      [
+        'account_team:audit_detail_channel_id(id=9)',
+        'account_team:audit_detail_channel_affected_models(count=2)'
+      ].join('\n')
+    );
+  });
+
+  it('handles unknown event names, prototype keys, and unknown resource types without throwing or generating broken links', () => {
+    const id = '68ad85a7463006c963799a05';
+    const presented = resolveAuditResources({
+      event: 'unknown',
+      resources: [
+        { type: 'futureWidget', id, name: 'Future Widget' },
+        {
+          type: 'futureWidget',
+          currentType: AuditResourceTypeEnum.app,
+          id: 'demo',
+          name: 'Example',
+          avatar: '/future-widget.png'
+        },
+        {
+          type: AuditResourceTypeEnum.collection,
+          id,
+          datasetId: '68ad85a7463006c963799a06',
+          name: 'spec.pdf',
+          collectionType: 'future_collection_type'
+        }
+      ]
+    });
+
+    expect(presented).toEqual([
+      {
+        key: `unknown:${id}:0`,
+        type: 'unknown',
+        name: 'Future Widget',
+        avatar: undefined,
+        href: undefined
+      },
+      {
+        key: 'unknown:demo:1',
+        type: 'unknown',
+        name: 'Example',
+        avatar: undefined,
+        href: undefined
+      },
+      expect.objectContaining({
+        type: AuditResourceTypeEnum.collection,
+        name: 'spec.pdf',
+        href: `/dataset/detail?datasetId=68ad85a7463006c963799a06&currentTab=dataCard&collectionId=${id}`
+      })
+    ]);
+    expect(presented[2]?.avatar).toBeTruthy();
+
+    // 直接传入已归一化的 unknown 快照 + 已知 currentType 时同样禁止借用图标与站内链接
+    const unknownWithKnownLiveType = {
+      type: 'unknown' as const,
+      currentType: AuditResourceTypeEnum.app,
+      id: 'demo',
+      name: 'Example',
+      avatar: '/future-widget.png'
+    };
+    expect(resolveAuditResourceAvatar(unknownWithKnownLiveType)).toBeUndefined();
+    expect(resolveAuditResourceHref(unknownWithKnownLiveType)).toBeUndefined();
+
+    // 已知快照类型携带已知 currentType 时仍按实时类型解析图标与路由
+    const knownWithLiveType = resolveAuditResources({
+      event: AuditEventEnum.UPDATE_APP_INFO,
+      resources: [
+        {
+          type: AuditResourceTypeEnum.app,
+          currentType: AuditResourceTypeEnum.tool,
+          id: 'demo',
+          name: 'Converted Tool'
+        }
+      ]
+    });
+    expect(knownWithLiveType).toEqual([
+      {
+        key: 'app:demo:0',
+        type: AuditResourceTypeEnum.app,
+        name: 'Converted Tool',
+        avatar: 'core/app/type/pluginFill',
+        href: '/app/detail?appId=demo'
+      }
+    ]);
+
+    expect(formatAuditSummary({ event: 'unknown', metadata: { foo: 'bar' }, t })).toBe(
+      '{"foo":"bar"}'
+    );
+    expect(formatAuditSummary({ event: 'toString', metadata: { foo: 'bar' }, t })).toBe(
+      '{"foo":"bar"}'
+    );
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
+        resources: [
+          {
+            type: 'futureWidget',
+            currentType: AuditResourceTypeEnum.app,
+            id: 'demo',
+            name: 'Example'
+          }
+        ],
+        metadata: { parentResource: 'Root' },
+        t
+      })
+    ).toBe('account_team:audit_detail_inherit_parent(parentResource=Root)');
   });
 });

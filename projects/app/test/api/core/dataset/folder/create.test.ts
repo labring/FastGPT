@@ -9,8 +9,12 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -31,13 +35,15 @@ describe('create dataset folder inheritPermission', () => {
     const users = await getFakeUsers(2);
     const [owner, collaborator] = users.members;
     const teamId = users.owner.teamId;
-    const parent = await MongoDataset.create({
-      name: 'parent-folder',
-      type: DatasetTypeEnum.folder,
-      teamId,
-      tmbId: owner.tmbId
+    const parent = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'parent-folder',
+        type: DatasetTypeEnum.folder,
+        teamId: String(teamId),
+        tmbId: String(owner.tmbId)
+      }
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId,
       resourceId: parent._id,
@@ -55,10 +61,11 @@ describe('create dataset folder inheritPermission', () => {
     teamId: string;
     datasetId: string;
   }) => {
-    const rows = await MongoResourcePermission.find(
-      { resourceType: PerResourceTypeEnum.dataset, teamId, resourceId: datasetId },
-      'tmbId permission'
-    ).lean();
+    const rows = await findResourcePermissionDocs({
+      resourceType: PerResourceTypeEnum.dataset,
+      teamId,
+      resourceId: datasetId
+    });
     return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
   };
 
@@ -76,7 +83,11 @@ describe('create dataset folder inheritPermission', () => {
       folderCreateHandler,
       { auth: owner, body: { parentId, name: 'child', intro: '', inheritPermission } }
     );
-    return { res, folder: await MongoDataset.findOne({ name: 'child' }).lean() };
+    const children = await injectRepo(DatasetRepoToken).listByParent({
+      teamId: String(owner.teamId),
+      parentId
+    });
+    return { res, folder: children.find((item) => item.name === 'child') ?? null };
   };
 
   it('merges the parent snapshot when inheritPermission is omitted', async () => {

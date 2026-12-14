@@ -1,18 +1,25 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/core/chat/outLink/init';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   brandingEnabled: true,
   auth: vi.fn(),
   entitlement: vi.fn(),
   uploadLimits: vi.fn(),
-  correction: vi.fn(),
-  chat: vi.fn(),
-  updateChat: vi.fn(),
+  correction: vi.fn<OutLinkRepository['updateById']>(),
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
+  chatRepoOverrides: {} as Partial<ChatRepository>,
+  chat: vi.fn<ChatRepository['findInitDetailBySourceChatId']>(),
+  updateChat: vi.fn<ChatRepository['markAsRead']>(),
   app: vi.fn()
 }));
 vi.mock('@fastgpt/service/env', async (importOriginal) => {
@@ -34,12 +41,22 @@ vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
   getTeamCanHideShareBrand: mocks.entitlement,
   getTeamFileUploadLimits: mocks.uploadLimits
 }));
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: { updateOne: mocks.correction }
-}));
-vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
-  MongoChat: { findOne: () => ({ lean: mocks.chat }), updateOne: mocks.updateChat }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  const withOutLink = createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: mocks.outLinkRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withOutLink,
+    tokenName: 'ChatRepository',
+    overrides: mocks.chatRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: { findById: () => ({ lean: mocks.app }) }
 }));
@@ -55,9 +72,16 @@ const leaseCache = new ChatGenerationLeaseCache();
 const leaseParams = { sourceType: ChatSourceTypeEnum.app, sourceId: id, chatId: 'branding-chat' };
 const leaseToken = 'branding-test-lease';
 const request = (chatId?: string) =>
-  handler({
-    query: { chatId, outLinkAuthData: JSON.stringify({ shareId: 'share', outLinkUid: 'visitor' }) }
-  } as any);
+  handler(
+    createNextHttpContext({
+      method: 'GET',
+      url: '/api/core/chat/outLink/init',
+      query: {
+        ...(chatId !== undefined ? { chatId } : {}),
+        outLinkAuthData: JSON.stringify({ shareId: 'share', outLinkUid: 'visitor' })
+      }
+    }).req
+  );
 const auth = (brand?: boolean) =>
   mocks.auth.mockResolvedValue({
     uid: 'visitor',
@@ -72,12 +96,17 @@ const auth = (brand?: boolean) =>
   });
 beforeEach(() => {
   vi.clearAllMocks();
+  resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+  resetDalRepoOverrides(mocks.chatRepoOverrides);
+  mocks.outLinkRepoOverrides.updateById = mocks.correction;
+  mocks.chatRepoOverrides.findInitDetailBySourceChatId = mocks.chat;
+  mocks.chatRepoOverrides.markAsRead = mocks.updateChat;
   mocks.brandingEnabled = true;
   mocks.entitlement.mockResolvedValue(false);
   mocks.uploadLimits.mockResolvedValue({ maxUploadFileSize: 50, maxUploadFileCount: 10 });
-  mocks.correction.mockResolvedValue({});
+  mocks.correction.mockResolvedValue({ shareId: 'share' });
   mocks.chat.mockResolvedValue(null);
-  mocks.updateChat.mockResolvedValue({});
+  mocks.updateChat.mockResolvedValue(true);
   mocks.app.mockResolvedValue({ _id: id, name: 'App', type: AppTypeEnum.workflow });
 });
 afterEach(async () => {
@@ -121,7 +150,16 @@ describe('outlink initialization branding', () => {
 
   it('returns branding and the active Redis lease without marking the chat read', async () => {
     auth(true);
-    mocks.chat.mockResolvedValue({ outLinkUid: 'visitor', hasBeenRead: false });
+    mocks.chat.mockResolvedValue({
+      _id: id,
+      chatId: leaseParams.chatId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: id,
+      teamId: id,
+      tmbId: id,
+      outLinkUid: 'visitor',
+      hasBeenRead: false
+    });
     const lease = await leaseCache.tryAcquire({
       params: leaseParams,
       token: leaseToken,
@@ -139,9 +177,14 @@ describe('outlink initialization branding', () => {
   it('uses the idle lease status alongside branding despite a stale Mongo generation status', async () => {
     auth(true);
     mocks.chat.mockResolvedValue({
+      _id: id,
+      chatId: leaseParams.chatId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: id,
+      teamId: id,
+      tmbId: id,
       outLinkUid: 'visitor',
-      hasBeenRead: false,
-      chatGenerateStatus: ChatGenerateStatusEnum.generating
+      hasBeenRead: false
     });
 
     expect(await request(leaseParams.chatId)).toMatchObject({
@@ -149,9 +192,10 @@ describe('outlink initialization branding', () => {
       chatGenerateStatus: ChatGenerateStatusEnum.done,
       hasBeenRead: true
     });
-    expect(mocks.updateChat).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ appId: id, chatId: leaseParams.chatId }),
-      { $set: { hasBeenRead: true } }
-    );
+    expect(mocks.updateChat).toHaveBeenCalledExactlyOnceWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: id,
+      chatId: leaseParams.chatId
+    });
   });
 });

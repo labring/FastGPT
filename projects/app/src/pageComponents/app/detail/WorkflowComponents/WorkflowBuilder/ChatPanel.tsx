@@ -276,7 +276,13 @@ const WorkflowBuilderChatContent = ({
   ]);
 
   const onStartChat = useMemoizedFn(
-    async ({ messages, responseChatItemId, controller, generatingMessage }: StartChatFnProps) => {
+    async ({
+      messages,
+      responseChatItemId,
+      interruptId,
+      controller,
+      generatingMessage
+    }: StartChatFnProps) => {
       if (!runtime || runtime.isDisposed())
         throw new Error('Workflow Builder canvas is unavailable');
       const document = workflowRuntimeToWorkflowDocument({
@@ -290,6 +296,7 @@ const WorkflowBuilderChatContent = ({
           appId,
           chatId,
           responseChatItemId,
+          ...(interruptId ? { interruptId } : {}),
           messages: messages.slice(-1),
           model: selectedModelId || undefined,
           workflowContext: { document, checksum }

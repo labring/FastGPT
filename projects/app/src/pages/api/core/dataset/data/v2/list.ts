@@ -1,6 +1,4 @@
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { getPublicDatasetDataIndexStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { NextAPI } from '@/service/middleware/entry';
@@ -20,7 +18,8 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { createS3DownloadAccessUrl } from '@fastgpt/service/common/s3/accessLink';
 import {
   createDatasetFileS3KeyFilter,
@@ -44,29 +43,14 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
     per: ReadPermissionVal
   });
 
-  const queryReg = new RegExp(`${replaceRegChars(searchText)}`, 'i');
-  const match = {
-    teamId,
-    datasetId: collection.datasetId,
-    collectionId,
-    ...(searchText.trim()
-      ? {
-          $or: [{ q: queryReg }, { a: queryReg }]
-        }
-      : {})
-  };
-
-  const [list, total] = await Promise.all([
-    MongoDatasetData.find(
-      match,
-      '_id datasetId collectionId createTime q a chunkIndex imageId indexStatus indexError indexErrorMsg'
-    )
-      .sort({ chunkIndex: 1, _id: -1 })
-      .skip(offset)
-      .limit(pageSize)
-      .lean(),
-    MongoDatasetData.countDocuments(match)
-  ]);
+  const { list, total } = await injectRepo(DatasetDataRepoToken).listPage({
+    teamId: String(teamId),
+    datasetId: String(collection.datasetId),
+    collectionId: String(collectionId),
+    searchText,
+    offset,
+    limit: pageSize
+  });
 
   const previewTexts = list.flatMap(({ q, a }) => (a ? [q, a] : [q]));
   const previewTextsWithUrls = await replaceS3KeysToPreviewUrls({
@@ -137,7 +121,8 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
       return {
         ...item,
         // 历史数据没有 createTime 字段，用 ObjectId 的生成时间兜底，避免要求用户先做数据迁移。
-        createTime: item.createTime ?? new Types.ObjectId(String(item._id)).getTimestamp(),
+        createTime:
+          item.createTime ?? new Date(Number.parseInt(String(item._id).slice(0, 8), 16) * 1000),
         indexStatus: getPublicDatasetDataIndexStatus(item),
         imageSize,
         imagePreviewUrl

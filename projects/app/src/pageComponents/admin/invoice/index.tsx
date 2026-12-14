@@ -23,7 +23,7 @@ import AdminCompositeSearch, {
   useAdminCompositeSearch,
   useAdminTeamSearchOptions
 } from '@/components/admin/CompositeSearch';
-import type { InvoiceSchemaType } from '@fastgpt/global/support/wallet/bill/type';
+import type { InvoiceItemType } from '@fastgpt/global/openapi/admin/wallet/bill/invoice/api';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { formatStorePrice2Read } from '@fastgpt/global/support/wallet/usage/tools';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -37,12 +37,25 @@ import { InvoiceStatusEnum } from '@fastgpt/global/support/wallet/bill/invoice/c
 import { accountTitleTextStyles } from '@/pageComponents/account/styles';
 import { downloadFetch } from '@/web/common/system/utils';
 
+const getAdminInvoiceStatusMeta = (
+  status: InvoiceStatusEnum | undefined,
+  t: ReturnType<typeof useSafeTranslation>['t']
+) => {
+  if (status === InvoiceStatusEnum.submitted) {
+    return { color: 'red.600', label: t('admin:invoice_status_submitted') };
+  }
+  if (status === InvoiceStatusEnum.completed) {
+    return { color: 'primary.600', label: t('admin:invoice_status_completed') };
+  }
+  return { color: 'myGray.500', label: t('common:UnKnow') };
+};
+
 const InvoiceManageTable = () => {
   const { t } = useSafeTranslation();
   const invoiceSearchOptions = useAdminTeamSearchOptions();
   // 保存选中记录的快照，避免列表刷新、排序或翻页后查找不到弹窗数据。
-  const [uploadInvoiceData, setUploadInvoiceData] = useState<InvoiceSchemaType>();
-  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceSchemaType>();
+  const [uploadInvoiceData, setUploadInvoiceData] = useState<InvoiceItemType>();
+  const [invoiceDetailData, setInvoiceDetailData] = useState<InvoiceItemType>();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { searchField, inputValue, isInvalid, searchParams, onFieldChange, onInputChange } =
     useAdminCompositeSearch({ options: invoiceSearchOptions });
@@ -115,49 +128,44 @@ const InvoiceManageTable = () => {
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {invoices.map((item) => (
-              <Tr key={item._id}>
-                <Td
-                  {...(item.status === InvoiceStatusEnum.submitted
-                    ? {
-                        color: 'red.600'
-                      }
-                    : {
-                        color: 'primary.600'
-                      })}
-                >
-                  {item.status === InvoiceStatusEnum.submitted ? '等待开票' : '已完成'}
-                </Td>
-                <Td>
-                  {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
-                  <br />
-                  {item.finishTime ? dayjs(item.finishTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
-                </Td>
-                <Td>{formatStorePrice2Read(item.amount)}元</Td>
-                <Td>{item.teamName}</Td>
-                <Td>{item.contactPhone || '-'}</Td>
-                <Td>
-                  {item.status === InvoiceStatusEnum.submitted ? (
-                    <Button
-                      variant={'whiteBase'}
-                      onClick={() => setUploadInvoiceData(item)}
-                      size={'sm'}
-                    >
-                      {'确认开票'}
-                    </Button>
-                  ) : (
-                    <Button
-                      variant={'whiteBase'}
-                      size={'sm'}
-                      onClick={() => setInvoiceDetailData(item)}
-                    >
-                      {t('admin:details')}
-                    </Button>
-                  )}
-                </Td>
-                <Td>{item.teamId}</Td>
-              </Tr>
-            ))}
+            {invoices.map((item) => {
+              const statusMeta = getAdminInvoiceStatusMeta(item.status, t);
+              return (
+                <Tr key={item._id}>
+                  <Td color={statusMeta.color}>{statusMeta.label}</Td>
+                  <Td>
+                    {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
+                    <br />
+                    {item.finishTime ? dayjs(item.finishTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
+                  </Td>
+                  <Td>{formatStorePrice2Read(item.amount)}元</Td>
+                  <Td>{item.teamName}</Td>
+                  <Td>{item.contactPhone || '-'}</Td>
+                  <Td>
+                    {item.status === InvoiceStatusEnum.submitted ? (
+                      <Button
+                        variant={'whiteBase'}
+                        onClick={() => setUploadInvoiceData(item)}
+                        size={'sm'}
+                      >
+                        {'确认开票'}
+                      </Button>
+                    ) : item.status === InvoiceStatusEnum.completed ? (
+                      <Button
+                        variant={'whiteBase'}
+                        size={'sm'}
+                        onClick={() => setInvoiceDetailData(item)}
+                      >
+                        {t('admin:details')}
+                      </Button>
+                    ) : (
+                      '-'
+                    )}
+                  </Td>
+                  <Td>{item.teamId}</Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && invoices.length === 0 && (
@@ -198,7 +206,7 @@ function InvoiceDetailModal({
   onClose,
   flashData
 }: {
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceItemType;
   onClose: () => void;
   flashData: () => void;
 }) {
@@ -305,7 +313,7 @@ function InvoiceFinishModal({
 }: {
   onClose: () => void;
   flashData: () => void;
-  invoice: InvoiceSchemaType;
+  invoice: InvoiceItemType;
 }) {
   const { t } = useSafeTranslation();
   const [selectedFile, setSelectedFile] = useState<File>();

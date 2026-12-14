@@ -1,19 +1,26 @@
 import { createEnv } from '@t3-oss/env-core';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { isHttpUrl } from '@fastgpt/global/common/string/url';
+import { StorageVendorSchema } from '@fastgpt/global/common/system/config/schemas/storage';
+import { LogLevelSchema, StorageCosProtocolSchema } from '@fastgpt/global/common/system/env';
 
-const LogLevelSchema = z.enum(['trace', 'debug', 'info', 'warning', 'error', 'fatal']);
-const StorageVendorSchema = z.enum(['minio', 'aws-s3', 'r2', 'cos', 'oss']);
-const StorageCosProtocolSchema = z.enum(['https:', 'http:']);
+// 将仅包含空白字符的令牌环境变量归一为 undefined，确保 AUTH_TOKEN / COMMUNITY_AUTH_TOKEN 严格 fail-closed。
+const OptionalTokenSchema = z
+  .string()
+  .transform((value) => (value.trim() ? value : undefined))
+  .optional();
 
 export const marketplaceEnv = createEnv({
   server: {
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    NODE_ENV: strictEnum(['development', 'test', 'production'], {
+      reason: '启动期运行环境标识强校验'
+    }).default('development'),
     NEXT_RUNTIME: z.string().optional(),
 
-    AUTH_TOKEN: z.string().optional().default('marketplace-token'),
-    COMMUNITY_AUTH_TOKEN: z.string().optional(),
+    AUTH_TOKEN: OptionalTokenSchema,
+    COMMUNITY_AUTH_TOKEN: OptionalTokenSchema,
     MONGODB_URI: z.string().optional().default(''),
     DB_MAX_LINK: IntSchema.default(20),
 

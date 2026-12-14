@@ -1,7 +1,7 @@
 import { Button, Flex } from '@chakra-ui/react';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { UserInputInteractive } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useMemo } from 'react';
 import { resolveFormInputFileValues } from '../FormInputResult';
@@ -14,7 +14,7 @@ import { useChatInstanceActions } from '../../ChatContainer/context/chatInstance
  *
  * 恢复完成后 interactive 上的 `inputForm.value` 可能仍为空（持久化时未 hydrate），
  * 但 `responseData` 里已保存节点输出的 `formInputResult`。此处从后往前找最近一条
- * 匹配节点（`nodeId` 在 `entryNodeIds` 内，或未指定 nodeId 时取最近一条），
+ * 匹配节点（`sourceNodeId === item.nodeId`，或未指定 nodeId 时取最近一条），
  * 作为 `FormInputComponent` 的 defaultValues 来源。
  */
 const getInputFormValueFromResponseData = ({
@@ -23,18 +23,16 @@ const getInputFormValueFromResponseData = ({
   inputKey
 }: {
   responseData?: ChatHistoryItemResType[];
-  interactive: UserInputInteractive;
+  interactive: Extract<ClientInteractiveCard, { type: 'userInput' }>;
   inputKey: string;
 }) => {
-  const entryNodeIds = (interactive as UserInputInteractive & { entryNodeIds?: string[] })
-    .entryNodeIds;
+  const sourceNodeId = interactive.sourceNodeId;
   const formInputResult = responseData
     ?.slice()
     .reverse()
     .find(
       (item) =>
-        item.formInputResult &&
-        (!item.nodeId || !entryNodeIds?.length || entryNodeIds.includes(item.nodeId))
+        item.formInputResult && (!item.nodeId || !sourceNodeId || sourceNodeId === item.nodeId)
     )?.formInputResult;
 
   if (!formInputResult || typeof formInputResult !== 'object' || Array.isArray(formInputResult)) {
@@ -45,7 +43,7 @@ const getInputFormValueFromResponseData = ({
 };
 
 type RenderUserFormInteractiveProps = {
-  interactive: UserInputInteractive;
+  interactive: Extract<ClientInteractiveCard, { type: 'userInput' }>;
   responseData?: ChatHistoryItemResType[];
   isLastChild: boolean;
 };
@@ -100,9 +98,12 @@ const RenderStandardUserFormInteractive = ({
         }
       });
 
-      continueInteractive({ text: JSON.stringify(finalData) });
+      continueInteractive({
+        text: JSON.stringify(finalData),
+        interruptId: interactive.interruptId
+      });
     },
-    [continueInteractive, interactive.params.inputForm]
+    [continueInteractive, interactive.interruptId, interactive.params.inputForm]
   );
 
   return (
@@ -111,8 +112,9 @@ const RenderStandardUserFormInteractive = ({
         <FormInputComponent
           interactiveParams={{
             ...interactive.params,
-            // 如果不是最后一条消息，此时不能再提交了。
-            submitted: interactive.params.submitted || !isLastChild
+            // 已提交、已过期、已取消或非最后一条消息均渲染为只读态，禁止重复提交。
+            submitted:
+              interactive.status !== 'pending' || interactive.params.submitted || !isLastChild
           }}
           defaultValues={defaultValues}
           SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (

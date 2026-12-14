@@ -7,7 +7,8 @@ import {
 import type { AppFileSelectConfigType } from './type/config.schema';
 import { documentFileExtensions } from '../../common/file/constants';
 import type { ChatFileTypeEnum } from '../chat/constants';
-import z from 'zod';
+import type z from 'zod';
+import { strictEnum } from '../../common/zod/enum';
 
 export enum AppTypeEnum {
   folder = 'folder',
@@ -40,19 +41,21 @@ export const AppTypeList = [AppTypeEnum.simple, AppTypeEnum.chatAgent, AppTypeEn
 
 export const ENTRY_POINT_VARIABLE_KEY = 'system_entryPoint';
 
+export const APP_LIST_SORT_VALUES = ['updateTimeDesc', 'createTimeDesc', 'createTimeAsc'] as const;
+
 /** 应用、知识库和技能列表共用的排序值及逐项文档说明。 */
-export const AppListSortSchema = z
-  .enum(['updateTimeDesc', 'createTimeDesc', 'createTimeAsc'])
-  .meta({
-    default: 'updateTimeDesc',
-    example: 'updateTimeDesc',
-    description: '列表排序，缺省按最近修改倒序',
-    'x-enumDescriptions': {
-      updateTimeDesc: '按修改时间倒序，最近修改的排在前面（默认）',
-      createTimeDesc: '按创建时间倒序，最新创建的排在前面',
-      createTimeAsc: '按创建时间升序，最早创建的排在前面'
-    }
-  });
+export const AppListSortSchema = strictEnum(APP_LIST_SORT_VALUES, {
+  reason: '列表排序基础枚举，供 OpenAPI 入参强校验及前端本地筛选回退派生复用'
+}).meta({
+  default: 'updateTimeDesc',
+  example: 'updateTimeDesc',
+  description: '列表排序，缺省按最近修改倒序',
+  'x-enumDescriptions': {
+    updateTimeDesc: '按修改时间倒序，最近修改的排在前面（默认）',
+    createTimeDesc: '按创建时间倒序，最新创建的排在前面',
+    createTimeAsc: '按创建时间升序，最早创建的排在前面'
+  }
+});
 export type AppListSortEnum = z.infer<typeof AppListSortSchema>;
 export const AppListSortEnum = AppListSortSchema.enum;
 

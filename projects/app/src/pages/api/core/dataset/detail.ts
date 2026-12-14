@@ -16,8 +16,9 @@ import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { getDatasetSyncDatasetStatus } from '@fastgpt/service/core/dataset/datasetSync';
 import { getDatasetPermissionSyncStatus } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { hasDatasetTrainingTask } from '@fastgpt/service/core/dataset/training/orchestration';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { LEGACY_SYSTEM_ROOT_API_FILE_ID } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 
@@ -39,9 +40,9 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDetailResponse> 
       hasDatasetTrainingTask({ teamId: dataset.teamId, datasetId }),
       // 升级过渡期兼容：未执行手动清理迁移前，存量 SYSTEM_ROOT 哨兵等价于 syncAll = true。
       dataset.apiDatasetServer && !dataset.syncAll
-        ? MongoDatasetCollection.exists({
-            teamId: dataset.teamId,
-            datasetId: dataset._id,
+        ? injectRepo(DatasetCollectionRepoToken).findIdByApiFileId({
+            teamId: String(dataset.teamId),
+            datasetId: String(dataset._id),
             apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID
           })
         : null,

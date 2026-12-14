@@ -1,0 +1,430 @@
+import type { FilterQuery, ProjectionType } from 'mongoose';
+import type z from 'zod';
+import { requiresExplicitChatSourceType } from '@fastgpt/global/common/chat/source';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { DbUniqueConflictError } from '../../../errors';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { isPureMongoDuplicateKeyBulkError } from '../../../mongo/errors';
+import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
+import { dedupeNonEmptyStrings } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import {
+  CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+  ChatItemResponseItemReadSchema,
+  ChatItemResponsePointsAggregateRowSchema,
+  ChatItemResponsePreviewItemReadSchema,
+  ChatItemResponseReadModeSchema,
+  ChatItemResponseReadSchema,
+  ChatItemResponseSourceTypeSchema,
+  CreateChatItemResponseWriteSchema,
+  type ChatItemResponseItemDTO,
+  type ChatItemResponsePreviewItemDTO,
+  type ChatItemResponseReadMode,
+  type ChatItemResponseRepository,
+  type ChatItemResponseSourceScope,
+  type CreateChatItemResponseWriteInput
+} from '../repo.type';
+import { chatItemResponseMongoCollection, type ChatItemResponseMongoDoc } from './schema';
+
+const CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION: ProjectionType<ChatItemResponseMongoDoc> = {
+  _id: 1,
+  chatItemDataId: 1,
+  data: 1
+};
+
+/**
+ * 聊天列表预览只需要从 nodeResponse rows 中提取标签和错误摘要：
+ * 不拉取 `historyPreview`、`error`、`toolRes.result` 等大字段，避免列表查询传输膨胀。
+ */
+const CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION: ProjectionType<ChatItemResponseMongoDoc> = {
+  _id: 1,
+  chatItemDataId: 1,
+  'data.id': 1,
+  'data.parentId': 1,
+  'data.moduleType': 1,
+  'data.moduleName': 1,
+  'data.quoteList.id': 1,
+  'data.quoteList.collectionId': 1,
+  'data.quoteList.datasetId': 1,
+  'data.quoteList.sourceId': 1,
+  'data.quoteList.sourceName': 1,
+  'data.quoteList.chunkIndex': 1,
+  'data.quoteList.score': 1,
+  'data.toolId': 1,
+  'data.toolRes.citeLinks': 1,
+  'data.errorText': 1,
+  'data.errorCaptured': 1,
+  'data.isToolCall': 1
+};
+
+const extractBulkInsertedCount = (error: unknown): number => {
+  if (typeof error !== 'object' || error === null) {
+    return 0;
+  }
+  if (
+    'insertedCount' in error &&
+    typeof error.insertedCount === 'number' &&
+    Number.isInteger(error.insertedCount) &&
+    error.insertedCount >= 0
+  ) {
+    return error.insertedCount;
+  }
+  if ('result' in error && typeof error.result === 'object' && error.result !== null) {
+    if (
+      'insertedCount' in error.result &&
+      typeof error.result.insertedCount === 'number' &&
+      Number.isInteger(error.result.insertedCount) &&
+      error.result.insertedCount >= 0
+    ) {
+      return error.result.insertedCount;
+    }
+    if (
+      'nInserted' in error.result &&
+      typeof error.result.nInserted === 'number' &&
+      Number.isInteger(error.result.nInserted) &&
+      error.result.nInserted >= 0
+    ) {
+      return error.result.nInserted;
+    }
+  }
+  return 0;
+};
+
+/** ChatItemResponse 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
+export class MongoChatItemResponseRepository
+  extends MongoRepositoryBase<ChatItemResponseMongoDoc, typeof ChatItemResponseReadSchema>
+  implements ChatItemResponseRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: chatItemResponseMongoCollection,
+      readSchema: ChatItemResponseReadSchema,
+      runtime
+    });
+  }
+
+  /**
+   * 构造 source-aware 过滤条件并与 `ChatItemResponseReadSchema` 的 `sourceType` 归约保持严格对称：
+   * - `app` 来源通过 `{ sourceType: { $in: ['app', null] } }` 同时匹配 `'app'`、`null` 与历史缺省字段，
+   *   并优先命中 `{ appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 }` 复合索引；
+   * - 非 `app` 来源（`skillEdit` / `workflowBuilder` / `chatAgentHelper`）精确匹配 `sourceType`，
+   *   命中 `{ sourceType: 1, appId: 1, chatId: 1, chatItemDataId: 1, _id: 1 }` 复合索引。
+   */
+  private buildSourceFilter({
+    sourceType,
+    sourceId
+  }: ChatItemResponseSourceScope): FilterQuery<ChatItemResponseMongoDoc> | null {
+    const validSourceType = ChatItemResponseSourceTypeSchema.parse(sourceType);
+    const sourceOid = this.tryOid(sourceId);
+    if (sourceOid === null) {
+      return null;
+    }
+
+    if (validSourceType === ChatSourceTypeEnum.app) {
+      return {
+        appId: sourceOid,
+        sourceType: { $in: [ChatSourceTypeEnum.app, null] }
+      };
+    }
+
+    if (requiresExplicitChatSourceType(validSourceType)) {
+      return {
+        sourceType: validSourceType,
+        appId: sourceOid
+      };
+    }
+
+    const exhaustiveCheck: never = validSourceType;
+    throw new Error(`Unsupported chat source type: ${exhaustiveCheck}`);
+  }
+
+  async createMany({
+    items,
+    ignoreDuplicateIds = false,
+    tx
+  }: {
+    items: readonly CreateChatItemResponseWriteInput[];
+    ignoreDuplicateIds?: boolean;
+  } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
+    if (ignoreDuplicateIds && inActiveTransaction) {
+      throw new RangeError(
+        'ChatItemResponseRepository.createMany does not allow ignoreDuplicateIds inside a transaction'
+      );
+    }
+    if (items.length === 0) {
+      return 0;
+    }
+
+    const now = new Date();
+    const docsToInsert = items.map((item) => {
+      const parsed = CreateChatItemResponseWriteSchema.parse(item);
+      return {
+        _id: this.oid(parsed._id ?? createEntityId()),
+        teamId: this.oid(parsed.teamId),
+        sourceType: parsed.sourceType,
+        appId: this.oid(parsed.sourceId),
+        chatId: parsed.chatId,
+        chatItemDataId: parsed.chatItemDataId,
+        data: parsed.data,
+        time: parsed.time ?? now
+      };
+    });
+
+    // 非活跃事务追加写入沿用原 writePrimary（w:1, journal:false）；活跃事务内严禁传单语句 writeConcern。
+    // 开启 ignoreUndefined 保留旧版 Mongoose Model.create 对可选字段（如 childrenResponses: undefined）省略落库的语义，
+    // 防止原生驱动将其序列化为 BSON null 破坏详情 Schema 与增量拼树。
+    const baseInsertOpts = inActiveTransaction
+      ? { ...txOpts, ignoreUndefined: true }
+      : { ...txOpts, writeConcern: { w: 1 as const, journal: false }, ignoreUndefined: true };
+
+    let insertedCount = 0;
+    for (const chunk of this.chunkBatch(docsToInsert, CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE)) {
+      if (ignoreDuplicateIds) {
+        try {
+          const res = await this.model.collection.insertMany(chunk, {
+            ...baseInsertOpts,
+            ordered: false
+          });
+          insertedCount += res.insertedCount ?? chunk.length;
+        } catch (error) {
+          // 仅放行纯粹由主键 `_id` 引起的批量重复冲突（重放跳过已落库前缀行）；
+          // 其余纯唯一键冲突统一映射为领域异常 `DbUniqueConflictError`（保留原始 cause），混合错误继续上抛。
+          if (this.isPureBulkUniqueConflictOnFields({ error, fields: ['_id'] })) {
+            insertedCount += extractBulkInsertedCount(error);
+            continue;
+          }
+          if (isPureMongoDuplicateKeyBulkError(error)) {
+            throw new DbUniqueConflictError({
+              table: this.tableName,
+              cause: error
+            });
+          }
+          throw error;
+        }
+        continue;
+      }
+
+      const res = await this.withUniqueConflict(() =>
+        this.model.collection.insertMany(chunk, {
+          ...baseInsertOpts,
+          ordered: true
+        })
+      );
+      insertedCount += res.insertedCount ?? chunk.length;
+    }
+
+    return insertedCount;
+  }
+
+  async listByChatItemDataIds(
+    params: ChatItemResponseSourceScope & {
+      chatId: string;
+      chatItemDataIds: readonly string[];
+      mode: 'preview';
+    } & DbReadOptions
+  ): Promise<ChatItemResponsePreviewItemDTO[]>;
+  async listByChatItemDataIds(
+    params: ChatItemResponseSourceScope & {
+      chatId: string;
+      chatItemDataIds: readonly string[];
+      mode?: 'full';
+    } & DbReadOptions
+  ): Promise<ChatItemResponseItemDTO[]>;
+  async listByChatItemDataIds(
+    params: ChatItemResponseSourceScope & {
+      chatId: string;
+      chatItemDataIds: readonly string[];
+      mode?: ChatItemResponseReadMode;
+    } & DbReadOptions
+  ): Promise<ChatItemResponseItemDTO[] | ChatItemResponsePreviewItemDTO[]>;
+  async listByChatItemDataIds({
+    sourceType,
+    sourceId,
+    chatId,
+    chatItemDataIds,
+    mode = 'full',
+    tx,
+    useReadReplica
+  }: ChatItemResponseSourceScope & {
+    chatId: string;
+    chatItemDataIds: readonly string[];
+    mode?: ChatItemResponseReadMode;
+  } & DbReadOptions): Promise<ChatItemResponseItemDTO[] | ChatItemResponsePreviewItemDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const resolvedMode = ChatItemResponseReadModeSchema.parse(mode);
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return [];
+    }
+
+    const uniqueDataIds = dedupeNonEmptyStrings(chatItemDataIds);
+    if (uniqueDataIds.length === 0) {
+      return [];
+    }
+
+    const fetchByMode = async <T extends { _id: string }>(
+      projection: ProjectionType<ChatItemResponseMongoDoc>,
+      readSchema: z.ZodType<T>
+    ): Promise<T[]> => {
+      if (uniqueDataIds.length === 1) {
+        const docs = await this.model
+          .find(
+            {
+              ...sourceFilter,
+              chatId,
+              chatItemDataId: uniqueDataIds[0]
+            },
+            projection,
+            {
+              ...readOpts,
+              sort: { _id: 1 }
+            }
+          )
+          .lean();
+
+        return this.parseList(docs, readSchema);
+      }
+
+      // 多 chatItemDataId 按分片走复合索引扫描并在应用侧按单调 24-hex `_id` 升序稳定排序，避免 Mongo 内存 `SORT`。
+      const rows = await this.findManyByInChunks({
+        values: uniqueDataIds,
+        chunkSize: CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+        buildFilter: (dataIdFilter) => ({
+          ...sourceFilter,
+          chatId,
+          chatItemDataId: dataIdFilter
+        }),
+        projection,
+        readSchema,
+        readOpts
+      });
+
+      rows.sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+      return rows;
+    };
+
+    return resolvedMode === 'preview'
+      ? fetchByMode(CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION, ChatItemResponsePreviewItemReadSchema)
+      : fetchByMode(CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION, ChatItemResponseItemReadSchema);
+  }
+
+  async sumPointsByChatIds({
+    sourceType,
+    sourceId,
+    chatIds,
+    tx,
+    useReadReplica
+  }: ChatItemResponseSourceScope & {
+    chatIds: readonly string[];
+  } & DbReadOptions): Promise<Map<string, number>> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null) {
+      return new Map();
+    }
+
+    const uniqueChatIds = dedupeNonEmptyStrings(chatIds);
+    if (uniqueChatIds.length === 0) {
+      return new Map();
+    }
+
+    const pointsMap = new Map<string, number>();
+
+    for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE)) {
+      const stats = await this.model
+        .aggregate<{ _id: unknown; totalPoints: unknown }>(
+          [
+            {
+              $match: {
+                ...sourceFilter,
+                chatId: buildEqOrInFilter(chunk)
+              }
+            },
+            {
+              $group: {
+                _id: '$chatId',
+                totalPoints: {
+                  $sum: {
+                    // 仅累加有限数值（过滤缺失、null、非数值与 NaN/Infinity），避免单条脏记录污染整会话总积分。
+                    $cond: [
+                      {
+                        $and: [
+                          { $isNumber: '$data.totalPoints' },
+                          { $gt: ['$data.totalPoints', Number.NEGATIVE_INFINITY] },
+                          { $lt: ['$data.totalPoints', Number.POSITIVE_INFINITY] }
+                        ]
+                      },
+                      '$data.totalPoints',
+                      0
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          readOpts
+        )
+        .exec();
+
+      const normalizedRows = stats.map((row) =>
+        normalizeMongoNumericFields({ chatId: row._id, totalPoints: row.totalPoints }, [
+          'totalPoints'
+        ])
+      );
+      for (const parsed of this.parseList(
+        normalizedRows,
+        ChatItemResponsePointsAggregateRowSchema
+      )) {
+        pointsMap.set(parsed.chatId, parsed.totalPoints);
+      }
+    }
+
+    return pointsMap;
+  }
+
+  async deleteBySource({
+    sourceType,
+    sourceId,
+    chatIds,
+    timeoutMs,
+    tx
+  }: ChatItemResponseSourceScope & {
+    chatIds?: readonly string[];
+    timeoutMs?: number;
+  } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) {
+      throw new RangeError(`deleteBySource timeoutMs must be a positive integer, got ${timeoutMs}`);
+    }
+
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null) {
+      return 0;
+    }
+
+    // 活跃事务已由外层 CSOT timeoutMS 统一约束，仅在非事务批量清理路径透传单命令 maxTimeMS。
+    const deleteOpts =
+      timeoutMs !== undefined && !this.isInActiveTransaction(txOpts)
+        ? { ...txOpts, maxTimeMS: timeoutMs }
+        : txOpts;
+
+    if (chatIds === undefined) {
+      return this.deleteManyCount(sourceFilter, deleteOpts);
+    }
+
+    // 显式传入空数组（或全空字符串）时去重结果为空，deleteManyByInChunks 自然 no-op 返回 0，绝不退化为整源删除。
+    return this.deleteManyByInChunks({
+      values: dedupeNonEmptyStrings(chatIds),
+      chunkSize: CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+      buildFilter: (chatIdFilter) => ({
+        ...sourceFilter,
+        chatId: chatIdFilter
+      }),
+      txOpts: deleteOpts
+    });
+  }
+}

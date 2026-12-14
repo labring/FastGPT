@@ -68,9 +68,12 @@ describe('Agent read_files tool protocol', () => {
     const readFileTool = createReadFilesTool({ maxFileAmount: 3 });
 
     expect(readFileTool.function.name).toBe(READ_FILES_TOOL_NAME);
-    expect(readFileTool.function.description).toContain('document files only');
+    expect(readFileTool.function.description).toContain('Extract text content from document files');
     expect(readFileTool.function.description).toContain(
-      'Image, audio, and video attachments provided in the message are already available to understand directly'
+      'Use only for document URLs whose content is not yet in the conversation'
+    );
+    expect(readFileTool.function.description).toContain(
+      'never use for image, audio, video, or unknown files'
     );
     expect(readFileTool.function.parameters).toEqual({
       type: 'object',
@@ -81,8 +84,7 @@ describe('Agent read_files tool protocol', () => {
           items: {
             type: 'string'
           },
-          description:
-            'Absolute HTTP(S) document URLs (document files only; do not pass image, audio, video, or unknown URLs)'
+          description: 'Absolute HTTP(S) URLs of document files to extract text from'
         }
       },
       required: ['urls']

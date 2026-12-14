@@ -1,12 +1,8 @@
-import { ChatIdSchema } from '../../../core/chat/schema';
+import { ChatGenerateStatusReadSchema, ChatIdSchema } from '../../../core/chat/schema';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import z from 'zod';
 import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
-import {
-  ChatGenerateStatusSchema,
-  createOutLinkChatTargetQuerySchema,
-  transformChatAuthTargetInput
-} from '../chat/api';
+import { createOutLinkChatTargetQuerySchema, transformChatAuthTargetInput } from '../chat/api';
 import { OutLinkChatAuthQuerySchema } from '../../../support/permission/chat';
 
 /* ============================================================================
@@ -137,7 +133,7 @@ export const StreamResumeCompletedRecordsSchema = z.object({
 });
 
 export const StreamNoNeedToBeResumeSchema = z.object({
-  chatGenerateStatus: ChatGenerateStatusSchema.meta({
+  chatGenerateStatus: ChatGenerateStatusReadSchema.meta({
     example: 1
   }),
   hasBeenRead: z.boolean().meta({

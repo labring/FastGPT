@@ -8,7 +8,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { findResourceKeysByCollaboratorsPermission } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
@@ -51,7 +51,7 @@ export const formatReadableReferencedApps = async ({
     ]);
 
     return new Set(
-      await findResourceKeysByCollaboratorsPermission({
+      await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         resourceType: PerResourceTypeEnum.app,
         teamId,
         tmbId,

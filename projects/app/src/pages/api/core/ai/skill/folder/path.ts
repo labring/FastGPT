@@ -1,7 +1,7 @@
 import type { ParentTreePathItemType } from '@fastgpt/global/common/parentFolder/type';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { NextAPI } from '@/service/middleware/entry';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   getAgentSkillFolderAccess,
@@ -40,7 +40,7 @@ async function handler(
   });
 
   if (type === 'parent') {
-    await authSkill({
+    await authSkillNode({
       req,
       authToken: true,
       authApiKey: true,
@@ -57,7 +57,7 @@ async function handler(
     folderId: skillId
   });
   if (!folder) {
-    await authSkill({
+    await authSkillNode({
       req,
       authToken: true,
       authApiKey: true,
@@ -68,7 +68,7 @@ async function handler(
   }
 
   if (!canBrowse) {
-    await authSkill({
+    await authSkillNode({
       req,
       authToken: true,
       authApiKey: true,

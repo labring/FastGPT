@@ -23,7 +23,7 @@ import preview from '@/pages/api/core/ai/model/previewImportFromChannel';
 import apply from '@/pages/api/core/ai/model/importFromChannel';
 
 describe('system channel import authorization', () => {
-  const actor = { tmbId: 'member', teamId: 'team' };
+  const actor = { userId: 'user', tmbId: 'member', teamId: 'team' };
   const query = { channelId: 1, channelType: 'system' };
   const body = { ...query, models: [] };
 
@@ -76,13 +76,16 @@ describe('system channel import authorization', () => {
     expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({
       channelId: 1,
       channelType: 'system',
-      ...actor
+      teamId: actor.teamId,
+      tmbId: actor.tmbId
     });
     expect(mocks.apply).toHaveBeenCalledExactlyOnceWith({
       channelId: 1,
       channelType: 'system',
       models: [],
-      ...actor
+      teamId: actor.teamId,
+      tmbId: actor.tmbId,
+      audit: actor
     });
   });
 });

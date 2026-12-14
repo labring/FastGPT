@@ -21,10 +21,7 @@ export async function register() {
         logger
       });
 
-      const [{ getToolList }, { connectMongo, connectionMongo, MONGO_URL }] = await Promise.all([
-        import('@/service/tool/data'),
-        import('@/service/mongo')
-      ]);
+      const { connectMongo, connectionMongo, MONGO_URL } = await import('@/service/mongo');
 
       await runInitializationStep({
         step: 'connect-main-mongo',
@@ -34,11 +31,15 @@ export async function register() {
           mongoUrl: MONGO_URL
         }
       });
-      // await runInitializationStep({
-      //   step: 'load-tool-list',
-      //   action: () => getToolList(),
-      //   logger
-      // });
+
+      const { startSupersededRevisionCleanupSweeper } = await import('@/service/plugin/repo');
+      await runInitializationStep({
+        step: 'start-superseded-revision-cleanup-sweeper',
+        action: () => {
+          startSupersededRevisionCleanupSweeper();
+        },
+        logger
+      });
 
       logger.info('Init system success');
     }

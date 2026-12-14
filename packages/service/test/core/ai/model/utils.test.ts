@@ -121,7 +121,7 @@ describe('upcoming model deprecation flag scope', () => {
       isUpcomingDeprecation: true
     });
 
-    expect(update.$set).toHaveProperty('isUpcomingDeprecation', true);
+    expect(update.set).toHaveProperty('isUpcomingDeprecation', true);
     const omitted = getModelConfigUpdate({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
@@ -129,8 +129,8 @@ describe('upcoming model deprecation flag scope', () => {
       scope: ModelScopeEnum.system,
       config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
     });
-    expect(omitted.$set).not.toHaveProperty('isUpcomingDeprecation');
-    expect(omitted.$unset).not.toHaveProperty('isUpcomingDeprecation');
+    expect(omitted.set).not.toHaveProperty('isUpcomingDeprecation');
+    expect(omitted.unset).not.toContain('isUpcomingDeprecation');
   });
 
   it('strips the optional flag from team model writes', () => {

@@ -16,7 +16,7 @@ import {
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -55,7 +55,7 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     });
     expect(unauthorizedRes).toMatchObject({ code: 500, error: AppErrEnum.unAuthApp });
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: member.tmbId,
       resourceType: PerResourceTypeEnum.app,
@@ -99,7 +99,7 @@ describe('ChatInputGuide CRUD & query API regression', () => {
       body: { appId: otherAppId, textList: ['A+B 他应用'] }
     });
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: member.tmbId,
       resourceType: PerResourceTypeEnum.app,

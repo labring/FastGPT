@@ -1,10 +1,10 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import { MongoDataset } from '../schema';
 
 export type DatasetCollectionPermissionMeta = {
   collectionPermissionEnabled: boolean;
@@ -23,20 +23,25 @@ export const transferMemberDatasets = async ({
   toTmbId: string;
   tx?: DbSession;
 }): Promise<{ ids: string[]; resources: TransferredResourceItem[] }> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const sessionOpts = session ? { session } : undefined;
-  const rows = await MongoDataset.find(
-    { teamId, tmbId: fromTmbId },
-    '_id name type deleteTime',
-    sessionOpts
-  ).lean();
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedFromTmbId = String(fromTmbId);
+  const normalizedToTmbId = String(toTmbId);
+
+  const rows = await datasetRepo.listTransferItemsByOwner({
+    teamId: normalizedTeamId,
+    tmbId: normalizedFromTmbId,
+    tx
+  });
   const ids = rows.map((dataset) => normalizeEntityId(String(dataset._id)));
   if (ids.length > 0) {
-    await MongoDataset.updateMany(
-      { teamId, _id: { $in: ids }, tmbId: fromTmbId },
-      { $set: { tmbId: toTmbId } },
-      sessionOpts
-    );
+    await datasetRepo.transferOwnerByIds({
+      teamId: normalizedTeamId,
+      datasetIds: ids,
+      fromTmbId: normalizedFromTmbId,
+      toTmbId: normalizedToTmbId,
+      tx
+    });
   }
   const resources: TransferredResourceItem[] = rows
     .filter((dataset) => dataset.deleteTime === null || dataset.deleteTime === undefined)
@@ -65,22 +70,21 @@ export const lockDatasetCollectionPermissionMeta = async ({
   ).sort();
   if (uniqueIds.length === 0) return new Map();
 
-  const session = bridgeDbSessionToClientSession(tx);
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const normalizedTeamId = String(teamId);
   const result = new Map<string, DatasetCollectionPermissionMeta>();
 
   for (const datasetId of uniqueIds) {
-    const dataset = session
-      ? await MongoDataset.findOneAndUpdate(
-          { _id: datasetId, teamId },
-          { $inc: { collectionPermissionVersion: 1 } },
-          { session, new: true }
-        )
-          .select('collectionPermissionEnabled apiDatasetServer')
-          .lean()
-      : await MongoDataset.findOne(
-          { _id: datasetId, teamId },
-          'collectionPermissionEnabled apiDatasetServer'
-        ).lean();
+    const dataset = tx
+      ? await datasetRepo.lockCollectionPermissionMeta({
+          datasetId,
+          teamId: normalizedTeamId,
+          tx
+        })
+      : await datasetRepo.findCollectionPermissionMeta({
+          datasetId,
+          teamId: normalizedTeamId
+        });
     if (!dataset) continue;
     result.set(datasetId, {
       collectionPermissionEnabled: Boolean(dataset.collectionPermissionEnabled),

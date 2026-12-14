@@ -1,5 +1,6 @@
 import z from 'zod';
 import { IntSchema, NumSchema } from '../../../common/zod';
+import { fallbackEnum, fallbackNumericEnum } from '../../../common/zod/enum';
 
 /**
  * AIProxy 中支持 map_reasoning_to_reasoning_content 响应字段重写的上游渠道协议 ID (ChannelProviderType)：
@@ -11,13 +12,13 @@ export const REASONING_FIELD_MAPPING_CHANNEL_TYPES = [1] as const;
 export const CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES = [1, 3, 4] as const;
 
 // 兼容未知协议名和旧配置中的错误类型，统一交由 AIProxy 按模型自动选择。
-export const ChatUpstreamProtocolSchema = z
-  .enum(['auto', 'responses', 'chat_completions'])
-  .catch('auto')
-  .meta({
-    description: '聊天上游协议：responses、chat_completions；auto 按模型自动判断，未知值回退 auto',
-    example: 'responses'
-  });
+export const ChatUpstreamProtocolSchema = fallbackEnum(
+  ['auto', 'responses', 'chat_completions'],
+  'auto'
+).meta({
+  description: '聊天上游协议：responses、chat_completions；auto 按模型自动判断，未知值回退 auto',
+  example: 'responses'
+});
 export type ChatUpstreamProtocol = z.infer<typeof ChatUpstreamProtocolSchema>;
 
 export enum ChannelStatusEnum {
@@ -29,6 +30,12 @@ export enum ChannelStatusEnum {
 
 export const ChannelManualStatusSchema = z.union([z.literal(1), z.literal(2)]);
 export type ChannelStatusType = z.infer<typeof ChannelManualStatusSchema>;
+
+/** 渠道运行状态读契约：未知数值回退为中性 `ChannelStatusUnknown (0)`，避免误判为启用或禁用。 */
+export const ChannelStatusReadSchema = fallbackNumericEnum(
+  ChannelStatusEnum,
+  ChannelStatusEnum.ChannelStatusUnknown
+);
 
 export const ChannelStatusMap = {
   [ChannelStatusEnum.ChannelStatusUnknown]: {
@@ -75,7 +82,7 @@ export type ChannelConfig = z.infer<typeof ChannelConfigSchema>;
 /** 表单读取结构保留运行状态；写入时仅允许手动启用/停用，自动禁用状态由 Proxy 管理。 */
 export const ChannelInfoSchema = ChannelConfigSchema.extend({
   id: IntSchema,
-  status: z.enum(ChannelStatusEnum),
+  status: ChannelStatusReadSchema,
   created_at: NumSchema.optional(),
   keyConfigured: z
     .boolean()

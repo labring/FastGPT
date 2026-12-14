@@ -4,6 +4,11 @@ import type { TeamInvoiceHeaderType } from '../../user/team/type';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { NumSchema } from '../../../common/zod';
+import { fallbackEnum } from '../../../common/zod/enum';
+
+/** 账单类型读契约：合法值原样保留，跨版本未知类型回退为 `'unknown'`，供待开票与列表读路径共用。 */
+export const BillTypeReadSchema = fallbackEnum(BillTypeEnum);
+export type BillTypeRead = z.infer<typeof BillTypeReadSchema>;
 
 export const BillSchema = z.object({
   _id: ObjectIdSchema.meta({ description: '订单 ID' }),

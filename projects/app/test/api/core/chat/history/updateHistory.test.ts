@@ -3,20 +3,22 @@ import type { UpdateHistoryBodyType } from '@fastgpt/global/openapi/core/chat/hi
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 
 describe('updateHistory api test', () => {
@@ -37,7 +39,7 @@ describe('updateHistory api test', () => {
     });
     appId = String(app._id);
     // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -47,7 +49,7 @@ describe('updateHistory api test', () => {
     chatId = getNanoid();
 
     // Create chat
-    await MongoChat.create({
+    await insertChatDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       sourceType: ChatSourceTypeEnum.app,
@@ -74,7 +76,7 @@ describe('updateHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     // Verify that chat title was updated
-    const updatedChat = await MongoChat.findOne({
+    const updatedChat = await findOneChatDoc({
       appId,
       chatId
     });
@@ -98,7 +100,7 @@ describe('updateHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     // Verify that customTitle was updated
-    const updatedChat = await MongoChat.findOne({
+    const updatedChat = await findOneChatDoc({
       appId,
       chatId
     });
@@ -120,7 +122,7 @@ describe('updateHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     // Verify that top was updated
-    const updatedChat = await MongoChat.findOne({
+    const updatedChat = await findOneChatDoc({
       appId,
       chatId
     });
@@ -133,14 +135,14 @@ describe('updateHistory api test', () => {
     const readonlyUserChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.app,
         teamId: testUser.teamId,
         resourceId: appId,
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: readonlyUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -163,7 +165,7 @@ describe('updateHistory api test', () => {
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    const updatedChat = await MongoChat.findOne({ appId, chatId: readonlyUserChatId }).lean();
+    const updatedChat = await findOneChatDoc({ appId, chatId: readonlyUserChatId });
     expect(updatedChat?.top).toBe(true);
   });
 
@@ -173,14 +175,14 @@ describe('updateHistory api test', () => {
     const otherUserChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.app,
         teamId: testUser.teamId,
         resourceId: appId,
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: otherUser.tmbId,
         sourceType: ChatSourceTypeEnum.app,
@@ -203,13 +205,13 @@ describe('updateHistory api test', () => {
 
     expect(res.code).not.toBe(200);
 
-    const unchangedChat = await MongoChat.findOne({ appId, chatId: otherUserChatId }).lean();
+    const unchangedChat = await findOneChatDoc({ appId, chatId: otherUserChatId });
     expect(unchangedChat?.top).toBe(false);
   });
 
   it('should reject a read-only skill collaborator updating skill edit history', async () => {
     const readonlyUser = await getUser(`readonly-skill-history-${getNanoid(6)}`, testUser.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Readonly Update Skill History',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -219,14 +221,14 @@ describe('updateHistory api test', () => {
     const skillChatId = getNanoid();
 
     await Promise.all([
-      MongoResourcePermission.create({
+      insertResourcePermissionDoc({
         resourceType: PerResourceTypeEnum.agentSkill,
         teamId: testUser.teamId,
         resourceId: skillId,
         tmbId: readonlyUser.tmbId,
         permission: ReadPermissionVal
       }),
-      MongoChat.create({
+      insertChatDoc({
         teamId: testUser.teamId,
         tmbId: readonlyUser.tmbId,
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -248,11 +250,11 @@ describe('updateHistory api test', () => {
 
     expect(res.code).not.toBe(200);
 
-    const unchangedChat = await MongoChat.findOne({
+    const unchangedChat = await findOneChatDoc({
       sourceType: ChatSourceTypeEnum.skillEdit,
       appId: skillId,
       chatId: skillChatId
-    }).lean();
+    });
     expect(unchangedChat?.top).toBe(false);
   });
 
@@ -260,20 +262,22 @@ describe('updateHistory api test', () => {
     const shareId = `share-update-history-${getNanoid()}`;
     const outLinkUid = `share-user-${getNanoid()}`;
 
-    const link = await MongoOutLink.create({
-      shareId,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      appId,
-      type: PublishChannelEnum.share,
-      name: 'Share Link',
-      allowAnonymous: true
+    const link = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId,
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        appId,
+        type: PublishChannelEnum.share,
+        name: 'Share Link',
+        allowAnonymous: true
+      }
     });
-    await MongoChat.updateOne(
+    await updateOneChatDoc(
       { appId, chatId },
       {
         $set: {
-          publishSource: { type: ChatSourceEnum.share, id: link._id },
+          publishSource: { type: ChatSourceEnum.share, id: new Types.ObjectId(link._id) },
           outLinkUid,
           source: ChatSourceEnum.share
         }
@@ -294,7 +298,7 @@ describe('updateHistory api test', () => {
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    const updatedChat = await MongoChat.findOne({
+    const updatedChat = await findOneChatDoc({
       appId,
       chatId,
       'publishSource.id': link._id,
@@ -324,7 +328,7 @@ describe('updateHistory api test', () => {
     expect(res.error).toBeUndefined();
 
     // Verify that all fields were updated
-    const updatedChat = await MongoChat.findOne({
+    const updatedChat = await findOneChatDoc({
       appId,
       chatId
     });
@@ -335,7 +339,7 @@ describe('updateHistory api test', () => {
   });
 
   it('should update updateTime when updating', async () => {
-    const originalChat = await MongoChat.findOne({ appId, chatId });
+    const originalChat = await findOneChatDoc({ appId, chatId });
     const originalUpdateTime = originalChat?.updateTime;
 
     // Wait a bit to ensure time difference
@@ -352,7 +356,7 @@ describe('updateHistory api test', () => {
 
     expect(res.code).toBe(200);
 
-    const updatedChat = await MongoChat.findOne({ appId, chatId });
+    const updatedChat = await findOneChatDoc({ appId, chatId });
     expect(updatedChat?.updateTime.getTime()).toBeGreaterThan(originalUpdateTime?.getTime() || 0);
   });
 

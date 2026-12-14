@@ -5,8 +5,10 @@ import {
   ManagePermissionVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { resumeInheritPermission } from '@fastgpt/service/support/permission/inheritPermission';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   ResumeDatasetInheritPermissionBodySchema,
@@ -33,8 +35,9 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
     per: ManagePermissionVal
   });
 
+  const datasetRepo = injectRepo(DatasetRepoToken);
   const parentDataset = dataset.parentId
-    ? await MongoDataset.findById(dataset.parentId, 'name').lean()
+    ? await datasetRepo.findNameById({ id: String(dataset.parentId) })
     : undefined;
   const parentResourceName = parentDataset?.name;
   if (dataset.parentId) {
@@ -71,19 +74,15 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
         resource: dataset,
         folderTypeList: [DatasetTypeEnum.folder],
         resourceType: PerResourceTypeEnum.dataset,
-        resourceModel: MongoDataset,
+        resourceTreeAdapter: datasetResourceTreePermissionAdapter,
         session
       });
     });
   } else {
-    await MongoDataset.updateOne(
-      {
-        _id: datasetId
-      },
-      {
-        inheritPermission: true
-      }
-    );
+    await datasetRepo.setInheritPermission({
+      id: String(datasetId),
+      inheritPermission: true
+    });
   }
 
   // 权限恢复成功后才写入事件

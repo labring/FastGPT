@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { Schema } from '@fastgpt/service/common/mongo';
 import { defineIndex, getDeprecatedIndexes } from '@fastgpt/service/common/mongo/schemaIndexes';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 
 describe('defineIndex', () => {
   it('returns an empty list for a Schema without declarations', () => {
@@ -66,7 +65,7 @@ describe('defineIndex', () => {
   });
 
   it('declares partial folder ancestor indexes without implicit array defaults', () => {
-    for (const schema of [MongoApp.schema, MongoDataset.schema]) {
+    for (const schema of [MongoApp.schema]) {
       expect(schema.indexes()).toContainEqual([
         { teamId: 1, ancestorIds: 1 },
         { partialFilterExpression: { ancestorIds: { $exists: true } }, background: true }

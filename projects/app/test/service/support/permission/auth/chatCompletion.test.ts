@@ -9,10 +9,10 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { insertChatDoc } from '@test/utils/chatFixture';
 import { getUser } from '@test/datas/users';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
@@ -61,7 +61,7 @@ const grantAppReadPermission = async ({
   tmbId: string;
   appId: unknown;
 }) => {
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     tmbId,
     resourceType: PerResourceTypeEnum.app,
@@ -121,7 +121,7 @@ describe('authChatCompletionHeaderRequest', () => {
       tmbId: member.tmbId,
       appId: app._id
     });
-    await MongoChat.create({
+    await insertChatDoc({
       appId: app._id,
       chatId,
       teamId: owner.teamId,
@@ -157,7 +157,7 @@ describe('authChatCompletionHeaderRequest', () => {
       tmbId: memberB.tmbId,
       appId: app._id
     });
-    await MongoChat.create({
+    await insertChatDoc({
       appId: app._id,
       chatId,
       teamId: owner.teamId,
@@ -188,7 +188,7 @@ describe('authChatCompletionHeaderRequest', () => {
       const owner = await getUser('completion-fixed-uid-' + type);
       const app = await createApiApp(owner);
       const chatId = 'fixed-uid';
-      await MongoChat.create({
+      await insertChatDoc({
         appId: app._id,
         chatId,
         teamId: owner.teamId,

@@ -1,20 +1,20 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { quoteDataFieldSelector } from '@/service/core/chat/constants';
 import { processChatTimeFilter } from '@/service/core/chat/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { getFormatDatasetCiteList } from '@fastgpt/service/core/dataset/data/controller';
-import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import {
   GetQuoteBodySchema,
   GetQuoteResponseSchema,
   type GetQuoteResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 
 async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const {
@@ -43,14 +43,12 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
   const resolvedSourceId = authRes.sourceId;
 
   const [chatItem] = await Promise.all([
-    MongoChatItem.findOne(
-      {
-        ...buildChatSourceQuery({ sourceType, sourceId: resolvedSourceId }),
-        chatId,
-        dataId: chatItemDataId
-      },
-      'time'
-    ).lean(),
+    injectRepo(ChatItemRepoToken).findTimeByDataId({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId: chatId ?? '',
+      dataId: chatItemDataId
+    }),
     authCollectionInChat({
       sourceType,
       sourceId: resolvedSourceId,
@@ -62,15 +60,25 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const list = await MongoDatasetData.find(
-    { _id: { $in: datasetDataIdList }, collectionId: { $in: collectionIdList } },
-    quoteDataFieldSelector
-  ).lean();
+  if (
+    datasetDataIdList.some((id) => !isValidEntityId(String(id))) ||
+    collectionIdList.some((id) => !isValidEntityId(String(id)))
+  ) {
+    throw new Error('Invalid datasetDataId or collectionId');
+  }
+
+  const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
+    ids: datasetDataIdList.map(String),
+    collectionIds: collectionIdList.map(String)
+  });
 
   const formatPreviewUrlList = await getFormatDatasetCiteList(list, {
     datasetIds: Array.from(new Set(list.map((item) => String(item.datasetId)).filter(Boolean)))
   });
-  const quoteList = processChatTimeFilter(formatPreviewUrlList, chatItem.time);
+  const quoteList = processChatTimeFilter(
+    formatPreviewUrlList,
+    chatItem.time ?? new Date(Number.NaN)
+  );
 
   return GetQuoteResponseSchema.parse(quoteList);
 }

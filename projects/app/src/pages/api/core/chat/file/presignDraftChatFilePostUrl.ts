@@ -45,6 +45,9 @@ async function handler(req: ApiRequestProps): Promise<CreatePostPresignedUrlResp
     chatId,
     per: WritePermissionVal
   });
+  if (!authRes.uid) {
+    return Promise.reject(ChatErrEnum.unAuthChat);
+  }
 
   // Skill 编辑调试不存在可自定义的草稿文件选择配置，始终以服务端权威常量为准，避免客户端收窄白名单绕过内置格式内容校验。
   const effectiveFileSelectConfig =

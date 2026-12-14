@@ -1,0 +1,23 @@
+{
+  "custom_domain": "النطاق المخصص",
+  "DNS_record": "سجل DNS",
+  "DNS_record.type": "النوع",
+  "DNS_resolve_hint": "انتقل إلى مزود خدمة النطاق الخاص بك، وأضف سجل CNAME يوجّه هذا النطاق إلى <bold>{{domain}}</bold>. بعد أن يسري التوجيه، يمكنك ربط النطاق المخصص.",
+  "delete_confirm": "هل تريد تأكيد حذف هذا النطاق المخصص؟",
+  "dns_resolved": "تم التحقق",
+  "dns_resolving": "جارٍ التحقق",
+  "domain": "النطاق",
+  "domain_verify": "التحقق من النطاق",
+  "domain_verify.content": "محتوى الملف",
+  "domain_verify.desc": "بعد الحفظ، سيعيد الوصول إلى {{domain}}/{{path}} القيمة {{content}}",
+  "domain_verify.path": "مسار الملف",
+  "provider": "مزود النطاق",
+  "provider.aliyun": "Alibaba Cloud",
+  "provider.tencent": "Tencent Cloud",
+  "provider.volcengine": "Volcengine",
+  "registration_hint": "يُرجى تجهيز نطاقك الخاص وإتمام تسجيل ICP عبر <bold>{{provider}}</bold>، ثم أدخل النطاق في حقل الإدخال أدناه",
+  "status.active": "نشط",
+  "status.inactive": "غير نشط",
+  "upgrade_to_use_custom_domain": "الباقة الحالية لا تدعم النطاقات المخصصة، يُرجى الترقية أولًا",
+  "upgrade_plan": "ترقية الباقة"
+}

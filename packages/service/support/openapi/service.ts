@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -11,7 +12,6 @@ import {
   bridgeDbSessionToClientSession
 } from '../../common/mongo/sessionRun';
 import { MongoApp } from '../../core/app/schema';
-import { MongoTeamMember } from '../user/team/teamMemberSchema';
 import { addAuditLog } from '../user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -72,22 +72,17 @@ export const transferAppApiKeys = async ({
   );
   // 同步模式手动停用（forbidden）与待确认离开（pendingLeave）均保留应用归属等待恢复或交接，
   // 因此允许同团队 active/forbidden/pendingLeave 应用负责人承接已有应用绑定 Key，同时继续拒绝已离职（leave）负责人。
-  const owners = await MongoTeamMember.find(
-    {
-      teamId,
-      _id: { $in: [...appMap.values()] },
-      status: {
-        $in: [
-          TeamMemberStatusEnum.active,
-          TeamMemberStatusEnum.forbidden,
-          TeamMemberStatusEnum.pendingLeave
-        ]
-      }
-    },
-    '_id',
-    activeSession ? { session: activeSession } : undefined
-  ).lean();
-  const ownerIds = new Set(owners.map((owner) => normalizeEntityId(String(owner._id))));
+  const validOwnerIds = await injectRepo(TeamMemberRepoToken).listIdsByTeamAndIds({
+    teamId: normalizeEntityId(String(teamId)),
+    ids: [...appMap.values()],
+    statuses: [
+      TeamMemberStatusEnum.active,
+      TeamMemberStatusEnum.forbidden,
+      TeamMemberStatusEnum.pendingLeave
+    ],
+    tx: activeTx
+  });
+  const ownerIds = new Set(validOwnerIds);
   const changes: ApiKeyAuditParams[] = [];
   for (const key of keys) {
     const appId = key.appId;

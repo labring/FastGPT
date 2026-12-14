@@ -15,7 +15,7 @@ Sealos 部署方案基于云原生应用模板在分钟级完成 FastGPT、Mongo
 
 当前 FastGPT 通过 AI Proxy 管理模型渠道。模板的组件、默认参数与镜像版本可能随发布调整，部署前在模板页面逐项核对模型、数据库和对象存储配置。
 
-可参考：[当前模型配置](/zh-CN/self-host/config/model/intro)
+可参考：[当前模型配置](/self-host/config/model/intro)
 
 ## 一键部署
 
@@ -81,9 +81,9 @@ v4.17.3 及以上版本首次登录会弹出“账号激活”窗口，要求设
 
 ### 4. 验证知识库问答
 
-模型可用后，完成[首个知识库问答](/zh-CN/guide/getting-started/knowledge-qa)，验证文件导入、索引、回答与引用。
+模型可用后，完成[首个知识库问答](/guide/getting-started/knowledge-qa)，验证文件导入、索引、回答与引用。
 
-[点击查看模型配置教程](/zh-CN/self-host/config/model/intro)
+[点击查看模型配置教程](/self-host/config/model/intro)
 
 ## 收费
 
@@ -113,11 +113,11 @@ Sealos 采用按量计费的方式，也就是申请了多少 cpu、内存、磁
 
 ### 如何更新/升级 FastGPT
 
-升级前先阅读[版本&升级说明](/zh-CN/self-host/upgrading/upgrade-instruction)，按小版本顺序逐步升级（例如从 v4.17.2 升到 v4.17.3），并在每个版本完成后检查是否需要处理对应版本的系统升级任务。
+升级前先阅读[版本&升级说明](/self-host/upgrading/upgrade-instruction)，按小版本顺序逐步升级（例如从 v4.17.2 升到 v4.17.3），并在每个版本完成后检查是否需要处理对应版本的系统升级任务。
 
 升级步骤：
 
-1. 查看[更新文档](/zh-CN/self-host/upgrading/upgrade-instruction)，确认要升级的版本，避免跨版本升级。
+1. 查看[更新文档](/self-host/upgrading/upgrade-instruction)，确认要升级的版本，避免跨版本升级。
 2. 打开 sealos 的应用管理
 3. 按模板清单找到主服务、商业服务及需要配套升级的依赖
 4. 点击对应应用右边 3 个点，变更。或者点详情后右上角的变更。
@@ -146,7 +146,7 @@ Sealos 采用按量计费的方式，也就是申请了多少 cpu、内存、磁
 
 ![如何修改环境变量：界面示例](/imgs/optimized/onsealos5.png.webp)
 
-[环境变量说明](/zh-CN/self-host/config/env)
+[环境变量说明](/self-host/config/env)
 
 ### 修改站点名称以及 favicon
 
@@ -162,7 +162,7 @@ SYSTEM_FAVICON 可以是一个网络地址
 
 ### 挂载 logo
 
-品牌定制先核对[许可证条件](/zh-CN/guide/version/opensource/license)与当前商业管理界面。以下旧版 SVG 挂载示例仅适用于保留该路径的镜像。
+品牌定制先核对[许可证条件](/guide/version/opensource/license)与当前商业管理界面。以下旧版 SVG 挂载示例仅适用于保留该路径的镜像。
 
 添加挂载文件，路径为 `/app/projects/app/public/icon/logo.svg`，值为 SVG 内容。
 
@@ -185,4 +185,4 @@ SYSTEM_FAVICON 可以是一个网络地址
 
 ### One API 使用
 
-历史 OneAPI 集成请参考[当前模型配置与迁移说明](/zh-CN/self-host/config/model/intro)。
+历史 OneAPI 集成请参考[当前模型配置与迁移说明](/self-host/config/model/intro)。

@@ -1,6 +1,7 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
+import { strictEnum } from '../../../../common/zod/enum';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { DatasetCiteItemSchema } from '../../../../core/dataset/type';
 import {
@@ -11,7 +12,7 @@ import {
 import {
   ChatHistoryItemResSchema,
   ChatItemMiniSchema,
-  UserChatItemSchema,
+  UserChatItemReadSchema,
   SystemChatItemSchema,
   AIChatItemSchema,
   ResponseTagItemSchema
@@ -27,11 +28,12 @@ import {
   transformChatAuthTargetInput
 } from '../api';
 
-const GetRecordTypeSchema = z.enum([
-  GetChatTypeEnum.normal,
-  GetChatTypeEnum.outLink,
-  GetChatTypeEnum.home
-]);
+const GetRecordTypeSchema = strictEnum(
+  [GetChatTypeEnum.normal, GetChatTypeEnum.outLink, GetChatTypeEnum.home],
+  {
+    reason: '对话记录查询投影模式参数不可静默降级，非法值会绕过字段白名单返回全字段'
+  }
+);
 
 /* ============================================================================
  * API: 获取对话响应详细数据
@@ -238,7 +240,7 @@ const ChatRecordListItemShape = {
 };
 // 各角色直接扩展展示字段并保留额外元数据，让附件转换只执行一次，避免 intersection 合并原值时冲突。
 const ChatRecordListItemSchema = z.union([
-  UserChatItemSchema.extend(ChatRecordListItemShape).loose(),
+  UserChatItemReadSchema.extend(ChatRecordListItemShape).loose(),
   SystemChatItemSchema.extend(ChatRecordListItemShape).loose(),
   AIChatItemSchema.extend(ChatRecordListItemShape).loose()
 ]);

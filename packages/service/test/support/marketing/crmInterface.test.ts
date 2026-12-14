@@ -1,3 +1,4 @@
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   reportEnterprise: vi.fn(),
   configured: vi.fn(),
   findUser: vi.fn(),
+  userRepoOverrides: {} as Partial<UserRepository>,
   findTeam: vi.fn(),
   warn: vi.fn()
 }));
@@ -23,11 +25,18 @@ vi.mock('@fastgpt/service/common/logger', () => ({
   LogCategories: { MODULE: { USER: { ACCOUNT: ['user', 'account'] } } }
 }));
 
-vi.mock('@fastgpt/service/support/user/schema', () => ({
-  MongoUser: {
-    findById: (...args: unknown[]) => ({ lean: () => mocks.findUser(...args) })
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  mocks.userRepoOverrides.findFastgptSemById = mocks.findUser;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'UserRepository',
+    overrides: mocks.userRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
   MongoTeam: {
@@ -61,7 +70,10 @@ describe('CRM team lifecycle interface', () => {
     mocks.report.mockResolvedValue(true);
     mocks.reportEnterprise.mockResolvedValue(true);
     mocks.findTeam.mockResolvedValue({ ownerId: 'user-1', name: '认证团队' });
-    mocks.findUser.mockResolvedValue({ fastgpt_sem: { visitor_id: 'stored-visitor' } });
+    mocks.findUser.mockResolvedValue({
+      _id: 'user-1',
+      fastgpt_sem: { visitor_id: 'stored-visitor' }
+    });
   });
 
   it('checks the team marker before querying team or user', async () => {
@@ -82,7 +94,7 @@ describe('CRM team lifecycle interface', () => {
     await reportCRMTeamRechargeOnce({ teamId: 'team-1' });
 
     expect(mocks.findTeam).toHaveBeenCalledWith('team-1', 'ownerId name');
-    expect(mocks.findUser).toHaveBeenCalledWith('user-1', 'fastgpt_sem');
+    expect(mocks.findUser).toHaveBeenCalledWith({ id: 'user-1' });
     expect(mocks.report).toHaveBeenCalledWith({
       visitorId: 'stored-visitor',
       event: 'recharge',

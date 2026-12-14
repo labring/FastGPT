@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   countTeamAppsByPublishedResourceGroups,
   findTeamAppsByPublishedResource,
@@ -32,7 +32,7 @@ describe('getAppPublishedResourceType', () => {
 
 describe('findTeamAppsByPublishedResource', () => {
   beforeEach(async () => {
-    await Promise.all([MongoApp.deleteMany({}), MongoAppVersion.deleteMany({})]);
+    await Promise.all([MongoApp.deleteMany({}), deleteAppVersionDocs({})]);
   });
 
   it('only counts resources from the current published version in the same team', async () => {
@@ -56,7 +56,7 @@ describe('findTeamAppsByPublishedResource', () => {
         deleteTime: null
       }
     ]);
-    await MongoAppVersion.collection.insertMany([
+    await getAppVersionCollection().insertMany([
       {
         _id: oldVersionId,
         appId,
@@ -126,7 +126,7 @@ describe('findTeamAppsByPublishedResource', () => {
         deleteTime: null
       }
     ]);
-    await MongoAppVersion.collection.insertMany([
+    await getAppVersionCollection().insertMany([
       {
         _id: publishedVersionId,
         appId,
@@ -192,7 +192,7 @@ describe('findTeamAppsByPublishedResource', () => {
         deleteTime: null
       }
     ]);
-    await MongoAppVersion.collection.insertMany([
+    await getAppVersionCollection().insertMany([
       {
         _id: publishedVersionId,
         appId,
@@ -248,7 +248,7 @@ describe('findTeamAppsByPublishedResource', () => {
         deleteTime: null
       }))
     );
-    await MongoAppVersion.collection.insertMany(
+    await getAppVersionCollection().insertMany(
       appRecords.map(({ appId, versionId }) => ({
         _id: versionId,
         appId,
@@ -271,5 +271,36 @@ describe('findTeamAppsByPublishedResource', () => {
     });
 
     expect(counts.get('dataset-1')).toBe(101);
+  });
+
+  it('retains published tool references whose stored toolNames array contains historical null entries', async () => {
+    await MongoApp.collection.insertOne({
+      _id: appId,
+      teamId,
+      tmbId,
+      name: 'App with legacy toolNames',
+      type: 'workflow',
+      publishedVersionId,
+      deleteTime: null
+    });
+    await getAppVersionCollection().insertOne({
+      _id: publishedVersionId,
+      appId,
+      tmbId,
+      time: new Date('2026-08-21T00:00:00.000Z'),
+      isPublish: true,
+      resources: [
+        { type: 'tool', id: 'tool-with-null-name', data: { toolNames: ['search', null] } }
+      ]
+    });
+
+    const { apps, counts } = await findTeamAppsByPublishedResource({
+      teamId: String(teamId),
+      type: 'tool',
+      ids: 'tool-with-null-name'
+    });
+
+    expect(apps.map((app) => String(app._id))).toEqual([String(appId)]);
+    expect(counts.get('tool-with-null-name')).toBe(1);
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canApplyUploadResult,
   createUploadId,
+  ensureFileUploadId,
   findFileIndexByUploadId,
   getFileUploadId,
   isUploadAbortError
@@ -20,13 +21,32 @@ describe('createUploadId', () => {
   });
 });
 
+describe('ensureFileUploadId', () => {
+  it('preserves an existing uploadId', () => {
+    expect(ensureFileUploadId(files[0])).toEqual({
+      id: 'field-id-1',
+      uploadId: 'upload-id-1'
+    });
+  });
+
+  it('assigns a new uploadId when missing or empty', () => {
+    const normalized = ensureFileUploadId(files[1]);
+    expect(normalized.id).toBe('field-id-2');
+    expect(normalized.uploadId).toHaveLength(12);
+
+    const normalizedEmpty = ensureFileUploadId({ id: 'field-id-empty', uploadId: '' });
+    expect(normalizedEmpty.uploadId).toHaveLength(12);
+  });
+});
+
 describe('getFileUploadId', () => {
   it('prefers uploadId for new upload files', () => {
     expect(getFileUploadId(files[0])).toBe('upload-id-1');
   });
 
-  it('falls back to id for legacy files', () => {
+  it('falls back to id for legacy files or empty uploadId', () => {
     expect(getFileUploadId(files[1])).toBe('field-id-2');
+    expect(getFileUploadId({ id: 'field-id-empty', uploadId: '' })).toBe('field-id-empty');
   });
 });
 

@@ -1,0 +1,73 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelDefaultIdsSchema, type ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import { nullishToDefault } from '../../parse';
+import type { DbReadOptions, DbSession } from '../../types';
+
+/** 模型目录作用域：团队目录在类型与运行时均必须携带合法 `teamId`，不可缺省回落至系统目录。 */
+export const AIModelCatalogScopeSchema = z.discriminatedUnion('scope', [
+  z.object({
+    scope: z.literal(ModelScopeEnum.system)
+  }),
+  z.object({
+    scope: z.literal(ModelScopeEnum.team),
+    teamId: EntityIdStringSchema
+  })
+]);
+export type AIModelCatalogScope = z.input<typeof AIModelCatalogScopeSchema>;
+
+/** `ai_default_models` 完整目录状态读契约（兼容历史缺少 `catalogRevision` 或 `defaultModelIds` 的记录）。 */
+export const AIModelCatalogDomainReadSchema = z.object({
+  _id: EntityIdSchema,
+  scope: strictEnum(ModelScopeEnum, {
+    reason: '模型目录按 system/team 作用域物理分桶与唯一索引隔离，非法作用域不可静默降级'
+  }),
+  teamId: optionalNullToUndefined(EntityIdSchema),
+  defaultModelIds: nullishToDefault(ModelDefaultIdsSchema, () => ({})),
+  catalogRevision: nullishToDefault(z.number().int().min(0), 0)
+});
+export type AIModelCatalogDomainDTO = z.infer<typeof AIModelCatalogDomainReadSchema>;
+
+/** 目录修订号窄读视图（隔离 `defaultModelIds` 字段异常，专供主库线性化读屏障使用）。 */
+export const AIModelCatalogRevisionReadSchema = AIModelCatalogDomainReadSchema.pick({
+  _id: true,
+  catalogRevision: true
+});
+
+/** 系统默认槽位窄读视图（隔离修订号字段，专供默认模型读取与写后校验使用）。 */
+export const AIModelCatalogDefaultsReadSchema = AIModelCatalogDomainReadSchema.pick({
+  _id: true,
+  defaultModelIds: true
+});
+
+/** 系统默认槽位覆盖写入校验契约。 */
+export const UpsertSystemDefaultModelIdsWriteSchema = ModelDefaultIdsSchema;
+export type UpsertSystemDefaultModelIdsWriteInput = z.input<
+  typeof UpsertSystemDefaultModelIdsWriteSchema
+>;
+
+export type AIModelCatalogRepository = {
+  /** 在事务或独立写中原子递增目标作用域的目录修订号（不存在时自动初始化 `defaultModelIds: {}`）。 */
+  incrementRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<void>;
+
+  /** 从主节点线性化读取权威修订号（记录不存在或历史缺省时返回 `0`）。 */
+  readRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<number>;
+
+  /** 读取指定作用域的完整目录状态（默认槽位与修订号，不存在返回 `null`）。 */
+  findByScope: (params: {
+    scope: AIModelCatalogScope;
+    tx?: DbSession;
+  }) => Promise<AIModelCatalogDomainDTO | null>;
+
+  /** 读取系统作用域的默认模型槽位配置（不存在时返回 `{}`）。 */
+  findSystemDefaultModelIds: (params?: DbReadOptions) => Promise<ModelDefaultIds>;
+
+  /** 覆盖写入系统作用域的默认模型槽位（不递增目录修订号，由上层事务统一推进）。 */
+  upsertSystemDefaultModelIds: (params: {
+    defaultModelIds: UpsertSystemDefaultModelIdsWriteInput;
+    tx?: DbSession;
+  }) => Promise<void>;
+};

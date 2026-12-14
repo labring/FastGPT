@@ -1,4 +1,10 @@
-import { UsageListItemSchema } from '../../../../openapi/support/wallet/usage/api';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
+import {
+  GetUsageBodySchema,
+  GetUsageDashboardBodySchema,
+  UsageFilterOptionsBodySchema,
+  UsageListItemSchema
+} from '../../../../openapi/support/wallet/usage/api';
 import { describe, expect, it } from 'vitest';
 import { openAPIDocument } from '../../../../openapi/provider/devapi';
 import { openAPIPaths, openAPITagGroups } from '../../../../openapi/path';
@@ -26,6 +32,8 @@ import { BillSchema } from '../../../../support/wallet/bill/type';
 import { InvoiceStatusEnum } from '../../../../support/wallet/bill/invoice/constants';
 import { SubTypeEnum } from '../../../../support/wallet/sub/constants';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
+import { UsageSourceEnum } from '../../../../support/wallet/usage/constants';
+import { UsageSourceReadSchema } from '../../../../support/wallet/usage/type';
 
 describe('wallet OpenAPI contracts', () => {
   const routes = {
@@ -61,6 +69,56 @@ describe('wallet OpenAPI contracts', () => {
       expect(item.parse(record)).toEqual(record);
     }
   );
+
+  it('degrades unknown usage source in response while keeping request enum filters strict', () => {
+    expect(UsageSourceReadSchema.parse(UsageSourceEnum.fastgpt)).toBe(UsageSourceEnum.fastgpt);
+    expect(UsageSourceReadSchema.parse('legacy_custom_source')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(UsageSourceReadSchema.parse(null)).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedItem = UsageListItemSchema.parse({
+      id: '68ee0bd23d17260b7829b139',
+      time: '2026-01-01T08:00:00.000Z',
+      appName: 'Legacy App',
+      source: 'legacy_custom_source',
+      totalPoints: 3,
+      list: [],
+      sourceMember: { name: 'Member', status: 'active' }
+    });
+    expect(parsedItem.source).toBe(UNKNOWN_ENUM_VALUE);
+
+    expect(GetUsageBodySchema.safeParse({ expectedScope: 'invalid' }).success).toBe(false);
+    expect(
+      GetUsageDashboardBodySchema.safeParse({
+        dateStart: '2026-01-01T00:00:00+08:00',
+        dateEnd: '2026-01-02T00:00:00+08:00',
+        unit: 'year'
+      }).success
+    ).toBe(false);
+
+    const parsedFilterOptions = UsageFilterOptionsBodySchema.parse({
+      subjectFilter: { type: 'member', ids: [] },
+      extraFutureField: 'ignored'
+    });
+    expect(parsedFilterOptions).toEqual({
+      intent: 'options',
+      expectedScope: 'team',
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(parsedFilterOptions).not.toHaveProperty('extraFutureField');
+
+    expect(
+      UsageFilterOptionsBodySchema.safeParse({
+        intent: 'unknown_intent',
+        subjectFilter: { type: 'member', ids: [] }
+      }).success
+    ).toBe(false);
+    expect(
+      UsageFilterOptionsBodySchema.safeParse({
+        expectedScope: 'invalid',
+        subjectFilter: { type: 'member', ids: [] }
+      }).success
+    ).toBe(false);
+  });
 
   it('registers all wallet routes with their real proApi paths and methods', () => {
     for (const [path, method] of Object.entries(routes)) {
@@ -259,9 +317,20 @@ describe('wallet OpenAPI contracts', () => {
     expect(InvoiceSubmitBodySchema.shape.billIdList.parse(bills.map((bill) => bill._id))).toEqual([
       billId
     ]);
+
+    const fallbackBills = UnInvoiceListResponseSchema.parse([
+      {
+        _id: billId,
+        price: 9900,
+        type: 'futureBillType',
+        createTime: '2026-01-01T00:00:00.000Z',
+        orderId: 'invoice-order-future'
+      }
+    ]);
+    expect(fallbackBills[0].type).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('fills the legacy missing invoice contact phone with a placeholder', () => {
+  it('fills the legacy missing invoice contact phone with a placeholder and degrades unknown numeric status to undefined', () => {
     const response = InvoiceRecordsResponseSchema.parse({
       list: [
         {
@@ -275,12 +344,26 @@ describe('wallet OpenAPI contracts', () => {
           unifiedCreditCode: '91110000MA1234567X',
           needSpecialInvoice: false,
           emailAddress: 'billing@example.com'
+        },
+        {
+          _id: '68ad85a7463006c963799a04',
+          teamId: '68ad85a7463006c963799a02',
+          amount: 9900,
+          status: 99,
+          createTime: '2026-01-01T00:00:00.000Z',
+          billIdList: ['68ad85a7463006c963799a03'],
+          teamName: 'Example Team',
+          unifiedCreditCode: '91110000MA1234567X',
+          needSpecialInvoice: false,
+          emailAddress: 'billing@example.com'
         }
       ],
-      total: 1
+      total: 2
     });
 
     expect(response.list[0].contactPhone).toBe('-');
+    expect(response.list[0].status).toBe(InvoiceStatusEnum.submitted);
+    expect(response.list[1].status).toBeUndefined();
   });
 
   it('normalizes empty, null or whitespace invoice contact phone in team header to undefined', () => {

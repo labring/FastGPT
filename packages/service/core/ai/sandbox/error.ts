@@ -36,10 +36,6 @@ export const createAgentSandboxLimitReachedError = () =>
 export const createAgentSandboxTeamLimitReachedError = () =>
   new UserError(SandboxErrEnum.agentSandboxTeamLimitReached);
 
-/** 生成存量沙箱迁移动作进行中的阻断错误（409 语义）：等待后台迁移完成后自动放行。 */
-export const createAgentSandboxMigrationInProgressError = () =>
-  new UserError(SandboxErrEnum.agentSandboxMigrationInProgress);
-
 /** 生成 Docker 沙盒卷容量软限制超限错误（403 语义）：需清理 `/home/sandbox` 内文件释放空间。 */
 export const createAgentSandboxDiskQuotaExceededError = () =>
   new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded);

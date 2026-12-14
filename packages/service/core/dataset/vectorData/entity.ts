@@ -1,12 +1,13 @@
-import { MongoDataset } from '../schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetVectorData } from '@fastgpt/global/core/dataset/vectorData/type';
 
 /** 只读取有效知识库；团队条件防止陈旧任务写到其他租户的记录。 */
 export const findDatasetVectorData = (scope: { teamId: string; datasetId: string }) =>
-  MongoDataset.findOne(
-    { _id: scope.datasetId, teamId: scope.teamId, deleteTime: null },
-    { vectorData: 1 }
-  ).lean();
+  injectRepo(DatasetRepoToken).findActiveVectorData({
+    teamId: String(scope.teamId),
+    datasetId: String(scope.datasetId)
+  });
 
 /** 更新指定提供商的索引状态；pending 必须匹配投递前的时间戳。 */
 const updateDatasetIndexState = ({
@@ -22,20 +23,13 @@ const updateDatasetIndexState = ({
   field: 'pgIndex' | 'openGaussIndex';
   expectedCheckedAt?: Date;
 }) =>
-  MongoDataset.updateOne(
-    {
-      _id: datasetId,
-      teamId,
-      deleteTime: null,
-      ...(state === 'pending'
-        ? {
-            [`vectorData.${field}`]: { $nin: ['ready', 'building', 'removing', 'pending'] },
-            [`vectorData.${field}CheckedAt`]: expectedCheckedAt ?? null
-          }
-        : {})
-    },
-    { $set: { [`vectorData.${field}`]: state, [`vectorData.${field}CheckedAt`]: new Date() } }
-  );
+  injectRepo(DatasetRepoToken).updateVectorIndexState({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    field,
+    state,
+    ...(expectedCheckedAt !== undefined ? { expectedCheckedAt } : {})
+  });
 
 type UpdateIndexStateParams = Omit<
   Parameters<typeof updateDatasetIndexState>[0],
@@ -62,7 +56,7 @@ export const findDatasetsVectorData = ({
   teamId: string;
   datasetIds: string[];
 }) =>
-  MongoDataset.find(
-    { teamId, _id: { $in: datasetIds }, deleteTime: null },
-    { vectorData: 1 }
-  ).lean();
+  injectRepo(DatasetRepoToken).listActiveVectorDataByIds({
+    teamId: String(teamId),
+    datasetIds: datasetIds.map(String)
+  });

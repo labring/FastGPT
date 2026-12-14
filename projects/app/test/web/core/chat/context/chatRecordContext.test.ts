@@ -147,9 +147,9 @@ describe('chat record truncation with real pagination and record actions', () =>
           {
             interactive: {
               type: 'agentAsk',
-              entryNodeIds: [],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'int-ask-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'ask',
                 arguments: JSON.stringify({ questions: [{ question: 'Q?', options: [] }] })
@@ -165,9 +165,9 @@ describe('chat record truncation with real pagination and record actions', () =>
           {
             interactive: {
               type: 'workflowBuilderPreview',
-              entryNodeIds: [],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'int-preview-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'preview',
                 arguments: JSON.stringify({ title: 'Confirm?', mermaid: '', sections: [] })

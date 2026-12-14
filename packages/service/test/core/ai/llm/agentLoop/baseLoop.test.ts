@@ -2,6 +2,7 @@ import {
   ChatCompletionRequestMessageRoleEnum,
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
+import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
@@ -1585,5 +1586,52 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
       tool_call_id: 'call_search',
       content: 'Tool error: network failed'
     });
+  });
+
+  it('forwards outbound attachedMediaUrls from createLLMResponse to onRunTool', async () => {
+    const attachedMediaUrls = new Map([
+      ['https://files.example.com/photo.png', ChatFileTypeEnum.image]
+    ] as const);
+    const onRunTool = vi.fn(async () => ({
+      response: 'ok',
+      assistantMessages: [],
+      usages: []
+    }));
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      {
+        ...toolCall({
+          id: 'call_read',
+          name: 'search',
+          args: { q: 'photo' }
+        }),
+        attachedMediaUrls
+      },
+      text({ requestId: 'req_final', content: 'done' })
+    ]);
+
+    await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 3,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'Check https://files.example.com/photo.png'
+          }
+        ],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool,
+      onRunInteractiveTool: vi.fn()
+    });
+
+    expect(onRunTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachedMediaUrls
+      })
+    );
   });
 });

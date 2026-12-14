@@ -1,0 +1,44 @@
+name: Check test-case pointer
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: Check test-case pointer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: test-case 版本记录只能由 chore(test-case) PR 修改
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --paginate \
+            --jq '.[] | select(.filename == "test-case") | .filename')
+          if [ -z "$changed" ]; then
+            echo "本 PR 没有改动 test-case 版本记录"
+            exit 0
+          fi
+          case "$PR_TITLE" in
+            "chore(test-case):"*)
+              echo "test-case 版本更新 PR，放行"
+              exit 0
+              ;;
+          esac
+          echo "::error::本 PR 改动了 test-case 子模块的版本记录。FastGPT 的 PR 不带测试版本变化，只有发版时 QA 开的 chore(test-case): PR 例外。修正命令见本步骤日志。"
+          echo "在你的分支上执行（<FastGPT远端> 换成指向 labring/FastGPT 的远端名）："
+          printf '%s\n' \
+            'mb=$(git merge-base HEAD <FastGPT远端>/'"$BASE_REF"')' \
+            'git update-index --cacheinfo "160000,$(git rev-parse "${mb}:test-case"),test-case"' \
+            'git commit -m "chore: restore test-case pointer"' \
+            'git update-index --skip-worktree test-case'
+          exit 1

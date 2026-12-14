@@ -27,10 +27,7 @@ import {
 import { normalizeAgentLoopCoreDatasetSearchResult } from './systemToolHelpers';
 import { cloneDeep } from 'lodash-es';
 import { compileToolRuntime, mergeToolRuntimeParams } from '@fastgpt/global/core/app/tool/runtime';
-import {
-  rewriteNodeOutputByHistories,
-  storeEdges2RuntimeEdges
-} from '@fastgpt/global/core/workflow/runtime/utils';
+import { storeEdges2RuntimeEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { WorkflowRunStateSnapshot } from '../../../../utils/containerRunState';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 import { markToolResultModerated } from '../../../../../../plugin/moderation/modelInput';
@@ -52,7 +49,7 @@ export type CreateAgentLoopCoreWorkflowToolRunnerParams<TChildrenResponse = unkn
     callId: string;
     runtimeNodes: RuntimeNodeItemType[];
     runtimeEdges: RuntimeEdgeItemType[];
-    lastInteractive?: TChildrenResponse;
+    isInteractiveResume?: boolean;
   }) => Promise<AgentLoopCoreWorkflowToolRunResponse<TChildrenResponse>>;
 };
 
@@ -379,12 +376,14 @@ export const createAgentLoopCoreWorkflowToolRunner = <TChildrenResponse = unknow
     callId,
     entryNodeIds,
     startParams,
-    lastInteractive
+    isInteractiveResume = false,
+    resumeToolNodeId
   }: {
     callId: string;
     entryNodeIds: string[];
     startParams?: Record<string, any>;
-    lastInteractive?: TChildrenResponse;
+    isInteractiveResume?: boolean;
+    resumeToolNodeId?: string;
   }) => {
     const isolatedRuntimeNodes = cloneDeep(runtimeNodes);
     const isolatedRuntimeEdges = cloneDeep(runtimeEdges);
@@ -394,27 +393,36 @@ export const createAgentLoopCoreWorkflowToolRunner = <TChildrenResponse = unknow
         targetNodes: runtimeNodes
       }
     });
-    if (lastInteractive) {
-      const interactive = lastInteractive as {
-        nodeOutputs?: any[];
-        memoryEdges?: RuntimeEdgeItemType[];
-      };
-      const restoredNodes = rewriteNodeOutputByHistories(isolatedRuntimeNodes, interactive as any);
-      isolatedRuntimeNodes.splice(0, isolatedRuntimeNodes.length, ...restoredNodes);
-      if (interactive.memoryEdges?.length) {
-        const restoredEdges = storeEdges2RuntimeEdges(isolatedRuntimeEdges, interactive as any);
-        isolatedRuntimeEdges.splice(0, isolatedRuntimeEdges.length, ...cloneDeep(restoredEdges));
-      }
+
+    if (isInteractiveResume) {
+      // 恢复路径由内层 WorkflowQueue 依据 toolCallId 作用域的 DagCursor 精确恢复边状态、节点输出与暂停节点；
+      // 同时把原工具调用的 startParams 补回到工具入口节点（如欠费暂停前未执行或 App/Plugin 工具重入子图需要读取原入参）。
+      isolatedRuntimeNodes.forEach((node) => {
+        node.isEntry = false;
+        if (resumeToolNodeId && node.nodeId === resumeToolNodeId && startParams) {
+          node.inputs = updateAgentLoopCoreWorkflowToolInputValue({
+            params: startParams,
+            inputs: node.inputs
+          });
+        }
+      });
+      const resetEdges = storeEdges2RuntimeEdges(isolatedRuntimeEdges);
+      isolatedRuntimeEdges.splice(0, isolatedRuntimeEdges.length, ...resetEdges);
+    } else {
+      initAgentLoopCoreWorkflowToolNodes({
+        nodes: isolatedRuntimeNodes,
+        entryNodeIds,
+        startParams
+      });
+      initAgentLoopCoreWorkflowToolEdges(isolatedRuntimeEdges, entryNodeIds);
     }
-    initAgentLoopCoreWorkflowToolNodes({ nodes: isolatedRuntimeNodes, entryNodeIds, startParams });
-    initAgentLoopCoreWorkflowToolEdges(isolatedRuntimeEdges, entryNodeIds);
 
     try {
       return await runWorkflowTool({
         callId,
         runtimeNodes: isolatedRuntimeNodes,
         runtimeEdges: isolatedRuntimeEdges,
-        ...(lastInteractive !== undefined ? { lastInteractive } : {})
+        ...(isInteractiveResume ? { isInteractiveResume: true } : {})
       });
     } finally {
       // 暂停或后续执行失败也保留已完成的节点输出；变量提交由适配器按成功策略独立处理。
@@ -464,19 +472,21 @@ export const createAgentLoopCoreWorkflowToolRunner = <TChildrenResponse = unknow
 
   const runInteractiveTool = async ({
     call,
-    childrenResponse,
     toolCallId
-  }: AgentLoopInteractiveToolExecuteParams<TChildrenResponse>) => {
-    const entryNodeIds = (childrenResponse as { entryNodeIds?: string[] }).entryNodeIds ?? [];
-    const startParams = parseJsonArgs(call?.function?.arguments) ?? {};
+  }: AgentLoopInteractiveToolExecuteParams) => {
+    const toolInfo = call?.function?.name ? getToolInfo(call.function.name) : undefined;
+    const startParams = call?.function?.arguments
+      ? (parseJsonArgs(call.function.arguments) ?? {})
+      : undefined;
 
     // 交互恢复沿用原 toolCallId，最终仍由统一 tool_run_end 推送 SSE。
     return toToolRunResult<TChildrenResponse>(
       await runIsolatedWorkflowTool({
         callId: toolCallId,
-        entryNodeIds,
+        entryNodeIds: [],
         startParams,
-        lastInteractive: childrenResponse
+        isInteractiveResume: true,
+        resumeToolNodeId: toolInfo?.type === 'user' ? toolInfo.rawData.nodeId : undefined
       })
     );
   };

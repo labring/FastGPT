@@ -30,8 +30,9 @@ import { getS3ChatSource } from '../../common/s3/sources/chat';
 import { SystemToolRepo } from '../../core/app/tool/systemTool/systemTool.repo';
 import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { getOrgsByTmbId } from '../permission/org/controllers';
-import { MongoOrgModel } from '../permission/org/orgSchema';
 import { getUserDetail } from '../user/controller';
 import { MongoTeam } from '../user/team/teamSchema';
 import { InvokeFileUploadSchema, InvokeSessionSchema, type InvokeFileUploadType } from './type';
@@ -458,17 +459,9 @@ export class InvokeProcessor {
     if (!team) throw new Error('Team not found');
 
     const orgInfos = orgs.length
-      ? await MongoOrgModel.find(
-          {
-            _id: {
-              $in: orgs.map((org) => org.orgId)
-            }
-          },
-          {
-            name: 1,
-            pathId: 1
-          }
-        ).lean()
+      ? await injectRepo(OrgRepoToken).listNamePathIdsByIds({
+          ids: orgs.map((org) => org.orgId)
+        })
       : [];
 
     return {

@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { useI18nLng } from '@fastgpt/web/hooks/useI18n';
 
-interface I18nInitializerProps {
+type I18nInitializerProps = {
   onInitialized?: () => void;
-}
+};
 
 /**
  * 初始化 i18n 语言设置

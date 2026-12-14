@@ -5,8 +5,9 @@ import type {
 import { UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
 import { withTimeout } from '@fastgpt/global/common/system/utils';
 import { DATASET_PERMISSION_SYNC_JOB_TIMEOUT_MS } from '@fastgpt/global/core/dataset/apiDataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
-import { MongoDataset } from '../schema';
 import { syncCollectionPermissions } from '../apiDataset/permission/sync';
 import type { CollectionPermissionSyncStats } from '../apiDataset/permission/types';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -43,10 +44,10 @@ export const datasetPermissionSyncProcessor: DatasetPermissionSyncProcessor<
     collectionIds,
     traceId
   }: DatasetPermissionSyncJobData) => {
-    const dataset = await MongoDataset.findOne(
-      { _id: datasetId, $or: [{ deleteTime: null }, { deleteTime: { $exists: false } }] },
-      'teamId apiDatasetServer'
-    ).lean();
+    const dataset = await injectRepo(DatasetRepoToken).findPermissionSyncTarget({
+      datasetId: String(datasetId),
+      activeOnly: true
+    });
 
     if (!dataset) {
       throw new UnrecoverableError(`Dataset ${datasetId} not found`);

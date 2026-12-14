@@ -23,6 +23,7 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { postAdminGetModerationRecords } from '@/web/core/plugin/admin/moderation/api';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   formatModerationLabel,
   ModerationActionEnum,
@@ -67,7 +68,13 @@ const ModerationRecords = () => {
     }
   );
 
-  const renderStageTag = (stage: string) => {
+  const renderUnknownBadge = () => (
+    <Badge colorScheme="gray" variant="subtle" px={2} py={0.5} borderRadius={'md'} fontSize={'xs'}>
+      {t('common:UnKnow')}
+    </Badge>
+  );
+
+  const renderStageTag = (stage: ModerationRecordType['stage']) => {
     switch (stage) {
       case ModerationStageEnum.entry:
         return (
@@ -108,12 +115,13 @@ const ModerationRecords = () => {
             {t('admin:moderation.hook_final_output')}
           </Badge>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return <Badge fontSize={'xs'}>{stage}</Badge>;
+        return renderUnknownBadge();
     }
   };
 
-  const renderVerdictBadge = (verdict: string) => {
+  const renderVerdictBadge = (verdict: ModerationRecordType['verdict']) => {
     switch (verdict) {
       case 'pass':
         return (
@@ -139,12 +147,13 @@ const ModerationRecords = () => {
             {t('admin:moderation.verdict_badge_error')}
           </Badge>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return null;
+        return renderUnknownBadge();
     }
   };
 
-  const renderActionBadge = (action: string) => {
+  const renderActionBadge = (action: ModerationRecordType['actionTaken']) => {
     switch (action) {
       case ModerationActionEnum.pass:
         return (
@@ -164,8 +173,9 @@ const ModerationRecords = () => {
             {t('admin:moderation.action_replace')}
           </Text>
         );
+      case UNKNOWN_ENUM_VALUE:
       default:
-        return <Text fontSize={'xs'}>{action}</Text>;
+        return renderUnknownBadge();
     }
   };
 

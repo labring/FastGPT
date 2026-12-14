@@ -1,26 +1,36 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FullTextSearchProps } from '@fastgpt/service/common/vectorDB/type';
+import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
-const { mockRecallFullText, mockFind, mockRead, mockLean } = vi.hoisted(() => ({
-  mockRecallFullText: vi.fn(),
-  mockFind: vi.fn(),
-  mockRead: vi.fn(),
-  mockLean: vi.fn()
-}));
+const { mockRecallFullText, datasetDataRepoOverrides, mockFindRecallItemsByVectorIds } = vi.hoisted(
+  () => ({
+    mockRecallFullText: vi.fn(),
+    datasetDataRepoOverrides: {} as Partial<DatasetDataRepository>,
+    mockFindRecallItemsByVectorIds: vi.fn()
+  })
+);
 
 vi.mock('@fastgpt/service/common/vectorDB/controller', () => ({
   recallFullTextFromVectorStore: mockRecallFullText
 }));
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: { find: mockFind }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetDataRepository',
+    overrides: datasetDataRepoOverrides
+  });
+});
 
 import {
   FULL_TEXT_OVER_FETCH_FACTOR,
   FULL_TEXT_OVER_FETCH_MAX,
   searchVectorFullTextDocs
 } from '@fastgpt/service/core/dataset/fullText/store';
-import { datasetDataSelectField } from '@fastgpt/service/core/dataset/search/defaultRecall/constant';
 
 const props: FullTextSearchProps = {
   teamId: 'team1',
@@ -33,9 +43,12 @@ const props: FullTextSearchProps = {
 
 beforeEach(() => {
   mockRecallFullText.mockReset().mockResolvedValue({ results: [] });
-  mockLean.mockReset().mockResolvedValue([]);
-  mockRead.mockReset().mockReturnValue({ lean: mockLean });
-  mockFind.mockReset().mockReturnValue({ read: mockRead });
+  mockFindRecallItemsByVectorIds.mockReset().mockResolvedValue([]);
+  datasetDataRepoOverrides.findRecallItemsByVectorIds = mockFindRecallItemsByVectorIds;
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(datasetDataRepoOverrides);
 });
 
 describe('searchVectorFullTextDocs', () => {
@@ -48,22 +61,19 @@ describe('searchVectorFullTextDocs', () => {
         { id: 'v2', collectionId: 'col1', score: 0.7 }
       ]
     });
-    mockLean.mockResolvedValue([
+    mockFindRecallItemsByVectorIds.mockResolvedValue([
       { _id: 'data1', collectionId: 'col1', q: 'q1', indexes: [{ dataId: 'v1' }] },
       { _id: 'data2', collectionId: 'col1', q: 'q2', indexes: [{ dataId: 'v2' }] }
     ]);
 
     const hits = await searchVectorFullTextDocs(props);
-    expect(mockFind).toHaveBeenCalledWith(
-      {
-        teamId: 'team1',
-        datasetId: { $in: ['ds1'] },
-        collectionId: { $in: ['col1'] },
-        'indexes.dataId': { $in: ['v1', 'v_orphan', 'v2'] }
-      },
-      datasetDataSelectField
-    );
-    expect(mockRead).toHaveBeenCalledWith('primary');
+    expect(mockFindRecallItemsByVectorIds).toHaveBeenCalledWith({
+      teamId: 'team1',
+      datasetIds: ['ds1'],
+      collectionIds: ['col1'],
+      vectorIds: ['v1', 'v_orphan', 'v2'],
+      useReadReplica: false
+    });
     expect(hits.map((h) => ({ dataId: h.dataId, q: h.data.q, score: h.score }))).toEqual([
       { dataId: 'data1', q: 'q1', score: 0.9 },
       { dataId: 'data2', q: 'q2', score: 0.7 }
@@ -91,7 +101,7 @@ describe('searchVectorFullTextDocs', () => {
           { id: '102', collectionId: 'col1', score: 0.4 }
         ]
       });
-    mockLean.mockResolvedValue([
+    mockFindRecallItemsByVectorIds.mockResolvedValue([
       {
         _id: 'dataA',
         collectionId: 'col1',
@@ -102,7 +112,13 @@ describe('searchVectorFullTextDocs', () => {
     ]);
 
     const items = await searchVectorFullTextDocs(props);
-    expect(mockFind).toHaveBeenCalledWith(expect.any(Object), datasetDataSelectField);
+    expect(mockFindRecallItemsByVectorIds).toHaveBeenCalledWith({
+      teamId: 'team1',
+      datasetIds: ['ds1'],
+      collectionIds: ['col1'],
+      vectorIds: expect.any(Array),
+      useReadReplica: false
+    });
     expect(mockRecallFullText).toHaveBeenCalledTimes(2);
     expect(mockRecallFullText.mock.calls[0][0].limit).toBe(firstBudget);
     expect(mockRecallFullText.mock.calls[1][0].limit).toBe(
@@ -139,14 +155,14 @@ describe('searchVectorFullTextDocs', () => {
           { id: 'a4', collectionId: 'col1', score: 10.82 }
         ]
       });
-    mockLean.mockResolvedValueOnce([
+    mockFindRecallItemsByVectorIds.mockResolvedValueOnce([
       {
         _id: 'dataA',
         collectionId: 'col1',
         indexes: [{ dataId: 'a1' }, { dataId: 'a2' }, { dataId: 'a3' }, { dataId: 'a4' }]
       }
     ]);
-    mockLean.mockResolvedValueOnce([
+    mockFindRecallItemsByVectorIds.mockResolvedValueOnce([
       { _id: 'dataB', collectionId: 'col1', indexes: [{ dataId: 'b1' }] },
       { _id: 'dataC', collectionId: 'col1', indexes: [{ dataId: 'c1' }] },
       {

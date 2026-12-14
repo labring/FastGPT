@@ -38,7 +38,9 @@ vi.mock('@fastgpt/service/core/app/controller', () => ({
   findAppAndAllChildren: mocks.findAppAndAllChildren
 }));
 vi.mock('@fastgpt/service/support/permission/resourcePermissionService', () => ({
-  findResourceKeysByCollaboratorsPermission: mocks.findResourceKeysByCollaboratorsPermission
+  resourcePermissionService: {
+    findResourceKeysByCollaboratorsPermission: mocks.findResourceKeysByCollaboratorsPermission
+  }
 }));
 vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', () => ({
   getGroupsByTmbId: mocks.getGroupsByTmbId

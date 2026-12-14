@@ -273,16 +273,24 @@ describe('affected test planner', () => {
     expect(outputs.mode_cli).toBe('skip');
     expect(outputs.run_service).toBe('false');
 
-    // 4b. 仅改动非 scope TS 文件（projects/mcp_server）→ 仅触发 lint-diff，不触发单测与覆盖率评论
-    const mcpServerChange = computeAffectedTestPlan({
-      repoRoot: REPO_ROOT,
-      repoIndex,
-      changedFiles: ['projects/mcp_server/src/index.ts']
-    });
-    const mcpOutputs = formatActionOutputs(mcpServerChange);
-    expect(mcpOutputs.run_lint_diff).toBe('true');
-    expect(mcpOutputs.should_report).toBe('true');
-    expect(mcpOutputs.should_report_coverage).toBe('false');
+    // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测与覆盖率评论
+    for (const filePath of [
+      'projects/mcp_server/src/index.ts',
+      'projects/marketplace/src/pages/api/demo/newRoute.ts'
+    ]) {
+      const nonScopeChange = computeAffectedTestPlan({
+        repoRoot: REPO_ROOT,
+        repoIndex,
+        changedFiles: [filePath]
+      });
+      const nonScopeOutputs = formatActionOutputs(nonScopeChange);
+      expect(nonScopeChange.globalFull).toBe(false);
+      expect(nonScopeOutputs.run_lint_diff).toBe('true');
+      expect(nonScopeOutputs.should_report).toBe('true');
+      expect(nonScopeOutputs.should_report_coverage).toBe('false');
+      expect(nonScopeOutputs.run_app).toBe('false');
+      expect(nonScopeOutputs.run_global).toBe('false');
+    }
 
     // 4c. redactProPaths 模式隐藏私有 pro 路径且保持计数与脱敏 reason
     const redacted = computeAffectedTestPlan({

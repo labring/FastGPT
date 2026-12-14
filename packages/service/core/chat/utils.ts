@@ -1,24 +1,22 @@
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { ChatItemMiniType, UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  HistoricalChatItemType,
+  UserChatItemFileItemType
+} from '@fastgpt/global/core/chat/type';
 import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
-type RuntimeValue = string | number | boolean | object | null | undefined;
+type RuntimeValue = unknown;
 type RuntimeVariableMap = Record<string, RuntimeValue>;
 type WorkflowToolInputRecord = Record<string, unknown> & {
   renderTypeList?: unknown[];
   value?: unknown;
-};
-type InteractiveWithChildrenResponse = WorkflowInteractiveResponseType & {
-  params: {
-    childrenResponse?: WorkflowInteractiveResponseType;
-  };
 };
 
 const isWorkflowToolInputRecord = (item: unknown): item is WorkflowToolInputRecord =>
@@ -32,27 +30,23 @@ const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] =>
   );
 };
 
-const hasChildrenResponse = (
-  interactive: WorkflowInteractiveResponseType
-): interactive is InteractiveWithChildrenResponse =>
-  !!interactive.params &&
-  'childrenResponse' in interactive.params &&
-  !!interactive.params.childrenResponse;
-
 /** 刷新历史消息中的服务端文件 URL，返回新 histories，不修改传入对象。 */
-export const addPreviewUrlToChatItems = async ({
+export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>({
   histories,
   type,
   getPreviewUrl = createChatFilePreviewUrlGetter()
 }: {
-  histories: ChatItemMiniType[];
+  histories: T[];
   type: 'chatFlow' | 'workflowTool';
   getPreviewUrl?: ChatFilePreviewUrlGetter;
-}) => {
-  async function addPreviewUrlToFileValue(file: ChatFileValueWithPreview) {
-    if (!file.key) return { ...file };
+}): Promise<T[]> => {
+  async function addPreviewUrlToFileValue(file: Record<string, unknown>) {
+    if (typeof file.key !== 'string' || !file.key) return { ...file };
 
-    const previewUrl = await getPreviewUrl(file.key, file.name);
+    const previewUrl = await getPreviewUrl(
+      file.key,
+      typeof file.name === 'string' ? file.name : undefined
+    );
     if (previewUrl) {
       return { ...file, url: previewUrl };
     }
@@ -64,23 +58,22 @@ export const addPreviewUrlToChatItems = async ({
     if (!Array.isArray(value)) return value;
 
     const files = await Promise.all(
-      value.map((file) =>
-        file && typeof file === 'object'
-          ? addPreviewUrlToFileValue(file as ChatFileValueWithPreview)
-          : file
-      )
+      value.map((file) => (isPlainRecord(file) ? addPreviewUrlToFileValue(file) : file))
     );
     return files.filter((file) => file !== undefined);
   }
 
   async function addToInteractive(
-    interactive: WorkflowInteractiveResponseType
-  ): Promise<WorkflowInteractiveResponseType> {
-    let params = interactive.params ? { ...interactive.params } : interactive.params;
+    interactive: ClientInteractiveCard
+  ): Promise<ClientInteractiveCard> {
+    if (interactive.type !== 'userInput' || !Array.isArray(interactive.params?.inputForm)) {
+      return interactive;
+    }
 
-    if (interactive.type === 'userInput' && Array.isArray(interactive.params?.inputForm)) {
-      params = {
-        ...params,
+    return {
+      ...interactive,
+      params: {
+        ...interactive.params,
         inputForm: await Promise.all(
           interactive.params.inputForm.map(async (input) => ({
             ...input,
@@ -90,39 +83,46 @@ export const addPreviewUrlToChatItems = async ({
                 : input.value
           }))
         )
-      };
-    }
-
-    if (hasChildrenResponse(interactive)) {
-      params = {
-        ...params,
-        childrenResponse: await addToInteractive(interactive.params.childrenResponse)
-      };
-    }
-
-    return { ...interactive, params } as WorkflowInteractiveResponseType;
+      }
+    };
   }
 
-  async function addToChatflow(item: ChatItemMiniType): Promise<ChatItemMiniType> {
+  async function addToChatflow<TItem extends HistoricalChatItemType>(item: TItem): Promise<TItem> {
+    if (item.obj === ChatRoleEnum.AI) {
+      return {
+        ...item,
+        value: await Promise.all(
+          item.value.map(async (value) => ({
+            ...value,
+            ...('file' in value && isPlainRecord(value.file)
+              ? { file: await addPreviewUrlToFileValue(value.file) }
+              : {}),
+            ...('interactive' in value && value.interactive
+              ? { interactive: await addToInteractive(value.interactive) }
+              : {})
+          }))
+        )
+      } as TItem;
+    }
+
     return {
       ...item,
       value: await Promise.all(
         item.value.map(async (value) => ({
           ...value,
-          ...('file' in value && value.file
+          ...('file' in value && isPlainRecord(value.file)
             ? { file: await addPreviewUrlToFileValue(value.file) }
-            : {}),
-          ...('interactive' in value && value.interactive
-            ? { interactive: await addToInteractive(value.interactive) }
             : {})
         }))
       )
-    } as ChatItemMiniType;
+    } as TItem;
   }
 
-  async function addToWorkflowTool(item: ChatItemMiniType): Promise<ChatItemMiniType> {
+  async function addToWorkflowTool<TItem extends HistoricalChatItemType>(
+    item: TItem
+  ): Promise<TItem> {
     if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
-      return { ...item, value: [...item.value] } as ChatItemMiniType;
+      return { ...item, value: [...item.value] } as TItem;
     }
 
     return {
@@ -130,7 +130,9 @@ export const addPreviewUrlToChatItems = async ({
       value: await Promise.all(
         item.value.map(async (value) => {
           if (!('text' in value)) return { ...value };
-          const inputValueString = value.text?.content || '';
+          const textRecord = isPlainRecord(value.text) ? value.text : undefined;
+          const inputValueString =
+            typeof textRecord?.content === 'string' ? textRecord.content : '';
           const parsedInputValue: unknown = JSON.parse(inputValueString);
           if (!Array.isArray(parsedInputValue)) {
             throw new TypeError('Workflow tool input content must be a JSON array');
@@ -157,17 +159,17 @@ export const addPreviewUrlToChatItems = async ({
           return {
             ...value,
             text: {
-              ...value.text,
+              ...textRecord,
               content: JSON.stringify(nextInputValue)
             }
           };
         })
       )
-    } as ChatItemMiniType;
+    } as TItem;
   }
 
   return Promise.all(
-    histories.map(async (item) => {
+    histories.map(async (item): Promise<T> => {
       if (type === 'chatFlow') {
         return addToChatflow(item);
       }

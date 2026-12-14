@@ -10,10 +10,12 @@ import type {
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type { SearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { insertDatasetDataDocs, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 
 const { getVectorsMock, recallMock, rerankMock, previewMock } = vi.hoisted(() => ({
   getVectorsMock: vi.fn(),
@@ -70,23 +72,30 @@ type StoredCandidate = {
 const arrangeSearch = async (candidates: StoredCandidate[]) => {
   const teamId = new Types.ObjectId().toString();
   const tmbId = new Types.ObjectId().toString();
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'Image catalogue',
-    type: DatasetTypeEnum.dataset
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'Image catalogue',
+      type: DatasetTypeEnum.dataset
+    }
   });
   const datasetId = String(dataset._id);
-  const collection = await MongoDatasetCollection.create({
-    teamId,
-    tmbId,
-    datasetId,
-    name: 'Catalogue source',
-    type: DatasetCollectionTypeEnum.file,
-    fileId: 'catalogue-file'
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Catalogue source',
+        nameSortKey: buildDatasetCollectionNameSortKey('Catalogue source'),
+        type: DatasetCollectionTypeEnum.file,
+        fileId: 'catalogue-file'
+      }
+    ]
   });
   const collectionId = String(collection._id);
-  const rows = await MongoDatasetData.create(
+  const rows = await insertDatasetDataDocs(
     candidates.map((item, index) => ({
       teamId,
       tmbId,
@@ -326,7 +335,7 @@ describe.sequential('default search image deduplication with real Mongo hydratio
     const urls = ['https://images.test/photo.png?v=1', 'https://images.test/photo.png?v=2'];
     await Promise.all(
       rows.map((row, index) =>
-        MongoDatasetData.updateOne({ _id: row._id }, { imageId: urls[index] })
+        updateOneDatasetDataDoc({ _id: row._id }, { $set: { imageId: urls[index] } })
       )
     );
 

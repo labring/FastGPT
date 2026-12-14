@@ -1,4 +1,6 @@
 import z from 'zod';
+import { optionalNullToUndefined } from '../../zod';
+import { fallbackEnum, strictEnum } from '../../zod/enum';
 import { AuthConfigSchema } from './schemas/auth';
 import { CommercialConfigSchema } from './schemas/commercial';
 import { FeatureConfigSchema } from './schemas/feature';
@@ -34,7 +36,9 @@ export const SYSTEM_INSTANCE_CONFIG_DOMAINS = [
 
 export type SystemInstanceConfigDomainKey = (typeof SYSTEM_INSTANCE_CONFIG_DOMAINS)[number];
 
-export const SystemInstanceConfigDomainKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_DOMAINS);
+export const SystemInstanceConfigDomainKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_DOMAINS, {
+  reason: '实例配置业务域标识，供管理端读写 API 参数与配置域白名单强校验'
+});
 
 /** 持久化 scope 包含 11 个业务域及 6 个辅助系统配置；辅助 scope 不参与表单和业务域初始化。 */
 export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
@@ -46,7 +50,9 @@ export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
   'moderationPolicy',
   'operations'
 ] as const;
-export const SystemInstanceConfigScopeKeySchema = z.enum(SYSTEM_INSTANCE_CONFIG_SCOPES);
+export const SystemInstanceConfigScopeKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_SCOPES, {
+  reason: '实例配置持久化 scope 主键枚举，供 DAL 读写契约与域寻址白名单强校验'
+});
 export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigScopeKeySchema>;
 
 /**
@@ -55,7 +61,7 @@ export type SystemInstanceConfigScopeKey = z.infer<typeof SystemInstanceConfigSc
 export const makeDomainOverrideSchema = <T extends z.ZodRawShape>(
   schema: z.ZodObject<T>,
   options?: { strict?: boolean }
-): z.ZodObject<{ [K in keyof T]: z.ZodTypeAny }> => {
+): z.ZodObject<{ [K in keyof T]: z.ZodOptional<z.ZodTypeAny> }> => {
   const shape = schema.shape;
   const newShape: Record<string, z.ZodTypeAny> = {};
 
@@ -328,6 +334,7 @@ export const parseDomainOverrides = <T extends SystemInstanceConfigDomainKey>({
 /**
  * 合成单个 Domain 的生效配置：
  * - strict: false（启动/轮询/读取）：剥离未知字段并合并默认值（含数组元素默认字段），保留损坏根值；
+ * - skipConsistencyCheck: true（defaultConfig.json 初始化）：严格校验字段类型、数组结构与未知键，但跳过跨字段/启用态必填一致性的 `.superRefine` 校验；
  * - 默认 strict（保存边界）：严格校验 overrides 形态及合并后的完整 DomainSchema。
  */
 export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomainKey>({
@@ -337,7 +344,7 @@ export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomai
 }: {
   domain: T;
   overrides?: unknown;
-  options?: { strict?: boolean };
+  options?: { strict?: boolean; skipConsistencyCheck?: boolean };
 }): SystemInstanceConfigDomainMap[T] => {
   const defaultValues = getDomainDefaultConfig(domain);
   const parsedOverrides = parseDomainOverrides({ domain, overrides, options });
@@ -349,9 +356,10 @@ export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomai
         : merged
     ) as SystemInstanceConfigDomainMap[T];
   }
-  return systemInstanceConfigDomainSchemaMap[domain].parse(
-    merged
-  ) as SystemInstanceConfigDomainMap[T];
+  const domainSchema = options?.skipConsistencyCheck
+    ? systemInstanceConfigDomainBaseSchemaMap[domain]
+    : systemInstanceConfigDomainSchemaMap[domain];
+  return domainSchema.parse(merged) as SystemInstanceConfigDomainMap[T];
 };
 
 /**
@@ -483,10 +491,25 @@ export const resolveSystemInstanceConfig = (
   };
 };
 
+export const SYSTEM_INSTANCE_CONFIG_ACTORS = ['admin', 'migration', 'system'] as const;
+
 export const SystemInstanceConfigUpdatedBySchema = z.strictObject({
   userId: z.string().min(1).max(128).optional(),
-  actor: z.enum(['admin', 'migration', 'system']),
+  actor: strictEnum(SYSTEM_INSTANCE_CONFIG_ACTORS, {
+    reason: '实例配置修改来源枚举，供写契约与 Mongo 集合枚举单一事实源强校验'
+  }),
   username: z.string().min(1).max(128).optional()
+});
+
+/**
+ * 持久化与管理端读取共享的修改来源 Schema：
+ * 兼容历史或未来版本新增来源（降级为 `'unknown'`）、可空/宽松长度字段及未知扩展键，
+ * 避免元信息差异阻断管理端读取配置域；写契约与 Mongo 集合枚举仍复用严格 `SystemInstanceConfigUpdatedBySchema`。
+ */
+export const SystemInstanceConfigUpdatedByReadSchema = z.object({
+  userId: optionalNullToUndefined(z.string()),
+  actor: fallbackEnum(SYSTEM_INSTANCE_CONFIG_ACTORS),
+  username: optionalNullToUndefined(z.string())
 });
 
 /**

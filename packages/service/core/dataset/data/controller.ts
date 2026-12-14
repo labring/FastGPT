@@ -5,6 +5,7 @@ import {
 } from '../../../common/s3/utils/preview';
 import { getStorageFileUrlTtlMs } from '../../../common/s3/config/constants';
 import { addEndpointToImageUrl } from '../../../common/file/image/utils';
+import type { DatasetDataQuoteItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
 import { isS3ObjectKey } from '../../../common/s3/utils';
 import { matchDatasetDataMarkdownImages } from './utils';
@@ -142,7 +143,12 @@ export const formatDatasetDataValue = async (
 };
 
 export const getFormatDatasetCiteList = async (
-  list: DatasetDataSchemaType[],
+  list: (Pick<
+    DatasetDataSchemaType,
+    '_id' | 'q' | 'a' | 'imageId' | 'updateTime' | 'chunkIndex'
+  > & {
+    history?: DatasetDataSchemaType['history'] | DatasetDataQuoteItemDTO['history'];
+  })[],
   options: FormatDatasetDataValuesOptions
 ) => {
   const formattedValues = await formatDatasetDataValues(

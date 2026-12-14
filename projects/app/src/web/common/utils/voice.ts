@@ -1,5 +1,7 @@
 'use client';
 
+import { fetchWithSession } from '@fastgpt/web/common/auth/session';
+
 import { useState, useCallback, useRef } from 'react';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -20,7 +22,8 @@ const speechVoiceLanguageMap: Record<localeType, readonly string[]> = {
   'zh-CN': ['zh-cn', 'zh-hans', 'zh'],
   'zh-Hant': ['zh-tw', 'zh-hk', 'zh-hant', 'zh'],
   'ko-KR': ['ko-kr', 'ko'],
-  'tr-TR': ['tr-tr', 'tr']
+  'tr-TR': ['tr-tr', 'tr'],
+  ar: ['ar-sa', 'ar']
 };
 
 /** 按当前界面语言选择浏览器语音，优先地区精确匹配，再回退到同语言声音。 */
@@ -87,7 +90,7 @@ export const useAudioPlay = (props?: {
       audioController.current = new AbortController();
       const hasOutLinkAuth = !!(outLinkAuthData?.shareId && outLinkAuthData.outLinkUid);
 
-      const response = await fetch(getWebReqUrl('/api/core/chat/record/getSpeech'), {
+      const response = await fetchWithSession(getWebReqUrl('/api/core/chat/record/getSpeech'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'

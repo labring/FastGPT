@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { getRootUser } from '@test/datas/users';
 
 const COLLECTION_COUNT = 5_000;
@@ -28,30 +33,45 @@ describe('dataset collection tag index', () => {
     const targetTagId = String(new Types.ObjectId());
     const otherTagId = String(new Types.ObjectId());
 
-    await MongoDatasetCollection.createIndexes({ background: true });
+    const datasetCollectionDef = coreMongoCollections.find(
+      (col) => col.name === 'dataset_collections'
+    );
+    expect(datasetCollectionDef).toBeDefined();
+    await syncMongoCollectionIndexes({
+      client: connectionMongo,
+      collections: [datasetCollectionDef!]
+    });
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
     for (let start = 0; start < COLLECTION_COUNT; start += 1_000) {
-      await MongoDatasetCollection.insertMany(
-        Array.from({ length: Math.min(1_000, COLLECTION_COUNT - start) }, (_, offset) => {
+      await collectionRepo.createMany({
+        items: Array.from({ length: Math.min(1_000, COLLECTION_COUNT - start) }, (_, offset) => {
           const index = start + offset;
+          const name = `collection-${index}`;
           return {
-            teamId: root.teamId,
-            tmbId: root.tmbId,
-            datasetId,
-            type: 'file',
-            name: `collection-${index}`,
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId),
+            datasetId: String(datasetId),
+            type: DatasetCollectionTypeEnum.file,
+            name,
+            nameSortKey: buildDatasetCollectionNameSortKey(name),
             tags: [{ tagId: index % HIT_EVERY === 0 ? targetTagId : otherTagId, value: index }]
           };
         })
-      );
+      });
     }
 
-    const explain = await MongoDatasetCollection.find(
-      { teamId: root.teamId, datasetId, 'tags.tagId': targetTagId },
-      '_id'
-    )
+    const rawExplain = await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .find(
+        { teamId: new Types.ObjectId(root.teamId), datasetId, 'tags.tagId': targetTagId },
+        { projection: { _id: 1 } }
+      )
       .hint(TAG_INDEX_KEY)
-      .explain('executionStats')
-      .then((result: any) => result[0] ?? result);
+      .explain('executionStats');
+    const explain = (Array.isArray(rawExplain) ? rawExplain[0] : rawExplain) as {
+      queryPlanner?: { winningPlan?: unknown };
+      executionStats?: { nReturned?: number; totalDocsExamined?: number };
+    };
 
     expect(findIndexName(explain.queryPlanner?.winningPlan)).toBe(TAG_INDEX_NAME);
     expect(explain.executionStats?.nReturned).toBe(COLLECTION_COUNT / HIT_EVERY);

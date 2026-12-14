@@ -11,6 +11,7 @@ import { createDatasetData } from '@/service/core/dataset/data/data';
 import { hasSameValue } from '@/service/core/dataset/data/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { simpleText } from '@fastgpt/global/common/string/tools';
 import {
   InsertDataBodySchema,
@@ -53,6 +54,9 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
   const [{ dataset, indexPrefixTitle, imageIndex, indexSize, name }] = await Promise.all([
     getCollectionWithDataset(collectionId)
   ]);
+  if (!dataset) {
+    return Promise.reject(DatasetErrEnum.unExist);
+  }
   const datasetId = dataset._id;
 
   const formatIndexes = indexes?.map((item) => ({

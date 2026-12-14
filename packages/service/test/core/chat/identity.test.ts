@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { resolveChatProxyMember } from '@fastgpt/service/core/chat/identity';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getUser } from '@test/datas/users';
 
 describe('resolveChatProxyMember', () => {
@@ -172,10 +173,12 @@ describe('resolveChatProxyMember', () => {
   it('rejects leave or forbidden members', async () => {
     const owner = await getUser('completion-proxy-owner-forbidden');
     const forbidden = await getUser('completion-proxy-member-forbidden', owner.teamId);
-    await MongoTeamMember.updateOne(
-      { _id: forbidden.tmbId },
-      { status: TeamMemberStatusEnum.forbidden }
-    );
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: forbidden.tmbId,
+      userId: forbidden.userId,
+      status: TeamMemberStatusEnum.forbidden,
+      updateTime: new Date()
+    });
 
     await expect(
       resolveChatProxyMember({

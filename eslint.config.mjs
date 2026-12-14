@@ -4,6 +4,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import { fastgptEslintPlugin } from './scripts/eslint/fastgptPlugin.mjs';
+import { legacyZodEnumFiles } from './scripts/eslint/zodEnumBaseline.mjs';
 import { DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS } from './packages/dal/privateBoundary.mjs';
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
@@ -172,7 +173,7 @@ export default defineConfig([
     name: 'fastgpt/next-settings',
     settings: {
       next: {
-        rootDir: ['projects/app/', 'pro/admin/']
+        rootDir: ['projects/app/', 'projects/marketplace/', 'pro/admin/']
       }
     }
   },
@@ -247,6 +248,52 @@ export default defineConfig([
       'fastgpt/no-zod-coerce-number': 'off'
     }
   },
+  {
+    name: 'fastgpt/zod-enum-fallback',
+    files: [
+      'packages/**/*.{ts,tsx,mts,cts}',
+      'projects/**/*.{ts,tsx,mts,cts}',
+      'cli/**/*.{ts,tsx,mts,cts}',
+      'sdk/**/*.{ts,tsx,mts,cts}'
+    ],
+    ignores: [
+      'packages/global/common/zod/enum.ts',
+      '**/test/**',
+      '**/tests/**',
+      '**/__tests__/**',
+      '**/*.test.{ts,tsx}',
+      '**/*.spec.{ts,tsx}'
+    ],
+    rules: {
+      'fastgpt/no-raw-zod-enum': 'error'
+    }
+  },
+  {
+    // pro/ 子模块尚未生成存量基线，先以 warn 提示不阻断 CI；补齐 pro 基线后合并进上方 error 门禁。
+    name: 'fastgpt/zod-enum-fallback-pro',
+    files: ['pro/**/*.{ts,tsx,mts,cts}'],
+    ignores: [
+      '**/test/**',
+      '**/tests/**',
+      '**/__tests__/**',
+      '**/*.test.{ts,tsx}',
+      '**/*.spec.{ts,tsx}'
+    ],
+    rules: {
+      'fastgpt/no-raw-zod-enum': 'warn'
+    }
+  },
+  ...(legacyZodEnumFiles.length > 0
+    ? [
+        {
+          name: 'fastgpt/zod-enum-fallback-baseline',
+          files: legacyZodEnumFiles,
+          rules: {
+            'fastgpt/no-raw-zod-enum': 'warn'
+          }
+        }
+      ]
+    : []),
   {
     name: 'fastgpt/chat-source-semantics',
     files: ['packages/**/*.{ts,tsx}', 'projects/**/*.{ts,tsx}', 'pro/**/*.{ts,tsx}'],
@@ -567,7 +614,6 @@ export default defineConfig([
       '**/scripts/',
       'deploy/',
       'document/',
-      'projects/marketplace/',
 
       'lint-staged.config.mjs'
     ],

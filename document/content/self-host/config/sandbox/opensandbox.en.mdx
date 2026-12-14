@@ -128,13 +128,13 @@ server {
 
 Recommended V4.18.0 companion image versions (official tags publish dual-architecture `amd64` and `arm64` manifests):
 
-| Component                           | China Mainland Registry                                         | Global Registry                                | Recommended Tag |
-| ----------------------------------- | --------------------------------------------------------------- | ---------------------------------------------- | --------------- |
-| Sandbox Runtime (non-root)          | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`        | `v0.5.0`        |
-| Sandbox Runtime (root)              | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`   | `v0.5.0`        |
-| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager` | `v0.5.0`        |
-| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`  | `v0.5.0`        |
-| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `opensandbox/*`                                | `release-1.3.0` |
+| Component                           | China Mainland Registry                                         | Global Registry                                                 | Recommended Tag |
+| ----------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------- | --------------- |
+| Sandbox Runtime (non-root)          | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`                         | `v0.5.0`        |
+| Sandbox Runtime (root)              | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`                    | `v0.5.0`        |
+| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager`                  | `v0.5.0`        |
+| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`                   | `v0.5.0`        |
+| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `release-1.3.0` |
 
 - **Non-root by default**: Use `fastgpt-agent-sandbox` (runs as `uid=10001`). Switch to `fastgpt-agent-sandbox-root` only if sandboxes need `apt-get install` or **APT Mirror URL** support (`root`'s home maps to `/home/sandbox`).
 - **Seamless image upgrades**: Updating **Default Container Image** in Admin automatically recreates existing sandboxes in place with the new image on their next turn while keeping `/home/sandbox` persistent volume mounts intact. Workspace files and user-level data inside `/home/sandbox` are preserved, whereas system-level dependencies installed outside `/home/sandbox` (for example via `apt` or global system packages in the `root` image) are reset on container recreation and should be provided by the new image, App Startup Script, or Skill `entrypoint.sh`.

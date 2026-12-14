@@ -1,6 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { UpdateOutLinkWriteInput } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { getOutLinkBrandUpdate } from '@fastgpt/service/support/outLink/branding/service';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { authOutLinkCrud } from '@fastgpt/service/support/permission/publish/authLink';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -71,19 +73,27 @@ export async function handler(
     isShowBrand,
     getTeamCanHideShareBrand
   });
-  const doc = await MongoOutLink.findByIdAndUpdate(_id, {
+  const updateData: UpdateOutLinkWriteInput = {
     ...brandUpdate,
     ...(name !== undefined ? { name } : {}),
-    showCite,
-    canDownloadSource,
+    ...(showCite !== undefined ? { showCite } : {}),
+    ...(canDownloadSource !== undefined ? { canDownloadSource } : {}),
     ...(isShareLink && allowAnonymous !== undefined ? { allowAnonymous } : {}),
-    showRunningStatus,
-    showSkillReferences,
-    showFullText,
-    limit,
+    ...(showRunningStatus !== undefined ? { showRunningStatus } : {}),
+    ...(showSkillReferences !== undefined ? { showSkillReferences } : {}),
+    ...(showFullText !== undefined ? { showFullText } : {}),
+    ...(limit !== undefined ? { limit } : {}),
     // 微信连接由扫码和轮询维护。旧客户端可能回传整个 app，编辑时不能覆盖连接状态。
     ...(outLink.type !== PublishChannelEnum.wechat && app !== undefined ? { app } : {})
-  });
+  };
+  const updated =
+    Object.keys(updateData).length > 0
+      ? await injectRepo(OutLinkRepoToken).updateById({
+          id: _id,
+          teamId,
+          data: updateData
+        })
+      : { shareId: outLink.shareId };
 
   (async () => {
     addAuditLog({
@@ -98,6 +108,6 @@ export async function handler(
       }
     });
   })();
-  return OutLinkUpdateResponseSchema.parse(doc?.shareId);
+  return OutLinkUpdateResponseSchema.parse(updated?.shareId);
 }
 export default NextAPI(handler);

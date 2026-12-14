@@ -3,12 +3,12 @@ import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   buildUsageItemIncrementInput,
   createEvaluationUsage,
   pushChatItemUsage
 } from '@fastgpt/service/support/wallet/usage/controller';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -189,7 +189,9 @@ describe('createEvaluationUsage', () => {
       modelId
     });
 
-    const bill = await MongoUsage.findById(usageId).lean();
+    const bill = await connectionMongo.connection.db
+      ?.collection('usages')
+      .findOne({ _id: new Types.ObjectId(usageId) });
     expect(bill).toMatchObject({
       appName: 'Eval App',
       source: UsageSourceEnum.evaluation,
@@ -225,7 +227,7 @@ describe('createEvaluationUsage', () => {
     ]);
   });
 
-  it('rolls back parent MongoUsage bill when UsageItemRepository.createMany fails', async () => {
+  it('rolls back parent usage bill when UsageItemRepository.createMany fails', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const modelId = createEntityId();
@@ -243,6 +245,10 @@ describe('createEvaluationUsage', () => {
       })
     ).rejects.toThrow('Injected evaluation item write failure');
 
-    expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ teamId: new Types.ObjectId(teamId) })
+    ).toBe(0);
   });
 });

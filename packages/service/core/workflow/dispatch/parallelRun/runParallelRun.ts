@@ -23,6 +23,7 @@ import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
 import { getWorkflowContext, isWorkflowStopping, runWithContext } from '../context';
+import { createWorkflowCheckpointContext } from '../../checkpoint/context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.nestedInputArray]: Array<any>;
@@ -112,10 +113,12 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
               childrenNodeIdList
             }
           });
+          const taskCheckpointContext = createWorkflowCheckpointContext();
           const taskContext = getWorkflowContext().getChildContext({
             workflowStreamResponse: taskStateSnapshot.workflowStreamResponse,
             memoryContext: taskMemoryContext,
             variableContext: taskStateSnapshot.variableContext,
+            checkpointContext: taskCheckpointContext,
             nodeResponseSink: getWorkflowContext().nodeResponseSink.getChildContext({
               workflowRuntimeSummary: createWorkflowRuntimeSummary(),
               defaultParentId: taskResponseId
@@ -124,6 +127,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           const response = await runWithContext(taskContext, () =>
             runWorkflow({
               ...props,
+              checkpointContext: taskCheckpointContext,
               nodeResponseParentId: taskResponseId,
               runtimeNodes: taskRuntimeNodes,
               runtimeEdges: taskRuntimeEdges
@@ -143,8 +147,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             llmInputTokens: response.workflowRuntimeSummary.llmInputTokens,
             llmOutputTokens: response.workflowRuntimeSummary.llmOutputTokens,
             totalPoints: attemptPoints,
-            citeCollectionIds: response.workflowRuntimeSummary.citeCollectionIds,
-            hasAgentSandbox: response.workflowRuntimeSummary.hasAgentSandbox
+            citeCollectionIds: response.workflowRuntimeSummary.citeCollectionIds
           });
 
           const result = parseTaskResponse({ index, response });
@@ -174,8 +177,10 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             return taskResult;
           }
 
-          // Non-retryable: interactive response will never succeed on retry
-          if (response.workflowInteractiveResponse) return taskResult;
+          // Non-retryable: interactive / payment pause response will never succeed on retry
+          if (response.workflowSuspendResult || response.workflowInteractiveResponse) {
+            return taskResult;
+          }
 
           lastResult = taskResult;
         } catch (err) {

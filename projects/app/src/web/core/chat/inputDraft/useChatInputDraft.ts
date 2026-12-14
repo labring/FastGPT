@@ -8,7 +8,10 @@ import type {
   ChatBoxInputType,
   UserInputFileItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
-import { getFileUploadId } from '@/components/core/chat/ChatContainer/ChatBox/utils/uploadTask';
+import {
+  ensureFileUploadId,
+  getFileUploadId
+} from '@/components/core/chat/ChatContainer/ChatBox/utils/uploadTask';
 import {
   CHAT_INPUT_DRAFT_CLEAR_EVENT,
   getChatInputDraftContentKey,
@@ -211,11 +214,12 @@ export const useChatInputDraft = ({
     const current = stateRef.current;
     if (!current) return;
     cancelSave();
+    const runtimeFiles = files.map(ensureFileUploadId);
     const next: InputDraftState = {
       ...current,
       text,
-      runtimeFiles: files,
-      files: serializeChatInputFiles(files),
+      runtimeFiles,
+      files: serializeChatInputFiles(runtimeFiles),
       revision: getNanoid(),
       updatedAt: Date.now(),
       epoch: getChatInputDraftEpoch(current.identity),

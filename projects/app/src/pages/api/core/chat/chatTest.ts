@@ -18,17 +18,18 @@ import {
 import { NextAPI } from '@/service/middleware/entry';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import {
-  getLastInteractiveValue,
   getMaxHistoryLimitFromNodes,
   getWorkflowEntryNodeIds,
-  storeEdges2RuntimeEdges,
-  rewriteNodeOutputByHistories
+  storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import { reconcilePendingInteractiveCards } from '@fastgpt/service/core/chat/interactiveCard';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -55,7 +56,6 @@ import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
@@ -72,7 +72,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     appName,
     appId,
     chatConfig,
-    chatId
+    chatId,
+    interruptId,
+    interruptAction
   } = chatTestProps;
   const roundState = {
     preparedRound: undefined as PreChatRoundResult | undefined,
@@ -162,16 +164,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         limit,
         field: `obj value memories`
       }),
-      MongoChat.findOne(
-        {
-          ...buildChatSourceQuery({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: String(app._id)
-          }),
-          chatId
-        },
-        'source variableList variables'
-      )
+      injectRepo(ChatRepoToken).findVariablesBySourceChatId({
+        ...chatSource,
+        chatId
+      })
       // auth balance
     ]);
 
@@ -184,16 +180,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
 
     const newHistories = concatHistories(histories, chatMessages);
-    const interactive = getLastInteractiveValue(newHistories);
 
     // Get runtimeNodes
-    let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes, interactive));
+    let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
     const entryVariables = variables;
     if (isPlugin) {
       runtimeNodes = updateWorkflowToolInputByVariables(runtimeNodes, variables);
       variables = {};
     }
-    runtimeNodes = rewriteNodeOutputByHistories(runtimeNodes, interactive);
 
     const {
       query: workflowQuery,
@@ -209,6 +203,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       value: workflowQuery
     };
 
+    const appSandboxEnabled = isAppSandboxEnabledInNodes(nodes);
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -221,8 +216,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       requestId:
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
-      interactive,
+      interruptId,
+      interruptAction,
       fixedTitle: pluginFixedTitle,
+      appSandboxEnabled,
       locale: getLocale(req)
     });
 
@@ -260,6 +257,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       showNodeStatus: true
     });
 
+    const checkpointContext = createWorkflowCheckpointContext(
+      preparedRound.activeCheckpoint
+        ? {
+            checkpoint: preparedRound.activeCheckpoint,
+            answeringInterrupt: preparedRound.answeringInterrupt
+          }
+        : undefined
+    );
+    // 持锁拿到权威断点后直接零查询对账：将已过期（7d TTL）或历史已答的 pending 卡片投影为 expired/submitted。
+    const reconciledHistories = await reconcilePendingInteractiveCards({
+      histories: newHistories,
+      hasMoreNext: false,
+      activeCheckpoint: preparedRound.activeCheckpoint ?? null
+    });
+
     /* start process */
     const {
       assistantResponses,
@@ -267,7 +279,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       newVariables,
       durationSeconds,
       customFeedbacks,
-      workflowRuntimeSummary
+      workflowRuntimeSummary,
+      workflowSuspendResult,
+      usageId: workflowUsageId,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res,
@@ -275,6 +290,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       requestOrigin: req.headers.origin,
       mode: 'test',
       usageSource: UsageSourceEnum.fastgpt,
+      usageId: preparedRound.activeCheckpoint?.usageId,
 
       uid: tmbId,
 
@@ -293,14 +309,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       chatId: runningChatId,
       responseChatItemId,
       runtimeNodes,
-      runtimeEdges: storeEdges2RuntimeEdges(edges, interactive),
+      runtimeEdges: storeEdges2RuntimeEdges(edges),
       variables,
       query: removeEmptyUserInput(workflowQuery),
       maxFileAmount,
       maxBytesPerFile,
-      lastInteractive: interactive,
+      checkpointContext,
       chatConfig,
-      histories: newHistories,
+      histories: reconciledHistories,
       stream: true,
       workflowStreamResponse: streamResponseContext.responseWrite,
       responseDetail: true,
@@ -333,15 +349,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       durationSeconds,
       systemMetadata: {
         originIp,
-        // 本轮根节点配置与会话累计启用事实分开保存，子流程成功状态由 summary 承担。
-        [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: isAppSandboxEnabledInNodes(nodes)
+        [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: appSandboxEnabled
       },
-      workflowRuntimeSummary
+      workflowRuntimeSummary,
+      workflowSuspendResult,
+      usageId: workflowUsageId,
+      stopped
     };
 
-    if (interactive) {
+    if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
       await updateInteractiveChat({
-        interactive,
+        activeCheckpoint: preparedRound.activeCheckpoint,
+        answeringInterrupt: preparedRound.answeringInterrupt,
         shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound,
         ...params
       });

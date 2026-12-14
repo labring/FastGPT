@@ -1,5 +1,6 @@
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';
+import { ar } from 'date-fns/locale/ar';
 import { enUS } from 'date-fns/locale/en-US';
 import { ko } from 'date-fns/locale/ko';
 import { tr } from 'date-fns/locale/tr';
@@ -12,6 +13,7 @@ export const getDatePickerLocale = (language?: string) => {
     [LangEnum.en]: enUS,
     [LangEnum.ko_KR]: ko,
     [LangEnum.tr_TR]: tr,
+    [LangEnum.ar]: ar,
     [LangEnum.zh_CN]: zhCN,
     [LangEnum.zh_Hant]: zhTW
   };

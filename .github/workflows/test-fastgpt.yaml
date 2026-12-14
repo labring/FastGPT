@@ -8,7 +8,6 @@ on:
       - '**/*.cts'
       - '!deploy/**'
       - '!document/**'
-      - '!projects/marketplace/**'
       - 'packages/dal/**'
       - 'packages/global/**'
       - 'packages/service/**'
@@ -31,6 +30,7 @@ on:
       - 'vitest.eslint.config.mts'
       - 'vitest.scripts.config.mts'
       - 'eslint.config.mjs'
+      - 'lint-staged.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
   workflow_dispatch:

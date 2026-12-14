@@ -237,7 +237,7 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.source.yml bash install.sh
 FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 ```
 
-如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，并在 **管理员 → 子服务 → Agent 沙盒** 中更新「默认容器镜像」（V4.17.x 及更早版本对应 Compose 中的 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`），确保 OpenSandbox 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。
+如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，并在 **管理员 → 子服务 → Agent 沙盒** 中更新「默认容器镜像」（V4.17.x 及更早版本对应 Compose 中的 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`），确保 OpenSandbox 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/self-host/config/sandbox/opensandbox)。
 
 ### 2. 配置访问地址与关键参数
 
@@ -279,13 +279,13 @@ docker compose up -d
 
 可通过第三步开放的端口/域名访问 FastGPT。登录用户名为 `root`：
 
-- **v4.17.3 及更高版本**：初始密码固定为 `123456`，首次登录后系统会弹出激活窗口强制要求修改密码（`v4.17.3+` 部署模板中残留的 `DEFAULT_ROOT_PSW` 环境变量会被忽略）。忘记密码时可通过内置 CLI 脚本重置，详见[修改与重置 root 密码](/zh-CN/self-host/config/root-password)。
+- **v4.17.3 及更高版本**：初始密码固定为 `123456`，首次登录后系统会弹出激活窗口强制要求修改密码（`v4.17.3+` 部署模板中残留的 `DEFAULT_ROOT_PSW` 环境变量会被忽略）。忘记密码时可通过内置 CLI 脚本重置，详见[修改与重置 root 密码](/self-host/config/root-password)。
 - **旧版本（v4.17.2 及更早）**：密码为 `docker-compose.yml` 环境变量里设置的 `DEFAULT_ROOT_PSW`。如果使用交互式脚本部署，脚本会随机生成并在完成后输出登录密码。每次重启容器都会按该变量自动更新密码。
 
 ### 6. 配置模型
 
 - 首次登录 FastGPT 后，若尚未配置模型，系统会提示“未配置相关模型”或“未配置索引模型”，并引导前往模型配置页面。系统必须至少配置语言模型和索引模型才能正常使用。
-- 如果系统未正常跳转，可以在**管理员 → 系统资源 → 系统模型**页面进行模型配置。[点击查看相关教程](/zh-CN/self-host/config/model/intro)
+- 如果系统未正常跳转，可以在**管理员 → 系统资源 → 系统模型**页面进行模型配置。[点击查看相关教程](/self-host/config/model/intro)
 - 目前已知可能问题：首次进入系统后，整个浏览器 tab 无法响应。此时需要删除该 tab，重新打开一次即可。
 
 ### 7. 按需安装系统插件
@@ -312,5 +312,5 @@ docker compose up -d
 
 ## 部署后运维与故障排查
 
-- **日常运维**：修改容器环境变量参见 [环境变量说明（V4.18.0+）](/zh-CN/self-host/config/env4180)（V4.17.x 及更早版本见 [旧版环境变量说明](/zh-CN/self-host/config/env)）；修改或重置管理员密码参见 [修改与重置 root 密码](/zh-CN/self-host/config/root-password)；跨版本升级前请先阅读 [升级说明](/zh-CN/self-host/upgrading/upgrade-instruction)；将自带 MongoDB 5.x 迁移到 8.x 参见 [MongoDB 5.x 迁移到 8.x（导出/恢复）](/zh-CN/self-host/upgrading/mongodb-8)。
-- **故障排查**：遇到组件镜像版本匹配、S3 连接异常、MongoDB 副本集初始化、`relation "modeldata" does not exist`、`Illegal instruction` 或端口冲突等问题时，请查阅 [通用问题排查](/zh-CN/self-host/troubleshooting/faq)。
+- **日常运维**：修改容器环境变量参见 [环境变量说明（V4.18.0+）](/self-host/config/env4180)（V4.17.x 及更早版本见 [旧版环境变量说明](/self-host/config/env)）；修改或重置管理员密码参见 [修改与重置 root 密码](/self-host/config/root-password)；跨版本升级前请先阅读 [升级说明](/self-host/upgrading/upgrade-instruction)；将自带 MongoDB 5.x 迁移到 8.x 参见 [MongoDB 5.x 迁移到 8.x（导出/恢复）](/self-host/upgrading/mongodb-8)。
+- **故障排查**：遇到组件镜像版本匹配、S3 连接异常、MongoDB 副本集初始化、`relation "modeldata" does not exist`、`Illegal instruction` 或端口冲突等问题时，请查阅 [通用问题排查](/self-host/troubleshooting/faq)。

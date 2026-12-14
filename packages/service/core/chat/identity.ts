@@ -1,10 +1,10 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import type { ChatAuthProxy } from '@fastgpt/global/support/permission/chat';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { notLeaveStatus } from '@fastgpt/global/support/user/team/constant';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoUser } from '../../support/user/schema';
-import { MongoTeamMember } from '../../support/user/team/teamMemberSchema';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 
 /**
  * 解析所有 Chat 请求的有效成员；普通身份保留凭证成员，代理身份返回同团队在职成员及用户 ID。
@@ -46,31 +46,26 @@ export const resolveChatProxyMember = async ({
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
+  const teamMemberRepo = injectRepo(TeamMemberRepoToken);
   const member = await (async () => {
     // 固定选择一种代理身份，避免低优先级的用户名影响已指定的 ID。
     if (authProxy.tmbId) {
-      return MongoTeamMember.findOne({
-        _id: authProxy.tmbId,
-        teamId,
-        status: notLeaveStatus
-      })
-        .select('_id userId teamId')
-        .lean();
+      return teamMemberRepo.findActiveIdentityByIdAndTeam({
+        id: String(authProxy.tmbId),
+        teamId: String(teamId)
+      });
     }
 
     const username = 'username' in authProxy ? authProxy.username.trim() : undefined;
     if (!username) return null;
 
-    const user = await MongoUser.findOne({ username }).select('_id').lean();
-    if (!user) return null;
+    const userId = await injectRepo(UserRepoToken).findIdByUsername({ username });
+    if (!userId) return null;
 
-    return MongoTeamMember.findOne({
-      teamId,
-      userId: user._id,
-      status: notLeaveStatus
-    })
-      .select('_id userId teamId')
-      .lean();
+    return teamMemberRepo.findActiveIdentityByTeamAndUser({
+      teamId: String(teamId),
+      userId
+    });
   })();
   if (!member) {
     return Promise.reject(ChatErrEnum.unAuthChat);

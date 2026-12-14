@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowBuilderPreviewInteractive } from '@fastgpt/global/core/workflow/builder/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type AgentAskComposer from '@/components/core/chat/ChatContainer/ChatBox/Input/AgentAskComposer';
 import type { AgentAskAnswerDetail } from '@/components/core/chat/ChatContainer/ChatBox/Input/AgentAskComposer';
 import { WorkflowBuilderPreviewComposer } from '@/components/core/chat/components/AIResponseBox/WorkflowBuilder/WorkflowBuilderPreviewComposer';
@@ -30,9 +30,11 @@ vi.mock('@/components/core/chat/ChatContainer/context/chatInstanceActionsContext
   useChatInstanceActions: () => ({ continueInteractive: mocks.continueInteractive })
 }));
 
-const interactive: WorkflowBuilderPreviewInteractive = {
+const interactive: Extract<ClientInteractiveCard, { type: 'workflowBuilderPreview' }> = {
   type: 'workflowBuilderPreview',
-
+  interruptId: 'int-preview-1',
+  continuationMode: 'query',
+  status: 'pending',
   params: {
     toolCallId: 'preview-1',
     arguments: JSON.stringify({
@@ -104,8 +106,22 @@ describe('WorkflowBuilderPreviewComposer', () => {
         action,
 
         ...(reviseText ? { reviseText } : {})
-      }
+      },
+      interruptId: 'int-preview-1'
     });
     expect(interactive.params).not.toHaveProperty('actions');
+  });
+
+  it('does not render composer for non-pending preview statuses', async () => {
+    for (const status of ['expired', 'cancelled', 'submitted'] as const) {
+      await act(async () =>
+        root.render(
+          React.createElement(WorkflowBuilderPreviewComposer, {
+            interactive: { ...interactive, status }
+          })
+        )
+      );
+      expect(mocks.composer).not.toHaveBeenCalled();
+    }
   });
 });

@@ -15,9 +15,15 @@ async function handler(req: ApiRequestProps<UpdateChannelStatusBody>): Promise<v
     bodySchema: UpdateChannelStatusBodySchema
   }).body;
 
-  const { tmbId } = await authModelScope({ req, channelType });
+  const { userId, teamId, tmbId } = await authModelScope({ req, channelType });
 
-  await updateChannelStatus({ id, status, channelType, tmbId });
+  await updateChannelStatus({
+    id,
+    status,
+    channelType,
+    tmbId,
+    audit: { userId, teamId, tmbId }
+  });
 }
 
 export default NextAPI(handler);

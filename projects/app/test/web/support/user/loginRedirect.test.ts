@@ -484,4 +484,30 @@ describe('login redirect helpers', () => {
       '/login?lastRoute=%2Fapp%2Fdetail%3FappId%3Dapp-1&lastTmbId=tmb-a'
     );
   });
+
+  it('preserves OAuth authorization and device consent routes without workflow draft hijacking', async () => {
+    saveDraftToStorage();
+    const saveDraft = vi.fn();
+
+    const authorizeRoute =
+      '/oauth/authorize?client_id=fastgpt-cli&redirect_uri=http://127.0.0.1:54321/callback&response_type=code&state=abc12345&code_challenge=xyz&code_challenge_method=S256';
+    await expect(
+      resolveLoginRoute({
+        fallbackRoute: authorizeRoute,
+        lastTmbId: 'other-tmb',
+        saveDraft
+      })
+    ).resolves.toBe(authorizeRoute);
+
+    const deviceRoute = '/oauth/device?user_code=K7M2-P9QX';
+    await expect(
+      resolveLoginRoute({
+        fallbackRoute: deviceRoute,
+        lastTmbId: 'other-tmb',
+        saveDraft
+      })
+    ).resolves.toBe(deviceRoute);
+
+    expect(saveDraft).not.toHaveBeenCalled();
+  });
 });

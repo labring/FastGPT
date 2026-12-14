@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import type { MemberGroupDTO } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import {
   TeamApikeyCreateRoleVal,
   TeamAppCreateRoleVal,
@@ -5,11 +8,10 @@ import {
   TeamSkillCreateRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
-import { serviceEnv } from '../../../env';
 import type { ClientSession } from '../../../common/mongo';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { updateTeamCollaborator } from '../resourcePermissionService';
-import { MongoMemberGroupModel } from './memberGroupSchema';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { serviceEnv } from '../../../env';
+import { resourcePermissionService } from '../resourcePermissionService';
 
 const defaultTeamBasicRole =
   TeamAppCreateRoleVal |
@@ -29,23 +31,24 @@ export async function createTeamDefaultGroup({
   teamId: string;
   avatar?: string;
   session?: ClientSession;
-}) {
-  const create = async (activeSession: ClientSession) => {
-    const [group] = await MongoMemberGroupModel.create(
-      [
-        {
-          teamId,
-          name: DefaultGroupName,
-          avatar
-        }
-      ],
-      { session: activeSession, ordered: true }
-    );
+}): Promise<MemberGroupDTO> {
+  // 兼容未迁入 DAL 的存量 Mongoose 调用方传入运行时 ObjectId；待上游团队模型迁入 DAL 后可移除。
+  const normalizedTeamId = teamId !== null && typeof teamId === 'object' ? String(teamId) : teamId;
+
+  const create = async (activeSession: ClientSession): Promise<MemberGroupDTO> => {
+    const group = await injectRepo(MemberGroupRepoToken).create({
+      data: {
+        teamId: normalizedTeamId,
+        name: DefaultGroupName,
+        ...(avatar !== undefined ? { avatar } : {})
+      },
+      tx: bridgeClientSessionToDbSession(activeSession, 'main')
+    });
 
     if (serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED) {
-      await updateTeamCollaborator({
-        teamId,
-        collaborator: { groupId: String(group._id) },
+      await resourcePermissionService.updateTeamCollaborator({
+        teamId: normalizedTeamId,
+        collaborator: { groupId: group._id },
         permission: defaultTeamBasicRole,
         session: activeSession
       });

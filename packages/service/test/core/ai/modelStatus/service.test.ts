@@ -41,6 +41,11 @@ import * as modelStatusService from '../../../../core/ai/modelStatus/service';
 import * as modelTestModule from '../../../../core/ai/model/test';
 import { MODEL_TEST_TIMEOUT_MS } from '../../../../core/ai/model/test';
 import { decryptDomainSecrets } from '../../../../common/system/systemInstanceConfig/secrets';
+import * as auditUtil from '../../../../support/user/audit/util';
+import {
+  AdminAuditEventEnum,
+  SYSTEM_ADMIN_AUDIT_TEAM_ID
+} from '@fastgpt/global/support/user/audit/constants';
 
 beforeEach(() => {
   global.systemInstanceConfig = createDefaultInstanceConfig();
@@ -827,5 +832,151 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
         .collection('model_status_probe_records')
         .countDocuments({ status: 'green' })
     ).toBe(2);
+  });
+
+  it('keeps unknown cross-version probe statuses neutral in timeline/stability and avoids false recovery webhooks', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5,
+      webhookUrl: 'https://example.com/status-hook'
+    };
+
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'blue',
+      latencyMs: 120,
+      attempts: 1,
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const snapshot = await getModelStatus();
+    const llmStatus = snapshot.models.find((item) => item.modelId === llmModelId);
+    expect(llmStatus).toMatchObject({
+      status: 'unknown',
+      stabilityPercent: 0,
+      totalChecks: 1
+    });
+    expect(llmStatus?.latest?.status).toBe('unknown');
+    expect(llmStatus?.points).toHaveLength(1);
+    expect(llmStatus?.points[0]).toMatchObject({
+      status: 'unknown',
+      totalChecks: 1,
+      failedChecks: 0
+    });
+    expect(llmStatus?.points[0]?.latencyMs).toBeUndefined();
+
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '' });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const probeRes = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(probeRes.skipped).toBe(false);
+    expect(probeRes.records.every((r) => r.status === 'green')).toBe(true);
+    // 上一条状态为未知跨版本状态（非 red），本次 green 探活不应误发 model_status_recovered 告警
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 混合样例（1 条 unknown + 1 条 green）：保守 fail-closed 稳定率将未知探测计入分母 -> 50%，失败次数保持 0
+    const mixedSnapshot = await getModelStatus();
+    const mixedLlmStatus = mixedSnapshot.models.find((item) => item.modelId === llmModelId);
+    expect(mixedLlmStatus).toMatchObject({
+      status: 'green',
+      stabilityPercent: 50,
+      totalChecks: 2
+    });
+    expect(mixedLlmStatus?.points.reduce((sum, p) => sum + p.failedChecks, 0)).toBe(0);
+  });
+
+  it('audits webhookToken actions accurately without false positives on identical resubmission or missing empty-string clears', async () => {
+    await getSystemInstanceConfigCollection().deleteMany({ domain: 'modelStatusProbe' });
+    const audit = {
+      userId: '68ad85a7463006c963799001',
+      teamId: '68ad85a7463006c963799002',
+      tmbId: '68ad85a7463006c963799003'
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+    try {
+      // 保存与默认配置完全一致的值 -> 跳过无变化审计
+      await updateModelStatusProbeConfig(
+        { enabled: false, intervalMinutes: 5, clearWebhookToken: false },
+        { audit }
+      );
+      expect(addAuditSpy).not.toHaveBeenCalled();
+
+      // 首次配置 token
+      await updateModelStatusProbeConfig(
+        {
+          enabled: true,
+          intervalMinutes: 10,
+          clearWebhookToken: false,
+          webhookUrl: 'https://hooks.example.com/probe',
+          webhookToken: 'secret-token-v1'
+        },
+        { audit }
+      );
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenLastCalledWith({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
+        params: {
+          enabled: true,
+          intervalMinutes: 10,
+          webhookUrlAction: 'updated',
+          webhookTokenAction: 'updated'
+        }
+      });
+      expect(JSON.stringify(addAuditSpy.mock.calls)).not.toContain('secret-token-v1');
+
+      // 原值重复提交 -> 不产生误报审计
+      addAuditSpy.mockClear();
+      await updateModelStatusProbeConfig(
+        {
+          enabled: true,
+          intervalMinutes: 10,
+          clearWebhookToken: false,
+          webhookUrl: 'https://hooks.example.com/probe',
+          webhookToken: 'secret-token-v1'
+        },
+        { audit }
+      );
+      expect(addAuditSpy).not.toHaveBeenCalled();
+
+      // 传入空串清空已存 token -> 必须记录 cleared
+      await updateModelStatusProbeConfig(
+        {
+          enabled: true,
+          intervalMinutes: 10,
+          clearWebhookToken: false,
+          webhookToken: ''
+        },
+        { audit }
+      );
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenLastCalledWith({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
+        params: {
+          enabled: true,
+          intervalMinutes: 10,
+          webhookTokenAction: 'cleared'
+        }
+      });
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
   });
 });

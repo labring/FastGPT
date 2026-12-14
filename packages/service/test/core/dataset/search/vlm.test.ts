@@ -1,5 +1,6 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { getModelTestMap, setModelTestMap } from '@test/modelCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,14 +9,28 @@ import {
   findFirstDatasetSearchVlmModel as resolveModels
 } from '../../../../core/dataset/search/vlm';
 
-const findMock = vi.hoisted(() => vi.fn());
+const { listVlmModelRefsByIdsMock, datasetRepoOverrides } = vi.hoisted(() => {
+  const listVlmModelRefsByIdsMock = vi.fn();
+  const datasetRepoOverrides: Partial<DatasetRepository> = {
+    listVlmModelRefsByIds: listVlmModelRefsByIdsMock
+  };
+  return { listVlmModelRefsByIdsMock, datasetRepoOverrides };
+});
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()),
   getTeamModelHandle: async () => getCachedSystemModelHandle()!
 }));
-vi.mock('@fastgpt/service/core/dataset/schema', () => ({
-  MongoDataset: { find: findMock }
-}));
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: datasetRepoOverrides
+  });
+});
 
 const findFirstDatasetSearchVlmModel = (input: Parameters<typeof resolveModels>[0]) =>
   resolveModels(input, getCachedSystemModelHandle()!);
@@ -55,7 +70,7 @@ describe('dataset search VLM selection', () => {
         ])
       )
     );
-    findMock.mockReset();
+    listVlmModelRefsByIdsMock.mockReset();
   });
 
   afterEach(() => {
@@ -97,30 +112,26 @@ describe('dataset search VLM selection', () => {
   });
 
   it('queries only allowed team datasets and restores caller order independently of Mongo order', async () => {
-    findMock.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        { _id: 'second', vlmModelId: 'second-id' },
-        { _id: 'first', vlmModelId: 'active-id' },
-        { _id: 'deleted', vlmModel: 'deleted' }
-      ])
-    });
+    listVlmModelRefsByIdsMock.mockResolvedValue([
+      { _id: 'second', vlmModelId: 'second-id' },
+      { _id: 'first', vlmModelId: 'active-id' },
+      { _id: 'deleted', vlmModel: 'deleted' }
+    ]);
     const datasetIds = ['missing', 'deleted', 'first', 'second'];
     expect(await getDatasetSearchVlmModel({ teamId: 'team', datasetIds })).toEqual(activeModel);
-    expect(findMock).toHaveBeenCalledExactlyOnceWith(
-      { teamId: 'team', _id: { $in: datasetIds } },
-      'vlmModelId vlmModel'
-    );
+    expect(listVlmModelRefsByIdsMock).toHaveBeenCalledExactlyOnceWith({
+      teamId: 'team',
+      datasetIds
+    });
   });
 
   it('returns no VLM without querying an empty selection', async () => {
     expect(await getDatasetSearchVlmModel({ teamId: 'team', datasetIds: [] })).toBeUndefined();
-    expect(findMock).not.toHaveBeenCalled();
+    expect(listVlmModelRefsByIdsMock).not.toHaveBeenCalled();
   });
 
   it('does not turn an infrastructure failure into a model configuration fallback', async () => {
-    findMock.mockReturnValue({
-      lean: vi.fn().mockRejectedValue(new Error('database unavailable'))
-    });
+    listVlmModelRefsByIdsMock.mockRejectedValue(new Error('database unavailable'));
     await expect(
       getDatasetSearchVlmModel({ teamId: 'team', datasetIds: ['first'] })
     ).rejects.toThrow('database unavailable');

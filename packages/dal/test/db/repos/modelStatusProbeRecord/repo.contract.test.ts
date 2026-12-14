@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -83,6 +84,18 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
       CreateModelStatusProbeRecordWriteSchema.safeParse({
         ...baseValid,
         latencyMs: Number.POSITIVE_INFINITY
+      }).success
+    ).toBe(false);
+    expect(
+      CreateModelStatusProbeRecordWriteSchema.safeParse({
+        ...baseValid,
+        status: 'blue'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateModelStatusProbeRecordWriteSchema.safeParse({
+        ...baseValid,
+        status: UNKNOWN_ENUM_VALUE
       }).success
     ).toBe(false);
   });
@@ -442,21 +455,6 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
             }
           },
           {
-            label: 'bad-status',
-            row: {
-              modelId: 'corrupt-check-model',
-              name: 'Bad Status',
-              model: 'gpt-5',
-              provider: 'OpenAI',
-              type: 'llm',
-              status: 'blue',
-              attempts: 1,
-              startedAt: tValid,
-              requestStartedAt: tValid,
-              requestEndedAt: new Date(tValid.getTime() - 2000)
-            }
-          },
-          {
             label: 'bad-latency',
             row: {
               modelId: 'corrupt-check-model',
@@ -474,6 +472,24 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           }
         ];
 
+        const futureStatusId = createEntityId();
+        await ctx.insertRawRow({
+          table: ModelStatusProbeRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(futureStatusId),
+            modelId: 'corrupt-check-model',
+            name: 'Future Status',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: 'llm',
+            status: 'blue',
+            attempts: 1,
+            startedAt: tValid,
+            requestStartedAt: tValid,
+            requestEndedAt: new Date(tValid.getTime() - 2000)
+          }
+        });
+
         for (const item of badRows) {
           await ctx.insertRawRow({
             table: ModelStatusProbeRecordCollectionName,
@@ -485,14 +501,15 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         }
 
         // findLatestStatusByModelId 仅校验 _id 与 status：
-        // 1) status 本身非法时 Fail-Fast 抛 DbRecordCorruptedError
+        // 1) 跨版本未知 status（如 'blue'）统一降级为 'unknown'，避免阻断后续探活与告警判定
         const badStatusSingleId = 'corrupt-single-bad-status';
+        const futureSingleRecordId = createEntityId();
         await ctx.insertRawRow({
           table: ModelStatusProbeRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(),
+            _id: new Types.ObjectId(futureSingleRecordId),
             modelId: badStatusSingleId,
-            name: 'Bad Status',
+            name: 'Future Status',
             model: 'gpt-5',
             provider: 'OpenAI',
             type: 'llm',
@@ -503,11 +520,34 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
             requestEndedAt: tValid
           }
         });
+        expect(await repo.findLatestStatusByModelId({ modelId: badStatusSingleId })).toEqual({
+          _id: futureSingleRecordId,
+          status: UNKNOWN_ENUM_VALUE
+        });
+
+        // 2) _id 自身非法时仍 Fail-Fast 抛 DbRecordCorruptedError
+        const badIdModel = 'corrupt-single-bad-id';
+        await ctx.insertRawRow({
+          table: ModelStatusProbeRecordCollectionName,
+          row: {
+            _id: 'not-a-valid-object-id',
+            modelId: badIdModel,
+            name: 'Bad Id',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: 'llm',
+            status: 'green',
+            attempts: 1,
+            startedAt: tValid,
+            requestStartedAt: tValid,
+            requestEndedAt: tValid
+          }
+        });
         await expect(
-          repo.findLatestStatusByModelId({ modelId: badStatusSingleId })
+          repo.findLatestStatusByModelId({ modelId: badIdModel })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 2) 非状态字段（如历史 attempts: 1.5、负延迟、缺失 name 或非 Date startedAt）不阻断状态读取
+        // 3) 非状态字段（如历史 attempts: 1.5、负延迟、缺失 name 或非 Date startedAt）不阻断状态读取
         const legacyNonStatusDocId = createEntityId();
         await ctx.insertRawRow({
           table: ModelStatusProbeRecordCollectionName,
@@ -530,12 +570,17 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           status: ModelStatusProbeStatusEnum.red
         });
 
-        // 列表查询走 Warn & Skip，仅返回有效行
+        // 列表查询走 Warn & Skip，坏结构行跳过，未知状态行以 status='unknown' 保留
         const rows = await repo.findByModelIdsSince({
           modelIds: ['corrupt-check-model'],
           since: new Date(tValid.getTime() - 60_000)
         });
-        expect(rows).toEqual([valid]);
+        expect(rows).toHaveLength(2);
+        expect(rows[0]).toMatchObject({
+          _id: futureStatusId,
+          status: UNKNOWN_ENUM_VALUE
+        });
+        expect(rows[1]).toEqual(valid);
       });
 
       it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {

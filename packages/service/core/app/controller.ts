@@ -16,13 +16,13 @@ import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/se
 import { storeSecretValue } from '../../common/secret/utils';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
-import { MongoOutLink } from '../../support/outLink/schema';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import { MongoAppVersion } from './version/schema';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { chatInputGuideService } from '../chat/inputGuide/service';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
-import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
@@ -350,14 +350,14 @@ export const deleteAppDataProcessor = async ({
 
   {
     // 删除应用版本
-    await MongoAppVersion.deleteMany({ appId });
+    await injectRepo(AppVersionRepoToken).deleteByAppId({ appId });
     // 删除聊天输入引导
     await chatInputGuideService.deleteByAppId({ appId });
     // 删除权限记录
-    await resourcePermissionRepo.deleteByResource({
+    await injectRepo(ResourcePermissionRepoToken).deleteByResource({
       resourceType: PerResourceTypeEnum.app,
-      teamId,
-      resourceId: appId
+      teamId: String(teamId),
+      resourceId: String(appId)
     });
     // 删除日志列配置（覆盖应用所属团队与 root 跨团队管理写入的全部记录）
     await appLogKeysService.deleteByAppId({ appId });
@@ -401,7 +401,11 @@ export const cleanupAppDirectRefs = async ({
     tx
   });
   // 删除分享链接
-  await MongoOutLink.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 删除精选应用记录
   await injectRepo(ChatFavouriteAppRepoToken).deleteByTeamAndApps({
     teamId: normalizedTeamId,

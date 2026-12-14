@@ -1,5 +1,7 @@
 // @ts-check
 
+import { unwrapExpr } from './astUtils.mjs';
+
 /**
  * 静态拦截数据库事务回调（`mongoSessionRun` / `runInTransaction` / `withTransaction`）
  * 词法作用域内的 S3 物理 I/O（上传、拷贝、预签名写、物理删除、异步删除队列派发）：
@@ -124,28 +126,6 @@ const hasRequiredTxProperty = (args, requiredKeys) => {
     }
   }
   return false;
-};
-
-/**
- * @param {any} node
- * @returns {any}
- */
-const unwrapExpr = (node) => {
-  let current = node;
-  while (current) {
-    if (
-      current.type === 'ChainExpression' ||
-      current.type === 'TSAsExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSSatisfiesExpression'
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
-  return current;
 };
 
 /**

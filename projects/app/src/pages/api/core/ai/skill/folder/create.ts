@@ -9,7 +9,7 @@ import {
   createSkillFolder,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/ai/skill/manage';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -36,7 +36,7 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
 
   // If parentId is provided, verify write permission on the parent; otherwise check team permission
   const { teamId, tmbId } = parentId
-    ? await authSkill({
+    ? await authSkillNode({
         req,
         skillId: parentId,
         per: WritePermissionVal,

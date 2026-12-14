@@ -8,6 +8,7 @@ import SecondaryNavigationContainer, {
   type SecondaryNavigationTab
 } from '@/pageComponents/common/SecondaryNavigationContainer';
 import { usePendingLeaveCount } from '@/web/support/user/team/usePendingLeaveCount';
+import { clearToken } from '@/web/support/user/auth';
 
 export enum TabEnum {
   'info' = 'info',
@@ -151,8 +152,9 @@ const AccountContainer = ({
     (tab: string) => {
       if (tab === TabEnum.loginout) {
         openConfirm({
-          onConfirm: () => {
+          onConfirm: async () => {
             setUserInfo(null);
+            await clearToken({ revoke: true })?.catch(() => {});
             router.replace('/login');
           }
         })();

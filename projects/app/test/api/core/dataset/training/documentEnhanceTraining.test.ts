@@ -4,6 +4,8 @@ import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingE
 import hasTrainingErrorHandler from '@/pages/api/core/dataset/training/hasDatasetTrainingError';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -20,12 +22,11 @@ import {
   AdminDatasetTrainingEnhanceResponseSchema
 } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemConfigRuntimeState } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
+import { findDatasetDataDocById, updateOneDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
@@ -84,7 +85,7 @@ it.skipIf(!redisUrl).each([
   global.concatUsageHandler = concatUsage;
 
   try {
-    const { root, dataset, collection, scope } = await createDatasetCollectionFixture();
+    const { root, collection, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
     if (!llm || !embedding) throw new Error('Default test models are not initialized');
     const vlmModel = {
@@ -97,23 +98,30 @@ it.skipIf(!redisUrl).each([
     if (enhancement === 'proLicense' || enhancement === 'skipImage') {
       addModelTestModel(vlmModel);
     }
-    await dataset.updateOne({
-      $set: {
-        vectorModelId: embedding.modelId,
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: {
         agentModelId: llm.modelId,
         ...((enhancement === 'proLicense' || enhancement === 'skipImage') && {
           vlmModelId: vlmModel.modelId
         })
       }
     });
-    await collection.updateOne({ $set: { autoIndexes: true } });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { autoIndexes: true } });
     postToPro.mockReset().mockImplementation(async (request) => {
       const parsed = AdminDatasetTrainingEnhanceBodySchema.parse(request);
       const nextIndexStatus =
         parsed.mode === DatasetDataIndexStageEnum.image && parsed.autoIndexes
           ? DatasetDataIndexStageEnum.auto
           : DatasetDataIndexStageEnum.index;
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         {
           _id: parsed.dataId,
           teamId: parsed.teamId,
@@ -150,7 +158,7 @@ it.skipIf(!redisUrl).each([
     expect(pushed.code).toBe(200);
     const [dataId] = pushed.data.dataIds;
     expect(dataId).toEqual(expect.any(String));
-    expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(dataId)).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.auto,
       draftIndexes: [draft],
       indexes: []
@@ -161,7 +169,7 @@ it.skipIf(!redisUrl).each([
         .filter(({ data }) => data.collectionId === scope.collectionId)
         .map(({ data }) => data)
     ).toEqual([{ collectionId: scope.collectionId }]);
-    expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
 
     if (enhancement === 'failedAuto') {
       postToPro.mockReset().mockRejectedValue(new Error('Automatic enhancement failed'));
@@ -171,7 +179,7 @@ it.skipIf(!redisUrl).each([
       license.data.expiredTime = '2001-01-01T00:00:00.000Z';
     }
     if (enhancement === 'proLicense' || enhancement === 'skipImage') {
-      await MongoDatasetData.updateOne(
+      await updateOneDatasetDataDoc(
         { _id: dataId },
         { $set: { indexStatus: DatasetDataIndexStageEnum.image } }
       );
@@ -194,8 +202,8 @@ it.skipIf(!redisUrl).each([
           }
         });
         expect(
-          await MongoDatasetCollection.exists({
-            _id: scope.collectionId,
+          await connectionMongo.connection.db!.collection('dataset_collections').findOne({
+            _id: new Types.ObjectId(scope.collectionId),
             training: { $exists: true }
           })
         ).toBeNull();
@@ -203,14 +211,17 @@ it.skipIf(!redisUrl).each([
       { timeout: 10_000 }
     );
 
-    const trained = await MongoDatasetData.findById(dataId).lean();
+    const trained = await findDatasetDataDocById(dataId);
     expect(trained).toMatchObject({
       indexes: expect.arrayContaining([
         expect.objectContaining({ ...draft, dataId: expect.stringMatching(/.+/) })
       ])
     });
     expect(trained).not.toHaveProperty('draftIndexes');
-    const bills = await MongoUsage.find({ teamId: scope.teamId }).lean();
+    const bills = await connectionMongo.connection
+      .db!.collection('usages')
+      .find({ teamId: new Types.ObjectId(scope.teamId) })
+      .toArray();
     expect(bills).toHaveLength(1);
     expect(postToPro.mock.calls.map(([request]) => request.mode)).toEqual(expectedModes);
     if (enhancement !== 'completed') {
@@ -301,7 +312,7 @@ it.skipIf(!redisUrl).each([
     setTestLicenseActive(true);
 
     try {
-      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { root, scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
       const vlm = {
@@ -312,10 +323,15 @@ it.skipIf(!redisUrl).each([
         config: { ...llm.config, vision: true }
       };
       addModelTestModel(vlm);
-      await dataset.updateOne({
-        $set: {
+      await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+        teamId: scope.teamId,
+        datasetId: scope.datasetId,
+        vectorModelId: embedding.modelId
+      });
+      await injectRepo(DatasetRepoToken).updateConfigById({
+        id: scope.datasetId,
+        data: {
           agentModelId: llm.modelId,
-          vectorModelId: embedding.modelId,
           vlmModelId: vlm.modelId
         }
       });
@@ -334,7 +350,7 @@ it.skipIf(!redisUrl).each([
       });
       expect(pushed).toMatchObject({ code: 200, data: { insertLen: 1 } });
       const [dataId] = pushed.data.dataIds;
-      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(dataId)).toMatchObject({
         indexStatus: DatasetDataIndexStageEnum.imageParse
       });
 
@@ -361,7 +377,7 @@ it.skipIf(!redisUrl).each([
 
       if (expiredLicense) {
         expect(postToPro).not.toHaveBeenCalled();
-        const completed = await MongoDatasetData.findById(dataId).lean();
+        const completed = await findDatasetDataDocById(dataId);
         expect(completed).not.toHaveProperty('indexStatus');
         expect(completed).not.toHaveProperty('indexError');
         expect(await getErrors()).toMatchObject({ code: 200, data: { total: 0 } });
@@ -374,7 +390,7 @@ it.skipIf(!redisUrl).each([
         'imageParse',
         'imageParse'
       ]);
-      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+      expect(await findDatasetDataDocById(dataId)).toMatchObject({
         q: '',
         indexStatus: DatasetDataIndexStageEnum.imageParse,
         indexError: true,
@@ -400,7 +416,7 @@ it.skipIf(!redisUrl).each([
       });
       await waitForJob();
 
-      const indexed = await MongoDatasetData.findById(dataId).lean();
+      const indexed = await findDatasetDataDocById(dataId);
       expect(indexed).toMatchObject({
         q,
         indexes: [{ type: DatasetDataIndexTypeEnum.default, text: q, dataId: expect.any(String) }]

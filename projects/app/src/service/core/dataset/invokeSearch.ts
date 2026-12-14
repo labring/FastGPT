@@ -1,9 +1,9 @@
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetSearchRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import type { DatasetSearchRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
-import { DatasetCollectionSearchRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -34,8 +34,8 @@ import { isDebugInvokeToolId } from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
-const defaultDatasetRepo = injectRepo(DatasetSearchRepoToken);
-const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken);
+const defaultDatasetRepo = injectRepo(DatasetRepoToken);
+const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 
 /**
  * 组装反向调用场景的知识库检索运行时适配：
@@ -58,8 +58,8 @@ export const createInvokeDatasetSearchRuntime = ({
   hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   modelHandle?: ModelHandle;
-  datasetRepo?: DatasetSearchRepository;
-  datasetCollectionRepo?: DatasetCollectionSearchRepository;
+  datasetRepo?: Pick<DatasetRepository, 'findActiveSearchTargetById'>;
+  datasetCollectionRepo?: Pick<DatasetCollectionRepository, 'findNonFolderIdsByDatasetIds'>;
 }): DatasetSearchRuntime => {
   const allowMemberAclFallback = hasVerifiedMember && !isAnonymousVisitor;
   const authorizedDatasetIdSet = new Set(

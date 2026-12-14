@@ -13,7 +13,7 @@ import type {
   PinAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getFakeUsers, getUser } from '@test/datas/users';
@@ -65,7 +65,7 @@ const grantAppPer = ({
   tmbId: string;
   permission: number;
 }) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.app,
     teamId,
     resourceId,

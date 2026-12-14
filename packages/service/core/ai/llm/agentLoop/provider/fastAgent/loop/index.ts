@@ -202,7 +202,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     markToolResultModerated(toolResult);
   };
 
-  const result = await runAgentLoop({
+  const result = await runAgentLoop<TChildrenResponse>({
     maxRunAgentTimes: runtime.maxRunAgentTimes ?? 100,
     lang: runtime.lang,
     completionPolicy: runtime.completionPolicy,
@@ -305,13 +305,6 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       });
     },
     onToolCall: ({ call }) => {
-      if (call.function.name === setPlanToolName || call.function.name === updatePlanToolName) {
-        emitAgentLoopEvent(runtime, {
-          type: 'plan_status',
-          status: call.function.name === setPlanToolName ? 'generating' : 'updating'
-        });
-      }
-
       if (controlToolNames.has(call.function.name)) return;
 
       emitAgentLoopEvent(runtime, { type: 'tool_call', call });
@@ -366,7 +359,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         metadata
       });
     },
-    onRunTool: async ({ call, messages }) => {
+    onRunTool: async ({ call, messages, attachedMediaUrls }) => {
       const toolResult = await (async (): Promise<
         AgentLoopToolExecutionResult<TChildrenResponse | AgentAskInteractive>
       > => {
@@ -468,7 +461,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
           const fileResult = await runtime.executeReadFileTool({
             call,
-            messages
+            messages,
+            ...(attachedMediaUrls ? { attachedMediaUrls } : {})
           });
 
           return createToolResponse(fileResult.response, {

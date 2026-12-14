@@ -191,7 +191,6 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
         await runner.runTool({ call: createCall() });
       } else {
         await runner.runInteractiveTool({
-          childrenResponse: { entryNodeIds: ['search'] },
           toolCallId: 'resume'
         } as any);
       }
@@ -525,16 +524,13 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
     ]);
 
     const interactiveResult = await runInteractiveTool({
-      childrenResponse: {
-        entryNodeIds: ['search']
-      },
       toolCallId: 'call_interactive'
     } as any);
 
     expect(runWorkflowTool).toHaveBeenLastCalledWith(
       expect.objectContaining({
         callId: 'call_interactive',
-        lastInteractive: { entryNodeIds: ['search'] }
+        isInteractiveResume: true
       })
     );
     expect(interactiveResult).toEqual({
@@ -650,18 +646,23 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
     ]);
   });
 
-  it('restores child interactive output and edge memory before resuming', async () => {
+  it('resets edges and clears isEntry on resume while syncing changed outputs back to parent', async () => {
     const runtimeNodes = [
-      { nodeId: 'search', inputs: [], outputs: [{ id: 'result', key: 'result', value: 'parent' }] }
+      {
+        nodeId: 'search',
+        isEntry: true,
+        inputs: [],
+        outputs: [{ id: 'result', key: 'result', value: 'parent' }]
+      }
     ];
     const runtimeEdges = [
-      { source: 'before', target: 'search', status: 'waiting' },
+      { source: 'before', target: 'search', status: 'active' },
       {
         source: 'tool-call',
         sourceHandle: NodeOutputKeyEnum.selectedTools,
         target: 'tool-set',
         targetHandle: NodeOutputKeyEnum.selectedTools,
-        status: 'waiting'
+        status: 'active'
       }
     ];
     let received: any;
@@ -671,21 +672,19 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
       getToolInfo: () => ({ type: 'user', rawData: { nodeId: 'search' } }),
       runWorkflowTool: vi.fn(async (params) => {
         received = params;
+        params.runtimeNodes[0].outputs[0].value = false;
         return { flowResponses: [], flowUsages: [], assistantResponses: [], toolResponses: 'ok' };
       })
     });
 
     await runInteractiveTool({
-      childrenResponse: {
-        entryNodeIds: ['search'],
-        memoryEdges: [{ source: 'before', target: 'search', status: 'active' }],
-        nodeOutputs: [{ nodeId: 'search', key: 'result', value: false }]
-      },
       toolCallId: 'resume'
     } as any);
 
+    expect(received.isInteractiveResume).toBe(true);
+    expect(received.runtimeNodes[0].isEntry).toBe(false);
     expect(received.runtimeEdges).toEqual([
-      { source: 'before', target: 'search', status: 'active' },
+      { source: 'before', target: 'search', status: 'waiting' },
       {
         source: 'tool-call',
         sourceHandle: NodeOutputKeyEnum.selectedTools,
@@ -694,8 +693,7 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
         status: 'waiting'
       }
     ]);
-    expect(received.runtimeNodes[0].outputs[0].value).toBe(false);
-    expect(runtimeEdges[0].status).toBe('waiting');
+    expect(runtimeEdges[0].status).toBe('active');
     expect(runtimeNodes[0].outputs[0].value).toBe(false);
   });
 
@@ -721,7 +719,6 @@ describe('createAgentLoopCoreWorkflowToolRunner', () => {
 
     await runInteractiveTool({
       call: createCall({ args: '{"userChatInput":"restored user prompt"}' }),
-      childrenResponse: { entryNodeIds: ['search'] },
       toolCallId: 'resume'
     } as any);
 

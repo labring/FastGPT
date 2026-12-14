@@ -36,7 +36,7 @@ import { Alert } from '@/components/docs/Alert';
 - **网页报告与可视化预览**：生成包含图表、样式与交互脚本的 HTML 页面，并在浏览器中实时预览效果。
 - **运行自定义技能与脚本**：配合已发布的技能（Skill）或预装依赖包，稳定执行专业领域的自动化任务。
 
-云服务支持套餐的用户可直接开启使用；私有化部署环境（开源社区版与商业版均支持）需先由管理员按 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox) 完成部署与后台配置。
+云服务支持套餐的用户可直接开启使用；私有化部署环境（开源社区版与商业版均支持）需先由管理员按 [OpenSandbox 配置](/self-host/config/sandbox/opensandbox) 完成部署与后台配置。
 
 ---
 
@@ -52,7 +52,7 @@ import { Alert } from '@/components/docs/Alert';
 - **自动同步上传文件**：用户在对话框中上传的附件，会在执行前自动同步到当前会话目录的 `user_files/` 文件夹中（并发或重复上传会自动去重），Agent 可直接读取并处理。
 - **查看准备状态**：调试或对话窗口中会实时提示当前环境状态（**虚拟机准备中**、**虚拟机升级中** 或 **虚拟机已就绪**）。
 - **使用虚拟机文件管理器**：点击调试窗口右上角（或对话中）的 **虚拟机** 图标，即可打开文件管理器，浏览当前会话目录下的文件结构、在线预览生成的图片（如 `revenue.png`）与 HTML 网页，或将处理好的结果文件（如 `channel_summary.csv`）下载到本地。
-  - **交互边界**：普通对话与调试弹窗以浏览、在线预览和下载产物为主（会话测试文件请直接通过对话输入框上传）；在文件树内直接上传/修改文件、`.zip` 压缩包在线解压以及交互式终端操作，请在 [Skill 编辑工作区](/zh-CN/guide/build/skill/development) 中使用。
+  - **交互边界**：普通对话与调试弹窗以浏览、在线预览和下载产物为主（会话测试文件请直接通过对话输入框上传）；在文件树内直接上传/修改文件、`.zip` 压缩包在线解压以及交互式终端操作，请在 [Skill 编辑工作区](/guide/build/skill/development) 中使用。
 
 ![虚拟机文件管理器中的销售汇总和图表文件](/imgs/optimized/current/vm-files.png.webp)
 
@@ -138,6 +138,6 @@ pip install pandas openpyxl matplotlib
 
 ## 下一步
 
-- 运行数据分析实战：查阅 [智能数据分析 Agent 案例](/zh-CN/guide/getting-started/examples/data-analysis)。
-- 技能包自定义开发：学习 [技能开发与初始化脚本](/zh-CN/guide/build/skill/initialization)。
-- 调试追踪链路：查阅 [Agent 交互调试与分析](/zh-CN/guide/build/agentv2/debug)。
+- 运行数据分析实战：查阅 [智能数据分析 Agent 案例](/guide/getting-started/examples/data-analysis)。
+- 技能包自定义开发：学习 [技能开发与初始化脚本](/guide/build/skill/initialization)。
+- 调试追踪链路：查阅 [Agent 交互调试与分析](/guide/build/agentv2/debug)。

@@ -7,39 +7,25 @@ const ensureWorkflowSandboxReadyForUse = createTestWorkflowDispatch(
 );
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { markChatSandboxEnabledMock } = vi.hoisted(() => ({
-  markChatSandboxEnabledMock: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/core/chat/sandbox/service', () => ({
-  markChatSandboxEnabled: markChatSandboxEnabledMock
-}));
-
 describe('ensureWorkflowSandboxReadyForUse', () => {
   const source = {
     sourceType: ChatSourceTypeEnum.app,
     sourceId: 'app_1',
-    userId: 'user_1',
-    chatId: 'chat_1',
-    teamId: 'team_1'
+    userId: 'user_1'
   };
   const sandboxId = getRunningSandboxId(source);
 
   beforeEach(() => {
     vi.resetAllMocks();
-    markChatSandboxEnabledMock.mockResolvedValue(undefined);
   });
 
-  it('reports readiness only after runtime preparation and root chat persistence complete', async () => {
+  it('reports lazyInit before runtime preparation and ready only after it completes', async () => {
     const workflowStreamResponse = vi.fn();
     const preparingEvent = { event: 'sandboxStatus', data: { sandboxId, phase: 'lazyInit' } };
     const runtime = { client: 'prepared' };
     const prepareRuntime = vi.fn(async () => {
       expect(workflowStreamResponse.mock.calls).toEqual([[preparingEvent]]);
       return runtime;
-    });
-    markChatSandboxEnabledMock.mockImplementationOnce(async () => {
-      expect(workflowStreamResponse.mock.calls).toEqual([[preparingEvent]]);
     });
 
     await expect(
@@ -53,12 +39,6 @@ describe('ensureWorkflowSandboxReadyForUse', () => {
     expect(prepareRuntime).toHaveBeenCalledWith({
       onUpgrade: expect.any(Function),
       onUpgradeComplete: expect.any(Function)
-    });
-    expect(markChatSandboxEnabledMock).toHaveBeenCalledWith({
-      sourceType: source.sourceType,
-      sourceId: source.sourceId,
-      chatId: source.chatId,
-      teamId: source.teamId
     });
     expect(workflowStreamResponse.mock.calls).toEqual([
       [preparingEvent],
@@ -101,7 +81,6 @@ describe('ensureWorkflowSandboxReadyForUse', () => {
       })
     ).resolves.toBe('skill-runtime');
 
-    expect(markChatSandboxEnabledMock).not.toHaveBeenCalled();
     expect(prepareRuntime).toHaveBeenCalledOnce();
     expect(workflowStreamResponse.mock.calls.map(([event]) => event.data)).toEqual([
       { sandboxId: skillSandboxId, phase: 'lazyInit' },
@@ -123,7 +102,6 @@ describe('ensureWorkflowSandboxReadyForUse', () => {
     expect(workflowStreamResponse.mock.calls.map(([event]) => event.data.phase)).toEqual([
       'lazyInit'
     ]);
-    expect(markChatSandboxEnabledMock).not.toHaveBeenCalled();
   });
 
   it('prepares the runtime without a stream callback', async () => {
@@ -136,5 +114,26 @@ describe('ensureWorkflowSandboxReadyForUse', () => {
       'runtime'
     );
     expect(prepareRuntime).toHaveBeenCalledOnce();
+  });
+
+  it('reuses runtime preparation without emitting root sandboxStatus in child apps', async () => {
+    const workflowStreamResponse = vi.fn();
+    const prepareRuntime = vi.fn(async ({ onUpgrade, onUpgradeComplete }) => {
+      onUpgrade();
+      onUpgradeComplete();
+      return 'shared-runtime';
+    });
+
+    await expect(
+      ensureWorkflowSandboxReadyForUse({
+        ...source,
+        isChildApp: true,
+        workflowStreamResponse,
+        prepareRuntime
+      })
+    ).resolves.toBe('shared-runtime');
+
+    expect(prepareRuntime).toHaveBeenCalledOnce();
+    expect(workflowStreamResponse).not.toHaveBeenCalled();
   });
 });

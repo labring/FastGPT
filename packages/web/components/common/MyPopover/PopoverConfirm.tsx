@@ -28,7 +28,8 @@ const PopoverConfirm = ({
   modifiers,
   onConfirm,
   confirmText,
-  cancelText
+  cancelText,
+  keepOpenWhileLoading = false
 }: {
   content: string;
   showCancel?: boolean;
@@ -41,6 +42,8 @@ const PopoverConfirm = ({
   onConfirm: () => Promise<any> | any;
   confirmText?: string;
   cancelText?: string;
+  /** 仅当确认回调保证各自独立结算时启用，避免共用请求丢弃旧 Promise 时确认框永久卡死。 */
+  keepOpenWhileLoading?: boolean;
 }) => {
   const { t } = useTranslation();
 
@@ -65,17 +68,23 @@ const PopoverConfirm = ({
   const { runAsync: onclickConfirm, loading } = useRequest(async () => onConfirm(), {
     onSuccess: onClose
   });
+  const lockClose = keepOpenWhileLoading && loading;
+  // 启用 keepOpenWhileLoading 时，禁用确认按钮会触发失焦；阻止失焦、Esc 与取消操作提前关闭弹窗。
+  const handleClose = () => {
+    if (!lockClose) onClose();
+  };
 
   return (
     <Popover
       isOpen={isOpen}
       initialFocusRef={firstFieldRef}
       onOpen={onOpen}
-      onClose={onClose}
+      onClose={handleClose}
       placement={placement}
       offset={offset}
       modifiers={modifiers}
-      closeOnBlur={closeOnBlur}
+      closeOnBlur={lockClose ? false : closeOnBlur}
+      closeOnEsc={!lockClose}
       trigger={'click'}
       openDelay={100}
       closeDelay={100}
@@ -129,9 +138,10 @@ const PopoverConfirm = ({
             <Button
               variant={'whiteBase'}
               size="sm"
+              isDisabled={lockClose}
               onClick={(e) => {
                 e.stopPropagation();
-                onClose();
+                handleClose();
               }}
             >
               {cancelText || t('common:Cancel')}

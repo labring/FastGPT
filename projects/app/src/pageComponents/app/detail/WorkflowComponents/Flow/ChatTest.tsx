@@ -20,6 +20,7 @@ import ChatQuoteList from '@/pageComponents/chat/ChatQuoteList';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { useSandboxEditor, useSandboxStatus } from '@/pageComponents/chat/SandboxEditor/hook';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
+import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
 import RunPreviewHeader from './RunPreviewHeader';
 import AppDetailPanelModal from '../../components/AppDetailPanelModal';
 import FullscreenButton from '@/components/common/FullscreenButton';
@@ -106,7 +107,8 @@ const ChatTest = ({ isOpen, nodes = [], edges = [], onClose, chatId, leftBoundar
   // Sandbox: Status Hook 负责网络同步，UI Hook 负责弹窗渲染
   const { SandboxEntryIcon } = useSandboxStatus({
     appId: appDetail._id,
-    chatId
+    chatId,
+    enabled: isOpen && isAppSandboxEnabledInNodes(nodes)
   });
   const { SandboxEditorModal, onOpenSandboxModal } = useSandboxEditor({
     appId: appDetail._id,

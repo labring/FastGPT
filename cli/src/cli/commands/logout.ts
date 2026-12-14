@@ -9,10 +9,16 @@ export function createLogoutCommandSpec(): CliCommandSpec {
     authModes: ['none'],
     options: [
       {
+        name: 'all',
+        flags: '--all',
+        takesValue: false,
+        description: 'Revoke all sessions across all devices instead of only this CLI session'
+      },
+      {
         name: 'local',
         flags: '--local',
         takesValue: false,
-        description: 'Only clear local credentials without calling /loginout'
+        description: 'Only clear local credentials without calling /session/logout'
       },
       {
         name: 'purge',
@@ -22,7 +28,8 @@ export function createLogoutCommandSpec(): CliCommandSpec {
       }
     ],
     examples: [
-      { description: 'Logout current profile', args: ['logout'] },
+      { description: 'Logout current CLI session', args: ['logout'] },
+      { description: 'Logout all sessions across all devices', args: ['logout', '--all'] },
       {
         description: 'Remove profile completely',
         args: ['logout', '--profile', 'staging', '--purge']
@@ -32,7 +39,8 @@ export function createLogoutCommandSpec(): CliCommandSpec {
       container.authService.logout({
         global,
         local: options.local === true,
-        purge: options.purge === true
+        purge: options.purge === true,
+        all: options.all === true
       })
   };
 }

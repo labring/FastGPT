@@ -15,10 +15,15 @@ async function handler(req: ApiRequestProps<CreateChannelBody>): Promise<CreateC
   const body = parseApiInput({ req, bodySchema: CreateChannelBodySchema }).body;
   const { channelType, ...channelData } = body;
 
-  const { tmbId } = await authModelScope({ req, channelType });
+  const { userId, teamId, tmbId } = await authModelScope({ req, channelType });
 
   return CreateChannelResponseSchema.parse(
-    await createChannel({ channelType, tmbId, channelData })
+    await createChannel({
+      channelType,
+      tmbId,
+      channelData,
+      audit: { userId, teamId, tmbId }
+    })
   );
 }
 

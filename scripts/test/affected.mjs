@@ -360,6 +360,7 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'cli/test/cli/model-commands.test.ts',
   'cli/test/cli/workflow-commands.test.ts',
   'cli/test/domain/auth-resolver.test.ts',
+  'cli/test/domain/session-client.test.ts',
   'cli/test/domain/workflow-local.test.ts',
   'cli/test/domain/workflow-sync.test.ts',
   'cli/test/infra/config-repository.test.ts',
@@ -378,9 +379,8 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'pro/admin/test/core/ai/workflowBuilder/task/storage.test.ts',
   'projects/app/test/api/core/plugin/admin/pkg/upload.test.ts',
   'projects/app/test/integration/resourceHierarchy.local.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261110_migrate_sql_fulltext/quality.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261110_migrate_sql_fulltext/service.integration.test.ts',
-  'projects/app/test/migration/tasks/4180/20261116_migrate_system_configs/defaultConfig.test.ts',
+  'packages/service/test/common/system/systemInstanceConfig/defaultConfig.test.ts',
+  'test/eslint/noRawZodEnum.test.ts',
   'test/testRunner.test.ts',
   'test/scripts/affected.test.ts'
 ]);
@@ -513,6 +513,7 @@ export const formatUnregisteredFsGuardError = ({ unregistered, redactProPaths = 
 
 const LINT_DIFF_CONFIG_PREFIXES = [
   'eslint.config.mjs',
+  'lint-staged.config.mjs',
   'vitest.eslint.config.mts',
   'scripts/eslint',
   'packages/dal/privateBoundary.mjs',
@@ -532,8 +533,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
  * @returns {boolean}
  */
 export const isLintableTsFile = (filePath) =>
-  /\.(?:ts|tsx|mts|cts)$/i.test(filePath) &&
-  !matchesAnyPrefix(filePath, ['deploy', 'document', 'projects/marketplace']);
+  /\.(?:ts|tsx|mts|cts)$/i.test(filePath) && !matchesAnyPrefix(filePath, ['deploy', 'document']);
 
 /**
  * 各 scope 独立于单测之外的静态门禁触发规则（typecheck / lint / build / smoke / schema-guard）。

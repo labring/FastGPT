@@ -5,12 +5,19 @@ import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import {
+  findDatasetDataDocById,
+  findDatasetDataDocs,
+  insertDatasetDataDoc
+} from '@test/utils/datasetDataFixture';
+import type { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getRootUser } from '@test/datas/users';
+import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,19 +32,26 @@ let nextModel: EmbeddingModelDataType;
 
 const createContext = async () => {
   const root = testRoot;
-  const dataset = await MongoDataset.create({
-    name: 'rebuild index status',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: currentModel.modelId,
-    agentModelId: getModelTestDefaults().llm!.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'rebuild index status',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: currentModel.modelId,
+      agentModelId: getModelTestDefaults().llm!.modelId
+    }
   });
-  const collection = await MongoDatasetCollection.create({
-    name: 'collection',
-    type: DatasetCollectionTypeEnum.file,
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    datasetId: dataset._id
+  const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+    items: [
+      {
+        name: 'collection',
+        nameSortKey: buildDatasetCollectionNameSortKey('collection'),
+        type: DatasetCollectionTypeEnum.file,
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id)
+      }
+    ]
   });
 
   return { root, dataset, collection };
@@ -51,12 +65,12 @@ const createData = async ({
   synonymVersion
 }: {
   root: Awaited<ReturnType<typeof getRootUser>>;
-  dataset: { _id: unknown };
-  collection: { _id: unknown };
+  dataset: { _id: Types.ObjectId | string };
+  collection: { _id: Types.ObjectId | string };
   indexStatus?: DatasetDataIndexStatusEnum;
   synonymVersion?: number;
 }) =>
-  MongoDatasetData.create({
+  insertDatasetDataDoc({
     teamId: root.teamId,
     tmbId: root.tmbId,
     datasetId: dataset._id,
@@ -115,17 +129,17 @@ describe('rebuild paths skip pending index data', () => {
     expect(res.code).toBe(200);
 
     // 文档队列只标记已索引数据与历史数据，未训练分块保留原阶段。
-    const pending = await MongoDatasetData.find({
+    const pending = await findDatasetDataDocs({
       datasetId: dataset._id,
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
-    }).lean();
+    });
     expect(pending.map(({ _id }) => String(_id)).sort()).toEqual(
       [String(indexed._id), String(legacy._id)].sort()
     );
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
 
     // 待索引数据不被选中，也没有重建标记残留。
-    expect(await MongoDatasetData.findById(indexingPending._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(indexingPending._id)).toMatchObject({
       indexStatus: DatasetDataIndexStatusEnum.indexing
     });
   });
@@ -143,12 +157,14 @@ describe('rebuild paths skip pending index data', () => {
       body: { datasetId: String(dataset._id), vectorModelId: nextModel.modelId }
     });
     expect(res.code).toBe(200);
-    expect(await MongoDatasetData.findById(data._id).lean()).toMatchObject({
+    expect(await findDatasetDataDocById(data._id)).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    expect(await MongoDatasetCollection.findById(collection._id).lean()).toMatchObject({
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
+    ).toMatchObject({
       training: { status: 'active', usageId: expect.any(String) }
     });
-    expect(await MongoDatasetTraining.countDocuments({ datasetId: dataset._id })).toBe(0);
+    expect(await countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).toBe(0);
   });
 });

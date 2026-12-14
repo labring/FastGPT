@@ -1,5 +1,6 @@
 import type { WhoamiResponseType } from '@fastgpt/global/openapi/support/user/account/whoami/api';
-import type { FastGptHttpClient, HttpRequestAuth } from '../../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient } from '../../../infra/http/fastgpt-http-client';
+import type { HttpRequestAuth } from '../../../shared/types';
 import { CliApiError } from '../../../shared/errors';
 
 export type WhoamiProbeSource = 'whoami' | 'tokenLogin' | 'openapiHealth' | 'datasetProbe';

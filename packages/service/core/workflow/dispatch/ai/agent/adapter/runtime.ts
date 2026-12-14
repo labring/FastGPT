@@ -9,7 +9,7 @@ import { createWorkflowAgentLoopToolCatalog } from './toolCatalog';
 import type { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { SandboxClient } from '../../../../../ai/sandbox/application/runtime/client';
 import type { UseUserContextResult } from './userContext';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
   createAgentLoopCoreNodeRuntime,
   getAgentLoopCoreSystemToolInfo
@@ -64,10 +64,10 @@ export const createWorkflowAgentLoopRuntime = ({
   assistantResponses?: AIChatItemValueItemType[];
   nodeResponses?: ChatHistoryItemResType[];
   appendNodeResponse?: (nodeResponse: ChatHistoryItemResType) => void;
-  onToolResult?: (result: AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>) => void;
+  onToolResult?: (result: AgentLoopCoreToolRunResult<PendingInterruptEntry[]>) => void;
   executeToolFactory?: typeof getExecuteTool;
 }): {
-  runtime: AgentLoopRuntime<WorkflowInteractiveResponseType>;
+  runtime: AgentLoopRuntime<PendingInterruptEntry[]>;
   artifacts: WorkflowAgentLoopRuntimeArtifacts;
 } => {
   // 工具目录只在 workflow adapter 层生成，agentLoop 后续只依赖通用 toolCatalog。

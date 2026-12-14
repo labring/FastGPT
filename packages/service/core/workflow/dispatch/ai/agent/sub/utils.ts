@@ -196,17 +196,7 @@ export const getExecuteTool = ({
   /**
    * 执行单次工具调用，并补齐节点响应的 id、运行时间和计费信息。
    */
-  return async ({
-    callId,
-    toolId,
-    args,
-    lastInteractive
-  }: {
-    callId: string;
-    toolId: string;
-    args: string;
-    lastInteractive?: DispatchSubAppResponse['interactive'];
-  }) => {
+  return async ({ callId, toolId, args }: { callId: string; toolId: string; args: string }) => {
     const startTime = Date.now();
 
     const {
@@ -324,7 +314,6 @@ export const getExecuteTool = ({
             runningUserInfo,
             retainDatasetCite,
             nodeResponseParentId: callId,
-            lastInteractive,
             query
           });
 
@@ -394,7 +383,6 @@ export const getExecuteTool = ({
             runningUserInfo,
             retainDatasetCite,
             nodeResponseParentId: callId,
-            lastInteractive,
             query
           });
 

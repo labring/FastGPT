@@ -7,7 +7,7 @@ version: '3.3'
 services:
   # pg DB
   pgTest:
-    image: registry.cn-hangzhou.aliyuncs.com/fastgpt/pgvector:0.8.0-pg15
+    image: ghcr.io/labring/fastgpt-pg:0.8.7-pg18
     container_name: pgTest
     restart: always
     ports:
@@ -20,29 +20,37 @@ services:
       - POSTGRES_PASSWORD=password
       - POSTGRES_DB=postgres
     volumes:
-      - ./local/pg/data:/var/lib/postgresql/data
+      - ./local/pg18/data:/var/lib/postgresql
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'username', '-d', 'postgres']
       interval: 5s
       timeout: 5s
       retries: 10
     # Vector DB
-  milvus-test-minio:
-    container_name: milvus-test-minio
-    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+  milvus-test-rustfs:
+    container_name: milvus-test-rustfs
+    image: ghcr.io/rustfs/rustfs:1.0.4
+    security_opt:
+      - no-new-privileges:true
     environment:
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: :9000
+      RUSTFS_CONSOLE_ENABLE: 'false'
+      RUSTFS_OBS_LOGGER_LEVEL: error
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
     networks:
       - testVector
     volumes:
-      - ./local/milvus-minio:/minio_data
-    command: minio server /minio_data --console-address ":9001"
+      # 命名卷继承镜像内 rustfs(uid 10001) 的目录属主；改成 bind mount 时需保证宿主机目录对 10001 可写
+      - milvus-test-rustfs:/data
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live']
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health']
       interval: 30s
-      timeout: 20s
+      timeout: 10s
       retries: 3
+      start_period: 30s
   # milvus
   milvus-test-etcd:
     container_name: milvus-test-etcd
@@ -64,7 +72,7 @@ services:
       retries: 3
   milvus-test:
     container_name: milvus-test-standalone
-    image: milvusdb/milvus:v2.5.16
+    image: ghcr.io/labring/milvus:v2.5.16
     command: ['milvus', 'run', 'standalone']
     ports:
       - 6002:19530
@@ -72,7 +80,10 @@ services:
       - seccomp:unconfined
     environment:
       ETCD_ENDPOINTS: milvus-test-etcd:2379
-      MINIO_ADDRESS: milvus-test-minio:9000
+      MINIO_ADDRESS: milvus-test-rustfs:9000
+      MINIO_ACCESS_KEY_ID: rustfsadmin
+      MINIO_SECRET_ACCESS_KEY: rustfsadmin
+      MINIO_REGION: us-east-1
     networks:
       - test
       - testVector
@@ -85,11 +96,13 @@ services:
       timeout: 20s
       retries: 3
     depends_on:
-      - 'milvus-test-etcd'
-      - 'milvus-test-minio'
+      milvus-test-etcd:
+        condition: service_healthy
+      milvus-test-rustfs:
+        condition: service_healthy
   # Ob
   ob-test:
-    image: oceanbase/oceanbase-ce:4.3.5-lts
+    image: ghcr.io/oceanbase/oceanbase-ce:4.3.5-lts
     container_name: ob-test
     restart: always
     ports: # 生产环境建议不要暴露
@@ -127,7 +140,7 @@ services:
       start_period: 60s
   # Seekdb
   seekdb-test:
-    image: oceanbase/seekdb:1.0.1.0-100000392025122619
+    image: ghcr.io/oceanbase/seekdb:1.0.1.0-100000392025122619
     container_name: seekdb-test
     restart: always
     ports: # 生产环境建议不要暴露
@@ -152,6 +165,8 @@ services:
 networks:
   test:
   testVector:
+volumes:
+  milvus-test-rustfs:
 configs:
   init_sql:
     name: init_sql

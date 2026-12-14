@@ -11,7 +11,7 @@ import { WorkflowRuntimeContext } from '../../../context/workflowRuntimeContext'
 import { ChatBoxContext } from '../../Provider';
 import type { ChatBoxInputFormType, ChatBoxInputType, UserInputFileItemType } from '../../type';
 import { useFileUpload } from '../../hooks/useFileUpload';
-import { getFileUploadId } from '../../utils/uploadTask';
+import { ensureFileUploadId, getFileUploadId } from '../../utils/uploadTask';
 
 const textareaLineHeight = 24;
 const textareaVisibleRows = 4;
@@ -48,10 +48,13 @@ const HumanChatBubbleEditForm = ({
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
   const sourceTarget = useContextSelector(WorkflowRuntimeContext, (v) => v.sourceTarget);
   const chatId = useContextSelector(WorkflowRuntimeContext, (v) => v.chatId);
+  const [initialFiles] = useState<UserInputFileItemType[]>(() =>
+    defaultFiles.map(ensureFileUploadId)
+  );
   const editForm = useForm<ChatBoxInputFormType>({
     defaultValues: {
       input: '',
-      files: defaultFiles,
+      files: initialFiles,
       chatStarted: false,
       variables: {}
     }

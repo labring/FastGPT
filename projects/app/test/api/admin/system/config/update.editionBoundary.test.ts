@@ -28,9 +28,6 @@ vi.mock('@fastgpt/service/common/logger', () => ({
   getLogger: () => ({ error: vi.fn() }),
   LogCategories: { SYSTEM: 'system' }
 }));
-vi.mock('@fastgpt/service/common/system/migrationCoverageLog', () => ({
-  logInstanceConfigWrite: vi.fn()
-}));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   addAuditLog: vi.fn().mockResolvedValue(undefined)
 }));
