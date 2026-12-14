@@ -33,6 +33,20 @@ import type {
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog } from '../../../support/user/audit/util';
+
+/** 构造协作者脱敏目标 ID 摘要，供创建与更新工具密钥审计复用。 */
+const buildCollaboratorAuditSummary = (
+  clbs: Array<{ tmbId?: string; groupId?: string; orgId?: string }>
+) => {
+  const tmbList = clbs.flatMap((c) => (c.tmbId ? [c.tmbId] : []));
+  const groupList = clbs.flatMap((c) => (c.groupId ? [c.groupId] : []));
+  const orgList = clbs.flatMap((c) => (c.orgId ? [c.orgId] : []));
+  return {
+    ...(tmbList.length > 0 ? { tmbList } : {}),
+    ...(groupList.length > 0 ? { groupList } : {}),
+    ...(orgList.length > 0 ? { orgList } : {})
+  };
+};
 import {
   getClbsInfo,
   getResourceOwnedClbs,
@@ -553,19 +567,6 @@ export const createPluginToolSecret = async ({
     }
   })();
 
-  const buildCollaboratorAuditSummary = (
-    clbs: Array<{ tmbId?: string; groupId?: string; orgId?: string }>
-  ) => {
-    const tmbList = clbs.flatMap((c) => (c.tmbId ? [c.tmbId] : []));
-    const groupList = clbs.flatMap((c) => (c.groupId ? [c.groupId] : []));
-    const orgList = clbs.flatMap((c) => (c.orgId ? [c.orgId] : []));
-    return {
-      ...(tmbList.length > 0 ? { tmbList } : {}),
-      ...(groupList.length > 0 ? { groupList } : {}),
-      ...(orgList.length > 0 ? { orgList } : {})
-    };
-  };
-
   // 事务提交后、补充展示信息前记录审计，避免事务重试重复写日志且不记录任何凭据值。
   addAuditLog({
     tmbId,
@@ -694,9 +695,9 @@ export const updatePluginToolSecret = async ({
           // 仅在当前版本密文字段的有效值真实发生变化时标记为轮换，排除普通字段与保留原值的掩码回传。
           let rotatedSecret = false;
           if (nextEncryptedSecretsVal !== undefined) {
-            const prevDecrypted = decryptSystemToolSecrets(current.secretsVal);
-            const nextDecrypted = decryptSystemToolSecrets(nextEncryptedSecretsVal);
-            const secretKeys = inputList
+            const prevDecrypted = decryptSystemToolSecrets(current.secretsVal) ?? {};
+            const nextDecrypted = decryptSystemToolSecrets(nextEncryptedSecretsVal) ?? {};
+            const secretKeys = (inputList ?? [])
               .filter((item) => item.inputType === 'secret')
               .map((item) => item.key);
             rotatedSecret = secretKeys.some((key) => prevDecrypted[key] !== nextDecrypted[key]);
@@ -729,18 +730,9 @@ export const updatePluginToolSecret = async ({
     dedupedClbs !== undefined
       ? {
           sharedCount: dedupedClbs.length,
-          ...(dedupedClbs.some((c) => c.tmbId)
-            ? { tmbList: dedupedClbs.flatMap((c) => (c.tmbId ? [c.tmbId] : [])) }
-            : {}),
-          ...(dedupedClbs.some((c) => c.groupId)
-            ? { groupList: dedupedClbs.flatMap((c) => (c.groupId ? [c.groupId] : [])) }
-            : {}),
-          ...(dedupedClbs.some((c) => c.orgId)
-            ? { orgList: dedupedClbs.flatMap((c) => (c.orgId ? [c.orgId] : [])) }
-            : {})
+          ...buildCollaboratorAuditSummary(dedupedClbs)
         }
       : {};
-
   addAuditLog({
     tmbId,
     teamId,

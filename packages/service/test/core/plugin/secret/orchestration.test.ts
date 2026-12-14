@@ -1317,8 +1317,9 @@ describe('PluginToolSecret orchestration', () => {
     });
     expect(JSON.stringify(mocks.addAuditLog.mock.calls)).not.toContain('sk-rotated-never-leak');
 
-    // 3. 删除记录 DELETE_TOOL_SECRET
+    // 3. 删除记录 DELETE_TOOL_SECRET（使用事务内最新名称，避免并发改名后记旧名）
     mocks.addAuditLog.mockClear();
+    repo.findById.mockResolvedValueOnce({ ...storedDoc, name: 'Audit Key Renamed In Tx' });
     await deletePluginToolSecret({
       teamId,
       tmbId: ownerA,
@@ -1332,7 +1333,7 @@ describe('PluginToolSecret orchestration', () => {
       event: AuditEventEnum.DELETE_TOOL_SECRET,
       params: {
         secretId,
-        secretName: 'Audit Key',
+        secretName: 'Audit Key Renamed In Tx',
         pluginId: 'dalle3',
         source: 'system'
       }
