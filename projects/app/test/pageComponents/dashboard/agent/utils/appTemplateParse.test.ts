@@ -5,6 +5,9 @@ import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import { getHandleId } from '@fastgpt/global/common/workflow/reference';
+import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
+import { buildAgentExportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/export';
 
 vi.mock('@/pageComponents/app/detail/Edit/SimpleApp/utils', () => ({
   form2AppWorkflow: vi.fn((data) => ({
@@ -61,21 +64,29 @@ const createWorkflowNode = (flowNodeType: string, nodeId = flowNodeType) => ({
   outputs: []
 });
 
-const createAgentV2Config = (inputs: FlowNodeInputItemType[] = []) => ({
-  type: AppTypeEnum.chatAgent,
-  nodes: [
-    createWorkflowNode('workflowStart', 'imported-start'),
-    { ...createWorkflowNode('agent', 'imported-agent'), inputs }
-  ],
-  edges: [
-    {
-      source: 'imported-start',
-      sourceHandle: 'imported-start-source-right',
-      target: 'imported-agent',
-      targetHandle: 'imported-agent-target-left'
-    }
-  ]
-});
+const createAgentV2Config = (inputs: FlowNodeInputItemType[] = []) => {
+  const { nodes, edges, chatConfig } = buildAgentExportWorkflow({
+    appForm: getDefaultAppForm(),
+    filterSensitiveInfo: false,
+    t
+  });
+  const [start, agent] = nodes;
+  return {
+    type: AppTypeEnum.chatAgent,
+    chatConfig,
+    edges,
+    nodes: [
+      start,
+      {
+        ...agent,
+        inputs: [
+          ...agent.inputs.filter((item) => !inputs.some(({ key }) => key === item.key)),
+          ...inputs
+        ]
+      }
+    ]
+  };
+};
 
 describe('normalizeSimpleImportForm', () => {
   it('should fill missing simple form arrays and default fields', () => {
@@ -601,19 +612,21 @@ describe('Agent V2 JSON import', () => {
     expect(result.appType).toBe(AppTypeEnum.chatAgent);
     expect(result.workflow.edges).toEqual([edge]);
     expect(result.workflow.chatConfig).toMatchObject({});
-    expect(result.workflow.nodes[0].inputs).toEqual([
-      expect.objectContaining({ key: NodeInputKeyEnum.aiModelId, value: 'target-model-id' }),
-      expect.objectContaining({
-        key: NodeInputKeyEnum.selectedTools,
-        value: [
-          {
-            id: 'systemTool-search',
-            inputs: [{ key: 'query', mode: 'manual' }],
-            config: { query: 'test' }
-          }
-        ]
-      })
-    ]);
+    expect(result.workflow.nodes[0].inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: NodeInputKeyEnum.aiModelId, value: 'target-model-id' }),
+        expect.objectContaining({
+          key: NodeInputKeyEnum.selectedTools,
+          value: [
+            {
+              id: 'systemTool-search',
+              inputs: [{ key: 'query', mode: 'manual' }],
+              config: { query: 'test' }
+            }
+          ]
+        })
+      ])
+    );
   });
 
   it.each([
@@ -632,6 +645,61 @@ describe('Agent V2 JSON import', () => {
     {
       name: 'a tool connection instead of an execution edge',
       change: { edges: [{ ...edge, targetHandle: NodeOutputKeyEnum.selectedTools }] }
+    },
+    {
+      name: 'the Start error outlet instead of the normal execution edge',
+      change: {
+        edges: [
+          {
+            ...edge,
+            sourceHandle: getHandleId({
+              nodeId: startNode.nodeId,
+              type: 'source_catch',
+              key: 'right'
+            })
+          }
+        ]
+      }
+    },
+    {
+      name: 'no Agent question input',
+      change: {
+        nodes: [
+          startNode,
+          {
+            ...agentNode,
+            inputs: agentNode.inputs.filter(({ key }) => key !== NodeInputKeyEnum.userChatInput)
+          }
+        ]
+      }
+    },
+    {
+      name: 'a question reference to a different output',
+      change: {
+        nodes: [
+          startNode,
+          {
+            ...agentNode,
+            inputs: agentNode.inputs.map((input) =>
+              input.key === NodeInputKeyEnum.userChatInput
+                ? { ...input, value: [startNode.nodeId, 'missing'] }
+                : input
+            )
+          }
+        ]
+      }
+    },
+    {
+      name: 'no Start question output',
+      change: {
+        nodes: [
+          {
+            ...startNode,
+            outputs: startNode.outputs.filter(({ id }) => id !== NodeOutputKeyEnum.userChatInput)
+          },
+          agentNode
+        ]
+      }
     },
     {
       name: 'duplicate node IDs',

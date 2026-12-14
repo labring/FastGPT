@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildAgentExportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/export';
 import { parseDashboardImportConfig } from '@/pageComponents/dashboard/agent/utils/appTemplateParse';
 import { filterSensitiveChatConfig } from '@/web/core/workflow/utils';
@@ -7,6 +7,13 @@ import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/typ
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
+import {
+  getWorkflowEntryNodeIds,
+  storeEdges2RuntimeEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
+import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import { runGraph } from '@fastgpt/service/test/core/workflow/dispatch/testUtils/workflowGraph';
 import {
   NodeInputKeyEnum,
   VARIABLE_NODE_ID,
@@ -200,6 +207,35 @@ const getAgentInput = (
     ?.inputs.find((input) => input.key === key)?.value;
 
 describe('Agent V2 export', () => {
+  it('passes the first user question to the Agent after importing a JSON export', async () => {
+    const exported = buildAgentExportWorkflow({
+      appForm: getDefaultAppForm(),
+      filterSensitiveInfo: true,
+      t
+    });
+    const { workflow } = await parseDashboardImportConfig({
+      config: JSON.parse(JSON.stringify({ ...exported, type: AppTypeEnum.chatAgent })),
+      scene: 'agent',
+      t
+    });
+    const question = 'What is the order status?';
+    const dispatchAgent = vi.spyOn(callbackMap, FlowNodeTypeEnum.agent).mockResolvedValue({});
+    try {
+      await runGraph({
+        nodes: storeNodes2RuntimeNodes(workflow.nodes, getWorkflowEntryNodeIds(workflow.nodes)),
+        edges: storeEdges2RuntimeEdges(workflow.edges),
+        overrides: { query: [{ text: { content: question } }], chatConfig: workflow.chatConfig }
+      });
+      expect(dispatchAgent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ [NodeInputKeyEnum.userChatInput]: question })
+        })
+      );
+    } finally {
+      dispatchAgent.mockRestore();
+    }
+  });
+
   it('exports current settings and keeps credential values with filtering turned off', () => {
     const form = createForm();
     const workflow = buildAgentExportWorkflow({ appForm: form, filterSensitiveInfo: false, t });
