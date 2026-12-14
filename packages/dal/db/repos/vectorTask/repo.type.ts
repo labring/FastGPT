@@ -44,8 +44,11 @@ export type VectorTaskRepository = {
     vectorIds: string[];
     tx: DbSession;
   }) => Promise<string[]>;
-  claim: (params: { storeKey: string; id?: string }) => Promise<VectorTask | null>;
+  /** 提交后按 ID 单领，定时任务在事务内成组领取同一集合的到期写入。 */
+  claim: (
+    params: { storeKey: string } & ({ id: string; tx?: never } | { tx: DbSession; id?: never })
+  ) => Promise<VectorTask[]>;
   hasPublisher: (scope: VectorScope) => Promise<boolean>;
-  renew: (task: VectorTask, deferUnconfirmed?: boolean) => Promise<void>;
-  complete: (task: VectorTask) => Promise<void>;
+  renew: (tasks: VectorTask[], deferUnconfirmed?: boolean) => Promise<void>;
+  complete: (tasks: VectorTask[]) => Promise<void>;
 };

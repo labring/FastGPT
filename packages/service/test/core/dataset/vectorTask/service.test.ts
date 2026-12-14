@@ -116,6 +116,43 @@ describe('collection-scoped vector recovery', () => {
       expect(mockVectorDelete).toHaveBeenCalledWith({ ...scope, idList: [id] });
     expect(await tasks().countDocuments()).toBe(0);
   });
+  it('shares one paged scan across due writes and defers only those unconfirmed at claim time', async () => {
+    const repo = injectRepo(VectorTaskRepoToken);
+    const ids = await Promise.all(Array.from({ length: 5 }, () => registerVectorWrite(scope)));
+    await repo.confirmWrite(ids[0]);
+    const other = await registerVectorWrite({ ...scope, collectionId: createEntityId() });
+    await Promise.all(ids.map(expire));
+    mockListVectorIds
+      .mockImplementationOnce(async () => {
+        await repo.confirmWrite(ids[1]);
+        return ['91'];
+      })
+      .mockResolvedValueOnce(['92'])
+      .mockResolvedValueOnce([]);
+    await Promise.all([processVectorTasks(), processVectorTasks()]);
+    expect(mockListVectorIds).toHaveBeenCalledTimes(3);
+    expect(mockVectorDelete).toHaveBeenCalledTimes(2);
+    expect(await tasks().findOne({ _id: new Types.ObjectId(ids[0]) })).toBeNull();
+    expect(await tasks().findOne({ _id: new Types.ObjectId(other) })).not.toHaveProperty(
+      'leaseToken'
+    );
+    expect(
+      await tasks().countDocuments({
+        type: 'writing',
+        collectionId: scope.collectionId,
+        $expr: { $gt: ['$expiredTime', { $add: ['$$NOW', 119 * 60_000] }] }
+      })
+    ).toBe(4);
+    await Promise.all(ids.slice(1).map(expire));
+    mockListVectorIds.mockClear().mockResolvedValueOnce(['93']).mockResolvedValueOnce([]);
+    await processVectorTasks();
+    expect(mockListVectorIds).toHaveBeenCalledTimes(2);
+    expect(await tasks().findOne({ _id: new Types.ObjectId(ids[1]) })).toBeNull();
+    expect(
+      await tasks().countDocuments({ type: 'writing', collectionId: scope.collectionId })
+    ).toBe(3);
+  });
+
   it('does not forget an empty scan while a write can still arrive late', async () => {
     const writingId = await registerVectorWrite(scope);
     await expire(writingId);
@@ -132,12 +169,15 @@ describe('collection-scoped vector recovery', () => {
     expect(await tasks().countDocuments()).toBe(0);
   });
   it('keeps the registration when a physical page cannot be verified', async () => {
-    const writingId = await registerVectorWrite(scope);
-    await injectRepo(VectorTaskRepoToken).confirmWrite(writingId);
-    await expire(writingId);
+    for (let i = 0; i < 2; i++) {
+      const writingId = await registerVectorWrite(scope);
+      await injectRepo(VectorTaskRepoToken).confirmWrite(writingId);
+      await expire(writingId);
+    }
     mockListVectorIds.mockResolvedValueOnce(['1', '1']);
     await processVectorTasks();
     expect(mockVectorDelete).not.toHaveBeenCalled();
-    expect(await tasks().countDocuments({ type: 'writing' })).toBe(1);
+    expect(mockListVectorIds).toHaveBeenCalledTimes(1);
+    expect(await tasks().countDocuments({ type: 'writing' })).toBe(2);
   });
 });

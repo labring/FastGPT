@@ -85,17 +85,38 @@ export class MongoVectorTaskRepository
     return tasks.map((t) => t._id);
   }
 
-  /** 先改写同一条记录抢占发布权。过期重领也不能清空令牌、复活旧请求。 */
-  async claim({ storeKey, id }: Parameters<VectorTaskRepository['claim']>[0]) {
+  /** 定时领取在同一短事务中完成，防止并发消费者拆开同一组登记重复扫描。 */
+  async claim({ storeKey, id, tx }: Parameters<VectorTaskRepository['claim']>[0]) {
+    const opts = this.txOpts(tx);
     const now = await this.getServerTime();
-    const task = await this.model
+    const due = { storeKey, expiredTime: { $lte: now } };
+    const lease = { leaseToken: createEntityId(), expiredTime: new Date(now.getTime() + LEASE) };
+    const row = await this.model
       .findOneAndUpdate(
-        { storeKey, ...(id ? { _id: this.oid(id) } : {}), expiredTime: { $lte: now } },
-        { $set: { leaseToken: createEntityId(), expiredTime: new Date(now.getTime() + LEASE) } },
-        { sort: { expiredTime: 1, _id: 1 }, returnDocument: 'after' }
+        { ...due, ...(id !== undefined ? { _id: this.oid(id) } : {}) },
+        { $set: lease },
+        { ...opts, sort: { expiredTime: 1, _id: 1 }, returnDocument: 'after' }
       )
       .lean();
-    return task ? this.parseRow(task) : null;
+    if (!row) return [];
+    const first = this.parseRow(row);
+    if (!tx || first.type === 'deleting') return [first];
+
+    // 首条已续租，不再满足到期条件。只合并同一存储、团队、知识库和集合的写入。
+    const { teamId, datasetId, collectionId } = first;
+    const filter = { ...due, teamId, datasetId, collectionId, type: 'writing' };
+    const others = await this.model
+      .find(filter, null, this.readOpts({ tx }))
+      .limit(VECTOR_TASK_BATCH_SIZE - 1)
+      .lean();
+    if (!others.length) return [first];
+    const result = await this.model.updateMany(
+      { ...filter, _id: { $in: others.map((task) => task._id) } },
+      { $set: lease },
+      opts
+    );
+    if (result.matchedCount !== others.length) throw new Error('Vector task batch claim failed');
+    return [first, ...others.map((task) => this.parseRow({ ...task, ...lease }))];
   }
 
   async hasPublisher(scope: VectorScope) {
@@ -109,10 +130,11 @@ export class MongoVectorTaskRepository
       .lean());
   }
 
-  private owned(task: VectorTask) {
+  private owned(tasks: VectorTask[]) {
+    const [task] = tasks;
     if (!task.leaseToken) throw new Error('Vector task was not claimed');
     return {
-      _id: this.oid(task._id),
+      _id: { $in: tasks.map(({ _id }) => this.oid(_id)) },
       type: task.type,
       leaseToken: task.leaseToken,
       storeKey: task.storeKey,
@@ -120,20 +142,22 @@ export class MongoVectorTaskRepository
     };
   }
 
-  async renew(task: VectorTask, deferUnconfirmed = false) {
+  async renew(tasks: VectorTask[], deferUnconfirmed = false) {
+    if (!tasks.length) return;
     const now = await this.getServerTime();
-    const result = await this.model.updateOne(this.owned(task), {
+    const result = await this.model.updateMany(this.owned(tasks), {
       $set: {
         expiredTime: new Date(
           now.getTime() + (deferUnconfirmed ? UNCONFIRMED_RECHECK_INTERVAL : LEASE)
         )
       }
     });
-    if (result.matchedCount !== 1) throw new Error('Vector task lease lost');
+    if (result.matchedCount !== tasks.length) throw new Error('Vector task lease lost');
   }
 
-  async complete(task: VectorTask) {
-    const result = await this.model.deleteOne(this.owned(task));
-    if (result.deletedCount !== 1) throw new Error('Vector task lease lost');
+  async complete(tasks: VectorTask[]) {
+    if (!tasks.length) return;
+    const result = await this.model.deleteMany(this.owned(tasks));
+    if (result.deletedCount !== tasks.length) throw new Error('Vector task lease lost');
   }
 }
