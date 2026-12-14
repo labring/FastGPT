@@ -95,6 +95,7 @@ vi.mock('@fastgpt/service/core/ai/utils', () => ({
 // Import mocked modules
 import { getAIApi } from '@fastgpt/service/core/ai/config';
 import { loadRequestMessages } from '@fastgpt/service/core/ai/llm/utils';
+import { buildMediaAttachmentAnchorPart } from '@fastgpt/service/core/ai/llm/mediaAttachmentAnchor';
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
 import { parseLLMStreamResponse, parseReasoningContent } from '@fastgpt/service/core/ai/utils';
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
@@ -2892,6 +2893,80 @@ describe('createLLMResponse', () => {
       expect(result.finish_reason).toBe('close');
       expect(result.toolCalls).toEqual([]);
       expect(onToolCall).not.toHaveBeenCalled();
+    });
+
+    it('keeps generated media anchors in requestMessages while stripping them by origin from completeMessages', async () => {
+      const generatedAudioAnchor = buildMediaAttachmentAnchorPart('audio', 'sample-3s.mp3');
+      const generatedVideoAnchor = buildMediaAttachmentAnchorPart('video', 'demo.mp4');
+      const userLiteralAnchorText = {
+        type: 'text' as const,
+        text: '[Attached audio: user-literal.mp3] 原文提问'
+      };
+      const outboundMessages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [
+            generatedAudioAnchor,
+            {
+              type: 'input_audio',
+              input_audio: { data: 'https://cdn.example.com/sample-3s.mp3', format: 'mp3' }
+            },
+            generatedVideoAnchor,
+            {
+              type: 'video_url',
+              video_url: { url: 'https://cdn.example.com/demo.mp4' }
+            },
+            userLiteralAnchorText
+          ]
+        }
+      ];
+      mockLoadRequestMessages.mockResolvedValueOnce(outboundMessages);
+      const createSpy = vi.fn(async (_request: { messages?: ChatCompletionMessageParam[] }) => ({
+        choices: [
+          {
+            message: { role: 'assistant', content: 'done' },
+            finish_reason: 'stop'
+          }
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
+      mockCompletion(createSpy);
+
+      const result = await createLLMResponse({
+        teamId: 'team-1',
+        saveLLMResponseRecord: false,
+        body: {
+          model: createMockModelData(),
+          stream: false,
+          messages: outboundMessages
+        }
+      });
+
+      // 供应商请求与 requestMessages 完整保留生成锚点
+      expect(createSpy.mock.calls[0]?.[0]?.messages).toEqual(outboundMessages);
+      expect(result.requestMessages).toEqual(outboundMessages);
+
+      // 可复用 completeMessages 按来源仅剥离生成锚点，保留用户同前缀原文
+      expect(result.completeMessages).toEqual([
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [
+            {
+              type: 'input_audio',
+              input_audio: { data: 'https://cdn.example.com/sample-3s.mp3', format: 'mp3' }
+            },
+            {
+              type: 'video_url',
+              video_url: { url: 'https://cdn.example.com/demo.mp4' }
+            },
+            userLiteralAnchorText
+          ]
+        },
+        {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          content: 'done'
+        }
+      ]);
     });
   });
 });
