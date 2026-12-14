@@ -14,6 +14,7 @@ import {
 import { enqueueSandboxDiskCheck } from '../diskCheck';
 import { expandSandboxPvcOnDiskFull } from '../pvcResize/service';
 import { getSandboxCommandDiskFullReason } from '../../infrastructure/opensandbox/errors';
+import { recordSandboxDiskQuotaEvent } from '../../observability/events';
 import { truncateSandboxToolOutput } from './utils';
 
 const SandboxShellToolSchema = z.object({
@@ -74,6 +75,11 @@ export const sandboxShellTool = defineTool({
     })();
     const quotaNotice = await (async () => {
       if (quotaStatus.exceeded) {
+        recordSandboxDiskQuotaEvent({
+          ...sandboxInstance.getEventContext(),
+          usedBytes: quotaStatus.usedBytes,
+          limitBytes: quotaStatus.limitBytes
+        });
         return formatAgentDiskQuotaNotice(quotaStatus, 'shell');
       }
       const diskFullReason = getSandboxCommandDiskFullReason({
@@ -82,6 +88,10 @@ export const sandboxShellTool = defineTool({
       });
       if (!diskFullReason) return '';
       if (diskFullReason === 'fileSizeLimit') {
+        recordSandboxDiskQuotaEvent({
+          ...sandboxInstance.getEventContext(),
+          message: 'Sandbox single-file write limit exceeded (SIGXFSZ)'
+        });
         return formatAgentDiskQuotaNotice(quotaStatus, 'fileSizeLimit');
       }
       if (
@@ -95,6 +105,10 @@ export const sandboxShellTool = defineTool({
       ) {
         return formatAgentDiskExpandedNotice();
       }
+      recordSandboxDiskQuotaEvent({
+        ...sandboxInstance.getEventContext(),
+        message: 'Sandbox disk space is full during shell execution'
+      });
       return formatAgentDiskQuotaNotice(undefined, 'shell');
     })();
 

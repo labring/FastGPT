@@ -1,6 +1,7 @@
 'use client';
 import React from 'react';
-import { Box, Button, Flex, HStack, Text, type BoxProps } from '@chakra-ui/react';
+import { Box, Button, Flex, HStack, IconButton, Text, type BoxProps } from '@chakra-ui/react';
+import type { OpsEventLevelRead } from '@fastgpt/global/common/opsEvent/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -8,9 +9,22 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import {
   FAST_TRANSITION,
   FOCUS_VISIBLE_SX,
+  getSandboxEventLevelLabelKey,
   getUsageColorScheme,
   USAGE_BAR_COLOR_MAP
 } from './utils';
+
+export const TH_PROPS = {
+  px: 3,
+  textTransform: 'none',
+  letterSpacing: 'normal',
+  fontSize: 'xs',
+  fontWeight: '500',
+  color: 'myGray.600',
+  whiteSpace: 'nowrap'
+} as const;
+
+export const FILTER_WRAP_PROPS = { flex: ['1 1 140px', '0 0 auto'], minW: 0 };
 
 type EllipsisTextProps = Omit<BoxProps, 'children'> & {
   text: string;
@@ -85,7 +99,7 @@ export const CopyIconButton = ({
         flexShrink={0}
         borderRadius={'xs'}
         color={'myGray.500'}
-        transition={FAST_TRANSITION}
+        transition={`${FAST_TRANSITION}, opacity 150ms ease`}
         _hover={
           dangerHover
             ? { color: 'red.600', bg: 'red.50' }
@@ -166,3 +180,112 @@ export const ErrorBanner = ({
     </Flex>
   );
 };
+
+/** 筛选栏共用的当前选中筛选 Chip（团队 / 实例），支持一键清除。 */
+export const SelectedFilterChip = ({
+  label,
+  value,
+  mono = false,
+  maxW = ['100%', '180px'],
+  onClear
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  maxW?: BoxProps['maxW'];
+  onClear: () => void;
+}) => {
+  const { t } = useSafeTranslation();
+  return (
+    <Flex
+      alignItems={'center'}
+      gap={1.5}
+      h={'36px'}
+      px={2.5}
+      borderRadius={'6px'}
+      bg={'primary.50'}
+      border={'1px solid'}
+      borderColor={'primary.200'}
+      maxW={maxW}
+      minW={0}
+      flexShrink={0}
+    >
+      <Text fontSize={'xs'} color={'primary.600'} flexShrink={0} whiteSpace={'nowrap'}>
+        {label}:
+      </Text>
+      <EllipsisText
+        fontSize={'xs'}
+        fontWeight={'500'}
+        fontFamily={mono ? 'mono' : undefined}
+        className={mono ? 'notranslate' : undefined}
+        color={'primary.700'}
+        text={value}
+      />
+      <IconButton
+        aria-label={t('common:Clear')}
+        size={'xs'}
+        variant={'ghost'}
+        minW={'18px'}
+        h={'18px'}
+        color={'primary.500'}
+        _hover={{ bg: 'primary.100', color: 'primary.700' }}
+        icon={<MyIcon name={'close'} w={'10px'} />}
+        onClick={onClear}
+      />
+    </Flex>
+  );
+};
+
+/** 6px 极简事件级别色圆点（红=error，琥珀=warn，灰=unknown），替代重药丸标签。 */
+export const EventLevelDot = ({ level }: { level: OpsEventLevelRead }) => {
+  const { t } = useSafeTranslation();
+  return (
+    <Box
+      as={'span'}
+      role={'img'}
+      aria-label={t(getSandboxEventLevelLabelKey(level))}
+      display={'inline-block'}
+      w={'6px'}
+      h={'6px'}
+      borderRadius={'full'}
+      bg={level === 'error' ? 'red.500' : level === 'warn' ? 'yellow.500' : 'myGray.400'}
+      flexShrink={0}
+    />
+  );
+};
+
+/** 异常事件抽屉内复用的紧凑键值诊断字段（可选等宽与一键复制）。 */
+export const EventDetailField = ({
+  label,
+  value,
+  copyValue,
+  copyLabel,
+  mono = false
+}: {
+  label: string;
+  value: string;
+  copyValue?: string;
+  copyLabel?: string;
+  mono?: boolean;
+}) => (
+  <Flex alignItems={'center'} gap={1.5} minW={0} maxW={'100%'}>
+    <Text fontSize={'11px'} color={'myGray.500'} flexShrink={0} whiteSpace={'nowrap'}>
+      {label}:
+    </Text>
+    <EllipsisText
+      fontSize={'11px'}
+      fontFamily={mono ? 'mono' : undefined}
+      color={'myGray.800'}
+      className={mono ? 'notranslate' : undefined}
+      text={value}
+    />
+    {copyLabel && (
+      <CopyIconButton
+        value={copyValue ?? value}
+        label={copyLabel}
+        boxSize={'18px'}
+        iconSize={'11px'}
+      />
+    )}
+  </Flex>
+);

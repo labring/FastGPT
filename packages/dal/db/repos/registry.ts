@@ -41,6 +41,7 @@ import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
+import { opsEventMongoCollection } from './opsEvent/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { orgMongoCollection } from './org/mongo/schema';
@@ -117,6 +118,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   moderationRecordMongoCollection,
   openApiMongoCollection,
   openApiTagMongoCollection,
+  opsEventMongoCollection,
   opsPerfBucketMongoCollection,
   opsPerfEventMongoCollection,
   orgMongoCollection,

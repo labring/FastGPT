@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 import { runSandboxEntrypoint } from '@fastgpt/service/core/ai/sandbox/application/runtime/entrypoint';
 import { runAgentSkillVersionEntrypoints } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/entrypoint';
 import {
   emptyWorkDirectory,
   prepareSandbox,
-  prepareWorkDirectory
+  prepareWorkDirectory,
+  type SandboxPrepareContext
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/prepare';
 import { getAgentSkillInfos } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/core';
 import {
@@ -87,19 +90,37 @@ describe('sandbox runtime prepare', () => {
     expect(sandbox.deleteDirectories).not.toHaveBeenCalled();
   });
 
-  it('maps ENOSPC from prepareWorkDirectory to agentSandboxDiskQuotaExceeded', async () => {
+  it('maps ENOSPC from prepareWorkDirectory to agentSandboxDiskQuotaExceeded with sandbox attribution context', async () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
     const sandbox = {
+      sandboxId: 'sbx-prepare-enospc',
+      workspaceClaimName: 'claim-prepare-enospc',
+      sourceType: ChatSourceTypeEnum.app,
       createDirectories: vi
         .fn()
         .mockRejectedValueOnce(new Error('mkdir /workspace/sessions/chat: no space left on device'))
     };
 
-    await expect(
-      prepareWorkDirectory()({
-        sandbox: sandbox as any,
-        workDirectory: '/workspace/sessions/chat'
-      })
-    ).rejects.toThrowError(new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded));
+    try {
+      await expect(
+        prepareWorkDirectory()({
+          sandbox: sandbox as any,
+          workDirectory: '/workspace/sessions/chat'
+        })
+      ).rejects.toThrowError(new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded));
+
+      expect(recordSpy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sandboxId: 'sbx-prepare-enospc',
+          claimName: 'claim-prepare-enospc',
+          sourceType: ChatSourceTypeEnum.app
+        })
+      );
+    } finally {
+      recordSpy.mockRestore();
+    }
   });
 
   const createFixture = (id1: string, id2: string) => {
@@ -153,12 +174,10 @@ describe('sandbox runtime prepare', () => {
     fix.initial.execute
       .mockRejectedValueOnce(unknown)
       .mockRejectedValueOnce(new CommandExecutionError('f', { command: 'find', cause }));
-    const markerStep = vi.fn(
-      async (ctx: { sandbox: OpenSandboxClient; workDirectory: string; marker: string }) => ({
-        ...ctx,
-        marker: 'ok'
-      })
-    );
+    const markerStep = vi.fn(async (ctx: SandboxPrepareContext & { marker: string }) => ({
+      ...ctx,
+      marker: 'ok'
+    }));
     const res = await prepareSandbox(
       {
         sandbox: fix.initial.client,

@@ -17,6 +17,7 @@ import {
   isSandboxDiskFullError,
   SandboxOutcomeUnknownError
 } from '../../infrastructure/opensandbox/errors';
+import { recordSandboxDiskQuotaEvent } from '../../observability/events';
 
 /** 工具执行前的业务校验；返回拒绝原因时不访问沙箱。 */
 export type SandboxToolCallValidator = (params: {
@@ -97,6 +98,11 @@ export const createToolRunner =
         ? await checkDockerSandboxDiskQuota(params.sandboxInstance.opensandbox)
         : undefined;
       if (quota?.exceeded) {
+        recordSandboxDiskQuotaEvent({
+          ...params.sandboxInstance.getEventContext(),
+          usedBytes: quota.usedBytes,
+          limitBytes: quota.limitBytes
+        });
         return { quotaExceededNotice: formatAgentDiskQuotaNotice(quota, 'write') };
       }
 
@@ -119,6 +125,10 @@ export const createToolRunner =
           ) {
             return { quotaExceededNotice: formatAgentDiskExpandedNotice() };
           }
+          recordSandboxDiskQuotaEvent({
+            error,
+            ...params.sandboxInstance.getEventContext()
+          });
           return { quotaExceededNotice: formatAgentDiskQuotaNotice(undefined, 'write') };
         }
         throw error;

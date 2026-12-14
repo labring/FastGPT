@@ -6,7 +6,6 @@ import type { GetAgentSandboxOpsOverviewResponse } from '@fastgpt/global/openapi
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
-import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { EllipsisText, ErrorBanner, UsageBar } from './components';
 import {
   FAST_TRANSITION,
@@ -21,6 +20,7 @@ type OverviewSectionProps = {
   overview?: GetAgentSandboxOpsOverviewResponse;
   loading: boolean;
   error?: unknown;
+  activeView: 'instances' | 'events';
   onlyError: boolean;
   onlyOutdatedImage: boolean;
   selectedTeamId?: string;
@@ -34,7 +34,6 @@ const usageTextColorMap = { blue: 'myGray.900', orange: 'yellow.600', red: 'red.
 
 const MetricCard = ({
   title,
-  tip,
   loading,
   skeletonW = '68px',
   value,
@@ -43,7 +42,6 @@ const MetricCard = ({
   footerText
 }: {
   title: string;
-  tip: string;
   loading: boolean;
   skeletonW?: string;
   value: React.ReactNode;
@@ -52,19 +50,21 @@ const MetricCard = ({
   footerText?: string;
 }) => (
   <Box
+    display={'flex'}
+    flexDirection={'column'}
     bg={'white'}
     border={'1px solid'}
     borderColor={'myGray.200'}
     borderRadius={'8px'}
     px={5}
     py={4}
+    h={'100%'}
     minW={0}
   >
     <HStack spacing={1} mb={2} minH={'20px'}>
       <Text fontSize={'12px'} fontWeight={'500'} color={'myGray.500'} whiteSpace={'nowrap'}>
         {title}
       </Text>
-      <QuestionTip label={tip} w={'14px'} color={'myGray.400'} flexShrink={0} />
     </HStack>
     {loading ? (
       <Skeleton h={'30px'} w={skeletonW} borderRadius={'sm'} mb={2} />
@@ -86,6 +86,7 @@ const MetricCard = ({
       (footerText !== undefined ? (
         <EllipsisText
           fontSize={'12px'}
+          lineHeight={'1.5'}
           color={'myGray.500'}
           sx={TABULAR_NUMS_SX}
           text={footerText}
@@ -94,11 +95,12 @@ const MetricCard = ({
   </Box>
 );
 
-/** 顶部 4 张独立白底细线概览卡（活跃实例 / 持久卷 / 归档存储 / 异常与旧镜像）。 */
+/** 顶部 4 张独立白底细线概览卡（活跃实例 / 持久卷 / 归档存储 / 异常实例）。 */
 export default function OverviewSection({
   overview,
   loading,
   error,
+  activeView,
   onlyError,
   onlyOutdatedImage,
   selectedTeamId,
@@ -145,9 +147,7 @@ export default function OverviewSection({
 
   const errorCount = statusCounts?.errorCount ?? 0;
   const outdatedImageCount = overview?.outdatedImageCount ?? 0;
-  const attentionTotal = errorCount + outdatedImageCount;
-  const attentionValueColor =
-    errorCount > 0 ? 'red.600' : attentionTotal > 0 ? 'yellow.600' : 'myGray.900';
+  const errorValueColor = errorCount > 0 ? 'red.600' : 'myGray.900';
 
   const attentionSummaryItems: React.ReactNode[] = [];
   const pushFilterLink = ({
@@ -177,6 +177,8 @@ export default function OverviewSection({
         fontWeight={active ? '600' : fontWeight}
         color={active ? 'primary.600' : color}
         textDecoration={active ? 'underline' : 'none'}
+        whiteSpace={'nowrap'}
+        flexShrink={0}
         borderRadius={'xs'}
         transition={FAST_TRANSITION}
         _hover={{ color: hoverColor, textDecoration: 'underline' }}
@@ -192,8 +194,8 @@ export default function OverviewSection({
   if (errorCount > 0) {
     pushFilterLink({
       key: 'error',
-      active: onlyError,
-      label: t('admin:ops_sandbox_alert_error_instances', { count: errorCount }),
+      active: activeView === 'instances' && onlyError,
+      label: t('admin:ops_sandbox_alert_error_instances'),
       color: 'red.600',
       onClick: onToggleOnlyError,
       fontWeight: '500'
@@ -202,7 +204,7 @@ export default function OverviewSection({
   if (outdatedImageCount > 0) {
     pushFilterLink({
       key: 'outdated',
-      active: onlyOutdatedImage,
+      active: activeView === 'instances' && onlyOutdatedImage,
       label: t('admin:ops_sandbox_alert_outdated_images', { count: outdatedImageCount }),
       color: 'myGray.600',
       onClick: onToggleOnlyOutdatedImage,
@@ -247,7 +249,6 @@ export default function OverviewSection({
       <Grid templateColumns={['repeat(2, 1fr)', 'repeat(4, 1fr)']} gap={4}>
         <MetricCard
           title={t('admin:ops_sandbox_kpi_quota')}
-          tip={t('admin:ops_sandbox_kpi_quota_tip')}
           loading={isSkeleton}
           skeletonW={'92px'}
           value={
@@ -269,18 +270,18 @@ export default function OverviewSection({
             <Flex
               alignItems={'center'}
               gap={1.5}
-              flexWrap={'wrap'}
+              flexWrap={'nowrap'}
+              minW={0}
+              overflow={'hidden'}
               lineHeight={'1.5'}
               fontSize={'12px'}
               color={'myGray.500'}
               sx={TABULAR_NUMS_SX}
             >
-              <Text as={'span'} whiteSpace={'nowrap'}>
-                {teamLimitText}
-              </Text>
+              <EllipsisText flex={'0 1 auto'} fontSize={'12px'} text={teamLimitText} />
               {topTeams.length > 0 && (
                 <>
-                  <Text as={'span'} color={'myGray.300'}>
+                  <Text as={'span'} color={'myGray.300'} flexShrink={0}>
                     ·
                   </Text>
                   <MyPopover
@@ -309,6 +310,8 @@ export default function OverviewSection({
                               : 'myGray.600'
                         }
                         textDecoration={selectedTeamId ? 'underline' : 'none'}
+                        whiteSpace={'nowrap'}
+                        flexShrink={0}
                         borderRadius={'xs'}
                         transition={FAST_TRANSITION}
                         _hover={{
@@ -441,7 +444,6 @@ export default function OverviewSection({
 
         <MetricCard
           title={t('admin:ops_sandbox_kpi_warm_volumes')}
-          tip={t('admin:ops_sandbox_kpi_warm_volumes_tip')}
           loading={isSkeleton}
           value={storage?.warmVolumeCount ?? 0}
           footerText={t('admin:ops_sandbox_kpi_warm_summary', {
@@ -453,7 +455,6 @@ export default function OverviewSection({
 
         <MetricCard
           title={t('admin:ops_sandbox_kpi_archive_storage')}
-          tip={t('admin:ops_sandbox_kpi_archive_storage_tip')}
           loading={isSkeleton}
           skeletonW={'96px'}
           value={formatBytes(storage?.totalArchiveSizeBytes ?? 0)}
@@ -464,10 +465,9 @@ export default function OverviewSection({
 
         <MetricCard
           title={t('admin:ops_sandbox_kpi_attention')}
-          tip={t('admin:ops_sandbox_kpi_attention_tip')}
           loading={isSkeleton}
-          value={attentionTotal}
-          valueColor={attentionValueColor}
+          value={errorCount}
+          valueColor={errorValueColor}
           footerText={
             attentionSummaryItems.length === 0
               ? currentImage
@@ -477,11 +477,18 @@ export default function OverviewSection({
           }
           footer={
             attentionSummaryItems.length > 0 ? (
-              <Flex alignItems={'center'} gap={1.5} flexWrap={'wrap'} lineHeight={'1.5'}>
+              <Flex
+                alignItems={'center'}
+                gap={1.5}
+                flexWrap={'nowrap'}
+                minW={0}
+                overflow={'hidden'}
+                lineHeight={'1.5'}
+              >
                 {attentionSummaryItems.map((node, index) => (
                   <React.Fragment key={index}>
                     {index > 0 && (
-                      <Text as={'span'} fontSize={'12px'} color={'myGray.300'}>
+                      <Text as={'span'} fontSize={'12px'} color={'myGray.300'} flexShrink={0}>
                         ·
                       </Text>
                     )}

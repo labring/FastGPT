@@ -142,6 +142,7 @@ const create = async (
     image?: string;
     storage?: Record<string, unknown>;
     lastActiveAt?: Date;
+    previousStatus?: 'stopped' | 'archived';
   } = {}
 ) => {
   const defaultStorage = status === 'archived' ? { archive: defaultArchive } : storage;
@@ -162,6 +163,7 @@ const create = async (
             id: 'old-operation',
             type: status === 'restoring' ? 'restore' : 'provision',
             phase: 'claimed',
+            ...(overrides.previousStatus ? { previousStatus: overrides.previousStatus } : {}),
             startedAt: new Date(0),
             heartbeatAt: new Date(0),
             error: 'old failure'
@@ -518,8 +520,8 @@ describe('ensureSandboxRuntime', () => {
     expect(touchedActiveAt).toBeDefined();
   });
 
-  it('checks admission again after rollback releases an active slot', async () => {
-    await create('provisioning');
+  it('checks admission again after warm-wakeup rollback releases an active slot', async () => {
+    await create('provisioning', { previousStatus: 'stopped' });
     const now = new Date();
     await getSandboxInstanceCollection().insertOne({
       ...query,
@@ -533,6 +535,57 @@ describe('ensureSandboxRuntime', () => {
     });
     await expect(ensureSandboxRuntime({ query })).rejects.toThrow();
     expect((await read())?.status).toBe('stopped');
+    expect(mocks.deleteVolume).not.toHaveBeenCalled();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+
+  it('recovers an expired initial provisioning failure by deleting placeholder and empty PVC, then rechecks quota and rebuilds', async () => {
+    await create('provisioning');
+    remoteRunning = true;
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
+    const countActiveSpy = vi.fn<SandboxInstanceRepository['countActive']>((params) =>
+      realRepo.countActive(params)
+    );
+    dalMockState.overrides.countActive = countActiveSpy;
+
+    const result = await ensureSandboxRuntime({ query });
+
+    expect(events).toEqual([
+      'delete:opensandbox',
+      'delete-volume:test-existing-generation',
+      `volume:test-${query.sandboxId}-0`,
+      'create:opensandbox'
+    ]);
+    expect(mocks.deleteVolume).toHaveBeenCalledWith('test-existing-generation', {
+      signal: lease.signal
+    });
+    expect(countActiveSpy).toHaveBeenCalled();
+    expect(result.resource.status).toBe('running');
+    expect(result.resource.operation).toBeUndefined();
+    expect(result.resource.storage?.volumes?.[0].claimName).toBe(`test-${query.sandboxId}-0`);
+  });
+
+  it('removes expired initial provisioning placeholder and enforces team quota before recreating', async () => {
+    await create('provisioning');
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
+      ...query,
+      sandboxId: 'competing-runtime',
+      sourceId: 'competing-app',
+      teamId,
+      provider: 'opensandbox',
+      status: 'running',
+      createdAt: now,
+      lastActiveAt: now
+    });
+
+    await expect(ensureSandboxRuntime({ query })).rejects.toThrow(
+      SandboxErrEnum.agentSandboxTeamLimitReached
+    );
+    expect(mocks.deleteVolume).toHaveBeenCalledWith('test-existing-generation', {
+      signal: lease.signal
+    });
+    expect(await read()).toBeNull();
     expect(mocks.ensure).not.toHaveBeenCalled();
   });
 

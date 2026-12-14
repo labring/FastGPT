@@ -130,6 +130,36 @@ export enum SandboxUnavailableReasonEnum {
 /** Chat Test 保存本轮实际 Sandbox 开关的 metadata key。 */
 export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
 
+// ---- 沙盒异常事件域枚举（级别、时间范围、保留天数与关键词上限统一复用 common/opsEvent） ----
+export const SandboxEventOperationValues = [
+  'provision',
+  'restore',
+  'archive',
+  'stop',
+  'delete',
+  'recover',
+  'reconcile',
+  'runtime',
+  'self_heal',
+  'pvc_resize',
+  'admission'
+] as const;
+
+export const SandboxErrorCategoryValues = [
+  'pod_ready_timeout',
+  'volume_error',
+  'provider_5xx',
+  'provider_4xx',
+  'provider_transport',
+  'container_unavailable',
+  'archive_error',
+  'quota_exceeded',
+  'lease_conflict',
+  'disk_full',
+  'orphan_reconciled',
+  'unknown'
+] as const;
+
 // ---- sandboxId 生成 ----
 /** 为 v2 Sandbox 生成带 sourceType 前缀的稳定物理资源 ID。 */
 export const generateSandboxId = ({

@@ -138,6 +138,8 @@
     "./db/repos/openApi/repo.type": "./db/repos/openApi/repo.type.ts",
     "./db/repos/openApiTag/repo": "./db/repos/openApiTag/repo.ts",
     "./db/repos/openApiTag/repo.type": "./db/repos/openApiTag/repo.type.ts",
+    "./db/repos/opsEvent/repo": "./db/repos/opsEvent/repo.ts",
+    "./db/repos/opsEvent/repo.type": "./db/repos/opsEvent/repo.type.ts",
     "./db/repos/opsPerfBucket/repo": "./db/repos/opsPerfBucket/repo.ts",
     "./db/repos/opsPerfBucket/repo.type": "./db/repos/opsPerfBucket/repo.type.ts",
     "./db/repos/opsPerfEvent/repo": "./db/repos/opsPerfEvent/repo.ts",

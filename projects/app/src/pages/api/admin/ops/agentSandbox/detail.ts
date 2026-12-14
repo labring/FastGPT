@@ -10,10 +10,11 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAgentSandboxOpsInstanceDetailData } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
+import { enrichSandboxOpsEvents, enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
 
 /**
- * Admin Ops API - 获取单个 Agent 沙盒实例详情并按需并发探测远端容器、CPU/内存、磁盘与持久卷状态。
+ * Admin Ops API - 获取单个 Agent 沙盒实例详情、按需并发探测远端容器/指标/磁盘/持久卷状态，并返回近期异常事件。
+ * 实例未激活或已回收但存在历史异常事件时返回 `instance: null, probes: null`。
  * 仅超级管理员 root 可访问，社区版与商业版均开放。
  */
 async function handler(
@@ -33,11 +34,17 @@ async function handler(
   const detail = await getAgentSandboxOpsInstanceDetailData({
     sandboxId: query.sandboxId
   });
-  const [enrichedInstance] = await enrichSandboxOpsInstances([detail.instance]);
+  const [enrichedInstance, enrichedEvents] = await Promise.all([
+    detail.instance
+      ? enrichSandboxOpsInstances([detail.instance]).then(([item]) => item ?? null)
+      : Promise.resolve(null),
+    enrichSandboxOpsEvents(detail.recentEvents)
+  ]);
 
   return GetAgentSandboxOpsDetailResponseSchema.parse({
-    ...detail,
-    instance: enrichedInstance
+    instance: enrichedInstance,
+    probes: detail.probes,
+    recentEvents: enrichedEvents
   });
 }
 

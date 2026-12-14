@@ -17,6 +17,7 @@ import { enqueueSandboxDiskCheck } from '@fastgpt/service/core/ai/sandbox/applic
 import { runWithSandboxPvcDiskFullRetry } from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import { createAgentSandboxDiskQuotaExceededError } from '@fastgpt/service/core/ai/sandbox/error';
 import { SandboxOutcomeUnknownError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { recordSandboxDiskQuotaEvent } from '@fastgpt/service/core/ai/sandbox/observability/events';
 
 const EXTRACT_ZIP_TIMEOUT_MS = 30_000;
 
@@ -70,6 +71,11 @@ async function handler(
   const resultPromise = sandbox.runWithRecovery(async () => {
     const quota = await checkDockerSandboxDiskQuota(sandbox.opensandbox);
     if (quota.exceeded) {
+      recordSandboxDiskQuotaEvent({
+        ...sandbox.getEventContext(),
+        usedBytes: quota.usedBytes,
+        limitBytes: quota.limitBytes
+      });
       throw createAgentSandboxDiskQuotaExceededError();
     }
     const unzipCmd =
@@ -130,6 +136,13 @@ async function handler(
     const detail = result.stderr.trim() || result.stdout.trim();
     // 同步识别 K8s ENOSPC / Info-ZIP 50 与 Docker prlimit SIGXFSZ 153。
     if (isExtractZipPvcDiskFullResult(result) || result.exitCode === 153) {
+      recordSandboxDiskQuotaEvent({
+        ...sandbox.getEventContext(),
+        message:
+          result.exitCode === 153
+            ? 'Sandbox zip extraction exceeded file size limit (SIGXFSZ)'
+            : 'Sandbox zip extraction failed due to full disk'
+      });
       throw createAgentSandboxDiskQuotaExceededError();
     }
     throw new UserError(SkillErrEnum.archiveExtractionFailed, detail || undefined);

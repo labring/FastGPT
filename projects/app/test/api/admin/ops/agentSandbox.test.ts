@@ -12,12 +12,15 @@ const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
   getAgentSandboxOpsOverviewData: vi.fn(),
   listAgentSandboxOpsInstancesData: vi.fn(),
+  listAgentSandboxOpsEventsData: vi.fn(),
   getAgentSandboxOpsInstanceDetailData: vi.fn(),
   executeAgentSandboxOpsAction: vi.fn(),
   dispatchAgentSandboxOpsArchive: vi.fn(),
   getAgentSandboxOpsArchiveRun: vi.fn(),
   getTeamNameMap: vi.fn(),
-  enrichSandboxOpsInstances: vi.fn()
+  enrichSandboxOpsInstances: vi.fn(),
+  enrichSandboxOpsEvents: vi.fn(),
+  resolveSandboxOpsKeywordUserIds: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
@@ -29,17 +32,21 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
 vi.mock('@fastgpt/service/core/ai/sandbox/application/ops', () => ({
   getAgentSandboxOpsOverviewData: mocks.getAgentSandboxOpsOverviewData,
   listAgentSandboxOpsInstancesData: mocks.listAgentSandboxOpsInstancesData,
+  listAgentSandboxOpsEventsData: mocks.listAgentSandboxOpsEventsData,
   getAgentSandboxOpsInstanceDetailData: mocks.getAgentSandboxOpsInstanceDetailData,
   executeAgentSandboxOpsAction: mocks.executeAgentSandboxOpsAction,
   dispatchAgentSandboxOpsArchive: mocks.dispatchAgentSandboxOpsArchive,
   getAgentSandboxOpsArchiveRun: mocks.getAgentSandboxOpsArchiveRun
 }));
 vi.mock('@/service/admin/agentSandboxOps', () => ({
-  enrichSandboxOpsInstances: mocks.enrichSandboxOpsInstances
+  enrichSandboxOpsInstances: mocks.enrichSandboxOpsInstances,
+  enrichSandboxOpsEvents: mocks.enrichSandboxOpsEvents,
+  resolveSandboxOpsKeywordUserIds: mocks.resolveSandboxOpsKeywordUserIds
 }));
 
 import overviewHandler from '@/pages/api/admin/ops/agentSandbox/overview';
 import listHandler from '@/pages/api/admin/ops/agentSandbox/list';
+import eventsHandler from '@/pages/api/admin/ops/agentSandbox/events';
 import detailHandler from '@/pages/api/admin/ops/agentSandbox/detail';
 import actionHandler from '@/pages/api/admin/ops/agentSandbox/action';
 import archiveHandler from '@/pages/api/admin/ops/agentSandbox/archive';
@@ -67,9 +74,37 @@ const sampleEnrichedItem = {
   userName: 'alice'
 };
 
+const sampleRawEvent = {
+  id: '68ad85a7463006c963799b01',
+  createdAt: '2026-11-30T01:30:00.000Z',
+  level: 'error' as const,
+  operation: 'provision' as const,
+  phase: 'volumeAssigned',
+  errorCategory: 'pod_ready_timeout' as const,
+  upstreamStatus: 504,
+  upstreamCode: 'KUBERNETES::POD_READY_TIMEOUT',
+  message: 'Failed to create sandbox: [504 KUBERNETES::POD_READY_TIMEOUT]',
+  sandboxId: 'app-0123456789abcdef',
+  sourceType: ChatSourceTypeEnum.app,
+  sourceId: '68ad85a7463006c963799a05',
+  teamId: '68ad85a7463006c963799a01',
+  userId: '68ad85a7463006c963799a02',
+  durationMs: 120_450,
+  traceId: '4bf92f3577b34da6a3ce929d0e0e4736'
+};
+
+const sampleEnrichedEvent = {
+  ...sampleRawEvent,
+  sourceName: 'Data Assistant',
+  sourceDeleted: false,
+  teamName: 'Core Team',
+  userName: 'alice'
+};
+
 const opsRoutes = [
   ['GET /overview', overviewHandler, 'GET', 'POST', () => mocks.getAgentSandboxOpsOverviewData],
   ['GET /list', listHandler, 'GET', 'POST', () => mocks.listAgentSandboxOpsInstancesData],
+  ['GET /events', eventsHandler, 'GET', 'POST', () => mocks.listAgentSandboxOpsEventsData],
   ['GET /detail', detailHandler, 'GET', 'POST', () => mocks.getAgentSandboxOpsInstanceDetailData],
   ['POST /action', actionHandler, 'POST', 'GET', () => mocks.executeAgentSandboxOpsAction],
   ['POST /archive', archiveHandler, 'POST', 'GET', () => mocks.dispatchAgentSandboxOpsArchive],
@@ -96,7 +131,7 @@ describe('Admin Agent Sandbox Ops API routes', () => {
     }
   );
 
-  it.each([
+  it.each<[Parameters<typeof Call>[0], Record<string, unknown>, () => ReturnType<typeof vi.fn>]>([
     [
       listHandler,
       { method: 'GET' as const, query: { teamId: 'a'.repeat(65) } },
@@ -106,6 +141,21 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       listHandler,
       { method: 'GET' as const, query: { keyword: 'k'.repeat(201) } },
       () => mocks.listAgentSandboxOpsInstancesData
+    ],
+    [
+      eventsHandler,
+      { method: 'GET' as const, query: { range: '30d' } },
+      () => mocks.listAgentSandboxOpsEventsData
+    ],
+    [
+      eventsHandler,
+      { method: 'GET' as const, query: { keyword: 'k'.repeat(201) } },
+      () => mocks.listAgentSandboxOpsEventsData
+    ],
+    [
+      eventsHandler,
+      { method: 'GET' as const, query: { level: 'info' } },
+      () => mocks.listAgentSandboxOpsEventsData
     ],
     [
       detailHandler,
@@ -133,7 +183,7 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       () => mocks.getAgentSandboxOpsArchiveRun
     ]
   ])('rejects invalid input before calling service', async (handler, req, getMock) => {
-    const res = await Call(handler, req);
+    const res = await Call(handler, req as any);
     expect(res.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(getMock()).not.toHaveBeenCalled();
   });
@@ -159,7 +209,8 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       topTeams: [
         { teamId: '68AD85A7463006C963799A01', activeCount: 10, totalCount: 12 },
         { teamId: '68ad85a7463006c963799a99', activeCount: 2, totalCount: 3 }
-      ]
+      ],
+      recentEvents24hCount: 12
     });
     mocks.getTeamNameMap.mockResolvedValueOnce(
       new Map([['68ad85a7463006c963799a01', 'Core Team']])
@@ -170,7 +221,9 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       'Core Team',
       null
     ]);
+    expect(overviewRes.data?.recentEvents24hCount).toBe(12);
 
+    mocks.resolveSandboxOpsKeywordUserIds.mockResolvedValueOnce(['68ad85a7463006c963799a02']);
     mocks.listAgentSandboxOpsInstancesData.mockResolvedValueOnce({
       total: 1,
       list: [sampleRawItem]
@@ -187,22 +240,67 @@ describe('Admin Agent Sandbox Ops API routes', () => {
       }
     });
     expect(listRes.code).toBe(200);
+    expect(mocks.resolveSandboxOpsKeywordUserIds).toHaveBeenCalledWith({
+      keyword: 'app-0123',
+      teamId: undefined
+    });
     expect(mocks.listAgentSandboxOpsInstancesData).toHaveBeenCalledWith(
       expect.objectContaining({
         status: 'transitional',
         onlyError: true,
         keyword: 'app-0123',
+        matchedUserIds: ['68ad85a7463006c963799a02'],
         offset: 10,
         pageSize: 10
       })
     );
 
+    mocks.resolveSandboxOpsKeywordUserIds.mockResolvedValueOnce(['68ad85a7463006c963799a02']);
+    mocks.listAgentSandboxOpsEventsData.mockResolvedValueOnce({
+      total: 1,
+      list: [sampleRawEvent],
+      summaryByCategory: [{ category: 'pod_ready_timeout', count: 1 }]
+    });
+    mocks.enrichSandboxOpsEvents.mockResolvedValueOnce([sampleEnrichedEvent]);
+    const eventsRes = await Call(eventsHandler, {
+      method: 'GET',
+      query: {
+        pageNum: 1,
+        pageSize: 20,
+        level: 'error',
+        errorCategory: 'pod_ready_timeout',
+        keyword: 'TIMEOUT'
+      }
+    });
+    expect(eventsRes.code).toBe(200);
+    expect(mocks.resolveSandboxOpsKeywordUserIds).toHaveBeenCalledWith({
+      keyword: 'TIMEOUT',
+      teamId: undefined
+    });
+    expect(mocks.listAgentSandboxOpsEventsData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        range: '24h',
+        level: 'error',
+        errorCategory: 'pod_ready_timeout',
+        keyword: 'TIMEOUT',
+        matchedUserIds: ['68ad85a7463006c963799a02'],
+        offset: 0,
+        pageSize: 20
+      })
+    );
+    expect(eventsRes.data?.summaryByCategory).toEqual([
+      { category: 'pod_ready_timeout', count: 1 }
+    ]);
+    expect(eventsRes.data?.list[0].teamName).toBe('Core Team');
+
     const skipped = { status: 'skipped' as const };
     mocks.getAgentSandboxOpsInstanceDetailData.mockResolvedValueOnce({
       instance: sampleRawItem,
-      probes: { remote: skipped, metrics: skipped, diskUsage: skipped, volume: skipped }
+      probes: { remote: skipped, metrics: skipped, diskUsage: skipped, volume: skipped },
+      recentEvents: [sampleRawEvent]
     });
     mocks.enrichSandboxOpsInstances.mockResolvedValueOnce([sampleEnrichedItem]);
+    mocks.enrichSandboxOpsEvents.mockResolvedValueOnce([sampleEnrichedEvent]);
     const detailRes = await Call(detailHandler, {
       method: 'GET',
       query: { sandboxId: '  app-0123456789abcdef  ' }
@@ -211,7 +309,26 @@ describe('Admin Agent Sandbox Ops API routes', () => {
     expect(mocks.getAgentSandboxOpsInstanceDetailData).toHaveBeenCalledWith({
       sandboxId: 'app-0123456789abcdef'
     });
-    expect(detailRes.data?.instance.sourceName).toBe('Data Assistant');
+    expect(detailRes.data?.instance?.sourceName).toBe('Data Assistant');
+    expect(detailRes.data?.recentEvents).toHaveLength(1);
+
+    // 已回收实例（instance: null, probes: null）跳过 enrichSandboxOpsInstances，正常返回历史异常事件
+    mocks.enrichSandboxOpsInstances.mockClear();
+    mocks.getAgentSandboxOpsInstanceDetailData.mockResolvedValueOnce({
+      instance: null,
+      probes: null,
+      recentEvents: [sampleRawEvent]
+    });
+    mocks.enrichSandboxOpsEvents.mockResolvedValueOnce([sampleEnrichedEvent]);
+    const recycledDetailRes = await Call(detailHandler, {
+      method: 'GET',
+      query: { sandboxId: 'app-0123456789abcdef' }
+    });
+    expect(recycledDetailRes.code).toBe(200);
+    expect(recycledDetailRes.data?.instance).toBeNull();
+    expect(recycledDetailRes.data?.probes).toBeNull();
+    expect(recycledDetailRes.data?.recentEvents).toHaveLength(1);
+    expect(mocks.enrichSandboxOpsInstances).not.toHaveBeenCalled();
 
     mocks.executeAgentSandboxOpsAction.mockResolvedValueOnce({
       sandboxId: 'app-0123456789abcdef',

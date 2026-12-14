@@ -17,8 +17,9 @@ import {
   setRuntimeStateValue,
   writeSandboxRuntimeState
 } from '../state';
+import { extractSandboxErrorDiagnostic } from '../../../observability/diagnostic';
 
-const logger = getLogger(LogCategories.MODULE.AI.AGENT);
+const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 const ENTRYPOINT_FILE_NAME = 'entrypoint.sh';
 
@@ -55,7 +56,7 @@ export const runAgentSkillVersionEntrypoints = async ({
       if (isRecoverableSandboxError(error)) throw error;
       logger.warn('[Agent Skills] Failed to check skill entrypoint files', {
         versionIds: pendingVersions.map(({ version }) => version.versionId),
-        error
+        error: extractSandboxErrorDiagnostic(error).message
       });
       return new Map();
     });

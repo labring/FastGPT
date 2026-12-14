@@ -54,7 +54,8 @@ import {
   isTransientSandboxConnectError,
   SandboxNotFoundError,
   SandboxOutcomeUnknownError,
-  SandboxStateError
+  SandboxStateError,
+  toSafeSandboxErrorLog
 } from './errors';
 import {
   OPEN_SANDBOX_CREATE_REQUEST_TIMEOUT_SECONDS,
@@ -761,9 +762,9 @@ export class OpenSandboxClient {
         logger.warn(
           '[OpenSandbox] Failed to rebind sandbox to standard connection pool; keeping create connection',
           {
-            sandboxId: sandbox.id,
-            sessionId: this.connectionConfig.sessionId,
-            error: rebindError
+            sandboxId: this.sandboxId,
+            instanceId: sandbox.id,
+            ...toSafeSandboxErrorLog(rebindError)
           }
         );
       }
@@ -1409,9 +1410,10 @@ export class OpenSandboxClient {
         const targetCommandId = commandId;
         void activeSandbox.commands.interrupt(targetCommandId).catch((interruptError) => {
           logger.warn('[OpenSandbox] Failed to interrupt command', {
-            sandboxId: this.id,
+            sandboxId: this.sandboxId,
+            instanceId: this.id,
             commandId: targetCommandId,
-            error: interruptError
+            ...toSafeSandboxErrorLog(interruptError)
           });
         });
       };
@@ -1520,7 +1522,8 @@ export class OpenSandboxClient {
       if (stopState.kind === 'deadline') {
         // execd 未在 timeout + 宽限内给出终态（流卡死）：已补发 interrupt，保留已收输出返回超时，绝不重放。
         logger.warn('[OpenSandbox] Command exceeded client deadline', {
-          sandboxId: this.id,
+          sandboxId: this.sandboxId,
+          instanceId: this.id,
           commandId,
           timeoutSeconds
         });

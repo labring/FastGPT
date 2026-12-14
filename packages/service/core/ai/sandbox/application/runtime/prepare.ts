@@ -85,9 +85,19 @@ export const preparePackageMirrors =
 export const prepareWorkDirectory =
   <Context extends SandboxPrepareContext>(): SandboxPrepareStep<Context> =>
   async (context) => {
-    await context.sandbox
-      .createDirectories([context.workDirectory])
-      .catch(rethrowSandboxDiskQuotaExceededError);
+    await context.sandbox.createDirectories([context.workDirectory]).catch((error) => {
+      rethrowSandboxDiskQuotaExceededError(
+        error,
+        context.sandboxClient
+          ? context.sandboxClient.getEventContext()
+          : {
+              sandboxId: context.sandbox.sandboxId,
+              instanceId: context.sandbox.id,
+              claimName: context.sandbox.workspaceClaimName,
+              sourceType: context.sandbox.sourceType
+            }
+      );
+    });
 
     return context;
   };
@@ -129,7 +139,8 @@ export const injectCurrentInputFiles =
       files: currentFiles,
       workDirectory: context.workDirectory,
       readInputFile,
-      allocation: context.inputFileAllocation
+      allocation: context.inputFileAllocation,
+      ...(context.sandboxClient ? { eventContext: context.sandboxClient.getEventContext() } : {})
     });
     return context;
   };

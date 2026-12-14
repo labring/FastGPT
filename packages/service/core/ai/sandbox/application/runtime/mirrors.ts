@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getAgentSandboxCommonConfig } from '../../config';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
 import { buildRuntimeHash, joinSandboxPath } from '../../utils';
 import {
   getRuntimeStateValue,
@@ -260,7 +261,9 @@ const resolveSandboxAptPlatform = async (
 ): Promise<SandboxAptPlatform | undefined> => {
   const [osRelease] = await sandbox.readFiles(['/etc/os-release']).catch((error) => {
     if (isRecoverableSandboxError(error)) throw error;
-    logger.warn('[Sandbox Runtime] Failed to read sandbox OS release', { error });
+    logger.warn('[Sandbox Runtime] Failed to read sandbox OS release', {
+      error: extractSandboxErrorDiagnostic(error).message
+    });
     return [];
   });
   if (osRelease?.error && isRecoverableSandboxError(osRelease.error)) {
@@ -268,7 +271,7 @@ const resolveSandboxAptPlatform = async (
   }
   if (!osRelease || osRelease.error) {
     logger.warn('[Sandbox Runtime] Cannot configure apt mirror; official sources remain active', {
-      error: osRelease?.error
+      error: osRelease?.error ? extractSandboxErrorDiagnostic(osRelease.error).message : undefined
     });
     return undefined;
   }
@@ -356,7 +359,9 @@ class SandboxRuntimeMirrorFileManager {
     // readFiles 的 error 不区分缺失与权限/传输错误；只有 stat 明确缺失才能视作不存在。
     const info = await sandbox.getFileInfo(paths).catch((error) => {
       if (isRecoverableSandboxError(error)) throw error;
-      logger.warn('[Sandbox Runtime] Failed to inspect mirror config files', { error });
+      logger.warn('[Sandbox Runtime] Failed to inspect mirror config files', {
+        error: extractSandboxErrorDiagnostic(error).message
+      });
       return undefined;
     });
     if (!info || [...info.values()].some((item) => item.isDirectory || item.isSymlink)) {

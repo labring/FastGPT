@@ -20,6 +20,10 @@ import {
   deleteSessionVolume,
   getSessionVolumeClaimName
 } from '../../infrastructure/volume/service';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxLifecycleRecoveryFailed
+} from '../../observability/events';
 import { withSandboxLease } from '../lease';
 import { archiveSandboxResourceWithinLease } from '../archive';
 import {
@@ -29,7 +33,12 @@ import {
   SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../../constants';
 import { SandboxLifecycleStateError } from './error';
-import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './runner';
+import {
+  runSandboxLifecycleDeletion,
+  runSandboxLifecycleOperation,
+  type SandboxLifecycleDefinition,
+  type SandboxLifecycleStep
+} from './runner';
 import {
   ARCHIVING_ROLLBACK_RESUME_PHASES,
   isArchivingOperationRecoverable,
@@ -74,6 +83,7 @@ async function withRollbackResourceClient<T>({
   const releaseContainerStep: SandboxLifecycleDefinition['steps'][number] = {
     fromPhase: 'rollbackClaimed',
     toPhase: 'rollbackProviderReleased',
+    metricStage: 'provider_delete',
     run: async ({ assertValid, lease: stepLease }) => {
       await client.delete({ signal: stepLease.signal });
       assertValid();
@@ -96,14 +106,16 @@ async function withRollbackResourceClient<T>({
 /**
  * 在调用方已有的 Lifecycle Lease 内收敛一条刚重新读取的 `provisioning`/`restoring` 记录。
  * 未到接管时间原样返回；完成远端阶段时优先补交 running，否则先持久化回滚意图。
- * provisioning 保留 PVC 回到 stopped；restoring 只删除目标半成品（容器 + 新建 PVC）并回到 archived 保留 S3。
+ * 首次建盒（无 `previousStatus` 且无归档）删除容器与新建空 PVC 后物理撤回占位记录并返回 `null`；
+ * 温盘唤醒（`previousStatus: 'stopped'`）保留 PVC 回到 `stopped`；
+ * `restoring` 只删除目标半成品（容器 + 新建 PVC）并回到 `archived` 保留 S3。
  * 清理或终态提交失败仍保留活跃过渡态，供下次幂等续跑。
  */
 export async function recoverSandboxActivationWithinLease(params: {
   resource: SandboxInstanceDTO;
   lease: RedisLeaseContext;
   now?: Date;
-}): Promise<SandboxInstanceDTO> {
+}): Promise<SandboxInstanceDTO | null> {
   const { resource, lease } = params;
   lease.assertValid();
   if (!isSandboxActivationRecoverable(resource, params.now)) {
@@ -144,6 +156,7 @@ export async function recoverSandboxActivationWithinLease(params: {
           const completed = await runSandboxLifecycleOperation({
             resource,
             lease,
+            eventOperation: 'recover',
             claim: { type: 'claim', initialPhase: phase },
             definition: {
               status: resource.status,
@@ -166,22 +179,53 @@ export async function recoverSandboxActivationWithinLease(params: {
         (phase === 'rollbackProviderReleased' || phase === 'rollbackVolumeReleased') &&
         Boolean(await getUnreleasedContainer());
       lease.assertValid();
-      const definition: SandboxLifecycleDefinition = {
-        status: resource.status,
-        steps: [
-          releaseContainerStep,
-          {
-            fromPhase: 'rollbackProviderReleased',
-            toPhase: 'rollbackVolumeReleased',
-            run: async ({ resource: claimed }) => {
-              if (!restoring) return;
-              // 若在 volumeAssigned 之前回滚，claimed.storage 可能尚未分配新卷名，直接跳过卷删除。
-              const claimName = getSessionVolumeClaimName(claimed.storage);
-              if (!claimName) return;
-              await deleteSessionVolume(claimName);
+      const isInitialProvisionRollback =
+        !restoring && !resource.operation?.previousStatus && !resource.storage?.archive?.objectKey;
+      const releaseVolumeStep: SandboxLifecycleStep = {
+        fromPhase: 'rollbackProviderReleased',
+        toPhase: 'rollbackVolumeReleased',
+        run: async ({ resource: claimed, lease: stepLease, observeStage }) => {
+          if (!restoring && !isInitialProvisionRollback) return;
+          // 若在 volumeAssigned 之前回滚或存储未分配卷名，直接跳过卷删除。
+          const claimName = getSessionVolumeClaimName(claimed.storage);
+          if (!claimName) return;
+          await observeStage('volume_delete', () =>
+            deleteSessionVolume(claimName, { signal: stepLease.signal })
+          );
+        }
+      };
+      const rollbackSteps: readonly SandboxLifecycleStep[] = [
+        releaseContainerStep,
+        releaseVolumeStep
+      ];
+      const rollbackInitialPhase =
+        !rollingBack || replayContainerCleanup ? 'rollbackClaimed' : undefined;
+
+      if (isInitialProvisionRollback) {
+        // 首次建盒尚未产出可复用的温盘数据；删容器与新建空 PVC 后物理撤回占位记录，避免 Pending PVC 滞留或留下空壳 stopped 记录。
+        await runSandboxLifecycleDeletion({
+          resource,
+          lease,
+          eventOperation: 'recover',
+          claim: {
+            type: 'claim',
+            initialPhase: rollbackInitialPhase
+          },
+          definition: {
+            status: SandboxInstanceStatusEnum.provisioning,
+            steps: rollbackSteps,
+            finish: {
+              type: 'delete',
+              beforeDelete: assertContainerReleased
             }
           }
-        ],
+        });
+        return null;
+      }
+
+      const definition: SandboxLifecycleDefinition = {
+        status: resource.status,
+        steps: rollbackSteps,
         finish: restoring
           ? {
               type: 'complete',
@@ -201,10 +245,11 @@ export async function recoverSandboxActivationWithinLease(params: {
       const completed = await runSandboxLifecycleOperation({
         resource,
         lease,
+        eventOperation: 'recover',
         definition,
         claim: {
           type: 'claim',
-          initialPhase: !rollingBack || replayContainerCleanup ? 'rollbackClaimed' : undefined,
+          initialPhase: rollbackInitialPhase,
           previousStatus: restoring
             ? SandboxInstanceStatusEnum.archived
             : resource.operation?.previousStatus
@@ -250,6 +295,7 @@ export async function recoverArchivingSandboxWithinLease(params: {
         return await runSandboxLifecycleOperation({
           resource,
           lease,
+          eventOperation: 'recover',
           claim: {
             type: 'claim',
             initialPhase:
@@ -270,14 +316,22 @@ export async function recoverArchivingSandboxWithinLease(params: {
     });
   }
 
-  const result = await archiveSandboxResourceWithinLease({ resource, lease, now });
+  const result = await archiveSandboxResourceWithinLease({
+    resource,
+    lease,
+    now,
+    eventOperation: 'recover'
+  });
   if (result.status === 'success') {
     return result.resource;
   }
   if (result.status === 'skipped') {
     throw new SandboxLifecycleStateError(resource.status, result.reason);
   }
-  throw new Error(result.error);
+  if (result.cause instanceof Error) {
+    throw result.cause;
+  }
+  throw new Error(result.error, result.cause !== undefined ? { cause: result.cause } : undefined);
 }
 
 /** 锁外快照只用于筛选；拿到租约后重新读取状态、generation 和 operation token。 */
@@ -343,10 +397,14 @@ export async function retryStaleSandboxActivations(now = new Date()): Promise<vo
           });
           return;
         }
-        logger.error('Failed to recover sandbox activation', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleRecoveryFailed({
+            resource,
+            phase: resource.operation?.phase,
+            previousStatus: resource.operation?.previousStatus,
+            error
+          });
+        }
       }
     },
     batchSize: getAgentSandboxLifecycleConcurrency()
@@ -393,10 +451,14 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
           });
           return;
         }
-        logger.error('Failed to recover stale archiving sandbox', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleRecoveryFailed({
+            resource,
+            phase: resource.operation?.phase,
+            previousStatus: resource.operation?.previousStatus,
+            error
+          });
+        }
       }
     },
     batchSize: getAgentSandboxLifecycleConcurrency()

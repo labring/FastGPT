@@ -1,11 +1,12 @@
 /** 运行态 client 只管理连接复用、工作目录、自愈重连和命令执行；生命周期交由 runtime/service。 */
 import type { ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { raceWithAbortSignal } from '../../../../../common/system/abort';
 import {
+  getSafeReason,
   isRecoverableSandboxError,
   SandboxOutcomeUnknownError,
   toSafeSandboxErrorLog
@@ -14,6 +15,12 @@ import { disconnectSandbox } from '../../infrastructure/opensandbox/opensandbox'
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import { deleteSandboxResource, stopSandboxResource } from '../resource';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxRuntimeFailed,
+  type SandboxEventIdentityContext
+} from '../../observability/events';
 import { getSandboxRuntimePaths, resolveSandboxRuntimePath } from '../../utils';
 import type { SandboxClientQuery, SandboxRuntimeOptions, PreparedSandboxRuntime } from './type';
 import { ensureSandboxRuntime } from './service';
@@ -117,7 +124,7 @@ export class SandboxClient {
                 if (options?.signal?.aborted) throw recoverError;
                 logger.warn('Failed to recover sandbox after uncertain transient error', {
                   sandboxId: this.query.sandboxId,
-                  error: recoverError
+                  error: extractSandboxErrorDiagnostic(recoverError).message
                 });
               }
             );
@@ -176,6 +183,19 @@ export class SandboxClient {
     };
   }
 
+  /** 返回统一的观测事件归属上下文，供运行态异常与满盘事件复用。 */
+  getEventContext(): SandboxEventIdentityContext {
+    return {
+      sandboxId: this.query.sandboxId,
+      instanceId: this.runtime.opensandbox.id,
+      claimName: this.runtime.opensandbox.workspaceClaimName,
+      sourceType: this.query.sourceType,
+      sourceId: this.query.sourceId,
+      teamId: this.runtime.resource.teamId,
+      userId: this.query.userId
+    };
+  }
+
   getRuntimePaths() {
     return this.runtimePaths;
   }
@@ -199,29 +219,38 @@ export class SandboxClient {
       return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
     }
 
+    let attemptContext = this.getEventContext();
+
     try {
       await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     } catch (err) {
       if (options?.signal?.aborted) {
         return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
       }
-      logger.error('Failed to ensure sandbox available', {
-        sandboxId: this.query.sandboxId,
-        error: err
-      });
+      if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
+        recordSandboxRuntimeFailed({
+          error: err,
+          context: attemptContext
+        });
+      }
       return {
         stdout: '',
-        stderr: `Sandbox service is not available: ${getErrText(err)}`,
+        stderr: `Sandbox service is not available: ${err instanceof UserError ? getErrText(err) : getSafeReason(err, 'Unknown sandbox error')}`,
         exitCode: -1
       };
     }
 
-    const ensureWorkDirectory = () =>
-      this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+    const ensureWorkDirectory = () => {
+      // 每次准备目录时绑定当次连接快照；若触发自愈切到新容器并重放，重放尝试会更新为新容器归属。
+      attemptContext = this.getEventContext();
+      return this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+    };
 
     const runCommand = async () => {
       // 确认容器不可用触发 recover() 后 preparedWorkDirectory 会被清空，重放前需补建会话目录。
       await ensureWorkDirectory();
+      // 绑定本次实际执行命令的容器快照：重放时更新为新容器；结果未知仅修复连接不重放时保留原执行者。
+      attemptContext = this.getEventContext();
       return this.opensandbox.execute(command, {
         timeoutMs: options?.timeout ? options.timeout * 1000 : undefined,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -242,10 +271,13 @@ export class SandboxClient {
         return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
       }
       if (err instanceof SandboxOutcomeUnknownError) {
-        // 仅记录脱敏后的结构化诊断字段，避免经 err.cause(CommandExecutionError) 把原始命令或堆栈写入日志/OTel。
-        logger.warn('Sandbox command execution outcome is unknown after transient error', {
-          sandboxId: this.query.sandboxId,
-          ...toSafeSandboxErrorLog(err)
+        const { code, stage } = toSafeSandboxErrorLog(err);
+        // 日志复用已脱敏的 error 摘要，仅附带结构化 code/stage，避免写入重复原文或凭据。
+        recordSandboxRuntimeFailed({
+          level: 'warn',
+          error: err,
+          context: attemptContext,
+          extraLogFields: { code, ...(stage ? { stage } : {}) }
         });
         return {
           stdout: '',
@@ -255,14 +287,18 @@ export class SandboxClient {
           exitCode: -1
         };
       }
-      const safeError = toSafeSandboxErrorLog(err);
-      logger.error('Failed to execute sandbox', {
-        sandboxId: this.query.sandboxId,
-        ...safeError
-      });
+      const { code, stage, reason } = toSafeSandboxErrorLog(err);
+      if (!(err instanceof UserError) && !isSandboxErrorRecorded(err)) {
+        recordSandboxRuntimeFailed({
+          level: 'error',
+          error: err,
+          context: attemptContext,
+          extraLogFields: { code, ...(stage ? { stage } : {}) }
+        });
+      }
       return {
         stdout: '',
-        stderr: `Failed to execute sandbox: ${safeError.reason}`,
+        stderr: `Failed to execute sandbox: ${reason}`,
         exitCode: -1
       };
     }

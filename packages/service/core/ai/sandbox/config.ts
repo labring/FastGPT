@@ -54,6 +54,15 @@ export const getAgentSandboxSecrets = (): ReadonlyArray<string | undefined> => {
   return [opensandbox.apiKey, opensandbox.volumeManagerToken, proxy.secret];
 };
 
+/** 安全读取沙盒敏感配置凭据（配置未初始化时降级返回空列表），供错误脱敏与事件模块复用。 */
+export const safeGetAgentSandboxSecrets = (): ReadonlyArray<string | undefined> => {
+  try {
+    return getAgentSandboxSecrets();
+  } catch {
+    return [];
+  }
+};
+
 /** 判断当前实例配置是否已启用 Agent Sandbox 且 OpenSandbox 控制面连接信息完整。 */
 export const isAgentSandboxOpenSandboxConfigured = (): boolean => {
   if (!isAgentSandboxEnabled()) return false;

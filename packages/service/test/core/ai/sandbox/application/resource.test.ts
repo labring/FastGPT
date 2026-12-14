@@ -504,8 +504,12 @@ describe('sandbox resource lifecycle', () => {
     await stopSandboxResources([createResource()]);
 
     expect(mocks.logger.error).toHaveBeenCalledWith(
-      'Failed to stop sandbox',
-      expect.objectContaining({ sandboxId: 'sandbox-1' })
+      'Sandbox lifecycle operation failed',
+      expect.objectContaining({
+        operation: 'stop',
+        sandboxId: 'sandbox-1',
+        error: 'stop failed'
+      })
     );
   });
 
@@ -529,7 +533,7 @@ describe('sandbox resource lifecycle', () => {
     await reconcileOrphanSandboxVolumes({ now });
 
     expect(mocks.findExistingVolumeClaimNames).toHaveBeenCalledWith({ claimNames: rawVolumes });
-    expect(mocks.logger.warn).toHaveBeenCalledTimes(2);
+    expect(mocks.logger.warn).toHaveBeenCalledTimes(3);
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Skipping unmanaged PVC during orphan volume reconciliation',
       { claimName: 'fastgpt-session-legacy-no-generation', volumeNamePrefix: 'fastgpt-session' }
@@ -537,6 +541,16 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.logger.warn).toHaveBeenCalledWith(
       'Skipping unmanaged PVC during orphan volume reconciliation',
       { claimName: 'other-prefix-sandbox-1-0', volumeNamePrefix: 'fastgpt-session' }
+    );
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'Sandbox orphan reconciled',
+      expect.objectContaining({
+        operation: 'reconcile',
+        resource: 'volume',
+        errorCategory: 'orphan_reconciled',
+        claimName: 'fastgpt-session-sandbox-1-0',
+        sandboxId: 'sandbox-1'
+      })
     );
     expect(mocks.redis.delete).toHaveBeenCalledWith('orphan:fastgpt-session-legacy-referenced');
     expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('fastgpt-session-sandbox-1-0');

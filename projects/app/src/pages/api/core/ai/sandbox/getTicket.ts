@@ -71,7 +71,7 @@ async function handler(
   // 用户级 Sandbox 可能由其它 Chat 创建，签发 Ticket 前确保当前 Chat 的 IDE 根目录存在。
   await sandbox
     .runWithRecovery(() => sandbox.opensandbox.createDirectories([sessionWorkDirectory]))
-    .catch(rethrowSandboxDiskQuotaExceededError);
+    .catch((error) => rethrowSandboxDiskQuotaExceededError(error, sandbox.getEventContext()));
 
   // 签发短期 HMAC 凭证，内含租户元数据，不包含任何物理寻址信息。
   const ticket = jwt.sign(
