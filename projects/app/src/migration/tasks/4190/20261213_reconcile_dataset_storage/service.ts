@@ -26,7 +26,7 @@ import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/servi
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import {
-  getVectorStoreKey,
+  getStoreKey as getVectorStoreKey,
   publishVectorChange
 } from '@fastgpt/service/core/dataset/vectorTask/service';
 import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
