@@ -10,8 +10,6 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { type ClientSession } from '../../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
@@ -71,12 +69,9 @@ const getPasswordChangeSessionDataId = (sessionId: string) =>
 export const createPasswordChangeSession = async ({
   userId,
   loginSessionId,
-  tx,
-  session
+  tx
 }: PasswordChangeSessionData & {
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
 }): Promise<PasswordChangeSession> => {
   const sessionId = randomBytes(32).toString('base64url');
   const created = await injectRepo(TmpDataRepoToken).create({
@@ -85,11 +80,7 @@ export const createPasswordChangeSession = async ({
       data: { userId, loginSessionId },
       ttlMs: TmpDataExpireTime[TmpDataEnum.PasswordChangeSession]
     },
-    tx: resolveBridgedDbSession({
-      tx,
-      session,
-      operationName: 'createPasswordChangeSession'
-    })
+    tx
   });
 
   return { sessionId, expiredAt: created.expireAt.toISOString() };

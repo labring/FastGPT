@@ -3,7 +3,6 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import type { ClientSession } from '../../../common/mongo';
 import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
@@ -13,7 +12,6 @@ import {
   getDatasetCollectionPermissionEnabled,
   lockDatasetCollectionPermissionState
 } from './datasetSwitch';
-import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 import type { SyncChildrenPermissionResourceType } from '../inheritPermission';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import {
@@ -490,9 +488,7 @@ export async function syncDatasetToCollections({
   datasetId,
   oldEffectiveClbs,
   newEffectiveClbs,
-  tx,
-  // 过渡期兼容 Pro 存量 ClientSession 调用，WP 3.3a-3 迁净 Pro 后移除。
-  session
+  tx
 }: {
   teamId: string;
   datasetId: string;
@@ -501,23 +497,16 @@ export async function syncDatasetToCollections({
   /** Dataset 新有效 clbs（变更后）。 */
   newEffectiveClbs: CollaboratorItemType[];
   tx?: DbSession;
-  session?: ClientSession;
 }): Promise<void> {
   // 外部权限同步托管：ACL 由外部列表整份覆盖，级联写入既会被下一轮抹掉，也会与外部意图冲突。
   // 必须在收集阶段之前退出，避免对开启态的 dataset 产生任何 ACL 写。
   // folder 永远不是托管库：它只承载子知识库、没有自己的 collection，存量脏数据可能带着开关，
   // 不能因此剪掉整棵子树。
   const datasetRepo = injectRepo(DatasetRepoToken);
-  const activeTx = resolveBridgedDbSession({
-    session,
-    tx,
-    datasource: 'main',
-    operationName: 'syncDatasetToCollections'
-  });
   const datasetConfig = await datasetRepo.findTypeAndApiServer({
     datasetId: String(datasetId),
     teamId: String(teamId),
-    tx: activeTx
+    tx
   });
   if (
     datasetConfig?.type !== DatasetTypeEnum.folder &&
@@ -536,7 +525,7 @@ export async function syncDatasetToCollections({
     const children = await datasetRepo.listCollectionPermissionStatesByParents({
       teamId: String(teamId),
       parentIds: pendingParentIds.map(String),
-      tx: activeTx
+      tx
     });
     const inheritingChildren = children.filter(
       (child) =>
@@ -566,12 +555,12 @@ export async function syncDatasetToCollections({
     teamId: String(teamId),
     resourceType: PerResourceTypeEnum.dataset,
     resourceIds: descendantIds,
-    tx: activeTx
+    tx
   });
   const rootCollectionPermissionEnabled = await getDatasetCollectionPermissionEnabled({
     teamId,
     datasetId,
-    tx: activeTx
+    tx
   });
   const ownClbsMap = new Map<string, CollaboratorItemType[]>();
   for (const clb of allClbs) {
@@ -601,15 +590,15 @@ export async function syncDatasetToCollections({
 
     // 关闭态 dataset 不写 collection 快照，但必须继续向下遍历：关闭态 folder 下可以有启用态知识库
     if (collectionPermissionEnabledByDatasetId.get(currentId) === true) {
-      if (!activeTx) {
-        throw new DbConfigurationError('syncDatasetToCollections requires active tx or session');
+      if (!tx) {
+        throw new DbConfigurationError('syncDatasetToCollections requires active tx');
       }
       await syncRootCollections({
         teamId,
         datasetId: currentId,
         oldRootClbs: oldClbs,
         rootClbs: newClbs,
-        tx: activeTx
+        tx
       });
     }
 

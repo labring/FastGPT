@@ -18,10 +18,8 @@ import {
   getFolderAncestorIdsFromParentId,
   rewriteFolderSubtreeAncestorIds
 } from '@fastgpt/service/common/parentFolder/ancestorIds';
-import {
-  syncChildrenPermission,
-  syncCollaborators
-} from '@fastgpt/service/support/permission/inheritPermission';
+import { syncCollaborators } from '@fastgpt/service/support/permission/inheritPermission';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import { shouldInheritResourcePermission } from '@fastgpt/service/support/permission/resourcePermissionPolicy';
 import { syncDatasetToCollections } from '@fastgpt/service/support/permission/collection/controller';
@@ -210,11 +208,10 @@ export const moveDataset = async ({
         tx
       });
 
-      await syncChildrenPermission({
+      await resourcePermissionService.syncResourceTreePermissions({
         resource: dataset,
         resourceType: PerResourceTypeEnum.dataset,
         resourceTreeAdapter: datasetResourceTreePermissionAdapter,
-        folderTypeList: [DatasetTypeEnum.folder],
         oldParentCollaborators: oldResourceClbs,
         newParentCollaborators: newResourceClbs,
         tx

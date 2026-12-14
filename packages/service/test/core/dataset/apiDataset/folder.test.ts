@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   createApiFileFolders,
   planApiFileFolders
@@ -19,7 +19,7 @@ const folder = (id: string, parentDirId: string | null, depth: number): ApiFileR
 
 describe('planApiFileFolders', () => {
   it('仅对缺失目录预分配唯一 ID，已有映射保持原样', () => {
-    const idMap = new Map([['existing', String(new Types.ObjectId())]]);
+    const idMap = new Map([['existing', createEntityId()]]);
     const plans = planApiFileFolders({
       records: [
         folder('existing', null, 0),
@@ -29,7 +29,7 @@ describe('planApiFileFolders', () => {
       idMap
     });
     expect(plans.map(({ record }) => record.apiFileId)).toEqual(['new']);
-    expect(plans[0].id).toBeInstanceOf(Types.ObjectId);
+    expect(isValidEntityId(plans[0].id)).toBe(true);
     expect(idMap.size).toBe(1);
   });
 });
@@ -95,11 +95,11 @@ describe('createApiFileFolders', () => {
     expect(insertFolders.mock.calls[1][0][0]).toMatchObject({
       metadata: { apiFileSourceId: 'doc' },
       apiFileParentId: 'ancestor',
-      parentId: new Types.ObjectId(idMap.get('ancestor')!),
+      parentId: idMap.get('ancestor')!,
       syncChildren: true,
       inheritPermission: false
     });
-    const targetParentId = String(new Types.ObjectId());
+    const targetParentId = createEntityId();
     await createApiFileFolders({
       folders: planApiFileFolders({ records: [{ ...folder('top', null, 0) }], idMap: new Map() }),
       idMap: new Map(),
@@ -136,7 +136,7 @@ describe('createApiFileFolders', () => {
   });
 
   it('将 rootParentIds 透传给父级解析，使指定根父级下的新目录落库父级与鉴权父级一致', async () => {
-    const rootFolderId = String(new Types.ObjectId());
+    const rootFolderId = createEntityId();
     const idMap = new Map<string, string>();
     const folders = planApiFileFolders({
       records: [folder('topDir', null, 0), folder('subDir', 'topDir', 1)],

@@ -8,11 +8,6 @@ import { getTmbInfoByTmbId } from './team/controller';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { ClientSession } from '../../common/mongo';
-import {
-  bridgeDbSessionToClientSession,
-  resolveBridgedDbSession
-} from '../../common/mongo/sessionRun';
 import { getUserFallbackTeam } from './team/fallback';
 import { getActiveAccountCancellationByUserId } from './account/cancellation/read';
 import { formatTeamAccountCancellationSummary } from './account/cancellation/formatter';
@@ -52,64 +47,43 @@ export async function getUserDetail({
   userId,
   isRoot = false,
   tx,
-  session,
   createTeamIfUnavailable
 }: {
   tmbId?: string;
   userId?: string;
   isRoot?: boolean;
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
   createTeamIfUnavailable?: (params: {
     userId: string;
     tx?: DbSession;
-    /** @deprecated 过渡期兼容 pro/admin 回调，WP 3.3a-3 移除。 */
-    session?: ClientSession;
   }) => Promise<string | null | undefined>;
 }): Promise<UserDetailType> {
-  const activeTx = resolveBridgedDbSession({
-    tx,
-    session,
-    operationName: 'getUserDetail'
-  });
-  let cachedCallbackSession: ClientSession | undefined = session;
-  const getCallbackSession = () => {
-    if (!cachedCallbackSession && activeTx) {
-      cachedCallbackSession = bridgeDbSessionToClientSession(activeTx, 'main');
-    }
-    return cachedCallbackSession;
-  };
-
   const tmb = await (async () => {
     if (tmbId) {
       try {
-        const result = await getTmbInfoByTmbId({ tmbId, tx: activeTx });
+        const result = await getTmbInfoByTmbId({ tmbId, tx });
         return result;
       } catch {}
     }
     if (userId) {
       const fallback = await getUserFallbackTeam({
         userId,
-        tx: activeTx
+        tx
       });
-      if (fallback) return getTmbInfoByTmbId({ tmbId: fallback.tmbId, tx: activeTx });
+      if (fallback) return getTmbInfoByTmbId({ tmbId: fallback.tmbId, tx });
     }
     if (userId && createTeamIfUnavailable) {
       const fallbackTmbId = await createTeamIfUnavailable({
         userId: String(userId),
-        tx: activeTx,
-        get session() {
-          return getCallbackSession();
-        }
+        tx
       });
-      if (fallbackTmbId) return getTmbInfoByTmbId({ tmbId: fallbackTmbId, tx: activeTx });
+      if (fallbackTmbId) return getTmbInfoByTmbId({ tmbId: fallbackTmbId, tx });
     }
     return Promise.reject(ERROR_ENUM.unAuthorization);
   })();
   const user = await injectRepo(UserRepoToken).findDetailById({
     id: tmb.userId,
-    tx: activeTx
+    tx
   });
 
   if (!user) {
