@@ -1,10 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import {
-  getFilePreviewSecurityHeaders,
-  isActiveFilePreview
-} from '@fastgpt/service/common/s3/preview';
+import { isActiveFilePreview, resolveFilePreviewHeaders } from '@fastgpt/service/common/s3/preview';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
@@ -25,7 +22,9 @@ import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type'
 import {
   openS3DownloadStream,
   parseObjectKeyFilename,
-  resolveS3DownloadMeta
+  resolveS3DownloadMeta,
+  resolveS3DownloadPreviewHints,
+  type S3DownloadPreviewHints
 } from '@fastgpt/service/common/s3/download';
 import {
   canUseStorageDownloadRedirect,
@@ -293,22 +292,27 @@ export const handleS3ProxyDownload = async ({
   const setResponseHeaders = ({
     filename,
     contentType,
-    contentLength
+    contentLength,
+    previewHints
   }: {
     filename: string;
     contentType: string;
     contentLength?: number;
+    previewHints?: S3DownloadPreviewHints;
   }) => {
+    const { disposition, securityHeaders } = resolveFilePreviewHeaders({
+      req,
+      contentTypes: [contentType, ...(previewHints?.contentTypes ?? [])],
+      filenames: [filename, ...(previewHints?.filenames ?? [])]
+    });
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (contentLength) {
       res.setHeader('Content-Length', contentLength);
     }
-    res.setHeader('Content-Disposition', getContentDisposition({ filename, type: 'inline' }));
+    res.setHeader('Content-Disposition', getContentDisposition({ filename, type: disposition }));
     res.setHeader('Cache-Control', cacheControl);
-    for (const [name, value] of Object.entries(
-      getFilePreviewSecurityHeaders({ contentType, filename })
-    )) {
+    for (const [name, value] of Object.entries(securityHeaders)) {
       res.setHeader(name, value);
     }
   };
@@ -316,7 +320,10 @@ export const handleS3ProxyDownload = async ({
   try {
     if (req.method === 'HEAD') {
       const metadata = await bucket.getFileMetadata(objectKey);
-      setResponseHeaders(resolveS3DownloadMeta({ payload, metadata }));
+      setResponseHeaders({
+        ...resolveS3DownloadMeta({ payload, metadata }),
+        previewHints: resolveS3DownloadPreviewHints({ payload, metadata })
+      });
       res.status(200).end();
       return;
     }
@@ -389,9 +396,7 @@ export const handleS3RedirectDownload = async ({
   const metadata = await bucket.getFileMetadata(objectKey);
   if (
     !metadata?.contentType ||
-    isActiveFilePreview(metadata) ||
-    isActiveFilePreview({ contentType: payload.responseContentType, filename: payload.filename }) ||
-    isActiveFilePreview({ filename: parseObjectKeyFilename(objectKey) })
+    isActiveFilePreview(resolveS3DownloadPreviewHints({ payload, metadata }))
   ) {
     resolveS3RedirectExpiresSeconds({ expiresAt });
     return handleS3ProxyDownload({ req, res, payload });
