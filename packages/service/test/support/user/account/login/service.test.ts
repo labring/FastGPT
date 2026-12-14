@@ -20,13 +20,14 @@ describe('assertPasswordLoginUser', () => {
   });
 
   it('rejects users bound to SaaS wecom regardless of username prefix', async () => {
-    const user = await injectRepo(UserRepoToken).create({
+    const created = await injectRepo(UserRepoToken).create({
       data: {
         username: 'plain-wecom-user',
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(user._id));
+    createdUserIds.push(String(created._id));
+    const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await injectRepo(UserAccountRepoToken).bind({
       data: {
@@ -43,13 +44,14 @@ describe('assertPasswordLoginUser', () => {
   });
 
   it('allows self-hosted SSO users whose legacy username starts with wecom-', async () => {
-    const user = await injectRepo(UserRepoToken).create({
+    const created = await injectRepo(UserRepoToken).create({
       data: {
         username: 'wecom-sso-employee',
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(user._id));
+    createdUserIds.push(String(created._id));
+    const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await injectRepo(UserAccountRepoToken).bind({
       data: {
@@ -64,13 +66,14 @@ describe('assertPasswordLoginUser', () => {
   });
 
   it('falls back to legacy wecom- prefix check for unmigrated users without bindings', async () => {
-    const user = await injectRepo(UserRepoToken).create({
+    const created = await injectRepo(UserRepoToken).create({
       data: {
         username: 'wecom-legacy-unmigrated',
         status: UserStatusEnum.active
       }
     });
-    createdUserIds.push(String(user._id));
+    createdUserIds.push(String(created._id));
+    const user = (await injectRepo(UserRepoToken).findLoginById({ id: created._id }))!;
 
     await expect(assertPasswordLoginUser({ user })).rejects.toThrow(
       'Wecom user can not login with password'

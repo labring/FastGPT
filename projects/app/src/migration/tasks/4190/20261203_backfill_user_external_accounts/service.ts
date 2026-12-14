@@ -10,7 +10,7 @@ import { resolveAccountKindByUsername } from '@fastgpt/global/support/user/accou
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-
+import { withUserLock } from '@fastgpt/service/support/user/lock';
 const getUsersCollection = () => connectionMongo.connection.collection('users');
 export type BackfillEnvironmentFlags = {
   hasSso: boolean;
@@ -52,10 +52,12 @@ export const resolveBackfillEnvironmentFlags = async (): Promise<BackfillEnviron
  */
 export const classifyLegacyUsernameForBackfill = ({
   username,
+  tags,
   hasSso,
   hasSaasWecom
 }: {
   username: unknown;
+  tags?: unknown;
   hasSso: boolean;
   hasSaasWecom: boolean;
 }): LegacyUserBackfillClassification => {
@@ -71,6 +73,7 @@ export const classifyLegacyUsernameForBackfill = ({
     return { kind: 'skip' };
   }
 
+  const hasWecomTag = Array.isArray(tags) && tags.includes('wecom');
   const accountKind = resolveAccountKindByUsername({
     username: normalized,
     ssoConfigured: hasSso
@@ -102,19 +105,19 @@ export const classifyLegacyUsernameForBackfill = ({
         : { kind: 'skip' };
     }
     case 'wecom': {
-      if (hasSso && !hasSaasWecom) {
-        return { kind: 'bind', type: 'sso', externalId: normalized, rawUsername: normalized };
-      }
-      if (!hasSso && hasSaasWecom) {
-        const externalId = normalized.slice('wecom-'.length).trim();
+      const externalId = normalized.slice('wecom-'.length).trim();
+      // 历史 Pro 企微建号会写入 tags: ['wecom']，属于权威来源信号，不受当前是否开启 SSO 影响。
+      if (hasWecomTag || (!hasSso && hasSaasWecom)) {
         return externalId
           ? { kind: 'bind', type: 'wecom', externalId, rawUsername: normalized }
           : { kind: 'skip' };
       }
+      // 仅凭 wecom- 前缀且无权威标签时无法区分自建企微 SSO 与历史 SaaS 企微，保留兼容读取待登录确认。
       return { kind: 'skip_ambiguous_wecom' };
     }
+    // 通用带连字符用户名无法可靠区分本地账号（如 other-local-member）与历史 SSO 账号，
+    // 严禁盲写永久 sso 绑定以免同步误停本地成员；保留兼容读取，由实际 SSO 登录或同步 Lazy Backfill 确认。
     case 'sso':
-      return { kind: 'bind', type: 'sso', externalId: normalized, rawUsername: normalized };
     case 'email':
     case 'phone':
     case 'local':
@@ -188,15 +191,16 @@ export const backfillUserExternalAccountsBatch = async ({
   const users = await getUsersCollection()
     .find(
       { _id: { $in: ids.map((id) => new Types.ObjectId(id)) } },
-      { projection: { _id: 1, username: 1 } }
+      { projection: { _id: 1, username: 1, tags: 1 } }
     )
     .toArray();
 
   const ambiguousWecomUserIds: string[] = [];
-  const candidates: BindUserAccountWriteInput[] = [];
+  const candidateUserIds: string[] = [];
   for (const user of users) {
     const classification = classifyLegacyUsernameForBackfill({
       username: user.username,
+      tags: user.tags,
       hasSso,
       hasSaasWecom
     });
@@ -205,73 +209,91 @@ export const backfillUserExternalAccountsBatch = async ({
       continue;
     }
     if (classification.kind === 'bind') {
-      candidates.push({
-        userId: String(user._id),
-        type: classification.type,
-        externalId: classification.externalId,
-        rawUsername: classification.rawUsername
-      });
+      candidateUserIds.push(String(user._id));
     }
   }
 
-  if (candidates.length === 0 && ambiguousWecomUserIds.length === 0) {
+  if (candidateUserIds.length === 0 && ambiguousWecomUserIds.length === 0) {
     return { backfilledCount: 0, skippedAmbiguousWecomCount: 0, failures };
   }
 
   const userAccountRepo = injectRepo(UserAccountRepoToken);
   const existingBindings = await userAccountRepo.listByUserIds({
-    userIds: [...candidates.map((item) => item.userId), ...ambiguousWecomUserIds]
+    userIds: [...candidateUserIds, ...ambiguousWecomUserIds]
   });
   const boundUserIds = new Set(existingBindings.map((binding) => binding.userId));
   // 仅统计尚未存在绑定记录的歧义 wecom- 用户，避免已通过 Lazy Backfill 精确归类的账号被重复计入。
   const skippedAmbiguousWecomCount = ambiguousWecomUserIds.filter(
     (userId) => !boundUserIds.has(userId)
   ).length;
-  const pendingItems = candidates.filter((item) => !boundUserIds.has(item.userId));
+  const pendingUserIds = candidateUserIds.filter((userId) => !boundUserIds.has(userId));
 
-  if (pendingItems.length === 0) {
+  if (pendingUserIds.length === 0) {
     return { backfilledCount: 0, skippedAmbiguousWecomCount, failures };
   }
 
-  try {
-    const { boundCount } = await userAccountRepo.bulkBind({ items: pendingItems });
-    return { backfilledCount: boundCount, skippedAmbiguousWecomCount, failures };
-  } catch (error) {
-    // 仅对跨用户唯一键冲突降级逐条隔离坏数据；网络抖动或数据库瞬态故障向上抛出以终止当前批次、避免错记为坏数据。
-    if (!isDbUniqueConflictError(error)) {
-      throw error;
-    }
+  // 与注销匿名化、管理员改名和登录补绑共用 withUserLock 互斥，锁内重读最新用户快照与绑定，
+  // 防止将已注销/已改名用户的旧身份重新绑定到匿名账号或冲突主体上。
+  let backfilledCount = 0;
+  for (const userId of pendingUserIds) {
+    try {
+      const didBind = await withUserLock(userId, async () => {
+        const freshUser = await getUsersCollection().findOne(
+          { _id: new Types.ObjectId(userId) },
+          { projection: { _id: 1, username: 1, tags: 1 } }
+        );
+        if (!freshUser) return false;
 
-    let backfilledCount = 0;
-    for (const item of pendingItems) {
-      try {
+        const freshClassification = classifyLegacyUsernameForBackfill({
+          username: freshUser.username,
+          tags: freshUser.tags,
+          hasSso,
+          hasSaasWecom
+        });
+        if (freshClassification.kind !== 'bind') return false;
+
+        const currentBindings = await userAccountRepo.listByUserId({ userId });
+        if (currentBindings.length > 0) return false;
+
         const existing = await userAccountRepo.findByIdentity({
-          type: item.type,
-          externalId: item.externalId
+          type: freshClassification.type,
+          externalId: freshClassification.externalId
         });
         if (existing) {
-          if (existing.userId !== item.userId) {
+          if (existing.userId !== userId) {
             failures.set(
-              item.userId,
-              `External account identity conflict for type "${item.type}"; inspect duplicate users before retrying`
+              userId,
+              `External account identity conflict for type "${freshClassification.type}"; inspect duplicate users before retrying`
             );
           }
-          continue;
+          return false;
         }
-        await userAccountRepo.bind({ data: item });
+
+        await userAccountRepo.bind({
+          data: {
+            userId,
+            type: freshClassification.type,
+            externalId: freshClassification.externalId,
+            rawUsername: freshClassification.rawUsername
+          }
+        });
+        return true;
+      });
+      if (didBind) {
         backfilledCount += 1;
-      } catch (itemError) {
-        if (!isDbUniqueConflictError(itemError)) {
-          throw itemError;
-        }
-        failures.set(
-          item.userId,
-          `External account identity conflict for type "${item.type}"; inspect duplicate users before retrying`
-        );
       }
+    } catch (itemError) {
+      if (!isDbUniqueConflictError(itemError)) {
+        throw itemError;
+      }
+      failures.set(
+        userId,
+        'External account identity conflict during concurrent backfill; inspect duplicate users before retrying'
+      );
     }
-    return { backfilledCount, skippedAmbiguousWecomCount, failures };
   }
+
+  return { backfilledCount, skippedAmbiguousWecomCount, failures };
 };
 
 /**
@@ -298,7 +320,7 @@ export const readUserExternalAccountsValidationBatch = async ({
           ...(lastId ? { $gt: new Types.ObjectId(lastId) } : {})
         }
       },
-      { projection: { _id: 1, username: 1 } }
+      { projection: { _id: 1, username: 1, tags: 1 } }
     )
     .sort({ _id: 1 })
     .hint({ _id: 1 })
@@ -309,6 +331,7 @@ export const readUserExternalAccountsValidationBatch = async ({
   for (const record of records) {
     const classification = classifyLegacyUsernameForBackfill({
       username: record.username,
+      tags: record.tags,
       hasSso,
       hasSaasWecom
     });

@@ -103,14 +103,24 @@ describe('classifyLegacyUsernameForBackfill', () => {
       rawUsername: 'microsoft-ms-1'
     });
 
-    // wecom- 单边 SSO 归属 sso（保留完整 username）
+    // 历史 Pro 企微建号带有 tags: ['wecom'] 权威信号，即使当前开启 SSO 也必须归属 wecom
+    expect(
+      classifyLegacyUsernameForBackfill({
+        username: 'wecom-corp1',
+        tags: ['wecom'],
+        hasSso: true,
+        hasSaasWecom: false
+      })
+    ).toEqual({ kind: 'bind', type: 'wecom', externalId: 'corp1', rawUsername: 'wecom-corp1' });
+
+    // wecom- 无权威标签且开启 SSO 时视为歧义跳过，交由下次登录 Lazy Backfill
     expect(
       classifyLegacyUsernameForBackfill({
         username: 'wecom-corp1',
         hasSso: true,
         hasSaasWecom: false
       })
-    ).toEqual({ kind: 'bind', type: 'sso', externalId: 'wecom-corp1', rawUsername: 'wecom-corp1' });
+    ).toEqual({ kind: 'skip_ambiguous_wecom' });
 
     // wecom- 单边 SaaS 企微归属 wecom（剥离 wecom- 前缀）
     expect(
@@ -137,18 +147,18 @@ describe('classifyLegacyUsernameForBackfill', () => {
       })
     ).toEqual({ kind: 'skip_ambiguous_wecom' });
 
-    // 通用 SSO 连字符规则仅在 hasSso=true 时生效
+    // 通用带连字符用户名无法可靠区分本地成员与历史 SSO，回填阶段一律跳过、保留兼容读取
     expect(
       classifyLegacyUsernameForBackfill({
         username: 'dingtalk-u1',
         hasSso: true,
         hasSaasWecom: false
       })
-    ).toEqual({ kind: 'bind', type: 'sso', externalId: 'dingtalk-u1', rawUsername: 'dingtalk-u1' });
+    ).toEqual({ kind: 'skip' });
     expect(
       classifyLegacyUsernameForBackfill({
-        username: 'dingtalk-u1',
-        hasSso: false,
+        username: 'other-local-member',
+        hasSso: true,
         hasSaasWecom: false
       })
     ).toEqual({ kind: 'skip' });
@@ -236,13 +246,15 @@ describe('backfillUserExternalAccounts', () => {
     const firstRun = createContext();
     await expect(backfillUserExternalAccounts(firstRun.context)).resolves.toEqual({
       scannedCount: 8,
-      backfilledCount: 4,
-      skippedAmbiguousWecomCount: 0
+      backfilledCount: 2,
+      skippedAmbiguousWecomCount: 1
     });
 
     await expect(repo.listByUserId({ userId: String(rootUser._id) })).resolves.toEqual([]);
     await expect(repo.listByUserId({ userId: String(emailUser._id) })).resolves.toEqual([]);
     await expect(repo.listByUserId({ userId: String(cancelledUser._id) })).resolves.toEqual([]);
+    await expect(repo.listByUserId({ userId: String(wecomSsoUser._id) })).resolves.toEqual([]);
+    await expect(repo.listByUserId({ userId: String(genericSsoUser._id) })).resolves.toEqual([]);
 
     await expect(
       repo.findByIdentity({ type: 'wechat', externalId: 'openid-1' })
@@ -255,18 +267,6 @@ describe('backfillUserExternalAccounts', () => {
     ).resolves.toMatchObject({
       userId: String(githubUser._id),
       rawUsername: 'git-octocat'
-    });
-    await expect(
-      repo.findByIdentity({ type: 'sso', externalId: 'wecom-sso-member' })
-    ).resolves.toMatchObject({
-      userId: String(wecomSsoUser._id),
-      rawUsername: 'wecom-sso-member'
-    });
-    await expect(
-      repo.findByIdentity({ type: 'sso', externalId: 'feishu-emp-1' })
-    ).resolves.toMatchObject({
-      userId: String(genericSsoUser._id),
-      rawUsername: 'feishu-emp-1'
     });
 
     const alreadyBoundRecords = await repo.listByUserId({ userId: String(alreadyBoundUser._id) });
@@ -331,7 +331,7 @@ describe('backfillUserExternalAccounts', () => {
     const run = createContext();
     await expect(backfillUserExternalAccounts(run.context)).resolves.toEqual({
       scannedCount: 3,
-      backfilledCount: 1,
+      backfilledCount: 0,
       skippedAmbiguousWecomCount: 1
     });
 
@@ -339,9 +339,7 @@ describe('backfillUserExternalAccounts', () => {
     await expect(
       repo.listByUserId({ userId: String(alreadyBoundWecomUser._id) })
     ).resolves.toHaveLength(1);
-    await expect(
-      repo.findByIdentity({ type: 'sso', externalId: 'oidc-user-1' })
-    ).resolves.toMatchObject({ userId: String(ssoUser._id) });
+    await expect(repo.listByUserId({ userId: String(ssoUser._id) })).resolves.toEqual([]);
   });
 
   it('isolates identity conflicts into failedRecords and heals on retry after conflict resolution', async () => {

@@ -1153,6 +1153,25 @@ export class MongoUserRepository
     return (res.matchedCount ?? 0) === 1;
   }
 
+  async updateWecomLicenseById({
+    id,
+    activated,
+    tx
+  }: { id: string; activated: boolean } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      { $set: { 'meta.isActivatedWecomLicense': activated } },
+      txOpts
+    );
+    return (res.matchedCount ?? 0) === 1;
+  }
+
   async anonymizeById({
     id,
     username,

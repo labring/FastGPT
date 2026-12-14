@@ -65,7 +65,7 @@ describe('validateSystemMigrationRegistry', () => {
   });
 
   it('appends user external account backfill as an independent v4.19.0 task', () => {
-    const task = systemMigrations.at(-1);
+    const task = systemMigrations.find(({ id }) => id === '20261203_backfill_user_external_accounts');
     expect(task).toMatchObject({
       id: '20261203_backfill_user_external_accounts',
       version: '4.19.0',

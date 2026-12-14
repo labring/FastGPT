@@ -166,7 +166,10 @@ describe('UserAccountRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('creates all fg_-prefixed indexes on user_external_accounts', async () => {
-        const model = getDbRuntime().bindMongoModel(userAccountMongoCollection);
+        const model = getDbRuntime().bindMongoModel<
+          UserAccountMongoDoc,
+          Model<UserAccountMongoDoc>
+        >(userAccountMongoCollection);
         const report = await inspectMongoIndexes({
           client: model.base,
           collections: [userAccountMongoCollection]
