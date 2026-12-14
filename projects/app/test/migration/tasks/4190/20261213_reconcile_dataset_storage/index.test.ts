@@ -303,6 +303,29 @@ describe('dataset storage migration', () => {
     expect(mockVectorInsert).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])(
+    'preserves null index positions and counts skipped chunks with missing text = %s',
+    async (missing) => {
+      const live = index('1');
+      const doc = {
+        _id: oid(),
+        ...scope,
+        indexes: missing ? [null, index('2'), live] : [null, live]
+      };
+      await chunks().insertOne(doc);
+      expect(await reconcileDatasetStorage(createContext().context)).toMatchObject({
+        repaired: missing ? 1 : 0,
+        skipped: 1,
+        skippedIds: String(doc._id)
+      });
+      expect(await chunks().findOne({ _id: doc._id })).toEqual({
+        ...doc,
+        indexes: missing ? [null, index('100'), live] : doc.indexes
+      });
+      expect(mockVectorInsert).toHaveBeenCalledTimes(missing ? 1 : 0);
+    }
+  );
+
   it('rejects malformed nonempty IDs even alongside absent legacy IDs', async () => {
     await chunks().insertOne({ ...scope, indexes: [{ text: 'legacy' }, index('1.2')] });
     await expect(reconcileDatasetStorage(createContext().context)).rejects.toThrow(

@@ -240,7 +240,16 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           ...(state.lastId && { $gt: new Types.ObjectId(state.lastId) })
         }
       },
-      { ...primary, projection: { teamId: 1, datasetId: 1, collectionId: 1, 'indexes.dataId': 1 } }
+      {
+        ...primary,
+        projection: {
+          teamId: 1,
+          datasetId: 1,
+          collectionId: 1,
+          // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新。
+          indexes: { $map: { input: '$indexes', as: 'item', in: { dataId: '$$item.dataId' } } }
+        }
+      }
     )
     .sort({ _id: 1 })
     .limit(limit)

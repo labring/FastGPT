@@ -202,10 +202,10 @@ describe('file reconciliation', () => {
   it('checks every possible legacy UID boundary within the same source before deleting attachments', async () => {
     const appId = oid();
     const active = `chat/app/${appId}/org/member/file/report.pdf`;
-    const encoded = encodeS3ObjectKey(`chat/${appId}/org/member/sales team/file/report.pdf`);
+    const encoded = encodeS3ObjectKey(`chat/${appId}/org/member/sales team/notes/report.pdf`);
     const orphan = active.replace('/member/file/', '/member/unused-parsed/');
     await db('chats').insertMany(
-      ['file', 'sales team/file', 'anchor'].map((chatId) => ({ teamId, appId, chatId }))
+      ['file', 'sales team/notes', 'anchor'].map((chatId) => ({ teamId, appId, chatId }))
     );
     put([active, encoded, orphan, `chat/app/${appId}/u/anchor/ok.pdf`]);
     expect(await inspect()).toMatchObject({ missingChat: 1, deletedFiles: 1 });
