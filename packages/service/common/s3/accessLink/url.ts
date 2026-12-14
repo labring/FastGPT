@@ -1,5 +1,8 @@
 import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
-import { parseSignedS3DownloadAlias } from '@fastgpt-sdk/storage/access-link';
+import {
+  decodeExpiresAtMinute,
+  parseSignedS3DownloadAlias
+} from '@fastgpt-sdk/storage/access-link';
 import { serviceEnv } from '../../../env';
 import { getStorageFileDomain } from '../config/constants';
 import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runtime';
@@ -127,6 +130,22 @@ export const resolveS3DownloadAliasFromUrl = (url: string) => {
     return extractSignedAliasFromPrefixes(parsedUrl.pathname, allowedRoutes);
   } catch {
     return '';
+  }
+};
+
+/**
+ * 纯本地判断链接是否属于本实例签发且已过期的下载短链（不触发 DB/网络请求）。
+ * 非本实例链接、外部域名链接或仍在有效期内的短链一律返回 false。
+ */
+export const isExpiredLocalSignedDownloadUrl = (url: string, nowMs = Date.now()): boolean => {
+  const signedAlias = resolveS3DownloadAliasFromUrl(url);
+  if (!signedAlias) return false;
+
+  try {
+    const parsed = parseSignedS3DownloadAlias(signedAlias);
+    return decodeExpiresAtMinute(parsed.expMinute36).getTime() <= nowMs;
+  } catch {
+    return false;
   }
 };
 
