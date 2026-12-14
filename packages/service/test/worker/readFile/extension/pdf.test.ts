@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isLiteParseWasmLoadError,
+  isLiteParseWasmRuntimeError,
   readPdfFileWithFallback
 } from '@fastgpt/service/worker/readFile/extension/pdf';
 import {
@@ -67,6 +68,32 @@ describe('readPdfFile', () => {
     );
   });
 
+  it('LiteParse WASM 运行时 trap（RuntimeError: unreachable）时回退到 PDF.js', async () => {
+    const error = new WebAssembly.RuntimeError('unreachable');
+    const expected = { rawText: 'pdfjs fallback text' };
+    mockReadPdfByLiteParse.mockRejectedValue(error);
+    mockReadPdfByPdfJs.mockResolvedValue(expected);
+
+    const params = {
+      extension: 'pdf',
+      encoding: 'utf-8',
+      buffer: Buffer.from('pdf')
+    };
+    const result = await readPdfFileWithFallback(params, {
+      readByLiteParse: mockReadPdfByLiteParse,
+      readByPdfJs: mockReadPdfByPdfJs,
+      warn: mockWarn
+    });
+
+    expect(result).toBe(expected);
+    expect(mockReadPdfByLiteParse).toHaveBeenCalledWith(params);
+    expect(mockReadPdfByPdfJs).toHaveBeenCalledWith(params);
+    expect(mockWarn).toHaveBeenCalledWith(
+      'LiteParse WASM runtime error, fallback to PDF.js',
+      error
+    );
+  });
+
   it('LiteParse 普通解析失败时直接抛出错误', async () => {
     const error = new Error('Invalid PDF structure');
     mockReadPdfByLiteParse.mockRejectedValue(error);
@@ -104,6 +131,26 @@ describe('isLiteParseWasmLoadError', () => {
 
   it('不把普通 PDF 解析错误识别为 WASM 加载错误', () => {
     expect(isLiteParseWasmLoadError(new Error('Invalid PDF structure'))).toBe(false);
+  });
+});
+
+describe('isLiteParseWasmRuntimeError', () => {
+  it('识别 WebAssembly.RuntimeError 与含 wasm 调用栈的 RuntimeError', () => {
+    expect(isLiteParseWasmRuntimeError(new WebAssembly.RuntimeError('unreachable'))).toBe(true);
+
+    const serializedError = new Error('unreachable');
+    serializedError.name = 'RuntimeError';
+    serializedError.stack =
+      'RuntimeError: unreachable\n    at wasm://wasm/00f8e1a2:wasm-function[1]';
+    expect(isLiteParseWasmRuntimeError(serializedError)).toBe(true);
+  });
+
+  it('不把普通 PDF 解析错误识别为 WASM 运行时错误', () => {
+    expect(isLiteParseWasmRuntimeError(new Error('Invalid PDF structure'))).toBe(false);
+    const nonWasmRuntimeError = new Error('boom');
+    nonWasmRuntimeError.name = 'RuntimeError';
+    nonWasmRuntimeError.stack = 'RuntimeError: boom\n    at parsePdf (/app/pdf.js:10:1)';
+    expect(isLiteParseWasmRuntimeError(nonWasmRuntimeError)).toBe(false);
   });
 });
 

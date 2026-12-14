@@ -96,4 +96,31 @@ describe('readPdfByLiteParse', () => {
 
     expect(mockLiteParseFree).toHaveBeenCalledTimes(1);
   });
+
+  it('WASM 运行时 trap 时跳过 free 且后续调用直接短路报错以回退 PDF.js', async () => {
+    const trapError = new WebAssembly.RuntimeError('unreachable');
+    mockLiteParseParse.mockRejectedValueOnce(trapError);
+
+    await expect(
+      readPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('corrupt pdf')
+      })
+    ).rejects.toBe(trapError);
+
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+
+    // 同一 worker 内的后续解析不再调用已污染的 WASM 实例
+    await expect(
+      readPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('next pdf')
+      })
+    ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+
+    expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
+    expect(mockLiteParseParse).toHaveBeenCalledTimes(1);
+  });
 });

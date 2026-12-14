@@ -10,6 +10,19 @@ const workerRequire = createRequire(path.join(process.cwd(), 'worker', 'readFile
 
 type LiteParseWasmModule = typeof import('@llamaindex/liteparse-wasm');
 let liteParseWasmModulePromise: Promise<LiteParseWasmModule> | undefined;
+let liteParseWasmPoisoned = false;
+
+/**
+ * 判断错误是否为 LiteParse WASM 运行时 trap（如 Rust panic 触发的 `RuntimeError: unreachable`）。
+ * 兼容真实 `WebAssembly.RuntimeError` 与跨 realm / 序列化后保留 `wasm://` 调用栈的 `RuntimeError`。
+ */
+export const isLiteParseWasmRuntimeError = (error: unknown): boolean => {
+  if (error instanceof WebAssembly.RuntimeError) return true;
+  if (error instanceof Error) {
+    return error.name === 'RuntimeError' && /\bwasm:\/\//i.test(error.stack ?? '');
+  }
+  return false;
+};
 
 /**
  * 在当前 worker 内初始化并复用一份 LiteParse WASM 实例。
@@ -47,22 +60,46 @@ const loadLiteParseWasm = () => {
 export const readPdfByLiteParse = async ({
   buffer
 }: ReadRawTextByBuffer): Promise<ReadFileResponse> => {
+  if (liteParseWasmPoisoned) {
+    throw new WebAssembly.RuntimeError('LiteParse WASM instance poisoned after previous trap');
+  }
+
   const { LiteParse } = await loadLiteParseWasm();
   const pages: ParsedPage[] = [];
 
   for (let pageStart = 1; pageStart <= LITE_PARSE_MAX_PAGES; pageStart += LITE_PARSE_BATCH_PAGES) {
     const pageEnd = pageStart + LITE_PARSE_BATCH_PAGES - 1;
-    const parser = new LiteParse({
-      ocrEnabled: false,
-      maxPages: LITE_PARSE_MAX_PAGES,
-      targetPages: `${pageStart}-${pageEnd}`,
-      quiet: true
-    });
+    let parser: InstanceType<LiteParseWasmModule['LiteParse']> | undefined;
     const result = await (async () => {
+      let parseError: unknown;
       try {
+        parser = new LiteParse({
+          ocrEnabled: false,
+          maxPages: LITE_PARSE_MAX_PAGES,
+          targetPages: `${pageStart}-${pageEnd}`,
+          quiet: true
+        });
         return await parser.parse(buffer);
+      } catch (error) {
+        parseError = error;
+        if (isLiteParseWasmRuntimeError(error)) {
+          // wasm-bindgen 模块内缓存单一 wasm 实例且 Rust panic=abort 不会执行 Drop；
+          // trap 后线性内存与锁状态不可信，标记污染后由上层回退到 PDF.js，直至 worker 回收。
+          liteParseWasmPoisoned = true;
+        }
+        throw error;
       } finally {
-        parser.free();
+        // WASM trap 后跳过 parser.free()，避免二次 trap 覆盖原始 RuntimeError。
+        if (parser && !isLiteParseWasmRuntimeError(parseError)) {
+          try {
+            parser.free();
+          } catch (freeError) {
+            if (isLiteParseWasmRuntimeError(freeError)) {
+              liteParseWasmPoisoned = true;
+            }
+            if (!parseError) throw freeError;
+          }
+        }
       }
     })();
 
