@@ -38,7 +38,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { McpOutLinkAppType, OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import {
   createShareChat,
@@ -50,7 +50,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { AppContext } from '../../context';
-import { formatOutLinkUsagePoints } from '../utils';
+import { formatOutLinkUsagePoints, qpmRules } from '../utils';
 
 type McpOutLinkItem = OutLinkSchemaType<McpOutLinkAppType>;
 
@@ -121,7 +121,7 @@ const MCP = ({
     () => ({
       name: '',
       limit: {
-        QPM: 100,
+        QPM: DEFAULT_OUT_LINK_QPM,
         maxUsagePoints: -1
       },
       app: {
@@ -232,7 +232,7 @@ const MCP = ({
                                 name: item.name,
                                 limit: {
                                   expiredTime: item.limit?.expiredTime,
-                                  QPM: item.limit?.QPM ?? 100,
+                                  QPM: item.limit?.QPM ?? DEFAULT_OUT_LINK_QPM,
                                   maxUsagePoints: item.limit?.maxUsagePoints ?? -1
                                 },
                                 app: {
@@ -453,8 +453,11 @@ function EditMcpModal({
                 </Flex>
                 <Input
                   max={1000}
+                  type="number"
+                  min={qpmRules.min}
+                  step={1}
                   {...register('limit.QPM', {
-                    min: 0,
+                    ...qpmRules,
                     max: 1000,
                     valueAsNumber: true,
                     required: t('publish:qpm_is_empty')

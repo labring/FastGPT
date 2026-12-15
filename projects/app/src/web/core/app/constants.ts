@@ -1,3 +1,4 @@
+import { DEFAULT_OUT_LINK_QPM } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type AppDetailType } from '@fastgpt/global/core/app/type';
 import type {
@@ -31,7 +32,7 @@ export const defaultOutLinkForm: Omit<OutLinkEditType, 'app'> = {
   showFullText: false,
   canDownloadSource: false,
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
 };
@@ -39,7 +40,7 @@ export const defaultOutLinkForm: Omit<OutLinkEditType, 'app'> = {
 export const defaultFeishuOutLinkForm: OutLinkEditType<FeishuAppType> = {
   name: '',
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
 };
@@ -47,7 +48,7 @@ export const defaultFeishuOutLinkForm: OutLinkEditType<FeishuAppType> = {
 export const defaultDingtalkOutlinkForm: OutLinkEditType<DingtalkAppType> = {
   name: '',
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
 };

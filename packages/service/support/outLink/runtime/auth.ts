@@ -6,7 +6,7 @@ import type {
 } from '@fastgpt/global/support/outLink/api';
 import { axios } from '../../../common/api/axios';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
-import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
+import { OutLinkQpmReadSchema, type OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { S3_KEY_PATH_INVALID_CHARS } from '../../../common/s3/config/constants';
@@ -50,14 +50,14 @@ export const authOutLinkInit = async ({
 };
 
 const assertOutLinkQpmLimit = async (outLink: OutLinkSchemaType, uid: string) => {
-  if (!outLink.limit || !outLink.limit.QPM) {
+  if (outLink.limit?.QPM === undefined) {
     return;
   }
 
   await assertOutLinkRateLimit({
     outLinkId: String(outLink._id),
     uid,
-    limit: outLink.limit.QPM
+    limit: OutLinkQpmReadSchema.parse(outLink.limit.QPM)
   });
 };
 

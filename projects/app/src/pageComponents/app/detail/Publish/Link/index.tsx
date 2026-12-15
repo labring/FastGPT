@@ -21,7 +21,7 @@ import {
   HStack
 } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { delShareChatById, createShareChat, putShareChat } from '@/web/support/outLink/api';
+import { delShareChatById, createShareChat, updateShareChat } from '@/web/support/outLink/api';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { useForm } from 'react-hook-form';
@@ -30,7 +30,7 @@ import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { formatOutLinkUsagePoints } from '../utils';
+import { formatOutLinkUsagePoints, qpmRules } from '../utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import dayjs from 'dayjs';
@@ -311,10 +311,13 @@ function EditLinkModal({
       onSuccess: onCreate
     }
   );
-  const { runAsync: onclickUpdate, loading: updating } = useRequest(putShareChat, {
-    errorToast: t('common:update_failed'),
-    onSuccess: onEdit
-  });
+  const { runAsync: onclickUpdate, loading: updating } = useRequest(
+    (data: OutLinkEditType & { _id: string }) => updateShareChat(data, defaultData.limit),
+    {
+      errorToast: t('common:update_failed'),
+      onSuccess: onEdit
+    }
+  );
 
   return (
     <MyModal
@@ -373,8 +376,11 @@ function EditLinkModal({
                 </Flex>
                 <Input
                   max={1000}
+                  type="number"
+                  min={qpmRules.min}
+                  step={1}
                   {...register('limit.QPM', {
-                    min: 0,
+                    ...qpmRules,
                     max: 1000,
                     valueAsNumber: true,
                     required: t('publish:qpm_is_empty')

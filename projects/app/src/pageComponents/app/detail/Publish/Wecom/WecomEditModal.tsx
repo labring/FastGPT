@@ -16,6 +16,7 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { format } from 'date-fns';
 import { ShareLinkContainer } from '../components/showShareLinkModal';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
+import { qpmRules } from '../utils';
 
 const WecomEditModal = ({
   appId,
@@ -68,7 +69,7 @@ const WecomEditModal = ({
     runAsync: onclickUpdate,
     loading: updating,
     data: updatedShareId
-  } = useRequest((e) => updateShareChat(e), {
+  } = useRequest((e) => updateShareChat(e, defaultData.limit), {
     errorToast: t('common:update_failed'),
     successToast: t('common:update_success'),
     onSuccess: onEdit
@@ -139,8 +140,11 @@ const WecomEditModal = ({
                   </FormLabel>
                   <Input
                     max={1000}
+                    type="number"
+                    min={qpmRules.min}
+                    step={1}
                     {...register('limit.QPM', {
-                      min: 0,
+                      ...qpmRules,
                       max: 1000,
                       valueAsNumber: true,
                       required: t('publish:qpm_is_empty')

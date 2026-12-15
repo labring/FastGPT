@@ -1,3 +1,5 @@
+export const DEFAULT_OUT_LINK_QPM = 100;
+
 export enum PublishChannelEnum {
   share = 'share',
   iframe = 'iframe',

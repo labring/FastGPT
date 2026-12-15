@@ -14,7 +14,6 @@ import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
-  OutLinkEditSchema,
   OutLinkUpdateBodySchema,
   OutLinkUpdateResponseSchema,
   type OutLinkUpdateBodyType,
@@ -104,7 +103,7 @@ export async function handler(
       ...(showRunningStatus !== undefined ? { showRunningStatus } : {}),
       ...(showSkillReferences !== undefined ? { showSkillReferences } : {}),
       ...(showFullText !== undefined ? { showFullText } : {}),
-      ...(limit !== undefined ? { limit: OutLinkEditSchema.shape.limit.parse(limit) } : {}),
+      ...(limit !== undefined ? { limit } : {}),
       // 微信连接由扫码和轮询维护，旧客户端回传 app 时保留原连接。
       ...(outLink.type !== PublishChannelEnum.wechat && app !== undefined ? { app } : {})
     };

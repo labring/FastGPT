@@ -315,6 +315,58 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     }
   });
 
+  it('preserves stored zero QPM until explicitly edited and patches limits independently', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'Legacy QPM',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const links = connectionMongo.connection.db!.collection('outlinks');
+    const _id = new ObjectId();
+    const expiredTime = new Date('2035-01-01');
+    const hookUrl = 'https://example.com/hook';
+    try {
+      await links.insertOne({
+        _id,
+        shareId: String(_id),
+        teamId: new ObjectId(auth.teamId),
+        tmbId: new ObjectId(auth.tmbId),
+        appId: app._id,
+        type: PublishChannelEnum.share,
+        name: 'Legacy',
+        usagePoints: 0,
+        limit: { QPM: 0, maxUsagePoints: 10, expiredTime, hookUrl }
+      });
+      const edit = async (patch: Record<string, unknown>) => {
+        const result = await Call(updateApi.default, {
+          auth,
+          body: { _id: String(_id), ...patch }
+        });
+        expect(result.code).toBe(200);
+        return links.findOne({ _id });
+      };
+      expect(await edit({ name: '$name' })).toMatchObject({ name: '$name', limit: { QPM: 0 } });
+      expect((await edit({ limit: { maxUsagePoints: 0 } }))?.limit).toEqual({
+        QPM: 0,
+        maxUsagePoints: 0,
+        expiredTime,
+        hookUrl
+      });
+      expect((await edit({ limit: { QPM: 12, expiredTime: null } }))?.limit).toEqual({
+        QPM: 12,
+        maxUsagePoints: 0,
+        hookUrl
+      });
+      await links.updateOne({ _id }, { $set: { limit: null } });
+      expect((await edit({ limit: { maxUsagePoints: 3 } }))?.limit).toEqual({ maxUsagePoints: 3 });
+    } finally {
+      await links.deleteOne({ _id });
+      await deleteOneAppDoc({ _id: app._id });
+    }
+  });
+
   it('preserves runtime absence semantics on legacy share rows while keeping explicit false and list display defaults', async () => {
     const owner = await getUser('legacy-share-runtime-owner');
     const app = await insertAppDoc({

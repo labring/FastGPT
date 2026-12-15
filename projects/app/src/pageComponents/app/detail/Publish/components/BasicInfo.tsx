@@ -6,6 +6,7 @@ import { useTranslation } from 'next-i18next';
 import { type UseFormRegister, type UseFormSetValue } from 'react-hook-form';
 import { type OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
+import { qpmRules } from '../utils';
 
 function BasicInfo({
   register,
@@ -39,8 +40,11 @@ function BasicInfo({
         </FormLabel>
         <Input
           max={1000}
+          type="number"
+          min={qpmRules.min}
+          step={1}
           {...register('limit.QPM', {
-            min: 0,
+            ...qpmRules,
             max: 1000,
             valueAsNumber: true,
             required: t('publish:qpm_is_empty')

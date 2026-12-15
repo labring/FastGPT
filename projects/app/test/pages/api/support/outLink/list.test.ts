@@ -114,6 +114,15 @@ describe('list outlink anonymous access', () => {
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
+  it('shows the effective QPM for a legacy zero limit without rewriting it', async () => {
+    mocks.listByAppAndType.mockResolvedValue([
+      { ...baseOutLink, limit: { QPM: 0, maxUsagePoints: 0 } }
+    ]);
+    const [item] = await invokeList({ appId: id, type: PublishChannelEnum.share });
+    expect(item.limit).toMatchObject({ QPM: 100, maxUsagePoints: 0 });
+    expect(mocks.updateById).not.toHaveBeenCalled();
+  });
+
   it('normalizes legacy share links to anonymous access', async () => {
     mocks.listByAppAndType.mockResolvedValue([baseOutLink]);
     mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, creator]]));

@@ -57,13 +57,16 @@ const DingTalkEditModal = ({
 
   const { runAsync: onclickUpdate, loading: updating } = useRequest(
     (e) =>
-      updateShareChat({
-        ...e,
-        app: {
-          clientId: e?.app?.clientId?.trim() ?? '',
-          clientSecret: e.app?.clientSecret?.trim() ?? ''
-        }
-      }),
+      updateShareChat(
+        {
+          ...e,
+          app: {
+            clientId: e?.app?.clientId?.trim() ?? '',
+            clientSecret: e.app?.clientSecret?.trim() ?? ''
+          }
+        },
+        defaultData.limit
+      ),
     {
       errorToast: t('common:update_failed'),
       successToast: t('common:update_success'),

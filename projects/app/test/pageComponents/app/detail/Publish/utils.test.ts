@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OutLinkEditSchema } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
-import { formatOutLinkUsagePoints } from '@/pageComponents/app/detail/Publish/utils';
+import { formatOutLinkUsagePoints, qpmRules } from '@/pageComponents/app/detail/Publish/utils';
 
 vi.mock('@fastgpt/service/common/rateLimit/interface/outLink', () => ({
   assertOutLinkRateLimit: vi.fn().mockResolvedValue(undefined)
@@ -61,4 +61,14 @@ describe('formatOutLinkUsagePoints', () => {
       authOutLinkLimit({ outLink, outLinkUid: 'guest-1', question: 'hi' })
     ).rejects.toThrow('链接超出使用限制');
   });
+});
+
+it.each([
+  [0, false],
+  [-1, false],
+  [1.5, false],
+  [1, true],
+  [1000, true]
+] as const)('validates the publish form QPM value %s', (value, valid) => {
+  expect(value >= qpmRules.min && qpmRules.validate(value)).toBe(valid);
 });
