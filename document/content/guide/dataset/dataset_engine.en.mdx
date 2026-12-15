@@ -3,6 +3,8 @@ title: 'Knowledge Base Dual-Engine Principles'
 description: Understand storage decoupling, vector retrieval, BM25 full-text indexing, hybrid search, and two-stage reranking mechanisms.
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 {/* Preserve incoming bookmarks for reorganized sections. */}
 
 <span id="semantic-search" />
@@ -54,8 +56,16 @@ In MongoDB's `dataset_datas` collection, each chunk record stores raw content (`
 
 ### 2. Full-Text Search Engine
 
-- **Core Mechanism**: Tokenizes text and ranks keyword matches natively within the configured vector backend. When the vector store is **Milvus (`≥ 2.5.16`)**, full-text search uses Milvus **BM25** (`modeldata_v2` single table) with `lingua` language identification by default for higher accuracy (configurable to `MILVUS_LANGUAGE_IDENTIFIER=whatlang` for faster throughput); on PG, OceanBase, SeekDB, openGauss, and MongoDB search stores, full-text search uses each backend's native full-text indexing and tokenization.
+- **Core Mechanism**: Full-text search splits text into terms and ranks results by keyword relevance. The configured vector store normally handles indexing and search.
+- **Milvus (`≥ 2.5.16`)** uses BM25 and stores vectors and full-text data in the same `modeldata_v2` table. It uses `lingua` for more accurate language detection by default. Set `MILVUS_LANGUAGE_IDENTIFIER=whatlang` to prioritize speed. In FastGPT v4.18.0 and v4.18.1, Milvus uses `jieba` for text it identifies as Chinese, the `english` analyzer for English, and the `standard` tokenizer by default for other languages.
+- **PG, OceanBase, SeekDB, openGauss, and MongoDB** use native full-text indexes. In v4.18.0 and v4.18.1, FastGPT tokenizes both documents and queries with jieba in search mode. The database indexes and searches the resulting terms.
 - **Key Advantage**: Delivers high recall for serial numbers, legal article numbers, specialized terminology, proper names, and exact error codes.
+
+<Alert context="info">
+
+In v4.18.0 and v4.18.1, if `TMP_MIGRATE_FULL_TEXT=true` is set during migration, the five non-Milvus backends listed above still query the legacy MongoDB full-text index, which uses jieba in default mode.
+
+</Alert>
 
 ![Select knowledge base retrieval mode](/imgs/optimized/current/dataset-search-mode.png.webp)
 
