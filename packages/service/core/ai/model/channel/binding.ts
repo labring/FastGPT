@@ -112,6 +112,61 @@ const buildChannelModelRenamePlan = ({
   };
 };
 
+/**
+ * 在渠道写锁内，按 AI Proxy 已确认的手动操作调整待办。
+ * 幂等请求无需 PUT，锁内快照也能确认绑定状态，仍需修正尚未完成的待办。
+ */
+export const applyManualChannelEdit = async ({
+  channelType,
+  tmbId,
+  channelId,
+  editedModels,
+  boundModels,
+  write,
+  assertValid
+}: {
+  channelType: ChannelType;
+  tmbId: string;
+  channelId: number;
+  editedModels: string[];
+  boundModels: string[];
+  write?: () => Promise<void>;
+  assertValid: () => void;
+}) => {
+  const recordBindings = async (models: string[]) => {
+    if (!editedModels.length) return;
+    assertValid();
+    await injectRepo(AIModelRepoToken).applyManualChannelBindings({
+      scope: channelTypeToScope(channelType),
+      tmbId,
+      channelId,
+      editedModels,
+      boundModels: models
+    });
+  };
+
+  if (!write) return recordBindings(boundModels);
+  assertValid();
+  try {
+    await write();
+  } catch (error) {
+    // 丢失回执时只认锁内读回的绑定结果。密钥等其他字段不可读，仍向调用方抛出原错误。
+    if (!editedModels.length || !isAiproxyAmbiguousWriteError(error)) throw error;
+    assertValid();
+    const observed = await resolveChannelForOperation({ id: channelId, channelType, tmbId }).catch(
+      () => undefined
+    );
+    if (!observed) throw error;
+    const actual = new Set(observed.models);
+    const expected = new Set(boundModels);
+    if (editedModels.every((name) => actual.has(name) === expected.has(name))) {
+      await recordBindings(observed.models ?? []);
+    }
+    throw error;
+  }
+  await recordBindings(boundModels);
+};
+
 export type ModelChannelBindingResult = {
   addedChannelIds: number[];
   removedChannelIds: number[];
@@ -190,29 +245,32 @@ export const updateModelChannelBindings = async ({
           throw error;
         });
         if (!latestChannel || (canBind && !(await canBind()))) return;
-        if (action === 'remove') {
-          assertValid();
-          await injectRepo(AIModelRepoToken).excludeChannelFromPendingChanges({
-            scope: channelTypeToScope(channelType),
-            tmbId,
-            channelId,
-            models: [trimmedModel]
-          });
-        }
         const patch =
           action === 'add'
             ? getChannelModelBindingPatch({ channel: latestChannel, model: trimmedModel })
             : stripModelsFromChannel(latestChannel, new Set([trimmedModel]));
+        if (!canBind) {
+          await applyManualChannelEdit({
+            channelType,
+            tmbId,
+            channelId,
+            editedModels: [trimmedModel],
+            boundModels: patch?.models ?? latestChannel.models ?? [],
+            write: patch ? () => client.update(channelId, patch) : undefined,
+            assertValid
+          });
+        } else if (patch) {
+          // 待补绑定由补偿流程按版本确认，不作为人工编辑改写自己的待办。
+          assertValid();
+          await client.update(channelId, patch).catch(async (error) => {
+            if (action !== 'add' || !isAiproxyAmbiguousWriteError(error)) throw error;
+            assertValid();
+            const observed = await resolveChannelForOperation(target).catch(() => undefined);
+            assertValid();
+            if (!observed?.models?.includes(trimmedModel)) throw error;
+          });
+        }
         if (!patch) return;
-        assertValid();
-        await client.update(channelId, patch).catch(async (error) => {
-          // 待补绑定写前确定缺失。响应不明确时在同一把锁内读回，确认生效才计入新增和审计。
-          if (!canBind || action !== 'add' || !isAiproxyAmbiguousWriteError(error)) throw error;
-          assertValid();
-          const observed = await resolveChannelForOperation(target).catch(() => undefined);
-          assertValid();
-          if (!observed?.models?.includes(trimmedModel)) throw error;
-        });
         const channelLabel = latestChannel.name?.trim() || String(channelId);
         if (action === 'add') {
           addedChannelIds.push(channelId);

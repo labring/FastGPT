@@ -3,9 +3,6 @@ import {
   CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES,
   type ChannelConfig
 } from '@fastgpt/global/core/ai/model/channel';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
-import { channelTypeToScope } from '@fastgpt/global/core/ai/model/utils';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
@@ -21,6 +18,7 @@ import type { UpdateChannelData } from '../../../../thirdProvider/aiproxy/type';
 import { getCachedTypeMetas } from './cache';
 import { resolveChannelForOperation, resolveChannelsForOperation } from './resolve';
 import { getAiproxyClientByScope } from './client';
+import { applyManualChannelEdit } from './binding';
 import { withChannelWriteLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { getModelProviderMetadata } from '../provider/controller';
@@ -230,14 +228,17 @@ export const updateChannel = async ({
       };
 
       // 模型列表与映射增删基于锁内最新快照合并，避免过期表单擦除并发导入或手动绑定。
+      const currentModels = channel.models ?? [];
+      const currentSet = new Set(currentModels);
+      const fullModels = baseChannelData.models;
+      const addSet = new Set(fullModels ?? addModels);
+      const removeSet = new Set(
+        (fullModels ? currentModels : (removeModels ?? [])).filter((name) => !addSet.has(name))
+      );
+      const addedModels = [...addSet].filter((name) => !currentSet.has(name));
       if (hasModelsDelta) {
-        const currentModels = channel.models ?? [];
-        const addList = Array.from(new Set(addModels ?? []));
-        const addSet = new Set(addList);
-        const removeSet = new Set((removeModels ?? []).filter((model) => !addSet.has(model)));
         const keptModels = currentModels.filter((model) => !removeSet.has(model));
-        const keptSet = new Set(keptModels);
-        const nextModels = [...keptModels, ...addList.filter((model) => !keptSet.has(model))];
+        const nextModels = [...keptModels, ...addedModels];
         const modelsChanged =
           nextModels.length !== currentModels.length ||
           nextModels.some((model, index) => model !== currentModels[index]);
@@ -269,32 +270,26 @@ export const updateChannel = async ({
         }
       }
 
-      // 与模型页解除绑定共用同一把锁，避免先前创建/改名的补偿把手动移除的模型加回来。
-      const removed = baseChannelData.models
-        ? (channel.models ?? []).filter((name) => !baseChannelData.models?.includes(name))
-        : (removeModels ?? []).filter((name) => !addModels?.includes(name));
-      if (removed.length) {
-        assertValid();
-        await injectRepo(AIModelRepoToken).excludeChannelFromPendingChanges({
-          scope: channelTypeToScope(channelType),
-          tmbId,
-          channelId: id,
-          models: removed
-        });
-      }
-      if (Object.keys(aiproxyPatch).length === 0) return;
-
-      assertValid();
-      try {
-        await client.update(id, aiproxyPatch);
-      } catch (error) {
-        if (isChannelNameConflictError(error)) {
-          return Promise.reject(ModelErrEnum.channelNameConflict);
+      const hasPatch = Object.keys(aiproxyPatch).length > 0;
+      const write = async () => {
+        try {
+          await client.update(id, aiproxyPatch);
+        } catch (error) {
+          if (isChannelNameConflictError(error)) throw ModelErrEnum.channelNameConflict;
+          throw error;
         }
-        throw error;
-      }
+      };
+      await applyManualChannelEdit({
+        channelType,
+        tmbId,
+        channelId: id,
+        editedModels: [...(fullModels ? addedModels : addSet), ...removeSet],
+        boundModels: aiproxyPatch.models ?? currentModels,
+        write: hasPatch ? write : undefined,
+        assertValid
+      });
 
-      if (audit) {
+      if (hasPatch && audit) {
         const diff = diffChannelUpdateAudit({ existing: channel, patch: aiproxyPatch });
         if (diff) {
           const nextName = aiproxyPatch.name?.trim() || channel.name;

@@ -781,50 +781,72 @@ export class MongoAIModelRepository
     }
   }
 
-  async excludeChannelFromPendingChanges({
+  async applyManualChannelBindings({
     channelId,
-    models,
+    editedModels,
+    boundModels,
     scope,
     tmbId,
     tx
-  }: Parameters<AIModelRepository['excludeChannelFromPendingChanges']>[0]) {
+  }: Parameters<AIModelRepository['applyManualChannelBindings']>[0]) {
     const opts = this.txOpts(tx);
-    if (!models.length) return;
+    if (!editedModels.length) return;
     const owner = {
       scope,
       ...(scope === ModelScopeEnum.team && { tmbId: this.oid(tmbId) }),
       deleteTime: null
     };
-    // 渠道页可能仍展示改名前的名称。同名模型已重建时，解绑只针对当前归属。
+    // 渠道页可能仍展示旧名。按当前归属确定模型 ID，只有未被复用的名称才匹配改名历史。
     const live = await this.model
       .find(
-        { ...owner, model: buildEqOrInFilter(models) },
+        { ...owner, model: buildEqOrInFilter(editedModels) },
         { _id: 1, model: 1 },
         this.readOpts({ tx, forcePrimary: true })
       )
       .lean();
-    const previous = new Set(models);
-    for (const row of live) previous.delete(row.model);
-    await this.model.updateMany(
-      {
-        ...owner,
-        'pendingChannelChanges.id': { $exists: true },
-        $or: [
-          // 读取后又发生改名时，仍按已确定的模型 ID 解绑。
-          { _id: { $in: live.map((row) => row._id) } },
-          ...(previous.size
-            ? [{ 'pendingChannelChanges.previousModels': buildEqOrInFilter([...previous]) }]
-            : [])
-        ]
-      },
-      {
-        $set: { 'pendingChannelChanges.id': createEntityId() },
-        $pull: { 'pendingChannelChanges.channelIds': channelId },
-        $unset: { [`pendingChannelChanges.bindingActors.${channelId}`]: 1 },
-        $addToSet: { 'pendingChannelChanges.unboundChannelIds': channelId }
-      },
-      opts
-    );
+    const liveIds = new Map(live.map((row) => [row.model, row._id]));
+    const targets = (names: string[]) => {
+      const ids = [];
+      const previous = [];
+      for (const name of names) {
+        const id = liveIds.get(name);
+        if (id) ids.push(id);
+        else previous.push(name);
+      }
+      return [
+        ...(ids.length ? [{ _id: buildEqOrInFilter(ids) }] : []),
+        ...(previous.length
+          ? [{ 'pendingChannelChanges.previousModels': buildEqOrInFilter(previous) }]
+          : [])
+      ];
+    };
+    const pending = { ...owner, 'pendingChannelChanges.id': { $exists: true } };
+    const bound = new Set(boundModels);
+    const added = targets(editedModels.filter((name) => bound.has(name)));
+    const removed = targets(editedModels.filter((name) => !bound.has(name)));
+    if (removed.length) {
+      // 删除旧名时，新名可能在同次保存或更早的操作中已绑定，不能把它登记成解绑。
+      await this.model.updateMany(
+        { ...pending, $or: removed, $nor: [...added, { model: { $in: boundModels } }] },
+        {
+          $set: { 'pendingChannelChanges.id': createEntityId() },
+          $pull: { 'pendingChannelChanges.channelIds': channelId },
+          $unset: { [`pendingChannelChanges.bindingActors.${channelId}`]: 1 },
+          $addToSet: { 'pendingChannelChanges.unboundChannelIds': channelId }
+        },
+        opts
+      );
+    }
+    if (added.length) {
+      await this.model.updateMany(
+        { ...pending, $or: added, 'pendingChannelChanges.unboundChannelIds': channelId },
+        {
+          $set: { 'pendingChannelChanges.id': createEntityId() },
+          $pull: { 'pendingChannelChanges.unboundChannelIds': channelId }
+        },
+        opts
+      );
+    }
   }
 
   async updateActiveStatusByIdsInScope({

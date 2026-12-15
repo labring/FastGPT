@@ -372,10 +372,12 @@ export type AIModelRepository = {
     changes: readonly Pick<ModelChannelChange, '_id' | 'pendingChannelChanges'>[];
     tx?: DbSession;
   }) => Promise<void>;
-  /** 人工解绑优先于待重试的创建和改名。 */
-  excludeChannelFromPendingChanges: (params: {
+  /** 将 AI Proxy 已确认的手动增删同步到未完成的渠道待办，重绑撤销之前的解绑。 */
+  applyManualChannelBindings: (params: {
     channelId: number;
-    models: string[];
+    /** 本次手动指定的名称，以及操作完成后渠道实际保留的全部名称。 */
+    editedModels: string[];
+    boundModels: string[];
     scope: ModelScopeEnum;
     tmbId: string;
     tx?: DbSession;
