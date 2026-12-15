@@ -8,6 +8,8 @@ import { getLogger, LogCategories } from '../logger';
 const logger = getLogger(LogCategories.SYSTEM);
 const lease = new LeaseCache();
 const delayMs = 10 * 60 * 1000;
+
+/** 批量补建任务应在每次投递前调用 assertValid，租约失效时让异常向上传播。 */
 type RecoveryTask = (assertValid: () => void) => Promise<unknown>;
 
 /** 按服务隔离补建轮次。启动时检查一次，所有任务依次完成后再等待 10 分钟。 */
@@ -39,6 +41,7 @@ export const startMqRecovery = ({
               logger.error('MQ recovery task failed', { scope, task, error });
             }
           }
+          // 冷却标记只表示本轮扫描已结束。失败项仍由下一轮按业务状态重新检查。
           assertValid();
           await successMarkerCache.mark({ params: cooldown, ttlMs: delayMs });
         }
