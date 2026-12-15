@@ -162,7 +162,7 @@
   "other_dataset": "第三方知識庫",
   "paragraph_max_deep": "最大段落深度",
   "paragraph_split": "按段落分塊",
-  "paragraph_split_tip": "優先按 Makdown 標題段落進行分塊，如果分塊過長，再按長度進行二次分塊",
+  "paragraph_split_tip": "優先按 Markdown 標題段落進行分塊，如果分塊過長，再按長度進行二次分塊",
   "params_config": "設定",
   "pdf_enhance_parse": "PDF 增強解析",
   "pdf_enhance_parse_price": "{{price}}積分/頁",
