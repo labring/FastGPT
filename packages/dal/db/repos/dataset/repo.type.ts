@@ -267,6 +267,11 @@ export type DatasetSearchTargetDTO = z.infer<typeof DatasetSearchTargetReadSchem
 export const DatasetIdReadSchema = DatasetReadSchema.pick({
   _id: true
 });
+export const DatasetSyncScheduleReadSchema = DatasetIdReadSchema.extend({
+  nextSyncAt: PersistedDateSchema.nullish()
+});
+export type DatasetSyncSchedule = z.infer<typeof DatasetSyncScheduleReadSchema>;
+
 export type DatasetIdDTO = z.infer<typeof DatasetIdReadSchema>;
 
 /** 仅含主键与父级引用的窄 Read Schema（供团队删库找根节点使用，隔离无关脏字段）。 */
@@ -676,6 +681,8 @@ export type UpdateDatasetConfigWriteInput = z.input<typeof UpdateDatasetConfigWr
 
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
+  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   /** 按主键查询完整知识库；支持可选团队限定与仅未软删除筛选。 */
   findById: (
     params: { id: string; teamId?: string; activeOnly?: boolean } & DbReadOptions
@@ -942,8 +949,16 @@ export type DatasetRepository = {
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<Set<string>>;
 
-  /** 列举全库开启自动同步且未软删除的知识库 ID（供调度对账使用）。 */
-  listActiveAutoSyncIds: (params?: DbReadOptions) => Promise<string[]>;
+  /** 主库中启用自动同步的有效计划；给定 ID 时只核对这批调度。 */
+  iterateAutoSyncSchedules: (ids?: readonly string[]) => AsyncGenerator<DatasetSyncSchedule>;
+  /** 按旧时间推进计划，避免覆盖期间关闭、重开或已被其他实例处理的计划。 */
+  advanceAutoSync: (
+    params: {
+      datasetId: string;
+      expected: Date | null;
+      next: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
 
   /** 锁住知识库文档并递增 `syncScopeVersion`，返回最新 `syncAll` 标记。 */
   bumpSyncScopeVersion: (

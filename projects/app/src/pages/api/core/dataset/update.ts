@@ -3,7 +3,6 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import {
   UpdateDatasetBodySchema,
   type UpdateDatasetBody
@@ -20,10 +19,7 @@ import {
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import {
-  removeDatasetSyncJobScheduler,
-  upsertDatasetSyncJobScheduler
-} from '@fastgpt/service/core/dataset/datasetSync';
+import { refreshDatasetSyncSchedule } from '@fastgpt/service/core/dataset/datasetSync';
 import {
   applyApiDatasetSyncAll,
   disableApiDatasetSyncAllInSession
@@ -380,15 +376,12 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       });
     }
 
-    await updateSyncSchedule({
-      dataset,
-      autoSync
-    });
-
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
   };
 
   await runInTransaction((tx) => onUpdate(tx), { dialect: 'mongo', timeoutScope: 'commit' });
+
+  if (typeof autoSync === 'boolean') await refreshDatasetSyncSchedule(String(id));
 
   // 刚开启同步时补一轮全量：存量 collection 还没有任何外部快照。
   // 入队在提交后执行，避免事务回滚却把任务发出去。
@@ -425,22 +418,3 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   }
 }
 export default NextAPI(handler);
-
-const updateSyncSchedule = async ({
-  dataset,
-  autoSync
-}: {
-  dataset: DatasetEntityType;
-  autoSync?: boolean;
-}) => {
-  if (typeof autoSync !== 'boolean') return;
-
-  // Update all collection nextSyncTime
-  if (autoSync) {
-    // upsert Job Scheduler
-    return upsertDatasetSyncJobScheduler({ datasetId: dataset._id });
-  } else {
-    // remove Job Scheduler
-    return removeDatasetSyncJobScheduler(dataset._id);
-  }
-};

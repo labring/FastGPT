@@ -268,6 +268,7 @@ export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWrit
 
 /** `teams` 领域仓储接口（100% 数据库无关，Phase 1A 仅提供 MongoDB 实现）。 */
 export type TeamRepository = {
+  iterateMarkedDeletionIds: () => AsyncGenerator<string>;
   create: (params: { data: CreateTeamWriteInput } & DbWriteOptions) => Promise<TeamDTO>;
 
   existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;

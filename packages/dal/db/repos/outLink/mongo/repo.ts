@@ -1003,13 +1003,14 @@ export class MongoOutLinkRepository
     return doc !== null;
   }
 
-  async listOnlineWechatShareIds({ tx, useReadReplica }: DbReadOptions = {}): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+  async *iterateOnlineWechatShareIds(params: DbReadOptions = {}): AsyncGenerator<string> {
+    const readOpts = this.readOpts({ ...params, forcePrimary: true });
 
-    const docs = await this.model
+    const cursor = this.model
       .find(ACTIVE_WECHAT_CHANNEL_FILTER, { _id: 1, shareId: 1 }, readOpts)
-      .lean();
-    return this.parseList(docs, OutLinkShareIdReadSchema).map((row) => row.shareId);
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const row of this.iterateRows(cursor, OutLinkShareIdReadSchema)) yield row.shareId;
   }
 
   async existsWechatCursorBinding({

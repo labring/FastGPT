@@ -1,4 +1,9 @@
 import {
+  markedDeletionRoots,
+  buildEqOrInFilter,
+  MAX_MONGO_INSERT_CHUNK_SIZE
+} from '../../../mongo/query';
+import {
   mongo,
   type AnyBulkWriteOperation,
   type FilterQuery,
@@ -16,7 +21,6 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppListSortEnum, AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
 import { buildModelIssueUpdatePipeline, modelIssuesUpdate } from '../../../mongo/modelIssueUpdate';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -229,6 +233,17 @@ export class MongoAppRepository
       readSchema: AppReadSchema,
       runtime
     });
+  }
+
+  async *iterateDeletionRoots() {
+    const cursor = this.model
+      .aggregate(markedDeletionRoots(this.collection.name))
+      .read('primary')
+      .cursor({ batchSize: 100 });
+    const schema = AppReadSchema.pick({ _id: true, teamId: true });
+    for await (const row of this.iterateRows(cursor, schema)) {
+      if (row.teamId) yield { _id: row._id, teamId: row.teamId };
+    }
   }
 
   protected override readOpts({

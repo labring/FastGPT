@@ -1,3 +1,4 @@
+import { markedDeletionRoots, buildEqOrInFilter } from '../../../mongo/query';
 import type { FilterQuery, Types } from 'mongoose';
 import z from 'zod';
 import {
@@ -14,7 +15,6 @@ import {
 } from '@fastgpt/global/core/ai/skill/constants';
 import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -169,12 +169,6 @@ const AGENT_SKILL_PENDING_CREATION_PROJECTION = {
   tmbId: 1
 } as const;
 
-const AGENT_SKILL_MARKED_DELETE_PROJECTION = {
-  _id: 1,
-  teamId: 1,
-  parentId: 1
-} as const;
-
 const AGENT_SKILL_AVATAR_PROJECTION = {
   _id: 1,
   avatar: 1
@@ -195,6 +189,19 @@ export class MongoAgentSkillRepository
       readSchema: AgentSkillReadSchema,
       runtime
     });
+  }
+
+  async *iterateDeletionRoots() {
+    const cursor = this.model
+      .aggregate(
+        markedDeletionRoots(this.collection.name, { source: AgentSkillSourceEnum.personal })
+      )
+      .read('primary')
+      .cursor({ batchSize: 100 });
+    const schema = AgentSkillReadSchema.pick({ _id: true, teamId: true });
+    for await (const row of this.iterateRows(cursor, schema)) {
+      if (row.teamId) yield { _id: row._id, teamId: row.teamId };
+    }
   }
 
   async create({
@@ -810,11 +817,11 @@ export class MongoAgentSkillRepository
     return docs.map((doc) => this.parseRow(doc, AgentSkillIdReadSchema)._id);
   }
 
-  async listPendingCreationSkills({ tx, useReadReplica }: DbReadOptions = {}): Promise<
-    AgentSkillScopeDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const docs = await this.model
+  async *iteratePendingCreationSkills(
+    params: DbReadOptions = {}
+  ): AsyncGenerator<AgentSkillScopeDTO> {
+    const readOpts = this.readOpts({ ...params, forcePrimary: true });
+    const cursor = this.model
       .find(
         {
           creationStatus: AgentSkillCreationStatusEnum.creating,
@@ -823,26 +830,9 @@ export class MongoAgentSkillRepository
         AGENT_SKILL_PENDING_CREATION_PROJECTION,
         readOpts
       )
-      .lean();
-    return this.parseList(docs, AgentSkillScopeReadSchema);
-  }
-
-  async listMarkedDeletedPersonalSkills({ tx, useReadReplica }: DbReadOptions = {}): Promise<
-    AgentSkillScopeDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const docs = await this.model
-      .find(
-        {
-          source: AgentSkillSourceEnum.personal,
-          deleteTime: { $ne: null },
-          teamId: { $ne: null }
-        },
-        AGENT_SKILL_MARKED_DELETE_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(docs, AgentSkillScopeReadSchema);
+      .lean()
+      .cursor({ batchSize: 100 });
+    yield* this.iterateRows(cursor, AgentSkillScopeReadSchema);
   }
 
   async existsActivePersonalSkillInFolders({

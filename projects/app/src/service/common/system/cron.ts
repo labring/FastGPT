@@ -12,22 +12,15 @@ import { getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
-import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
+import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
+import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
+import { recoverAppDeleteJobs } from '@fastgpt/service/core/app/delete';
+import { recoverDatasetDeleteJobs } from '@fastgpt/service/core/dataset/delete';
+import { resumeMarkedSkillDeleteJobs } from '@fastgpt/service/core/ai/skill/delete';
+import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/manage/creation';
+import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
 
 const logger = getLogger(LogCategories.SYSTEM);
-const datasetQueueLogger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
-
-const setTrainingReconcileCron = () => {
-  setCron({
-    time: '*/30 * * * *',
-    cb: async () => {
-      await reconcileDatasetTrainingDocuments().catch((error) => {
-        datasetQueueLogger.error('Dataset training reconciliation failed', { error });
-      });
-    }
-  });
-};
-
 // Clear tmp upload files every ten minutes
 const setClearTmpUploadFilesCron = () => {
   // Clear tmp upload files every ten minutes
@@ -55,26 +48,14 @@ const clearInvalidDataCron = () => {
   });
 };
 
-/** 共用调度时间。S3 继续按实例抢锁，向量按存储和单条任务租约领取。 */
-const setStorageCleanupCron = () => {
-  setTimeout(clearExpiredMinioFiles, 3000);
-
-  const cleanS3 = async () => {
-    if (await checkTimerLock({ timerId: TimerIdEnum.clearExpiredMinioFiles, lockMinuted: 9 })) {
-      await clearExpiredMinioFiles();
-    }
-  };
-
+/** 向量清理直接处理 Mongo 登记，不投递 MQ，保留原有业务周期。 */
+const setVectorCleanupCron = () => {
   setCron({
     time: '*/10 * * * *',
-    cb: async () => {
-      await Promise.all([
-        cleanS3().catch((error) => logger.error('Scheduled S3 cleanup failed', { error })),
-        processVectorTasks().catch((error) =>
-          logger.error('Scheduled vector cleanup failed', { error })
-        )
-      ]);
-    }
+    cb: () =>
+      processVectorTasks().catch((error) =>
+        logger.error('Scheduled vector cleanup failed', { error })
+      )
   });
 };
 
@@ -128,12 +109,23 @@ const modelStatusProbeCron = () => {
 };
 
 export const startCron = () => {
-  setTrainingReconcileCron();
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
   scheduleTriggerAppCron();
-  setStorageCleanupCron();
+  setVectorCleanupCron();
   sandboxCronJob();
   modelStatusProbeCron();
-  wechatPollingReconcileCron();
+  startMqRecovery({
+    scope: 'app',
+    tasks: {
+      wechatPolling: resumeAllWechatPolling,
+      teamDelete: recoverTeamDeleteJobs,
+      appDelete: recoverAppDeleteJobs,
+      datasetDelete: recoverDatasetDeleteJobs,
+      skillCreate: resumePendingSkillCreationJobs,
+      skillDelete: resumeMarkedSkillDeleteJobs,
+      datasetTraining: reconcileDatasetTrainingDocuments,
+      s3FileDelete: clearExpiredMinioFiles
+    }
+  });
 };

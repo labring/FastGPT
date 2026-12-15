@@ -625,6 +625,8 @@ export type PublishAppStateWriteInput = z.input<typeof PublishAppStateWriteSchem
 
 /** App 领域仓储契约（DB 无关）。 */
 export type AppRepository = {
+  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   /** 按主键读取应用完整元数据（含已软删除记录，1:1 匹配原 `MongoApp.findById`）。 */
   findById: (params: { id: string } & DbReadOptions) => Promise<AppDTO | null>;
 

@@ -64,8 +64,8 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.listActivePersonalFolders({ teamId: id }),
         () => repo.listTeamTransferItems({ teamId: id }),
         () => repo.listTeamIds({ teamId: id }),
-        () => repo.listPendingCreationSkills(),
-        () => repo.listMarkedDeletedPersonalSkills(),
+        () => Array.fromAsync(repo.iteratePendingCreationSkills()),
+        () => Array.fromAsync(repo.iterateDeletionRoots()),
         () =>
           repo.existsActivePersonalSkillInFolders({
             teamId: id,
@@ -396,8 +396,8 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           AgentSkillCategoryEnum.tool
         ]);
 
-        // 6. listPendingCreationSkills + bindCurrentVersion + markCreationFailed 原子 CAS
-        const pendingBefore = await repo.listPendingCreationSkills();
+        // 6. iteratePendingCreationSkills + bindCurrentVersion + markCreationFailed 原子 CAS
+        const pendingBefore = await Array.fromAsync(repo.iteratePendingCreationSkills());
         expect(pendingBefore.map((row) => row._id)).toEqual([skillId]);
 
         // 先设历史 creationPayload 确认 bindCurrentVersion(markReady: true) 同步清理
@@ -710,9 +710,9 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             inheritPermission: false
           })
         ).toBe(true);
-        expect((await repo.listMarkedDeletedPersonalSkills()).map((row) => row._id)).toEqual(
-          expect.arrayContaining([folderId, skillId])
-        );
+        expect(
+          (await Array.fromAsync(repo.iterateDeletionRoots())).map((row) => row._id)
+        ).toContain(folderId);
         expect(await repo.findActiveById({ id: skillId })).toBeNull();
         expect(await repo.deleteByIds({ ids: [folderId, skillId], teamId: teamId1 })).toBe(2);
         expect(await repo.findTreeLinkById({ id: skillId, includeDeleted: true })).toBeNull();

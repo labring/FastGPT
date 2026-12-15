@@ -150,7 +150,7 @@ const buildAllMethodInvocations = ({
   () => repo.logoutWechatChannel({ id: 'bad-id', teamId: id, tx }),
   () => repo.findActiveWechatByShareId({ shareId: '', tx }),
   () => repo.existsActiveWechatByShareId({ shareId: '', tx }),
-  () => repo.listOnlineWechatShareIds({ tx }),
+  () => Array.fromAsync(repo.iterateOnlineWechatShareIds({ tx })),
   () =>
     repo.existsWechatCursorBinding({
       shareId: '',
@@ -1358,7 +1358,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.existsActiveWechatByShareId({ shareId: 'wechat-array-token' })).toBe(
           false
         );
-        expect((await repo.listOnlineWechatShareIds()).sort()).toEqual([
+        expect((await Array.fromAsync(repo.iterateOnlineWechatShareIds())).sort()).toEqual([
           'wechat-cas-1',
           'wechat-null-syncbuf'
         ]);
@@ -1905,7 +1905,9 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
         model,
         method: 'find',
         run: async () => {
-          expect(await repo.listOnlineWechatShareIds()).toEqual(['explain-wechat-1']);
+          expect(await Array.fromAsync(repo.iterateOnlineWechatShareIds())).toEqual([
+            'explain-wechat-1'
+          ]);
         }
       });
       expect(onlineWechatPlan.hasCollscan).toBe(false);

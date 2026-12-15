@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   configPolling: vi.fn(),
   workers: vi.fn(),
   cron: vi.fn(),
-  reconcileTraining: vi.fn().mockResolvedValue(undefined),
   tracks: vi.fn(),
   opsPerf: vi.fn(),
   loadModels: vi.fn(),
@@ -97,9 +96,6 @@ vi.mock('@/service/common/system/configPolling', () => ({
 }));
 vi.mock('@/service/common/bullmq', () => ({ initBullMQWorkers: mocks.workers }));
 vi.mock('@/service/common/system/cron', () => ({ startCron: mocks.cron }));
-vi.mock('@/service/core/dataset/training/documentReconcile', () => ({
-  reconcileDatasetTrainingDocuments: mocks.reconcileTraining
-}));
 vi.mock('@fastgpt/service/common/middle/tracks/processor', () => ({
   trackTimerProcess: mocks.tracks
 }));
@@ -197,13 +193,7 @@ describe('registerNodeInstrumentation', () => {
         [...SYSTEM_INSTANCE_CONFIG_DOMAINS].sort()
       );
 
-      for (const consumer of [
-        mocks.configPolling,
-        mocks.workers,
-        mocks.cron,
-        mocks.reconcileTraining,
-        mocks.tracks
-      ]) {
+      for (const consumer of [mocks.configPolling, mocks.workers, mocks.cron, mocks.tracks]) {
         expect(consumer).toHaveBeenCalledTimes(1);
       }
 

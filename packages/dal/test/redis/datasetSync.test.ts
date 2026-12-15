@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   DatasetSyncMQService,
+  SKIP_DATASET_SYNC,
   type DatasetSyncJobData
 } from '@fastgpt/dal/redis/bullmq/services/datasetSync';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
@@ -83,6 +84,20 @@ describe('DatasetSyncMQService', () => {
     expect(sameDataset.remove).toHaveBeenCalledTimes(1);
     expect(otherDataset.remove).not.toHaveBeenCalled();
     expect(newer.remove).not.toHaveBeenCalled();
+  });
+
+  it('keeps previous failures when a stale catch-up skips the business processor', async () => {
+    const queue = {
+      getFailedCount: vi.fn().mockResolvedValue(1),
+      getFailed: vi.fn().mockResolvedValue([])
+    };
+    const binding = createBinding(queue);
+    new DatasetSyncMQService(binding).getWorker(vi.fn().mockResolvedValue(SKIP_DATASET_SYNC));
+
+    await expect(
+      getWrappedProcessor(binding)(createJob({ data: { datasetId: 'dataset-1', scheduledFor: 1 } }))
+    ).resolves.toBeUndefined();
+    expect(queue.getFailedCount).not.toHaveBeenCalled();
   });
 
   it('does not clean failed jobs when the processor throws', async () => {

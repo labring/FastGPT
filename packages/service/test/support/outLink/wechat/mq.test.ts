@@ -4,7 +4,6 @@ import type {
   OutLinkRepository
 } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
-import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
 
 const mocks = vi.hoisted(() => ({
@@ -13,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   getUpdates: vi.fn(),
   findActiveWechatByShareId: vi.fn<OutLinkRepository['findActiveWechatByShareId']>(),
   existsActiveWechatByShareId: vi.fn<OutLinkRepository['existsActiveWechatByShareId']>(),
-  listOnlineWechatShareIds: vi.fn<OutLinkRepository['listOnlineWechatShareIds']>(),
+  iterateOnlineWechatShareIds: vi.fn<OutLinkRepository['iterateOnlineWechatShareIds']>(),
   existsWechatCursorBinding: vi.fn<OutLinkRepository['existsWechatCursorBinding']>(),
   advanceWechatSyncBuf: vi.fn<OutLinkRepository['advanceWechatSyncBuf']>(),
   markWechatPollingError: vi.fn<OutLinkRepository['markWechatPollingError']>(),
@@ -21,8 +20,6 @@ const mocks = vi.hoisted(() => ({
   increment: vi.fn(),
   clear: vi.fn(),
   queueAdd: vi.fn(),
-  setCron: vi.fn(),
-  checkTimerLock: vi.fn(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
   logger: {
     debug: vi.fn(),
@@ -56,14 +53,6 @@ vi.mock('@fastgpt/service/support/outLink/wechat/provider', () => ({
   wechatOutlinkProvider: mocks.wechatOutlinkProvider
 }));
 
-vi.mock('@fastgpt/service/common/system/cron', () => ({
-  setCron: mocks.setCron
-}));
-
-vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
-  checkTimerLock: mocks.checkTimerLock
-}));
-
 vi.mock('@fastgpt/dal/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/redis/caches')>();
   return {
@@ -85,7 +74,7 @@ vi.mock('@fastgpt/global/common/system/utils', async (importOriginal) => {
 
 import {
   initWechatPollWorker,
-  wechatPollingReconcileCron
+  resumeAllWechatPolling
 } from '@fastgpt/service/support/outLink/wechat/mq';
 import { ILinkClient } from '@fastgpt/service/support/outLink/wechat/ilinkClient';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
@@ -128,7 +117,7 @@ describe('Wechat polling worker and reconcile cron', () => {
     resetDalRepoOverrides(mocks.outLinkRepoOverrides);
     mocks.outLinkRepoOverrides.findActiveWechatByShareId = mocks.findActiveWechatByShareId;
     mocks.outLinkRepoOverrides.existsActiveWechatByShareId = mocks.existsActiveWechatByShareId;
-    mocks.outLinkRepoOverrides.listOnlineWechatShareIds = mocks.listOnlineWechatShareIds;
+    mocks.outLinkRepoOverrides.iterateOnlineWechatShareIds = mocks.iterateOnlineWechatShareIds;
     mocks.outLinkRepoOverrides.existsWechatCursorBinding = mocks.existsWechatCursorBinding;
     mocks.outLinkRepoOverrides.advanceWechatSyncBuf = mocks.advanceWechatSyncBuf;
     mocks.outLinkRepoOverrides.markWechatPollingError = mocks.markWechatPollingError;
@@ -145,7 +134,7 @@ describe('Wechat polling worker and reconcile cron', () => {
       add: mocks.queueAdd,
       remove: vi.fn()
     });
-    mocks.listOnlineWechatShareIds.mockResolvedValue([]);
+    mocks.iterateOnlineWechatShareIds.mockImplementation(async function* () {});
     mocks.findActiveWechatByShareId.mockResolvedValue(outLink);
     mocks.existsActiveWechatByShareId.mockResolvedValue(true);
     mocks.existsWechatCursorBinding.mockResolvedValue(true);
@@ -156,7 +145,6 @@ describe('Wechat polling worker and reconcile cron', () => {
     mocks.increment.mockResolvedValue(1);
     mocks.clear.mockResolvedValue(true);
     mocks.queueAdd.mockImplementation(async (_name, _data, { jobId }) => ({ id: jobId }));
-    mocks.checkTimerLock.mockResolvedValue(true);
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -176,29 +164,17 @@ describe('Wechat polling worker and reconcile cron', () => {
         expect.objectContaining({ concurrency: 1000 })
       );
     }
-    expect(mocks.listOnlineWechatShareIds).not.toHaveBeenCalled();
+    expect(mocks.iterateOnlineWechatShareIds).not.toHaveBeenCalled();
   });
 
-  it('reconciles online channels every 10 minutes only when the timer lock is acquired', async () => {
-    wechatPollingReconcileCron();
-    expect(mocks.setCron).toHaveBeenCalledWith({
-      time: '*/10 * * * *',
-      cb: expect.any(Function)
+  it('reconciles online channels through the shared recovery lease', async () => {
+    mocks.iterateOnlineWechatShareIds.mockImplementationOnce(async function* () {
+      yield 'share-1';
+      yield 'share-2';
     });
-    const callback = mocks.setCron.mock.calls[0]?.[0]?.cb;
-
-    mocks.checkTimerLock.mockResolvedValueOnce(false);
-    await callback();
-    expect(mocks.listOnlineWechatShareIds).not.toHaveBeenCalled();
-
-    mocks.checkTimerLock.mockResolvedValueOnce(true);
-    mocks.listOnlineWechatShareIds.mockResolvedValueOnce(['share-1', 'share-2']);
-    await callback();
-
-    expect(mocks.checkTimerLock).toHaveBeenLastCalledWith({
-      timerId: TimerIdEnum.wechatPollingReconcile,
-      lockMinuted: 8
-    });
+    const assertValid = vi.fn();
+    await resumeAllWechatPolling(assertValid);
+    expect(assertValid).toHaveBeenCalledTimes(2);
     expect(mocks.queueAdd).toHaveBeenCalledWith(
       'wechatPublishPoll',
       { shareId: 'share-1' },

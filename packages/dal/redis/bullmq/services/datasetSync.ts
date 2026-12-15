@@ -1,15 +1,21 @@
+import { Job } from 'bullmq';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { removeSupersededFailedJobs } from '../failed-job-cleanup';
 import { QueueNames } from '../names';
 import { defaultWorkerOptions, fastRetryJobOptions } from '../options';
 import type { Processor, Queue, Worker } from '../types';
-import { DatasetStatusEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetStatusEnum, datasetSyncIntervalMs } from '@fastgpt/global/core/dataset/constants';
+
+// 仅在 Worker 包装层内传递。业务执行成功也可能返回 undefined，不能据此判断是否跳过。
+export const SKIP_DATASET_SYNC = Symbol('skipDatasetSync');
 
 export type DatasetSyncJobData = {
   datasetId: string;
+  /** 本轮应跑时间，避免补跑或长时间积压的重试接管新周期。 */
+  scheduledFor?: number;
+  /** 本任务推进后的 Mongo 计划时间，供失败重试核对。 */
+  advancedTo?: number;
 };
-
-const repeatDuration = 24 * 60 * 60 * 1000;
 
 /** Dataset sync 队列、scheduler 和状态转换的业务服务。 */
 export class DatasetSyncMQService {
@@ -33,6 +39,7 @@ export class DatasetSyncMQService {
       QueueNames.datasetSync,
       async (job, token) => {
         const result = await processor(job, token);
+        if (result === SKIP_DATASET_SYNC) return;
         const datasetId = String(job.data.datasetId);
 
         await removeSupersededFailedJobs({
@@ -63,10 +70,12 @@ export class DatasetSyncMQService {
     );
   }
 
-  /** 投递以 datasetId 去重的同步任务。 */
+  /** 手动同步和按周期补跑分别去重，避免过期的补跑吞掉手动请求。 */
   addJob(data: DatasetSyncJobData) {
     const datasetId = String(data.datasetId);
-    return this.getQueue().add(datasetId, data, { deduplication: { id: datasetId } });
+    const id =
+      data.scheduledFor === undefined ? datasetId : `catchup-${datasetId}-${data.scheduledFor}`;
+    return this.getQueue().add(datasetId, data, { deduplication: { id } });
   }
 
   /** 将 BullMQ 状态转换为业务侧 dataset sync 状态。 */
@@ -103,14 +112,88 @@ export class DatasetSyncMQService {
     return this.getQueue().upsertJobScheduler(
       datasetId,
       {
-        every: repeatDuration,
-        startDate: startDate ?? new Date().getTime() + repeatDuration
+        every: datasetSyncIntervalMs,
+        startDate: startDate ?? new Date().getTime() + datasetSyncIntervalMs
       },
       {
         name: datasetId,
         data
       }
     );
+  }
+
+  /** 认领时读取当前计划，和批量补建共用任务存在性及周期偏移的判断。 */
+  async getScheduledTime(datasetId: string) {
+    const [result] = await this.getScheduledTimes([datasetId]);
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  }
+
+  /** 每批两次流水线读取。先取 BullMQ 的周期起点，再只读对应任务的 opts，由 BullMQ 解码。 */
+  async getScheduledTimes(datasetIds: string[]) {
+    const queue = this.getQueue();
+    const client = await queue.client;
+    const schedules = client.pipeline();
+    for (const id of datasetIds) schedules.zscore(queue.keys.repeat, id);
+    const slots = await schedules.exec();
+    if (!slots) throw new Error('Dataset scheduler lookup failed');
+
+    const jobs = client.pipeline();
+    for (const [i, [, slot]] of slots.entries()) {
+      if (slot) jobs.hget(queue.toKey(`repeat:${datasetIds[i]}:${slot}`), 'opts');
+    }
+    const options = await jobs.exec();
+    if (!options) throw new Error('Dataset sync job lookup failed');
+
+    // 只有存在调度的项才有第二次查询结果。读失败保留单条错误，不能当作任务丢失覆盖原计划。
+    let index = 0;
+    return Promise.allSettled(
+      slots.map(async ([error, slot]) => {
+        if (error) throw error;
+        if (!slot) return;
+        const [jobError, raw] = options[index++];
+        if (jobError) throw jobError;
+        if (!raw) return;
+        const { repeat } = Job.optsFromJSON(String(raw));
+        return new Date(Number(slot) + (repeat?.offset ?? 0));
+      })
+    );
+  }
+
+  /** 仅旧库首次回填时查未完成的定时任务。按原周期识别已取走的本期，退避和重新排队也保留认领权。 */
+  async getPendingScheduleIds(plans: Map<string, Date | undefined>) {
+    const pending = new Set<string>();
+    const queue = this.getQueue();
+    for (let start = 0; ; start += 100) {
+      const ids = await queue.getRanges(
+        ['active', 'wait', 'paused', 'prioritized', 'delayed'],
+        start,
+        start + 99,
+        true
+      );
+      for (const id of ids) {
+        const [kind, datasetId, slot] = id.split(':');
+        if (kind !== 'repeat' || !plans.has(datasetId)) continue;
+        const next = plans.get(datasetId);
+        // BullMQ 的定时 ID 以周期起点结尾，实际时间还含 offset，不能直接拿两者比较。
+        if (
+          !next ||
+          Number(slot) < Math.floor(next.getTime() / datasetSyncIntervalMs) * datasetSyncIntervalMs
+        ) {
+          pending.add(datasetId);
+        }
+      }
+      if (ids.length < 100) return pending;
+    }
+  }
+
+  /** 清理只需 ID，不再逐个读取调度详情。从后向前删除不影响尚未访问的下标。 */
+  async *iterateSchedulerIds() {
+    const queue = this.getQueue();
+    const client = await queue.client;
+    for (let end = await queue.getJobSchedulersCount(); end > 0; end -= 100) {
+      yield await client.zrange(queue.keys.repeat, Math.max(0, end - 100), end - 1);
+    }
   }
 
   /** 读取 dataset sync scheduler。 */

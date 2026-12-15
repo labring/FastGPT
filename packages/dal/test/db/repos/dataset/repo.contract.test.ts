@@ -144,6 +144,38 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
   });
 
+  it('advances a due schedule only once and never revives a disabled or deleted dataset', async () => {
+    const teamId = createEntityId();
+    const { _id: datasetId } = await repo.create({
+      data: { teamId, tmbId: createEntityId(), name: 'sync', autoSync: true }
+    });
+    const [plan] = await Array.fromAsync(repo.iterateAutoSyncSchedules());
+    expect(plan?.nextSyncAt).toBeInstanceOf(Date);
+    const claim = { datasetId, expected: plan.nextSyncAt!, next: new Date(Date.now() + 172800000) };
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          expect(await repo.advanceAutoSync({ ...claim, tx })).toBe(true);
+          throw new Error('rollback sync');
+        },
+        { repos: [DatasetRepoToken] }
+      )
+    ).rejects.toThrow('rollback sync');
+    expect(await repo.advanceAutoSync(claim)).toBe(true);
+    expect(await repo.advanceAutoSync(claim)).toBe(false);
+
+    await repo.setAutoSync({ datasetId, autoSync: false });
+    expect(await repo.advanceAutoSync({ ...claim, expected: null })).toBe(false);
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules())).toEqual([]);
+    await repo.updateConfigById({ id: datasetId, data: { autoSync: true } });
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules([datasetId]))).toHaveLength(1);
+    await repo.markDeleted({ teamId, datasetIds: [datasetId], deleteTime: new Date() });
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules())).toEqual([]);
+    expect(await Array.fromAsync(repo.iterateDeletionRoots())).toEqual([
+      { _id: datasetId, teamId }
+    ]);
+  });
+
   it('supports directory hierarchy, ancestorIds partial index, move/rewrite, and resource tree permission adapter queries', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

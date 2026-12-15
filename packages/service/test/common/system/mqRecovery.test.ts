@@ -4,7 +4,7 @@ import {
   RedisLeaseUnavailableError,
   successMarkerCache
 } from '@fastgpt/dal/redis/caches';
-import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
+import { recoverJobs, startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 
 const delayMs = 10 * 60 * 1000;
 const recover = vi.fn<() => Promise<number>>();
@@ -24,6 +24,35 @@ describe('MQ recovery', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('isolates an individual publish failure and closes the scan immediately after lease loss', async () => {
+    const closed = vi.fn();
+    async function* scan() {
+      try {
+        yield 'failed';
+        yield 'ready';
+        yield 'lost';
+      } finally {
+        closed();
+      }
+    }
+    let valid = true;
+    const enqueue = vi.fn(async (id: string) => {
+      if (id === 'failed') throw new Error('unavailable');
+      valid = false;
+    });
+    await expect(
+      recoverJobs({
+        rows: scan(),
+        enqueue,
+        assertValid: () => {
+          if (!valid) throw new Error('lease lost');
+        }
+      })
+    ).rejects.toThrow('lease lost');
+    expect(enqueue.mock.calls).toEqual([['failed'], ['ready']]);
+    expect(closed).toHaveBeenCalledOnce();
   });
 
   it('waits ten minutes from completion even when a round takes longer', async () => {

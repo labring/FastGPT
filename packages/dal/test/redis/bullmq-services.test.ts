@@ -51,6 +51,87 @@ describe('BullMQ business services', () => {
     expect(queue.getJob).toHaveBeenCalledWith('team-1-app-1');
   });
 
+  it('keeps older pending repeat slots during backoff without blocking the next slot or manual jobs', async () => {
+    const queue = {
+      getJob: vi.fn(),
+      getRanges: vi
+        .fn()
+        .mockResolvedValue([
+          '123',
+          'repeat:daily:86400000',
+          'repeat:daily:172800000',
+          'repeat:future:172800000'
+        ])
+    };
+    const service = new DatasetSyncMQService(createBinding({ queue }));
+    const next = new Date(172800005);
+    expect(
+      await service.getPendingScheduleIds(
+        new Map([
+          ['daily', next],
+          ['future', next],
+          ['manual', undefined]
+        ])
+      )
+    ).toEqual(new Set(['daily']));
+    expect(queue.getRanges).toHaveBeenCalledWith(
+      expect.arrayContaining(['active', 'wait', 'delayed']),
+      0,
+      99,
+      true
+    );
+    expect(queue.getJob).not.toHaveBeenCalled();
+  });
+
+  it('batches scheduler and job reads, preserving slots across missing jobs and per-job errors', async () => {
+    const failure = new Error('unavailable');
+    const opts = JSON.stringify({ repeat: { offset: 3600000 } });
+    const pipeline = {
+      zscore: vi.fn(),
+      hget: vi.fn(),
+      exec: vi
+        .fn()
+        .mockResolvedValueOnce([
+          [null, '86400000'],
+          [null, null],
+          [null, '86400000'],
+          [null, '86400000']
+        ])
+        .mockResolvedValueOnce([
+          [failure, null],
+          [null, null],
+          [null, opts]
+        ])
+        .mockResolvedValueOnce([[null, '86400000']])
+        .mockResolvedValueOnce([[null, opts]])
+    };
+    const client = { pipeline: () => pipeline, zrange: vi.fn().mockResolvedValue(['a', 'c', 'd']) };
+    const queue = {
+      client: Promise.resolve(client),
+      keys: { repeat: 'schedules' },
+      toKey: (key: string) => key,
+      getJob: vi.fn(),
+      getJobSchedulersCount: vi.fn().mockResolvedValue(3)
+    };
+    const service = new DatasetSyncMQService(createBinding({ queue }));
+    await expect(service.getScheduledTimes(['a', 'b', 'c', 'd'])).resolves.toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: new Date(90000000) }
+    ]);
+    expect(pipeline.exec).toHaveBeenCalledTimes(2);
+    expect(pipeline.hget.mock.calls.map(([key]) => key)).toEqual([
+      'repeat:a:86400000',
+      'repeat:c:86400000',
+      'repeat:d:86400000'
+    ]);
+    expect(queue.getJob).not.toHaveBeenCalled();
+    await expect(service.getScheduledTime('d')).resolves.toEqual(new Date(90000000));
+    expect(await Array.fromAsync(service.iterateSchedulerIds())).toEqual([['a', 'c', 'd']]);
+    expect(client.zrange).toHaveBeenCalledWith('schedules', 0, 2);
+  });
+
   it('uses failed-job recovery for Dataset deletion jobs', async () => {
     const queue = {
       add: vi.fn().mockResolvedValue({ id: 'job-2' }),
