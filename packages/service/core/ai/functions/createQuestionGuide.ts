@@ -4,11 +4,11 @@ import {
   QuestionGuidePrompt,
   QuestionGuideFooterPrompt
 } from '@fastgpt/global/core/ai/prompt/agent';
-import json5 from 'json5';
 import { createLLMResponse } from '../llm/request';
 import { checkOutputTextModeration } from '../../plugin/moderation/output';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { parseModelJsonArray } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.FUNCTIONS);
 
@@ -52,11 +52,16 @@ export async function createQuestionGuide({
     }
   });
 
-  const start = answer.indexOf('[');
-  const end = answer.lastIndexOf(']');
-
-  if (start === -1 || end === -1) {
-    logger.warn('Question guide response missing JSON array', { answer });
+  const parsedRes = parseModelJsonArray(answer);
+  if (!parsedRes.ok) {
+    logger.warn(
+      parsedRes.stage === 'missing_array'
+        ? 'Question guide response missing JSON array'
+        : 'Failed to parse question guide JSON',
+      parsedRes.stage === 'parse_json'
+        ? { stage: parsedRes.stage, error: parsedRes.error }
+        : { stage: parsedRes.stage }
+    );
     return {
       result: [],
       inputTokens,
@@ -66,17 +71,11 @@ export async function createQuestionGuide({
     };
   }
 
-  const jsonStr = answer
-    .substring(start, end + 1)
-    .replace(/(\\n|\\)/g, '')
-    .replace(/  /g, '');
+  const rawList = parsedRes.items.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0
+  );
 
   try {
-    const parsed = json5.parse(jsonStr);
-    const rawList = Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : [];
-
     const moderatedList: string[] = [];
     for (const item of rawList) {
       const checkRes = await checkOutputTextModeration({
@@ -97,7 +96,10 @@ export async function createQuestionGuide({
       cacheCreationTokens
     };
   } catch (error) {
-    logger.warn('Failed to parse question guide JSON', { error, raw: jsonStr });
+    logger.warn('Failed to moderate question guide suggestions', {
+      stage: 'moderation',
+      error
+    });
 
     return {
       result: [],

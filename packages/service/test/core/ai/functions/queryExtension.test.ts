@@ -23,11 +23,12 @@ vi.mock('@fastgpt/service/core/ai/hooks/useTextCosine', () => ({
 }));
 
 import { queryExtension } from '../../../../core/ai/functions/queryExtension';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import type {
   EmbeddingModelDataType,
   LLMModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 const llmModel = {
   modelId: '507f1f77bcf86cd799439014',
@@ -35,7 +36,7 @@ const llmModel = {
   model: 'gpt-query',
   name: 'GPT Query',
   type: ModelTypeEnum.llm,
-  scope: 'system' as const,
+  scope: ModelScopeEnum.system,
   isActive: true,
   config: {
     maxContext: 4000,
@@ -51,7 +52,7 @@ const embeddingModel = {
   model: 'embedding-query',
   name: 'Embedding Query',
   type: ModelTypeEnum.embedding,
-  scope: 'system' as const,
+  scope: ModelScopeEnum.system,
   isActive: true,
   config: {
     defaultToken: 512,
@@ -261,6 +262,52 @@ describe('queryExtension', () => {
     expect(lazyGreedyQuerySelectionMock).not.toHaveBeenCalled();
     expect(result.extensionQueries).toEqual([]);
     expect(result.embeddingTokens).toBe(0);
+  });
+
+  it.each([
+    {
+      name: 'omits raw model output from warning log when JSON array is missing',
+      answerText: '隐私查询内容 secret_user@example.com',
+      expectedMsg: 'Query extension returned invalid JSON',
+      expectedMeta: { stage: 'missing_array' }
+    },
+    {
+      name: 'omits raw model output from warning log when JSON parsing fails',
+      answerText: '["隐私查询内容 secret_user@example.com]',
+      expectedMsg: 'Query extension failed to parse JSON',
+      expectedMeta: { stage: 'parse_json', error: expect.any(Error) }
+    }
+  ])('$name', async ({ answerText, expectedMsg, expectedMeta }) => {
+    const warnSpy = vi.spyOn(getLogger(LogCategories.MODULE.AI.FUNCTIONS), 'warn');
+    try {
+      createLLMResponseMock.mockResolvedValue({
+        answerText,
+        requestId: 'req_query_extension_invalid',
+        usage: {
+          inputTokens: 11,
+          outputTokens: 3,
+          usedUserOpenAIKey: false
+        }
+      });
+
+      const result = await queryExtension({
+        query: 'original query',
+        histories: [],
+        llmModel,
+        embeddingModel,
+        teamId: 'team_1'
+      });
+
+      expect(result.extensionQueries).toEqual([]);
+      expect(lazyGreedyQuerySelectionMock).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(expectedMsg, expectedMeta);
+      const loggedArgs: unknown[] = warnSpy.mock.calls[0] ?? [];
+      expect(loggedArgs[1]).not.toHaveProperty('answer');
+      expect(loggedArgs[1]).not.toHaveProperty('raw');
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret_user@example.com');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('splits fixed system prompt and dynamic user prompt', async () => {
