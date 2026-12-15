@@ -294,7 +294,7 @@ describe('backfillUserExternalAccounts', () => {
     await expect(backfillUserExternalAccounts(replay.context)).resolves.toEqual({
       scannedCount: 8,
       backfilledCount: 0,
-      skippedAmbiguousWecomCount: 0
+      skippedAmbiguousWecomCount: 1
     });
     const afterReplay = await repo.listByUserIds({
       userIds: [
@@ -431,8 +431,8 @@ describe('backfillUserExternalAccounts', () => {
 
     const model = connectionMongo.models.user_external_accounts;
     const transientError = new Error('transient network timeout');
-    const insertManySpy = vi
-      .spyOn(model.collection, 'insertMany')
+    const findOneAndUpdateSpy = vi
+      .spyOn(model.collection, 'findOneAndUpdate')
       .mockRejectedValueOnce(transientError);
 
     const run = createContext();
@@ -443,7 +443,7 @@ describe('backfillUserExternalAccounts', () => {
       expect(run.failures()).toEqual([]);
       expect(run.context.reportFailedRecords).not.toHaveBeenCalled();
     } finally {
-      insertManySpy.mockRestore();
+      findOneAndUpdateSpy.mockRestore();
     }
   });
 

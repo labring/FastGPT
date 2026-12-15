@@ -68,8 +68,10 @@ vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
 }));
 vi.mock('@/pageComponents/admin/users/components/useAdminPasswordAvailability', () => ({
   useAdminPasswordAvailability: () => mocks.passwordAvailable,
+  useAdminEditPasswordAvailability: () => (mocks.passwordAvailable ? 'available' : 'sso'),
   SsoPasswordUnavailableTip: () => React.createElement('div', {}, 'sso-tip')
 }));
+
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: ReactNode }) => React.createElement('div', {}, children),
   Button: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
