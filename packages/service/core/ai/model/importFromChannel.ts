@@ -8,7 +8,8 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { writeScopedModelAudit, type ModelAuditActor } from './audit';
 import { getSystemModelHandle, getTeamModelHandle } from './catalog/service';
-import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './channel/binding';
+import { syncImportedModelChannels } from './channel/recovery';
+import { hasChannelModelMappingConflict } from './channel/binding';
 import { resolveChannelForOperation } from './channel/resolve';
 import { getChannelCatalogForImport } from './channel/service';
 import { getModelProviders } from './provider/controller';
@@ -90,6 +91,7 @@ export const importFromChannel = async ({
     }
     try {
       const { modelId } = await createModel({
+        importChannelId: channelId,
         modelData: {
           ...modelData,
           scope: channelTypeToScope(channelType),
@@ -117,10 +119,10 @@ export const importFromChannel = async ({
   if (created.length === 0) return { results };
 
   // 2. 在渠道绑定层持单渠道排队写锁合并绑定一次，并对未确认写入做权威读回对账。
-  const bindResults = await bindImportedModelsToChannel({
+  const bindResults = await syncImportedModelChannels({
     channelId,
     ...scope,
-    models: created.map(({ model }) => model)
+    models: created
   });
 
   for (const { index, model, modelId } of created) {

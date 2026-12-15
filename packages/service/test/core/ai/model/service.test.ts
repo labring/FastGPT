@@ -1,4 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { AIModelRepository } from '@fastgpt/dal/db/repos/aiModel/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -29,11 +31,11 @@ import {
   createModelsFromTemplates,
   deleteModels,
   importSystemModels,
-  restoreModelName,
   updateModel,
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
+import { recoverModelChannelChanges } from '@fastgpt/service/core/ai/model/channel/recovery';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import {
@@ -47,6 +49,16 @@ import {
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const overrides = vi.hoisted((): Partial<AIModelRepository> => ({}));
+vi.mock('@fastgpt/dal/db/container', async (original) => {
+  const { createDalRepoContainerMock } = await import('@fastgpt/service/test/utils/dalRepoMock');
+  return createDalRepoContainerMock({
+    actual: await original<typeof import('@fastgpt/dal/db/container')>(),
+    tokenName: 'AIModelRepository',
+    overrides
+  });
+});
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
 // 只替换渠道 I/O 边界，模型、版本、ACL 和补偿更新均执行真实数据库实现。
@@ -261,13 +273,42 @@ describe('model lifecycle', () => {
   it('keeps a committed creation successful when the channel binding fails', async () => {
     proxy.append.mockRejectedValueOnce(new Error('proxy unavailable'));
     const created = await createModel({ ...owner, modelData: draft, channelIds: [1] });
-    expect(await findAIModelDocById(created.modelId)).toBeTruthy();
-    expect(proxy.append).toHaveBeenCalledWith({
-      model: draft.model,
-      addChannelIds: [1],
-      channelType: 'system',
-      tmbId: ''
+    expect(await findAIModelDocById(created.modelId)).toMatchObject({
+      pendingChannelChanges: { channelIds: [1] }
     });
+    expect(proxy.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: draft.model,
+        addChannelIds: [1],
+        channelType: 'system',
+        tmbId: ''
+      })
+    );
+    await recoverModelChannelChanges(() => {});
+    await recoverModelChannelChanges(() => {});
+    expect(proxy.append).toHaveBeenCalledTimes(2);
+    expect((await findAIModelDocById(created.modelId))?.pendingChannelChanges).toBeUndefined();
+  });
+
+  it('aborts creation when staging fails and retains a committed change when acknowledgment fails', async () => {
+    overrides.stageChannelChanges = vi.fn().mockRejectedValueOnce(new Error('stage failed'));
+    try {
+      await expect(createModel({ ...owner, modelData: draft, channelIds: [1] })).rejects.toThrow(
+        'stage failed'
+      );
+      expect(await countAIModelDocs({ model: draft.model })).toBe(0);
+      expect(proxy.append).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(overrides);
+    }
+
+    overrides.acknowledgeChannelChanges = vi.fn().mockRejectedValueOnce(new Error('ack failed'));
+    const { modelId } = await createModel({ ...owner, modelData: draft, channelIds: [1] }).finally(
+      () => resetDalRepoOverrides(overrides)
+    );
+    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeDefined();
+    await recoverModelChannelChanges(() => {});
+    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeUndefined();
   });
 
   it('binds already installed templates too and continues after one binding fails', async () => {
@@ -292,17 +333,21 @@ describe('model lifecycle', () => {
     }
   });
 
-  it('compensates the Mongo identifier after failed channel synchronization', async () => {
-    const model = await createModel({ ...owner, modelData: draft });
+  it('retains failed renames and targets the latest name on the next edit', async () => {
+    const { modelId } = await createModel({ ...owner, modelData: draft });
     proxy.rename.mockRejectedValueOnce(new Error('proxy unavailable'));
-    await expect(
-      updateModel({
-        ...owner,
-        modelId: model.modelId,
-        modelData: { ...draft, model: 'renamed' }
-      })
-    ).rejects.toThrow('proxy unavailable');
-    expect((await findAIModelDocById(model.modelId))?.model).toBe('original');
+    await updateModel({ ...owner, modelId, modelData: { ...draft, model: 'second' } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      model: 'second',
+      pendingChannelChanges: { previousModels: ['original'] }
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, model: 'third' } });
+    expect(proxy.rename.mock.calls.map(([arg]) => [arg.oldModel, arg.newModel])).toEqual([
+      ['original', 'second'],
+      ['original', 'third'],
+      ['second', 'third']
+    ]);
+    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeUndefined();
   });
   it('imports stable IDs through the same rename and deletion cleanup used by ordinary CRUD', async () => {
     const retained = await createModel({ ...owner, modelData: draft });
@@ -327,12 +372,14 @@ describe('model lifecycle', () => {
       expect.objectContaining({ oldModel: 'original', newModel: 'imported-name' })
     );
     expect(proxy.remove).toHaveBeenCalledWith({
+      selectUnclaimed: expect.any(Function),
+      pendingChannelIds: [],
       models: ['removed'],
       channelType: 'system',
       tmbId: ''
     });
   });
-  it('compensates failed import renames, continues later renames and cleans deleted mappings', async () => {
+  it('retains failed import renames, continues later renames and cleans deleted mappings', async () => {
     const first = await createModel({ ...owner, modelData: draft });
     const second = await createModel({
       ...owner,
@@ -350,24 +397,27 @@ describe('model lifecycle', () => {
       .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
       .mockResolvedValue(audit.tmbId);
     try {
-      await expect(
-        importSystemModels({
-          audit,
-          config: [
-            { ...draft, modelId: first.modelId, model: 'first-renamed' },
-            { ...draft, modelId: second.modelId, model: 'second-renamed' }
-          ]
-        })
-      ).rejects.toThrow('first rename failed');
-      expect((await findAIModelDocById(first.modelId))?.model).toBe('original');
+      await importSystemModels({
+        audit,
+        config: [
+          { ...draft, modelId: first.modelId, model: 'first-renamed' },
+          { ...draft, modelId: second.modelId, model: 'second-renamed' }
+        ]
+      });
+      expect(await findAIModelDocById(first.modelId)).toMatchObject({
+        model: 'first-renamed',
+        pendingChannelChanges: { previousModels: ['original'] }
+      });
       expect((await findAIModelDocById(second.modelId))?.model).toBe('second-renamed');
       expect(proxy.rename).toHaveBeenCalledTimes(2);
       expect(proxy.remove).toHaveBeenCalledWith({
+        selectUnclaimed: expect.any(Function),
+        pendingChannelIds: [],
         models: ['removed'],
         channelType: 'system',
         tmbId: ''
       });
-      // 第一条改名已回滚，第二条改名与删除已保留，导入审计仍需落盘并只计入 1 条有效改名。
+      // 审计以 Mongo 已提交的两次改名为准。
       expect(addAuditSpy).toHaveBeenCalledTimes(1);
       expect(addAuditSpy).toHaveBeenCalledWith({
         teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
@@ -378,7 +428,7 @@ describe('model lifecycle', () => {
           createdCount: 0,
           updatedCount: 2,
           removedCount: 1,
-          renamedCount: 1
+          renamedCount: 2
         }
       });
     } finally {
@@ -387,7 +437,7 @@ describe('model lifecycle', () => {
     }
   });
 
-  it('audits surviving field changes when updateModel rename fails and compensates, and tracks actual channel bindings on create/template install', async () => {
+  it('audits committed changes during a channel failure, and tracks actual channel bindings on create/template install', async () => {
     const audit = {
       userId: new Types.ObjectId().toString(),
       teamId: new Types.ObjectId().toString(),
@@ -418,48 +468,28 @@ describe('model lifecycle', () => {
         })
       );
 
-      // 2. 编辑同时改 model 标识与 pricing，渠道改名失败回滚 model，仍须审计保留下来的 pricing 修改
+      // 2. 渠道故障不回滚模型，审计记录所有已提交的改动。
       addAuditSpy.mockClear();
       proxy.rename.mockRejectedValueOnce(new Error('channel rename failed'));
-      await expect(
-        updateModel({
-          ...owner,
-          modelId: created.modelId,
-          modelData: {
-            ...draft,
-            model: 'renamed-fail',
-            pricing: { tiers: [{ inputPrice: 9, outputPrice: 18 }] }
-          },
-          audit
-        })
-      ).rejects.toThrow('channel rename failed');
-      expect((await findAIModelDocById(created.modelId))?.model).toBe('original');
-      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      await updateModel({
+        ...owner,
+        modelId: created.modelId,
+        modelData: {
+          ...draft,
+          model: 'renamed-fail',
+          pricing: { tiers: [{ inputPrice: 9, outputPrice: 18 }] }
+        },
+        audit
+      });
       expect(addAuditSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
-          params: { changedFields: ['pricing'] }
+          params: { oldModel: draft.model, newModel: 'renamed-fail', changedFields: ['pricing'] }
         })
       );
+      await updateModel({ ...owner, modelId: created.modelId, modelData: draft });
 
-      // 3. 仅改 model 标识且回滚成功 -> 净变更为空，不记审计
-      addAuditSpy.mockClear();
-      proxy.rename.mockRejectedValueOnce(new Error('channel rename failed again'));
-      await expect(
-        updateModel({
-          ...owner,
-          modelId: created.modelId,
-          modelData: {
-            ...draft,
-            model: 'renamed-only-fail',
-            pricing: { tiers: [{ inputPrice: 9, outputPrice: 18 }] }
-          },
-          audit
-        })
-      ).rejects.toThrow('channel rename failed again');
-      expect(addAuditSpy).not.toHaveBeenCalled();
-
-      // 4. 模板安装混合已安装模型与新模型：已安装模型透传 auditModel 记录追加渠道，新模型按实际成功绑定数记录 channelCount
+      // 3. 模板安装混合已安装模型与新模型：已安装模型透传 auditModel 记录追加渠道，新模型按实际成功绑定数记录 channelCount
       addAuditSpy.mockClear();
       const second = { ...draft, model: 'template-new', name: 'Template New' };
       const templates = await import('@fastgpt/service/core/ai/model/template');
@@ -638,7 +668,13 @@ describe('model lifecycle', () => {
     proxy.remove.mockRejectedValueOnce(new Error('proxy unavailable'));
     expect(await deleteModels({ ...owner, modelIds: [model.modelId] })).toEqual(['original']);
     expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
-    expect(await findAIModelDocById(model.modelId)).toMatchObject({ deleteTime: expect.any(Date) });
+    expect(await findAIModelDocById(model.modelId)).toMatchObject({
+      deleteTime: expect.any(Date),
+      pendingChannelChanges: expect.any(Object)
+    });
+    await recoverModelChannelChanges(() => {});
+    expect(proxy.remove).toHaveBeenCalledTimes(2);
+    expect((await findAIModelDocById(model.modelId))?.pendingChannelChanges).toBeUndefined();
   });
 });
 
@@ -833,7 +869,7 @@ describe('team model writes', () => {
       ).rejects.toThrow('Model type cannot be changed');
       expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(2);
     });
-    it('does not let rename compensation overwrite a subsequent rename and preserves audit when rollback matches zero rows', async () => {
+    it('keeps a subsequent rename when an earlier channel request fails', async () => {
       const a = await createModel({ ...owner, modelData: draft });
       const audit = {
         userId: new Types.ObjectId().toString(),
@@ -853,24 +889,15 @@ describe('team model writes', () => {
           throw new Error('stale rename sync failed');
         });
 
-        await expect(
-          updateModel({
-            ...owner,
-            modelId: a.modelId,
-            modelData: { ...draft, model: 'second' },
-            audit
-          })
-        ).rejects.toThrow('stale rename sync failed');
-
-        expect((await findAIModelDocById(a.modelId))?.model).toBe('third');
-        await expect(
-          restoreModelName({
-            ...owner,
-            modelId: a.modelId,
-            oldModel: 'custom',
-            newModel: 'second'
-          })
-        ).resolves.toBe(false);
+        await updateModel({
+          ...owner,
+          modelId: a.modelId,
+          modelData: { ...draft, model: 'second' },
+          audit
+        });
+        const latest = await findAIModelDocById(a.modelId);
+        expect(latest?.model).toBe('third');
+        expect(latest?.pendingChannelChanges).toBeUndefined();
         expect(addAuditSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             teamId,

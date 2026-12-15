@@ -9,6 +9,8 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
 import {
+  ModelChannelChangeReadSchema,
+  PendingChannelChangesSchema,
   AIModelConfigPatchSchema,
   AIModelDefaultCheckReadSchema,
   AIModelDeprecationConfigReadSchema,
@@ -25,6 +27,7 @@ import {
   CreateAIModelWriteSchema,
   DeletedAIModelSummaryReadSchema,
   UpdateAIModelSortOrderItemWriteSchema,
+  type ModelChannelChange,
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
   type AIModelDeprecationConfigDTO,
@@ -413,7 +416,7 @@ export class MongoAIModelRepository
     scope: AIModelScopeFilter;
     tx?: DbSession;
   }): Promise<AIModelSummaryDTO[]> {
-    const readOpts = this.readOpts({ tx });
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const parsedScope = AIModelScopeFilterSchema.parse(scope);
     const uniqueModels = dedupeNonEmptyStrings(models);
     if (uniqueModels.length === 0) {
@@ -634,34 +637,194 @@ export class MongoAIModelRepository
     };
   }
 
-  async compareAndSetModelNameInScope({
-    modelId,
-    scope,
-    expectedModel,
-    nextModel,
+  async stageChannelChanges({
+    changes,
+    channelIds,
+    importChannelId,
     tx
-  }: {
-    modelId: string;
-    scope: AIModelScopeFilter;
-    expectedModel: string;
-    nextModel: string;
-    tx?: DbSession;
-  }): Promise<boolean> {
+  }: Parameters<AIModelRepository['stageChannelChanges']>[0]) {
     const txOpts = this.txOpts(tx);
-    const parsedScope = AIModelScopeFilterSchema.parse(scope);
-    const oid = this.tryOid(modelId);
-    if (oid === null) {
-      return false;
+    for (const chunk of this.chunkBatch([...changes])) {
+      const ops: AnyBulkWriteOperation<AIModelMongoDoc>[] = chunk.map(
+        ({ modelId, model, previousModel, bindingActor }) => {
+          const pending = PendingChannelChangesSchema.parse({
+            id: createEntityId(),
+            channelIds,
+            bindingActors:
+              bindingActor &&
+              channelIds &&
+              Object.fromEntries(channelIds.map((id) => [id, bindingActor])),
+            importChannelId,
+            previousModels: previousModel ? [previousModel] : undefined
+          });
+          const additions = {
+            ...(previousModel && { 'pendingChannelChanges.previousModels': previousModel }),
+            ...(pending.channelIds?.length && {
+              'pendingChannelChanges.channelIds': { $each: pending.channelIds }
+            })
+          };
+          return {
+            updateOne: {
+              filter: { _id: this.oid(modelId), model, deleteTime: null },
+              update: {
+                $set: {
+                  'pendingChannelChanges.id': pending.id,
+                  // 同一模型可由不同操作人追加渠道，仅覆盖当前请求涉及的渠道。
+                  ...Object.fromEntries(
+                    Object.entries(pending.bindingActors ?? {}).map(([id, actor]) => [
+                      `pendingChannelChanges.bindingActors.${id}`,
+                      actor
+                    ])
+                  ),
+                  ...(pending.importChannelId && {
+                    'pendingChannelChanges.importChannelId': pending.importChannelId
+                  })
+                },
+                ...(Object.keys(additions).length && { $addToSet: additions }),
+                ...(pending.channelIds?.length && {
+                  $pull: { 'pendingChannelChanges.unboundChannelIds': { $in: pending.channelIds } }
+                })
+              }
+            }
+          };
+        }
+      );
+      const result = await this.model.bulkWrite(ops, { ...txOpts, ordered: true });
+      if (result.matchedCount !== chunk.length)
+        throw new Error('Model changed during channel registration');
     }
+  }
 
-    const res = await this.withUniqueConflict(() =>
-      this.model.updateOne(
-        { _id: oid, model: expectedModel, ...this.buildScopeFilter(parsedScope) },
-        { $set: { model: nextModel } },
-        txOpts
+  async *iteratePendingChannelChanges(modelIds?: readonly string[]) {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const cursor = this.model
+      .find(
+        {
+          'pendingChannelChanges.id': { $exists: true },
+          ...(modelIds && { _id: { $in: this.validUniqueOids(modelIds) } })
+        },
+        {
+          _id: 1,
+          model: 1,
+          scope: 1,
+          teamId: 1,
+          tmbId: 1,
+          name: 1,
+          provider: 1,
+          deleteTime: 1,
+          pendingChannelChanges: 1
+        },
+        { ...readOpts, readConcern: { level: 'majority' } }
       )
+      .lean()
+      .cursor({ batchSize: 100 });
+    yield* this.iterateRows(cursor, ModelChannelChangeReadSchema);
+  }
+
+  async canSyncChannelChange(change: ModelChannelChange, oldModel?: string) {
+    const opts = {
+      ...this.readOpts({ forcePrimary: true }),
+      readConcern: { level: 'majority' as const }
+    };
+    const { _id, model, scope, tmbId, pendingChannelChanges } = change;
+    if (
+      oldModel &&
+      (await this.model
+        .findOne(
+          {
+            scope,
+            ...(scope === ModelScopeEnum.team && {
+              tmbId: this.oid(EntityIdStringSchema.parse(tmbId))
+            }),
+            model: oldModel,
+            deleteTime: null
+          },
+          { _id: 1 },
+          opts
+        )
+        .lean())
+    )
+      return false;
+
+    return Boolean(
+      await this.model
+        .findOne(
+          {
+            _id: this.oid(_id),
+            model,
+            deleteTime: change.deleteTime ?? null,
+            'pendingChannelChanges.id': pendingChannelChanges.id
+          },
+          { _id: 1 },
+          opts
+        )
+        .lean()
     );
-    return (res.modifiedCount ?? 0) > 0;
+  }
+
+  async acknowledgeChannelChanges({
+    changes,
+    tx
+  }: Parameters<AIModelRepository['acknowledgeChannelChanges']>[0]) {
+    const opts = this.txOpts(tx);
+    for (const chunk of this.chunkBatch([...changes])) {
+      await this.model.updateMany(
+        {
+          $or: chunk.map(({ _id, pendingChannelChanges }) => ({
+            _id: this.oid(_id),
+            'pendingChannelChanges.id': pendingChannelChanges.id
+          }))
+        },
+        { $unset: { pendingChannelChanges: 1 } },
+        opts
+      );
+    }
+  }
+
+  async excludeChannelFromPendingChanges({
+    channelId,
+    models,
+    scope,
+    tmbId,
+    tx
+  }: Parameters<AIModelRepository['excludeChannelFromPendingChanges']>[0]) {
+    const opts = this.txOpts(tx);
+    if (!models.length) return;
+    const owner = {
+      scope,
+      ...(scope === ModelScopeEnum.team && { tmbId: this.oid(tmbId) }),
+      deleteTime: null
+    };
+    // 渠道页可能仍展示改名前的名称。同名模型已重建时，解绑只针对当前归属。
+    const live = await this.model
+      .find(
+        { ...owner, model: buildEqOrInFilter(models) },
+        { _id: 1, model: 1 },
+        this.readOpts({ tx, forcePrimary: true })
+      )
+      .lean();
+    const previous = new Set(models);
+    for (const row of live) previous.delete(row.model);
+    await this.model.updateMany(
+      {
+        ...owner,
+        'pendingChannelChanges.id': { $exists: true },
+        $or: [
+          // 读取后又发生改名时，仍按已确定的模型 ID 解绑。
+          { _id: { $in: live.map((row) => row._id) } },
+          ...(previous.size
+            ? [{ 'pendingChannelChanges.previousModels': buildEqOrInFilter([...previous]) }]
+            : [])
+        ]
+      },
+      {
+        $set: { 'pendingChannelChanges.id': createEntityId() },
+        $pull: { 'pendingChannelChanges.channelIds': channelId },
+        $unset: { [`pendingChannelChanges.bindingActors.${channelId}`]: 1 },
+        $addToSet: { 'pendingChannelChanges.unboundChannelIds': channelId }
+      },
+      opts
+    );
   }
 
   async updateActiveStatusByIdsInScope({
@@ -810,7 +973,15 @@ export class MongoAIModelRepository
     for (const chunk of this.chunkBatch(oids)) {
       const result = await this.model.updateMany(
         { _id: buildEqOrInFilter(chunk), deleteTime: null },
-        { $set: { deleteTime, isActive: false, isUpcomingDeprecation: false } },
+        {
+          $set: {
+            deleteTime,
+            isActive: false,
+            isUpcomingDeprecation: false,
+            // 未返回的创建 PUT 可能不在渠道列表中。保留其目标 ID，清理时须在同一把锁后读回。
+            'pendingChannelChanges.id': createEntityId()
+          }
+        },
         txOpts
       );
       deleted += result.modifiedCount;

@@ -17,6 +17,7 @@ import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
 import { recoverAppDeleteJobs } from '@fastgpt/service/core/app/delete';
 import { recoverDatasetDeleteJobs } from '@fastgpt/service/core/dataset/delete';
+import { recoverModelChannelChanges } from '@fastgpt/service/core/ai/model/channel/recovery';
 import { resumeMarkedSkillDeleteJobs } from '@fastgpt/service/core/ai/skill/delete';
 import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/manage/creation';
 import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
@@ -127,6 +128,7 @@ export const startCron = () => {
       skillCreate: resumePendingSkillCreationJobs,
       skillDelete: resumeMarkedSkillDeleteJobs,
       datasetTraining: reconcileDatasetTrainingDocuments,
+      modelChannel: recoverModelChannelChanges,
       s3FileDelete: clearExpiredMinioFiles
     }
   });
