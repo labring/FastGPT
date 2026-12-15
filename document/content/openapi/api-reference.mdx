@@ -4,8 +4,6 @@ seoTitle: System OpenAPI 参考总览与接口索引 | FastGPT OpenAPI
 description: 查阅 FastGPT System OpenAPI 4 大分组 11 个模块静态参考、API Key 鉴权规范、Base URL、OpenAPI 3.1 JSON 契约与在线调试入口。
 ---
 
-import { Alert } from '@/components/docs/Alert';
-
 本文档站提供 FastGPT **System OpenAPI**（明确开放给 API Key 鉴权的 51 个接口操作，共 4 大分组、11 个模块）的静态结构化参考，适合浏览器检索、单页 Markdown 拉取及 AI Coding Agent 阅读。
 
 如需在同源控制台直接发起在线调试请求，或查阅仅限内部开发使用的 **Dev API**，请访问对应云服务或私有部署实例的 `/apidoc/*` 交互页面。
@@ -17,14 +15,6 @@ import { Alert } from '@/components/docs/Alert';
 | 中国大陆云服务 | `https://cloud.fastgpt.cn/api` | [System OpenAPI](https://cloud.fastgpt.cn/apidoc/systemopenapi) · [Dev API](https://cloud.fastgpt.cn/apidoc/devapi) |
 | 国际云服务     | `https://cloud.fastgpt.io/api` | [System OpenAPI](https://cloud.fastgpt.io/apidoc/systemopenapi) · [Dev API](https://cloud.fastgpt.io/apidoc/devapi) |
 | 私有化自部署   | `<instance>/api`               | `<instance>/apidoc/systemopenapi` · `<instance>/apidoc/devapi`                                                      |
-
-<Alert context="info">
-
-自部署的 v4.11.x 没有 `/apidoc/systemopenapi` 页面。请在 FastGPT 源码仓库中按部署版本查阅 OpenAPI 文档，例如 [v4.11.0](https://github.com/labring/FastGPT/tree/v4.11.0/docSite/content/zh-cn/docs/development/openapi) 或 [v4.11.1](https://github.com/labring/FastGPT/tree/v4.11.1/document/content/docs/introduction/development/openapi)。
-
-把示例中的服务地址换成自己的实例地址，再按对应版本的说明选择 API Key。应用对话使用 `POST /api/v1/chat/completions`，知识库搜索测试使用 `POST /api/core/dataset/searchTest`。
-
-</Alert>
 
 ## 鉴权与身份规范
 

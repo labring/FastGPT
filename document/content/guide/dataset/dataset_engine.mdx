@@ -3,8 +3,6 @@ title: 知识库双引擎原理
 description: 深入解析知识库底层存储分工、向量检索、BM25 全文索引、混合检索与两阶段 Rerank 重排机制。
 ---
 
-import { Alert } from '@/components/docs/Alert';
-
 {/* Preserve incoming bookmarks for reorganized sections. */}
 
 <span id="语义检索" />
@@ -56,16 +54,8 @@ FastGPT 知识库采用双引擎检索架构，将基于语义理解的高维向
 
 ### 2. 全文检索引擎（Full-Text Search）
 
-- **核心原理**：将文本切分成词，按关键词相关度排序。默认由当前向量库建立全文索引并执行检索。
-- **Milvus（`≥ 2.5.16`）** 使用 BM25，将向量和全文数据存储在同一张 `modeldata_v2` 表中。语言识别默认使用准确率更高的 `lingua`，优先考虑速度时可设置 `MILVUS_LANGUAGE_IDENTIFIER=whatlang`。在 FastGPT v4.18.0 和 v4.18.1 中，Milvus 对识别为中文的文本使用 `jieba`，英文使用 `english` 分析器，其他语言默认使用 `standard` 分词器。
-- **PG、OceanBase、SeekDB、openGauss 和 MongoDB** 使用各自的原生全文索引。在 v4.18.0 和 v4.18.1 中，FastGPT 先用 jieba 搜索模式对文档和查询分词，再由数据库索引和检索这些词。
+- **核心原理**：对文本分词后按关键词相关度排序，由各向量库原生全文能力统一承载。向量库为 **Milvus（`≥ 2.5.16`）** 时，全文检索使用 Milvus **BM25**（向量与全文同存于 `modeldata_v2` 单表），语言识别默认采用准确率更高的 `lingua`（可通过环境变量 `MILVUS_LANGUAGE_IDENTIFIER=whatlang` 切换为速度优先模式）；向量库为 PG / OceanBase / SeekDB / openGauss / MongoDB 检索库时，直接使用对应数据库提供的原生全文检索与分词索引。
 - **核心优势**：在型号代码、法律法条条号、专业术语、人名专名与特定错误码查询中表现优异。
-
-<Alert context="info">
-
-在 v4.18.0 和 v4.18.1 升级期间，如果设置了 `TMP_MIGRATE_FULL_TEXT=true`，上述五种非 Milvus 后端仍会查询旧的 MongoDB 全文索引。该索引使用 jieba 普通模式分词。
-
-</Alert>
 
 ![知识库检索模式选择](/imgs/optimized/current/dataset-search-mode.png.webp)
 
