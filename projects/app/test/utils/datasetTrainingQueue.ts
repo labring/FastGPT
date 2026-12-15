@@ -4,6 +4,8 @@ import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { RedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq/runtime';
 import type { Processor, QueueOptions, WorkerOptions } from '@fastgpt/dal/redis/bullmq/types';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { restoreMockRedisRuntime } from '@test/mocks/common/redis';
+import { syncModelTestHandleToRedis } from '@test/modelCache';
 
 /** 每个用例使用独立 BullMQ 前缀，避免上一个用例的 Job、去重键或 stalled-check 影响本次执行。 */
 export const openTrainingQueue = async (redisUrl: string | undefined) => {
@@ -11,6 +13,7 @@ export const openTrainingQueue = async (redisUrl: string | undefined) => {
 
   await closeRedisRuntime();
   const redisRuntime = configureRedisRuntime({ redisUrl });
+  await syncModelTestHandleToRedis();
   const prefix = `test-document-training-${randomUUID()}`;
   const runtime = new RedisBullMQRuntime({
     redisRuntime,
@@ -56,6 +59,8 @@ export const openTrainingQueue = async (redisUrl: string | undefined) => {
         bullMQ.getQueue = getQueue;
         bullMQ.getWorker = getWorker;
         await closeRedisRuntime();
+        restoreMockRedisRuntime();
+        await syncModelTestHandleToRedis();
       }
     }
   };

@@ -15,7 +15,6 @@ import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   CollectionTrainingStatusEnum,
@@ -66,9 +65,7 @@ const getDatasetCollectionsRaw = () =>
 it.skipIf(!redisUrl)(
   'retains paused QA items and indexed data after 30 days for both paused_unpaid and paused_capacity',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
+    const redis = await openTrainingQueue(redisUrl);
     vi.mocked(checkTeamAIPoints).mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
     vi.mocked(checkDatasetIndexLimit).mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
 
@@ -156,7 +153,7 @@ it.skipIf(!redisUrl)(
       vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
         teamLimitMocks.originalCheckDatasetIndexLimit!(params)
       );
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );

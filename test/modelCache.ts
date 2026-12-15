@@ -31,6 +31,18 @@ export const publishModelTestHandle = (handle: ModelHandle | undefined) => {
   publishSystemModelHandle(handle, { version });
 };
 
+/**
+ * 将已发布的测试模型快照版本同步写入当前活跃 Redis 并等待落盘。
+ * 切换至真实 Redis（如 FASTGPT_TEST_REDIS_URL）后必须调用，避免生产读路径因版本键缺失回源空库覆盖快照。
+ */
+export const syncModelTestHandleToRedis = async (): Promise<void> => {
+  const handle = getCachedSystemModelHandle();
+  if (!handle) return;
+  const version = handle.version;
+  await getRedisRuntime().getCommandConnection().set(SYSTEM_CATALOG_REDIS_KEY, version);
+  publishSystemModelHandle(handle, { version });
+};
+
 /** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取。 */
 export const getModelTestDefaults = (): SystemDefaultModelType => {
   const handle = getCachedSystemModelHandle();
