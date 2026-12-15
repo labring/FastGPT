@@ -1,6 +1,7 @@
+import { publishFormStyles, requiredTextRules } from '@/web/core/app/constants';
 import React from 'react';
-import { Flex, Box, Button, ModalBody, Input, Link } from '@chakra-ui/react';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import { Flex, Box, Button, Input, Link } from '@chakra-ui/react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { DingtalkAppType, OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { useTranslation } from 'next-i18next';
@@ -32,6 +33,7 @@ const DingTalkEditModal = ({
   const {
     register,
     setValue,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm({
     defaultValues: defaultData
@@ -78,17 +80,38 @@ const DingTalkEditModal = ({
 
   return (
     <MyModal
-      iconSrc="common/dingtalkFill"
       title={
         isEdit ? t('publish:dingtalk.edit_modal_title') : t('publish:dingtalk.create_modal_title')
       }
-      minW={['auto', '60rem']}
+      size="lg"
+      onClose={onClose}
+      sx={publishFormStyles}
+      footer={
+        <>
+          <Button variant={'whiteBase'} onClick={onClose}>
+            {t('common:Close')}
+          </Button>
+          <Button
+            isLoading={creating || updating}
+            onClick={submitShareChat((data) =>
+              isEdit ? onclickUpdate(data) : onclickCreate(data)
+            )}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
     >
-      <ModalBody display={'grid'} gridTemplateColumns={['1fr', '1fr 1fr']} fontSize={'14px'} p={0}>
-        <Box p={8} h={['auto', '400px']} borderRight={'base'}>
-          <BasicInfo register={register} setValue={setValue} defaultData={defaultData} />
+      <Flex direction={['column', 'row']} gap={6}>
+        <Box flex={1} minW={0} pr={[0, 6]} borderRight={['none', 'base']}>
+          <BasicInfo
+            errors={errors}
+            register={register}
+            setValue={setValue}
+            defaultData={defaultData}
+          />
         </Box>
-        <Flex p={8} h={['auto', '400px']} flexDirection="column" gap={6}>
+        <Flex flex={1} minW={0} flexDirection="column" gap={6}>
           <Flex alignItems="center">
             <Box color="myGray.600">{t('publish:dingtalk.api')}</Box>
             {feConfigs?.docUrl && (
@@ -111,10 +134,9 @@ const DingTalkEditModal = ({
               Client ID
             </FormLabel>
             <Input
+              isInvalid={!!errors.app?.clientId}
               placeholder={'Client ID'}
-              {...register('app.clientId', {
-                required: true
-              })}
+              {...register('app.clientId', requiredTextRules)}
             />
           </Flex>
           <Flex alignItems={'center'}>
@@ -122,29 +144,13 @@ const DingTalkEditModal = ({
               Client Secret
             </FormLabel>
             <Input
+              isInvalid={!!errors.app?.clientSecret}
               placeholder={'Client Secret'}
-              {...register('app.clientSecret', {
-                required: true
-              })}
+              {...register('app.clientSecret', requiredTextRules)}
             />
           </Flex>
-          <Box flex={1}></Box>
-
-          <Flex justifyContent={'end'}>
-            <Button variant={'whiteBase'} mr={3} onClick={onClose}>
-              {t('common:Close')}
-            </Button>
-            <Button
-              isLoading={creating || updating}
-              onClick={submitShareChat((data) =>
-                isEdit ? onclickUpdate(data) : onclickCreate(data)
-              )}
-            >
-              {t('common:Confirm')}
-            </Button>
-          </Flex>
         </Flex>
-      </ModalBody>
+      </Flex>
     </MyModal>
   );
 };

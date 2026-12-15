@@ -47,6 +47,11 @@ import {
   putShareChat
 } from '@/web/support/outLink/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import {
+  maxUsagePointsRules,
+  requiredTextRules,
+  publishFormStyles
+} from '@/web/core/app/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { AppContext } from '../../context';
@@ -317,7 +322,7 @@ function EditMcpModal({
     setValue,
     control,
     handleSubmit,
-    formState: { dirtyFields, isDirty }
+    formState: { dirtyFields, isDirty, errors }
   } = useForm<McpOutLinkFormValues>({
     defaultValues: defaultData
   });
@@ -390,6 +395,7 @@ function EditMcpModal({
       aria-label={title}
       size="lg"
       onClose={onClose}
+      sx={publishFormStyles}
       footer={
         <>
           <Button variant={'whiteBase'} onClick={onClose}>
@@ -417,11 +423,10 @@ function EditMcpModal({
               {t('common:Name')}
             </FormLabel>
             <Input
+              isInvalid={!!errors.name}
               placeholder={t('publish:publish_name')}
               maxLength={100}
-              {...register('name', {
-                required: t('common:name_is_empty')
-              })}
+              {...register('name', requiredTextRules)}
             />
           </Flex>
           {feConfigs?.isPlus && (
@@ -452,6 +457,7 @@ function EditMcpModal({
                   <QuestionTip ml={1} label={t('publish:qpm_tips')} />
                 </Flex>
                 <Input
+                  isInvalid={!!errors.limit?.QPM}
                   max={1000}
                   type="number"
                   min={qpmRules.min}
@@ -470,12 +476,8 @@ function EditMcpModal({
                   <QuestionTip ml={1} label={t('common:support.outlink.Max usage points tip')} />
                 </Flex>
                 <Input
-                  {...register('limit.maxUsagePoints', {
-                    min: -1,
-                    max: 10000000,
-                    valueAsNumber: true,
-                    required: true
-                  })}
+                  isInvalid={!!errors.limit?.maxUsagePoints}
+                  {...register('limit.maxUsagePoints', maxUsagePointsRules)}
                 />
               </Flex>
             </>
@@ -506,11 +508,10 @@ function EditMcpModal({
               <QuestionTip ml={1} label={t('dashboard_mcp:tool_name_tip')} />
             </Flex>
             <Input
+              isInvalid={!!errors.app?.toolName}
               placeholder={t('publish:mcp_tool_name_placeholder')}
               maxLength={100}
-              {...register('app.toolName', {
-                required: t('common:name_is_empty')
-              })}
+              {...register('app.toolName', requiredTextRules)}
             />
           </Box>
           <Box mt={4}>
@@ -518,12 +519,11 @@ function EditMcpModal({
               {t('publish:mcp_tool_description')}
             </FormLabel>
             <Textarea
+              isInvalid={!!errors.app?.description}
               rows={4}
               maxLength={2000}
               placeholder={t('publish:mcp_tool_description_placeholder')}
-              {...register('app.description', {
-                required: true
-              })}
+              {...register('app.description', requiredTextRules)}
             />
           </Box>
         </Box>

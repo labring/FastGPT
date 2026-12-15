@@ -1,21 +1,26 @@
+import { maxUsagePointsRules, requiredTextRules } from '@/web/core/app/constants';
 import React from 'react';
 import { Box, Flex, Input } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import dayjs from 'dayjs';
 import { useTranslation } from 'next-i18next';
-import { type UseFormRegister, type UseFormSetValue } from 'react-hook-form';
+import { type FieldErrors, type UseFormRegister, type UseFormSetValue } from 'react-hook-form';
 import { type OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { qpmRules } from '../utils';
 
+type BasicInfoFields = Pick<OutLinkEditType, 'name' | 'limit'>;
+
 function BasicInfo({
   register,
+  errors,
   setValue,
   defaultData
 }: {
-  register: UseFormRegister<OutLinkEditType<any>>;
-  setValue: UseFormSetValue<OutLinkEditType<any>>;
-  defaultData: OutLinkEditType<any>;
+  errors: FieldErrors<BasicInfoFields>;
+  register: UseFormRegister<BasicInfoFields>;
+  setValue: UseFormSetValue<BasicInfoFields>;
+  defaultData: BasicInfoFields;
 }) {
   const { t } = useTranslation();
   return (
@@ -26,11 +31,10 @@ function BasicInfo({
           {t('common:Name')}
         </FormLabel>
         <Input
+          isInvalid={!!errors.name}
           placeholder={t('publish:publish_name')}
           maxLength={100}
-          {...register('name', {
-            required: t('common:name_is_empty')
-          })}
+          {...register('name', requiredTextRules)}
         />
       </Flex>
       <Flex alignItems={'center'}>
@@ -39,6 +43,7 @@ function BasicInfo({
           <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
         </FormLabel>
         <Input
+          isInvalid={!!errors.limit?.QPM}
           max={1000}
           type="number"
           min={qpmRules.min}
@@ -60,12 +65,8 @@ function BasicInfo({
           ></QuestionTip>
         </FormLabel>
         <Input
-          {...register('limit.maxUsagePoints', {
-            min: -1,
-            max: 10000000,
-            valueAsNumber: true,
-            required: true
-          })}
+          isInvalid={!!errors.limit?.maxUsagePoints}
+          {...register('limit.maxUsagePoints', maxUsagePointsRules)}
         />
       </Flex>
       <Flex alignItems={'center'}>

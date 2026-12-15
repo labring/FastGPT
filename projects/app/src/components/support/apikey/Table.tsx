@@ -1,3 +1,4 @@
+import { publishFormStyles } from '@/web/core/app/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo, useState } from 'react';
@@ -830,6 +831,7 @@ function EditKeyModal({
     control,
     register,
     setValue,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm<EditProps>({
     defaultValues: defaultData
@@ -872,6 +874,7 @@ function EditKeyModal({
       title={isEdit ? t('apikey:edit_api_key') : t('apikey:create_api_key')}
       size="sm"
       onClose={onClose}
+      sx={publishFormStyles}
       footer={
         <>
           <Button variant={'whiteBase'} onClick={onClose}>
@@ -900,6 +903,7 @@ function EditKeyModal({
             {t('common:Name')}
           </FormLabel>
           <Input
+            isInvalid={!!errors.name}
             placeholder={t('apikey:key_alias') || 'key_alias'}
             maxLength={50}
             {...register('name', {
@@ -943,6 +947,7 @@ function EditKeyModal({
                 ></QuestionTip>
               </FormLabel>
               <Input
+                isInvalid={!!errors.limit?.maxUsagePoints}
                 {...register('limit.maxUsagePoints', {
                   min: -1,
                   max: 10000000,

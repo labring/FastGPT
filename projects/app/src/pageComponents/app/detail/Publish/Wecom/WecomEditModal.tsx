@@ -1,6 +1,11 @@
+import {
+  maxUsagePointsRules,
+  requiredTextRules,
+  publishFormStyles
+} from '@/web/core/app/constants';
 import React, { useMemo } from 'react';
-import { Flex, Box, Button, ModalBody, Input, Link, ModalFooter, Grid } from '@chakra-ui/react';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import { Flex, Box, Button, Input, Link, Grid } from '@chakra-ui/react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { WecomAppType, OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { useTranslation } from 'next-i18next';
@@ -13,7 +18,6 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { useMyStep } from '@fastgpt/web/hooks/useStep';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
-import { format } from 'date-fns';
 import { ShareLinkContainer } from '../components/showShareLinkModal';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { qpmRules } from '../utils';
@@ -37,6 +41,7 @@ const WecomEditModal = ({
   const {
     register,
     setValue,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm({
     defaultValues: defaultData
@@ -100,19 +105,47 @@ const WecomEditModal = ({
 
   return (
     <MyModal
-      iconSrc="core/app/publish/wecom"
       title={
         isEditMode ? t('publish:wecom.edit_modal_title') : t('publish:wecom.create_modal_title')
       }
-      minW={['auto', '60rem']}
+      size="lg"
       onClose={onClose}
+      sx={publishFormStyles}
+      footer={
+        <>
+          {activeStep === 1 && (
+            <Button
+              variant={'whiteBase'}
+              onClick={() => {
+                goToPrevious();
+              }}
+            >
+              {t('common:last_step')}
+            </Button>
+          )}
+          <Button
+            isLoading={creating || updating}
+            onClick={() => {
+              if (activeStep === 0) {
+                submitShareChat((data) =>
+                  (isEditMode ? onclickUpdate(data) : onclickCreate(data)).then(() => goToNext())
+                )();
+              } else {
+                onClose();
+              }
+            }}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
     >
-      <ModalBody fontSize={'14px'} p={8}>
+      <Box>
         <MyStep />
         {activeStep === 0 && (
           <>
             <Grid
-              gridTemplateColumns={'200px 1fr'}
+              gridTemplateColumns={['1fr', '200px 1fr']}
               rowGap="4"
               mt="4"
               pb="24px"
@@ -122,15 +155,14 @@ const WecomEditModal = ({
               <Box color="myGray.900" fontWeight={'500'}>
                 {t('publish:basic_info')}
               </Box>
-              <Grid gridTemplateColumns={'1fr 1fr'} gap="4">
+              <Grid gridTemplateColumns={['1fr', '1fr 1fr']} gap="4">
                 <Flex flexDir={'column'} gap="2">
                   <FormLabel required>{t('common:Name')}</FormLabel>
                   <Input
+                    isInvalid={!!errors.name}
                     placeholder={t('publish:publish_name')}
                     maxLength={100}
-                    {...register('name', {
-                      required: t('common:name_is_empty')
-                    })}
+                    {...register('name', requiredTextRules)}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">
@@ -139,6 +171,7 @@ const WecomEditModal = ({
                     <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
                   </FormLabel>
                   <Input
+                    isInvalid={!!errors.limit?.QPM}
                     max={1000}
                     type="number"
                     min={qpmRules.min}
@@ -160,12 +193,8 @@ const WecomEditModal = ({
                     ></QuestionTip>
                   </FormLabel>
                   <Input
-                    {...register('limit.maxUsagePoints', {
-                      min: -1,
-                      max: 10000000,
-                      valueAsNumber: true,
-                      required: true
-                    })}
+                    isInvalid={!!errors.limit?.maxUsagePoints}
+                    {...register('limit.maxUsagePoints', maxUsagePointsRules)}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">
@@ -185,7 +214,7 @@ const WecomEditModal = ({
               </Grid>
             </Grid>
 
-            <Grid gridTemplateColumns={'200px 1fr'} rowGap="4" mt="24px">
+            <Grid gridTemplateColumns={['1fr', '200px 1fr']} rowGap="4" mt="24px">
               <Flex h="min">
                 <Box color="myGray.900" fontWeight="500">
                   {t('publish:wecom.api')}
@@ -208,21 +237,21 @@ const WecomEditModal = ({
                 </Flex>
               </Flex>
 
-              <Grid gridTemplateColumns={'1fr 1fr'} columnGap="4">
+              <Grid gridTemplateColumns={['1fr', '1fr 1fr']} columnGap="4">
                 <Flex flexDir={'column'} gap="2">
                   <FormLabel required>Token</FormLabel>
                   <Input
+                    isInvalid={!!errors.app?.CallbackToken}
                     placeholder="Token"
-                    {...register('app.CallbackToken', {
-                      required: true
-                    })}
+                    {...register('app.CallbackToken', requiredTextRules)}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">
                   <FormLabel required>AES Key</FormLabel>
                   <Input
+                    isInvalid={!!errors.app?.CallbackEncodingAesKey}
                     placeholder="AES Key"
-                    {...register('app.CallbackEncodingAesKey', { required: true })}
+                    {...register('app.CallbackEncodingAesKey', requiredTextRules)}
                   />
                 </Flex>
               </Grid>
@@ -239,34 +268,7 @@ const WecomEditModal = ({
             ></ShareLinkContainer>
           </Box>
         )}
-      </ModalBody>
-      <ModalFooter>
-        {activeStep === 1 && (
-          <Button
-            variant={'whiteBase'}
-            mr={3}
-            onClick={() => {
-              goToPrevious();
-            }}
-          >
-            {t('common:last_step')}
-          </Button>
-        )}
-        <Button
-          isLoading={creating || updating}
-          onClick={() => {
-            if (activeStep === 0) {
-              submitShareChat((data) =>
-                (isEditMode ? onclickUpdate(data) : onclickCreate(data)).then(() => goToNext())
-              )();
-            } else {
-              onClose();
-            }
-          }}
-        >
-          {t('common:Confirm')}
-        </Button>
-      </ModalFooter>
+      </Box>
     </MyModal>
   );
 };

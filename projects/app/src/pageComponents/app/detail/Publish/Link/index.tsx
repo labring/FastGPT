@@ -12,8 +12,6 @@ import {
   Th,
   Td,
   Tbody,
-  ModalFooter,
-  ModalBody,
   Input,
   Switch,
   Link,
@@ -24,15 +22,20 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { delShareChatById, createShareChat, updateShareChat } from '@/web/support/outLink/api';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
-import { useForm } from 'react-hook-form';
-import { defaultOutLinkForm } from '@/web/core/app/constants';
+import { useForm, useWatch } from 'react-hook-form';
+import {
+  defaultOutLinkForm,
+  maxUsagePointsRules,
+  requiredTextRules,
+  publishFormStyles
+} from '@/web/core/app/constants';
 import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { formatOutLinkUsagePoints, qpmRules } from '../utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import dayjs from 'dayjs';
 import { getDocPath } from '@/web/common/system/doc';
 import dynamic from 'next/dynamic';
@@ -286,16 +289,17 @@ function EditLinkModal({
   const {
     register,
     setValue,
-    watch,
+    control,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm<OutLinkEditType>({
     defaultValues: defaultData
   });
 
-  const showSkillReferences = watch('showSkillReferences');
-  const showCite = watch('showCite');
-  const showFullText = watch('showFullText');
-  const canDownloadSource = watch('canDownloadSource');
+  const [showCite, showFullText, canDownloadSource] = useWatch({
+    control,
+    name: ['showCite', 'showFullText', 'canDownloadSource']
+  });
 
   const isEdit = useMemo(() => !!defaultData._id, [defaultData]);
 
@@ -321,20 +325,27 @@ function EditLinkModal({
 
   return (
     <MyModal
-      isOpen={true}
-      iconSrc="/imgs/modal/shareFill.svg"
+      onClose={onClose}
+      size="lg"
       title={isEdit ? t('publish:edit_link') : t('publish:create_link')}
-      maxW={['90vw', '700px']}
-      w={'100%'}
-      h={['90vh', 'auto']}
+      sx={publishFormStyles}
+      footer={
+        <>
+          <Button variant={'whiteBase'} onClick={onClose}>
+            {t('common:Close')}
+          </Button>
+          <Button
+            isLoading={creating || updating}
+            onClick={submitShareChat((data) =>
+              isEdit && data._id ? onclickUpdate({ ...data, _id: data._id }) : onclickCreate(data)
+            )}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
     >
-      <ModalBody
-        p={6}
-        display={['block', 'flex']}
-        flex={['1 0 0', 'auto']}
-        overflow={'auto'}
-        gap={4}
-      >
+      <Flex direction={['column', 'row']} gap={4}>
         <Box pr={[0, 4]} flex={1} borderRight={['0px', '1px']} borderColor={['', 'myGray.150']}>
           <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.600'}>
             {t('publish:basic_info')}
@@ -344,11 +355,10 @@ function EditLinkModal({
               {t('common:Name')}
             </FormLabel>
             <Input
+              isInvalid={!!errors.name}
               placeholder={t('publish:link_name')}
               maxLength={100}
-              {...register('name', {
-                required: t('common:name_is_empty')
-              })}
+              {...register('name', requiredTextRules)}
             />
           </Flex>
           {feConfigs?.isPlus && (
@@ -375,6 +385,7 @@ function EditLinkModal({
                   <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
                 </Flex>
                 <Input
+                  isInvalid={!!errors.limit?.QPM}
                   max={1000}
                   type="number"
                   min={qpmRules.min}
@@ -396,12 +407,8 @@ function EditLinkModal({
                   ></QuestionTip>
                 </Flex>
                 <Input
-                  {...register('limit.maxUsagePoints', {
-                    min: -1,
-                    max: 10000000,
-                    valueAsNumber: true,
-                    required: true
-                  })}
+                  isInvalid={!!errors.limit?.maxUsagePoints}
+                  {...register('limit.maxUsagePoints', maxUsagePointsRules)}
                 />
               </Flex>
 
@@ -496,38 +503,8 @@ function EditLinkModal({
               isChecked={canDownloadSource}
             />
           </Flex>
-          {/* <Flex alignItems={'center'} mt={4} justify={'space-between'} height={'36px'}>
-            <Flex alignItems={'center'}>
-              <FormLabel>{t('publish:show_skill_reference')}</FormLabel>
-              <QuestionTip ml={1} label={t('publish:show_skill_reference_tips')}></QuestionTip>
-            </Flex>
-            <Switch
-              {...register('showSkillReferences', {
-                onChange(e) {
-                  if (e.target.checked) {
-                    setValue('showRunningStatus', true);
-                  }
-                }
-              })}
-              isChecked={showSkillReferences}
-            />
-          </Flex> */}
         </Box>
-      </ModalBody>
-
-      <ModalFooter>
-        <Button variant={'whiteBase'} mr={3} onClick={onClose}>
-          {t('common:Close')}
-        </Button>
-        <Button
-          isLoading={creating || updating}
-          onClick={submitShareChat((data) =>
-            isEdit && data._id ? onclickUpdate({ ...data, _id: data._id }) : onclickCreate(data)
-          )}
-        >
-          {t('common:Confirm')}
-        </Button>
-      </ModalFooter>
+      </Flex>
     </MyModal>
   );
 }

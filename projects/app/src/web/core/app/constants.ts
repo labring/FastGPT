@@ -53,6 +53,25 @@ export const defaultDingtalkOutlinkForm: OutLinkEditType<DingtalkAppType> = {
   }
 };
 
+// 表单提交会聚焦第一个错误字段，覆盖主题默认的蓝色焦点样式，保留可见的错误和焦点指示。
+export const publishFormStyles = {
+  '& [aria-invalid="true"]:focus': {
+    borderColor: 'red.600',
+    boxShadow: '0 0 0 2.4px rgba(244, 69, 46, 0.15)'
+  }
+};
+
+/** 必填文本不能只含空白，避免提交时 trim 后才被接口拒绝。 */
+export const requiredTextRules = { required: true, pattern: /\S/ };
+
+export const maxUsagePointsRules = {
+  required: true,
+  min: -1,
+  max: 10000000,
+  valueAsNumber: true,
+  validate: Number.isFinite
+} as const;
+
 export enum TTSTypeEnum {
   none = 'none',
   web = 'web',

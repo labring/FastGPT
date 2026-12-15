@@ -1,11 +1,11 @@
 import ShareBrandSetting from './ShareBrandSetting';
 import type { OutLinkListResponseType } from '@fastgpt/global/openapi/support/outLink/api';
-import React, { useCallback, useState } from 'react';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import React, { useCallback } from 'react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
-import { Box, Flex, type FlexProps, Grid, ModalBody, Switch, useTheme } from '@chakra-ui/react';
+import { Box, Flex, type FlexProps, Grid, Switch, useTheme } from '@chakra-ui/react';
 import MyRadio from '@/components/common/MyRadio';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { useSelectFile } from '@/web/common/file/hooks/useSelectFile';
@@ -55,9 +55,7 @@ const SelectUsingWayModal = ({
     }
   ];
 
-  const [refresh, setRefresh] = useState(false);
-
-  const { getValues, setValue, register, watch } = useForm({
+  const { control, setValue, register } = useForm({
     defaultValues: {
       usingWay: UsingWayEnum.link,
       showHistory: true,
@@ -81,13 +79,18 @@ const SelectUsingWayModal = ({
     [setValue]
   );
 
-  watch(() => {
-    setRefresh(!refresh);
-  });
+  const {
+    usingWay = UsingWayEnum.link,
+    showHistory,
+    scriptDefaultOpen,
+    scriptIconCanDrag,
+    scriptOpenIcon,
+    scriptCloseIcon
+  } = useWatch({ control });
 
   const baseUrl = feConfigs?.customSharePageDomain || location?.origin;
   const linkUrl = `${baseUrl}${subRoute ? `${subRoute}/` : '/'}chat/share?shareId=${share?.shareId}${
-    getValues('showHistory') ? '' : '&showHistory=0'
+    showHistory ? '' : '&showHistory=0'
   }`;
 
   const wayMap = {
@@ -111,10 +114,10 @@ const SelectUsingWayModal = ({
   src="${baseUrl}/js/iframe.js"
   id="chatbot-iframe" 
   data-bot-src="${linkUrl}" 
-  data-default-open="${getValues('scriptDefaultOpen') ? 'true' : 'false'}"
-  data-drag="${getValues('scriptIconCanDrag') ? 'true' : 'false'}"
-  data-open-icon="${getValues('scriptOpenIcon')}"
-  data-close-icon="${getValues('scriptCloseIcon')}"
+  data-default-open="${scriptDefaultOpen ? 'true' : 'false'}"
+  data-drag="${scriptIconCanDrag ? 'true' : 'false'}"
+  data-open-icon="${scriptOpenIcon}"
+  data-close-icon="${scriptCloseIcon}"
   defer
 ></script>`
     }
@@ -132,16 +135,15 @@ const SelectUsingWayModal = ({
     <MyModal
       isOpen
       isCentered
-      iconSrc="/imgs/modal/usingWay.svg"
       title={t('common:core.app.outLink.Select Using Way')}
       onClose={onClose}
-      maxW={['90vw', '700px']}
+      size="lg"
     >
-      <ModalBody py={4}>
+      <Box>
         <MyRadio
           gridGap={2}
           gridTemplateColumns={['repeat(1,1fr)', 'repeat(3,1fr)']}
-          value={getValues('usingWay')}
+          value={usingWay}
           list={VariableTypeList}
           hiddenCircle
           p={0}
@@ -182,7 +184,7 @@ const SelectUsingWayModal = ({
             <Box flex={1}>{t('common:core.app.outLink.Show History')}</Box>
             <Switch {...register('showHistory')} />
           </Flex>
-          {getValues('usingWay') === UsingWayEnum.script && (
+          {usingWay === UsingWayEnum.script && (
             <>
               <Flex {...gridItemStyle}>
                 <Box flex={1}>{t('common:core.app.outLink.Can Drag')}</Box>
@@ -195,7 +197,7 @@ const SelectUsingWayModal = ({
               <Flex {...gridItemStyle}>
                 <Box flex={1}>{t('common:core.app.outLink.Script Open Icon')}</Box>
                 <MyImage
-                  src={getValues('scriptOpenIcon')}
+                  src={scriptOpenIcon}
                   alt={''}
                   w={'20px'}
                   h={'20px'}
@@ -206,7 +208,7 @@ const SelectUsingWayModal = ({
               <Flex {...gridItemStyle}>
                 <Box flex={1}>{t('common:core.app.outLink.Script Close Icon')}</Box>
                 <MyImage
-                  src={getValues('scriptCloseIcon')}
+                  src={scriptCloseIcon}
                   alt={''}
                   w={'20px'}
                   h={'20px'}
@@ -227,7 +229,7 @@ const SelectUsingWayModal = ({
             borderTopLeftRadius={'md'}
             borderTopRightRadius={'md'}
           >
-            <Box flex={1}>{wayMap[getValues('usingWay')].blockTitle}</Box>
+            <Box flex={1}>{wayMap[usingWay].blockTitle}</Box>
             <MyIcon
               name={'copy'}
               w={'16px'}
@@ -235,15 +237,15 @@ const SelectUsingWayModal = ({
               cursor={'pointer'}
               _hover={{ color: 'primary.500' }}
               onClick={() => {
-                copyData(wayMap[getValues('usingWay')].code);
+                copyData(wayMap[usingWay].code);
               }}
             />
           </Flex>
           <Box whiteSpace={'pre'} p={3} overflowX={'auto'}>
-            {wayMap[getValues('usingWay')].code}
+            {wayMap[usingWay].code}
           </Box>
         </Box>
-      </ModalBody>
+      </Box>
 
       <File onSelect={selectFile} />
     </MyModal>
