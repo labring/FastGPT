@@ -676,6 +676,22 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     }
   });
 
+  it('preserves the original query error when cursor initialization fails', async () => {
+    const repo = injectRepo(AccountCancellationRepoToken);
+    const model = harness.getModel(accountCancellationMongoCollection);
+    const error = new Error('cursor initialization failed');
+    const find = vi.spyOn(model.collection, 'find').mockImplementationOnce(() => {
+      throw error;
+    });
+    onTestFinished(() => {
+      find.mockRestore();
+    });
+
+    await expect(repo.iterateFinalizationCandidates({ status: 'finalizing' }).next()).rejects.toBe(
+      error
+    );
+  });
+
   it('streams equal timestamps across batches while claims move records out of pending', async () => {
     const repo = injectRepo(AccountCancellationRepoToken);
     const model = harness.getModel(accountCancellationMongoCollection);

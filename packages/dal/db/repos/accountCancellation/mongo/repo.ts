@@ -334,7 +334,7 @@ export class MongoAccountCancellationRepository
         yield* this.parseList([doc]);
       }
     } finally {
-      await cursor.close();
+      await cursor.close().catch(() => undefined);
     }
   }
 }
