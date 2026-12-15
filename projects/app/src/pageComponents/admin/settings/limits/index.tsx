@@ -150,7 +150,10 @@ const LimitsSettingComponent = () => {
             domain: 'resource',
             expectedRevision: resource.revision,
             overrides: {
-              outLinkMaxCount: formData.outLinkMaxCount,
+              // 服务端会记录显式恢复默认值的操作，未修改的生效值不能回写。
+              ...(formData.outLinkMaxCount !== resource.effectiveConfig.outLinkMaxCount
+                ? { outLinkMaxCount: formData.outLinkMaxCount }
+                : {}),
               serviceRequestMaxContentLength: Number(formData.serviceRequestMaxContentLength) || 10,
               serviceAxiosMaxContentLength: formData.serviceAxiosMaxContentLength,
               systemMaxStringLengthM: Number(formData.systemMaxStringLengthM) || 100,

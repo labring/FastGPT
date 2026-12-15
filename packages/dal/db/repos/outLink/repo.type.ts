@@ -282,7 +282,7 @@ export type OutLinkRepository = {
     params: { appId: string; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkDTO[]>;
   countByAppAndType: (
-    params: { appId: string; type: PublishChannelEnum } & DbReadOptions
+    params: { appId: string; type: PublishChannelEnum } & DbWriteOptions
   ) => Promise<number>;
   countByTeamAppAndTypes: (
     params: {

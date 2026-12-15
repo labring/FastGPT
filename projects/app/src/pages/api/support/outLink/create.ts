@@ -72,11 +72,7 @@ export async function handler(
     concurrency: 1,
     ttlMs: 30_000,
     fn: async ({ assertValid }) => {
-      const count = await repo.countByAppAndType({
-        appId,
-        type: props.type,
-        useReadReplica: false
-      });
+      const count = await repo.countByAppAndType({ appId, type: props.type });
       if (count >= getSystemInstanceConfig().resource.outLinkMaxCount) {
         throw OutLinkErrEnum.exceedLimit;
       }

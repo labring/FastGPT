@@ -74,6 +74,7 @@ const buildAllMethodInvocations = ({
       type: PublishChannelEnum.share,
       tx
     }),
+  () => repo.countByAppAndType({ appId: 'bad-id', type: PublishChannelEnum.share, tx }),
   () =>
     repo.countByTeamAppAndTypes({
       teamId: 'bad-id',
@@ -1700,7 +1701,59 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
     await closeDbRuntime();
   });
 
-  it('upgrades all 5 legacy outlinks indexes in place with zero drift and hits IXSCAN across all query patterns', async () => {
+  it('counts cross-team quota on primary with a secondaryPreferred connection and a covered index', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [outLinkMongoCollection],
+      connectOptions: { readPreference: 'secondaryPreferred', monitorCommands: true }
+    });
+
+    try {
+      const model = harness.getModel(outLinkMongoCollection);
+      const appId = new Types.ObjectId();
+      const type = PublishChannelEnum.share;
+      await model.collection.insertMany(
+        Array.from({ length: 2002 }, (_, i) => ({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          tmbId: new Types.ObjectId(),
+          shareId: `quota-${i}`,
+          name: 'Quota',
+          appId: i < 3 ? appId : new Types.ObjectId(),
+          type: i === 2 ? PublishChannelEnum.feishu : type
+        }))
+      );
+
+      const client = harness.client.connection.getClient();
+      expect(client.readPreference.mode).toBe('secondaryPreferred');
+      const started = vi.fn<(event: mongo.CommandStartedEvent) => void>();
+      client.once('commandStarted', started);
+      const repo = injectRepo(OutLinkRepoToken);
+      expect(await repo.countByAppAndType({ appId: String(appId), type })).toBe(2);
+      const [{ command }] = started.mock.calls[0];
+      expect(command.aggregate).toBe(OutLinkCollectionName);
+      expect(command.$readPreference?.mode ?? 'primary').toBe('primary');
+
+      // 重放驱动实际发出的 countDocuments 聚合管道，避免手写谓词和仓储查询脱节。
+      const raw = await client.db(model.db.name).command(
+        {
+          explain: { aggregate: command.aggregate, pipeline: command.pipeline, cursor: {} },
+          verbosity: 'executionStats'
+        },
+        { readPreference: 'primary' }
+      );
+      const plan = inspectMongoExplainResult(raw);
+      expect(plan.hasCollscan).toBe(false);
+      expect(plan.stages).toContainEqual(
+        expect.objectContaining({ indexName: 'fg_outlinks_app_type' })
+      );
+      expect(plan.explain.executionStats.totalDocsExamined).toBe(0);
+      expect(plan.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(3);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves all 5 legacy outlinks indexes and adds only the app and type index', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
 
     try {
@@ -1710,13 +1763,16 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
         return;
       }
 
-      // 1. 模拟旧版 support/outLink/schema.ts 预建 5 条索引并执行只增升级：零错误、零新建、零漂移
+      // 1. 模拟旧版 support/outLink/schema.ts 预建 5 条索引，只补建跨团队配额索引
       const { report: syncReport } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: outLinkMongoCollection,
-        legacyIndexes: [...LEGACY_OUT_LINK_INDEXES]
+        legacyIndexes: [...LEGACY_OUT_LINK_INDEXES],
+        expectedCreatedIndexNames: ['fg_outlinks_app_type']
       });
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created.map(({ indexName }) => indexName)).toEqual([
+        'fg_outlinks_app_type'
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
         'app.botId_1',
         'shareId_-1',
@@ -1859,7 +1915,6 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
       expect(hookPlan.hasCollscan).toBe(false);
       expect(hookPlan.usesIndex('shareId_-1')).toBe(true);
 
-      // 注：findPlaygroundConfig / listByAppAndType 为 1:1 保持基线 { appId, type } 谓词（原集合无 appId 前导索引），不改查询语义也不新增索引。
       expect(await repo.findPlaygroundConfig({ appId })).not.toBeNull();
       expect(
         await repo.listByAppAndType({

@@ -323,17 +323,14 @@ export class MongoOutLinkRepository
     return this.parseList(docs.map((doc) => normalizeRawOutLink(doc)));
   }
 
-  /** 与渠道列表同口径，包含系统管理员跨团队创建的链接。 */
+  /** 配额与渠道列表同口径，跨团队读主库，避免从库延迟导致重复占用最后一个名额。 */
   async countByAppAndType({
     appId,
     type,
-    tx,
-    useReadReplica
-  }: { appId: string; type: PublishChannelEnum } & DbReadOptions): Promise<number> {
-    return this.model.countDocuments(
-      { appId: this.oid(appId), type },
-      this.readOpts({ tx, useReadReplica })
-    );
+    tx
+  }: { appId: string; type: PublishChannelEnum } & DbWriteOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    return this.model.countDocuments({ appId: this.oid(appId), type }, readOpts);
   }
 
   async countByTeamAppAndTypes({

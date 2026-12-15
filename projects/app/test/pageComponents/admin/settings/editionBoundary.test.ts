@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   switchRows: new Map<string, { isChecked: boolean; onChange: (checked: boolean) => void }>(),
   selectLists: [] as Array<Array<{ label: string; value: string }>>,
   formLabels: [] as string[],
+  resourceOverrides: {},
   authOverrides: {} as Record<string, unknown>,
   authSecretKeys: new Set<string>(),
   featureOverrides: {} as Record<string, unknown>,
@@ -55,6 +56,7 @@ vi.mock('@/web/common/system/useDomainConfig', () => ({
       domain,
       data: resolveSystemInstanceConfig(
         {
+          resource: mocks.resourceOverrides,
           auth: mocks.authOverrides as any,
           feature: mocks.featureOverrides as any,
           providers: mocks.providersOverrides as any
@@ -151,6 +153,7 @@ describe('configuration form edition boundary', () => {
     mocks.enableSaasAdminConfig = false;
     mocks.login2faEnabled = false;
     mocks.enableSangforAdminConfig = false;
+    mocks.resourceOverrides = {};
     mocks.authOverrides = {};
     mocks.authSecretKeys = new Set<string>();
     mocks.featureOverrides = {};
@@ -383,6 +386,34 @@ describe('configuration form edition boundary', () => {
       expect.objectContaining({ skipFileTypeCheck: false, fileUrlWhitelist: [] })
     );
   });
+
+  it.each([
+    { loaded: undefined, submitted: 100, changed: false },
+    { loaded: 17, submitted: 17, changed: false },
+    { loaded: 17, submitted: 100, changed: true }
+  ])(
+    '仅在配额发生变化时提交该字段，加载 $loaded，保存 $submitted',
+    async ({ loaded, submitted, changed }) => {
+      mocks.resourceOverrides = loaded === undefined ? {} : { outLinkMaxCount: loaded };
+      renderToStaticMarkup(React.createElement(LimitsSettings));
+      const config = resolveSystemInstanceConfig({});
+      await mocks.save!({
+        ...config.resource,
+        ...config.performance,
+        maxFolderDepth: 7,
+        outLinkMaxCount: submitted
+      });
+      const { overrides } = mocks.update.mock.calls[0][0].items.find(
+        (item: { domain: string }) => item.domain === 'resource'
+      );
+      expect(overrides.maxFolderDepth).toBe(7);
+      if (changed) {
+        expect(overrides.outLinkMaxCount).toBe(submitted);
+      } else {
+        expect(overrides).not.toHaveProperty('outLinkMaxCount');
+      }
+    }
+  );
 
   it.each([false, true])('社区版和商业版都展示并保存归档下载配置：isPro=%s', async (isPro) => {
     mocks.isPro = isPro;
