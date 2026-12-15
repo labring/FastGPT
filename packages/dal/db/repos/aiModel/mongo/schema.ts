@@ -1,5 +1,6 @@
 import { Schema, type Types } from 'mongoose';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import type { PendingChannelChanges } from '../repo.type';
 import { defineMongoCollection } from '../../../mongo/collection';
 
 export const AI_MODEL_COLLECTION_NAME = 'ai_models' as const;
@@ -35,6 +36,7 @@ export type AIModelMongoDoc = {
   isActive?: boolean;
   isUpcomingDeprecation?: boolean;
   deleteTime?: Date | null;
+  pendingChannelChanges?: PendingChannelChanges;
   requestUrl?: string;
   requestAuth?: string;
   testMode?: boolean;
@@ -103,6 +105,19 @@ const aiModelSchema = new Schema<AIModelMongoDoc>(
     isActive: Boolean,
     isUpcomingDeprecation: Boolean,
     deleteTime: Date,
+    pendingChannelChanges: {
+      type: new Schema(
+        {
+          id: { type: String, required: true },
+          previousModels: { type: [String], default: undefined },
+          channelIds: { type: [Number], default: undefined },
+          importChannelId: Number,
+          unboundChannelIds: { type: [Number], default: undefined }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
     requestUrl: String,
     requestAuth: String,
     testMode: Boolean,
@@ -126,6 +141,13 @@ export const aiModelMongoCollection = defineMongoCollection<AIModelMongoDoc>({
   datasource: 'main',
   schema: aiModelSchema,
   indexes: [
+    {
+      key: { 'pendingChannelChanges.id': 1 },
+      options: {
+        name: 'fg_ai_model_pending_channel',
+        partialFilterExpression: { 'pendingChannelChanges.id': { $exists: true } }
+      }
+    },
     {
       key: { scope: 1, model: 1, deleteTime: 1 },
       options: {

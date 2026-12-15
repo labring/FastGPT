@@ -171,7 +171,7 @@ describe('channel binding write serialization', () => {
     });
   });
 
-  it('preserves concurrently added models when rolling back a partial rename failure', async () => {
+  it('preserves concurrently added models across a partial rename and retry', async () => {
     setChannel(1, {
       models: ['old-model', 'keep-model'],
       model_mapping: { 'old-model': 'upstream/old' }
@@ -180,7 +180,7 @@ describe('channel binding write serialization', () => {
 
     mocks.group.update.mockImplementation(async (id, patch) => {
       if (id === 2) {
-        // 模拟渠道 1 改名后、回滚前，有另一并发写入向渠道 1 追加了新模型。
+        // 模拟渠道 1 改名后、重试前，有另一并发写入向渠道 1 追加了新模型。
         channels.get(1)!.models.push('concurrent-model');
         throw new Error('channel 2 update failed');
       }
@@ -189,6 +189,7 @@ describe('channel binding write serialization', () => {
 
     await expect(
       syncModelNameInChannels({
+        canWrite: async () => true,
         oldModel: 'old-model',
         newModel: 'new-model',
         channelType: 'team',
@@ -196,8 +197,20 @@ describe('channel binding write serialization', () => {
       })
     ).rejects.toThrow('channel 2 update failed');
 
-    expect(channels.get(1)?.models).toEqual(['old-model', 'keep-model', 'concurrent-model']);
-    expect(channels.get(1)?.model_mapping).toEqual({ 'old-model': 'upstream/old' });
+    expect(channels.get(1)?.models).toEqual(['new-model', 'keep-model', 'concurrent-model']);
+    expect(channels.get(1)?.model_mapping).toEqual({ 'new-model': 'upstream/old' });
+    mocks.group.update.mockImplementation(async (id, patch) =>
+      Object.assign(channels.get(id)!, patch)
+    );
+    await syncModelNameInChannels({
+      canWrite: async () => true,
+      oldModel: 'old-model',
+      newModel: 'new-model',
+      channelType: 'team',
+      tmbId: TMB_ID
+    });
+    expect(channels.get(2)?.models).toEqual(['new-model']);
+    expect(mocks.group.update).toHaveBeenCalledTimes(3);
   });
 
   it('removes deleted models against the latest channel state without clobbering concurrent additions', async () => {
@@ -223,6 +236,7 @@ describe('channel binding write serialization', () => {
     await Promise.race([addStarted.promise, addPromise]);
 
     const removePromise = removeModelsFromChannels({
+      selectUnclaimed: async (names) => new Set(names),
       models: ['delete-me'],
       channelType: 'team',
       tmbId: TMB_ID

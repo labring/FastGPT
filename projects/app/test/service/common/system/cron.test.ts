@@ -39,6 +39,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
   expect(mocks.recovery).toHaveBeenCalledExactlyOnceWith({
     scope: 'app',
     tasks: {
+      modelChannel: expect.any(Function),
       s3FileDelete: mocks.s3,
       datasetTraining: expect.any(Function),
       wechatPolling: expect.any(Function),
