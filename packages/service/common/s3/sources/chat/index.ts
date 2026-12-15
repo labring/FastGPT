@@ -1,23 +1,23 @@
+import { collectStorageObjectKeyViolations } from '@fastgpt-sdk/storage';
 import { S3PrivateBucket } from '../../buckets/private';
 import { S3Sources } from '../../contracts/type';
 import {
   type CheckChatFileKeys,
   type DelChatFileByPrefixParams,
   ChatFileUploadSchema,
+  DelChatFileByPrefixSchema,
   UploadChatFileSchema,
   type UploadFileParams
 } from './type';
 import { differenceInHours } from 'date-fns';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { getChatDeletePrefixes, type ChatFileSnapshot } from './deletion';
+import { S3TtlPrefixKeySchema } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { S3Buckets } from '../../config/constants';
-import { S3_TTL_BATCH_KEYS_CHUNK_SIZE } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
-import type { ChatDeletionBuffer } from './pages';
-import { scheduleChatFilePages } from '../../lifecycle/dispatcher';
 import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
 import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
 import type { ChatS3SourceType } from './type';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createUploadConstraints } from '../../utils/uploadConstraints';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -209,49 +209,86 @@ export class S3ChatSource extends S3PrivateBucket {
     );
   }
 
-  /** 仅登记事务前已列出的确切 key。仍有临时 TTL 的上传由原生命周期负责，避免误删下一轮待发送的附件。 */
-  async scheduleChatFilesDeletionByPrefixes({
-    items,
-    buffer,
-    tx
-  }: {
-    items: readonly ChatFileSnapshot[];
-    buffer: ChatDeletionBuffer;
-    tx: DbSession;
-  }): Promise<void> {
-    async function* confirmedPages() {
-      // 合并同一桶的小会话，避免逐会话查询 TTL 或写入零散任务。
-      const groups = new Map<string, string[]>();
-      for (const item of items) {
-        for await (const { bucketName, keys } of item.pages) {
-          const batch = groups.get(bucketName) ?? [];
-          batch.push(...keys);
-          groups.set(bucketName, batch);
-          if (batch.length >= S3_TTL_BATCH_KEYS_CHUNK_SIZE) {
-            yield { bucketName, keys: batch.splice(0, S3_TTL_BATCH_KEYS_CHUNK_SIZE) };
-          }
-        }
-      }
-      for (const [bucketName, keys] of groups) {
-        if (keys.length) yield { bucketName, keys };
-      }
+  /**
+   * 构造指定 Chat 作用域待清理的全部 S3 前缀（规范末尾 `/` 并去重，同时兼容历史未编码与旧 app 路径）。
+   * 提前过滤超出 SDK 限制（如 >800 UTF-8 字节、含控制字符）的非法前缀，避免写入 s3_ttls 后在 Worker 中永久失败循环。
+   */
+  private getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
+    const { sourceType, sourceId, chatId, uId } = DelChatFileByPrefixSchema.parse(params);
+    const toSafePrefix = (raw: string) => {
+      const normalized = raw.endsWith('/') ? raw : `${raw}/`;
+      return S3TtlPrefixKeySchema.safeParse(normalized).success &&
+        !collectStorageObjectKeyViolations(normalized).length
+        ? normalized
+        : undefined;
+    };
+
+    const rawPrefix = [S3Sources.chat, sourceType, sourceId, uId, chatId].filter(Boolean).join('/');
+    const encodedPrefix = getChatFilePrefix({ sourceType, sourceId, chatId, uId });
+    const candidates = [encodedPrefix, rawPrefix];
+
+    if (sourceType === ChatSourceTypeEnum.app) {
+      const rawLegacyPrefix = [S3Sources.chat, sourceId, uId, chatId].filter(Boolean).join('/');
+      const legacyPrefix = [S3Sources.chat, sourceId, uId, chatId]
+        .filter((segment): segment is string => Boolean(segment))
+        .map(encodeS3ObjectKeySegment)
+        .join('/');
+      candidates.push(legacyPrefix, rawLegacyPrefix);
     }
-    await scheduleChatFilePages({ pages: confirmedPages(), buffer, tx });
+
+    return [
+      ...new Set(
+        candidates
+          .map(toSafePrefix)
+          .filter((item): item is string => typeof item === 'string' && item.length > 0)
+      )
+    ];
   }
 
-  /** 只有整源清理允许投递前缀任务，应用和 Skill 的 ID 不会复用。 */
-  async scheduleChatFilesDeletionByPrefix({
-    tx,
-    ...scope
-  }: Pick<DelChatFileByPrefixParams, 'sourceType' | 'sourceId'> & {
-    tx: DbSession;
+  /**
+   * 在当前事务内批量登记多条 Chat 作用域前缀的立即删除 Outbox（private + public 双桶），
+   * 合并写入与 `afterCommit` 冲刷，避免大批次删除在事务内串行写库。
+   *
+   * 明确边界：单/批量会话统一按前缀批量删除，不考虑固定/可复用 `chatId` 删除后立即以同 ID 重建并上传新附件时、
+   * 旧删除任务因队列丢失补投或确认失败重放而误删同目录下新文件的场景；不为此引入事务前列举快照或时间截断逻辑。
+   */
+  async scheduleChatFilesDeletionByPrefixes({
+    items,
+    tx
+  }: {
+    items: readonly DelChatFileByPrefixParams[];
+    tx?: DbSession;
   }): Promise<void> {
-    if ('chatId' in scope || 'uId' in scope)
-      throw new Error('Chat deletion requires a file snapshot');
-    const prefixes = getChatDeletePrefixes(scope);
-    for (const bucketName of ['private', 'public'] as const) {
-      await scheduleS3Deletion({ bucketName, prefixes, delayMs: 0, tx });
-    }
+    const prefixes = [...new Set(items.flatMap((item) => this.getChatDeletePrefixes(item)))];
+    if (prefixes.length === 0) return;
+
+    // 同一 MongoDB 事务会话下禁止并发写操作，按序批量写入 private / public 两个桶的 Outbox。
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      prefixes,
+      delayMs: 0,
+      tx
+    });
+    await scheduleS3Deletion({
+      bucketName: 'public',
+      prefixes,
+      delayMs: 0,
+      tx
+    });
+  }
+
+  /**
+   * 在当前事务内登记单个 Chat 作用域前缀的立即删除 Outbox（private + public 双桶），
+   * 事务提交后通过 `afterCommit` 精准冲刷，不直接投递队列。
+   */
+  async scheduleChatFilesDeletionByPrefix(
+    params: DelChatFileByPrefixParams & { tx?: DbSession }
+  ): Promise<void> {
+    const { tx, ...prefixParams } = params;
+    await this.scheduleChatFilesDeletionByPrefixes({
+      items: [prefixParams],
+      tx
+    });
   }
 
   async uploadChatFile(params: UploadFileParams) {

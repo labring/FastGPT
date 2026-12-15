@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
@@ -22,17 +21,14 @@ import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3
 import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
-import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
+import { clearChatCollection, insertChatDoc } from '@test/utils/chatFixture';
 import {
   clearChatItemCollection,
   countChatItemDocs,
   findOneChatItemDoc
 } from '@test/utils/chatItemFixture';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
-import { deleteChatResourcesBySource, rebindChatId } from '@fastgpt/service/core/chat/delete';
 import { prepareChatRound } from '@fastgpt/service/core/chat/utils/prepare';
-
-vi.unmock('@fastgpt/service/common/s3/sources/chat');
 
 const { mongoSessionRun: realMongoSessionRun } = await vi.importActual<
   typeof import('@fastgpt/service/common/mongo/sessionRun')
@@ -41,6 +37,9 @@ const { mongoSessionRun: realMongoSessionRun } = await vi.importActual<
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
 >('@fastgpt/service/common/s3/buckets/base');
+const { S3ChatSource } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/sources/chat')
+>('@fastgpt/service/common/s3/sources/chat');
 const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
@@ -175,174 +174,6 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     for (const key of [singleKey, batchKey, prefixKey, delayedKey]) {
       expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
     }
-  });
-
-  it('skips unsupported prefixes while deleting long and ordinary chat IDs in one batch', async () => {
-    const sourceId = new Types.ObjectId().toString();
-    const tmbId = new Types.ObjectId().toString();
-    const teamId = new Types.ObjectId().toString();
-    const sourceType = ChatSourceTypeEnum.app;
-    const chatIds = ['会'.repeat(90), 'line\nbreak', 'normal'];
-    const keys = [
-      `chat/${sourceId}/${tmbId}/${chatIds[0]}/old.png`,
-      `chat/app/${sourceId}/${tmbId}/normal/file/a.png`
-    ];
-    global.s3BucketMap = {
-      [privateBucketName]: bucket,
-      [S3Buckets.public]: new TestOutboxBucket(
-        createVitestStorageMock({ vi, bucketName: S3Buckets.public }),
-        undefined
-      )
-    };
-    for (const chatId of chatIds) {
-      await insertChatDoc({
-        teamId,
-        tmbId,
-        sourceType,
-        chatId,
-        appId: sourceId,
-        source: ChatSourceEnum.online,
-        title: 'mixed'
-      });
-    }
-    for (const key of keys) await storage.uploadObject({ key, body: Buffer.from('old') });
-    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
-    await deleteChatResourcesBySource({ sourceId, sourceType, chatIds });
-    expect(await countChatDocs({ appId: sourceId })).toBe(0);
-    expect(enqueue.mock.calls.flatMap(([job]) => job.keys)).toEqual(keys);
-  });
-
-  it('freezes multi-page chat deletions and commits independently retryable shards for legacy prefixes', async () => {
-    const id = new Types.ObjectId().toString();
-    const prefix = `chat/app/${id}/member/fixed/file/`;
-    const expiredTime = new Date(Date.now() - 1000);
-    const lastModified = new Date(expiredTime.getTime() - 5000);
-    const keys = Array.from({ length: 1001 }, (_, i) => prefix + i + '.png');
-    for (const key of keys) storage.__putObject(key, { body: Buffer.from('x'), lastModified });
-    const repo = injectRepo(S3TtlRepoToken);
-    const original = await repo.createPrefix({
-      bucketName: privateBucketName,
-      prefixKey: prefix.slice(0, -5),
-      expiredTime
-    });
-    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
-    const model = connectionMongo.models.s3_ttls;
-    // 真实清理后模拟临时目录被占用，回滚和成功提交都应保留原结果。
-    const rm = fs.rm;
-    const cleanup = vi.spyOn(fs, 'rm').mockImplementation(async (path, options) => {
-      await rm(path, options);
-      if (String(path).includes('fastgpt-chat-delete-')) throw new Error('EBUSY');
-    });
-    const firstInsert = model.insertMany.bind(model);
-    const insert = vi
-      .spyOn(model, 'insertMany')
-      .mockImplementationOnce(firstInsert)
-      .mockRejectedValueOnce(new Error('second shard failed'));
-    await expect(dispatchS3TtlRecord(original, async () => new Set())).rejects.toThrow(
-      'second shard failed'
-    );
-    expect(insert).toHaveBeenCalledTimes(2);
-    insert.mockRestore();
-    expect(enqueue).not.toHaveBeenCalled();
-    expect(await s3TtlCollection().countDocuments()).toBe(1);
-    expect(await s3TtlCollection().countDocuments({ prefixKey: original.prefixKey })).toBe(1);
-    await expect(dispatchS3TtlRecord(original, async () => new Set())).resolves.toBe('converted');
-    expect(cleanup).toHaveBeenCalledTimes(2);
-    expect(enqueue.mock.calls.map(([job]) => job.keys?.length)).toEqual([500, 500, 1]);
-    expect(new Set(enqueue.mock.calls.map(([job]) => job.ttlId)).size).toBe(3);
-    expect(await s3TtlCollection().countDocuments({ prefixKey: original.prefixKey })).toBe(0);
-    expect(await s3TtlCollection().countDocuments()).toBe(3);
-    await executeS3DeleteJob(enqueue.mock.calls[0][0]);
-    expect(await s3TtlCollection().countDocuments()).toBe(2);
-    enqueue.mockClear();
-    storage.__putObject(prefix + 'fresh.png', { body: Buffer.from('fresh'), lastModified });
-    await clearExpiredMinioFiles();
-    expect(enqueue.mock.calls).toHaveLength(2);
-    for (const [job] of enqueue.mock.calls) await executeS3DeleteJob(job);
-    expect([...storage.__objects.keys()]).toEqual([prefix + 'fresh.png']);
-    expect(await s3TtlCollection().countDocuments()).toBe(0);
-  });
-
-  it('replays a lost chat deletion and failed acknowledgement without deleting new attachments for the same chatId', async () => {
-    const sourceId = new Types.ObjectId().toString();
-    const tmbId = new Types.ObjectId().toString();
-    const chatId = 'wechat_same_user';
-    const chat = {
-      appId: sourceId,
-      tmbId,
-      teamId: new Types.ObjectId().toString(),
-      sourceType: ChatSourceTypeEnum.app,
-      chatId,
-      source: ChatSourceEnum.online,
-      title: 'old'
-    };
-    const scope = { sourceId, sourceType: chat.sourceType, chatIds: [chatId] };
-    const prefix = `chat/app/${sourceId}/${tmbId}/${chatId}/file/`;
-    const oldKey = prefix + 'old.png';
-    const legacyKey = `chat/${sourceId}/${tmbId}/${chatId}/legacy.png`;
-    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
-    global.s3BucketMap = {
-      [privateBucketName]: bucket,
-      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
-    };
-    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
-    await insertChatDoc(chat);
-    await storage.uploadObject({ key: oldKey, body: Buffer.from('old') });
-    await publicStorage.uploadObject({ key: legacyKey, body: Buffer.from('legacy') });
-    const pendingKey = prefix + 'pending.png';
-    await bucket.uploadFileByBody({
-      key: pendingKey,
-      filename: 'pending.png',
-      body: Buffer.from('pending')
-    });
-
-    // 列举失败必须保留整条会话，不能先提交 Mongo 或回退为前缀任务。
-    vi.mocked(publicStorage.listObjects).mockRejectedValueOnce(new Error('list unavailable'));
-    await expect(deleteChatResourcesBySource(scope)).rejects.toThrow('list unavailable');
-    expect(enqueue).not.toHaveBeenCalled();
-    await deleteChatResourcesBySource(scope);
-    expect(enqueue).toHaveBeenCalledTimes(2);
-    await removeS3TTL({ key: pendingKey, bucketName: 'private' });
-    await insertChatDoc({ ...chat, title: 'new' });
-    const newKey = prefix + 'new.png';
-    storage.__putObject(newKey, {
-      body: Buffer.from('new'),
-      lastModified: new Date(Date.now() - 5000)
-    });
-    // 升级前遗留任务可能比新会话上传时间更晚入队，发现会话已重建要跳过。
-    await executeS3DeleteJob(
-      { bucketName: privateBucketName, prefix: `chat/app/${sourceId}/${tmbId}/${chatId}/` },
-      Date.now()
-    );
-    expect(await storage.checkObjectExists({ key: newKey })).toMatchObject({ exists: true });
-    enqueue.mockClear();
-    // /reset 只改绑对话历史。新上传图片还在原目录，旧任务丢失后由扫描补投。
-    await rebindChatId({
-      sourceType: chat.sourceType,
-      sourceId,
-      oldChatId: chatId,
-      newChatId: 'archived'
-    });
-    expect(enqueue).not.toHaveBeenCalled();
-    await clearExpiredMinioFiles();
-    const ack = vi
-      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
-      .mockRejectedValueOnce(new Error('ack failed'));
-    const jobs = enqueue.mock.calls.map(([job]) => job);
-    await expect(executeS3DeleteJob(jobs[0])).rejects.toThrow('ack failed');
-    ack.mockRestore();
-    const newerKey = prefix + 'newer.png';
-    await storage.uploadObject({ key: newerKey, body: Buffer.from('newer') });
-    for (const job of jobs) await executeS3DeleteJob(job);
-    expect(await storage.checkObjectExists({ key: oldKey })).toMatchObject({ exists: false });
-    expect(await publicStorage.checkObjectExists({ key: legacyKey })).toMatchObject({
-      exists: false
-    });
-    for (const key of [pendingKey, newKey, newerKey]) {
-      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
-    }
-    expect(await s3TtlCollection().countDocuments()).toBe(0);
-    await clearChatCollection();
   });
 
   it('persists 0s Outbox records through Redis/MQ outage and recovers cleanly via Cron fallback', async () => {
@@ -1135,5 +966,59 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       await clearChatItemCollection({ appId });
       await clearChatCollection({ appId });
     }
+  });
+
+  it('skips SDK-unsupported chat delete prefixes so Worker ack never loops on invalid prefixes', async () => {
+    const sourceId = new Types.ObjectId().toString();
+    const uId = new Types.ObjectId().toString();
+    const longChatId = '会'.repeat(90);
+    const controlChatId = 'line\nbreak';
+    const rawLongKey = `chat/${sourceId}/${uId}/${longChatId}/old.png`;
+    const encodedControlKey = `chat/app/${sourceId}/${uId}/line%0Abreak/a.png`;
+    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
+    global.s3BucketMap = {
+      [privateBucketName]: bucket,
+      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
+    };
+    await storage.uploadObject({ key: rawLongKey, body: Buffer.from('raw-long') });
+    await storage.uploadObject({ key: encodedControlKey, body: Buffer.from('ctrl') });
+
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    const chatSource = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    await runInTransaction(
+      async (tx) => {
+        await chatSource.scheduleChatFilesDeletionByPrefixes({
+          items: [
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: longChatId },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: controlChatId }
+          ],
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    const privatePrefixes = dispatched
+      .filter((job) => job.bucketName === privateBucketName)
+      .map((job) => job.prefix);
+    expect(privatePrefixes).toEqual([
+      `chat/app/${sourceId}/${uId}/${longChatId}/`,
+      `chat/${sourceId}/${uId}/${longChatId}/`,
+      `chat/app/${sourceId}/${uId}/line%0Abreak/`,
+      `chat/${sourceId}/${uId}/line%0Abreak/`
+    ]);
+
+    for (const job of dispatched) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: rawLongKey })).toMatchObject({ exists: false });
+    expect(await storage.checkObjectExists({ key: encodedControlKey })).toMatchObject({
+      exists: false
+    });
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
   });
 });

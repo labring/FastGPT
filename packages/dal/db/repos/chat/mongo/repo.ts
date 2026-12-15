@@ -709,14 +709,6 @@ export class MongoChatRepository
       return [];
     }
 
-    const projection = {
-      _id: 1,
-      updateTime: 1,
-      chatId: 1,
-      teamId: 1,
-      tmbId: 1,
-      outLinkUid: 1
-    } as const;
     if (chatIds !== undefined) {
       // 保留空字符串 chatId 的精确查询语义（与基线 `{ chatId: { $in: chatIds } }` 1:1 等价），仅空数组短路。
       const uniqueChatIds = Array.from(new Set(chatIds));
@@ -730,14 +722,16 @@ export class MongoChatRepository
           ...sourceFilter,
           chatId: chatIdFilter
         }),
-        projection,
+        projection: { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 },
         readSchema: ChatAccessRecordReadSchema,
         readOpts,
         onRowError: 'strict'
       });
     }
 
-    const docs = await this.model.find(sourceFilter, projection, readOpts).lean();
+    const docs = await this.model
+      .find(sourceFilter, { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 }, readOpts)
+      .lean();
     return docs.map((doc) => this.parseRow(doc, ChatAccessRecordReadSchema));
   }
 
@@ -1784,8 +1778,6 @@ export class MongoChatRepository
         candidate?.chatId === row.chatId &&
         candidate.sourceId === row.sourceId &&
         candidate.sourceType === row.sourceType &&
-        candidate.tmbId === row.tmbId &&
-        candidate.outLinkUid === row.outLinkUid &&
         candidate.updateTime.getTime() === row.updateTime.getTime()
       );
     });
@@ -1850,9 +1842,7 @@ export class MongoChatRepository
           updateTime: 1,
           appId: 1,
           sourceType: 1,
-          chatId: 1,
-          tmbId: 1,
-          outLinkUid: 1
+          chatId: 1
         },
         readOpts
       )

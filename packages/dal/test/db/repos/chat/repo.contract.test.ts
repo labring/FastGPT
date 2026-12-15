@@ -232,7 +232,6 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
     });
     expect(Object.hasOwn(authMissingTmbId, 'tmbId')).toBe(false);
     const accessMissingTmbId = ChatAccessRecordReadSchema.parse({
-      _id: new Types.ObjectId(id),
       chatId: 'chat-no-tmb',
       teamId: new Types.ObjectId(teamId)
     });
@@ -596,9 +595,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
           teamId,
           before: new Date(now.getTime() + 1000)
         });
-        expect(candidates).toContainEqual(
-          expect.objectContaining({ chatId: 'legacy-app-chat', tmbId })
-        );
+        expect(candidates.map((item) => item.chatId)).toContain('legacy-app-chat');
         expect(candidates.map((item) => item.chatId)).not.toContain('null-source-chat');
 
         expect(
@@ -655,9 +652,7 @@ describe('ChatRepository live contract (Phase 1A MongoDB)', () => {
             sourceType: ChatSourceTypeEnum.app,
             sourceId: noTmbSourceId
           })
-        ).toEqual([
-          { _id: expect.any(String), updateTime: now, chatId: 'missing-tmb-chat', teamId }
-        ]);
+        ).toEqual([{ chatId: 'missing-tmb-chat', teamId }]);
 
         await ctx.insertRawRow({
           table: ChatCollectionName,

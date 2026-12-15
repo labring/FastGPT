@@ -16,6 +16,7 @@
      - `delayMs > 0`：纯写延迟 TTL，等 Cron 到期回收（所有头像统一 60s，移除 24h 特例；Sandbox 旧代次 60s）。
      - `delayMs === 0`：事务内写 `expiredTime = now`，拿到本次精确落库的 `records[]` 后，在 `tx.afterCommit`（无 `tx` 则当下）调用 `flushS3TtlRecords(records)` **仅针对当前记录**投递 `addS3DelJob`，无需扫表或抢 Cron 锁。
    - **完成条件**：入队后保留登记。Worker 完成对象和派生文件清理，或确认头像仍被引用而无需删除，才按 `ttlId` 清除对应登记。投递失败、队列任务丢失、物理删除或 Mongo 确认失败时，**10 分钟 Cron** 仍能扫描到未结清的记录。Multipart 仍由调度器直接中止分片后清理登记。
+   - **会话前缀已知边界**：单/批量会话与整源清理统一按前缀批量登记 0s Outbox，明确不处理固定/可复用 `chatId` 删后重建场景下的重放误删问题，避免引入事务前列举快照、本地落盘缓冲与额外删除延迟。
 3. **单一出口**：
    - 唯一允许调用 `addS3DelJob` 的模块：`packages/service/common/s3/lifecycle/dispatcher.ts`（`flushS3TtlRecords` 仅限 `common/s3/utils.ts` 与底层基类/调度器调用，`dispatchS3TtlRecord` 仅限 `common/s3/lifecycle/cleanup.ts` 调用）。
    - 唯一允许业务期调用 S3 物理删除的模块：`packages/service/common/s3/queue/delete.ts`（BullMQ Worker）。
@@ -91,10 +92,8 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/service/support/invoke/invoke.ts`：`handleFileUpload` 传 `expiredTime: null` 并删除无用的 `removeS3TTL`。
 
 ### Phase 3 · Chat / Dataset / Skill 域迁移
-- 单会话和批量会话硬删除每批最多处理 100 条。事务外并发列举公私桶中的新旧路径，逐条排除 SDK 不支持的候选前缀，按会话固定对象清单。列举失败时当前批次不提交，调用方可重试。手动删除和过期清理在事务内按批复核会话身份、更新时间与附件归属。跳过已变化或归属不唯一的会话，同批其余会话继续删除。原先没有父记录的指定 ID 仅在复核时仍无父记录才清理子表。
-- 在删除会话的同一事务中排除尚有临时 TTL 的对象，按确切 key 登记批量删除。提交后投递，丢失或确认失败时仍按原清单重放。只有不可复用的整源 ID（App、Skill）保留前缀删除。
-- 每页最多 500 个 key。清单与提交后派发数据共用 500 个 key 的内存预算，超出部分按页写入进程的临时目录，批次提交、回滚或列举失败后释放。Mongo 事务重试只重读原清单。存量前缀登记与各分片登记在同一事务中替换，任何分片写入失败均保留原登记。
-- 升级前遗留的会话前缀任务没有清单。新版调度器按原登记到期时间筛选，已入队的旧任务由新版 Worker 按首次入队时间筛选。复用该 ID 的会话仍存在时跳过旧任务。否则只处理此前已写入且不带临时 TTL 的文件，同秒或修改时间缺失的文件保留待对账。旧版 Worker 尚未退出时仍可能按原前缀清理。
+- `packages/service/common/s3/sources/chat/index.ts`：内部封装 `getChatDeletePrefixes`（规范末尾 `/`、过滤 SDK 非法/超长前缀、涵盖 `private`/`public` 与 `legacyPrefix`），提供单条与批量 `scheduleChatFilesDeletionByPrefix(es)`，清理直投队列方法 `deleteChatFilesByPrefix` / `deleteChatFileByKey`。
+- `packages/service/core/chat/delete.ts`：单/批量删会话按有界批次（100）包入 `runInTransaction`，同事务批量写 `prefixes(0s)`（明确不处理 `chatId` 复用重放误删）；整源删（App/Skill 删除）先删子表再在最终删 `MongoChat` 同事务写整源 `prefixKey(0s)`，提交后立即冲刷。
 - `packages/service/core/dataset/controller.ts` & `packages/service/core/dataset/collection/controller.ts`：`delDatasetRelevantData` 与 `delCollection` 事务内直接 `scheduleS3Deletion(keys/prefix, 0s, tx)`，彻底删除 `cleanupJobs` 返回值与 `dispatchDatasetStorageCleanup`。
 - `packages/service/core/dataset/delete/processor.ts` & `projects/app/src/pages/api/core/dataset/collection/delete.ts` & `projects/app/src/pages/api/core/dataset/update.ts`：移除事务外 `dispatchDatasetStorageCleanup`；同步清理 `S3DatasetSource` 直投方法 `deleteDatasetFile*`。
 - `packages/service/core/ai/skill/delete/processor.ts` & `packages/service/core/ai/skill/package/storage.ts` & `packages/service/common/s3/sources/skill/index.ts`：删除 Worker 移入最终硬删事务内写 `prefixKey(0s)`；清理 `deleteSkillAllPackages` / `deleteSkillPackagesByPrefix` / `deleteSkillPackage`。

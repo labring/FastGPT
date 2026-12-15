@@ -1,16 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import type { DbSession } from '@fastgpt/dal/db/types';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { ChatDeletionBuffer } from '../sources/chat/pages';
-import { S3TtlDomainSchema, type S3TtlDomainDTO } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import type { S3TtlDomainDTO } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { getLogger, LogCategories } from '../../logger';
-import {
-  isLegacyChatDeletionPrefix,
-  withLegacyChatDeletion,
-  permanentChatFiles,
-  type ChatFilePages
-} from '../sources/chat/deletion';
 import { addS3DelJob } from '../queue/delete';
 import { getCurrentSiteAvatarKeys, isSiteAvatarObject } from '../siteAvatarReferences';
 
@@ -58,7 +49,7 @@ async function filterUnreferencedKeys(
 export async function dispatchS3TtlRecord(
   file: S3TtlDomainDTO,
   getSiteAvatarKeys: () => Promise<Set<string> | undefined>
-): Promise<'queued' | 'converted' | 'cleaned' | 'skipped' | 'deferred'> {
+): Promise<'queued' | 'cleaned' | 'skipped' | 'deferred'> {
   const bucketName = file.bucketName;
   const bucket = global.s3BucketMap?.[bucketName];
   const hasMultipartMarker = file.multipart !== undefined;
@@ -144,27 +135,9 @@ export async function dispatchS3TtlRecord(
   }
 
   if (file.prefixKey) {
-    if (isLegacyChatDeletionPrefix(file.prefixKey)) {
-      // 升级前的存量登记不能再向混部的旧 Worker 投递会话前缀。
-      const converted = await withLegacyChatDeletion(
-        { bucketName, prefix: file.prefixKey, before: file.expiredTime.getTime() },
-        (pages, buffer) =>
-          runInTransaction(
-            async (tx) => {
-              // 同一事务将旧登记替换成独立分片，任意分片写入失败都会恢复原登记。
-              if (!(await injectRepo(S3TtlRepoToken).deleteById({ id: file._id, tx })))
-                return false;
-              return scheduleChatFilePages({ pages, buffer, tx });
-            },
-            { dialect: 'mongo' }
-          )
-      );
-      if (converted === undefined) await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-      // 这里只确认登记已转换，提交后即时投递失败的分片仍会由 Cron 补投。
-      return converted ? 'converted' : 'skipped';
-    } else {
-      await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
-    }
+    // 明确边界：前缀登记（含单/批量会话前缀）统一保留至 Worker 完成删除后结清；
+    // 队列丢失补投或失败重试时直接按原前缀重放，不针对可复用 chatId 做额外快照转换或时间截断。
+    await addS3DelJob({ bucketName, prefix: file.prefixKey, ttlId: file._id });
     return 'queued';
   }
 
@@ -193,29 +166,4 @@ export async function flushS3TtlRecords(records: readonly S3TtlDomainDTO[]): Pro
       });
     }
   }
-}
-
-/** 登记和提交后投递均逐页处理。回调只持有分页读取器，不闭包保留整批对象。 */
-export async function scheduleChatFilePages({
-  pages,
-  buffer,
-  tx
-}: {
-  pages: ChatFilePages;
-  buffer: ChatDeletionBuffer;
-  tx: DbSession;
-}) {
-  const repo = injectRepo(S3TtlRepoToken);
-  const committed = buffer.pages(S3TtlDomainSchema.array());
-  let created = false;
-  for await (const { bucketName, keys } of permanentChatFiles(pages, tx)) {
-    const records = await repo.createBatchKeys({ bucketName, keys, expiredTime: new Date(), tx });
-    await committed.append(records, keys.length);
-    created = true;
-  }
-  if (created)
-    tx.afterCommit(async () => {
-      for await (const records of committed) await flushS3TtlRecords(records);
-    });
-  return created;
 }

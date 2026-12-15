@@ -17,7 +17,7 @@ const { S3BaseBucket } = await vi.importActual<
 const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
-const { dispatchS3TtlRecord } = await vi.importActual<
+const { flushS3TtlRecords } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
 >('@fastgpt/service/common/s3/lifecycle/dispatcher');
 
@@ -176,7 +176,7 @@ describe('S3 TTL cleanup', () => {
     expect(await findTtlById(prefixRecord._id)).toBeNull();
   });
 
-  it('converts only the provided legacy prefix and retains its shard when enqueue fails', async () => {
+  it('flushes only the provided outbox records without scanning other expired rows, retaining failed records for cron', async () => {
     const storage = createVitestStorageMock({ vi, bucketName });
     const bucket = new S3BaseBucket(storage, undefined);
     global.s3BucketMap = { [bucketName]: bucket };
@@ -188,13 +188,6 @@ describe('S3 TTL cleanup', () => {
       minioKey: 'dataset/ds1/unrelated.txt',
       expiredTime: past
     });
-    const oldKey = 'chat/app/a1/u1/c1/old.png';
-    const newKey = 'chat/app/a1/u1/c1/new.png';
-    storage.__putObject(oldKey, {
-      body: Buffer.from('old'),
-      lastModified: new Date(past.getTime() - 5000)
-    });
-    storage.__putObject(newKey, { body: Buffer.from('new'), lastModified: past });
     const targetPrefix = await repo.createPrefix({
       bucketName,
       prefixKey: 'chat/app/a1/u1/c1/',
@@ -203,23 +196,24 @@ describe('S3 TTL cleanup', () => {
 
     const addDeleteJob = vi
       .spyOn(s3FileDeleteMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('redis down'));
-    await expect(dispatchS3TtlRecord(targetPrefix, async () => new Set())).resolves.toBe(
-      'converted'
-    );
-    expect(addDeleteJob).toHaveBeenCalledExactlyOnceWith({
-      bucketName,
-      ttlId: expect.any(String),
-      keys: [oldKey]
-    });
-    const [{ ttlId }] = addDeleteJob.mock.calls[0];
-    expect(await findTtlById(targetPrefix._id)).toBeNull();
-    expect((await findTtlById(ttlId))?.keys).toEqual([oldKey]);
+      .mockRejectedValueOnce(new Error('redis down'))
+      .mockResolvedValueOnce(undefined);
+
+    // 首次冲刷队列失败：不抛错、保留记录且不扫描无关记录
+    await expect(flushS3TtlRecords([targetPrefix])).resolves.toBeUndefined();
+    expect(addDeleteJob).toHaveBeenCalledTimes(1);
+    expect(await findTtlById(targetPrefix._id)).toBeTruthy();
     expect(await findTtlById(unrelated._id)).toBeTruthy();
-    // 已经在旧版 MQ 中的前缀任务也不能误删同秒写入的新文件。
-    await executeS3DeleteJob({ bucketName, prefix: 'chat/app/a1/u1/c1/' }, past.getTime());
-    expect(await storage.checkObjectExists({ key: oldKey })).toMatchObject({ exists: false });
-    expect(await storage.checkObjectExists({ key: newKey })).toMatchObject({ exists: true });
+
+    // 再次冲刷成功：精准投递并等待 Worker 确认，仍不触碰无关记录
+    await flushS3TtlRecords([targetPrefix]);
+    expect(addDeleteJob).toHaveBeenCalledTimes(2);
+    expect(addDeleteJob).toHaveBeenLastCalledWith({
+      bucketName,
+      ttlId: targetPrefix._id,
+      prefix: 'chat/app/a1/u1/c1/'
+    });
+    expect(await findTtlById(targetPrefix._id)).toBeTruthy();
     expect(await findTtlById(unrelated._id)).toBeTruthy();
   });
 
