@@ -23,6 +23,8 @@ import { migrateDatasetDocumentTraining } from './tasks/4180/20261125_migrate_da
 
 import { migrateSqlFullTextMigration } from './tasks/4180/20261110_migrate_sql_fulltext';
 import { SQL_FULL_TEXT_MIGRATION_ID } from '@fastgpt/global/core/dataset/fullText/constants';
+import { getEarliestMigrationStateCreatedAt } from './entity';
+import { backfillLegacyAppDrafts } from './tasks/4183/20261216_backfill_legacy_app_drafts';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -536,6 +538,24 @@ export const systemMigrations = [
       }
     ],
     run: migrateSqlFullTextMigration
+  },
+  {
+    id: '20261216_backfill_legacy_app_drafts',
+    version: '4.18.3',
+    // 须待集群所有 App/Pro 节点升级完毕且旧版本节点全部退出后再手动执行，避免升级前旧节点继续写入 apps.modules。
+    manual: true,
+    nameKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261216_backfill_legacy_app_drafts.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.result'),
+    progressSteps: [
+      {
+        key: 'apps',
+        labelKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.apps')
+      }
+    ],
+    run: (context) => backfillLegacyAppDrafts(context, getEarliestMigrationStateCreatedAt)
   }
 ] as const satisfies readonly SystemMigration[];
 
