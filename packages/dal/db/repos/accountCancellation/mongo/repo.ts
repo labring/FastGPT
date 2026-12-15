@@ -14,7 +14,8 @@ import {
   UpdateAccountCancellationStatusWriteSchema,
   type AccountCancellationDTO,
   type AccountCancellationRepository,
-  type CreateAccountCancellationWriteInput
+  type CreateAccountCancellationWriteInput,
+  type FinalizationScanParams
 } from '../repo.type';
 import { accountCancellationMongoCollection, type AccountCancellationMongoDoc } from './schema';
 
@@ -249,15 +250,15 @@ export class MongoAccountCancellationRepository
     tx,
     useReadReplica
   }: {
-    fromInclusive?: Date;
+    fromInclusive: Date;
     toExclusive: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<AccountCancellationDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedFrom = PersistedDateSchema.optional().parse(fromInclusive);
+    const parsedFrom = PersistedDateSchema.parse(fromInclusive);
     const parsedTo = PersistedDateSchema.parse(toExclusive);
-    if (parsedFrom && parsedFrom.getTime() >= parsedTo.getTime()) {
+    if (parsedFrom.getTime() >= parsedTo.getTime()) {
       return [];
     }
 
@@ -266,7 +267,7 @@ export class MongoAccountCancellationRepository
         {
           status: AccountCancellationStatus.pending,
           requestedAt: {
-            ...(parsedFrom && { $gte: parsedFrom }),
+            $gte: parsedFrom,
             $lt: parsedTo
           }
         },
@@ -309,21 +310,31 @@ export class MongoAccountCancellationRepository
     return res.modifiedCount === 1;
   }
 
-  async findFinalizing({
-    tx,
-    useReadReplica
-  }: {
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AccountCancellationDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const docs = await this.model
-      .find(
-        { status: AccountCancellationStatus.finalizing },
-        ACCOUNT_CANCELLATION_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(docs);
+  async *iterateFinalizationCandidates(
+    params: FinalizationScanParams
+  ): AsyncGenerator<AccountCancellationDTO> {
+    const readOpts = this.readOpts({ tx: params.tx, useReadReplica: params.useReadReplica });
+    const filter =
+      params.status === AccountCancellationStatus.pending
+        ? {
+            status: params.status,
+            requestedAt: { $lt: PersistedDateSchema.parse(params.requestedBefore) }
+          }
+        : { status: AccountCancellationStatus.finalizing };
+
+    // 沿用 (status, requestedAt) 索引和同一个 Mongo 游标，认领后记录移出 pending 也不会跳页。
+    const cursor = this.model
+      .find(filter, ACCOUNT_CANCELLATION_PROJECTION, readOpts)
+      .sort({ requestedAt: 1 })
+      .lean()
+      .cursor({ batchSize: 100 });
+    try {
+      for await (const doc of cursor) {
+        // 与列表读取一致，记录并跳过无效数据，继续处理后续申请。
+        yield* this.parseList([doc]);
+      }
+    } finally {
+      await cursor.close();
+    }
   }
 }
