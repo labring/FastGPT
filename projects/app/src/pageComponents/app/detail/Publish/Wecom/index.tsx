@@ -1,3 +1,4 @@
+import CreateButton from '../components/CreateButton';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import React, { useMemo, useState } from 'react';
@@ -131,24 +132,15 @@ const Wecom = ({
               {t('publish:custom_domain_management')}
             </Button>
           )}
-          <Button
-            variant={'primary'}
-            colorScheme={'blue'}
-            size={['sm', 'md']}
-            leftIcon={<MyIcon name={'common/addLight'} w="1.25rem" color="white" />}
-            {...(shareChatList.length >= 10
-              ? {
-                  isDisabled: true,
-                  title: t('common:core.app.share.Amount limit tip')
-                }
-              : {})}
+          <CreateButton
+            count={shareChatList.length}
             onClick={() => {
-              setEditWecomData(defaultOutLinkForm as any); // HACK
+              setEditWecomData(defaultOutLinkForm);
               setIsEdit(false);
             }}
           >
             {t('common:add_new')}
-          </Button>
+          </CreateButton>
         </Flex>
       </Flex>
       <FixedTableContainer mt={3} flex={'1 1 0'} h={0} maxH="none">

@@ -303,6 +303,9 @@ export const FastGPTFeConfigsSchema = z.looseObject({
       workflowParallelRunMaxConcurrency: NumSchema.optional().meta({
         description: '工作流并行分支最大并发数'
       }),
+      outLinkMaxCount: NumSchema.optional().meta({
+        description: '每个应用在单个发布渠道下可创建的链接数量上限'
+      }),
       maxFolderDepth: NumSchema.optional().meta({
         description: '应用与知识库目录支持的最大嵌套深度'
       })

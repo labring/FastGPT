@@ -453,6 +453,8 @@
   "llm_trace_retention_hours": "LLM izlerini saklama süresi (saat)",
   "oauth_login": "OAuth ile giriş",
   "openapi_key_max_count": "OpenAPI anahtarı sayısı sınırı",
+  "outlink_max_count": "Yayın kanalı başına bağlantı sınırı",
+  "outlink_max_count_tip": "Her uygulamada yayın kanalı başına oluşturulabilecek en fazla bağlantı sayısı. Her kanal ayrı sayılır.",
   "opensandbox_base_url": "OpenSandbox temel servis adresi",
   "opensandbox_runtime_backend": "OpenSandbox çalıştırma arka ucu türü",
   "provider_settings": "Sağlayıcıya özel yapılandırma",

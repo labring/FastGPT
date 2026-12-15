@@ -155,6 +155,8 @@ export const outLinkMongoCollection = defineMongoCollection<OutLinkMongoDoc>({
     { key: { shareId: -1 } },
     { key: { teamId: 1, tmbId: 1, appId: 1 } },
     { key: { teamId: 1, appId: 1, type: 1 } },
+    // 应用配额包含管理员跨团队创建的链接，计数条件不含 teamId。
+    { key: { appId: 1, type: 1 }, options: { name: 'fg_outlinks_app_type' } },
     // 一个 Bot 只能绑定一个长连接渠道；旧 Webhook 和其他类型不受此约束。
     {
       key: { 'app.botId': 1 },

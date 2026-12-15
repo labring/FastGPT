@@ -150,6 +150,10 @@ const LimitsSettingComponent = () => {
             domain: 'resource',
             expectedRevision: resource.revision,
             overrides: {
+              // 服务端会记录显式恢复默认值的操作，未修改的生效值不能回写。
+              ...(formData.outLinkMaxCount !== resource.effectiveConfig.outLinkMaxCount
+                ? { outLinkMaxCount: formData.outLinkMaxCount }
+                : {}),
               serviceRequestMaxContentLength: Number(formData.serviceRequestMaxContentLength) || 10,
               serviceAxiosMaxContentLength: formData.serviceAxiosMaxContentLength,
               systemMaxStringLengthM: Number(formData.systemMaxStringLengthM) || 100,
@@ -246,7 +250,7 @@ const LimitsSettingComponent = () => {
     >
       {/* 1. 请求与文本限制 */}
       <AdminSettingSection id="requestAndText" title={t('admin:request_text_limits')}>
-        <SimpleGrid columns={[1, 2]} spacing={5}>
+        <SimpleGrid columns={[1, 2, 3]} spacing={5}>
           <AdminFormItem
             label={t('admin:service_http_response_max_size_mib')}
             tooltip={t('admin:service_http_response_max_size_tip')}
@@ -347,6 +351,36 @@ const LimitsSettingComponent = () => {
                   max={10000}
                   value={field.value ?? 100}
                   onChange={(_, val) => field.onChange(val || 100)}
+                >
+                  <NumberInputField />
+                  <NumberInputStepper>
+                    <NumberIncrementStepper />
+                    <NumberDecrementStepper />
+                  </NumberInputStepper>
+                </NumberInput>
+              )}
+            />
+          </AdminFormItem>
+
+          <AdminFormItem
+            label={t('admin:outlink_max_count')}
+            tooltip={t('admin:outlink_max_count_tip')}
+            isRequired
+          >
+            <Controller
+              name="outLinkMaxCount"
+              control={control}
+              rules={{ required: true, min: 1, validate: Number.isInteger }}
+              render={({ field, fieldState }) => (
+                <NumberInput
+                  {...numberInputProps}
+                  min={1}
+                  clampValueOnBlur={false}
+                  isInvalid={Boolean(fieldState.error)}
+                  value={field.value ?? ''}
+                  onChange={(text, value) =>
+                    field.onChange(text.trim() === '' || Number.isNaN(value) ? undefined : value)
+                  }
                 >
                   <NumberInputField />
                   <NumberInputStepper>

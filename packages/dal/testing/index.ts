@@ -11,7 +11,7 @@ import {
   type LogConfig,
   type QueryResult
 } from 'kysely';
-import { Mongoose, type Model } from 'mongoose';
+import { Mongoose, type ConnectOptions, type Model } from 'mongoose';
 import { createPool } from 'mysql2';
 import z from 'zod';
 import { DbConfigurationError } from '../db/errors';
@@ -41,6 +41,7 @@ import type {
 } from '../db/types';
 
 export type MongoTestHarnessConnectOptions = {
+  readPreference?: ConnectOptions['readPreference'];
   readConcern?: { level: 'local' | 'majority' };
   monitorCommands?: boolean;
 };

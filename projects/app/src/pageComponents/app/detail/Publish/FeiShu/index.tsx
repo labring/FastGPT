@@ -1,3 +1,4 @@
+import CreateButton from '../components/CreateButton';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import React, { useMemo, useState } from 'react';
@@ -114,25 +115,16 @@ const FeiShu = ({
             </Link>
           )}
         </HStack>
-        <Button
-          variant={'primary'}
-          colorScheme={'blue'}
-          size={['sm', 'md']}
-          leftIcon={<MyIcon name={'common/addLight'} w="1.25rem" color="white" />}
+        <CreateButton
+          count={shareChatList.length}
           ml={3}
-          {...(shareChatList.length >= 10
-            ? {
-                isDisabled: true,
-                title: t('common:core.app.share.Amount limit tip')
-              }
-            : {})}
           onClick={() => {
             setEditFeiShuLinkData(defaultFeishuOutLinkForm);
             setIsEdit(false);
           }}
         >
           {t('common:add_new')}
-        </Button>
+        </CreateButton>
       </Flex>
       <FixedTableContainer mt={3} flex={'1 1 0'} h={0} maxH="none">
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>

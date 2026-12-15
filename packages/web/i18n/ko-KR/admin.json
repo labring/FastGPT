@@ -453,6 +453,8 @@
   "llm_trace_retention_hours": "LLM 추적 보관 기간 (시간)",
   "oauth_login": "OAuth 로그인",
   "openapi_key_max_count": "OpenAPI Key 최대 개수",
+  "outlink_max_count": "게시 채널별 링크 수 제한",
+  "outlink_max_count_tip": "앱별로 각 게시 채널에 만들 수 있는 최대 링크 수입니다. 채널마다 별도로 계산합니다.",
   "opensandbox_base_url": "OpenSandbox 기본 서비스 주소",
   "opensandbox_runtime_backend": "OpenSandbox 실행 백엔드 유형",
   "provider_settings": "Provider 전용 설정",

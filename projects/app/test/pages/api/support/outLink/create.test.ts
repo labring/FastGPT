@@ -14,6 +14,7 @@ const brandingEnv = vi.hoisted(() => ({ enabled: false }));
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
   getTmbInfoByTmbId: vi.fn<() => Promise<{ teamId: string; permission: { isOwner: boolean } }>>(),
+  count: vi.fn<OutLinkRepository['countByAppAndType']>(),
   createOutLink: vi.fn<OutLinkRepository['create']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
@@ -88,6 +89,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   brandingEnv.enabled = false;
   resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+  mocks.outLinkRepoOverrides.countByAppAndType = mocks.count.mockResolvedValue(0);
   mocks.outLinkRepoOverrides.create = mocks.createOutLink;
   mocks.authApp.mockResolvedValue({
     teamId: TEAM_ID,
@@ -229,6 +231,14 @@ describe('create outlink branding', () => {
         app: null
       })
     });
+  });
+
+  it('allows the 100th MCP link and rejects the next one by default', async () => {
+    mocks.authApp.mockResolvedValue(agentAuth);
+    mocks.count.mockResolvedValueOnce(99).mockResolvedValueOnce(100);
+    await invokeCreate(MCP_BODY);
+    await expect(invokeCreate(MCP_BODY)).rejects.toBe('outlinkExceedLimit');
+    expect(mocks.createOutLink).toHaveBeenCalledTimes(1);
   });
 
   it('creates an Agent V2 MCP channel and accepts only its supported options', async () => {

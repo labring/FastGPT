@@ -1,3 +1,7 @@
+import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
+import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { getOutLinkBrandCreate } from '@fastgpt/service/support/outLink/branding/service';
@@ -22,6 +26,9 @@ import {
   type OutLinkCreateResponseType
 } from '@fastgpt/global/openapi/support/outLink/api';
 
+const createLease = new LeaseCache();
+
+/** 按应用与渠道类型检查数量上限，创建成功后返回访问 ID。 */
 export async function handler(
   req: ApiRequestProps<OutLinkCreateBodyType>
 ): Promise<OutLinkCreateResponseType> {
@@ -57,14 +64,29 @@ export async function handler(
     type: props.type,
     getTeamCanHideShareBrand
   });
-  await injectRepo(OutLinkRepoToken).create({
-    data: {
-      shareId,
-      teamId,
-      tmbId,
-      appId,
-      ...props,
-      ...brandConfig
+  // 同一应用下同一渠道的计数和创建必须串行，避免并发请求同时占用最后一个名额。
+  const repo = injectRepo(OutLinkRepoToken);
+  await createLease.withConcurrency({
+    key: `outlink-create:${normalizeEntityId(appId)}:${props.type}`,
+    label: 'outlink-create',
+    concurrency: 1,
+    ttlMs: 30_000,
+    fn: async ({ assertValid }) => {
+      const count = await repo.countByAppAndType({ appId, type: props.type });
+      if (count >= getSystemInstanceConfig().resource.outLinkMaxCount) {
+        throw OutLinkErrEnum.exceedLimit;
+      }
+      assertValid();
+      await repo.create({
+        data: {
+          shareId,
+          teamId,
+          tmbId,
+          appId,
+          ...props,
+          ...brandConfig
+        }
+      });
     }
   });
 

@@ -323,6 +323,16 @@ export class MongoOutLinkRepository
     return this.parseList(docs.map((doc) => normalizeRawOutLink(doc)));
   }
 
+  /** 配额与渠道列表同口径，跨团队读主库，避免从库延迟导致重复占用最后一个名额。 */
+  async countByAppAndType({
+    appId,
+    type,
+    tx
+  }: { appId: string; type: PublishChannelEnum } & DbWriteOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    return this.model.countDocuments({ appId: this.oid(appId), type }, readOpts);
+  }
+
   async countByTeamAppAndTypes({
     teamId,
     appId,

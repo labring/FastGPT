@@ -23,7 +23,7 @@ export const defaultApp: AppDetailType = {
   inheritPermission: false
 };
 
-export const defaultOutLinkForm: OutLinkEditType = {
+export const defaultOutLinkForm: Omit<OutLinkEditType, 'app'> = {
   name: '',
   showRunningStatus: true,
   showSkillReferences: false,

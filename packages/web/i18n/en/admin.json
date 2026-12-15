@@ -453,6 +453,8 @@
   "llm_trace_retention_hours": "LLM Trace Retention (Hours)",
   "oauth_login": "OAuth Login",
   "openapi_key_max_count": "OpenAPI Key Max Count",
+  "outlink_max_count": "Link limit per publishing channel",
+  "outlink_max_count_tip": "Maximum links per app for each publishing channel. Each channel is counted separately.",
   "opensandbox_base_url": "OpenSandbox Base URL",
   "opensandbox_runtime_backend": "OpenSandbox Runtime Backend",
   "provider_settings": "Provider Settings",
