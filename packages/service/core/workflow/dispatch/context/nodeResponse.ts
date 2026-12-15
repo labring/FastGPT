@@ -1,5 +1,9 @@
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { filterNodeResponseTreeData } from '@fastgpt/global/core/chat/utils';
+import {
+  filterNodeResponseTreeData,
+  isToolExecutionResponse
+} from '@fastgpt/global/core/chat/utils';
 import {
   childrenResponseFields,
   getNodeResponseIdentityKey,
@@ -27,7 +31,8 @@ export type WorkflowNodeResponseInput = {
 };
 
 export type WorkflowNodeResponseActivity = {
-  publishedResponseCount: number;
+  /** 当前节点执行期间是否已在当前层发布过可见（record 或 emit）的非工具错误响应。 */
+  hasPublishedErrorResponse: boolean;
 };
 
 export type WorkflowNodeResponseScopeOptions = {
@@ -84,9 +89,9 @@ export type WorkflowNodeResponseContext = {
   getChildContext: (overrides?: WorkflowNodeResponseScopeOptions) => WorkflowNodeResponseContext;
 };
 
-/** 为一次节点 callback 创建发布归属计数，child workflow 会继承同一个 activity。 */
+/** 为一次节点 callback 创建响应活动追踪，仅在当前层共享，不跨越子流程 summary 边界。 */
 export const createWorkflowNodeResponseActivity = (): WorkflowNodeResponseActivity => ({
-  publishedResponseCount: 0
+  hasPublishedErrorResponse: false
 });
 
 /**
@@ -200,22 +205,46 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
       };
     });
     const responses = normalizedInputs.map((item) => item.response);
-
-    updateWorkflowRuntimeSummary({
-      summary: this.workflowRuntimeSummary,
-      nodeResponses: responses
-    });
-
+    // 仅统计当前层、非工具且可见（record 或 emit）的错误响应，避免隐藏响应或工具错误误抑制外层兜底。
+    const hasVisibleOwnError = normalizedInputs.some(
+      (item) =>
+        (item.record || item.emit) &&
+        item.response.parentId === this.defaultParentId &&
+        !isToolExecutionResponse(item.response) &&
+        (item.response.error !== undefined || item.response.errorText !== undefined)
+    );
     const outputResponseCount = normalizedInputs.filter((item) => item.record || item.emit).length;
+
+    const recordPublished = () => {
+      updateWorkflowRuntimeSummary({
+        summary: this.workflowRuntimeSummary,
+        nodeResponses: responses
+      });
+      if (this.activity && hasVisibleOwnError) {
+        this.activity.hasPublishedErrorResponse = true;
+      }
+    };
+
     if (!this.output || outputResponseCount === 0) {
+      recordPublished();
       return responses;
     }
 
-    const outputResponses = await this.output.publish(normalizedInputs);
-    if (this.activity) {
-      this.activity.publishedResponseCount += outputResponseCount;
+    try {
+      const outputResponses = await this.output.publish(normalizedInputs);
+      recordPublished();
+      return outputResponses;
+    } catch (error) {
+      // 仅对内置 WorkflowNodeResponseOutput 的提交结果未知错误记账并置位：
+      // output 已补发 V2 实时可见响应，writer 已保留内存行且禁止重放或补发重复兜底壳。
+      if (
+        this.output instanceof WorkflowNodeResponseOutput &&
+        isDbTransactionOutcomeUnknownError(error)
+      ) {
+        recordPublished();
+      }
+      throw error;
     }
-    return outputResponses;
   }
 
   /**
@@ -237,7 +266,13 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
         'defaultParentId' in overrides ? overrides.defaultParentId : this.defaultParentId,
       record: this.record && overrides.record !== false,
       emit: this.emit && overrides.emit !== false,
-      activity: 'activity' in overrides ? overrides.activity : this.activity,
+      // 派生独立子流程 summary（如子应用/插件/工具子流程）时断开父节点的 activity，防止子流程错误污染父节点判定。
+      activity:
+        'activity' in overrides
+          ? overrides.activity
+          : overrides.workflowRuntimeSummary
+            ? undefined
+            : this.activity,
       isBlocked: mergedIsBlocked
     });
   }
@@ -291,9 +326,43 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       });
       return removePublishedChildren(normalizedResponse, this.publishedResponseKeys);
     });
+    const markPublishedAndEmit = (targetResponses: ChatHistoryItemResType[]) => {
+      responses.forEach((response) => {
+        if (response.id) {
+          this.publishedResponseKeys.add(getNodeResponseIdentityKey(response));
+        }
+      });
+
+      if (this.closed || this.apiVersion !== 'v2' || !workflowStreamResponse) {
+        return;
+      }
+
+      const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
+      const visibleResponses = this.responseAllData
+        ? responsesToEmit
+        : filterNodeResponseTreeData({
+            nodeResponses: responsesToEmit,
+            responseDetail: this.responseDetail
+          });
+
+      visibleResponses.forEach((response) => {
+        workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
+      });
+    };
+
     const responsesToRecord = responses.filter((_, index) => inputs[index]?.record !== false);
-    const recordedResponses =
-      responsesToRecord.length > 0 ? await this.writer.record(responsesToRecord) : [];
+    let recordedResponses: ChatHistoryItemResType[] = [];
+    if (responsesToRecord.length > 0) {
+      try {
+        recordedResponses = await this.writer.record(responsesToRecord);
+      } catch (error) {
+        // 持久化提交结果未知时禁止重放写库，但仍记录已发布键并向 V2 SSE 补发本批实时可见响应。
+        if (isDbTransactionOutcomeUnknownError(error)) {
+          markPublishedAndEmit(responses);
+        }
+        throw error;
+      }
+    }
     let recordedResponseIndex = 0;
     const outputResponses = responses.map((response, index) => {
       if (inputs[index]?.record === false) return response;
@@ -302,28 +371,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       return recordedResponse ?? response;
     });
 
-    responses.forEach((response) => {
-      if (response.id) {
-        this.publishedResponseKeys.add(getNodeResponseIdentityKey(response));
-      }
-    });
-
-    if (this.closed || this.apiVersion !== 'v2' || !workflowStreamResponse) {
-      return outputResponses;
-    }
-
-    const responsesToEmit = outputResponses.filter((_, index) => inputs[index]?.emit !== false);
-    const visibleResponses = this.responseAllData
-      ? responsesToEmit
-      : filterNodeResponseTreeData({
-          nodeResponses: responsesToEmit,
-          responseDetail: this.responseDetail
-        });
-
-    visibleResponses.forEach((response) => {
-      workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
-    });
-
+    markPublishedAndEmit(outputResponses);
     return outputResponses;
   }
 

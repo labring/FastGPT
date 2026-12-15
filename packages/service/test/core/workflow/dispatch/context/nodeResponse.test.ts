@@ -1,3 +1,5 @@
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   runWithTestWorkflowContext,
   createTestWorkflowFileContext
@@ -10,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { createWorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import {
   createWorkflowEntryNodeResponseSink,
   createWorkflowNodeResponseActivity
@@ -20,6 +23,15 @@ const createWriter = () => ({
   record: vi.fn(async (responses: ChatHistoryItemResType[]) => responses),
   close: vi.fn(),
   getFlatNodeResponses: vi.fn(() => [])
+});
+
+const errRes = (id: string, extra?: Partial<ChatHistoryItemResType>): ChatHistoryItemResType => ({
+  id,
+  nodeId: id,
+  moduleName: id,
+  moduleType: FlowNodeTypeEnum.agent,
+  errorText: 'err',
+  ...extra
 });
 
 describe('createWorkflowEntryNodeResponseSink', () => {
@@ -121,7 +133,8 @@ describe('createWorkflowEntryNodeResponseSink', () => {
                   nodeId: String(index),
                   moduleName: 'Node',
                   moduleType: FlowNodeTypeEnum.textEditor,
-                  inputTokens: index + 1
+                  inputTokens: index + 1,
+                  ...(index === 0 ? { errorText: 'node 0 failed' } : {})
                 }
               }
             ])
@@ -129,10 +142,10 @@ describe('createWorkflowEntryNodeResponseSink', () => {
         );
         releases.get('1')!();
         await tasks[1];
-        expect(activities.map((activity) => activity.publishedResponseCount)).toEqual([0, 1]);
+        expect(activities.map((a) => a.hasPublishedErrorResponse)).toEqual([false, false]);
         releases.get('0')!();
         await tasks[0];
-        expect(activities.map((activity) => activity.publishedResponseCount)).toEqual([1, 1]);
+        expect(activities.map((a) => a.hasPublishedErrorResponse)).toEqual([true, false]);
         expect(getWorkflowContext()).toBe(parent);
         expect(rootWriter).not.toHaveBeenCalled();
         expect(siblingWriter).toHaveBeenCalledOnce();
@@ -167,15 +180,19 @@ describe('createWorkflowEntryNodeResponseSink', () => {
           nodeId: 'node',
           moduleName: 'Node',
           moduleType: FlowNodeTypeEnum.textEditor,
-          inputTokens: 3
+          inputTokens: 3,
+          errorText: 'child workflow error'
         }
       }
     ]);
     expect(summary.llmInputTokens).toBe(3);
     expect(entry.workflowRuntimeSummary.llmInputTokens).toBe(0);
     expect(writer.record).not.toHaveBeenCalled();
-    expect(activity.publishedResponseCount).toBe(1);
+    expect(activity.hasPublishedErrorResponse).toBe(false);
     expect(writer.close).not.toHaveBeenCalled();
+
+    await view.publish([{ response: errRes('same-err') }]);
+    expect(activity.hasPublishedErrorResponse).toBe(true);
 
     // Child 无权关闭共享 writer，只有入口可以读取结果并执行收尾。
     expect(entry.getFlatNodeResponses()).toEqual([]);
@@ -193,14 +210,17 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       nodeId: 'node',
       moduleName: 'Node',
       moduleType: FlowNodeTypeEnum.textEditor,
-      inputTokens: 3
+      inputTokens: 3,
+      errorText: 'detached error'
     };
     expect(entry.hasOutput).toBe(false);
     expect(child.hasOutput).toBe(false);
     expect(await child.publish([])).toEqual([]);
     expect(entry.workflowRuntimeSummary.llmInputTokens).toBe(0);
     expect(await child.publish([{ response }])).toEqual([response]);
-    expect(activity.publishedResponseCount).toBe(0);
+    expect(activity.hasPublishedErrorResponse).toBe(false);
+    await entry.publish([{ response: errRes('summary-err') }]);
+    expect(activity.hasPublishedErrorResponse).toBe(true);
     expect(child.workflowRuntimeSummary).toBe(entry.workflowRuntimeSummary);
     expect(entry.workflowRuntimeSummary.llmInputTokens).toBe(3);
     expect(entry.getFlatNodeResponses()).toEqual([]);
@@ -224,8 +244,10 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       moduleType: FlowNodeTypeEnum.textEditor
     };
     await activeSink.publish([{ response }]);
-    expect(activity.publishedResponseCount).toBe(1);
-    expect(output.publish).toHaveBeenCalledTimes(1);
+    expect(activity.hasPublishedErrorResponse).toBe(false);
+    await activeSink.publish([{ response: { ...response, id: 'err', errorText: 'boom' } }]);
+    expect(activity.hasPublishedErrorResponse).toBe(true);
+    expect(output.publish).toHaveBeenCalledTimes(2);
 
     const hiddenSink = createWorkflowEntryNodeResponseSink({ output }).getChildContext({
       record: false,
@@ -233,7 +255,66 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     });
     await hiddenSink.publish([{ response }]);
     expect(hiddenSink.hasOutput).toBe(false);
-    expect(output.publish).toHaveBeenCalledTimes(1);
+    expect(output.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('hasPublishedErrorResponse 过滤规则、自定义 output 拒绝与内置 batch=5 DbTransactionOutcomeUnknownError 语义', async () => {
+    const a0 = createWorkflowNodeResponseActivity();
+    const s0 = createWorkflowEntryNodeResponseSink({ defaultParentId: 'outer', activity: a0 });
+    await s0.publish([
+      { response: errRes('t1', { moduleType: FlowNodeTypeEnum.tool }) },
+      { response: errRes('t2', { moduleType: FlowNodeTypeEnum.datasetSearchNode, toolRes: 'e' }) },
+      { response: errRes('nested'), parentId: 'agent-wrapper-id' },
+      { response: errRes('hidden'), record: false, emit: false }
+    ]);
+    const sub = s0.getChildContext({ workflowRuntimeSummary: createWorkflowRuntimeSummary() });
+    await sub.publish([{ response: errRes('sub', { moduleType: FlowNodeTypeEnum.chatNode }) }]);
+    expect(a0.hasPublishedErrorResponse).toBe(false);
+    await s0.getChildContext({ emit: false }).publish([{ response: errRes('master') }]);
+    expect(a0.hasPublishedErrorResponse).toBe(true);
+
+    const unknownErr = new DbTransactionOutcomeUnknownError(new Error('ack timeout'));
+    for (const err of [new Error('sink failed'), unknownErr]) {
+      const a = createWorkflowNodeResponseActivity();
+      const out = { publish: vi.fn().mockRejectedValue(err) };
+      const s = createWorkflowEntryNodeResponseSink({ activity: a, output: out });
+      await expect(s.publish([{ response: errRes('e1') }])).rejects.toBe(err);
+      const sum = s.workflowRuntimeSummary;
+      expect([a.hasPublishedErrorResponse, sum.errorCount]).toEqual([false, 0]);
+    }
+
+    const createMany = vi.fn().mockRejectedValue(unknownErr);
+    const sse = vi.fn();
+    const act = createWorkflowNodeResponseActivity();
+    const writer = createWorkflowNodeResponseWriter({
+      teamId: '654a4107c32f3bf5f998452f',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '67e0d5535c02d1d5cdede721',
+      chatId: 'c1',
+      chatItemDataId: 'i1',
+      repo: { createMany }
+    });
+    const sinkOpts = { writer, apiVersion: 'v2' as const, activity: act, defaultParentId: 'p1' };
+    const sink = createWorkflowEntryNodeResponseSink(sinkOpts);
+    const ctx = {
+      fileContext: await createTestWorkflowFileContext(),
+      mcpClientMemory: {},
+      checkIsStopping: () => false,
+      workflowStreamResponse: sse
+    };
+    await runWithTestWorkflowContext(ctx, async () => {
+      const ok = { errorText: undefined };
+      await sink.publish([1, 2, 3, 4].map((i) => ({ response: errRes(`ok-${i}`, ok) })));
+      await expect(sink.publish([{ response: errRes('err-5') }])).rejects.toBe(unknownErr);
+      const child = sink.getChildContext({ defaultParentId: undefined, record: false });
+      const p = errRes('p1', { ...ok, childrenResponses: [errRes('err-5')] });
+      expect((await child.publish([{ response: p }]))[0].childrenResponses).toBeUndefined();
+    });
+    await sink.close();
+    expect([createMany.mock.calls.length, act.hasPublishedErrorResponse]).toEqual([1, true]);
+    expect(sink.workflowRuntimeSummary).toMatchObject({ errorCount: 1, errorText: 'err' });
+    const errIds = sse.mock.calls.flatMap(([e]) => (e.data?.errorText ? [e.data.id] : []));
+    expect(errIds).toEqual(['err-5']);
   });
 
   it('隐藏策略跨多层 child scope 继承，child summary 仍独立更新', async () => {
