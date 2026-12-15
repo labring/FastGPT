@@ -1,21 +1,34 @@
+import { maxUsagePointsRules, requiredTextRules } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import React from 'react';
 import { Box, Flex, Input } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import dayjs from 'dayjs';
 import { useTranslation } from 'next-i18next';
-import { type UseFormRegister, type UseFormSetValue } from 'react-hook-form';
+import {
+  type Control,
+  type FieldErrors,
+  type UseFormRegister,
+  type UseFormSetValue
+} from 'react-hook-form';
 import { type OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { qpmRules } from '../utils';
 
+type BasicInfoFields = Pick<OutLinkEditType, 'name' | 'limit'>;
+
 function BasicInfo({
+  control,
   register,
+  errors,
   setValue,
   defaultData
 }: {
-  register: UseFormRegister<OutLinkEditType<any>>;
-  setValue: UseFormSetValue<OutLinkEditType<any>>;
-  defaultData: OutLinkEditType<any>;
+  control: Control<BasicInfoFields>;
+  errors: FieldErrors<BasicInfoFields>;
+  register: UseFormRegister<BasicInfoFields>;
+  setValue: UseFormSetValue<BasicInfoFields>;
+  defaultData: BasicInfoFields;
 }) {
   const { t } = useTranslation();
   return (
@@ -26,11 +39,10 @@ function BasicInfo({
           {t('common:Name')}
         </FormLabel>
         <Input
+          isInvalid={!!errors.name}
           placeholder={t('publish:publish_name')}
           maxLength={100}
-          {...register('name', {
-            required: t('common:name_is_empty')
-          })}
+          {...register('name', requiredTextRules)}
         />
       </Flex>
       <Flex alignItems={'center'}>
@@ -38,17 +50,13 @@ function BasicInfo({
           QPM
           <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
         </FormLabel>
-        <Input
-          max={1000}
-          type="number"
-          min={qpmRules.min}
-          step={1}
-          {...register('limit.QPM', {
+        <LimitNumberInput
+          control={control}
+          name="limit.QPM"
+          rules={{
             ...qpmRules,
-            max: 1000,
-            valueAsNumber: true,
             required: t('publish:qpm_is_empty')
-          })}
+          }}
         />
       </Flex>
       <Flex alignItems={'center'}>
@@ -59,13 +67,10 @@ function BasicInfo({
             label={t('common:support.outlink.Max usage points tip')}
           ></QuestionTip>
         </FormLabel>
-        <Input
-          {...register('limit.maxUsagePoints', {
-            min: -1,
-            max: 10000000,
-            valueAsNumber: true,
-            required: true
-          })}
+        <LimitNumberInput
+          control={control}
+          name="limit.maxUsagePoints"
+          rules={maxUsagePointsRules}
         />
       </Flex>
       <Flex alignItems={'center'}>

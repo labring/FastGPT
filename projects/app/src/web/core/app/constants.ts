@@ -53,6 +53,31 @@ export const defaultDingtalkOutlinkForm: OutLinkEditType<DingtalkAppType> = {
   }
 };
 
+// 表单提交会聚焦第一个错误字段，覆盖主题默认的蓝色焦点样式，保留可见的错误和焦点指示。
+export const publishFormStyles = {
+  '& [aria-invalid="true"]:focus': {
+    borderColor: 'red.600',
+    boxShadow: '0 0 0 2.4px rgba(244, 69, 46, 0.15)'
+  }
+};
+
+/** 必填文本不能只含空白，避免提交时 trim 后才被接口拒绝。 */
+export const requiredTextRules = { required: true, pattern: /\S/ };
+
+// 微信积分可清空，只有空串表示未填。纯空白不能被 Number 转成有效的 0。
+export const parseLimitNumber = (value: unknown) => {
+  if (value === '' || value === undefined) return undefined;
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+};
+
+export const maxUsagePointsRules = {
+  required: true,
+  min: -1,
+  max: 10000000,
+  validate: (value: unknown) => value === undefined || Number.isFinite(value)
+};
+
 export enum TTSTypeEnum {
   none = 'none',
   web = 'web',
