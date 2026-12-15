@@ -1,4 +1,5 @@
 import { maxUsagePointsRules, publishFormStyles } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo, useState } from 'react';
@@ -946,9 +947,12 @@ function EditKeyModal({
                   label={t('common:support.outlink.Max usage points tip')}
                 ></QuestionTip>
               </FormLabel>
-              <Input
-                isInvalid={!!errors.limit?.maxUsagePoints}
-                {...register('limit.maxUsagePoints', maxUsagePointsRules)}
+              <LimitNumberInput
+                control={control}
+                name="limit.maxUsagePoints"
+                min={-1}
+                max={10000000}
+                rules={maxUsagePointsRules}
               />
             </Flex>
             <Flex alignItems={'center'} gap={4}>

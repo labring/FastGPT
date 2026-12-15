@@ -4,6 +4,7 @@ import {
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import React, { useMemo } from 'react';
 import { Flex, Box, Button, Input, Link, Grid } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -40,6 +41,7 @@ const WecomEditModal = ({
 }) => {
   const { t } = useTranslation();
   const {
+    control,
     register,
     setValue,
     formState: { errors },
@@ -171,18 +173,18 @@ const WecomEditModal = ({
                     QPM
                     <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
                   </FormLabel>
-                  <Input
-                    isInvalid={!!errors.limit?.QPM}
-                    max={1000}
-                    type="number"
+                  <LimitNumberInput
+                    control={control}
+                    name="limit.QPM"
                     min={qpmRules.min}
+                    max={1000}
                     step={1}
-                    {...register('limit.QPM', {
+                    parseValue={parseRequiredLimitNumber}
+                    rules={{
                       ...qpmRules,
                       max: 1000,
-                      setValueAs: parseRequiredLimitNumber,
                       required: t('publish:qpm_is_empty')
-                    })}
+                    }}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">
@@ -193,9 +195,12 @@ const WecomEditModal = ({
                       label={t('common:support.outlink.Max usage points tip')}
                     ></QuestionTip>
                   </FormLabel>
-                  <Input
-                    isInvalid={!!errors.limit?.maxUsagePoints}
-                    {...register('limit.maxUsagePoints', maxUsagePointsRules)}
+                  <LimitNumberInput
+                    control={control}
+                    name="limit.maxUsagePoints"
+                    min={-1}
+                    max={10000000}
+                    rules={maxUsagePointsRules}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">

@@ -53,6 +53,7 @@ import {
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { AppContext } from '../../context';
@@ -457,18 +458,18 @@ function EditMcpModal({
                   <FormLabel>QPM</FormLabel>
                   <QuestionTip ml={1} label={t('publish:qpm_tips')} />
                 </Flex>
-                <Input
-                  isInvalid={!!errors.limit?.QPM}
-                  max={1000}
-                  type="number"
+                <LimitNumberInput
+                  control={control}
+                  name="limit.QPM"
                   min={qpmRules.min}
+                  max={1000}
                   step={1}
-                  {...register('limit.QPM', {
+                  parseValue={parseRequiredLimitNumber}
+                  rules={{
                     ...qpmRules,
                     max: 1000,
-                    setValueAs: parseRequiredLimitNumber,
                     required: t('publish:qpm_is_empty')
-                  })}
+                  }}
                 />
               </Flex>
               <Flex alignItems={'center'} mt={4}>
@@ -476,9 +477,12 @@ function EditMcpModal({
                   <FormLabel>{t('common:support.outlink.Max usage points')}</FormLabel>
                   <QuestionTip ml={1} label={t('common:support.outlink.Max usage points tip')} />
                 </Flex>
-                <Input
-                  isInvalid={!!errors.limit?.maxUsagePoints}
-                  {...register('limit.maxUsagePoints', maxUsagePointsRules)}
+                <LimitNumberInput
+                  control={control}
+                  name="limit.maxUsagePoints"
+                  min={-1}
+                  max={10000000}
+                  rules={maxUsagePointsRules}
                 />
               </Flex>
             </>

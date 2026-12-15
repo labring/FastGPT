@@ -65,7 +65,7 @@ export const publishFormStyles = {
 export const requiredTextRules = { required: true, pattern: /\S/ };
 
 // 微信积分可清空，只有空串表示未填。纯空白不能被 Number 转成有效的 0。
-const parseLimitNumber = (value: unknown) => {
+export const parseLimitNumber = (value: unknown) => {
   if (value === '' || value === undefined) return undefined;
   if (typeof value === 'number') return value;
   return typeof value === 'string' && value.trim() ? Number(value) : NaN;
@@ -81,7 +81,6 @@ export const maxUsagePointsRules = {
   required: true,
   min: -1,
   max: 10000000,
-  setValueAs: parseLimitNumber,
   validate: (value: unknown) => value === undefined || Number.isFinite(value)
 };
 

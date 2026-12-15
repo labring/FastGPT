@@ -31,6 +31,7 @@ const FeiShuEditModal = ({
 }) => {
   const { t } = useTranslation();
   const {
+    control,
     register,
     setValue,
     formState: { errors },
@@ -105,6 +106,7 @@ const FeiShuEditModal = ({
       <Flex direction={['column', 'row']} gap={6}>
         <Box flex={1} minW={0} pr={[0, 6]} borderRight={['none', 'base']}>
           <BasicInfo
+            control={control}
             errors={errors}
             register={register}
             setValue={setValue}

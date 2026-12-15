@@ -30,6 +30,7 @@ import {
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -385,18 +386,18 @@ function EditLinkModal({
                   <FormLabel>QPM</FormLabel>
                   <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
                 </Flex>
-                <Input
-                  isInvalid={!!errors.limit?.QPM}
-                  max={1000}
-                  type="number"
+                <LimitNumberInput
+                  control={control}
+                  name="limit.QPM"
                   min={qpmRules.min}
+                  max={1000}
                   step={1}
-                  {...register('limit.QPM', {
+                  parseValue={parseRequiredLimitNumber}
+                  rules={{
                     ...qpmRules,
                     max: 1000,
-                    setValueAs: parseRequiredLimitNumber,
                     required: t('publish:qpm_is_empty')
-                  })}
+                  }}
                 />
               </Flex>
               <Flex alignItems={'center'} mt={4}>
@@ -407,9 +408,12 @@ function EditLinkModal({
                     label={t('common:support.outlink.Max usage points tip')}
                   ></QuestionTip>
                 </Flex>
-                <Input
-                  isInvalid={!!errors.limit?.maxUsagePoints}
-                  {...register('limit.maxUsagePoints', maxUsagePointsRules)}
+                <LimitNumberInput
+                  control={control}
+                  name="limit.maxUsagePoints"
+                  min={-1}
+                  max={10000000}
+                  rules={maxUsagePointsRules}
                 />
               </Flex>
 

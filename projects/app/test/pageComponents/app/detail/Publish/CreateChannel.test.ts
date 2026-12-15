@@ -185,6 +185,19 @@ it.each(['MCP', 'Link'])(
     await click(
       channel === 'MCP' ? 'publish:create_mcp_publish' : 'common:core.app.share.Create link'
     );
+    // 等待 Chakra Modal FocusLock 完成首帧聚焦，避免与表单提交后的错误字段聚焦竞态。
+    await act(
+      async () =>
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => resolve(undefined));
+        })
+    );
+    expect(document.querySelector('input[name="limit.QPM"]')?.getAttribute('role')).toBe(
+      'spinbutton'
+    );
+    expect(document.querySelector('input[name="limit.maxUsagePoints"]')?.getAttribute('role')).toBe(
+      'spinbutton'
+    );
     await change('limit.QPM', '-1');
     await click();
     const invalid = invalidFields();
@@ -253,16 +266,20 @@ it.each(['DingTalk', 'Wechat', 'API Key'])(
       await change('app.clientSecret', 'secret');
     }
 
+    expect(document.querySelector('input[name="limit.maxUsagePoints"]')?.getAttribute('role')).toBe(
+      'spinbutton'
+    );
     if (channel === 'DingTalk') {
-      await checkInvalid('limit.QPM', ['   ', 'abc', '', '1001']);
+      expect(document.querySelector('input[name="limit.QPM"]')?.getAttribute('role')).toBe(
+        'spinbutton'
+      );
+      await checkInvalid('limit.QPM', ['   ', 'abc', '-', '', '0', '1.5', '1001']);
       await change('limit.QPM', '1');
     }
-    await checkInvalid('limit.maxUsagePoints', [
-      '   ',
-      'abc',
-      '10000001',
-      ...(channel === 'Wechat' ? [] : [''])
-    ]);
+    await checkInvalid(
+      'limit.maxUsagePoints',
+      channel === 'Wechat' ? ['-', '-2', '10000001'] : ['   ', 'abc', '-', '10000001', '']
+    );
     await change('limit.maxUsagePoints', '0');
     await click();
     expect(mocks.submit).toHaveBeenCalledOnce();

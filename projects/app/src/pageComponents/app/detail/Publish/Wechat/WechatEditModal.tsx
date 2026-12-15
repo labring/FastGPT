@@ -3,6 +3,7 @@ import {
   publishFormStyles,
   requiredTextRules
 } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import React from 'react';
 import { Button, Flex, Grid, Input } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -32,6 +33,7 @@ const WechatEditModal = ({
 }) => {
   const { t } = useTranslation();
   const {
+    control,
     register,
     handleSubmit,
     formState: { errors }
@@ -104,9 +106,12 @@ const WechatEditModal = ({
             {t('common:support.outlink.Max usage points')}
             <QuestionTip ml={1} label={t('common:support.outlink.Max usage points tip')} />
           </FormLabel>
-          <Input
-            isInvalid={!!errors.limit?.maxUsagePoints}
-            {...register('limit.maxUsagePoints', { ...maxUsagePointsRules, required: false })}
+          <LimitNumberInput
+            control={control}
+            name="limit.maxUsagePoints"
+            min={-1}
+            max={10000000}
+            rules={{ ...maxUsagePointsRules, required: false }}
           />
         </Flex>
       </Grid>
