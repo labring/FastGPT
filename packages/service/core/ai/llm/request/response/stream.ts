@@ -7,7 +7,7 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
-import { parseLLMStreamResponse } from '../../../utils';
+import { createDatasetCiteStreamFilter, parseLLMStreamResponse } from '../../../utils';
 import { matchPromptToolStreamPrefix, parsePromptToolCall } from '../../promptCall';
 import type { CompleteParams, CompleteResponse, CreateLLMResponseProps } from '../types';
 import { normalizeNativeToolCalls, normalizeToolName } from './normalize';
@@ -98,8 +98,13 @@ export const createStreamResponse = async ({
    *   异常（上游或回调） - 剩余内容只计入最终结果，不再调用回调
    */
   const consumeStream = async (
-    onPart: (data: ReturnType<typeof parsePart>, part: LLMStreamChunk) => void | Promise<void>
+    onPart: (
+      data: ReturnType<typeof parsePart>,
+      meta: { part: LLMStreamChunk; isStreamClosed: boolean }
+    ) => void | Promise<void>,
+    options: { parseRetainDatasetCite?: boolean } = {}
   ) => {
+    const parseRetainDatasetCite = options.parseRetainDatasetCite ?? retainDatasetCite;
     let controllerAborted = false;
     const abortResponseController = () => {
       if (controllerAborted) return;
@@ -126,8 +131,12 @@ export const createStreamResponse = async ({
         }
 
         await onPart(
-          parsePart({ part, parseThinkTag: model.config.reasoning, retainDatasetCite }),
-          part
+          parsePart({
+            part,
+            parseThinkTag: model.config.reasoning,
+            retainDatasetCite: parseRetainDatasetCite
+          }),
+          { part, isStreamClosed: false }
         );
 
         if (isUserAborted()) {
@@ -157,11 +166,11 @@ export const createStreamResponse = async ({
       const rest = parsePart({
         part: {},
         parseThinkTag: model.config.reasoning,
-        retainDatasetCite,
+        retainDatasetCite: parseRetainDatasetCite,
         isStreamClosed: true
       });
-      if ((rest.reasoningContent || rest.content || rest.responseContent) && !hasError()) {
-        await onPart(rest, {});
+      if (!hasError()) {
+        await onPart(rest, { part: {}, isStreamClosed: true });
       }
     } catch (error: unknown) {
       if (!aborted && !hasError()) updateError(unwrapStreamError(error));
@@ -186,7 +195,7 @@ export const createStreamResponse = async ({
       const toolNames = new Set(tools.map((tool) => tool.function.name));
       let toolCallError: Error | undefined;
 
-      await consumeStream(async ({ reasoningContent, responseContent }, part) => {
+      await consumeStream(async ({ reasoningContent, responseContent }, { part }) => {
         if (reasoningContent) {
           await onReasoning?.({ text: reasoningContent });
         }
@@ -280,27 +289,47 @@ export const createStreamResponse = async ({
     } else {
       let startResponseWrite = false;
       let answer = '';
+      // prompt 工具模式先基于原文识别 0:/1: 协议头，进入答复阶段后再统一经过引用过滤与缓冲，
+      // 确保首段 matched.text 与后续分片共用同一条可见文本管道，避免重复发送或漏过滤首段引用。
+      const citeFilter = createDatasetCiteStreamFilter();
 
-      await consumeStream(async ({ reasoningContent, content, responseContent }) => {
-        answer += content;
+      await consumeStream(
+        async ({ reasoningContent, content, finishReason }, { isStreamClosed }) => {
+          answer += content;
 
-        if (reasoningContent) {
-          await onReasoning?.({ text: reasoningContent });
-        }
-
-        // 确认答复协议后直接转发 responseContent：结束时结算的引用缓冲只有 responseContent，原始 content 为空。
-        if (startResponseWrite) {
-          if (responseContent) {
-            await onStreaming?.({ text: responseContent });
+          if (reasoningContent) {
+            await onReasoning?.({ text: reasoningContent });
           }
-        } else if (content) {
-          const matched = matchPromptToolStreamPrefix(answer);
-          if (matched.type === 'answer' || matched.type === 'plain') {
-            startResponseWrite = true;
-            await onStreaming?.({ text: matched.text });
+
+          const isCiteEnd = isStreamClosed || !!finishReason;
+          if (startResponseWrite) {
+            if (content || isCiteEnd) {
+              const visibleDelta = citeFilter.feed({
+                text: content,
+                retainDatasetCite,
+                isStreamEnd: isCiteEnd
+              });
+              if (visibleDelta) {
+                await onStreaming?.({ text: visibleDelta });
+              }
+            }
+          } else if (content) {
+            const matched = matchPromptToolStreamPrefix(answer);
+            if (matched.type === 'answer' || matched.type === 'plain') {
+              startResponseWrite = true;
+              const visibleDelta = citeFilter.feed({
+                text: matched.text,
+                retainDatasetCite,
+                isStreamEnd: isCiteEnd
+              });
+              if (visibleDelta) {
+                await onStreaming?.({ text: visibleDelta });
+              }
+            }
           }
-        }
-      });
+        },
+        { parseRetainDatasetCite: true }
+      );
 
       const { reasoningContent, content, finish_reason, usage, error } = getResponseData();
       // prompt tool 模式结束后用完整文本解析最终回答和工具调用；用户中断时不对外派发工具回调。

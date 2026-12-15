@@ -1167,18 +1167,39 @@ describe('createStreamResponse', () => {
         }
       );
 
-      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
-        'should deliver a plain Markdown link left in the cite buffer in $mode on $ending',
-        async ({ body, prefix, ending, finishReason }) => {
-          const { result, callbacks } = await run(
-            body,
-            [
-              chunk({ content: `${prefix}Read the ` }),
-              chunk({ content: '[docs](https://example.com)' })
-            ],
-            ending,
-            { retainDatasetCite: false }
-          );
+      it.each(
+        modes.flatMap((mode) =>
+          endings.flatMap((end) =>
+            (
+              [
+                {
+                  split: 'split before link',
+                  chunks: [
+                    chunk({ content: `${mode.prefix}Read the ` }),
+                    chunk({ content: '[docs](https://example.com)' })
+                  ]
+                },
+                {
+                  split: 'prefix and link in one chunk',
+                  chunks: [chunk({ content: `${mode.prefix}Read the [docs](https://example.com)` })]
+                },
+                {
+                  split: 'split right after opening bracket',
+                  chunks: [
+                    chunk({ content: `${mode.prefix}Read the [` }),
+                    chunk({ content: 'docs](https://example.com)' })
+                  ]
+                }
+              ] as const
+            ).map((variant) => ({ ...mode, ...end, ...variant }))
+          )
+        )
+      )(
+        'should deliver a plain Markdown link once ($split) in $mode on $ending',
+        async ({ body, chunks, ending, finishReason }) => {
+          const { result, callbacks } = await run(body, [...chunks], ending, {
+            retainDatasetCite: false
+          });
 
           expect(result).toMatchObject({
             answerText: 'Read the [docs](https://example.com)',
@@ -1189,21 +1210,41 @@ describe('createStreamResponse', () => {
         }
       );
 
-      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
-        'should still filter a dataset cite left in the cite buffer in $mode on $ending',
-        async ({ body, prefix, ending, finishReason }) => {
-          const { result, callbacks } = await run(
-            body,
-            [
-              chunk({ content: `${prefix}Read the ` }),
-              chunk({ content: '[0123456789abcdef01234567](CITE)' })
-            ],
-            ending,
-            { retainDatasetCite: false }
-          );
+      it.each(
+        modes.flatMap((mode) =>
+          endings.flatMap((end) =>
+            (
+              [
+                {
+                  split: 'split before cite',
+                  chunks: [
+                    chunk({ content: `${mode.prefix}Read the ` }),
+                    chunk({ content: '[0123456789abcdef01234567](CITE)' })
+                  ],
+                  expectedStream: 'Read the '
+                },
+                {
+                  split: 'prefix and cite in one chunk',
+                  chunks: [
+                    chunk({
+                      content: `${mode.prefix}Read the [0123456789abcdef01234567](CITE) end`
+                    })
+                  ],
+                  expectedStream: 'Read the  end'
+                }
+              ] as const
+            ).map((variant) => ({ ...mode, ...end, ...variant }))
+          )
+        )
+      )(
+        'should still filter a dataset cite ($split) in $mode on $ending',
+        async ({ body, chunks, expectedStream, ending, finishReason }) => {
+          const { result, callbacks } = await run(body, [...chunks], ending, {
+            retainDatasetCite: false
+          });
 
           expect(result).toMatchObject({ finish_reason: finishReason, error: undefined });
-          expect(textOf(callbacks.onStreaming)).toBe('Read the ');
+          expect(textOf(callbacks.onStreaming)).toBe(expectedStream);
         }
       );
 

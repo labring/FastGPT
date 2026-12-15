@@ -7,7 +7,7 @@ import {
   parseReasoningContent
 } from '@fastgpt/service/core/ai/utils';
 import type { CompletionFinishReason } from '@fastgpt/global/core/ai/llm/type';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
 const mockModel = (maxResponse: number, maxTemperature?: number) =>
@@ -17,7 +17,7 @@ const mockModel = (maxResponse: number, maxTemperature?: number) =>
     model: 'test-llm',
     name: 'test-llm',
     type: ModelTypeEnum.llm,
-    scope: 'system' as const,
+    scope: ModelScopeEnum.system,
     isActive: true,
     config: {
       maxContext: 8192,
@@ -363,9 +363,24 @@ describe('parseLLMStreamResponse', () => {
       expect(reasoning).toBe('思考 a<');
     });
 
+    it('emits a short non-think prefix immediately without waiting for <think> length', () => {
+      const { parsePart } = parseLLMStreamResponse();
+      const first = parsePart({
+        part: { choices: [{ delta: { content: 'OK' } }] },
+        parseThinkTag: true,
+        retainDatasetCite: false
+      });
+
+      expect(first).toMatchObject({
+        reasoningContent: '',
+        content: 'OK',
+        responseContent: 'OK'
+      });
+    });
+
     it.each([
       { label: 'partial </think>', content: '<think>a<', reasoning: '<', answer: '', stream: '' },
-      { label: 'partial <think>', content: 'OK', reasoning: '', answer: 'OK', stream: 'OK' },
+      { label: 'partial <think>', content: '<t', reasoning: '', answer: '<t', stream: '<t' },
       { label: 'dataset cite', content: 'see more [1', reasoning: '', answer: '', stream: '[1' }
     ])(
       'settles a buffered $label once when the consumer closes the stream',

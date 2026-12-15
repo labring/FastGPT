@@ -60,52 +60,185 @@ export const parseReasoningContent = (text: string): [string, string] => {
   return [thinkContent, answerContent];
 };
 
-// Parse llm stream part
-export const parseLLMStreamResponse = () => {
-  let isInThinkTag: boolean | undefined = undefined;
-  let startTagBuffer = '';
-  let endTagBuffer = '';
+/** 返回 `text` 末尾与 `tag` 开头重合的最长真前缀长度（用于跨分片定界符暂存）。 */
+const findSuffixPrefixLength = (text: string, tag: string): number => {
+  const maxLen = Math.min(text.length, tag.length - 1);
+  for (let len = maxLen; len > 0; len--) {
+    if (text.endsWith(tag.slice(0, len))) {
+      return len;
+    }
+  }
+  return 0;
+};
 
-  const thinkStartChars = '<think>';
-  const thinkEndChars = '</think>';
+/**
+ * 流式 `<think>...</think>` 定界符状态机（零依赖纯函数状态机）。
+ *
+ * 判定顺序：
+ * 1. 若上游已拆分 `reasoning_content` 或关闭 `parseThinkTag`，直接透传并跳过标签解析。
+ * 2. `detecting`（流起始）：暂存前缀；一旦确定不可能匹配 `openTag`（或流结束），立即作为正文输出；
+ *    命中完整 `openTag` 后切换至 `in_think`，并立刻对同分片剩余文本执行尾标签检测。
+ * 3. `in_think`：将上次暂存的疑似尾标签前缀与当前文本拼接后按 `indexOf(closeTag)` 切分；
+ *    未命中时仅暂存末尾与 `closeTag` 前缀重合的最长后缀，其余直接作为思考内容输出；
+ *    流结束时不再暂存，全部结算为思考内容。
+ * 4. `after_think`：透传后续正文。
+ *
+ * 明确不支持：
+ * - 非流起始位置的 `<think>` 标签与多段 `<think>` 块。
+ * - 非流式 `parseReasoningContent`（保持独立）。
+ */
+const createThinkTagStreamParser = ({
+  openTag = '<think>',
+  closeTag = '</think>'
+}: {
+  openTag?: string;
+  closeTag?: string;
+} = {}) => {
+  let state: 'detecting' | 'in_think' | 'after_think' = 'detecting';
+  let buffer = '';
 
-  /*
-    think 阶段检测 </think>：把上次暂存的疑似尾标签与本次内容拼接后统一判定。
-      abc</think>xyz - 命中尾标签，之前为思考内容，之后为答复内容
-      abc</th        - 末尾可能是尾标签开头，暂存 "</th" 等待下一段，"abc" 直接作为思考内容
-      abc<x          - 未命中，全部作为思考内容
-    流已结束时不再暂存，剩余内容全部作为思考内容返回，避免丢失。
-  */
-  const parseThinkContent = (text: string, isStreamEnd: boolean) => {
-    const thinkText = endTagBuffer + text;
-    endTagBuffer = '';
+  const consumeInThink = (text: string, isStreamEnd: boolean) => {
+    const combined = buffer + text;
+    buffer = '';
 
-    const endIndex = thinkText.indexOf(thinkEndChars);
+    const endIndex = combined.indexOf(closeTag);
     if (endIndex !== -1) {
-      isInThinkTag = false;
+      state = 'after_think';
       return {
-        reasoningContent: thinkText.slice(0, endIndex),
-        content: thinkText.slice(endIndex + thinkEndChars.length)
+        reasoningContent: combined.slice(0, endIndex),
+        content: combined.slice(endIndex + closeTag.length)
       };
     }
 
     if (!isStreamEnd) {
-      for (let i = thinkEndChars.length - 1; i > 0; i--) {
-        if (thinkText.endsWith(thinkEndChars.slice(0, i))) {
-          endTagBuffer = thinkText.slice(-i);
-          break;
-        }
+      const suffixLen = findSuffixPrefixLength(combined, closeTag);
+      if (suffixLen > 0) {
+        buffer = combined.slice(-suffixLen);
+        return {
+          reasoningContent: combined.slice(0, -suffixLen),
+          content: ''
+        };
       }
     }
 
     return {
-      reasoningContent: thinkText.slice(0, thinkText.length - endTagBuffer.length),
+      reasoningContent: combined,
       content: ''
     };
   };
 
+  const feed = ({
+    content,
+    reasoningContent,
+    parseThinkTag,
+    isStreamEnd
+  }: {
+    content: string;
+    reasoningContent: string;
+    parseThinkTag: boolean;
+    isStreamEnd: boolean;
+  }): { reasoningContent: string; content: string } => {
+    if (reasoningContent || !parseThinkTag) {
+      state = 'after_think';
+      buffer = '';
+      return { reasoningContent, content };
+    }
+
+    if (state === 'after_think') {
+      return { reasoningContent: '', content };
+    }
+
+    if (state === 'detecting') {
+      buffer += content;
+
+      if (buffer.startsWith(openTag)) {
+        const remaining = buffer.slice(openTag.length);
+        buffer = '';
+        state = 'in_think';
+        return consumeInThink(remaining, isStreamEnd);
+      }
+
+      if (!isStreamEnd && buffer.length < openTag.length && openTag.startsWith(buffer)) {
+        return { reasoningContent: '', content: '' };
+      }
+
+      const flushed = buffer;
+      buffer = '';
+      state = 'after_think';
+      return { reasoningContent: '', content: flushed };
+    }
+
+    return consumeInThink(content, isStreamEnd);
+  };
+
+  return { feed };
+};
+
+/**
+ * 流式知识库引用（`[objectId](CITE)`）过滤器，供普通流与 prompt 工具流在可见正文阶段共用。
+ * 遇到 `[` / `【` 时暂存疑似引用片段直至超出最大引用长度或流结束，结束时清空缓冲并做最终过滤。
+ */
+export const createDatasetCiteStreamFilter = () => {
   let citeBuffer = '';
   const maxCiteBufferLength = 32; // [Object](CITE)总长度为32
+
+  const feed = ({
+    text,
+    retainDatasetCite = true,
+    isStreamEnd = false
+  }: {
+    text: string;
+    retainDatasetCite?: boolean;
+    isStreamEnd?: boolean;
+  }): string => {
+    if (retainDatasetCite) {
+      return text;
+    }
+
+    if (isStreamEnd) {
+      const content = citeBuffer + text;
+      citeBuffer = ''; // 清空缓冲区，避免重复输出
+      return removeDatasetCiteText(content, false);
+    }
+
+    if (text.includes('[') || text.includes('【')) {
+      const bracketIndex = text.indexOf('[');
+      const cnBracketIndex = text.indexOf('【');
+      const index =
+        bracketIndex !== -1 && cnBracketIndex !== -1
+          ? Math.min(bracketIndex, cnBracketIndex)
+          : bracketIndex !== -1
+            ? bracketIndex
+            : cnBracketIndex;
+      const beforeContent = citeBuffer + text.slice(0, index);
+      citeBuffer = text.slice(index);
+
+      // beforeContent 可能是：普通字符串，带 [ 的字符串
+      return removeDatasetCiteText(beforeContent, false);
+    }
+
+    if (citeBuffer) {
+      citeBuffer += text;
+
+      if (citeBuffer.length >= maxCiteBufferLength) {
+        const content = removeDatasetCiteText(citeBuffer, false);
+        citeBuffer = '';
+        return content;
+      }
+
+      return '';
+    }
+
+    return text;
+  };
+
+  return { feed };
+};
+
+// Parse llm stream part
+export const parseLLMStreamResponse = () => {
+  const thinkParser = createThinkTagStreamParser();
+  const citeFilter = createDatasetCiteStreamFilter();
 
   // Buffer
   let buffer_finishReason: CompletionFinishReason = null;
@@ -114,9 +247,9 @@ export const parseLLMStreamResponse = () => {
   let buffer_content = '';
   let error: any = undefined;
 
-  /* 
+  /*
     parseThinkTag - 只控制是否主动解析 <think></think>，如果接口已经解析了，则不再解析。
-    retainDatasetCite - 
+    retainDatasetCite - 是否在 responseContent 中保留知识库引用标记。
     isStreamClosed - 消费端已读完或关闭流（无 finish_reason 的 EOF、用户取消、异常）。
       与收到 finish_reason 一样视为流结束：头标签、尾标签和引用缓冲不再暂存，全部结算返回。
       消费端在任意结束路径以空 part 调用一次即可，没有暂存内容时返回空结果。
@@ -158,120 +291,24 @@ export const parseLLMStreamResponse = () => {
       const reasoningContent = part.choices?.[0]?.delta?.reasoning_content || '';
       const isStreamEnd = isStreamClosed || !!buffer_finishReason;
 
-      // Parse think
       const { reasoningContent: parsedThinkReasoningContent, content: parsedThinkContent } =
-        (() => {
-          if (reasoningContent || !parseThinkTag) {
-            isInThinkTag = false;
-            return { reasoningContent, content };
-          }
+        thinkParser.feed({
+          content,
+          reasoningContent,
+          parseThinkTag,
+          isStreamEnd
+        });
 
-          // 如果不在 think 标签中，或者有 reasoningContent(接口已解析），则返回 reasoningContent 和 content
-          if (isInThinkTag === false) {
-            return {
-              reasoningContent: '',
-              content
-            };
-          }
-
-          // 检测是否为 think 标签开头的数据
-          if (isInThinkTag === undefined) {
-            // Parse content think and answer
-            startTagBuffer += content;
-            // 太少内容时候，暂时不解析
-            if (startTagBuffer.length < thinkStartChars.length) {
-              if (isStreamEnd) {
-                const tmpContent = startTagBuffer;
-                startTagBuffer = '';
-                return {
-                  reasoningContent: '',
-                  content: tmpContent
-                };
-              }
-              return {
-                reasoningContent: '',
-                content: ''
-              };
-            }
-
-            if (startTagBuffer.startsWith(thinkStartChars)) {
-              isInThinkTag = true;
-              // 头标签之后的内容同样可能包含 </think>
-              return parseThinkContent(startTagBuffer.slice(thinkStartChars.length), isStreamEnd);
-            }
-
-            // 如果未命中 think 标签，则认为不在 think 标签中，返回 buffer 内容作为 content
-            isInThinkTag = false;
-            return {
-              reasoningContent: '',
-              content: startTagBuffer
-            };
-          }
-
-          // 确认是 think 标签内容，开始返回 think 内容，并实时检测 </think>
-          return parseThinkContent(content, isStreamEnd);
-        })();
-
-      // Parse datset cite
-      if (retainDatasetCite) {
-        return {
-          reasoningContent: parsedThinkReasoningContent,
-          content: parsedThinkContent,
-          responseContent: parsedThinkContent,
-          finishReason: buffer_finishReason
-        };
-      }
-
-      // 缓存包含 [ 的字符串，直到超出 maxCiteBufferLength 再一次性返回
-      const parseCite = (text: string) => {
-        // 结束时，返回所有剩余内容
-        if (isStreamEnd) {
-          const content = citeBuffer + text;
-          citeBuffer = ''; // 清空缓冲区，避免重复输出
-          return {
-            content: removeDatasetCiteText(content, false)
-          };
-        }
-
-        // 新内容包含 [，初始化缓冲数据
-        if (text.includes('[') || text.includes('【')) {
-          const index = text.indexOf('[') !== -1 ? text.indexOf('[') : text.indexOf('【');
-          const beforeContent = citeBuffer + text.slice(0, index);
-          citeBuffer = text.slice(index);
-
-          // beforeContent 可能是：普通字符串，带 [ 的字符串
-          return {
-            content: removeDatasetCiteText(beforeContent, false)
-          };
-        }
-        // 处于 Cite 缓冲区，判断是否满足条件
-        else if (citeBuffer) {
-          citeBuffer += text;
-
-          // 检查缓冲区长度是否达到完整Quote长度或已经流结束
-          if (citeBuffer.length >= maxCiteBufferLength) {
-            const content = removeDatasetCiteText(citeBuffer, false);
-            citeBuffer = '';
-
-            return {
-              content
-            };
-          } else {
-            // 暂时不返回内容
-            return { content: '' };
-          }
-        }
-
-        return {
-          content: text
-        };
-      };
-      const { content: pasedCiteContent } = parseCite(parsedThinkContent);
+      const parsedCiteContent = citeFilter.feed({
+        text: parsedThinkContent,
+        retainDatasetCite,
+        isStreamEnd
+      });
 
       return {
         reasoningContent: parsedThinkReasoningContent,
         content: parsedThinkContent,
-        responseContent: pasedCiteContent,
+        responseContent: parsedCiteContent,
         finishReason: buffer_finishReason
       };
     })();
