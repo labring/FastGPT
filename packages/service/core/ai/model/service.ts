@@ -423,7 +423,7 @@ export const createModelsFromTemplates = async ({
     : [];
   if (models.length > 0) await refreshMutationCatalog(context);
   const boundChannelCount = await bindCreatedModels({
-    models: selected,
+    models: [...existing, ...models],
     existing: existingByModel,
     channelIds,
     owner,
@@ -512,6 +512,24 @@ export const deleteModels = async ({
   return names;
 };
 
+/** 取得渠道锁后按作用域核对本次绑定的 ID 和名称，跳过已改名、删除或同名重建的模型。 */
+export const listCurrentBindingIds = async ({
+  models,
+  ...owner
+}: ModelMutationOwner & { models: readonly { modelId: string; model: string }[] }) => {
+  const { filter } = getMutationScope(owner);
+  const live = await injectRepo(AIModelRepoToken).listSummariesByModelNamesInScope({
+    scope: filter,
+    models: models.map(({ model }) => model)
+  });
+  const idsByName = new Map(live.map(({ model, _id }) => [model, _id]));
+  return new Set(
+    models
+      .filter(({ model, modelId }) => idsByName.get(model) === modelId)
+      .map(({ modelId }) => modelId)
+  );
+};
+
 /** Mongo 已提交。只尝试本次选择的渠道，失败不回滚模型，也不登记重试。 */
 const bindCreatedModels = async ({
   models,
@@ -520,7 +538,7 @@ const bindCreatedModels = async ({
   owner,
   audit
 }: {
-  models: { model: string }[];
+  models: { _id: string; model: string }[];
   existing?: ReadonlyMap<string, AIModelSummaryDTO>;
   channelIds?: number[];
   owner: ModelMutationOwner;
@@ -529,12 +547,15 @@ const bindCreatedModels = async ({
   if (!channelIds?.length) return 0;
   const scope = getChannelScope(owner);
   const bound = new Set<number>();
-  for (const { model } of models) {
+  for (const { _id: modelId, model } of models) {
     const installed = existing?.get(model);
     await updateModelChannelBindings({
       ...scope,
       model,
-      source: 'creation',
+      canBind: async () => {
+        const current = await listCurrentBindingIds({ ...owner, models: [{ modelId, model }] });
+        return current.has(modelId);
+      },
       addChannelIds: channelIds,
       // 已安装模型单独记更新审计，新建模型只统计实际追加成功的渠道。
       ...(installed

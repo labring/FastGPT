@@ -34,13 +34,21 @@ import {
   syncModelNameInChannels,
   updateModelChannelBindings
 } from '@fastgpt/service/core/ai/model/channel/binding';
-import { createModel, updateModel } from '@fastgpt/service/core/ai/model/service';
+import { findOneAIModelDoc } from '@test/utils/aiModelFixture';
+import * as channelLock from '@fastgpt/service/core/ai/model/channel/lock';
+import * as templates from '@fastgpt/service/core/ai/model/template';
+import { importFromChannel } from '@fastgpt/service/core/ai/model/importFromChannel';
+import {
+  createModel,
+  createModelsFromTemplates,
+  updateModel
+} from '@fastgpt/service/core/ai/model/service';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
+const { withChannelWriteLock } = channelLock;
 const TMB_ID = '60000000000000000000000a';
 
 describe('channel binding write serialization', () => {
@@ -174,7 +182,7 @@ describe('channel binding write serialization', () => {
     });
   });
 
-  describe('manual edits after a partial rename', () => {
+  describe('model identity during channel edits', () => {
     const owner = {
       channelType: 'team' as const,
       teamId: '60000000000000000000000b',
@@ -188,6 +196,64 @@ describe('channel binding write serialization', () => {
       name: model,
       config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
     });
+
+    it.each([
+      ['template', false],
+      ['template', true],
+      ['import', false],
+      ['import', true]
+    ] as const)('skips a renamed %s target before locking (name reused=%s)', async (via, reuse) => {
+      const channel = setChannel(1);
+      const original = draft('a');
+      if (via === 'template') await createModel({ ...owner, modelData: original });
+      const templateSpy = vi
+        .spyOn(templates, 'refreshModelTemplates')
+        .mockResolvedValue([original]);
+      const audit = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      let originalId = '';
+      // 在模型提交后、取得渠道锁前改名，模拟请求排队时模型的归属变化。
+      const queued = vi
+        .spyOn(channelLock, 'withChannelWriteLock')
+        .mockImplementationOnce(async (args) => {
+          const row = await findOneAIModelDoc({ model: 'a', tmbId: TMB_ID });
+          if (!row) throw new Error('Expected a committed model before binding');
+          originalId = row._id;
+          await updateModel({ ...owner, modelId: originalId, modelData: draft('b') });
+          if (reuse) await createModel({ ...owner, modelData: original });
+          return withChannelWriteLock(args);
+        });
+      try {
+        if (via === 'template') {
+          await createModelsFromTemplates({
+            ...owner,
+            templates: [{ type: original.type, model: original.model }],
+            channelIds: [1],
+            audit: { userId: 'u1', teamId: owner.teamId, tmbId: TMB_ID }
+          });
+          expect(audit).not.toHaveBeenCalled();
+          expect(mocks.group.update).not.toHaveBeenCalled();
+        } else {
+          const { results } = await importFromChannel({
+            ...owner,
+            channelId: 1,
+            models: [original, draft('other')]
+          });
+          expect(results).toEqual([
+            { status: 'failed', model: 'a', modelId: originalId, error: ModelErrEnum.unExist },
+            { status: 'success', model: 'other', modelId: expect.any(String) }
+          ]);
+          expect(mocks.group.update).toHaveBeenCalledTimes(1);
+        }
+        expect(channel.models).toEqual(via === 'template' ? [] : ['other']);
+        expect((await findOneAIModelDoc({ model: 'b', tmbId: TMB_ID }))?._id).toBe(originalId);
+        expect(!!(await findOneAIModelDoc({ model: 'a', tmbId: TMB_ID }))).toBe(reuse);
+      } finally {
+        queued.mockRestore();
+        audit.mockRestore();
+        templateSpy.mockRestore();
+      }
+    });
+
     const startRename = async () => {
       const { modelId } = await createModel({ ...owner, modelData: draft('a') });
       setChannel(1, { models: ['a'] });
