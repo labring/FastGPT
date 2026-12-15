@@ -187,10 +187,11 @@ export const matchPromptToolStreamPrefix = (
     return { type: 'tool' };
   }
 
-  // 等待足够的非空白字符；协议头窗口内以 0/1 结尾时（如 "- 1"）继续等待后续冒号。
+  // 协议头可出现在前 PROMPT_TOOL_PREFIX_WINDOW 个字符内的任意起点（如 "Pre 1:" / "Pre 0:"）：
+  // 长度不足窗口，或恰好等于窗口且末尾为 0/1（等待紧随其后的冒号）时继续缓冲，避免提前判为 plain。
   if (
-    trimmed.length < 3 ||
-    (trimmed.length <= PROMPT_TOOL_PREFIX_WINDOW && /[01]$/.test(trimmed))
+    trimmed.length < PROMPT_TOOL_PREFIX_WINDOW ||
+    (trimmed.length === PROMPT_TOOL_PREFIX_WINDOW && /[01]$/.test(trimmed))
   ) {
     return { type: 'pending' };
   }

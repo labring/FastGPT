@@ -7,7 +7,7 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
-import { parseLLMStreamResponse } from '../../../utils';
+import { createDatasetCiteStreamFilter, parseLLMStreamResponse } from '../../../utils';
 import { matchPromptToolStreamPrefix, parsePromptToolCall } from '../../promptCall';
 import type { CompleteParams, CompleteResponse, CreateLLMResponseProps } from '../types';
 import { normalizeNativeToolCalls, normalizeToolName } from './normalize';
@@ -90,10 +90,21 @@ export const createStreamResponse = async ({
   /** 用户中断时未完成的 tool call 不能作为有效调用返回或调度。 */
   let aborted = false;
 
-  /** 统一读取、取消和异常捕获；各模式按原有顺序消费解析后的正文、思考和工具增量。 */
+  /**
+   * 统一读取、取消和异常捕获；各模式按原有顺序消费解析后的正文、思考和工具增量。
+   * 流结束后统一结算 parser 暂存的内容（think 头/尾标签前缀、引用缓冲）：
+   *   finish_reason       - 该分片已结算，这里没有剩余内容
+   *   无 finish_reason 的 EOF / 用户取消 - 剩余内容照常经过回调，并计入最终结果
+   *   异常（上游或回调） - 剩余内容只计入最终结果，不再调用回调
+   */
   const consumeStream = async (
-    onPart: (data: ReturnType<typeof parsePart>, part: LLMStreamChunk) => void | Promise<void>
+    onPart: (
+      data: ReturnType<typeof parsePart>,
+      meta: { part: LLMStreamChunk; isStreamClosed: boolean }
+    ) => void | Promise<void>,
+    options: { parseRetainDatasetCite?: boolean } = {}
   ) => {
+    const parseRetainDatasetCite = options.parseRetainDatasetCite ?? retainDatasetCite;
     let controllerAborted = false;
     const abortResponseController = () => {
       if (controllerAborted) return;
@@ -120,8 +131,12 @@ export const createStreamResponse = async ({
         }
 
         await onPart(
-          parsePart({ part, parseThinkTag: model.config.reasoning, retainDatasetCite }),
-          part
+          parsePart({
+            part,
+            parseThinkTag: model.config.reasoning,
+            retainDatasetCite: parseRetainDatasetCite
+          }),
+          { part, isStreamClosed: false }
         );
 
         if (isUserAborted()) {
@@ -132,10 +147,10 @@ export const createStreamResponse = async ({
     } catch (error: unknown) {
       if (isUserAborted()) {
         markAborted();
-        return;
+      } else {
+        // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
+        updateError(unwrapStreamError(error));
       }
-      // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
-      updateError(unwrapStreamError(error));
     } finally {
       signal?.removeEventListener('abort', abortResponseController);
       // 流结束边界复查最终停止状态：若停止信号在最后一个 chunk 回调内转真且上游紧接着 EOF，
@@ -143,6 +158,26 @@ export const createStreamResponse = async ({
       if (isUserAborted() && !aborted) {
         markAborted();
       }
+    }
+
+    // 与循环内一致：取消时忽略结算回调的异常，已有错误时保留第一个错误。
+    const hasError = () => !!getResponseData().error;
+    try {
+      const rest = parsePart({
+        part: {},
+        parseThinkTag: model.config.reasoning,
+        retainDatasetCite: parseRetainDatasetCite,
+        isStreamClosed: true
+      });
+      if (!hasError()) {
+        await onPart(rest, { part: {}, isStreamClosed: true });
+      }
+    } catch (error: unknown) {
+      if (!aborted && !hasError()) updateError(unwrapStreamError(error));
+    }
+    // 结算回调内同样可能触发停止，与流内一致判定 close。
+    if (isUserAborted() && !aborted) {
+      markAborted();
     }
   };
 
@@ -160,7 +195,7 @@ export const createStreamResponse = async ({
       const toolNames = new Set(tools.map((tool) => tool.function.name));
       let toolCallError: Error | undefined;
 
-      await consumeStream(async ({ reasoningContent, responseContent }, part) => {
+      await consumeStream(async ({ reasoningContent, responseContent }, { part }) => {
         if (reasoningContent) {
           await onReasoning?.({ text: reasoningContent });
         }
@@ -254,28 +289,47 @@ export const createStreamResponse = async ({
     } else {
       let startResponseWrite = false;
       let answer = '';
+      // prompt 工具模式先基于原文识别 0:/1: 协议头，进入答复阶段后再统一经过引用过滤与缓冲，
+      // 确保首段 matched.text 与后续分片共用同一条可见文本管道，避免重复发送或漏过滤首段引用。
+      const citeFilter = createDatasetCiteStreamFilter();
 
-      await consumeStream(async ({ reasoningContent, content, responseContent }) => {
-        answer += content;
+      await consumeStream(
+        async ({ reasoningContent, content, finishReason }, { isStreamClosed }) => {
+          answer += content;
 
-        if (reasoningContent) {
-          await onReasoning?.({ text: reasoningContent });
-        }
+          if (reasoningContent) {
+            await onReasoning?.({ text: reasoningContent });
+          }
 
-        if (content) {
+          const isCiteEnd = isStreamClosed || !!finishReason;
           if (startResponseWrite) {
-            if (responseContent) {
-              await onStreaming?.({ text: responseContent });
+            if (content || isCiteEnd) {
+              const visibleDelta = citeFilter.feed({
+                text: content,
+                retainDatasetCite,
+                isStreamEnd: isCiteEnd
+              });
+              if (visibleDelta) {
+                await onStreaming?.({ text: visibleDelta });
+              }
             }
-          } else {
+          } else if (content) {
             const matched = matchPromptToolStreamPrefix(answer);
             if (matched.type === 'answer' || matched.type === 'plain') {
               startResponseWrite = true;
-              await onStreaming?.({ text: matched.text });
+              const visibleDelta = citeFilter.feed({
+                text: matched.text,
+                retainDatasetCite,
+                isStreamEnd: isCiteEnd
+              });
+              if (visibleDelta) {
+                await onStreaming?.({ text: visibleDelta });
+              }
             }
           }
-        }
-      });
+        },
+        { parseRetainDatasetCite: true }
+      );
 
       const { reasoningContent, content, finish_reason, usage, error } = getResponseData();
       // prompt tool 模式结束后用完整文本解析最终回答和工具调用；用户中断时不对外派发工具回调。
