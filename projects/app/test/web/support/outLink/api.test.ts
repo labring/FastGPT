@@ -90,6 +90,8 @@ vi.mock('@chakra-ui/react', () => {
     Box: mk('div'),
     Button: mk('button'),
     Flex: mk('div'),
+    HStack: mk('div'),
+    Image: mk('img'),
     IconButton: mk('button'),
     Link: mk('a'),
     Table: mk('table'),
@@ -254,12 +256,13 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
     expect(result[2].type).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('renders neutral unknown badge and hides status-dependent login/logout actions for unknown WeChat status', async () => {
+  it('shows the creator first and hides login/logout actions for unknown WeChat status', async () => {
     mocks.wechatList = [
       {
         _id: '68ad85a7463006c963799a01',
         shareId: 's1',
         name: 'Online Bot',
+        sourceMember: { name: 'Alice', status: 'active' },
         usagePoints: 10,
         type: PublishChannelEnum.wechat,
         app: { status: 'online', isBound: true }
@@ -287,6 +290,8 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
 
     const rows = Array.from(container.querySelectorAll('tbody tr'));
     expect(rows).toHaveLength(2);
+    expect(container.querySelector('thead th')?.textContent).toBe('app:list_filter.creator');
+    expect(rows.map((row) => row.querySelector('td')?.textContent)).toEqual(['Alice', '-']);
 
     expect(rows[0].querySelector('[data-tag-color="green"]')?.textContent).toBe(
       'publish:wechat.status.online'
