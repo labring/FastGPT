@@ -11,6 +11,8 @@ upgradeTags:
 
 This update requires no new environment variables or app upgrade scripts.
 
+If you use commercial model deprecation SMS notifications, submit an updated Alibaba Cloud SMS template using the `${count}` and `${time}` variables after upgrading, and update the `modelDeprecation` SMS template code in Admin System Settings (the SMS channel no longer passes `${models}` or `${plannedDeprecationAt}`).
+
 ## ⚙️ Improvements
 
 1. Improved classification, logging, and retry handling for non-retryable upstream model business errors (content moderation blocks, invalid image dimensions or aspect ratios, permanent image download URL failures, and input-too-long rejections): these errors are normalized to `ModelErrEnum` business errors, downgraded to warn-level logs, and excluded from unnecessary retries, while timeouts and 5xx errors remain retryable and auth, quota, and unavailable-model failures continue to log at error level. For authenticated internal Pro RPC model requests, retryability metadata is propagated via an internal response header.
@@ -20,6 +22,7 @@ This update requires no new environment variables or app upgrade scripts.
 5. Improved preview security for active files (HTML, SVG, XML, etc.) on same-origin deployments: active files served via App file download, avatar, and `/api/proApi/*` file proxy routes support sandboxed inline preview only when `site.publicUrl` is valid, an independent file domain (`storage.fileDomain` / `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`) is isolated from site domains, and the request passes independent-domain verification; otherwise they force `Content-Disposition: attachment` while retaining `CSP sandbox` and other security headers. Regular files keep each endpoint's existing preview or download behavior.
 6. Improved filename context for audio and video attachments sent to multimodal models: outbound audio and video parts are now preceded by `[Attached audio: ...]` and `[Attached video: ...]` text anchors, and orphan anchors are stripped automatically when the target model does not support the media modality or when reusing chat history.
 7. Improved Chinese whitespace handling during Dataset document parsing, chunking, and manual data entry: single regular spaces, full-width spaces, and tabs between Chinese characters are now preserved, while consecutive inline whitespace continues to collapse into a single space.
+8. Improved admin model deprecation SMS notification parameters and template copy: the SMS channel now passes the deprecated model count (`${count}`) and date (`${time}`) instead of concatenating every model name, avoiding multi-segment SMS billing when deprecating multiple models at once; in-app notices and emails continue to list all affected models, and the Admin System Settings SMS template example has been updated accordingly.
 
 ## 🐛 Bug fixes
 
