@@ -255,6 +255,8 @@ export async function deleteChatBatchBySource(
           tx
         });
         if (batchFileItems.length > 0) {
+          // 明确边界：单/批量会话附件直接按前缀批量登记 0s Outbox，不处理可复用 chatId 重建后的重放隔离，
+          // 避免引入事务外 S3 列举快照与高昂删除延迟；若旧任务重放可能清理同前缀下新建附件。
           await getS3ChatSource().scheduleChatFilesDeletionByPrefixes({
             items: batchFileItems,
             tx

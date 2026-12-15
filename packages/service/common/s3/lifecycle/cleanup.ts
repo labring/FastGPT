@@ -13,7 +13,8 @@ const logger = getLogger(LogCategories.INFRA.S3);
 export async function clearExpiredMinioFiles() {
   try {
     let totalFound = 0;
-    let success = 0;
+    let queued = 0;
+    let cleaned = 0;
     let fail = 0;
     let cursor: S3TtlExpiredCursor | undefined;
     let cutoff: Date | undefined;
@@ -41,9 +42,8 @@ export async function clearExpiredMinioFiles() {
       for (const file of expiredFiles) {
         try {
           const outcome = await dispatchS3TtlRecord(file, getSiteAvatarKeys);
-          if (outcome === 'cleaned') {
-            success++;
-          }
+          if (outcome === 'queued') queued++;
+          if (outcome === 'cleaned') cleaned++;
         } catch (error) {
           fail++;
           logger.error('Failed to delete expired S3 object', {
@@ -68,7 +68,7 @@ export async function clearExpiredMinioFiles() {
       return;
     }
 
-    logger.info('S3 TTL cleanup completed', { success, fail });
+    logger.info('S3 TTL scan completed', { totalFound, queued, cleaned, fail });
   } catch (error) {
     logger.error('S3 TTL cleanup failed', {
       error

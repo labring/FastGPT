@@ -120,9 +120,10 @@ describe('S3TempFileSource', () => {
     expect(claimForDeletion).toHaveBeenCalledWith({ id: 'ttl-temp-1' });
     expect(addJobSpy).toHaveBeenCalledWith({
       bucketName: 'fastgpt-private',
-      key: 'temp/team-1/file.csv'
+      key: 'temp/team-1/file.csv',
+      ttlId: 'ttl-temp-1'
     });
-    expect(deleteById).toHaveBeenCalledWith({ id: 'ttl-temp-1' });
+    expect(deleteById).not.toHaveBeenCalled();
   });
 
   it('队列入队失败时保留 0s Outbox 记录供 Cron 兜底，不向上抛错', async () => {

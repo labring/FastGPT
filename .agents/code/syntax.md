@@ -402,11 +402,11 @@ S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_
 | **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
 | **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`、沙盒旧归档） | 回滚后新对象自动过期、旧对象完好无损 |
 | **延迟删除（`delayMs > 0`）** | 无 | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 60_000, tx })` / `deleteAvatar` / `scheduleAvatarDeletion` 写入延迟 TTL（所有头像统一 60s） | 事务回滚则 TTL 写回滚，不误删线上文件；提交后到期由 Cron 清理 |
-| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片并带 `dedupeId`） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
+| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片，统一携带 `ttlId`，Worker 处理成功后清登记） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
 - **`uploadFileByBody` 的 `expiredTime: null` 适用条件**：`expiredTime` 默认写入 1h 临时 TTL；仅当对象天然归属父资源前缀统一清理、且不依赖独立业务事务转正时（例如 `invoke.ts` 产出的会话附件归属会话前缀随 Chat/App 删除统一清理），才允许显式传 `expiredTime: null` 跳过写 TTL。
-- **前缀删除禁止用于可复用 ID**：仅当业务前缀对应不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/app/<appId>/`、`skill/<skillId>/`）时才可使用 `prefix`；若资源删除后会以同一 ID 重建（如沙盒 `sandboxId`、微信/外部固定 `chatId`），新设计必须绑定到不可复用的唯一代次 `objectKey`，防止延迟执行的旧删除任务误删重建后的新对象。
+- **前缀删除与可复用 ID 边界**：优先仅对不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/app/<appId>/`、`skill/<skillId>/`）使用 `prefix`；对于可复用 ID（如沙盒 `sandboxId`），新设计应绑定唯一代次 `objectKey` 防止延迟任务误伤重建对象。**明确豁免边界**：单/批量 Chat 会话附件统一按前缀批量登记删除，不处理固定/可复用 `chatId` 删后重建时的重放误删场景，不为此引入事务前列举快照或时间截断复杂度。
 - **默认值与历史 Mongo 头像区分**：`S3BaseBucket.copy({ from, to, options })` 与 `S3AvatarSource.copyAvatar({ key, teamId, filename, temporary })` 均默认 `temporary = true`（写入 24h 临时 TTL）；除已明确无事务回滚路径的场景外，禁止显式传 `temporary: false`。业务入口复制可能包含历史 Mongo 图片的头像时，统一在事务外调 `prepareS3AvatarCopy({ teamId, imageUrl })` 仅复制 S3 托管头像，在事务内调 `copyLegacyMongoAvatar({ teamId, imageUrl, session })` 复制历史 Mongo 二进制图片，确保两类后端回滚语义一致。
 - **区分省略与显式清空**：`refreshAvatar(undefined | '', old, session)` 视为本次不更新并直接返回；删除或清空旧头像必须显式调用 `deleteAvatar(old, session)` 或 `refreshAvatar(null, old, session)`。
 

@@ -37,6 +37,9 @@ const { mongoSessionRun: realMongoSessionRun } = await vi.importActual<
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
 >('@fastgpt/service/common/s3/buckets/base');
+const { S3ChatSource } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/sources/chat')
+>('@fastgpt/service/common/s3/sources/chat');
 const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
@@ -113,18 +116,17 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(dispatchedJobs).toHaveLength(2);
     expect(dispatchedJobs[0].keys).toHaveLength(S3_TTL_BATCH_KEYS_CHUNK_SIZE);
     expect(dispatchedJobs[1].keys).toHaveLength(20);
-    expect(dispatchedJobs[0].dedupeId).toBeTruthy();
-    expect(dispatchedJobs[1].dedupeId).toBeTruthy();
-    expect(dispatchedJobs[0].dedupeId).not.toBe(dispatchedJobs[1].dedupeId);
+    expect(dispatchedJobs[0].ttlId).toBeTruthy();
+    expect(dispatchedJobs[1].ttlId).toBeTruthy();
+    expect(dispatchedJobs[0].ttlId).not.toBe(dispatchedJobs[1].ttlId);
 
-    // 未关联的历史过期记录仍保留在 s3_ttls 中，证明 afterCommit 未执行全表扫描。
-    const remainingDocs = await s3TtlCollection().find({}).toArray();
-    expect(remainingDocs).toHaveLength(1);
-    expect(String(remainingDocs[0]._id)).toBe(unrelatedDoc._id);
-
+    expect(await s3TtlCollection().countDocuments({})).toBe(3);
     for (const job of dispatchedJobs) {
       await executeS3DeleteJob(job);
     }
+    const remainingDocs = await s3TtlCollection().find({}).toArray();
+    expect(remainingDocs).toHaveLength(1);
+    expect(String(remainingDocs[0]._id)).toBe(unrelatedDoc._id);
 
     for (const key of keys) {
       expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
@@ -221,12 +223,13 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await clearExpiredMinioFiles();
 
     expect(recoveredJobs).toHaveLength(2);
-    expect(await s3TtlCollection().countDocuments({})).toBe(0);
+    expect(await s3TtlCollection().countDocuments({})).toBe(2);
 
     for (const job of recoveredJobs) {
       await executeS3DeleteJob(job);
     }
 
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
     expect(await storage.checkObjectExists({ key: prefixObj1 })).toMatchObject({ exists: false });
     expect(await storage.checkObjectExists({ key: prefixObj2 })).toMatchObject({ exists: false });
     expect(await storage.checkObjectExists({ key: batchObj })).toMatchObject({ exists: false });
@@ -286,7 +289,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     await clearExpiredMinioFiles();
-    expect(dispatchedJobs).toEqual([{ bucketName: privateBucketName, key: rolledBackKey }]);
+    expect(dispatchedJobs).toEqual([
+      { bucketName: privateBucketName, key: rolledBackKey, ttlId: expect.any(String) }
+    ]);
 
     for (const job of dispatchedJobs) {
       await executeS3DeleteJob(job);
@@ -300,7 +305,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(await s3TtlCollection().countDocuments({})).toBe(0);
   });
 
-  it('produces identical dedupeId across concurrent afterCommit flush and Cron fallback for batch keys', async () => {
+  it('produces identical ttlId across concurrent afterCommit flush and Cron fallback for batch keys', async () => {
     const batchKeys = ['dataset/ds-race/a.txt', 'dataset/ds-race/b.txt'];
     for (const key of batchKeys) {
       await storage.uploadObject({ key, body: Buffer.from('race') });
@@ -314,19 +319,17 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
 
     const dispatched: S3MQJobData[] = [];
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
-      // 模拟并发投递时双方都尚未删掉 s3_ttls 记录
-      await new Promise((resolve) => setTimeout(resolve, 10));
       dispatched.push(data);
     });
 
     await Promise.all([flushS3TtlRecords(created), clearExpiredMinioFiles()]);
 
-    expect(dispatched.length).toBeGreaterThanOrEqual(1);
+    expect(dispatched).toHaveLength(2);
     for (const job of dispatched) {
       expect(job).toEqual({
         bucketName: privateBucketName,
         keys: batchKeys,
-        dedupeId: created[0]._id
+        ttlId: created[0]._id
       });
       await executeS3DeleteJob(job);
     }
@@ -359,7 +362,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       },
       { dialect: 'mongo' }
     );
-    expect(queuedOldJobs).toEqual([{ bucketName: privateBucketName, key: oldArchiveKey }]);
+    expect(queuedOldJobs).toEqual([
+      { bucketName: privateBucketName, key: oldArchiveKey, ttlId: expect.any(String) }
+    ]);
 
     // 2. 同一来源和用户以相同 sandboxId 重建沙盒并完成新代次归档。
     await storage.uploadObject({ key: newArchiveKey, body: Buffer.from('new-archive-data') });
@@ -423,7 +428,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     await clearExpiredMinioFiles();
-    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: orphanKey }]);
+    expect(dispatched).toEqual([
+      { bucketName: privateBucketName, key: orphanKey, ttlId: expect.any(String) }
+    ]);
     for (const job of dispatched) {
       await executeS3DeleteJob(job);
     }
@@ -515,8 +522,34 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await scheduleS3Deletion({ bucketName: 'private', key: tempKey, delayMs: 0 });
 
     // 复用既有 TTL 原地到期并冲刷，绝不残留第二条 1h TTL 导致重复派发。
-    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: tempKey }]);
+    expect(dispatched).toEqual([
+      { bucketName: privateBucketName, key: tempKey, ttlId: expect.any(String) }
+    ]);
+    expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(1);
+    await executeS3DeleteJob(dispatched[0]);
     expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(0);
+  });
+
+  it('retries a failed Mongo acknowledgement after S3 deletion and only clears its own record', async () => {
+    const key = 'dataset/ack/file.txt';
+    await storage.uploadObject({ key, body: Buffer.from('old') });
+    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
+    await scheduleS3Deletion({ bucketName: 'private', key, delayMs: 0 });
+    const [job] = enqueue.mock.calls[0];
+    const deleteOne = vi
+      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
+      .mockRejectedValueOnce(new Error('ack unavailable'));
+
+    await expect(executeS3DeleteJob(job)).rejects.toThrow('ack unavailable');
+    expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(1);
+    deleteOne.mockRestore();
+
+    // 旧任务缺少登记 ID，不能按 key 清除同名登记。
+    await executeS3DeleteJob({ bucketName: privateBucketName, key });
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(1);
+    await executeS3DeleteJob(job);
+    expect(await s3TtlCollection().countDocuments({ minioKey: key })).toBe(0);
   });
 
   it('preserves longer existing upload TTL via $max, flushes batch prefixes cleanly, and skips referenced site avatar on 0s public flush', async () => {
@@ -553,9 +586,10 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       { dialect: 'mongo' }
     );
     expect(dispatched).toEqual([
-      { bucketName: privateBucketName, prefix: 'dataset/ds-p1/' },
-      { bucketName: privateBucketName, prefix: 'dataset/ds-p2/' }
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p1/', ttlId: expect.any(String) },
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p2/', ttlId: expect.any(String) }
     ]);
+    for (const job of dispatched) await executeS3DeleteJob(job);
     expect(await s3TtlCollection().countDocuments({ prefixKey: { $exists: true } })).toBe(0);
 
     // 3. public 桶被站点配置引用的头像经 0s 即时冲刷时必须跳过投递并清除 TTL。
@@ -593,8 +627,7 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
   it('enforces atomic mutual exclusion between archive TTL promotion and Cron cleanup under deterministic interleavings', async () => {
     const repo = injectRepo(S3TtlRepoToken);
 
-    // 交错 1：Cron 先原子认领回收权并投递删除任务，但在 deleteById 前触发归档转正事务。
-    // 预期：removeS3TTL 返回 deletedCount === 0，转正事务中止（源 PVC 保留），随后删除 Worker 清理该过期归档。
+    // 入队返回后至物理删除前，单文件仍持有回收标记，不能被业务转正。
     const claimedFirstKey = buildSandboxArchiveObjectKey('sb-race-claim', 'gen-claim-1');
     await bucket.uploadFileByBody({
       key: claimedFirstKey,
@@ -604,35 +637,23 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
 
     const dispatchedClaimed: S3MQJobData[] = [];
-    let promoteOutcomeWhenClaimed: 'not-run' | 'committed' | 'aborted' = 'not-run';
     const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
       dispatchedClaimed.push(data);
-      // 在已入队、尚未 deleteById 的窗口内插入真实事务转正尝试。
-      try {
-        await runInTransaction(
-          async (tx) => {
-            const promoted = await removeS3TTL({
-              key: claimedFirstKey,
-              bucketName: 'private',
-              tx
-            });
-            if ((promoted?.deletedCount ?? 0) < 1) {
-              throw new Error('promotion rejected because TTL already claimed');
-            }
-          },
-          { dialect: 'mongo' }
-        );
-        promoteOutcomeWhenClaimed = 'committed';
-      } catch {
-        promoteOutcomeWhenClaimed = 'aborted';
-      }
     });
-
     await clearExpiredMinioFiles();
     addJobSpy.mockRestore();
 
-    expect(promoteOutcomeWhenClaimed).toBe('aborted');
-    expect(dispatchedClaimed).toEqual([{ bucketName: privateBucketName, key: claimedFirstKey }]);
+    await expect(
+      runInTransaction(
+        async (tx) => removeS3TTL({ key: claimedFirstKey, bucketName: 'private', tx }),
+        {
+          dialect: 'mongo'
+        }
+      )
+    ).rejects.toThrow(S3TtlClaimedForDeletionError);
+    expect(dispatchedClaimed).toEqual([
+      { bucketName: privateBucketName, key: claimedFirstKey, ttlId: expect.any(String) }
+    ]);
     for (const job of dispatchedClaimed) {
       await executeS3DeleteJob(job);
     }
@@ -672,7 +693,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     await clearExpiredMinioFiles();
     retrySpy.mockRestore();
 
-    expect(retryDispatched).toEqual([{ bucketName: privateBucketName, key: retryKey }]);
+    expect(retryDispatched).toEqual([
+      { bucketName: privateBucketName, key: retryKey, ttlId: expect.any(String) }
+    ]);
     for (const job of retryDispatched) {
       await executeS3DeleteJob(job);
     }
@@ -787,7 +810,9 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
         });
       await clearExpiredMinioFiles();
       recoverSpy.mockRestore();
-      expect(recoveredJobs).toEqual([{ bucketName: privateBucketName, key: claimedKey }]);
+      expect(recoveredJobs).toEqual([
+        { bucketName: privateBucketName, key: claimedKey, ttlId: expect.any(String) }
+      ]);
       for (const job of recoveredJobs) {
         await executeS3DeleteJob(job);
       }
@@ -941,5 +966,173 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       await clearChatItemCollection({ appId });
       await clearChatCollection({ appId });
     }
+  });
+
+  it('skips SDK-unsupported chat delete prefixes so Worker ack never loops on invalid prefixes', async () => {
+    const sourceId = new Types.ObjectId().toString();
+    const uId = new Types.ObjectId().toString();
+    const longChatId = '会'.repeat(90);
+    const controlChatId = 'line\nbreak';
+    const rawLongKey = `chat/${sourceId}/${uId}/${longChatId}/old.png`;
+    const encodedControlKey = `chat/app/${sourceId}/${uId}/line%0Abreak/a.png`;
+    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
+    global.s3BucketMap = {
+      [privateBucketName]: bucket,
+      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
+    };
+    await storage.uploadObject({ key: rawLongKey, body: Buffer.from('raw-long') });
+    await storage.uploadObject({ key: encodedControlKey, body: Buffer.from('ctrl') });
+
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    const chatSource = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    await runInTransaction(
+      async (tx) => {
+        await chatSource.scheduleChatFilesDeletionByPrefixes({
+          items: [
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: longChatId },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: controlChatId }
+          ],
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    const privatePrefixes = dispatched
+      .filter((job) => job.bucketName === privateBucketName)
+      .map((job) => job.prefix);
+    expect(privatePrefixes).toEqual([
+      `chat/app/${sourceId}/${uId}/${longChatId}/`,
+      `chat/${sourceId}/${uId}/${longChatId}/`,
+      `chat/app/${sourceId}/${uId}/line%0Abreak/`,
+      `chat/${sourceId}/${uId}/line%0Abreak/`
+    ]);
+
+    for (const job of dispatched) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: rawLongKey })).toMatchObject({ exists: false });
+    expect(await storage.checkObjectExists({ key: encodedControlKey })).toMatchObject({
+      exists: false
+    });
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
+  });
+
+  it('excludes ambiguous raw prefixes containing "/" or "%" so deletion and replay never wipe sibling chats', async () => {
+    const sourceId = new Types.ObjectId().toString();
+    const uId = new Types.ObjectId().toString();
+    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
+    global.s3BucketMap = {
+      [privateBucketName]: bucket,
+      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
+    };
+
+    // Deleted target objects (canonical + legacy app path + unambiguous raw legacy path)
+    const deletedPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room%2F/old.png`,
+      `chat/${sourceId}/${uId}/room%2F/old-legacy.png`,
+      `chat/app/${sourceId}/${uId}/project%2520a/old.png`,
+      `chat/${sourceId}/${uId}/project%2520a/old-legacy.png`,
+      `chat/app/${sourceId}/${uId}/legacy chat/old-raw.png`
+    ];
+    const deletedPublicKeys = [
+      `chat/app/${sourceId}/${uId}/room%2F/old-public.png`,
+      `chat/app/${sourceId}/${uId}/project%2520a/old-public.png`
+    ];
+    // Still-active sibling chats ("room" and "project a") that must never be touched
+    const siblingPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-before.png`,
+      `chat/${sourceId}/${uId}/room/live-legacy.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-before.png`,
+      `chat/${sourceId}/${uId}/project%20a/live-legacy.png`
+    ];
+    const siblingPublicKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-public.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-public.png`
+    ];
+
+    for (const key of [...deletedPrivateKeys, ...siblingPrivateKeys]) {
+      await storage.uploadObject({ key, body: Buffer.from(key) });
+    }
+    for (const key of [...deletedPublicKeys, ...siblingPublicKeys]) {
+      await publicStorage.uploadObject({ key, body: Buffer.from(key) });
+    }
+
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    const chatSource = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    await runInTransaction(
+      async (tx) => {
+        await chatSource.scheduleChatFilesDeletionByPrefixes({
+          items: [
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'room/' },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'project%20a' },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'legacy chat' }
+          ],
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    const dispatchedPrefixes = dispatched.map((job) => job.prefix);
+    expect(dispatchedPrefixes).not.toContain(`chat/app/${sourceId}/${uId}/room/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/${sourceId}/${uId}/room/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/app/${sourceId}/${uId}/project%20a/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/${sourceId}/${uId}/project%20a/`);
+    expect(dispatchedPrefixes).toContain(`chat/app/${sourceId}/${uId}/legacy chat/`);
+
+    // Simulate Mongo ack failure after first physical deletion
+    const failAckSpy = vi
+      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
+      .mockRejectedValue(new Error('mongo ack failed'));
+    for (const job of dispatched) {
+      await expect(executeS3DeleteJob(job)).rejects.toThrow('mongo ack failed');
+    }
+    failAckSpy.mockRestore();
+
+    // Sibling chats upload and promote new attachments while old TTL records are still pending replay
+    const siblingAfterPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-after.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-after.png`
+    ];
+    for (const key of siblingAfterPrivateKeys) {
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: privateBucketName,
+        minioKey: key,
+        expiredTime: new Date(Date.now() + 60_000)
+      });
+      await storage.uploadObject({ key, body: Buffer.from('after') });
+      await removeS3TTL({ key, bucketName: 'private' });
+    }
+
+    // Cron re-dispatches all unacknowledged records and Worker completes ack
+    dispatched.length = 0;
+    await clearExpiredMinioFiles();
+    expect(dispatched.length).toBeGreaterThan(0);
+    for (const job of dispatched) {
+      await executeS3DeleteJob(job);
+    }
+
+    for (const key of deletedPrivateKeys) {
+      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    }
+    for (const key of deletedPublicKeys) {
+      expect(await publicStorage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    }
+    for (const key of [...siblingPrivateKeys, ...siblingAfterPrivateKeys]) {
+      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
+    }
+    for (const key of siblingPublicKeys) {
+      expect(await publicStorage.checkObjectExists({ key })).toMatchObject({ exists: true });
+    }
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
   });
 });

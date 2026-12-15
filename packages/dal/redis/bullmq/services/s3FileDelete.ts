@@ -9,13 +9,9 @@ export type S3MQJobData = {
   keys?: string[];
   prefix?: string;
   bucketName: string;
-  /** 可选幂等去重键（如 s3_ttls._id），让批量 keys 任务在 afterCommit 与 Cron 并发命中时去重。 */
-  dedupeId?: string;
+  /** 新投递必须携带登记 ID。旧队列任务没有此字段，由 Worker 兼容消费。 */
+  ttlId?: string;
 };
-
-const s3DeleteJobOptions = defaultJobOptions;
-
-const encodeJobIdPart = (value: string) => encodeURIComponent(value);
 
 /** S3 文件删除队列的业务合同和生命周期入口。 */
 export class S3FileDeleteMQService {
@@ -36,34 +32,17 @@ export class S3FileDeleteMQService {
     });
   }
 
-  /** 根据对象 key/prefix 生成幂等任务并投递到 S3 删除队列。 */
-  async addJob(data: S3MQJobData): Promise<void> {
-    const jobId = (() => {
-      if (data.key) {
-        return `s3-key-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.key)}`;
-      }
-      if (data.keys) {
-        return data.dedupeId
-          ? `s3-ttl-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.dedupeId)}`
-          : undefined;
-      }
-      if (data.prefix) {
-        return `s3-prefix-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.prefix)}`;
-      }
+  /** 同一登记在提交后和定时扫描中共用任务，不合并目标相同但需独立结清的登记。 */
+  async addJob(data: S3MQJobData & { ttlId: string }): Promise<void> {
+    if (!data.ttlId || !(data.key || data.keys?.length || data.prefix)) {
       throw new Error('Invalid s3 delete job data');
-    })();
-
-    const queue = this.getQueue();
-    if (!jobId) {
-      await queue.add('delete-s3-files', data, s3DeleteJobOptions);
-      return;
     }
-
+    const jobId = `s3-ttl-${encodeURIComponent(data.bucketName)}|${encodeURIComponent(data.ttlId)}`;
     await addOrRequeueFailedJob({
-      queue,
+      queue: this.getQueue(),
       name: 'delete-s3-files',
       data,
-      opts: { jobId, ...s3DeleteJobOptions }
+      opts: { jobId, ...defaultJobOptions }
     });
   }
 }
