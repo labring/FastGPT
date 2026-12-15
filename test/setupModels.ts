@@ -1,5 +1,6 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { setModelTestSnapshot, syncModelTestHandleToRedis } from './modelCache';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { publishModelTestHandle, syncModelTestHandleToRedis } from './modelCache';
 
 export default async function setupModels() {
   // 测试静态目录对应空数据库的初始修订号；目录集成测试显式写入并刷新真实快照。
@@ -46,7 +47,7 @@ export default async function setupModels() {
     }
   };
 
-  setModelTestSnapshot({
+  const handle = createModelHandle({
     models: [llmModel, embeddingModel],
     revision: 0,
     defaultModels: {
@@ -56,7 +57,6 @@ export default async function setupModels() {
     configuredDefaultModelIds: {},
     version: 'test-catalog'
   });
-  try {
-    await syncModelTestHandleToRedis();
-  } catch {}
+  await syncModelTestHandleToRedis(handle);
+  publishModelTestHandle(handle, { syncRedis: false });
 }

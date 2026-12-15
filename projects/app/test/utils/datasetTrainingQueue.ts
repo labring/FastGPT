@@ -11,14 +11,30 @@ import { syncModelTestHandleToRedis } from '@test/modelCache';
 export const openTrainingQueue = async (redisUrl: string | undefined) => {
   if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
 
+  const restoreDefaultRedisRuntime = async () => {
+    await closeRedisRuntime();
+    restoreMockRedisRuntime();
+    await syncModelTestHandleToRedis();
+  };
+
   await closeRedisRuntime();
-  const redisRuntime = configureRedisRuntime({ redisUrl });
-  await syncModelTestHandleToRedis();
-  const prefix = `test-document-training-${randomUUID()}`;
-  const runtime = new RedisBullMQRuntime({
-    redisRuntime,
-    hookName: prefix
-  });
+  let prefix: string;
+  let runtime: RedisBullMQRuntime;
+  try {
+    const redisRuntime = configureRedisRuntime({ redisUrl });
+    await syncModelTestHandleToRedis();
+    prefix = `test-document-training-${randomUUID()}`;
+    runtime = new RedisBullMQRuntime({
+      redisRuntime,
+      hookName: prefix
+    });
+  } catch (error) {
+    // 切换或同步真实 Redis 失败时回滚到默认内存替身，避免污染同 worker 后续用例并保留原始错误。
+    try {
+      await restoreDefaultRedisRuntime();
+    } catch {}
+    throw error;
+  }
   // 默认绑定是 vi.fn，spyOn 会复用它。临时替换方法，清理时恢复原来的替身。
   const { getQueue, getWorker } = bullMQ;
   const defaultGetQueue = getQueue.bind(bullMQ);
@@ -58,9 +74,7 @@ export const openTrainingQueue = async (redisUrl: string | undefined) => {
       } finally {
         bullMQ.getQueue = getQueue;
         bullMQ.getWorker = getWorker;
-        await closeRedisRuntime();
-        restoreMockRedisRuntime();
-        await syncModelTestHandleToRedis();
+        await restoreDefaultRedisRuntime();
       }
     }
   };
