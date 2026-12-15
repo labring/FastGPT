@@ -5,6 +5,7 @@ import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmWriteSchema,
   PublishChannelReadSchema,
   PublishChannelWriteSchema,
   type WechatConnectionErrorType
@@ -173,7 +174,7 @@ export type ConfirmWechatBindingResult = 'confirmed' | 'already_confirmed' | 'ex
 /** 发布渠道访问限制写契约。 */
 export const OutLinkLimitWriteSchema = z.object({
   expiredTime: PersistedDateSchema.optional(),
-  QPM: z.number().optional(),
+  QPM: OutLinkQpmWriteSchema.optional(),
   maxUsagePoints: z.number().optional(),
   hookUrl: z.string().optional()
 });

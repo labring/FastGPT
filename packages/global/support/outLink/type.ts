@@ -1,5 +1,5 @@
 import z from 'zod';
-import { PublishChannelEnum } from './constant';
+import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from './constant';
 import type { OutLinkBrandConfigType } from './branding';
 import { BoolSchema } from '../../common/zod';
 import {
@@ -8,6 +8,13 @@ import {
   requiredFallbackEnum,
   strictEnum
 } from '../../common/zod/enum';
+
+export const OutLinkQpmWriteSchema = z.int().positive();
+export type OutLinkQpmWriteType = z.infer<typeof OutLinkQpmWriteSchema>;
+
+// 新建和编辑只允许正整数。兼容历史 QPM 为 0 等无效值，列表和运行时均按默认每分钟 100 次处理。
+export const OutLinkQpmReadSchema = OutLinkQpmWriteSchema.catch(DEFAULT_OUT_LINK_QPM);
+export type OutLinkQpmReadType = z.infer<typeof OutLinkQpmReadSchema>;
 
 /** 发布渠道写契约（不可静默降级的创建/写入边界）。 */
 export const PublishChannelWriteSchema = strictEnum(PublishChannelEnum, {

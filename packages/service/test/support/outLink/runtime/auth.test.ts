@@ -12,7 +12,7 @@ import { authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth'
 const createOutLink = (
   usagePoints: number,
   maxUsagePoints?: number,
-  QPM: number | undefined = 0
+  QPM?: number
 ): OutLinkSchemaType =>
   ({
     _id: '68ad85a7463006c963799a01',
@@ -59,6 +59,16 @@ describe('authOutLinkLimit', () => {
         authOutLinkLimit({ outLink, outLinkUid: 'guest-1', question: 'hi' })
       ).resolves.toEqual({ uid: 'guest-1' });
     }
+  });
+
+  it('limits legacy zero QPM to 100 requests per minute', async () => {
+    const outLink = createOutLink(0, -1, 0);
+    await authOutLinkLimit({ outLink, outLinkUid: 'guest-1', question: 'hi' });
+    expect(assertOutLinkRateLimit).toHaveBeenCalledExactlyOnceWith({
+      outLinkId: outLink._id,
+      uid: 'guest-1',
+      limit: 100
+    });
   });
 
   it('skips QPM rate limit when limit.QPM is absent and enforces it when explicitly positive', async () => {

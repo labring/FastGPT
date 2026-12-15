@@ -28,7 +28,7 @@ import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { formatOutLinkUsagePoints } from '../utils';
+import { formatOutLinkUsagePoints, qpmRules } from '../utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import dayjs from 'dayjs';
@@ -378,12 +378,10 @@ function EditLinkModal({
                 </Flex>
                 <Input
                   max={1000}
-                  {...register('limit.QPM', {
-                    min: 0,
-                    max: 1000,
-                    valueAsNumber: true,
-                    required: t('publish:qpm_is_empty')
-                  })}
+                  type="number"
+                  min={qpmRules.min}
+                  step={1}
+                  {...register('limit.QPM', qpmRules)}
                 />
               </Flex>
               <Flex alignItems={'center'} mt={4}>

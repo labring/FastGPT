@@ -4,6 +4,7 @@ import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { PushOutLinkBrandTrackBodySchema } from '@fastgpt/global/openapi/common/other/api';
 import {
   OutLinkCreateBodySchema,
+  OutLinkUpdateBodySchema,
   OutLinkListQuerySchema,
   OutLinkListResponseSchema
 } from '@fastgpt/global/openapi/support/outLink/api';
@@ -20,6 +21,22 @@ import {
   WecomAppSchema,
   WecomWebSocketAppSchema
 } from '@fastgpt/global/support/outLink/type';
+
+it.each([0, -1, 0.5, 1])('validates QPM=%i on create and update', (QPM) => {
+  const id = '68ad85a7463006c963799a01';
+  const limit = { QPM };
+  expect(
+    OutLinkCreateBodySchema.safeParse({
+      appId: id,
+      name: 'link',
+      type: PublishChannelEnum.share,
+      limit
+    }).success
+  ).toBe(Number.isInteger(QPM) && QPM > 0);
+  expect(OutLinkUpdateBodySchema.safeParse({ _id: id, limit }).success).toBe(
+    Number.isInteger(QPM) && QPM > 0
+  );
+});
 
 const config = { botId: 'bot-1', secret: 'bot-secret', revision: 1 };
 

@@ -28,7 +28,6 @@
   "official_account.title": "WeChat Official Account",
   "private_config": "Visibility configuration",
   "publish_name": "Name",
-  "qpm_is_empty": "QPM cannot be empty",
   "qpm_tips": "Maximum number of queries per minute per IP",
   "request_address": "Request URL",
   "show_node": "Real-time running status",

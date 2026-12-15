@@ -28,7 +28,6 @@
   "official_account.title": "WeChat 공식 계정",
   "private_config": "공개 범위 설정",
   "publish_name": "이름",
-  "qpm_is_empty": "QPM은 비워둘 수 없습니다",
   "qpm_tips": "IP당 분당 최대 요청 수",
   "request_address": "요청 URL",
   "show_node": "실시간 실행 상태",

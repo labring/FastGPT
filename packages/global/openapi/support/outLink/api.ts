@@ -4,6 +4,8 @@ import { strictEnum } from '../../../common/zod/enum';
 import { PublishChannelEnum } from '../../../support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmReadSchema,
+  OutLinkQpmWriteSchema,
   PublishChannelQuerySchema,
   PublishChannelReadSchema,
   WechatAppSchema,
@@ -21,7 +23,9 @@ const OptionalDateSchema = z.preprocess((value) => {
 const OutLinkLimitSchema = z
   .object({
     expiredTime: OptionalDateSchema.meta({ description: '过期时间' }),
-    QPM: z.number().optional().default(1000).meta({ example: 60, description: '每分钟问题数限制' }),
+    QPM: OutLinkQpmWriteSchema.optional()
+      .default(1000)
+      .meta({ example: 60, description: '每分钟问题数限制，须为正整数' }),
     maxUsagePoints: z.number().optional().default(-1).meta({
       example: -1,
       description: '最大积分用量限制'
@@ -37,7 +41,7 @@ const OutLinkLimitUpdateSchema = OutLinkLimitSchema.extend({
   }),
   QPM: OutLinkLimitSchema.shape.QPM.removeDefault().meta({
     example: 60,
-    description: '每分钟问题数限制'
+    description: '每分钟问题数限制，须为正整数'
   }),
   maxUsagePoints: OutLinkLimitSchema.shape.maxUsagePoints.removeDefault().meta({
     example: -1,
@@ -114,9 +118,13 @@ export const OutLinkSchema = z.object({
   allowAnonymous: z.boolean().optional().meta({ description: '分享链接是否允许免登录访问' }),
   immediateResponse: z.string().optional().meta({ description: '立即回复内容' }),
   defaultResponse: z.string().optional().meta({ description: '默认回复内容' }),
-  limit: OutLinkLimitSchema.optional().meta({
-    description: '发布渠道访问限制配置'
-  }),
+  limit: OutLinkLimitSchema.extend({
+    QPM: OutLinkQpmReadSchema.default(1000).meta({ example: 60, description: '每分钟问题数限制' })
+  })
+    .optional()
+    .meta({
+      description: '发布渠道访问限制配置'
+    }),
   app: OutLinkAppConfigSchema,
   responseDetail: z.boolean().optional().meta({ description: '已废弃：是否显示响应详情' }),
   showNodeStatus: z.boolean().optional().meta({ description: '已废弃：是否显示节点状态' }),
