@@ -249,15 +249,15 @@ export class MongoAccountCancellationRepository
     tx,
     useReadReplica
   }: {
-    fromInclusive: Date;
+    fromInclusive?: Date;
     toExclusive: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<AccountCancellationDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedFrom = PersistedDateSchema.parse(fromInclusive);
+    const parsedFrom = PersistedDateSchema.optional().parse(fromInclusive);
     const parsedTo = PersistedDateSchema.parse(toExclusive);
-    if (parsedFrom.getTime() >= parsedTo.getTime()) {
+    if (parsedFrom && parsedFrom.getTime() >= parsedTo.getTime()) {
       return [];
     }
 
@@ -266,7 +266,7 @@ export class MongoAccountCancellationRepository
         {
           status: AccountCancellationStatus.pending,
           requestedAt: {
-            $gte: parsedFrom,
+            ...(parsedFrom && { $gte: parsedFrom }),
             $lt: parsedTo
           }
         },
@@ -309,31 +309,17 @@ export class MongoAccountCancellationRepository
     return res.modifiedCount === 1;
   }
 
-  async findDuePendingOrFinalizing({
-    pendingRequestedBefore,
+  async findFinalizing({
     tx,
     useReadReplica
   }: {
-    pendingRequestedBefore: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<AccountCancellationDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedCutoff = PersistedDateSchema.parse(pendingRequestedBefore);
-
     const docs = await this.model
       .find(
-        {
-          $or: [
-            {
-              status: AccountCancellationStatus.pending,
-              requestedAt: { $lt: parsedCutoff }
-            },
-            {
-              status: AccountCancellationStatus.finalizing
-            }
-          ]
-        },
+        { status: AccountCancellationStatus.finalizing },
         ACCOUNT_CANCELLATION_PROJECTION,
         readOpts
       )

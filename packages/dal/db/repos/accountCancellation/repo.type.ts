@@ -71,14 +71,13 @@ export type AccountCancellationRepository = {
     tx?: DbSession;
   }) => Promise<boolean>;
   findPendingInRequestedAtWindow: (params: {
-    fromInclusive: Date;
+    fromInclusive?: Date;
     toExclusive: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<AccountCancellationDTO[]>;
   markPendingReminderBit: (params: { id: string; bit: number; tx?: DbSession }) => Promise<boolean>;
-  findDuePendingOrFinalizing: (params: {
-    pendingRequestedBefore: Date;
+  findFinalizing: (params: {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<AccountCancellationDTO[]>;

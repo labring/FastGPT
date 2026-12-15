@@ -99,10 +99,7 @@ describe('AccountCancellationRepository Phase 1A topology & purity guards', () =
             id: makeHexId('1'),
             bit: 4
           }),
-        () =>
-          injectRepo(AccountCancellationRepoToken).findDuePendingOrFinalizing({
-            pendingRequestedBefore: new Date('2026-01-02T00:00:00.000Z')
-          })
+        () => injectRepo(AccountCancellationRepoToken).findFinalizing({})
       ]
     });
 
@@ -533,7 +530,7 @@ describe('AccountCancellationRepository contract', () => {
       await expect(repo.markPendingReminderBit({ id: pending._id, bit: -1 })).rejects.toThrow();
     });
 
-    it('queries reminder window [fromInclusive, toExclusive) and due pending/finalizing jobs accurately', async () => {
+    it('separates reminder windows, due pending records and all finalizing records', async () => {
       const repo = injectRepo(AccountCancellationRepoToken);
       const beforeFrom = new Date('2026-03-01T00:00:00.000Z');
       const fromInclusive = new Date('2026-03-02T00:00:00.000Z');
@@ -572,23 +569,15 @@ describe('AccountCancellationRepository contract', () => {
         })
       ).rejects.toThrow();
 
-      const dueMatches = await repo.findDuePendingOrFinalizing({
-        pendingRequestedBefore: fromInclusive
-      });
-      expect(dueMatches.map((d) => d._id).sort()).toEqual([pBefore._id, fRecent._id].sort());
-
-      const dueAllUpToEnd = await repo.findDuePendingOrFinalizing({
-        pendingRequestedBefore: toExclusive
-      });
-      expect(dueAllUpToEnd.map((d) => d._id).sort()).toEqual(
-        [pBefore._id, pStart._id, pInside._id, fRecent._id].sort()
+      const dueMatches = await repo.findPendingInRequestedAtWindow({ toExclusive });
+      expect(dueMatches.map((d) => d._id).sort()).toEqual(
+        [pBefore._id, pStart._id, pInside._id].sort()
       );
-      expect(dueAllUpToEnd.some((d) => d._id === pEnd._id)).toBe(false);
+      expect(dueMatches.some((d) => d._id === pEnd._id)).toBe(false);
+      expect(await repo.findFinalizing({})).toEqual([fRecent]);
 
       await expect(
-        repo.findDuePendingOrFinalizing({
-          pendingRequestedBefore: new Date('invalid')
-        })
+        repo.findPendingInRequestedAtWindow({ toExclusive: new Date('invalid') })
       ).rejects.toThrow();
     });
   });
@@ -657,14 +646,18 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     const dueCapture = await captureAndExplainMongoQuery({
       model,
       method: 'find',
-      run: () =>
-        repo.findDuePendingOrFinalizing({
-          pendingRequestedBefore: t1
-        })
+      run: () => repo.findPendingInRequestedAtWindow({ toExclusive: t1 })
     });
     expect(dueCapture.explain.hasCollscan).toBe(false);
     expect(dueCapture.explain.hasSort).toBe(false);
     expect(dueCapture.explain.usesIndex('status_1_requestedAt_1')).toBe(true);
+
+    const recoveryCapture = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () => repo.findFinalizing({})
+    });
+    expect(recoveryCapture.explain.usesIndex('status_1_requestedAt_1')).toBe(true);
   });
 
   it('splits findActiveByUserIds Mongo queries at DEFAULT_MONGO_INSERT_CHUNK_SIZE boundary', async () => {
@@ -685,7 +678,8 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     let active: AccountCancellationDTO[];
     try {
       active = await repo.findActiveByUserIds({ userIds });
-      for (const [filter] of findSpy.mock.calls) {
+      const calls: unknown[][] = findSpy.mock.calls;
+      for (const [filter] of calls) {
         if (typeof filter !== 'object' || filter === null || !('userId' in filter)) {
           batchSizes.push(0);
           continue;
