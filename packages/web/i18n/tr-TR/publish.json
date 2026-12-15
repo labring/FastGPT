@@ -28,6 +28,7 @@
   "official_account.title": "WeChat Official Account",
   "private_config": "Görünürlük ayarı",
   "publish_name": "Ad",
+  "qpm_is_empty": "QPM boş olamaz",
   "qpm_tips": "Her IP'nin dakikada en fazla kaç soru sorabileceği",
   "request_address": "İstek adresi",
   "show_node": "Canlı çalışma durumu",

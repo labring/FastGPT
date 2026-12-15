@@ -28,6 +28,7 @@
   "official_account.title": "微信公眾號",
   "private_config": "顯示設定",
   "publish_name": "名稱",
+  "qpm_is_empty": "QPM 不可為空白",
   "qpm_tips": "每個 IP 每分鐘最高查詢次數",
   "request_address": "請求網址",
   "show_node": "即時執行狀態",

@@ -101,7 +101,7 @@ vi.mock('@chakra-ui/react', () => {
   };
 });
 
-import { getShareChatList } from '@/web/support/outLink/api';
+import { getShareChatList, updateShareChat } from '@/web/support/outLink/api';
 import WechatPublish from '@/pageComponents/app/detail/Publish/Wechat/index';
 
 describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
@@ -297,5 +297,31 @@ describe('outLink HTTP read boundary & WeChat UI fallback rendering', () => {
     expect(rows[1].textContent).not.toContain('publish:wechat.logout');
     expect(rows[1].textContent).not.toContain('publish:wechat.relogin');
     expect(rows[1].textContent).not.toContain('publish:wechat.login');
+  });
+});
+
+it('sends only edited limits instead of saving displayed defaults', async () => {
+  const initial = { QPM: 100, maxUsagePoints: 15, expiredTime: new Date('2035-01-01') };
+  const data = { _id: 'id', name: 'renamed' };
+  const submit = async (limit: typeof initial) => {
+    await updateShareChat({ ...data, limit }, initial);
+    return mocks.put.mock.lastCall?.[0].data;
+  };
+  expect(await submit({ ...initial, expiredTime: new Date(initial.expiredTime) })).toStrictEqual(
+    data
+  );
+  expect(await submit({ ...initial, maxUsagePoints: 0 })).toStrictEqual({
+    ...data,
+    limit: { maxUsagePoints: 0 }
+  });
+  await updateShareChat(
+    { ...data, limit: { ...initial, hookUrl: '' } },
+    { ...initial, hookUrl: 'https://example.com' }
+  );
+  expect(mocks.put.mock.lastCall?.[0].data).toStrictEqual({ ...data, limit: { hookUrl: '' } });
+  expect(await submit({ ...initial, QPM: 5 })).toStrictEqual({ ...data, limit: { QPM: 5 } });
+  expect(await submit({ ...initial, expiredTime: new Date('') })).toStrictEqual({
+    ...data,
+    limit: { expiredTime: null }
   });
 });

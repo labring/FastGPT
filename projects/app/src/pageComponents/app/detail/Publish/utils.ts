@@ -1,8 +1,5 @@
 export const qpmRules = {
-  required: true,
   min: 1,
-  max: 1000,
-  valueAsNumber: true,
   validate: Number.isSafeInteger
 } as const;
 

@@ -572,28 +572,15 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(rawClearedApp?.app).toBeNull();
         expect(await repo.deleteById({ id: shareWithNullApp._id, teamId: teamId1 })).toBe(1);
 
-        // 显式传 limit 时按新 limit 语义替换并补默认 QPM / maxUsagePoints
-        await repo.updateById({
-          id: shareLink._id,
-          teamId: teamId1,
-          data: { limit: { QPM: 30 } }
-        });
-        const afterLimitReplace = await repo.findByIdInTeam({ id: shareLink._id, teamId: teamId1 });
-        expect(afterLimitReplace?.limit).toEqual({
-          QPM: 30,
-          maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
-        });
-        await repo.updateById({
-          id: shareLink._id,
-          teamId: teamId1,
-          data: { limit: {} }
-        });
-        expect((await repo.findByIdInTeam({ id: shareLink._id, teamId: teamId1 }))?.limit).toEqual({
-          QPM: OUT_LINK_DEFAULT_QPM,
-          maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
-        });
-        expect(afterLimitReplace?.name).toBe('Public Portal');
-        expect(afterLimitReplace?.allowAnonymous).toBe(true);
+        // 限额按字段更新，空补丁和未传字段均保留原值。
+        const target = { id: shareLink._id, teamId: teamId1 };
+        await repo.updateById({ ...target, data: { limit: { QPM: 30 } } });
+        const edited = await repo.findByIdInTeam(target);
+        expect(edited?.limit).toEqual({ ...shareLink.limit, QPM: 30 });
+        expect(edited?.name).toBe('Public Portal');
+        expect(edited?.allowAnonymous).toBe(true);
+        await repo.updateById({ ...target, data: { limit: {} } });
+        expect((await repo.findByIdInTeam(target))?.limit).toEqual(edited?.limit);
 
         // 写后窄返回 { shareId } 不受同一文档其他历史脏字段干扰
         await model.collection.updateOne(

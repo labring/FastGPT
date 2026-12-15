@@ -58,14 +58,17 @@ const FeiShuEditModal = ({
 
   const { runAsync: onclickUpdate, loading: updating } = useRequest(
     (e) =>
-      updateShareChat({
-        ...e,
-        app: {
-          appId: e?.app?.appId?.trim() ?? '',
-          appSecret: e.app?.appSecret?.trim() ?? '',
-          encryptKey: e.app?.encryptKey?.trim()
-        }
-      }),
+      updateShareChat(
+        {
+          ...e,
+          app: {
+            appId: e?.app?.appId?.trim() ?? '',
+            appSecret: e.app?.appSecret?.trim() ?? '',
+            encryptKey: e.app?.encryptKey?.trim()
+          }
+        },
+        defaultData.limit
+      ),
     {
       errorToast: t('common:update_failed'),
       successToast: t('common:update_success'),

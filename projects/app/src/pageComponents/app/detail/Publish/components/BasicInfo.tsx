@@ -43,7 +43,12 @@ function BasicInfo({
           type="number"
           min={qpmRules.min}
           step={1}
-          {...register('limit.QPM', qpmRules)}
+          {...register('limit.QPM', {
+            ...qpmRules,
+            max: 1000,
+            valueAsNumber: true,
+            required: t('publish:qpm_is_empty')
+          })}
         />
       </Flex>
       <Flex alignItems={'center'}>

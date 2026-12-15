@@ -66,10 +66,9 @@ describe('formatOutLinkUsagePoints', () => {
 it.each([
   [0, false],
   [-1, false],
-  [0.5, false],
+  [1.5, false],
   [1, true],
-  [1000, true],
-  [1001, false]
+  [1000, true]
 ] as const)('validates the publish form QPM value %s', (value, valid) => {
-  expect(value >= qpmRules.min && value <= qpmRules.max && qpmRules.validate(value)).toBe(valid);
+  expect(value >= qpmRules.min && qpmRules.validate(value)).toBe(valid);
 });

@@ -208,6 +208,10 @@ export const CreateOutLinkWriteSchema = z.object({
 });
 export type CreateOutLinkWriteInput = z.input<typeof CreateOutLinkWriteSchema>;
 
+const OutLinkLimitUpdateSchema = OutLinkLimitWriteSchema.extend({
+  expiredTime: PersistedDateSchema.nullable().optional()
+});
+
 /** 局部更新发布渠道写契约（仅写入显式传入的字段，严禁以读默认值覆盖存量字段）。 */
 export const UpdateOutLinkWriteSchema = z
   .object({
@@ -219,7 +223,7 @@ export const UpdateOutLinkWriteSchema = z
     canDownloadSource: z.boolean().optional(),
     isShowBrand: z.boolean().optional(),
     allowAnonymous: z.boolean().optional(),
-    limit: OutLinkLimitWriteSchema.optional(),
+    limit: OutLinkLimitUpdateSchema.optional(),
     // 区分省略字段（保留既有配置）与显式 null（清空第三方配置）。
     app: z.record(z.string(), z.unknown()).nullable().optional()
   })
@@ -245,9 +249,7 @@ export type UpdateOutLinkWriteInput = z.input<typeof UpdateOutLinkWriteSchema>;
 export const UpdateMcpOutLinkWriteSchema = z.object({
   name: UpdateOutLinkWriteSchema.shape.name,
   app: McpOutLinkAppSchema.partial().optional(),
-  limit: OutLinkLimitWriteSchema.omit({ hookUrl: true })
-    .extend({ expiredTime: PersistedDateSchema.nullable().optional() })
-    .optional()
+  limit: OutLinkLimitUpdateSchema.omit({ hookUrl: true }).optional()
 });
 export type UpdateMcpOutLinkWriteInput = z.input<typeof UpdateMcpOutLinkWriteSchema>;
 

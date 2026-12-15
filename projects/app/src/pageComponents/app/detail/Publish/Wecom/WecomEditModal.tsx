@@ -69,7 +69,7 @@ const WecomEditModal = ({
     runAsync: onclickUpdate,
     loading: updating,
     data: updatedShareId
-  } = useRequest((e) => updateShareChat(e), {
+  } = useRequest((e) => updateShareChat(e, defaultData.limit), {
     errorToast: t('common:update_failed'),
     successToast: t('common:update_success'),
     onSuccess: onEdit
@@ -143,7 +143,12 @@ const WecomEditModal = ({
                     type="number"
                     min={qpmRules.min}
                     step={1}
-                    {...register('limit.QPM', qpmRules)}
+                    {...register('limit.QPM', {
+                      ...qpmRules,
+                      max: 1000,
+                      valueAsNumber: true,
+                      required: t('publish:qpm_is_empty')
+                    })}
                   />
                 </Flex>
                 <Flex flexDir={'column'} gap="2">

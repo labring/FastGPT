@@ -28,6 +28,7 @@
   "official_account.title": "微信公众号",
   "private_config": "可见度配置",
   "publish_name": "名称",
+  "qpm_is_empty": "QPM 不能为空",
   "qpm_tips": "每个 IP 每分钟最多提问多少次",
   "request_address": "请求地址",
   "show_node": "实时运行状态",

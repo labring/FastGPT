@@ -97,7 +97,8 @@ export const OutLinkPath: OpenAPIPath = {
   '/support/outLink/update': {
     put: {
       summary: '更新发布渠道',
-      description: '更新发布渠道配置；省略名称时保留原名称，允许单独更新品牌偏好',
+      description:
+        '按字段更新发布渠道和访问限制，未传的名称或限额字段保留原值。传入 expiredTime 为 null 可清除过期时间，支持单独更新品牌偏好。',
       tags: [DevApiTagsMap.publishChannel],
       requestBody: {
         content: {

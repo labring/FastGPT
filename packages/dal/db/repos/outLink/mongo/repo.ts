@@ -1,4 +1,4 @@
-import type { FilterQuery, UpdateQuery } from 'mongoose';
+import type { FilterQuery, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose';
 import z from 'zod';
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -514,43 +514,24 @@ export class MongoOutLinkRepository
       return null;
     }
 
-    const $set: Partial<OutLinkMongoDoc> = {};
-    if (parsed.name !== undefined) {
-      $set.name = parsed.name;
+    const { limit, ...fields } = parsed;
+    const filter = { _id: idOid, teamId: teamOid };
+    // 聚合更新按路径写入，兼容历史 limit 为 null 的记录。外部输入按字面量保存。
+    const $set: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) $set[key] = { $literal: value };
     }
-    if (parsed.showRunningStatus !== undefined) {
-      $set.showRunningStatus = parsed.showRunningStatus;
+    for (const [key, value] of Object.entries(limit ?? {})) {
+      if (value !== undefined && value !== null) $set[`limit.${key}`] = { $literal: value };
     }
-    if (parsed.showSkillReferences !== undefined) {
-      $set.showSkillReferences = parsed.showSkillReferences;
+    const update: UpdateWithAggregationPipeline = [];
+    if (Object.keys($set).length) update.push({ $set });
+    if (limit?.expiredTime === null) update.push({ $unset: 'limit.expiredTime' });
+    if (!update.length) {
+      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
+      return this.parseNullable(current, OutLinkShareIdReadSchema);
     }
-    if (parsed.showCite !== undefined) {
-      $set.showCite = parsed.showCite;
-    }
-    if (parsed.showFullText !== undefined) {
-      $set.showFullText = parsed.showFullText;
-    }
-    if (parsed.canDownloadSource !== undefined) {
-      $set.canDownloadSource = parsed.canDownloadSource;
-    }
-    if (parsed.isShowBrand !== undefined) {
-      $set.isShowBrand = parsed.isShowBrand;
-    }
-    if (parsed.allowAnonymous !== undefined) {
-      $set.allowAnonymous = parsed.allowAnonymous;
-    }
-    if (parsed.limit !== undefined) {
-      $set.limit = buildLimitWritePayload(parsed.limit);
-    }
-    if (parsed.app !== undefined) {
-      $set.app = parsed.app;
-    }
-
-    return this.updateAndReadShareId({
-      filter: { _id: idOid, teamId: teamOid },
-      update: { $set },
-      txOpts
-    });
+    return this.updateAndReadShareId({ filter, update, txOpts });
   }
 
   async updateMcpById({
@@ -599,7 +580,7 @@ export class MongoOutLinkRepository
     txOpts
   }: {
     filter: FilterQuery<OutLinkMongoDoc>;
-    update: UpdateQuery<OutLinkMongoDoc>;
+    update: UpdateQuery<OutLinkMongoDoc> | UpdateWithAggregationPipeline;
     txOpts: MongoTxOpts;
   }): Promise<OutLinkShareIdDTO | null> {
     try {

@@ -28,6 +28,7 @@
   "official_account.title": "الحساب الرسمي على WeChat",
   "private_config": "إعداد الرؤية",
   "publish_name": "الاسم",
+  "qpm_is_empty": "لا يمكن أن يكون QPM فارغًا",
   "qpm_tips": "الحد الأقصى لعدد الاستعلامات في الدقيقة لكل عنوان IP",
   "request_address": "عنوان الطلب (URL)",
   "show_node": "حالة التشغيل الفورية",

@@ -66,7 +66,7 @@ const OffiAccountEditModal = ({
         e.app.CallbackToken = e.app.CallbackToken?.trim();
         e.app.CallbackEncodingAesKey = e.app.CallbackEncodingAesKey?.trim();
       }
-      return updateShareChat(e);
+      return updateShareChat(e, defaultData.limit);
     },
     {
       errorToast: t('common:update_failed'),

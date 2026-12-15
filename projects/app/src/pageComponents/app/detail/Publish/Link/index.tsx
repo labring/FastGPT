@@ -19,7 +19,7 @@ import {
   HStack
 } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { delShareChatById, createShareChat, putShareChat } from '@/web/support/outLink/api';
+import { delShareChatById, createShareChat, updateShareChat } from '@/web/support/outLink/api';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import { useForm } from 'react-hook-form';
@@ -316,10 +316,13 @@ function EditLinkModal({
       onSuccess: onCreate
     }
   );
-  const { runAsync: onclickUpdate, loading: updating } = useRequest(putShareChat, {
-    errorToast: t('common:update_failed'),
-    onSuccess: onEdit
-  });
+  const { runAsync: onclickUpdate, loading: updating } = useRequest(
+    (data: OutLinkEditType & { _id: string }) => updateShareChat(data, defaultData.limit),
+    {
+      errorToast: t('common:update_failed'),
+      onSuccess: onEdit
+    }
+  );
 
   return (
     <MyModal
@@ -381,7 +384,12 @@ function EditLinkModal({
                   type="number"
                   min={qpmRules.min}
                   step={1}
-                  {...register('limit.QPM', qpmRules)}
+                  {...register('limit.QPM', {
+                    ...qpmRules,
+                    max: 1000,
+                    valueAsNumber: true,
+                    required: t('publish:qpm_is_empty')
+                  })}
                 />
               </Flex>
               <Flex alignItems={'center'} mt={4}>
