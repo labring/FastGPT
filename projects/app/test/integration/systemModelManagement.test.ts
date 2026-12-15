@@ -499,6 +499,8 @@ describe('system model management integration: MongoDB transactions and runtime 
 
   it('commits lifecycle changes before enqueue and recovers a failed import delivery', async () => {
     const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
+    const context = { scope: ModelScopeEnum.system } as const;
+    const catalog = injectRepo(AIModelCatalogRepoToken);
     const changesAt = (index: number) => {
       const data = enqueue.mock.calls[index]?.[1];
       expect(data?.scope).toBe('system');
@@ -520,6 +522,8 @@ describe('system model management integration: MongoDB transactions and runtime 
       }
     });
 
+    // 模拟 Worker 在下一次变更前完成扫描。
+    await catalog.acknowledgeIssueScans({ scope: context, revisions: [firstCommitRevision] });
     await updateModelStatus({ modelIds: [modelId, retained.modelId], isActive: false });
     expect(changesAt(1)).toMatchObject({
       [modelId]: {
@@ -533,6 +537,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     });
     await updateModelStatus({ modelIds: [modelId, retained.modelId], isActive: false });
     expect(enqueue).toHaveBeenCalledTimes(2);
+    await catalog.acknowledgeIssueScans({ scope: context, revisions: [firstCommitRevision + 1] });
 
     await deleteSystemModels({ modelIds: [modelId] });
     expect(changesAt(2)).toMatchObject({
@@ -542,6 +547,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       }
     });
 
+    await catalog.acknowledgeIssueScans({ scope: context, revisions: [firstCommitRevision + 3] });
     const update = {
       config: [
         {
@@ -551,7 +557,6 @@ describe('system model management integration: MongoDB transactions and runtime 
         { ...createDraft('lifecycle-added'), modelId: 'source-lifecycle-added' }
       ]
     };
-    const context = { scope: ModelScopeEnum.system } as const;
     let revisionWhenEnqueued: number | undefined;
     enqueue.mockImplementationOnce(async () => {
       revisionWhenEnqueued = await readSystemCatalogRevision();
@@ -568,10 +573,10 @@ describe('system model management integration: MongoDB transactions and runtime 
     expect(pending).toMatchObject([{ revision: firstCommitRevision + 4 }]);
     expect(changesAt(3)).toBeDefined();
 
-    await recoverModelIssueScans();
-    await recoverModelIssueScans();
+    await recoverModelIssueScans(vi.fn());
     expect(enqueue).toHaveBeenCalledTimes(5);
-    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toEqual([]);
+    expect(await catalog.listPendingIssueScans(context)).toEqual(pending);
+    expect(enqueue.mock.calls[4]?.[1].delta?.dueAt).toBe(pending[0].dueAt);
     const importedChanges = changesAt(4);
     expect(importedChanges).toMatchObject({
       [removed.modelId]: {
@@ -634,7 +639,7 @@ describe('system model management integration: MongoDB transactions and runtime 
 
     const first = updateModelStatus({ modelIds: [modelId], isActive: false });
     await Promise.race([firstEnqueue.promise, first]);
-    // 第二笔写入完成后才允许第一笔投递确认，模拟两个独立进程的提交和重投。
+    // 第一笔投递尚未返回时，第二笔提交后投递失败。
     deliver.mockRejectedValueOnce(new Error('Second delivery unavailable'));
     try {
       await updateModelStatus({ modelIds: [modelId], isActive: true });
@@ -643,11 +648,17 @@ describe('system model management integration: MongoDB transactions and runtime 
       await first;
     }
 
-    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toMatchObject([
+    const catalog = injectRepo(AIModelCatalogRepoToken);
+    expect(await catalog.listPendingIssueScans(context)).toMatchObject([
+      { revision: 2 },
+      { revision: 3 }
+    ]);
+    await catalog.acknowledgeIssueScans({ scope: context, revisions: [2] });
+    expect(await catalog.listPendingIssueScans(context)).toMatchObject([
       { revision: 3, changes: [{ initialStatus: 'disabled', nextStatus: 'active' }] }
     ]);
-    await recoverModelIssueScans();
-    expect(await injectRepo(AIModelCatalogRepoToken).listPendingIssueScans(context)).toEqual([]);
+    await recoverModelIssueScans(vi.fn());
+    expect(await catalog.listPendingIssueScans(context)).toMatchObject([{ revision: 3 }]);
     expect(enqueue).toHaveBeenCalledTimes(2);
   });
 

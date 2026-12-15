@@ -173,12 +173,12 @@ export class MongoAIModelCatalogRepository
 
   async acknowledgeIssueScans({
     scope,
-    revision
+    revisions
   }: Parameters<AIModelCatalogRepository['acknowledgeIssueScans']>[0]): Promise<void> {
     const txOpts = this.txOpts();
     const filter = this.buildScopeFilter(AIModelCatalogScopeSchema.parse(scope));
     await this.model.updateOne(
-      { ...filter, 'pendingIssueScans.revision': { $lte: revision } },
+      { ...filter, 'pendingIssueScans.revision': { $in: revisions } },
       [
         {
           $set: {
@@ -189,7 +189,7 @@ export class MongoAIModelCatalogRepository
                     $filter: {
                       input: '$pendingIssueScans',
                       as: 'batch',
-                      cond: { $gt: ['$$batch.revision', revision] }
+                      cond: { $not: [{ $in: ['$$batch.revision', revisions] }] }
                     }
                   }
                 },
@@ -215,7 +215,7 @@ export class MongoAIModelCatalogRepository
         { ...readOpts, readConcern: { level: 'majority' } }
       )
       .lean()
-      .cursor();
+      .cursor({ batchSize: 100 });
     try {
       for await (const { scope, teamId } of cursor) {
         if (scope === ModelScopeEnum.system) {

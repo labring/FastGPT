@@ -5,6 +5,7 @@ import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/re
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   modelIssueScanMQService,
+  getModelIssueScanTiming,
   type ModelStatusChange
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -50,7 +51,7 @@ export const runModelTransactionWithIssueScan = async <
       if (issueChanges.length > 0) {
         await injectRepo(AIModelCatalogRepoToken).appendPendingIssueScan({
           scope: context,
-          batch: { revision, changes: issueChanges },
+          batch: { revision, ...getModelIssueScanTiming(), changes: issueChanges },
           tx
         });
         hasPendingScan = true;
@@ -68,62 +69,41 @@ export const runModelTransactionWithIssueScan = async <
 };
 
 const RECOVERY_RETRY_DELAY_MS = 60_000;
-let recoveryRetry: ReturnType<typeof setTimeout> | undefined;
-let recovering: Promise<void> | undefined;
 
-const scheduleRecoveryRetry = (error: unknown, context?: ModelCatalogScope) => {
-  getLogger(LogCategories.INFRA.QUEUE).warn('Model issue scan delivery pending; will retry', {
-    error,
-    context
-  });
-  recoveryRetry ??= setTimeout(async () => {
-    // 当前游标可能已经越过失败的目录，等它结束后重新查询。
-    await recovering;
-    recoveryRetry = undefined;
-    void recoverModelIssueScans();
-  }, RECOVERY_RETRY_DELAY_MS).unref();
+const getScanOutbox = (scope: ModelCatalogScope) => {
+  const repo = injectRepo(AIModelCatalogRepoToken);
+  return {
+    load: () => repo.listPendingIssueScans(scope),
+    acknowledge: (revisions: readonly number[]) => repo.acknowledgeIssueScans({ scope, revisions })
+  };
 };
 
-const deliverModelIssueScans = (context: ModelCatalogScope) => {
-  const catalogRepo = injectRepo(AIModelCatalogRepoToken);
-  return modelIssueScanMQService
-    .deliverPending(context, {
-      load: () => catalogRepo.listPendingIssueScans(context),
-      acknowledge: (revision) => catalogRepo.acknowledgeIssueScans({ scope: context, revision })
-    })
-    .catch((error) => scheduleRecoveryRetry(error, context));
-};
-
-/** 启动时恢复已提交批次。投递失败才安排重试，健康运行时没有定时扫描。 */
-export const recoverModelIssueScans = () => {
-  recovering ??= (async () => {
-    for await (const scope of injectRepo(
-      AIModelCatalogRepoToken
-    ).iterateScopesWithPendingIssueScans()) {
-      await deliverModelIssueScans(scope);
-    }
-  })()
-    .catch((error) => scheduleRecoveryRetry(error))
-    .finally(() => {
-      recovering = undefined;
+/** 单个目录投递失败不影响已提交的模型变更，其登记留给统一补建任务。 */
+const deliverModelIssueScans = (context: ModelCatalogScope) =>
+  modelIssueScanMQService.deliverPending(context, getScanOutbox(context)).catch((error) => {
+    getLogger(LogCategories.INFRA.QUEUE).warn('Model issue scan delivery pending', {
+      error,
+      context
     });
-  return recovering;
+  });
+
+/** 仅遍历有待办的目录，租约过期时停止本轮补建。 */
+export const recoverModelIssueScans = async (assertValid: () => void) => {
+  const catalog = injectRepo(AIModelCatalogRepoToken);
+  for await (const scope of catalog.iterateScopesWithPendingIssueScans()) {
+    assertValid();
+    await deliverModelIssueScans(scope);
+  }
 };
 
-/** 启动扫描 Worker 并登记恢复入口；接手 Job 前先确认生产方可能未确认的批次。 */
+/** 扫描成功后才确认对应的目录修订号。 */
 export const initModelIssueScanWorker = (
   processor: Parameters<typeof modelIssueScanMQService.getWorker>[0]
-) => {
-  const worker = modelIssueScanMQService.getWorker(processor, (scope, revision) =>
-    injectRepo(AIModelCatalogRepoToken).acknowledgeIssueScans({
-      scope:
-        scope.scope === 'system'
-          ? { scope: ModelScopeEnum.system }
-          : { scope: ModelScopeEnum.team, teamId: scope.teamId },
-      revision
-    })
+) =>
+  modelIssueScanMQService.getWorker(processor, (scope) =>
+    getScanOutbox(
+      scope.scope === 'system'
+        ? { scope: ModelScopeEnum.system }
+        : { scope: ModelScopeEnum.team, teamId: scope.teamId }
+    )
   );
-  worker.on('ready', recoverModelIssueScans);
-  void recoverModelIssueScans();
-  return worker;
-};

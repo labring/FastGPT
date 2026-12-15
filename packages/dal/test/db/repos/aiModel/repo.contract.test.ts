@@ -72,9 +72,9 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
     };
     await expect(modelRepo.listIssueScanModels([])).rejects.toMatchObject(closedRuntime);
     await expect(catalogRepo.listPendingIssueScans(scope)).rejects.toMatchObject(closedRuntime);
-    await expect(catalogRepo.acknowledgeIssueScans({ scope, revision: 1 })).rejects.toMatchObject(
-      closedRuntime
-    );
+    await expect(
+      catalogRepo.acknowledgeIssueScans({ scope, revisions: [1] })
+    ).rejects.toMatchObject(closedRuntime);
     await expect(
       catalogRepo.iterateScopesWithPendingIssueScans()[Symbol.asyncIterator]().next()
     ).rejects.toMatchObject(closedRuntime);

@@ -180,6 +180,30 @@ describe('AIModelCatalogRepository live contract (Phase 1A MongoDB)', () => {
         await backend.teardown();
       });
 
+      it('only acknowledges completed revisions and removes the last pending field', async () => {
+        const scope = { scope: ModelScopeEnum.system } as const;
+        await ctx.insertRawRow({
+          table: AI_MODEL_CATALOG_COLLECTION_NAME,
+          row: {
+            _id: new Types.ObjectId(),
+            ...scope,
+            pendingIssueScans: [
+              { revision: 1, changes: [] },
+              { revision: 3, dueAt: 100, changes: [] },
+              { revision: 4, dueAt: 200, changes: [] }
+            ]
+          }
+        });
+        await repo.acknowledgeIssueScans({ scope, revisions: [3] });
+        expect(await repo.listPendingIssueScans(scope)).toEqual([
+          { revision: 1, changes: [] },
+          { revision: 4, dueAt: 200, changes: [] }
+        ]);
+        await repo.acknowledgeIssueScans({ scope, revisions: [1, 4] });
+        expect(await repo.listPendingIssueScans(scope)).toEqual([]);
+        expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([]);
+      });
+
       it('isolates system and team revisions, initializes defaults, and handles legacy missing fields', async () => {
         const teamA = createEntityId();
         const teamB = createEntityId();
