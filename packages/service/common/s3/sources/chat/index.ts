@@ -211,7 +211,9 @@ export class S3ChatSource extends S3PrivateBucket {
 
   /**
    * 构造指定 Chat 作用域待清理的全部 S3 前缀（规范末尾 `/` 并去重，同时兼容历史未编码与旧 app 路径）。
-   * 提前过滤超出 SDK 限制（如 >800 UTF-8 字节、含控制字符）的非法前缀，避免写入 s3_ttls 后在 Worker 中永久失败循环。
+   * - 提前过滤超出 SDK 限制（如 >800 UTF-8 字节、含控制字符）的非法前缀，避免写入 s3_ttls 后在 Worker 中永久失败循环；
+   * - 若任意标识段含 `/` 或 `%`（如 `room/`、`project%20a`），未编码原始前缀可能映射到另一会话目录（如 `room`、`project a`），
+   *   此时仅登记规范编码路径，排除存在归属歧义的原始路径候选。
    */
   private getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
     const { sourceType, sourceId, chatId, uId } = DelChatFileByPrefixSchema.parse(params);
@@ -223,17 +225,26 @@ export class S3ChatSource extends S3PrivateBucket {
         : undefined;
     };
 
-    const rawPrefix = [S3Sources.chat, sourceType, sourceId, uId, chatId].filter(Boolean).join('/');
+    const rawSegments = [sourceId, uId, chatId].filter((segment): segment is string =>
+      Boolean(segment)
+    );
+    // 含路径分隔符或百分号转义的原始段可能折叠到另一会话的规范目录，仅保留编码前缀。
+    const canIncludeRawPrefix = rawSegments.every(
+      (segment) => !segment.includes('/') && !segment.includes('%')
+    );
+
     const encodedPrefix = getChatFilePrefix({ sourceType, sourceId, chatId, uId });
-    const candidates = [encodedPrefix, rawPrefix];
+    const candidates = [encodedPrefix];
+    if (canIncludeRawPrefix) {
+      candidates.push([S3Sources.chat, sourceType, ...rawSegments].join('/'));
+    }
 
     if (sourceType === ChatSourceTypeEnum.app) {
-      const rawLegacyPrefix = [S3Sources.chat, sourceId, uId, chatId].filter(Boolean).join('/');
-      const legacyPrefix = [S3Sources.chat, sourceId, uId, chatId]
-        .filter((segment): segment is string => Boolean(segment))
-        .map(encodeS3ObjectKeySegment)
-        .join('/');
-      candidates.push(legacyPrefix, rawLegacyPrefix);
+      const legacyPrefix = [S3Sources.chat, ...rawSegments].map(encodeS3ObjectKeySegment).join('/');
+      candidates.push(legacyPrefix);
+      if (canIncludeRawPrefix) {
+        candidates.push([S3Sources.chat, ...rawSegments].join('/'));
+      }
     }
 
     return [

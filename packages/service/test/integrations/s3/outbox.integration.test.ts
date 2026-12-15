@@ -1021,4 +1021,118 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     });
     expect(await s3TtlCollection().countDocuments({})).toBe(0);
   });
+
+  it('excludes ambiguous raw prefixes containing "/" or "%" so deletion and replay never wipe sibling chats', async () => {
+    const sourceId = new Types.ObjectId().toString();
+    const uId = new Types.ObjectId().toString();
+    const publicStorage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
+    global.s3BucketMap = {
+      [privateBucketName]: bucket,
+      [S3Buckets.public]: new TestOutboxBucket(publicStorage, undefined)
+    };
+
+    // Deleted target objects (canonical + legacy app path + unambiguous raw legacy path)
+    const deletedPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room%2F/old.png`,
+      `chat/${sourceId}/${uId}/room%2F/old-legacy.png`,
+      `chat/app/${sourceId}/${uId}/project%2520a/old.png`,
+      `chat/${sourceId}/${uId}/project%2520a/old-legacy.png`,
+      `chat/app/${sourceId}/${uId}/legacy chat/old-raw.png`
+    ];
+    const deletedPublicKeys = [
+      `chat/app/${sourceId}/${uId}/room%2F/old-public.png`,
+      `chat/app/${sourceId}/${uId}/project%2520a/old-public.png`
+    ];
+    // Still-active sibling chats ("room" and "project a") that must never be touched
+    const siblingPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-before.png`,
+      `chat/${sourceId}/${uId}/room/live-legacy.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-before.png`,
+      `chat/${sourceId}/${uId}/project%20a/live-legacy.png`
+    ];
+    const siblingPublicKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-public.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-public.png`
+    ];
+
+    for (const key of [...deletedPrivateKeys, ...siblingPrivateKeys]) {
+      await storage.uploadObject({ key, body: Buffer.from(key) });
+    }
+    for (const key of [...deletedPublicKeys, ...siblingPublicKeys]) {
+      await publicStorage.uploadObject({ key, body: Buffer.from(key) });
+    }
+
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    const chatSource = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    await runInTransaction(
+      async (tx) => {
+        await chatSource.scheduleChatFilesDeletionByPrefixes({
+          items: [
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'room/' },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'project%20a' },
+            { sourceType: ChatSourceTypeEnum.app, sourceId, uId, chatId: 'legacy chat' }
+          ],
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    const dispatchedPrefixes = dispatched.map((job) => job.prefix);
+    expect(dispatchedPrefixes).not.toContain(`chat/app/${sourceId}/${uId}/room/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/${sourceId}/${uId}/room/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/app/${sourceId}/${uId}/project%20a/`);
+    expect(dispatchedPrefixes).not.toContain(`chat/${sourceId}/${uId}/project%20a/`);
+    expect(dispatchedPrefixes).toContain(`chat/app/${sourceId}/${uId}/legacy chat/`);
+
+    // Simulate Mongo ack failure after first physical deletion
+    const failAckSpy = vi
+      .spyOn(connectionMongo.models.s3_ttls, 'deleteOne')
+      .mockRejectedValue(new Error('mongo ack failed'));
+    for (const job of dispatched) {
+      await expect(executeS3DeleteJob(job)).rejects.toThrow('mongo ack failed');
+    }
+    failAckSpy.mockRestore();
+
+    // Sibling chats upload and promote new attachments while old TTL records are still pending replay
+    const siblingAfterPrivateKeys = [
+      `chat/app/${sourceId}/${uId}/room/live-after.png`,
+      `chat/app/${sourceId}/${uId}/project%20a/live-after.png`
+    ];
+    for (const key of siblingAfterPrivateKeys) {
+      await injectRepo(S3TtlRepoToken).create({
+        bucketName: privateBucketName,
+        minioKey: key,
+        expiredTime: new Date(Date.now() + 60_000)
+      });
+      await storage.uploadObject({ key, body: Buffer.from('after') });
+      await removeS3TTL({ key, bucketName: 'private' });
+    }
+
+    // Cron re-dispatches all unacknowledged records and Worker completes ack
+    dispatched.length = 0;
+    await clearExpiredMinioFiles();
+    expect(dispatched.length).toBeGreaterThan(0);
+    for (const job of dispatched) {
+      await executeS3DeleteJob(job);
+    }
+
+    for (const key of deletedPrivateKeys) {
+      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    }
+    for (const key of deletedPublicKeys) {
+      expect(await publicStorage.checkObjectExists({ key })).toMatchObject({ exists: false });
+    }
+    for (const key of [...siblingPrivateKeys, ...siblingAfterPrivateKeys]) {
+      expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: true });
+    }
+    for (const key of siblingPublicKeys) {
+      expect(await publicStorage.checkObjectExists({ key })).toMatchObject({ exists: true });
+    }
+    expect(await s3TtlCollection().countDocuments({})).toBe(0);
+  });
 });

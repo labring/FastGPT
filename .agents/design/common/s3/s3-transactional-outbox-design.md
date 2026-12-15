@@ -92,7 +92,7 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/service/support/invoke/invoke.ts`：`handleFileUpload` 传 `expiredTime: null` 并删除无用的 `removeS3TTL`。
 
 ### Phase 3 · Chat / Dataset / Skill 域迁移
-- `packages/service/common/s3/sources/chat/index.ts`：内部封装 `getChatDeletePrefixes`（规范末尾 `/`、过滤 SDK 非法/超长前缀、涵盖 `private`/`public` 与 `legacyPrefix`），提供单条与批量 `scheduleChatFilesDeletionByPrefix(es)`，清理直投队列方法 `deleteChatFilesByPrefix` / `deleteChatFileByKey`。
+- `packages/service/common/s3/sources/chat/index.ts`：内部封装 `getChatDeletePrefixes`（规范末尾 `/`、过滤 SDK 非法/超长前缀、标识段含 `/` 或 `%` 时仅登记编码前缀防止误伤相邻会话目录、涵盖 `private`/`public` 与 `legacyPrefix`），提供单条与批量 `scheduleChatFilesDeletionByPrefix(es)`，清理直投队列方法 `deleteChatFilesByPrefix` / `deleteChatFileByKey`。
 - `packages/service/core/chat/delete.ts`：单/批量删会话按有界批次（100）包入 `runInTransaction`，同事务批量写 `prefixes(0s)`（明确不处理 `chatId` 复用重放误删）；整源删（App/Skill 删除）先删子表再在最终删 `MongoChat` 同事务写整源 `prefixKey(0s)`，提交后立即冲刷。
 - `packages/service/core/dataset/controller.ts` & `packages/service/core/dataset/collection/controller.ts`：`delDatasetRelevantData` 与 `delCollection` 事务内直接 `scheduleS3Deletion(keys/prefix, 0s, tx)`，彻底删除 `cleanupJobs` 返回值与 `dispatchDatasetStorageCleanup`。
 - `packages/service/core/dataset/delete/processor.ts` & `projects/app/src/pages/api/core/dataset/collection/delete.ts` & `projects/app/src/pages/api/core/dataset/update.ts`：移除事务外 `dispatchDatasetStorageCleanup`；同步清理 `S3DatasetSource` 直投方法 `deleteDatasetFile*`。
