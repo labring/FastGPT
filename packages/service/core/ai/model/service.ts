@@ -410,7 +410,11 @@ export const createModelsFromTemplates = async ({
   const stageBindings = async (items: { _id: string; model: string }[], tx: DbSession) => {
     if (!channelIds?.length) return;
     await aiModelRepo.stageChannelChanges({
-      changes: items.map((item) => ({ modelId: item._id, model: item.model })),
+      changes: items.map((item) => ({
+        modelId: item._id,
+        model: item.model,
+        bindingActor: existingByModel.has(item.model) ? audit : undefined
+      })),
       channelIds,
       tx
     });
@@ -440,9 +444,7 @@ export const createModelsFromTemplates = async ({
   if (models.length > 0) await refreshMutationCatalog(context);
   const { boundChannelCount } = channelIds?.length
     ? await syncCommittedModelChannels({
-        modelIds: [...existing, ...models].map((item) => item._id),
-        installed: new Map(existing.map((item) => [item._id, item])),
-        audit
+        modelIds: [...existing, ...models].map((item) => item._id)
       })
     : { boundChannelCount: 0 };
   if (audit && models.length > 0) {

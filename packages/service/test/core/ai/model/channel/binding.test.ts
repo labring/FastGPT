@@ -213,6 +213,28 @@ describe('channel binding write serialization', () => {
     expect(mocks.group.update).toHaveBeenCalledTimes(3);
   });
 
+  it('stops processing further channels when the recovery lease expires', async () => {
+    setChannel(1, { models: ['deleted'] });
+    setChannel(2, { models: ['deleted'] });
+    let expired = false;
+    mocks.group.update.mockImplementationOnce(async () => {
+      expired = true;
+      throw new Error('write failed');
+    });
+    await expect(
+      removeModelsFromChannels({
+        channelType: 'team',
+        tmbId: TMB_ID,
+        models: ['deleted'],
+        selectUnclaimed: async (names) => new Set(names),
+        assertRecoveryValid: () => {
+          if (expired) throw new Error('recovery lease lost');
+        }
+      })
+    ).rejects.toThrow('recovery lease lost');
+    expect(mocks.group.get).toHaveBeenCalledTimes(1);
+  });
+
   it('removes deleted models against the latest channel state without clobbering concurrent additions', async () => {
     setChannel(1, {
       models: ['delete-me', 'stay-model'],

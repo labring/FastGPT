@@ -111,6 +111,17 @@ const aiModelSchema = new Schema<AIModelMongoDoc>(
           id: { type: String, required: true },
           previousModels: { type: [String], default: undefined },
           channelIds: { type: [Number], default: undefined },
+          bindingActors: {
+            type: Map,
+            of: new Schema(
+              {
+                userId: { type: String, required: true },
+                teamId: { type: String, required: true },
+                tmbId: { type: String, required: true }
+              },
+              { _id: false }
+            )
+          },
           importChannelId: Number,
           unboundChannelIds: { type: [Number], default: undefined }
         },

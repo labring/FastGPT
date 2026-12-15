@@ -1,9 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
-import type {
-  AIModelSummaryDTO,
-  ModelChannelChange
-} from '@fastgpt/dal/db/repos/aiModel/repo.type';
+import type { ModelChannelChange } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -70,6 +67,22 @@ const pendingChannelIds = ({
   pendingChannelChanges: { channelIds = [], importChannelId }
 }: ModelChannelChange) => (importChannelId ? [...channelIds, importChannelId] : channelIds);
 
+// 多次追加可合并到同一待办。按操作人分组后复用原有绑定审计，只记录实际新增的渠道。
+const groupBindingsByActor = ({
+  channelIds,
+  bindingActors
+}: ModelChannelChange['pendingChannelChanges']) => {
+  const groups = new Map<string, { audit?: ModelAuditActor; ids: number[] }>();
+  for (const id of channelIds ?? []) {
+    const audit = bindingActors?.[id];
+    const key = audit ? `${audit.userId}:${audit.tmbId}` : '';
+    const group = groups.get(key);
+    if (group) group.ids.push(id);
+    else groups.set(key, { audit, ids: [id] });
+  }
+  return groups.values();
+};
+
 /** 同一成员的一批软删除共用一次渠道列表和每个渠道一次写入。 */
 const syncDeletedModels = async (rows: ModelChannelChange[], assertValid?: () => void) => {
   const [first] = rows;
@@ -88,6 +101,7 @@ const syncDeletedModels = async (rows: ModelChannelChange[], assertValid?: () =>
     tmbId: tmbId ?? '',
     models: rows.flatMap((row) => [row.model, ...(row.pendingChannelChanges.previousModels ?? [])]),
     pendingChannelIds: rows.flatMap(pendingChannelIds),
+    assertRecoveryValid: assertValid,
     selectUnclaimed: async (names) => {
       const live = await repo.listSummariesByModelNamesInScope({ models: names, scope: filter });
       const remaining = new Set(names);
@@ -106,13 +120,9 @@ const syncDeletedModels = async (rows: ModelChannelChange[], assertValid?: () =>
  */
 const syncPendingModelChannels = async ({
   modelIds,
-  audit,
-  installed,
   assertValid
 }: {
   modelIds?: string[];
-  audit?: ModelAuditActor;
-  installed?: Map<string, AIModelSummaryDTO>;
   assertValid?: () => void;
 }) => {
   const repo = injectRepo(AIModelRepoToken);
@@ -169,6 +179,7 @@ const syncPendingModelChannels = async ({
           newModel: model,
           pendingChannelIds: pendingChannelIds(row),
           unboundChannelIds: pending.unboundChannelIds,
+          assertRecoveryValid: assertValid,
           canWrite: () => canWrite(oldModel)
         });
       }
@@ -191,23 +202,28 @@ const syncPendingModelChannels = async ({
         }
       }
       if (pending.channelIds?.length) {
-        const existing = installed?.get(modelId);
-        await updateModelChannelBindings({
-          ...scope,
-          model,
-          addChannelIds: pending.channelIds,
-          canBind: canWrite,
-          ...(audit &&
-            existing && {
-              audit,
-              auditModel: { modelId, name: existing.name, provider: existing.provider }
-            }),
-          ...(!existing && {
-            onSettled: (result) => {
-              for (const id of result.addedChannelIds) bound.add(id);
-            }
-          })
-        });
+        const results = await Promise.allSettled(
+          Array.from(groupBindingsByActor(pending), ({ audit, ids }) =>
+            updateModelChannelBindings({
+              ...scope,
+              model,
+              addChannelIds: ids,
+              canBind: canWrite,
+              ...(audit
+                ? {
+                    audit,
+                    auditModel: { modelId, name: row.name, provider: row.provider }
+                  }
+                : {
+                    onSettled: (result) => {
+                      for (const id of result.addedChannelIds) bound.add(id);
+                    }
+                  })
+            })
+          )
+        );
+        const failed = results.find((result) => result.status === 'rejected');
+        if (failed) throw failed.reason;
       }
       assertValid?.();
       await repo.acknowledgeChannelChanges({ changes: [row] });

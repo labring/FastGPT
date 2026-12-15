@@ -225,18 +225,24 @@ export type BulkSyncSystemAIModelOperation = z.input<typeof BulkSyncSystemAIMode
 
 export type AIModelListSortBy = 'none' | 'idDesc';
 
+const BindingActorSchema = z.object({
+  userId: z.string().min(1),
+  teamId: z.string().min(1),
+  tmbId: z.string().min(1)
+});
+
 /** 仅保存尚未完成的增量。目标名称和删除状态始终取自同一条模型记录。 */
 export const PendingChannelChangesSchema = z.object({
   id: EntityIdStringSchema,
   previousModels: z.array(z.string().min(1)).optional(),
   channelIds: z.array(z.number().int().positive()).optional(),
+  bindingActors: z.record(z.string().regex(/^[1-9][0-9]*$/), BindingActorSchema).optional(),
   importChannelId: z.number().int().positive().optional(),
   unboundChannelIds: z.array(z.number().int().positive()).optional()
 });
 export type PendingChannelChanges = z.infer<typeof PendingChannelChangesSchema>;
 
-export const ModelChannelChangeReadSchema = z.object({
-  _id: EntityIdSchema,
+export const ModelChannelChangeReadSchema = AIModelSummaryReadSchema.extend({
   scope: ModelScopeWriteSchema,
   teamId: EntityIdSchema.nullish(),
   tmbId: EntityIdSchema.nullish(),
@@ -347,7 +353,12 @@ export type AIModelRepository = {
 
   /** 模型变更与渠道待办一同提交。重复改名合并历史名，未完成的绑定延续到最新名称。 */
   stageChannelChanges: (params: {
-    changes: readonly { modelId: string; model: string; previousModel?: string }[];
+    changes: readonly {
+      modelId: string;
+      model: string;
+      previousModel?: string;
+      bindingActor?: z.infer<typeof BindingActorSchema>;
+    }[];
     channelIds?: number[];
     importChannelId?: number;
     tx: DbSession;

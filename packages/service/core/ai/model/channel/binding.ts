@@ -262,6 +262,7 @@ type ChannelReferenceScope = {
   channelType: ChannelType;
   tmbId: string;
   pendingChannelIds?: number[];
+  assertRecoveryValid?: () => void;
 };
 
 /**
@@ -272,6 +273,7 @@ const patchReferencingChannels = async ({
   channelType,
   tmbId,
   pendingChannelIds,
+  assertRecoveryValid,
   models,
   buildPatch
 }: ChannelReferenceScope & {
@@ -291,7 +293,9 @@ const patchReferencingChannels = async ({
       candidates.add(channel.id);
     }
   }
+  const failures: unknown[] = [];
   for (const channelId of candidates) {
+    assertRecoveryValid?.();
     await withChannelWriteLock({
       channelType,
       tmbId,
@@ -301,11 +305,18 @@ const patchReferencingChannels = async ({
         if (!latest) return;
         const patch = await buildPatch(latest);
         if (!patch) return;
+        assertRecoveryValid?.();
         assertValid();
         await client.update(channelId, patch);
       }
+    }).catch((error) => {
+      // 单渠道失败不影响其他渠道，统一补偿租约失效则立即结束本轮。
+      assertRecoveryValid?.();
+      failures.push(error);
     });
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Channel synchronization failed');
 };
 
 export const syncModelNameInChannels = async ({

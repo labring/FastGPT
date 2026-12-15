@@ -5,7 +5,15 @@ import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/run
 import { aiProxyClient } from '@fastgpt/service/thirdProvider/aiproxy/client';
 import { getMemberGroupId } from '@fastgpt/service/thirdProvider/aiproxy/group';
 import { getAIProxyAdminConfig } from '@fastgpt/service/thirdProvider/aiproxy/config';
-import { createModel, updateModel, deleteModels } from '@fastgpt/service/core/ai/model/service';
+import {
+  createModel,
+  createModelsFromTemplates,
+  updateModel,
+  deleteModels
+} from '@fastgpt/service/core/ai/model/service';
+import * as templates from '@fastgpt/service/core/ai/model/template';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import { importFromChannel } from '@fastgpt/service/core/ai/model/importFromChannel';
 import { recoverModelChannelChanges } from '@fastgpt/service/core/ai/model/channel/recovery';
 import { updateModelChannelBindings } from '@fastgpt/service/core/ai/model/channel/binding';
@@ -97,6 +105,113 @@ describe.runIf(process.env.MODEL_CHANNEL_INTEGRATION === '1')(
       const channel = await client.get(b);
       expect(channel.models ?? []).toEqual([]);
       expect(channel.model_mapping ?? {}).toEqual({});
+      expect(await pending(modelId)).toBeUndefined();
+    });
+
+    it.each([false, true])(
+      'honors a channel unlink by old name unless reused (reused=%s)',
+      async (reused) => {
+        const id = await createChannel();
+        const original = draft('m-' + createEntityId());
+        const renamed = draft(original.model + '-next');
+        const update = client.update;
+        vi.spyOn(client, 'update')
+          .mockImplementationOnce(async (channelId, patch) => {
+            await update(channelId, patch);
+            throw new Error('receipt lost');
+          })
+          .mockRejectedValueOnce(new Error('rename failed'));
+        const { modelId } = await createModel({ modelData: original, channelIds: [id] });
+        await updateModel({ modelId, modelData: renamed });
+        if (reused) await createModel({ modelData: original });
+        expect((await client.get(id)).models).toEqual([original.model]);
+        await updateChannel({
+          id,
+          channelType: 'system',
+          tmbId: '',
+          channelData: { removeModels: [original.model] }
+        });
+        expect((await client.get(id)).models ?? []).toEqual([]);
+        await run();
+        expect((await client.get(id)).models ?? []).toEqual(reused ? [renamed.model] : []);
+        expect(await pending(modelId)).toBeUndefined();
+      }
+    );
+
+    it('cleans healthy channels while the first deletion keeps failing', async () => {
+      const ids = [await createChannel(), await createChannel()];
+      const modelIds = [];
+      for (const id of ids) {
+        const { modelId } = await createModel({
+          modelData: draft('m-' + createEntityId()),
+          channelIds: [id]
+        });
+        modelIds.push(modelId);
+      }
+      const update = client.update;
+      let blocked: number | undefined;
+      const writes = vi.spyOn(client, 'update').mockImplementation(async (id, patch) => {
+        blocked ??= id;
+        if (id === blocked) throw new Error('channel unavailable');
+        return update(id, patch);
+      });
+      await deleteModels({ modelIds });
+      const healthy = ids.find((id) => id !== blocked)!;
+      expect((await client.get(healthy)).models ?? []).toEqual([]);
+      await run();
+      expect(writes.mock.calls.filter(([id]) => id === healthy)).toHaveLength(1);
+      expect(await pending(modelIds[ids.indexOf(blocked!)])).toBeDefined();
+      writes.mockRestore();
+      await run();
+      for (const modelId of modelIds) expect(await pending(modelId)).toBeUndefined();
+    });
+
+    it('audits only new template bindings for each actor across retries', async () => {
+      const first = await createChannel();
+      const second = await createChannel();
+      const modelData = draft('m-' + createEntityId());
+      const { modelId } = await createModel({ modelData });
+      vi.spyOn(templates, 'refreshModelTemplates').mockResolvedValue([modelData]);
+      vi.spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId').mockImplementation(
+        async ({ fallbackTmbId }) => fallbackTmbId
+      );
+      const auditLog = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      const writes = vi.spyOn(client, 'update').mockRejectedValue(new Error('unavailable'));
+      const actors = [first, second].map(() => ({
+        userId: createEntityId(),
+        teamId: createEntityId(),
+        tmbId: createEntityId()
+      }));
+      for (const [index, channelId] of [first, second].entries()) {
+        await createModelsFromTemplates({
+          templates: [{ model: modelData.model, type: modelData.type }],
+          channelIds: [channelId],
+          audit: actors[index]
+        });
+      }
+      expect(auditLog).not.toHaveBeenCalled();
+      writes.mockRestore();
+      const update = client.update;
+      vi.spyOn(client, 'update').mockImplementation(async (id, patch) => {
+        if (id === second) throw new Error('still unavailable');
+        return update(id, patch);
+      });
+      await run();
+      expect(auditLog).toHaveBeenCalledTimes(1);
+      vi.mocked(client.update).mockRestore();
+      await run();
+      await run();
+      expect(auditLog).toHaveBeenCalledTimes(2);
+      for (const [index, channelId] of [first, second].entries()) {
+        const channel = await client.get(channelId);
+        expect(channel.models).toEqual([modelData.model]);
+        expect(auditLog).toHaveBeenCalledWith(
+          expect.objectContaining({
+            tmbId: actors[index].tmbId,
+            params: { addedChannels: [channel.name] }
+          })
+        );
+      }
       expect(await pending(modelId)).toBeUndefined();
     });
 
