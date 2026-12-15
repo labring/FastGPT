@@ -162,7 +162,7 @@
   "other_dataset": "Third-party dataset",
   "paragraph_max_deep": "Maximum paragraph depth",
   "paragraph_split": "Chunk by paragraph",
-  "paragraph_split_tip": "Priority is given to chunking according to the Makdown title paragraph. If the chunking is too long, then chunking is done according to the length.",
+  "paragraph_split_tip": "Priority is given to chunking according to the Markdown title paragraph. If the chunking is too long, then chunking is done according to the length.",
   "params_config": "Parameter settings",
   "pdf_enhance_parse": "PDF enhancement analysis",
   "pdf_enhance_parse_price": "{{price}} points/page",
