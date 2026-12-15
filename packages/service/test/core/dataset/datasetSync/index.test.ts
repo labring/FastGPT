@@ -4,14 +4,16 @@ const {
   mockGetWorker,
   mockEnqueue,
   getScheduledTime,
-  hasActiveSchedule,
+  getPendingScheduleIds,
+  getScheduledTimes,
   upsertScheduler,
   addJob,
   advanceAutoSync,
   iterateAutoSyncSchedules
 } = vi.hoisted(() => ({
   getScheduledTime: vi.fn(),
-  hasActiveSchedule: vi.fn(),
+  getPendingScheduleIds: vi.fn(),
+  getScheduledTimes: vi.fn(),
   upsertScheduler: vi.fn(),
   addJob: vi.fn(),
   advanceAutoSync: vi.fn(),
@@ -26,10 +28,12 @@ vi.mock('@fastgpt/dal/db/container', async (original) => ({
 }));
 
 vi.mock('@fastgpt/dal/redis/bullmq', () => ({
+  SKIP_DATASET_SYNC: Symbol('skipped'),
   datasetSyncMQService: {
     getWorker: mockGetWorker,
     getScheduledTime,
-    hasActiveSchedule,
+    getPendingScheduleIds,
+    getScheduledTimes,
     upsertScheduler,
     addJob,
     iterateSchedulerIds: () => []
@@ -40,6 +44,7 @@ vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
   enqueueDatasetPermissionSync: mockEnqueue
 }));
 
+import { SKIP_DATASET_SYNC } from '@fastgpt/dal/redis/bullmq';
 import {
   type DatasetSyncJobData,
   getDatasetSyncWorker,
@@ -122,28 +127,54 @@ describe('dataset sync scheduling and permission sync', () => {
     expect(processor).toHaveBeenCalledTimes(2);
   });
 
-  it('leaves the first claim to the active legacy job when BullMQ already scheduled tomorrow', async () => {
+  it.each(['active', 'backoff'])('leaves the first claim to the %s legacy job', async (state) => {
     const processor = vi.fn();
     getDatasetSyncWorker(processor);
-    const datasetId = 'dataset-1';
+    const datasetId = 'legacy';
     const next = new Date(Date.now() + 60000);
-    const row: { _id: string; nextSyncAt?: Date } = { _id: datasetId };
-    iterateAutoSyncSchedules.mockReturnValue([row]);
-    advanceAutoSync.mockImplementation(async ({ next }) => {
-      row.nextSyncAt = next;
-      return true;
-    });
-    getScheduledTime.mockResolvedValue(next);
-    hasActiveSchedule.mockResolvedValueOnce(true);
+    const job = { data: { datasetId }, repeatJobKey: datasetId, updateData: vi.fn() };
+    iterateAutoSyncSchedules.mockReturnValue([{ _id: datasetId }]);
+    if (state === 'backoff') {
+      getScheduledTime.mockRejectedValueOnce(new Error('read failed'));
+      await expect(getWrappedProcessor()(job)).rejects.toThrow('read failed');
+    }
+    getScheduledTimes.mockResolvedValueOnce([{ status: 'fulfilled', value: next }]);
+    getPendingScheduleIds.mockResolvedValueOnce(new Set([datasetId]));
     await reconcileDatasetSyncSchedulers(vi.fn());
-    expect(row.nextSyncAt).toBeUndefined();
-    await getWrappedProcessor()({
-      data: { datasetId },
-      repeatJobKey: datasetId,
-      updateData: vi.fn()
-    });
-    expect(row.nextSyncAt).toEqual(next);
-    expect(processor).toHaveBeenCalledTimes(1);
+    expect(getPendingScheduleIds).toHaveBeenCalledWith(new Map([[datasetId, next]]));
+    expect(advanceAutoSync).not.toHaveBeenCalled();
+    expect(upsertScheduler).not.toHaveBeenCalled();
+
+    getScheduledTime.mockResolvedValueOnce(next);
+    advanceAutoSync.mockResolvedValueOnce(true);
+    await getWrappedProcessor()(job);
+    expect(processor).toHaveBeenCalledOnce();
+    expect(advanceAutoSync).toHaveBeenCalledExactlyOnceWith({ datasetId, expected: null, next });
+  });
+
+  it('reads pending jobs only for legacy batches and only after looking up their schedules', async () => {
+    const next = new Date(Date.now() + 60000);
+    const rows = Array.from({ length: 201 }, (_, i) => ({
+      _id: String(i),
+      nextSyncAt: i < 100 ? undefined : next
+    }));
+    iterateAutoSyncSchedules.mockReturnValueOnce(rows);
+    getScheduledTimes.mockImplementation(async (ids: string[]) =>
+      ids.map((id) =>
+        id === '1'
+          ? { status: 'rejected', reason: new Error('read failed') }
+          : { status: 'fulfilled', value: next }
+      )
+    );
+    getPendingScheduleIds.mockResolvedValueOnce(new Set(['0']));
+    advanceAutoSync.mockResolvedValue(true);
+    await reconcileDatasetSyncSchedulers(vi.fn());
+    expect(getScheduledTimes.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 1]);
+    expect(getScheduledTime).not.toHaveBeenCalled();
+    expect(getPendingScheduleIds).toHaveBeenCalledTimes(1);
+    expect(getScheduledTimes).toHaveBeenCalledBefore(getPendingScheduleIds);
+    // 0 在途，1 读取失败，均不能回填；同批其余 98 条正常处理。
+    expect(advanceAutoSync).toHaveBeenCalledTimes(98);
     expect(upsertScheduler).not.toHaveBeenCalled();
   });
 
@@ -153,7 +184,7 @@ describe('dataset sync scheduling and permission sync', () => {
     iterateAutoSyncSchedules
       .mockReturnValueOnce([row])
       .mockReturnValueOnce([{ ...row, nextSyncAt: next }]);
-    getScheduledTime.mockResolvedValueOnce(next);
+    getScheduledTimes.mockResolvedValueOnce([{ status: 'fulfilled', value: next }]);
     await reconcileDatasetSyncSchedulers(vi.fn());
     expect(upsertScheduler).not.toHaveBeenCalled();
     expect(addJob).not.toHaveBeenCalled();
@@ -163,14 +194,16 @@ describe('dataset sync scheduling and permission sync', () => {
     const next = new Date(Date.now() + 60000);
     const row = { _id: 'dataset-1', nextSyncAt: new Date(100) };
     iterateAutoSyncSchedules.mockReturnValueOnce([row]).mockReturnValueOnce([row]);
-    getScheduledTime.mockResolvedValueOnce(next);
+    getScheduledTimes.mockResolvedValueOnce([{ status: 'fulfilled', value: next }]);
     await reconcileDatasetSyncSchedulers(vi.fn());
     expect(upsertScheduler).not.toHaveBeenCalled();
     expect(addJob).toHaveBeenCalledExactlyOnceWith({ datasetId: row._id, scheduledFor: 100 });
     const processor = vi.fn();
     getDatasetSyncWorker(processor);
     iterateAutoSyncSchedules.mockReturnValueOnce([{ ...row, nextSyncAt: next }]);
-    await getWrappedProcessor()({ data: addJob.mock.calls[0][0] });
+    await expect(getWrappedProcessor()({ data: addJob.mock.calls[0][0] })).resolves.toBe(
+      SKIP_DATASET_SYNC
+    );
     expect(processor).not.toHaveBeenCalled();
   });
 

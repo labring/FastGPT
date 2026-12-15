@@ -8,11 +8,16 @@ export { datasetSyncMQService } from '@fastgpt/dal/redis/bullmq';
 export type { DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
 
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { DatasetSyncSchedule } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { datasetSyncIntervalMs } from '@fastgpt/global/core/dataset/constants';
 import { recoverJobs } from '../../../common/system/mqRecovery';
-import { datasetSyncMQService, type DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
+import {
+  datasetSyncMQService,
+  SKIP_DATASET_SYNC,
+  type DatasetSyncJobData
+} from '@fastgpt/dal/redis/bullmq';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 
 export const addDatasetSyncJob = (data: DatasetSyncJobData) => datasetSyncMQService.addJob(data);
@@ -42,14 +47,14 @@ export const getDatasetSyncWorker = (
     if (job.repeatJobKey || scheduledFor !== undefined) {
       const datasetId = String(job.data.datasetId);
       const plan = await readSyncPlan(datasetId);
-      if (!plan) return;
+      if (!plan) return SKIP_DATASET_SYNC;
       const now = Date.now();
       const due = plan.nextSyncAt?.getTime();
       if (due !== undefined && due > now) {
         // 仅允许推进过当前计划的任务重试。关闭再开启会产生新的计划时间。
-        if (advancedTo !== due) return;
+        if (advancedTo !== due) return SKIP_DATASET_SYNC;
       } else {
-        if (scheduledFor !== undefined && scheduledFor !== due) return;
+        if (scheduledFor !== undefined && scheduledFor !== due) return SKIP_DATASET_SYNC;
         const scheduled = await datasetSyncMQService.getScheduledTime(datasetId);
         const next =
           scheduled && scheduled.getTime() > now
@@ -62,7 +67,7 @@ export const getDatasetSyncWorker = (
           expected: plan.nextSyncAt ?? null,
           next
         });
-        if (!advanced) return;
+        if (!advanced) return SKIP_DATASET_SYNC;
       }
     }
     try {
@@ -92,17 +97,43 @@ export async function refreshDatasetSyncSchedule(datasetId: string) {
 /** 启用的计划按 Mongo 时间补齐；漏跑多天只创建一次立即可执行的调度。 */
 export async function reconcileDatasetSyncSchedulers(assertValid: () => void) {
   const repo = injectRepo(DatasetRepoToken);
+  // 先读整批调度，再查在途任务。若 BullMQ 已预排明天，仍让本期 Worker 首次推进旧库计划。
+  async function* readBatch(batch: DatasetSyncSchedule[]) {
+    assertValid();
+    const times = await datasetSyncMQService.getScheduledTimes(batch.map((row) => row._id));
+    const legacy = new Map<string, Date | undefined>();
+    for (const [i, row] of batch.entries()) {
+      const result = times[i];
+      if (!row.nextSyncAt && result.status === 'fulfilled') legacy.set(row._id, result.value);
+    }
+    const pending = legacy.size
+      ? await datasetSyncMQService.getPendingScheduleIds(legacy)
+      : undefined;
+    for (const [i, row] of batch.entries()) {
+      if (!pending?.has(row._id)) yield { ...row, result: times[i] };
+    }
+  }
+
+  async function* schedules() {
+    let batch: DatasetSyncSchedule[] = [];
+    for await (const row of repo.iterateAutoSyncSchedules()) {
+      batch.push(row);
+      if (batch.length === 100) {
+        yield* readBatch(batch);
+        batch = [];
+      }
+    }
+    if (batch.length) yield* readBatch(batch);
+  }
+
   await recoverJobs({
-    rows: repo.iterateAutoSyncSchedules(),
+    rows: schedules(),
     assertValid,
-    enqueue: async ({ _id: datasetId, nextSyncAt }) => {
-      const scheduled = await datasetSyncMQService.getScheduledTime(datasetId);
-      assertValid();
+    enqueue: async ({ _id: datasetId, nextSyncAt, result }) => {
+      if (result.status === 'rejected') throw result.reason;
+      const scheduled = result.value;
       // 老版本没有保存时间。保留现有调度；两侧都没有时间时从下一周期开始。
       if (!nextSyncAt) {
-        // BullMQ 在本期 Worker 读计划前就会排好下一期。在途时让 Worker 首次推进，避免跳过本期。
-        if (await datasetSyncMQService.hasActiveSchedule(datasetId)) return;
-        assertValid();
         nextSyncAt = scheduled ?? new Date(Date.now() + datasetSyncIntervalMs);
         if (!(await repo.advanceAutoSync({ datasetId, expected: null, next: nextSyncAt }))) return;
       }
