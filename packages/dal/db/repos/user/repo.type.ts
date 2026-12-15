@@ -598,6 +598,11 @@ export type UserRepository = {
     params: { username: string; activated: boolean } & DbWriteOptions
   ) => Promise<boolean>;
 
+  /** 按主键更新 `meta.isActivatedWecomLicense` 标记，避免并发改名写错对象。 */
+  updateWecomLicenseById: (
+    params: { id: string; activated: boolean } & DbWriteOptions
+  ) => Promise<boolean>;
+
   /** 账号注销终态匿名化：置为禁用、替换不可登录用户名与随机密码，并 `$unset` 敏感/关联字段。 */
   anonymizeById: (
     params: { id: string; username: string; password: string } & DbWriteOptions

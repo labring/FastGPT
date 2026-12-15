@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AccountVerificationCapabilities } from '@fastgpt/global/support/user/account/verification/type';
 import {
   resolveAccountKindByUsername,
+  resolveAccountVerificationByBindings,
   resolveAccountVerificationByUsername
 } from '@fastgpt/global/support/user/account/verification/utils';
 
@@ -114,6 +115,111 @@ describe('resolveAccountVerificationByUsername', () => {
       status: 'unsupported',
       accountKind: 'invalid',
       unsupportedReason: 'empty_username'
+    });
+  });
+});
+
+describe('resolveAccountVerificationByBindings', () => {
+  it('disambiguates wecom OAuth from wecom-prefixed SSO strictly by binding type', () => {
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['wecom'],
+        username: 'wecom-user',
+        capabilities,
+        allowPasswordFallback: false
+      })
+    ).toEqual({
+      status: 'supported',
+      accountKind: 'wecom',
+      method: 'oauth/wecom'
+    });
+
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['sso'],
+        username: 'wecom-user',
+        capabilities,
+        allowPasswordFallback: false
+      })
+    ).toEqual({
+      status: 'supported',
+      accountKind: 'sso',
+      method: 'oauth/sso'
+    });
+  });
+
+  it('does not fall back to username prefix when bound provider is disabled', () => {
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['wecom'],
+        username: 'wecom-user',
+        capabilities: { ...capabilities, oauth: { ...capabilities.oauth, wecom: false } },
+        allowPasswordFallback: false
+      })
+    ).toEqual({
+      status: 'unsupported',
+      accountKind: 'wecom',
+      unsupportedReason: 'no_available_verification_method'
+    });
+  });
+
+  it('falls back to oldPassword when allowed and stored password exists', () => {
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['github'],
+        username: 'git-octocat',
+        capabilities: { ...capabilities, oauth: { ...capabilities.oauth, github: false } },
+        allowPasswordFallback: true,
+        oldPasswordAvailable: true
+      })
+    ).toEqual({
+      status: 'supported',
+      accountKind: 'github',
+      method: 'oldPassword'
+    });
+  });
+
+  it('falls back to resolveAccountVerificationByUsername when externalAccountTypes is empty', () => {
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: [],
+        username: 'user@example.com',
+        capabilities,
+        allowPasswordFallback: true,
+        oldPasswordAvailable: true
+      })
+    ).toEqual({
+      status: 'supported',
+      accountKind: 'email',
+      method: 'code'
+    });
+  });
+
+  it('ignores unknown and Object.prototype property names in externalAccountTypes', () => {
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['constructor', 'toString', 'valueOf', '__proto__', 'custom-idp'],
+        username: 'custom-user',
+        capabilities,
+        allowPasswordFallback: false
+      })
+    ).toEqual({
+      status: 'unsupported',
+      accountKind: 'sso',
+      unsupportedReason: 'no_available_verification_method'
+    });
+
+    expect(
+      resolveAccountVerificationByBindings({
+        externalAccountTypes: ['toString', 'constructor', 'github'],
+        username: 'custom-user',
+        capabilities,
+        allowPasswordFallback: false
+      })
+    ).toEqual({
+      status: 'supported',
+      accountKind: 'github',
+      method: 'oauth/github'
     });
   });
 });

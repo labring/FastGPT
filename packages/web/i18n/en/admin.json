@@ -1622,5 +1622,7 @@
   "ops_sandbox_view_instance_all_events": "View all events for this instance",
   "ops_sandbox_event_preview_close": "Close",
   "order_detail": "Order details",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "This is a WeCom account and does not support setting or changing a platform password.",
+  "password_unavailable_sso_tip": "Disable password login for SSO users is enabled. This SSO account cannot set or change a platform password. To re-enable it, turn off this setting in User Settings - Custom User System."
 }

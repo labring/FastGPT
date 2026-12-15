@@ -98,5 +98,10 @@
   "migrations.20261209_cleanup_mongo_indexes.errors.validationFailed": "MongoDB 索引清理結果驗證失敗。",
   "migrations.20261209_cleanup_mongo_indexes.cleanup": "清理廢棄索引",
   "migrations.20261209_cleanup_mongo_indexes.validation": "驗證清理結果",
-  "migrations.20261209_cleanup_mongo_indexes.result": "共檢查 {{totalCount}} 條廢棄索引：已清理 {{droppedCount}} 條，已不存在 {{missingCount}} 條，保守跳過 {{skippedCount}} 條。"
+  "migrations.20261209_cleanup_mongo_indexes.result": "共檢查 {{totalCount}} 條廢棄索引：已清理 {{droppedCount}} 條，已不存在 {{missingCount}} 條，保守跳過 {{skippedCount}} 條。",
+  "migrations.20261203_backfill_user_external_accounts.name": "回填外部帳號身分綁定表",
+  "migrations.20261203_backfill_user_external_accounts.description": "啟動後於背景獨立分批掃描存量外部驗證使用者（微信、GitHub、Google、Microsoft、企業微信與 SSO），依使用者名稱歷史前綴與目前實例設定回填至 user_external_accounts 綁定表；不改寫原 username，支援斷點續跑、略過歧義企微前綴交由下次登入自動補齊，並在結束後全量驗證綁定完整性。",
+  "migrations.20261203_backfill_user_external_accounts.users": "回填外部身分綁定",
+  "migrations.20261203_backfill_user_external_accounts.validation": "驗證外部身分綁定完整性",
+  "migrations.20261203_backfill_user_external_accounts.result": "已掃描 {{scannedCount}} 位使用者，回填 {{backfilledCount}} 筆外部身分綁定，略過 {{skippedAmbiguousWecomCount}} 個待登入自動識別的企微前綴帳號。"
 }

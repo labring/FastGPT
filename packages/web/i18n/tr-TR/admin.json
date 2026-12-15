@@ -1627,5 +1627,7 @@
   "ops_sandbox_view_instance_all_events": "Bu örneğin tüm anormal olaylarını gör",
   "ops_sandbox_event_preview_close": "Kapat",
   "order_detail": "Sipariş detayları",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "password_unavailable_wecom_tip": "Bu bir WeCom hesabıdır ve platform parolası ayarlamayı veya değiştirmeyi desteklemez.",
+  "password_unavailable_sso_tip": "'SSO kullanıcıları için parolayı devre dışı bırak' etkin olduğundan bu SSO hesabı platform parolası ayarlayamaz veya değiştiremez. Geri açmak için 'Kullanıcı Ayarları - Özel Kullanıcı Sistemi' altından bu ayarı kapatın."
 }

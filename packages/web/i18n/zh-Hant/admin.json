@@ -1622,5 +1622,7 @@
   "ops_sandbox_view_instance_all_events": "查看該實例全部異常",
   "ops_sandbox_event_preview_close": "收起",
   "order_detail": "訂單詳情",
-  "yuan": "{{amount}}元"
+  "yuan": "{{amount}}元",
+  "password_unavailable_wecom_tip": "該帳號為企業微信帳號，不支援設定或修改平台密碼。",
+  "password_unavailable_sso_tip": "目前已開啟「禁止 SSO 使用者使用密碼」，該帳號屬於 SSO 帳號，無法設定或修改平台密碼。如需恢復，請在「使用者設定 - 自訂使用者系統設定」中關閉此開關。"
 }
