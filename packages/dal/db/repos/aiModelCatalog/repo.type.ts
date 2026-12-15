@@ -53,6 +53,8 @@ export type UpsertSystemDefaultModelIdsWriteInput = z.input<
 const IssueScanRevisionSchema = z.number().int().positive();
 export const PendingModelIssueScanSchema = z.object({
   revision: IssueScanRevisionSchema,
+  /** 变更提交时计算的原定扫描时间（毫秒），历史登记没有该字段。 */
+  dueAt: z.number().int().positive().optional(),
   changes: z
     .array(
       z.object({
@@ -79,7 +81,7 @@ export type AIModelCatalogRepository = {
   listPendingIssueScans: (scope: AIModelCatalogScope) => Promise<PendingModelIssueScan[]>;
   acknowledgeIssueScans: (params: {
     scope: AIModelCatalogScope;
-    revision: number;
+    revisions: readonly number[];
   }) => Promise<void>;
   iterateScopesWithPendingIssueScans: () => AsyncIterable<AIModelCatalogScope>;
 

@@ -31,7 +31,13 @@ type ModelChanges = Record<string, PendingModelChange>;
 
 export type ModelIssueScanData = ModelIssueScanScope & { changes: ModelChanges };
 
-type ScanWindow = { dueAt: number; changes: ModelChanges };
+/** 每个窗口只确认自己实际扫描的批次。旧任务没有 revisions，沿用其扫描载荷。 */
+type ScanWindow = { dueAt: number; changes: ModelChanges; revisions?: number[] };
+type ScanBatch = { revision: number; dueAt?: number; changes: readonly ModelStatusChange[] };
+type ScanOutbox = {
+  load: () => Promise<readonly ScanBatch[]>;
+  acknowledge: (revisions: readonly number[]) => Promise<void>;
+};
 type DeltaWindow = ScanWindow & { reconciliations?: ModelChanges };
 
 export type ModelIssueScanJobData = ModelIssueScanScope & { deliveredRevision?: number } & (
@@ -44,18 +50,24 @@ type ModelIssueScanProcessor = (
   assertActive: RedisLeaseContext['assertValid']
 ) => Promise<void>;
 
+const getRevisions = (data?: ModelIssueScanJobData) => [
+  ...(data?.reconciliation?.revisions ?? []),
+  ...(data?.delta?.revisions ?? [])
+];
+
+const getJobId = (dedupId: string, revision: number) =>
+  `scan-${encodeURIComponent(dedupId)}-${revision}`;
+
 const getDedupId = (scope: ModelIssueScanScope) =>
   scope.scope === 'system' ? 'system' : `team:${scope.teamId}`;
 
-const getScanDelay = () => {
-  const configuredDelay = process.env.MODEL_ISSUE_SCAN_DELAY_MS;
-  if (configuredDelay === undefined) return MODEL_ISSUE_SCAN_DELAY_MS;
-
-  const delay = Number(configuredDelay);
-  if (!Number.isSafeInteger(delay) || delay <= 0) {
-    throw new Error('MODEL_ISSUE_SCAN_DELAY_MS must be a positive integer');
-  }
-  return delay;
+/** 在登记时确定截止时间，丢失任务后仍按原窗口补建。 */
+export const getModelIssueScanDueAt = () => {
+  // 无效的延迟配置不能阻断模型写事务，沿用默认时间。
+  const delay = Number(process.env.MODEL_ISSUE_SCAN_DELAY_MS);
+  return (
+    Date.now() + (Number.isSafeInteger(delay) && delay > 0 ? delay : MODEL_ISSUE_SCAN_DELAY_MS)
+  );
 };
 
 /** 目录修订号给出提交顺序。抵消净变更后仍需核对窗口内资源同步写入的标记。 */
@@ -121,108 +133,93 @@ export class ModelIssueScanMQService {
     });
   }
 
-  /** 租约内读取已提交的批次并确认投递，按目录修订号跳过此前已写入 Job 的批次。 */
-  async deliverPending(
-    scope: ModelIssueScanScope,
-    outbox: {
-      load: () => Promise<readonly { revision: number; changes: readonly ModelStatusChange[] }[]>;
-      acknowledge: (revision: number) => Promise<void>;
-    }
-  ) {
+  /** 去重键只指向尚可合并的任务。接手后的任务按首个修订号定位，包含退避中的重试。 */
+  async deliverPending(scope: ModelIssueScanScope, outbox: Pick<ScanOutbox, 'load'>) {
     const dedupId = getDedupId(scope);
     await this.withEnqueueLease(dedupId, async (lease) => {
       const batches = await outbox.load();
-      const latest = batches.at(-1);
-      if (!latest) return;
+      if (!batches.length) return;
 
       const queue = this.getQueue();
-      const pending = await this.getPending(queue, dedupId);
-      const deliveredRevision = pending?.data.deliveredRevision ?? 0;
+      const pendingId = await queue.getDeduplicationJobId(dedupId);
+      const pending = pendingId ? await queue.getJob(pendingId) : undefined;
+      if (pendingId && !pending) {
+        // 任务丢失后残留的去重键会让 BullMQ 接受入队请求却不创建任务。
+        lease.assertValid();
+        await queue.removeDeduplicationKey(dedupId);
+      }
+      const pendingRevisions = getRevisions(pending?.data);
+      const covered = new Set(pendingRevisions);
       const now = Date.now();
+      let earlier: ModelIssueScanJobData | undefined;
       let data = pending?.data;
-      for (const { revision, changes } of batches) {
-        if (revision <= deliveredRevision) continue;
-        data = this.mergeWindow({ scope, current: data, changes, now });
+      for (const batch of batches) {
+        if (covered.has(batch.revision)) continue;
+        // 已接手的任务排在待合并窗口之前。每个任务只按首个修订号查一次，跳过整批。
+        if (data === pending?.data) {
+          const claimed = await queue.getJob(getJobId(dedupId, batch.revision));
+          if (claimed) {
+            if ((await claimed.getState()) === 'failed') {
+              lease.assertValid();
+              await claimed.retry('failed');
+            }
+            for (const revision of getRevisions(claimed.data)) covered.add(revision);
+            continue;
+          }
+        }
+        if (pendingRevisions.length && batch.revision < pendingRevisions[0]) {
+          // 旧任务丢失时，新窗口可能已经排队。两者各自沿用原截止时间。
+          earlier = this.mergeWindow({ scope, current: earlier, batch, now });
+        } else {
+          data = this.mergeWindow({ scope, current: data, batch, now });
+        }
       }
-      if (data && latest.revision > deliveredRevision) {
-        await this.savePending({
-          queue,
-          dedupId,
-          pending,
-          data: { ...data, deliveredRevision: latest.revision },
-          now,
-          lease
-        });
+      if (earlier) {
+        lease.assertValid();
+        await this.enqueue({ queue, dedupId, data: earlier, now, deduplicate: false });
       }
+      if (!data || data === pending?.data) return;
       lease.assertValid();
-      await outbox.acknowledge(latest.revision);
+      if (pending) await pending.updateData(data);
+      else await this.enqueue({ queue, dedupId, data, now });
     });
   }
 
   private mergeWindow({
     scope,
     current,
-    changes,
+    batch,
     now
   }: {
     scope: ModelIssueScanScope;
     current?: ModelIssueScanJobData;
-    changes: readonly ModelStatusChange[];
+    batch: ScanBatch;
     now: number;
   }): ModelIssueScanJobData | undefined {
     const delta = mergeChanges(
-      current?.delta ?? { dueAt: now + getScanDelay(), changes: {} },
-      changes
+      current?.delta ?? { dueAt: batch.dueAt ?? now, changes: {} },
+      batch.changes
     );
+    delta.revisions = [...(delta.revisions ?? []), batch.revision];
     const reconciliation = current?.reconciliation;
-    const deliveredRevision = current?.deliveredRevision;
-    const base = deliveredRevision === undefined ? scope : { ...scope, deliveredRevision };
 
     // 净差量归零后保留原截止时间；后续差量在同一 Job 中开启自己的窗口。
-    if (Object.keys(delta.changes).length > 0) return { ...base, delta, reconciliation };
+    if (Object.keys(delta.changes).length > 0) return { ...scope, delta, reconciliation };
     if (!delta.reconciliations) return current;
     return {
-      ...base,
+      ...scope,
       reconciliation: {
         dueAt: reconciliation?.dueAt ?? delta.dueAt,
+        revisions: [...(reconciliation?.revisions ?? []), ...delta.revisions],
         changes: mergeScanChanges(reconciliation?.changes, delta.reconciliations)
       }
     };
   }
 
-  private async getPending(
-    queue: ReturnType<ModelIssueScanMQService['getQueue']>,
-    dedupId: string
-  ) {
-    const pendingId = await queue.getDeduplicationJobId(dedupId);
-    return pendingId ? queue.getJob(pendingId) : undefined;
-  }
-
-  private async savePending({
-    queue,
-    dedupId,
-    pending,
-    data,
-    now,
-    lease
-  }: {
-    queue: ReturnType<ModelIssueScanMQService['getQueue']>;
-    dedupId: string;
-    pending: Awaited<ReturnType<ModelIssueScanMQService['getPending']>>;
-    data: ModelIssueScanJobData;
-    now: number;
-    lease: RedisLeaseContext;
-  }) {
-    lease.assertValid();
-    if (pending) await pending.updateData(data);
-    else await this.enqueue(queue, dedupId, data, now);
-    lease.assertValid();
-  }
-
   /** 持有本作用域及适用的系统租约时执行扫描。争用时延后一分钟，不消耗 attempts。 */
   getWorker(
     processor: ModelIssueScanProcessor,
-    acknowledge?: (scope: ModelIssueScanScope, revision: number) => Promise<void>
+    getOutbox: (scope: ModelIssueScanScope) => ScanOutbox
   ): Worker<ModelIssueScanJobData> {
     return this.binding.getWorker<ModelIssueScanJobData>(
       QueueNames.modelIssueScan,
@@ -234,7 +231,11 @@ export class ModelIssueScanMQService {
             const current = job.id && (await queue.getJob(job.id));
             if (!current) throw new Error('Running model issue scan job is missing');
 
-            const { delta, reconciliation, deliveredRevision, ...scope } = current.data;
+            const { delta, reconciliation } = current.data;
+            const scope: ModelIssueScanScope =
+              current.data.scope === 'system'
+                ? { scope: 'system' }
+                : { scope: 'team', teamId: current.data.teamId };
             const now = Date.now();
             // BullMQ 已按最早截止时间激活 Job；只有后续窗口需要单独判断。
             const pendingDelta = reconciliation && delta && delta.dueAt > now ? delta : undefined;
@@ -251,57 +252,48 @@ export class ModelIssueScanMQService {
             // BullMQ 先激活 Job；获得运行租约后才接手数据并释放自己的去重键。
             const pendingId = await queue.getDeduplicationJobId(dedupId);
             if (pendingId === job.id) {
-              // 投递方确认失败时由 Worker 补确认；释放去重键后，这批事件不能再被重投。
-              if (deliveredRevision !== undefined) {
-                if (!acknowledge) throw new Error('Model issue scan acknowledgement is missing');
-                enqueueLease.assertValid();
-                await acknowledge(scope, deliveredRevision);
-              }
               enqueueLease.assertValid();
               await queue.removeDeduplicationKey(dedupId);
             }
             if (pendingDelta && reconciliation) {
-              if (pendingId && pendingId !== job.id) {
-                // 先前接力可能已经成功，也可能由新事件占用了去重键。两种情况都要保留旧差量。
-                const pending = await queue.getJob(pendingId);
-                if (!pending) throw new Error('Pending model issue scan job is missing');
-                const earlier = pending.data.reconciliation;
-                const recovered = {
-                  dueAt: Math.min(earlier?.dueAt ?? pendingDelta.dueAt, pendingDelta.dueAt),
-                  changes: mergeScanChanges(earlier?.changes, {
-                    ...pendingDelta.reconciliations,
-                    ...pendingDelta.changes
-                  })
-                };
-                enqueueLease.assertValid();
-                await pending.updateData({ ...pending.data, reconciliation: recovered });
-                if ((await pending.getState()) === 'delayed') {
-                  enqueueLease.assertValid();
-                  await pending.changeDelay(Math.max(0, recovered.dueAt - Date.now()));
-                }
-              } else {
-                enqueueLease.assertValid();
-                await this.enqueue(queue, dedupId, { ...scope, delta: pendingDelta }, now);
-              }
-
-              // 接力完成后才裁去当前 Job 的差量。失败时保留原数据供重试。
+              // 接力失败期间若已有新窗口，按旧差量自己的 ID 独立补排，不能抢占新窗口的去重键。
+              enqueueLease.assertValid();
+              await this.enqueue({
+                queue,
+                dedupId,
+                data: { ...scope, delta: pendingDelta },
+                now,
+                deduplicate: !pendingId || pendingId === job.id
+              });
               enqueueLease.assertValid();
               await current.updateData({ ...scope, reconciliation });
             }
-            return data;
+            const revisions = pendingDelta
+              ? (reconciliation?.revisions ?? [])
+              : getRevisions(current.data);
+            return { scope, data, revisions };
           });
         const run = async (
-          data: ModelIssueScanData | undefined,
+          work: Awaited<ReturnType<typeof claim>>,
           assertActive: RedisLeaseContext['assertValid']
         ) => {
-          if (!data) return;
+          if (!work) return;
+          const { data, revisions } = work;
+          // 扫描成功但确认回执丢失时，重试应跳过已经确认的批次。
+          const outbox = getOutbox(work.scope);
+          if (revisions.length && job.attemptsMade > 0) {
+            const pending = new Set((await outbox.load()).map(({ revision }) => revision));
+            if (!revisions.some((revision) => pending.has(revision))) return;
+          }
           assertActive();
           await processor(data, assertActive);
+          assertActive();
+          if (revisions.length) await outbox.acknowledge(revisions);
         };
         try {
           await this.withRunLease(dedupId, async (lease) => {
-            const data = await claim(false);
-            if (data) return run(data, lease.assertValid);
+            const work = await claim(false);
+            if (work) return run(work, lease.assertValid);
             await this.withRunLease('system', async (systemLease) =>
               run(await claim(true), () => {
                 lease.assertValid();
@@ -325,18 +317,27 @@ export class ModelIssueScanMQService {
     );
   }
 
-  private enqueue(
-    queue: Queue<Job<ModelIssueScanJobData>>,
-    dedupId: string,
-    data: ModelIssueScanJobData,
-    now: number
-  ) {
+  private enqueue({
+    queue,
+    dedupId,
+    data,
+    now,
+    deduplicate = true
+  }: {
+    queue: Queue<Job<ModelIssueScanJobData>>;
+    dedupId: string;
+    data: ModelIssueScanJobData;
+    now: number;
+    deduplicate?: boolean;
+  }) {
     const dueAt = data.reconciliation?.dueAt ?? data.delta?.dueAt;
     if (dueAt === undefined) throw new Error('Model issue scan window is missing');
+    const [firstRevision] = getRevisions(data);
     return queue.add(QueueNames.modelIssueScan, data, {
       timestamp: now,
       delay: Math.max(0, dueAt - now),
-      deduplication: { id: dedupId }
+      jobId: firstRevision ? getJobId(dedupId, firstRevision) : undefined,
+      deduplication: deduplicate ? { id: dedupId } : undefined
     });
   }
 

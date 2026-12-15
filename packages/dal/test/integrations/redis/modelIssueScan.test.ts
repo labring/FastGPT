@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelIssueScanMQService,
   modelIssueScanMQService,
+  getModelIssueScanDueAt,
   type ModelStatusChange
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { BullMQBinding } from '@fastgpt/dal/redis/bullmq/binding';
@@ -26,15 +27,19 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
 
   const createOutbox = () => {
     let revision = 0;
-    let batches: { revision: number; changes: ModelStatusChange[] }[] = [];
+    let batches: { revision: number; dueAt: number; changes: ModelStatusChange[] }[] = [];
     return {
       commit(changes: readonly StatusChange[]) {
         revision += 1;
-        batches.push({ revision, changes: changes.map((change) => ({ ...change, revision })) });
+        batches.push({
+          revision,
+          dueAt: getModelIssueScanDueAt(),
+          changes: changes.map((change) => ({ ...change, revision }))
+        });
       },
       load: async () => batches,
-      acknowledge: vi.fn(async (revision: number) => {
-        batches = batches.filter((batch) => batch.revision > revision);
+      acknowledge: vi.fn(async (revisions: readonly number[]) => {
+        batches = batches.filter((batch) => !revisions.includes(batch.revision));
       })
     };
   };
@@ -43,12 +48,9 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     outbox.commit(changes);
     return runner.deliverPending(scope, outbox);
   };
-  const confirm: NonNullable<Parameters<ModelIssueScanMQService['getWorker']>[1]> = (
-    context,
-    revision
-  ) => {
+  const getOutbox: Parameters<ModelIssueScanMQService['getWorker']>[1] = (context) => {
     expect(context).toEqual(scope);
-    return outbox.acknowledge(revision);
+    return outbox;
   };
 
   const getPending = async () =>
@@ -81,48 +83,84 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     }
   });
 
-  it('replays a failed acknowledgement without moving the window and confirms before scanning', async () => {
+  it('keeps changes until scanning succeeds and restores a lost job at its original deadline', async () => {
     const runner = makeManualRunner();
     const openedAt = Date.now();
     const deadline = openedAt + 3_600_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
-    const confirmationFailure = new Error('Mongo acknowledgement failed');
-    outbox.commit([broken]);
-    const { acknowledge } = outbox;
-    acknowledge
-      .mockRejectedValueOnce(confirmationFailure)
-      .mockRejectedValueOnce(confirmationFailure);
+    try {
+      await deliver(runner, [broken]);
+      expect(outbox.acknowledge).not.toHaveBeenCalled();
+      const [original] = await getPending();
+      await original.remove();
 
-    await expect(runner.deliverPending(scope, outbox)).rejects.toBe(confirmationFailure);
-    const [original] = await getPending();
-    expect(original.data.deliveredRevision).toBe(1);
-    expect(original.timestamp + original.delay).toBe(deadline);
+      clock.mockReturnValue(openedAt + 5_000);
+      await runner.deliverPending(scope, outbox);
+      await runner.deliverPending(scope, outbox);
+      const pending = await getPending();
+      expect(pending).toHaveLength(1);
+      expect(pending[0].timestamp + pending[0].delay).toBe(deadline);
 
-    clock.mockReturnValue(openedAt + 5_000);
-    await expect(runner.deliverPending(scope, outbox)).rejects.toBe(confirmationFailure);
-    const [replayed] = await getPending();
-    expect(replayed.id).toBe(original.id);
-    expect(replayed.data).toEqual(original.data);
-    expect(replayed.timestamp + replayed.delay).toBe(deadline);
-
-    const scan = vi.fn(async () => {
+      const scan = vi.fn(async () => {
+        expect(await outbox.load()).toHaveLength(1);
+        await runner.deliverPending(scope, outbox);
+        expect(await getPending()).toHaveLength(0);
+      });
+      clock.mockReturnValue(deadline);
+      const worker = runner.getWorker(scan, getOutbox);
+      const job = await worker.getNextJob('confirm', { block: false });
+      expect(job?.id).toBe(pending[0].id);
+      await worker.processJob(job, 'confirm', () => false, new Set());
+      expect(scan).toHaveBeenCalledOnce();
       expect(await outbox.load()).toEqual([]);
-    });
-    clock.mockReturnValue(deadline);
-    const worker = runner.getWorker(scan, async (context, revision) => {
-      expect(await runner.getQueue().getDeduplicationJobId(dedupId)).toBe(original.id);
-      await confirm(context, revision);
-    });
-    const job = await worker.getNextJob('confirm', { block: false });
-    expect(job?.id).toBe(original.id);
-    await worker.processJob(job, 'confirm', () => false, new Set());
-    expect(scan).toHaveBeenCalledOnce();
-    expect(acknowledge.mock.calls).toEqual([[1], [1], [1]]);
+      await runner.deliverPending(scope, outbox);
+      expect(await getPending()).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
-    await runner.deliverPending(scope, outbox);
-    expect(await getPending()).toEqual([]);
-    expect(await runner.getQueue().getDeduplicationJobId(dedupId)).toBeNull();
-    clock.mockRestore();
+  it('requeues an exhausted scan once and skips a retry after Mongo committed the acknowledgement', async () => {
+    const runner = makeManualRunner();
+    const startedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    const scan = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Scan failed'));
+    const worker = runner.getWorker(scan, getOutbox);
+    try {
+      outbox.commit([broken]);
+      clock.mockReturnValue(startedAt + 3_600_001);
+      await runner.deliverPending(scope, outbox);
+      const first = await worker.getNextJob('first', { block: false });
+      expect(first?.delay).toBe(0);
+      first.opts.attempts = 1;
+      await worker.processJob(first, 'first', () => false, new Set());
+      expect(await first.getState()).toBe('failed');
+      expect(outbox.acknowledge).not.toHaveBeenCalled();
+      expect(await outbox.load()).toHaveLength(1);
+
+      await runner.deliverPending(scope, outbox);
+      await runner.deliverPending(scope, outbox);
+      expect(await getPending()).toHaveLength(1);
+      const retry = await worker.getNextJob('retry', { block: false });
+      expect(retry?.id).toBe(first.id);
+      const commit = outbox.acknowledge.getMockImplementation();
+      if (!commit) throw new Error('Missing outbox acknowledgement');
+      outbox.acknowledge.mockImplementationOnce(async (revisions) => {
+        await commit(revisions);
+        throw new Error('Mongo acknowledgement response lost');
+      });
+      await worker.processJob(retry, 'retry', () => false, new Set());
+      expect(await outbox.load()).toEqual([]);
+      clock.mockReturnValue(startedAt + 3_620_000);
+      const last = await worker.getNextJob('last', { block: false });
+      expect(last?.id).toBe(first.id);
+      await worker.processJob(last, 'last', () => false, new Set());
+      expect(scan).toHaveBeenCalledTimes(2);
+      expect(outbox.acknowledge).toHaveBeenCalledOnce();
+      expect(await getPending()).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('executes A at its original deadline and hands off B without a second pending job', async () => {
@@ -154,7 +192,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
           pending: (await getPending()).length,
           active: await runner.getQueue().getActiveCount()
         });
-      }, confirm);
+      }, getOutbox);
       const take = (token: string, now: number) => {
         clock.mockReturnValue(now);
         return worker.getNextJob(token, { block: false });
@@ -165,6 +203,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
       expect(firstJob?.id).toBe(pending[0].id);
       await worker.processJob(firstJob, 'first', () => false, new Set());
 
+      expect((await outbox.load()).map(({ revision }) => revision)).toEqual([3]);
       const continuation = await getPending();
       expect(continuation).toHaveLength(1);
       expect(continuation[0].id).not.toBe(firstJob.id);
@@ -176,6 +215,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
       expect(secondJob?.id).toBe(continuation[0].id);
       await worker.processJob(secondJob, 'second', () => false, new Set());
 
+      expect(await outbox.load()).toEqual([]);
       expect(executions).toEqual([
         { models: ['A'], at: firstDeadline, pending: 1, active: 1 },
         { models: ['B'], at: secondDeadline, pending: 0, active: 1 }
@@ -208,7 +248,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
 
       const worker = runner.getWorker(async ({ changes }) => {
         scans.push(Object.keys(changes));
-      }, confirm);
+      }, getOutbox);
       const take = (token: string, now: number) => {
         clock.mockReturnValue(now);
         return worker.getNextJob(token, { block: false });
@@ -228,7 +268,11 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
       expect(retry?.id).toBe(failed.id);
       await worker.processJob(retry, 'first-retry', () => false, new Set());
       expect(scans).toEqual([['A']]);
-      expect(await getPending()).toHaveLength(1);
+      await runner.deliverPending(scope, outbox);
+      expect((await getPending()).map(({ data }) => data.delta?.dueAt).sort()).toEqual([
+        secondDeadline,
+        thirdDeadline
+      ]);
 
       expect(await take('before-B', secondDeadline - 1)).toBeUndefined();
       const second = await take('second', secondDeadline);
@@ -242,6 +286,32 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
       await worker.processJob(third, 'third', () => false, new Set());
       expect(scans).toEqual([['A'], ['B'], ['C']]);
       expect(await getPending()).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('restores a lost retry immediately without advancing a newer window', async () => {
+    const runner = makeManualRunner();
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    const scan = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Scan failed'));
+    try {
+      await deliver(runner, [broken]);
+      clock.mockReturnValue(started + 3_600_000);
+      const worker = runner.getWorker(scan, getOutbox);
+      const job = await worker.getNextJob('first', { block: false });
+      await worker.processJob(job, 'first', () => false, new Set());
+      await deliver(runner, [{ ...broken, modelId: 'second' }]);
+      await job.remove();
+      await runner.deliverPending(scope, outbox);
+      await runner.deliverPending(scope, outbox);
+      const restored = await worker.getNextJob('restore', { block: false });
+      expect(restored?.data.delta?.revisions).toEqual([1]);
+      await worker.processJob(restored, 'restore', () => false, new Set());
+      expect(await outbox.load()).toMatchObject([{ revision: 2 }]);
+      const [later] = await getPending();
+      expect(later.timestamp + later.delay).toBe(started + 7_200_000);
     } finally {
       clock.mockRestore();
     }
@@ -306,8 +376,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     };
     expect((await queue.getJob(id))?.data).toEqual({
       ...scope,
-      deliveredRevision: 4,
-      reconciliation: { dueAt: deadline, changes: reconciliationChanges }
+      reconciliation: { revisions: [1, 2, 3, 4], dueAt: deadline, changes: reconciliationChanges }
     });
 
     const next = { ...broken, modelId: 'next-window-model' };
@@ -352,12 +421,12 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     if (!pendingId) throw new Error('Expected a pending scan');
     await service.deliverPending(scope, outbox);
 
-    expect(outbox.acknowledge.mock.calls).toEqual([[2]]);
-    expect(await outbox.load()).toEqual([]);
+    expect(outbox.acknowledge).not.toHaveBeenCalled();
+    expect(await outbox.load()).toHaveLength(2);
     expect(await queue.getDeduplicationJobId(dedupId)).toBe(pendingId);
     expect((await queue.getJob(pendingId))?.data).toMatchObject({
-      deliveredRevision: 2,
       delta: {
+        revisions: [1, 2],
         changes: {
           [broken.modelId]: {
             initialStatus: 'active',
@@ -391,7 +460,7 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     runner.getWorker(async () => {
       running.resolve();
       await releaseFirst.promise;
-    }, confirm);
+    }, getOutbox);
     try {
       await deliver(runner, [broken]);
       await running.promise;

@@ -132,15 +132,13 @@ afterEach(() => {
 });
 
 describe('model issue scan with MongoDB', () => {
-  it('retries an earlier scope when its timer expires during a later scope delivery', async () => {
+  it('continues after a delivery failure and stops the next round when the recovery lease expires', async () => {
     const scopes = [newId(), newId()].map(
       (teamId) => ({ scope: ModelScopeEnum.team, teamId }) as const
     );
     const models = await Promise.all(scopes.map(({ teamId }) => createModel({ teamId })));
     const deliveryError = new Error('Redis unavailable');
-    const deliverPending = modelIssueScanMQService.deliverPending.bind(modelIssueScanMQService);
     const deliver = vi.spyOn(modelIssueScanMQService, 'deliverPending');
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     for (const [index, scope] of scopes.entries()) {
       deliver.mockRejectedValueOnce(deliveryError);
       await updateModelStatus({
@@ -151,30 +149,21 @@ describe('model issue scan with MongoDB', () => {
       });
     }
 
-    const deliveringLater = Promise.withResolvers<void>();
-    const releaseLater = Promise.withResolvers<void>();
-    deliver.mockRejectedValueOnce(deliveryError).mockImplementationOnce(async (...args) => {
-      deliveringLater.resolve();
-      await releaseLater.promise;
-      await deliverPending(...args);
-    });
-    const recovery = recoverModelIssueScans();
-    try {
-      await Promise.race([deliveringLater.promise, recovery]);
-      expect(deliver).toHaveBeenCalledTimes(4);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(deliver).toHaveBeenCalledTimes(4);
-    } finally {
-      releaseLater.resolve();
-      await recovery;
+    deliver.mockClear().mockRejectedValueOnce(deliveryError);
+    await recoverModelIssueScans(assertActive);
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.map(([scope]) => scope)).toEqual(expect.arrayContaining(scopes));
+    for (const scope of scopes) {
+      await expect(readPendingModelIssueScans(scope)).resolves.toMatchObject([
+        { revision: 1, dueAt: expect.any(Number) }
+      ]);
     }
-
-    await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(5));
-    await vi.waitFor(async () => {
-      for (const scope of scopes) {
-        await expect(readPendingModelIssueScans(scope)).resolves.toEqual([]);
-      }
-    });
+    await expect(
+      recoverModelIssueScans(() => {
+        throw new Error('Lease lost');
+      })
+    ).rejects.toThrow('Lease lost');
+    expect(deliver).toHaveBeenCalledTimes(2);
   });
 
   it('redelivers only the affected scope when Mongo commits but the outcome is unknown', async () => {
@@ -209,11 +198,11 @@ describe('model issue scan with MongoDB', () => {
     await expect(readModelCatalogRevision(scope)).resolves.toBe(1);
     await expect(readPendingModelIssueScans(scope)).resolves.toMatchObject([{ revision: 1 }]);
 
+    const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(deliver).toHaveBeenCalledExactlyOnceWith(scope, expect.any(Object));
-    await vi.waitFor(async () => {
-      await expect(readPendingModelIssueScans(scope)).resolves.toEqual([]);
-    });
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    await expect(readPendingModelIssueScans(scope)).resolves.toMatchObject([{ revision: 1 }]);
     expect(findCatalogs).not.toHaveBeenCalled();
   });
 
@@ -264,8 +253,8 @@ describe('model issue scan with MongoDB', () => {
     await expect(findAIModelDocById(modelId)).resolves.toMatchObject({ isActive: false });
     await expect(findAppById(appId)).resolves.not.toHaveProperty('modelIssues');
 
-    await recoverModelIssueScans();
-    await expect(readPendingModelIssueScans(scope)).resolves.toEqual([]);
+    await recoverModelIssueScans(assertActive);
+    await expect(readPendingModelIssueScans(scope)).resolves.toEqual(pending);
     const delta = enqueue.mock.calls[1]?.[1].delta;
     if (!delta) throw new Error('Expected the retry to enqueue a model scan');
     await scanModelIssues({ ...scope, changes: delta.changes }, assertActive);
