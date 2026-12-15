@@ -1,15 +1,13 @@
 ---
 title: Dataset API (historical parameter archive)
 deprecated: true
-sidebarTag: No longer maintained
 description: Archived handwritten knowledge base, collection, and data chunk API parameters; use System OpenAPI for current contracts.
 ---
 
 This archive preserves historical handwritten reference material. Some fields, endpoints, and model names belong to older releases. Follow the [current integration guide](/en/openapi/dataset) and your deployment’s generated contract for current work.
 
-
-| How to Get Dataset ID (datasetId)       | How to Get Collection ID (collectionId)    |
-| --------------------------------------- | ------------------------------------------ |
+| How to Get Dataset ID (datasetId)                                          | How to Get Collection ID (collectionId)                                                |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | ![Locate the Dataset ID in the URL](/imgs/optimized/getDatasetId.png.webp) | ![Locate the Collection ID in the interface](/imgs/optimized/getCollectionId.png.webp) |
 
 ## Dataset
@@ -215,23 +213,23 @@ curl --location --request DELETE 'http://localhost:3000/api/core/dataset/delete?
 
 **Request**
 
-| Parameter        | Description                                                                                                                                     | Required |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| datasetId        | Dataset ID                                                                                                                                      | ✅       |
-| parentId：       | Parent ID. Defaults to root directory if not provided                                                                                           |          |
-| trainingType     | Data processing method (optional, defaults to `chunk`). `chunk`: split by text length; `qa`: Q&A extraction                                     |          |
-| indexPrefixTitle | Whether to auto-generate title index                                                                                                            |          |
-| customPdfParse   | Whether to enable enhanced PDF parsing. Default false: disabled; true: enabled                                                                  |          |
-| autoIndexes      | Whether to auto-generate indexes (commercial version only)                                                                                      |          |
-| imageIndex       | Whether to auto-generate image indexes (commercial version only)                                                                                |          |
-| chunkSettingMode | Chunk parameter mode. auto: system default; custom: manual specification                                                                        |          |
-| chunkSplitMode   | Chunk split mode. size: split by length; char: split by character. Ineffective when chunkSettingMode=auto.                                      |          |
-| chunkSize        | Chunk size, default 1500. Ineffective when chunkSettingMode=auto.                                                                               |          |
-| indexSize        | Index size, default 512, must be less than embedding model max token. Ineffective when chunkSettingMode=auto.                                   |          |
-| chunkSplitter    | Custom highest priority split symbol. Won't split further unless exceeding file processing max context. Ineffective when chunkSettingMode=auto. |          |
-| qaPrompt         | QA split prompt                                                                                                                                 |          |
+| Parameter        | Description                                                                                                                                                                                   | Required |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| datasetId        | Dataset ID                                                                                                                                                                                    | ✅       |
+| parentId：       | Parent ID. Defaults to root directory if not provided                                                                                                                                         |          |
+| trainingType     | Data processing method (optional, defaults to `chunk`). `chunk`: split by text length; `qa`: Q&A extraction                                                                                   |          |
+| indexPrefixTitle | Whether to auto-generate title index                                                                                                                                                          |          |
+| customPdfParse   | Whether to enable enhanced PDF parsing. Default false: disabled; true: enabled                                                                                                                |          |
+| autoIndexes      | Whether to auto-generate indexes (commercial version only)                                                                                                                                    |          |
+| imageIndex       | Whether to auto-generate image indexes (commercial version only)                                                                                                                              |          |
+| chunkSettingMode | Chunk parameter mode. auto: system default; custom: manual specification                                                                                                                      |          |
+| chunkSplitMode   | Chunk split mode. size: split by length; char: split by character. Ineffective when chunkSettingMode=auto.                                                                                    |          |
+| chunkSize        | Chunk size, default 1500. Ineffective when chunkSettingMode=auto.                                                                                                                             |          |
+| indexSize        | Index size, default 512, must be less than embedding model max token. Ineffective when chunkSettingMode=auto.                                                                                 |          |
+| chunkSplitter    | Custom highest priority split symbol. Won't split further unless exceeding file processing max context. Ineffective when chunkSettingMode=auto.                                               |          |
+| qaPrompt         | QA split prompt                                                                                                                                                                               |          |
 | tags             | Collection tags (Commercial). Accepts structured tag objects (`[{"tag": "Applicable Dept", "value": ["All", "R&D"]}, {"tag": "Security Level", "value": 1}]`) as well as legacy string arrays |          |
-| createTime       | File creation time (Date / String)                                                                                                              |          |
+| createTime       | File creation time (Date / String)                                                                                                                                                            |          |
 
 **Response**
 
