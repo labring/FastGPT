@@ -7,7 +7,8 @@ export enum OutLinkErrEnum {
   linkUnInvalid = 'linkUnInvalid',
   unAuthUser = 'unAuthUser',
   cannotHideBrand = 'outlinkCannotHideBrand',
-  mcpWorkflowFailed = 'outlinkMcpWorkflowFailed'
+  mcpWorkflowFailed = 'outlinkMcpWorkflowFailed',
+  exceedLimit = 'outlinkExceedLimit'
 }
 
 const errList: Array<{
@@ -46,6 +47,11 @@ const errList: Array<{
     statusText: OutLinkErrEnum.mcpWorkflowFailed,
     message: i18nT('common:core.workflow.Failed'),
     httpStatus: 500
+  },
+  {
+    statusText: OutLinkErrEnum.exceedLimit,
+    message: i18nT('common:outlink_count_exceeded'),
+    httpStatus: 403
   }
 ];
 

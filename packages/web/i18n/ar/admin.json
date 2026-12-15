@@ -453,6 +453,8 @@
   "llm_trace_retention_hours": "مدة الاحتفاظ بتتبعات النماذج اللغوية (بالساعات)",
   "oauth_login": "تسجيل الدخول عبر OAuth",
   "openapi_key_max_count": "الحد الأقصى لعدد مفاتيح OpenAPI",
+  "outlink_max_count": "الحد الأقصى للروابط لكل قناة نشر",
+  "outlink_max_count_tip": "الحد الأقصى لعدد الروابط التي يمكن إنشاؤها لكل قناة نشر في كل تطبيق. تُحسب كل قناة على حدة.",
   "opensandbox_base_url": "رابط الأساس لـ OpenSandbox",
   "opensandbox_runtime_backend": "الواجهة الخلفية لتشغيل OpenSandbox",
   "provider_settings": "إعدادات المزوّد",

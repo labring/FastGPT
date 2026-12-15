@@ -1,3 +1,4 @@
+import CreateButton from '../components/CreateButton';
 import React, { useId, useMemo, useState } from 'react';
 import {
   Box,
@@ -156,21 +157,9 @@ const MCP = ({
             </Box>
           </Box>
         </HStack>
-        <Button
-          variant={'primary'}
-          colorScheme={'blue'}
-          size={['sm', 'md']}
-          leftIcon={<MyIcon name={'common/addLight'} w="1.25rem" color="white" />}
-          {...(mcpLinkList.length >= 10
-            ? {
-                isDisabled: true,
-                title: t('common:core.app.share.Amount limit tip')
-              }
-            : {})}
-          onClick={() => setEditLinkData(defaultFormValues)}
-        >
+        <CreateButton count={mcpLinkList.length} onClick={() => setEditLinkData(defaultFormValues)}>
           {t('publish:create_mcp_publish')}
-        </Button>
+        </CreateButton>
       </Flex>
 
       <FixedTableContainer mt={3} flex={'1 1 0'} h={0} maxH="none">

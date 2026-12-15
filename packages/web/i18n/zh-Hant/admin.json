@@ -453,6 +453,8 @@
   "llm_trace_retention_hours": "LLM 追蹤保留時長 (小時)",
   "oauth_login": "OAuth 登入",
   "openapi_key_max_count": "OpenAPI Key 數量上限",
+  "outlink_max_count": "每發佈渠道數量上限",
+  "outlink_max_count_tip": "每個應用在每種發佈渠道下可建立的連結數量上限，各渠道獨立計數。",
   "opensandbox_base_url": "OpenSandbox 基礎服務位址",
   "opensandbox_runtime_backend": "OpenSandbox 執行後端類型",
   "provider_settings": "Provider 專屬配置",

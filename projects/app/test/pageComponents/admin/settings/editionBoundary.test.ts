@@ -389,6 +389,7 @@ describe('configuration form edition boundary', () => {
     const html = renderToStaticMarkup(React.createElement(LimitsSettings));
     expect(html).toContain('id="datasetArchive"');
     expect(html).toContain('admin:dataset_archive_download');
+    expect(mocks.formLabels).toContain('admin:outlink_max_count');
     expect(html.includes('id="exportSync"')).toBe(isPro);
     expect(html.includes('id="task"')).toBe(isPro);
     expect(mocks.formLabels.includes('admin:dataset_export_cooldown_minutes_2')).toBe(isPro);
@@ -404,6 +405,7 @@ describe('configuration form edition boundary', () => {
     await mocks.save!({
       ...config.resource,
       ...config.performance,
+      outLinkMaxCount: 17,
       openApiKeyMaxCount: config.auth.openApiKeyMaxCount,
       fileUrlExpiredDays: config.storage.fileUrlExpiredDays,
       hnswEfSearch: config.vector.hnswEfSearch,
@@ -416,6 +418,7 @@ describe('configuration form edition boundary', () => {
     const resource = mocks.update.mock.calls[0][0].items.find(
       (item: { domain: string }) => item.domain === 'resource'
     );
+    expect(resource.overrides.outLinkMaxCount).toBe(17);
     expect(resource.overrides.datasetArchive).toEqual(datasetArchive);
     if (isPro) expect(resource.overrides.evaluationMaxRows).toBe(0);
     else expect(resource.overrides).not.toHaveProperty('evaluationMaxRows');

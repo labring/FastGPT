@@ -73,7 +73,7 @@ export const OutLinkPath: OpenAPIPath = {
     post: {
       summary: '创建发布渠道',
       description:
-        '为指定应用创建发布渠道。创建 MCP 渠道时，调用方的会话团队须与应用所属团队一致。',
+        '按应用和发布渠道类型分别限制链接数量，达到系统配置上限时拒绝创建。创建 MCP 渠道时，调用方的会话团队须与应用所属团队一致。',
       tags: [DevApiTagsMap.publishChannel],
       requestBody: {
         content: {

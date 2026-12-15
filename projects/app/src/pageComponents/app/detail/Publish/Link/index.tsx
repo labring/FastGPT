@@ -1,3 +1,4 @@
+import CreateButton from '../components/CreateButton';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo, useState } from 'react';
 import {
@@ -126,21 +127,12 @@ const Share = ({
             </Box>
           </Box>
         </HStack>
-        <Button
-          variant={'primary'}
-          colorScheme={'blue'}
-          size={['sm', 'md']}
-          leftIcon={<MyIcon name={'common/addLight'} w="1.25rem" color="white" />}
-          {...(shareChatList.length >= 10
-            ? {
-                isDisabled: true,
-                title: t('common:core.app.share.Amount limit tip')
-              }
-            : {})}
+        <CreateButton
+          count={shareChatList.length}
           onClick={() => setEditLinkData(defaultOutLinkForm)}
         >
           {t('common:core.app.share.Create link')}
-        </Button>
+        </CreateButton>
       </Flex>
       <FixedTableContainer mt={3} flex={'1 1 0'} h={0} maxH="none">
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>

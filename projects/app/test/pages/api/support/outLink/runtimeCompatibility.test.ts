@@ -35,6 +35,34 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     vi.clearAllMocks();
   });
 
+  it('serializes creates per app and channel even when the app ID casing differs', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'Quota',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const appId = String(app._id);
+    const resource = global.systemInstanceConfig!.resource;
+    const previous = resource.outLinkMaxCount;
+    resource.outLinkMaxCount = 1;
+    try {
+      const create = (id: string, type: PublishChannelEnum) =>
+        Call(createApi.default, { auth, body: { appId: id, name: 'test', type } });
+      const results = await Promise.all([
+        create(appId, PublishChannelEnum.share),
+        create(appId.toUpperCase(), PublishChannelEnum.share)
+      ]);
+      expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+      expect(results.find((res) => res.code !== 200)?.error).toBe('outlinkExceedLimit');
+      expect((await create(appId, PublishChannelEnum.feishu)).code).toBe(200);
+    } finally {
+      resource.outLinkMaxCount = previous;
+      await deleteOneAppDoc({ _id: app._id });
+    }
+  });
+
   it('accepts explicit app: null on create/update APIs and distinguishes omitted app from explicit clear', async () => {
     const rootUser = await getRootUser();
     const app = await insertAppDoc({

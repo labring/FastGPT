@@ -314,6 +314,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
   ...createEntries({
     section: 'resource',
     keys: [
+      'outLinkMaxCount',
       'serviceRequestMaxContentLength',
       'maxFolderDepth',
       'appFolderMaxAmount',

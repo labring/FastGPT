@@ -138,6 +138,7 @@ export const buildSystemFrontendConfig = (
 
       uploadFileMaxSize: instanceConfig?.resource?.uploadFileMaxSize,
       uploadFileMaxAmount: instanceConfig?.resource?.uploadFileMaxAmount,
+      outLinkMaxCount: instanceConfig?.resource?.outLinkMaxCount,
       maxFolderDepth: instanceConfig?.resource?.maxFolderDepth,
       exportDatasetLimitMinutes: instanceConfig?.resource?.exportDatasetLimitMinutes,
       websiteSyncLimitMinuted: instanceConfig?.resource?.websiteSyncLimitMinuted,

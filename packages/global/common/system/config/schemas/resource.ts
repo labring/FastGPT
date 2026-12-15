@@ -1,7 +1,12 @@
 import z from 'zod';
 import { nonNegativeInteger, positiveInteger } from './primitives';
 
+export const DEFAULT_OUT_LINK_MAX_COUNT = 100;
+
 export const ResourceConfigSchema = z.strictObject({
+  outLinkMaxCount: positiveInteger(DEFAULT_OUT_LINK_MAX_COUNT).meta({
+    description: '每个应用在单个发布渠道下可创建的链接数量上限'
+  }),
   serviceRequestMaxContentLength: positiveInteger(10),
   serviceAxiosMaxContentLength: nonNegativeInteger(20).meta({
     description:

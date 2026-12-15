@@ -139,6 +139,7 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
   ],
   '/admin/settings/limits': [
     'auth.openApiKeyMaxCount',
+    'resource.outLinkMaxCount',
     'resource.serviceRequestMaxContentLength',
     'resource.serviceAxiosMaxContentLength',
     'resource.maxFolderDepth',
