@@ -1,4 +1,8 @@
-import { publishFormStyles, requiredTextRules } from '@/web/core/app/constants';
+import {
+  maxUsagePointsRules,
+  publishFormStyles,
+  requiredTextRules
+} from '@/web/core/app/constants';
 import React from 'react';
 import { Button, Flex, Grid, Input } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -102,12 +106,7 @@ const WechatEditModal = ({
           </FormLabel>
           <Input
             isInvalid={!!errors.limit?.maxUsagePoints}
-            {...register('limit.maxUsagePoints', {
-              min: -1,
-              max: 10000000,
-              setValueAs: (value: string) => (value === '' ? undefined : Number(value)),
-              validate: (value) => value === undefined || Number.isFinite(value)
-            })}
+            {...register('limit.maxUsagePoints', { ...maxUsagePointsRules, required: false })}
           />
         </Flex>
       </Grid>

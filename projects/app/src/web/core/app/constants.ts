@@ -64,13 +64,26 @@ export const publishFormStyles = {
 /** 必填文本不能只含空白，避免提交时 trim 后才被接口拒绝。 */
 export const requiredTextRules = { required: true, pattern: /\S/ };
 
+// 微信积分可清空，只有空串表示未填。纯空白不能被 Number 转成有效的 0。
+const parseLimitNumber = (value: unknown) => {
+  if (value === '' || value === undefined) return undefined;
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+};
+
+/** 必填限额将非法输入交给表单的 required 拦截，显式 0 仍由字段范围判定。 */
+export const parseRequiredLimitNumber = (value: unknown) => {
+  const number = parseLimitNumber(value);
+  return Number.isFinite(number) ? number : undefined;
+};
+
 export const maxUsagePointsRules = {
   required: true,
   min: -1,
   max: 10000000,
-  valueAsNumber: true,
-  validate: Number.isFinite
-} as const;
+  setValueAs: parseLimitNumber,
+  validate: (value: unknown) => value === undefined || Number.isFinite(value)
+};
 
 export enum TTSTypeEnum {
   none = 'none',

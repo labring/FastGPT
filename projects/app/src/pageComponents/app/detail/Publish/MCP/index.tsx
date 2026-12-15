@@ -49,6 +49,7 @@ import {
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import {
   maxUsagePointsRules,
+  parseRequiredLimitNumber,
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
@@ -465,7 +466,7 @@ function EditMcpModal({
                   {...register('limit.QPM', {
                     ...qpmRules,
                     max: 1000,
-                    valueAsNumber: true,
+                    setValueAs: parseRequiredLimitNumber,
                     required: t('publish:qpm_is_empty')
                   })}
                 />

@@ -1,5 +1,6 @@
 import {
   maxUsagePointsRules,
+  parseRequiredLimitNumber,
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
@@ -179,7 +180,7 @@ const WecomEditModal = ({
                     {...register('limit.QPM', {
                       ...qpmRules,
                       max: 1000,
-                      valueAsNumber: true,
+                      setValueAs: parseRequiredLimitNumber,
                       required: t('publish:qpm_is_empty')
                     })}
                   />

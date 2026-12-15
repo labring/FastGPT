@@ -1,4 +1,8 @@
-import { maxUsagePointsRules, requiredTextRules } from '@/web/core/app/constants';
+import {
+  maxUsagePointsRules,
+  parseRequiredLimitNumber,
+  requiredTextRules
+} from '@/web/core/app/constants';
 import React from 'react';
 import { Box, Flex, Input } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -51,7 +55,7 @@ function BasicInfo({
           {...register('limit.QPM', {
             ...qpmRules,
             max: 1000,
-            valueAsNumber: true,
+            setValueAs: parseRequiredLimitNumber,
             required: t('publish:qpm_is_empty')
           })}
         />

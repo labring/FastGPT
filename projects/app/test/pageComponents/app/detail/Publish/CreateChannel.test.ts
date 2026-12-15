@@ -1,9 +1,9 @@
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
-import { Simulate } from 'react-dom/test-utils';
-import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import type { Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ submit: vi.fn(), toast: vi.fn() }));
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({ default: () => null }));
@@ -41,10 +41,7 @@ vi.mock('@/pageComponents/app/detail/Publish/components/showShareLinkModal', () 
 vi.mock('@fastgpt/web/hooks/useStep', () => ({
   useMyStep: () => ({ activeStep: 0, MyStep: () => null })
 }));
-vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
-  default: ({ children, footer }: { children: React.ReactNode; footer: React.ReactNode }) =>
-    React.createElement('div', null, children, footer)
-}));
+vi.mock('@/web/support/openapi/api', () => ({ delOpenApiById: vi.fn(), copyOpenApiKey: vi.fn() }));
 
 const dom = new JSDOM('<html><body></body></html>', {
   pretendToBeVisual: true,
@@ -52,6 +49,11 @@ const dom = new JSDOM('<html><body></body></html>', {
 });
 for (const key of [
   'window',
+  'localStorage',
+  'SVGElement',
+  'HTMLIFrameElement',
+  'HTMLInputElement',
+  'MutationObserver',
   'document',
   'HTMLElement',
   'FileList',
@@ -68,7 +70,17 @@ vi.mock('@fastgpt/web/components/common/FixedTable', () => ({
   FixedTableContainer: ({ children }: { children: React.ReactNode }) => children
 }));
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-afterEach(() => {
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(async () => {
+  const { createRoot } = await import('react-dom/client');
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
   vi.clearAllMocks();
 });
 afterAll(() => {
@@ -76,10 +88,43 @@ afterAll(() => {
   dom.window.close();
 });
 
+const render = async (page: React.ReactElement) => {
+  const { ChakraProvider } = await import('@chakra-ui/react');
+  const { theme } = await import('@fastgpt/web/styles/theme');
+  await act(async () => root.render(React.createElement(ChakraProvider, { theme }, page)));
+};
+
+const click = async (key = 'common:Confirm') => {
+  const button = Array.from(document.querySelectorAll('button')).find(
+    (el) => el.textContent === key
+  );
+  if (!button) throw new Error(key);
+  await act(async () => button.click());
+};
+
+const change = async (name: string, value: string) => {
+  const { Simulate } = await import('react-dom/test-utils');
+  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
+  if (!input) throw new Error(name);
+  input.value = value;
+  await act(async () => Simulate.change(input));
+};
+
+const invalidFields = () =>
+  Array.from(document.querySelectorAll('[aria-invalid="true"]'), (el) => el.getAttribute('name'));
+
+const checkInvalid = async (field: string, values: string[]) => {
+  for (const value of values) {
+    await change(field, value);
+    await click();
+    expect(invalidFields()).toEqual([field]);
+    expect(mocks.submit).not.toHaveBeenCalled();
+  }
+};
+
 it.each([false, true])(
   'marks invalid publish fields without submitting or toasting (edit=%s)',
   async (isEdit) => {
-    const { ChakraProvider } = await import('@chakra-ui/react');
     const { default: DingTalkEditModal } =
       await import('@/pageComponents/app/detail/Publish/DingTalk/DingTalkEditModal');
     const { default: FeiShuEditModal } =
@@ -90,8 +135,6 @@ it.each([false, true])(
       await import('@/pageComponents/app/detail/Publish/Wechat/WechatEditModal');
     const { default: WecomEditModal } =
       await import('@/pageComponents/app/detail/Publish/Wecom/WecomEditModal');
-    const container = document.createElement('div');
-    const root = createRoot(container);
     const props = {
       isEdit,
       appId: 'app',
@@ -113,28 +156,17 @@ it.each([false, true])(
       ],
       [React.createElement(WechatEditModal, props), []]
     ] as const;
-    try {
-      for (const [modal, fields] of cases) {
-        await act(async () => root.render(React.createElement(ChakraProvider, null, modal)));
-        const confirm = Array.from(container.querySelectorAll('button')).find(
-          (el) => el.textContent === 'common:Confirm'
-        );
-        expect(confirm).toBeDefined();
-        await act(async () => confirm?.click());
-        const invalid = Array.from(container.querySelectorAll('[aria-invalid="true"]'), (el) =>
-          el.getAttribute('name')
-        );
-        expect(invalid).toEqual([
-          'name',
-          ...(fields.length ? ['limit.QPM'] : []),
-          'limit.maxUsagePoints',
-          ...fields
-        ]);
-        expect(mocks.submit).not.toHaveBeenCalled();
-        expect(mocks.toast).not.toHaveBeenCalled();
-      }
-    } finally {
-      await act(async () => root.unmount());
+    for (const [modal, fields] of cases) {
+      await render(modal);
+      await click();
+      expect(invalidFields()).toEqual([
+        'name',
+        ...(fields.length ? ['limit.QPM'] : []),
+        'limit.maxUsagePoints',
+        ...fields
+      ]);
+      expect(mocks.submit).not.toHaveBeenCalled();
+      expect(mocks.toast).not.toHaveBeenCalled();
     }
   }
 );
@@ -142,58 +174,107 @@ it.each([false, true])(
 it.each(['MCP', 'Link'])(
   'marks invalid %s fields and submits after correction',
   async (channel) => {
-    const { ChakraProvider } = await import('@chakra-ui/react');
     const { default: MCP } = await import('@/pageComponents/app/detail/Publish/MCP');
     const { default: Link } = await import('@/pageComponents/app/detail/Publish/Link');
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    const render = async () => {
-      const props = { appId: 'app', onRefreshOutLinkCounts: async () => undefined };
-      const page =
-        channel === 'MCP'
-          ? React.createElement(MCP, { ...props, appName: '', appIntro: '' })
-          : React.createElement(Link, { ...props, type: PublishChannelEnum.share });
-      await act(async () => root.render(React.createElement(ChakraProvider, null, page)));
-    };
-    const button = (key: string) => {
-      const el = Array.from(container.querySelectorAll('button')).find(
-        (el) => el.textContent === key
+    const props = { appId: 'app', onRefreshOutLinkCounts: async () => undefined };
+    const page =
+      channel === 'MCP'
+        ? React.createElement(MCP, { ...props, appName: '', appIntro: '' })
+        : React.createElement(Link, { ...props, type: PublishChannelEnum.share });
+    await render(page);
+    await click(
+      channel === 'MCP' ? 'publish:create_mcp_publish' : 'common:core.app.share.Create link'
+    );
+    await change('limit.QPM', '-1');
+    await click();
+    const invalid = invalidFields();
+    expect(invalid).toEqual([
+      'name',
+      'limit.QPM',
+      ...(channel === 'MCP' ? ['app.toolName', 'app.description'] : [])
+    ]);
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    const nameInput = document.querySelector('input[name="name"]');
+    await vi.waitFor(() => expect(document.activeElement).toBe(nameInput));
+    // JSDOM 按声明顺序计算样式，直接检查真实弹窗里命中当前焦点的错误规则。
+    const focusRule = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .find(
+        (rule) =>
+          rule instanceof window.CSSStyleRule &&
+          rule.selectorText.includes('[aria-invalid="true"]:focus') &&
+          nameInput?.matches(rule.selectorText)
       );
-      if (!el) throw new Error(key);
-      return el;
+    expect(focusRule).toBeDefined();
+    expect(focusRule?.cssText).toContain('border-color: var(--chakra-colors-red-600)');
+    expect(focusRule?.cssText).toContain('box-shadow: 0 0 0 2.4px rgba(244, 69, 46, 0.15)');
+
+    for (const name of invalid) if (name && name !== 'limit.QPM') await change(name, 'support');
+    await checkInvalid('limit.QPM', ['   ', 'abc']);
+    await change('limit.QPM', '1');
+    await click();
+    expect(invalidFields()).toEqual([]);
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    expect(mocks.submit.mock.calls[0][0].limit).toMatchObject({ QPM: 1, maxUsagePoints: -1 });
+  }
+);
+
+it.each(['DingTalk', 'Wechat', 'API Key'])(
+  'validates %s limits before submitting',
+  async (channel) => {
+    const { default: DingTalkEditModal } =
+      await import('@/pageComponents/app/detail/Publish/DingTalk/DingTalkEditModal');
+    const { default: WechatEditModal } =
+      await import('@/pageComponents/app/detail/Publish/Wechat/WechatEditModal');
+    const { default: ApiKeyTable } = await import('@/components/support/apikey/Table');
+    const props = {
+      appId: 'app',
+      defaultData: { name: 'support', limit: { QPM: 100, maxUsagePoints: -1 } },
+      onClose: vi.fn(),
+      onCreate: vi.fn(),
+      onEdit: vi.fn()
     };
-    const change = async (name: string, value: string) => {
-      const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-        `[name="${name}"]`
+    if (channel === 'API Key') {
+      await render(
+        React.createElement(ApiKeyTable, {
+          mode: 'publish',
+          keyType: ApiKeyTypeEnum.app,
+          appId: 'app'
+        })
       );
-      if (!input) throw new Error(name);
-      input.value = value;
-      await act(async () => Simulate.change(input));
-    };
-    try {
-      const create =
-        channel === 'MCP' ? 'publish:create_mcp_publish' : 'common:core.app.share.Create link';
-      await render();
-      await act(async () => button(create).click());
-      await change('limit.QPM', '-1');
-      await act(async () => button('common:Confirm').click());
-      const invalid = Array.from(container.querySelectorAll('[aria-invalid="true"]'), (el) =>
-        el.getAttribute('name')
-      );
-      expect(invalid).toEqual([
-        'name',
-        'limit.QPM',
-        ...(channel === 'MCP' ? ['app.toolName', 'app.description'] : [])
-      ]);
-      expect(mocks.submit).not.toHaveBeenCalled();
-      expect(mocks.toast).not.toHaveBeenCalled();
-      for (const name of invalid)
-        if (name) await change(name, name === 'limit.QPM' ? '1' : 'support');
-      await act(async () => button('common:Confirm').click());
-      expect(container.querySelector('[aria-invalid="true"]')).toBeNull();
-      expect(mocks.submit).toHaveBeenCalledOnce();
-    } finally {
-      await act(async () => root.unmount());
+      await click('apikey:create_app_key');
+      await change('name', 'support');
+    } else if (channel === 'Wechat') {
+      await render(React.createElement(WechatEditModal, props));
+    } else {
+      await render(React.createElement(DingTalkEditModal, props));
+      await change('app.clientId', 'client');
+      await change('app.clientSecret', 'secret');
+    }
+
+    if (channel === 'DingTalk') {
+      await checkInvalid('limit.QPM', ['   ', 'abc', '', '1001']);
+      await change('limit.QPM', '1');
+    }
+    await checkInvalid('limit.maxUsagePoints', [
+      '   ',
+      'abc',
+      '10000001',
+      ...(channel === 'Wechat' ? [] : [''])
+    ]);
+    await change('limit.maxUsagePoints', '0');
+    await click();
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    expect(mocks.submit.mock.calls[0][0].limit).toMatchObject({
+      maxUsagePoints: 0,
+      ...(channel === 'DingTalk' ? { QPM: 1 } : {})
+    });
+    if (channel === 'Wechat') {
+      await change('limit.maxUsagePoints', '');
+      await click();
+      expect(mocks.submit).toHaveBeenCalledTimes(2);
+      expect(mocks.submit.mock.calls[1][0].limit.maxUsagePoints).toBeUndefined();
     }
   }
 );

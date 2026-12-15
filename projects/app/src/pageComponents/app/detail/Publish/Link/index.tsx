@@ -26,6 +26,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import {
   defaultOutLinkForm,
   maxUsagePointsRules,
+  parseRequiredLimitNumber,
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
@@ -393,7 +394,7 @@ function EditLinkModal({
                   {...register('limit.QPM', {
                     ...qpmRules,
                     max: 1000,
-                    valueAsNumber: true,
+                    setValueAs: parseRequiredLimitNumber,
                     required: t('publish:qpm_is_empty')
                   })}
                 />
