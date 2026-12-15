@@ -1,5 +1,5 @@
 import mongoose, { Schema, type ClientSession } from 'mongoose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import {
@@ -28,6 +28,12 @@ const USER_A = makeHexId('a');
 const USER_B = makeHexId('b');
 const USER_C = makeHexId('c');
 const USER_D = makeHexId('d');
+
+const collectCandidates = async (records: AsyncIterable<AccountCancellationDTO>) => {
+  const rows: AccountCancellationDTO[] = [];
+  for await (const record of records) rows.push(record);
+  return rows;
+};
 
 const makeInvalidDbSessions = (mongoSession: ClientSession) => ({
   oceanbase: createManagedDbSession({
@@ -100,9 +106,9 @@ describe('AccountCancellationRepository Phase 1A topology & purity guards', () =
             bit: 4
           }),
         () =>
-          injectRepo(AccountCancellationRepoToken).findDuePendingOrFinalizing({
-            pendingRequestedBefore: new Date('2026-01-02T00:00:00.000Z')
-          })
+          injectRepo(AccountCancellationRepoToken)
+            .iterateFinalizationCandidates({ status: 'finalizing' })
+            .next()
       ]
     });
 
@@ -533,7 +539,7 @@ describe('AccountCancellationRepository contract', () => {
       await expect(repo.markPendingReminderBit({ id: pending._id, bit: -1 })).rejects.toThrow();
     });
 
-    it('queries reminder window [fromInclusive, toExclusive) and due pending/finalizing jobs accurately', async () => {
+    it('separates reminder windows, due pending records and all finalizing records', async () => {
       const repo = injectRepo(AccountCancellationRepoToken);
       const beforeFrom = new Date('2026-03-01T00:00:00.000Z');
       const fromInclusive = new Date('2026-03-02T00:00:00.000Z');
@@ -572,23 +578,24 @@ describe('AccountCancellationRepository contract', () => {
         })
       ).rejects.toThrow();
 
-      const dueMatches = await repo.findDuePendingOrFinalizing({
-        pendingRequestedBefore: fromInclusive
-      });
-      expect(dueMatches.map((d) => d._id).sort()).toEqual([pBefore._id, fRecent._id].sort());
-
-      const dueAllUpToEnd = await repo.findDuePendingOrFinalizing({
-        pendingRequestedBefore: toExclusive
-      });
-      expect(dueAllUpToEnd.map((d) => d._id).sort()).toEqual(
-        [pBefore._id, pStart._id, pInside._id, fRecent._id].sort()
+      const dueMatches = await collectCandidates(
+        repo.iterateFinalizationCandidates({ status: 'pending', requestedBefore: toExclusive })
       );
-      expect(dueAllUpToEnd.some((d) => d._id === pEnd._id)).toBe(false);
+      expect(dueMatches.map((d) => d._id).sort()).toEqual(
+        [pBefore._id, pStart._id, pInside._id].sort()
+      );
+      expect(dueMatches.some((d) => d._id === pEnd._id)).toBe(false);
+      expect(
+        await collectCandidates(repo.iterateFinalizationCandidates({ status: 'finalizing' }))
+      ).toEqual([fRecent]);
 
       await expect(
-        repo.findDuePendingOrFinalizing({
-          pendingRequestedBefore: new Date('invalid')
-        })
+        repo
+          .iterateFinalizationCandidates({
+            status: 'pending',
+            requestedBefore: new Date('invalid')
+          })
+          .next()
       ).rejects.toThrow();
     });
   });
@@ -654,17 +661,76 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     expect(windowCapture.explain.hasSort).toBe(false);
     expect(windowCapture.explain.usesIndex('status_1_requestedAt_1')).toBe(true);
 
-    const dueCapture = await captureAndExplainMongoQuery({
-      model,
-      method: 'find',
-      run: () =>
-        repo.findDuePendingOrFinalizing({
-          pendingRequestedBefore: t1
-        })
+    for (const filter of [
+      { status: 'pending', requestedBefore: t1 },
+      { status: 'finalizing' }
+    ] as const) {
+      const { explain } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => collectCandidates(repo.iterateFinalizationCandidates(filter))
+      });
+      expect(explain.hasCollscan).toBe(false);
+      expect(explain.hasSort).toBe(false);
+      expect(explain.usesIndex('status_1_requestedAt_1')).toBe(true);
+    }
+  });
+
+  it('preserves the original query error when cursor initialization fails', async () => {
+    const repo = injectRepo(AccountCancellationRepoToken);
+    const model = harness.getModel(accountCancellationMongoCollection);
+    const error = new Error('cursor initialization failed');
+    const find = vi.spyOn(model.collection, 'find').mockImplementationOnce(() => {
+      throw error;
     });
-    expect(dueCapture.explain.hasCollscan).toBe(false);
-    expect(dueCapture.explain.hasSort).toBe(false);
-    expect(dueCapture.explain.usesIndex('status_1_requestedAt_1')).toBe(true);
+    onTestFinished(() => {
+      find.mockRestore();
+    });
+
+    await expect(repo.iterateFinalizationCandidates({ status: 'finalizing' }).next()).rejects.toBe(
+      error
+    );
+  });
+
+  it('streams equal timestamps across batches while claims move records out of pending', async () => {
+    const repo = injectRepo(AccountCancellationRepoToken);
+    const model = harness.getModel(accountCancellationMongoCollection);
+    const requestedAt = new Date('2026-04-01T00:00:00Z');
+    const docs = Array.from({ length: 205 }, () => ({
+      userId: new mongoose.Types.ObjectId(),
+      status: 'pending',
+      requestedAt
+    }));
+    await model.collection.insertOne({
+      userId: new mongoose.Types.ObjectId(),
+      status: 'pending',
+      requestedAt: new Date(requestedAt.getTime() - 1),
+      notificationStatus: -1
+    });
+    await model.insertMany(docs);
+    const find = vi.spyOn(model.collection, 'find');
+    onTestFinished(() => {
+      find.mockRestore();
+    });
+    const claimed = new Set<string>();
+    for await (const row of repo.iterateFinalizationCandidates({
+      status: 'pending',
+      requestedBefore: new Date(requestedAt.getTime() + 1)
+    })) {
+      // 留下第一条未认领的记录，后面的记录仍应全部可达。
+      if (row.userId === String(docs[0].userId)) continue;
+      expect(
+        await repo.claimPendingToFinalizing({ id: row._id, userId: row.userId })
+      ).not.toBeNull();
+      claimed.add(row._id);
+    }
+    expect(claimed.size).toBe(docs.length - 1);
+    const records = await collectCandidates(
+      repo.iterateFinalizationCandidates({ status: 'finalizing' })
+    );
+    expect(find.mock.calls.map(([, options]) => options?.batchSize)).toEqual([100, 100]);
+    expect(records).toHaveLength(claimed.size);
+    expect(new Set(records.map((row) => row._id))).toEqual(claimed);
   });
 
   it('splits findActiveByUserIds Mongo queries at DEFAULT_MONGO_INSERT_CHUNK_SIZE boundary', async () => {
@@ -685,7 +751,8 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     let active: AccountCancellationDTO[];
     try {
       active = await repo.findActiveByUserIds({ userIds });
-      for (const [filter] of findSpy.mock.calls) {
+      const calls: unknown[][] = findSpy.mock.calls;
+      for (const [filter] of calls) {
         if (typeof filter !== 'object' || filter === null || !('userId' in filter)) {
           batchSizes.push(0);
           continue;
