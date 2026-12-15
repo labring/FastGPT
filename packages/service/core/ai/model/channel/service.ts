@@ -3,9 +3,6 @@ import {
   CHAT_UPSTREAM_PROTOCOL_CHANNEL_TYPES,
   type ChannelConfig
 } from '@fastgpt/global/core/ai/model/channel';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
-import { channelTypeToScope } from '@fastgpt/global/core/ai/model/utils';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { aiProxyClient } from '../../../../thirdProvider/aiproxy/client';
@@ -269,19 +266,6 @@ export const updateChannel = async ({
         }
       }
 
-      // 与模型页解除绑定共用同一把锁，避免先前创建/改名的补偿把手动移除的模型加回来。
-      const removed = baseChannelData.models
-        ? (channel.models ?? []).filter((name) => !baseChannelData.models?.includes(name))
-        : (removeModels ?? []).filter((name) => !addModels?.includes(name));
-      if (removed.length) {
-        assertValid();
-        await injectRepo(AIModelRepoToken).excludeChannelFromPendingChanges({
-          scope: channelTypeToScope(channelType),
-          tmbId,
-          channelId: id,
-          models: removed
-        });
-      }
       if (Object.keys(aiproxyPatch).length === 0) return;
 
       assertValid();

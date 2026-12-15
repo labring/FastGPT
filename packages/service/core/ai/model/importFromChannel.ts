@@ -8,12 +8,11 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { writeScopedModelAudit, type ModelAuditActor } from './audit';
 import { getSystemModelHandle, getTeamModelHandle } from './catalog/service';
-import { syncImportedModelChannels } from './channel/recovery';
-import { hasChannelModelMappingConflict } from './channel/binding';
+import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './channel/binding';
 import { resolveChannelForOperation } from './channel/resolve';
 import { getChannelCatalogForImport } from './channel/service';
 import { getModelProviders } from './provider/controller';
-import { createModel } from './service';
+import { createModel, listCurrentBindingIds } from './service';
 import { refreshModelTemplates } from './template';
 import { classifyChannelModels, inferFastGPTProvider } from './importFromChannelUtils';
 
@@ -91,7 +90,6 @@ export const importFromChannel = async ({
     }
     try {
       const { modelId } = await createModel({
-        importChannelId: channelId,
         modelData: {
           ...modelData,
           scope: channelTypeToScope(channelType),
@@ -119,24 +117,18 @@ export const importFromChannel = async ({
   if (created.length === 0) return { results };
 
   // 2. 在渠道绑定层持单渠道排队写锁合并绑定一次，并对未确认写入做权威读回对账。
-  const bindResults = await syncImportedModelChannels({
+  const bindResults = await bindImportedModelsToChannel({
     channelId,
     ...scope,
-    models: created
+    models: created,
+    currentModelIds: () => listCurrentBindingIds({ ...scope, teamId, models: created })
   });
 
   for (const { index, model, modelId } of created) {
-    const bindResult = bindResults.get(model);
-    if (!bindResult || bindResult.status === 'success') {
-      results[index] = { status: 'success', model, modelId };
-    } else {
-      results[index] = {
-        status: bindResult.status,
-        model,
-        modelId,
-        error: bindResult.error
-      };
-    }
+    const binding = bindResults.get(modelId);
+    results[index] = binding
+      ? { model, modelId, ...binding }
+      : { model, modelId, status: 'unknown', error: ModelErrEnum.invalidResponse };
   }
 
   if (audit && created.length > 0) {

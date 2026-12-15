@@ -92,15 +92,8 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
     expect(pricingPath?.schema?.get('_id')).toBe(false);
     expect(pricingPath?.schema?.get('minimize')).toBe(false);
 
-    expect(aiModelMongoCollection.indexes).toHaveLength(4);
+    expect(aiModelMongoCollection.indexes).toHaveLength(3);
     expect(aiModelMongoCollection.indexes).toMatchObject([
-      {
-        key: { 'pendingChannelChanges.id': 1 },
-        options: {
-          name: 'fg_ai_model_pending_channel',
-          partialFilterExpression: { 'pendingChannelChanges.id': { $exists: true } }
-        }
-      },
       {
         key: { scope: 1, model: 1, deleteTime: 1 },
         options: {
@@ -124,7 +117,7 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
         }
       }
     ]);
-    expect(aiModelMongoCollection.indexes[3].options?.name).toBeUndefined();
+    expect(aiModelMongoCollection.indexes[2].options?.name).toBeUndefined();
 
     // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）、
     // 显式写入的 tmbId/teamId: null 以及 6 个可选顶层字段的显式 null（交由上层文档合约拒绝或区分）
@@ -280,7 +273,6 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
             scope: systemScope,
             patch: { set: { name: 'Next' }, unset: [] }
           }),
-        () => repo.acknowledgeChannelChanges({ changes: [] }),
         () =>
           repo.updateActiveStatusByIdsInScope({
             modelIds: [sampleId],
@@ -839,7 +831,7 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
         expect(dtoByModel.get('synced-omitted-owner')?.teamId).toBeUndefined();
       });
 
-      it('supports scope-bounded lookup, config replacement with $unset, CAS rename, and bulkSyncSystemModels with tx rollback', async () => {
+      it('supports scope-bounded lookup, config replacement with $unset, and bulkSyncSystemModels with tx rollback', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const systemScope = { scope: ModelScopeEnum.system } as const;
@@ -938,28 +930,6 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
             patch: { set: { model: 'model-b' }, unset: [] }
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
-
-        // 渠道待办与模型更新同事务写入；旧操作回执不能清掉后一次变更。
-        await runInTransaction(
-          async (tx) => {
-            await repo.stageChannelChanges({
-              changes: [{ modelId: first._id, model: 'model-a' }],
-              channelIds: [1, 2],
-              tx
-            });
-          },
-          { repos: [AIModelRepoToken] }
-        );
-        await repo.acknowledgeChannelChanges({
-          changes: [{ _id: first._id, pendingChannelChanges: { id: first._id } }]
-        });
-        const pending = [];
-        for await (const row of repo.iteratePendingChannelChanges([first._id])) pending.push(row);
-        expect(pending).toMatchObject([{ pendingChannelChanges: { channelIds: [1, 2] } }]);
-        expect(await repo.canSyncChannelChange(pending[0], 'model-b')).toBe(false);
-        expect(await repo.canSyncChannelChange(pending[0])).toBe(true);
-        await repo.acknowledgeChannelChanges({ changes: pending });
-        expect(await repo.canSyncChannelChange(pending[0])).toBe(false);
 
         // bulkSyncSystemModels + catalogRepo 跨仓储事务提交与原子回滚
         await runInTransaction(
@@ -1061,11 +1031,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
       const legacyModel = legacyConnection.model('ai_models', legacySchema);
       expect(legacyModel.collection.name).toBe(aiModelMongoCollection.name);
 
-      const replacementIndexes = [
-        'fg_ai_model_member_name',
-        'fg_ai_model_pending_channel',
-        'fg_ai_model_system_name'
-      ];
+      const replacementIndexes = ['fg_ai_model_member_name', 'fg_ai_model_system_name'];
       const { report } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: aiModelMongoCollection,
@@ -1325,9 +1291,6 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
             patch: { set: {}, unset: [] },
             tx: obTx
           })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.stageChannelChanges({ changes: [], tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.updateActiveStatusByIdsInScope({

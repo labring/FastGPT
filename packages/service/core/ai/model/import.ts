@@ -122,18 +122,18 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
         tx
       });
     }
-    const renamedModels = resolvedModels.flatMap(({ modelId, model }) => {
-      const previousModel = existingModelMap.get(modelId)?.model;
-      return previousModel && previousModel !== model ? [{ modelId, model, previousModel }] : [];
-    });
-    if (renamedModels.length) await aiModelRepo.stageChannelChanges({ changes: renamedModels, tx });
     const updatedCount = resolvedModels.filter((model) => model.isExistingModel).length;
     return {
       totalCount: resolvedModels.length,
       createdCount: resolvedModels.length - updatedCount,
       updatedCount,
-      renamedModels,
-      removedModelIds: removedModels.map(({ _id }) => _id),
+      renamedModels: resolvedModels.flatMap((model) => {
+        const oldModel = existingModelMap.get(model.modelId)?.model;
+        return oldModel && oldModel !== model.model
+          ? [{ modelId: model.modelId, oldModel, newModel: model.model }]
+          : [];
+      }),
+      removedModels: removedModels.map(({ model }) => model),
       issueChanges: [
         ...removedModels.flatMap((model) =>
           collectModelStatusChange({
