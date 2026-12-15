@@ -430,7 +430,7 @@ describe('20261210_migrate_chat_interactive_checkpoints', () => {
             interactive: {
               ...legacyLayer('p1'),
               type: 'paymentPause',
-              params: { description: 'Pay', continue: false }
+              params: { description: null, continue: false }
             }
           }
         ]
@@ -458,6 +458,19 @@ describe('20261210_migrate_chat_interactive_checkpoints', () => {
     expect(findOneSpy).not.toHaveBeenCalled();
     expect(prepared.cardOps).toHaveLength(3);
     expect(prepared.failures.size).toBe(0);
+    // 存量 paymentPause description: null 归一为 '' 保留（不 $unset）；落盘 userInput 不双写 params.submitted
+    expect(prepared.cardOps[1].update.$unset).toBeUndefined();
+    expect(prepared.cardOps[1].update.$set?.['value.0.interactive']).toMatchObject({
+      type: 'paymentPause',
+      status: 'expired',
+      params: { description: '' }
+    });
+    const migratedForm = prepared.cardOps[2].update.$set?.['value.0.interactive'];
+    expect(migratedForm).toMatchObject({
+      status: 'submitted',
+      params: { description: 'Done form' }
+    });
+    expect(migratedForm).not.toHaveProperty('params.submitted');
   });
 
   it('protects concurrently sealed cards via status CAS, preserves concurrent __v memory writes, and rejects invalid __v on conflict re-read', async () => {

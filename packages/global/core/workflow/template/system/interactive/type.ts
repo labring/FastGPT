@@ -106,11 +106,26 @@ export const UserInputInteractiveSchema = z.object({
 });
 export type UserInputInteractive = z.infer<typeof UserInputInteractiveSchema>;
 
+/** 面向客户端的表单交互载荷：额外声明已弃用的只读兼容字段 params.submitted（由出站读边界按 status !== 'pending' 派生，数据库不双写）。 */
+const ClientUserInputInteractiveSchema = z.object({
+  type: z.literal('userInput'),
+  params: UserInputInteractiveSchema.shape.params.extend({
+    submitted: z.boolean().optional().meta({
+      deprecated: true,
+      description:
+        '已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status'
+    })
+  })
+});
+
 // 欠费暂停交互
 export const PaymentPauseInteractiveSchema = z.object({
   type: z.literal('paymentPause'),
   params: z.object({
-    description: z.string().optional()
+    // 与用户选择/表单保持一致，兼容存量持久化快照中的 null 说明，同时保持缺省可选语义。
+    description: z
+      .preprocess((value) => (value === null ? '' : value), z.string().optional())
+      .optional()
   })
 });
 export type PaymentPauseInteractive = z.infer<typeof PaymentPauseInteractiveSchema>;
@@ -134,7 +149,7 @@ const ClientInteractiveCardMetaShape = {
 /** 写入 SSE event=interactive、历史 API 与公开 OpenAPI 的扁平客户端展示卡片结构。 */
 export const ClientInteractiveCardSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema.extend(ClientInteractiveCardMetaShape),
-  UserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
+  ClientUserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   PaymentPauseInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   AgentAskInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   WorkflowBuilderPreviewInteractiveSchema.extend(ClientInteractiveCardMetaShape)

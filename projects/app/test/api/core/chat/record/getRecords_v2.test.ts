@@ -508,8 +508,13 @@ describe('getRecords_v2 skill edit target', () => {
     expect(topForm[1]).not.toHaveProperty('valueType');
     expect(topForm[0].min).toBeUndefined();
     expect(topForm[0].max).toBe(0);
-    // 存量 childrenInteractive 包装在读边界扁平投影为 ClientInteractiveCard，零运行态/画布态字段泄漏
+    // 存量 childrenInteractive 包装在读边界扁平投影为 ClientInteractiveCard，零运行态/画布态字段泄漏；
+    // 非 pending 的 userInput 卡片出站派生已弃用兼容字段 params.submitted: true
+    expect(topInteractive.status).toBe('submitted');
+    expect(topInteractive.params.submitted).toBe(true);
     expect(nestedInteractive.type).toBe('userInput');
+    expect(nestedInteractive.status).toBe('expired');
+    expect(nestedInteractive.params.submitted).toBe(true);
     expect(nestedInteractive.params).not.toHaveProperty('childrenResponse');
     expect(nestedInteractive).not.toHaveProperty('entryNodeIds');
     expect(nestedInteractive).not.toHaveProperty('memoryEdges');
@@ -619,6 +624,12 @@ describe('getRecords_v2 skill edit target', () => {
       source: ChatSourceEnum.online,
       title: 'Reconcile Chat'
     });
+    const pendingForm = {
+      type: 'userInput',
+      interruptId: 'form-open',
+      status: 'pending',
+      params: { description: 'Open', inputForm: [] }
+    };
     await insertChatItemDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
@@ -637,7 +648,8 @@ describe('getRecords_v2 skill edit target', () => {
             parentToolCallId: 'internal-parent-tool-1',
             params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
           }
-        }
+        },
+        { interactive: pendingForm }
       ]
     });
 
@@ -652,18 +664,18 @@ describe('getRecords_v2 skill edit target', () => {
       })
     ]);
     expect(v2Active.code).toBe(200);
-    expect((v2Active.data.list[0] as any).value[0].interactive).toEqual({
-      type: 'userSelect',
-      interruptId: 'select-active',
-      status: 'pending',
-      params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
-    });
-    expect(paginatedActive.data.list[0].value[0].interactive).toEqual({
-      type: 'userSelect',
-      interruptId: 'select-active',
-      status: 'pending',
-      params: { description: 'Pick', userSelectOptions: [{ key: 'x', value: 'X' }] }
-    });
+    const v2First = v2Active.data.list[0];
+    for (const values of [
+      v2First?.obj === ChatRoleEnum.AI ? v2First.value : [],
+      paginatedActive.data.list[0].value
+    ]) {
+      expect(values.map((v: { interactive?: unknown }) => v.interactive)).toEqual([
+        expect.objectContaining({ interruptId: 'select-active', status: 'expired' }),
+        pendingForm
+      ]);
+      expect(values[0].interactive).not.toHaveProperty('parentToolCallId');
+      expect('submitted' in values[1].interactive.params).toBe(false);
+    }
   });
 
   it('normalizes legacy non-record AI value entries (string/null) without failing getRecords_v2', async () => {
