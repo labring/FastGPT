@@ -1231,6 +1231,15 @@ describe('createStreamResponse', () => {
                     })
                   ],
                   expectedStream: 'Read the  end'
+                },
+                {
+                  split: 'mixed Chinese brackets before split cite',
+                  chunks: [
+                    chunk({ content: `${mode.prefix}【资料】[` }),
+                    chunk({ content: '0123456789abcdef01234567](C' }),
+                    chunk({ content: 'ITE) end' })
+                  ],
+                  expectedStream: '【资料】 end'
                 }
               ] as const
             ).map((variant) => ({ ...mode, ...end, ...variant }))
@@ -1247,6 +1256,57 @@ describe('createStreamResponse', () => {
           expect(textOf(callbacks.onStreaming)).toBe(expectedStream);
         }
       );
+
+      it.each([
+        {
+          label: 'split before 1: tool call',
+          chunks: [
+            chunk({ content: 'Pre ' }),
+            chunk({ content: '1: {"name":"search","arguments":{"q":"fastgpt"}}' })
+          ]
+        },
+        {
+          label: 'single chunk 1: tool call',
+          chunks: [chunk({ content: 'Pre 1: {"name":"search","arguments":{"q":"fastgpt"}}' })]
+        }
+      ])(
+        'should keep prompt tool call out of streaming text when short prefix arrives first ($label)',
+        async ({ chunks }) => {
+          const promptMode = modes.find((m) => m.mode === 'prompt')!;
+          const { result, callbacks } = await run(promptMode.body, chunks, 'finish_reason');
+
+          expect(callbacks.onStreaming).not.toHaveBeenCalled();
+          expect(callbacks.onToolCall).toHaveBeenCalledTimes(1);
+          expect(result).toMatchObject({
+            answerText: '',
+            finish_reason: 'stop',
+            error: undefined
+          });
+          expect(result.toolCalls).toHaveLength(1);
+        }
+      );
+
+      it.each([
+        {
+          label: 'split before 0: answer',
+          chunks: [chunk({ content: 'Pre ' }), chunk({ content: '0: hello' })]
+        },
+        {
+          label: 'single chunk 0: answer',
+          chunks: [chunk({ content: 'Pre 0: hello' })]
+        }
+      ])('should strip short prefix before 0: answer consistently ($label)', async ({ chunks }) => {
+        const promptMode = modes.find((m) => m.mode === 'prompt')!;
+        const { result, callbacks } = await run(promptMode.body, chunks, 'finish_reason');
+
+        expect(textOf(callbacks.onStreaming)).toBe('hello');
+        expect(result).toMatchObject({
+          answerText: 'hello',
+          finish_reason: 'stop',
+          error: undefined
+        });
+        expect(result.toolCalls).toBeUndefined();
+      });
 
       it('should report close when the stop signal flips inside the end-of-stream callback', async () => {
         const callbacks = createCallbacks();

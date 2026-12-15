@@ -174,9 +174,35 @@ const createThinkTagStreamParser = ({
   return { feed };
 };
 
+const INCOMPLETE_OBJECT_ID_CITE_REG = /^[\[【][a-f0-9]{0,24}$/;
+const INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG = /^[\[【][a-f0-9]{24}[\]】](?:\([^\)]*)?$/;
+const INCOMPLETE_LITERAL_ID_CITE_REG = /^[\[【](?:i|id|id[\]】](?:\((?:C|CI|CIT|CITE)?)?)?$/;
+
+/**
+ * 返回文本末尾仍可能补全为知识库引用（`[24位hex](CITE)` 或 `[id](CITE)`）的最早候选起点；
+ * 无候选时返回 -1。长度上限从该候选起点计算，避免前面已闭合的普通括号（如 `【资料】`）挤占缓冲空间。
+ */
+const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: number): number => {
+  const searchFrom = Math.max(0, text.length - maxCiteBufferLength + 1);
+  for (let i = searchFrom; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== '[' && ch !== '【') continue;
+    const tail = text.slice(i);
+    if (
+      tail.length < maxCiteBufferLength &&
+      (INCOMPLETE_OBJECT_ID_CITE_REG.test(tail) ||
+        INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG.test(tail) ||
+        INCOMPLETE_LITERAL_ID_CITE_REG.test(tail))
+    ) {
+      return i;
+    }
+  }
+  return -1;
+};
+
 /**
  * 流式知识库引用（`[objectId](CITE)`）过滤器，供普通流与 prompt 工具流在可见正文阶段共用。
- * 遇到 `[` / `【` 时暂存疑似引用片段直至超出最大引用长度或流结束，结束时清空缓冲并做最终过滤。
+ * 每次先过滤并输出已确定的普通文本与完整引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
   let citeBuffer = '';
@@ -195,41 +221,20 @@ export const createDatasetCiteStreamFilter = () => {
       return text;
     }
 
+    const combined = citeBuffer + text;
     if (isStreamEnd) {
-      const content = citeBuffer + text;
       citeBuffer = ''; // 清空缓冲区，避免重复输出
-      return removeDatasetCiteText(content, false);
+      return removeDatasetCiteText(combined, false);
     }
 
-    if (text.includes('[') || text.includes('【')) {
-      const bracketIndex = text.indexOf('[');
-      const cnBracketIndex = text.indexOf('【');
-      const index =
-        bracketIndex !== -1 && cnBracketIndex !== -1
-          ? Math.min(bracketIndex, cnBracketIndex)
-          : bracketIndex !== -1
-            ? bracketIndex
-            : cnBracketIndex;
-      const beforeContent = citeBuffer + text.slice(0, index);
-      citeBuffer = text.slice(index);
-
-      // beforeContent 可能是：普通字符串，带 [ 的字符串
-      return removeDatasetCiteText(beforeContent, false);
+    const candidateStart = findIncompleteDatasetCiteStart(combined, maxCiteBufferLength);
+    if (candidateStart === -1) {
+      citeBuffer = '';
+      return removeDatasetCiteText(combined, false);
     }
 
-    if (citeBuffer) {
-      citeBuffer += text;
-
-      if (citeBuffer.length >= maxCiteBufferLength) {
-        const content = removeDatasetCiteText(citeBuffer, false);
-        citeBuffer = '';
-        return content;
-      }
-
-      return '';
-    }
-
-    return text;
+    citeBuffer = combined.slice(candidateStart);
+    return removeDatasetCiteText(combined.slice(0, candidateStart), false);
   };
 
   return { feed };

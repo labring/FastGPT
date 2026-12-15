@@ -670,6 +670,31 @@ describe('parseLLMStreamResponse', () => {
           content: '知识库问答系统[id](CITE)',
           responseContent: '知识库问答系统'
         }
+      },
+      {
+        // 中文标题后的跨分片引用不被已闭合括号截断
+        data: [
+          { content: '【资料】[' },
+          { content: '0123456789abcdef01234567](C' },
+          { content: 'ITE) end' }
+        ],
+        correct: {
+          content: '【资料】[0123456789abcdef01234567](CITE) end',
+          responseContent: '【资料】 end'
+        }
+      },
+      {
+        // 混合中文括号、普通 Markdown 链接与连续跨分片引用
+        data: [
+          { content: '【资料】[docs](https://example.com)[' },
+          { content: '0123456789abcdef01234567](C' },
+          { content: 'ITE)[67e517e74767063e882d6861](CITE) end' }
+        ],
+        correct: {
+          content:
+            '【资料】[docs](https://example.com)[0123456789abcdef01234567](CITE)[67e517e74767063e882d6861](CITE) end',
+          responseContent: '【资料】[docs](https://example.com) end'
+        }
       }
     ];
 
