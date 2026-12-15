@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { normalizeShareOutLinkAllowAnonymous } from '@fastgpt/service/support/outLink/compatibility';
+import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { fallbackEnum, UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
@@ -35,7 +36,7 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     req,
     querySchema: OutLinkListQuerySchema
   }).query;
-  await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
@@ -47,29 +48,36 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     return [];
   }
 
-  const result = await injectRepo(OutLinkRepoToken).listByAppAndType({
+  const outLinks = await injectRepo(OutLinkRepoToken).listByAppAndType({
     appId,
     type
   });
-  // 历史记录未落库 limit 字段时在列表响应边界补回原 Mongoose 默认限制对象，不改变运行时跳过限流语义。
-  const withListDefaultLimit = <T extends { limit?: unknown }>(item: T) =>
-    item.limit === undefined ? { ...item, limit: {} } : item;
+  const members = await getTeamMemberMap({
+    teamId: app.teamId,
+    memberIds: outLinks.map((item) => item.tmbId),
+    fields: '_id name avatar status'
+  });
+  // 仅在列表响应中为缺少 limit 的历史记录补齐默认限制，不改变运行时限流语义。
+  const result = outLinks.map(({ limit = {}, ...item }) => ({
+    ...item,
+    limit,
+    sourceMember: members.get(item.tmbId)
+  }));
 
   // 配置列表只返回已保存的偏好，套餐约束由聊天初始化时计算，不在读取时修改记录。
   return OutLinkListResponseSchema.parse(
     type === PublishChannelEnum.share
-      ? result.map((item) => withListDefaultLimit(normalizeShareOutLinkAllowAnonymous(item)))
+      ? result.map(normalizeShareOutLinkAllowAnonymous)
       : result.map(({ allowAnonymous: _allowAnonymous, isShowBrand: _isShowBrand, ...item }) => {
-          const normalizedItem = withListDefaultLimit(item);
-          if (normalizedItem.type === PublishChannelEnum.mcp) {
-            return { ...normalizedItem, showCite: false };
+          if (item.type === PublishChannelEnum.mcp) {
+            return { ...item, showCite: false };
           }
-          if (normalizedItem.type !== PublishChannelEnum.wechat) return normalizedItem;
+          if (item.type !== PublishChannelEnum.wechat) return item;
 
-          const { data: app } = StoredWechatListAppSchema.safeParse(normalizedItem.app);
+          const { data: app } = StoredWechatListAppSchema.safeParse(item.app);
           const status = app?.status ?? 'offline';
           return {
-            ...normalizedItem,
+            ...item,
             // 升级时按同版本 App 切换。旧写实例会将此摘要写回连接配置，发布时需避免新旧实例混跑。
             app: {
               status,

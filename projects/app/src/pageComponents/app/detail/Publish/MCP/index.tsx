@@ -20,6 +20,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import { useContextSelector } from 'use-context-selector';
 import dayjs from 'dayjs';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
+import UserBox from '@fastgpt/web/components/common/UserBox';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import ModalV2 from '@fastgpt/web/components/v2/common/MyModal';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
@@ -177,6 +178,7 @@ const MCP = ({
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>
           <Thead>
             <Tr>
+              <Th>{t('app:list_filter.creator')}</Th>
               <Th>{t('common:Name')}</Th>
               <Th>{t('publish:mcp_tool_name')}</Th>
               <Th>{t('common:support.outlink.Usage points')}</Th>
@@ -188,6 +190,7 @@ const MCP = ({
           <Tbody>
             {mcpLinkList.map((item) => (
               <Tr key={item._id}>
+                <Td>{item.sourceMember ? <UserBox sourceMember={item.sourceMember} /> : '-'}</Td>
                 <Td>{item.name}</Td>
                 <Td>{item.app?.toolName || '-'}</Td>
                 <Td>

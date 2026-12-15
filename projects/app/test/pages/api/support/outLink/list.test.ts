@@ -9,12 +9,14 @@ import {
   WechatConnectionStatusValues
 } from '@fastgpt/global/support/outLink/type';
 import { isActiveWechatConnection } from '@fastgpt/service/support/outLink/wechat/utils';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { handler } from '@/pages/api/support/outLink/list';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
+  getTeamMemberMap: vi.fn(),
   listByAppAndType: vi.fn<OutLinkRepository['listByAppAndType']>(),
   updateById: vi.fn<OutLinkRepository['updateById']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
@@ -45,16 +47,26 @@ vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authApp: mocks.authApp
 }));
 
+vi.mock('@fastgpt/service/support/user/team/utils', () => ({
+  getTeamMemberMap: mocks.getTeamMemberMap
+}));
+
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (fn: unknown) => fn
 }));
 
 const id = '68ad85a7463006c963799a05';
+const tmbId = '68ad85a7463006c963799a06';
+const creator = {
+  name: 'Alice',
+  avatar: '/imgs/avatar.svg',
+  status: TeamMemberStatusEnum.active
+};
 const baseOutLink: OutLinkDTO = {
   _id: id,
   shareId: 'share-id',
   teamId: id,
-  tmbId: id,
+  tmbId,
   appId: id,
   name: 'link',
   type: PublishChannelEnum.share,
@@ -82,6 +94,7 @@ describe('list outlink anonymous access', () => {
     resetDalRepoOverrides(mocks.outLinkRepoOverrides);
     mocks.outLinkRepoOverrides.listByAppAndType = mocks.listByAppAndType;
     mocks.outLinkRepoOverrides.updateById = mocks.updateById;
+    mocks.getTeamMemberMap.mockResolvedValue(new Map());
     mocks.authApp.mockResolvedValue({
       teamId: id,
       app: { teamId: id }
@@ -103,24 +116,39 @@ describe('list outlink anonymous access', () => {
 
   it('normalizes legacy share links to anonymous access', async () => {
     mocks.listByAppAndType.mockResolvedValue([baseOutLink]);
+    mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, creator]]));
 
     const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
 
     expect(result[0].allowAnonymous).toBe(true);
     expect(result[0]).not.toHaveProperty('isShowBrand');
+    expect(result[0].sourceMember).toEqual(creator);
   });
 
-  it('fills missing MCP limits and disables citations in legacy records', async () => {
+  it('returns the channel when the creator name is missing', async () => {
+    mocks.listByAppAndType.mockResolvedValue([baseOutLink]);
+    mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, { status: creator.status }]]));
+
+    const [item] = await invokeList({ appId: id, type: PublishChannelEnum.share });
+
+    expect(item._id).toBe(baseOutLink._id);
+    expect(item.sourceMember).toBeUndefined();
+  });
+
+  it('returns the creator, fills missing limits and disables citations for legacy MCP links', async () => {
     const type = PublishChannelEnum.mcp;
     const app = { toolName: 'support', description: 'Support', authProxy: true };
+    mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, creator]]));
     mocks.listByAppAndType.mockResolvedValue([{ ...baseOutLink, type, showCite: true, app }]);
 
     const [item] = await invokeList({ appId: id, type });
+    expect(item.sourceMember).toEqual(creator);
     expect(item).toMatchObject({ showCite: false, app, limit: { QPM: 1000, maxUsagePoints: -1 } });
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
   it('only exposes WeChat binding status to the editor', async () => {
+    mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, { ...creator, _id: tmbId }]]));
     mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
@@ -136,6 +164,7 @@ describe('list outlink anonymous access', () => {
 
     const result = await invokeList({ appId: id, type: PublishChannelEnum.wechat });
     expect(result[0].app).toEqual({ isBound: true, status: 'online' });
+    expect(result[0].sourceMember).toEqual(creator);
   });
 
   it.each([
@@ -202,7 +231,7 @@ describe('list outlink anonymous access', () => {
         _id: id,
         shareId: 'legacy-share',
         teamId: foreignTeamId,
-        tmbId: id,
+        tmbId,
         appId: id,
         name: 'legacy',
         type: PublishChannelEnum.share,
@@ -227,6 +256,12 @@ describe('list outlink anonymous access', () => {
       appId: id,
       type: PublishChannelEnum.share
     });
+    expect(mocks.getTeamMemberMap).toHaveBeenCalledWith({
+      teamId: foreignTeamId,
+      memberIds: [tmbId, id],
+      fields: '_id name avatar status'
+    });
+    expect(result[0].sourceMember).toBeUndefined();
     expect(result[0]).toMatchObject({
       showRunningStatus: false,
       showCite: false,

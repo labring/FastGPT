@@ -1,4 +1,5 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
+import UserBox from '@fastgpt/web/components/common/UserBox';
 import React, { useMemo, useState } from 'react';
 import {
   Flex,
@@ -146,6 +147,7 @@ const Share = ({
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>
           <Thead>
             <Tr>
+              <Th>{t('app:list_filter.creator')}</Th>
               <Th>{t('common:Name')}</Th>
               <Th>{t('common:support.outlink.Usage points')}</Th>
               {feConfigs?.isPlus && <Th>{t('common:expired_time')}</Th>}
@@ -156,6 +158,7 @@ const Share = ({
           <Tbody>
             {shareChatList.map((item) => (
               <Tr key={item._id}>
+                <Td>{item.sourceMember ? <UserBox sourceMember={item.sourceMember} /> : '-'}</Td>
                 <Td>{item.name}</Td>
                 <Td>
                   {formatOutLinkUsagePoints({
