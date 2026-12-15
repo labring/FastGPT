@@ -6,6 +6,7 @@ import type {
 } from '@fastgpt/global/migration/schema';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ZodType } from 'zod';
+import { getEarliestMigrationStateCreatedAt } from './entity';
 import { migrateLegacySystemModels } from './tasks/4170/20260903_migrate_legacy_system_models';
 import { backfillModelPermissionReferences } from './tasks/4170/20260903_backfill_model_permissions';
 import { backfillDatasetModelReferences } from './tasks/4170/20260903_backfill_dataset_model_references';
@@ -25,6 +26,7 @@ import { backfillFolderAncestorIds } from './tasks/4173/20261022_backfill_folder
 import { migrateChunkTraining } from './tasks/4171/20261008_migrate_chunk_training';
 import { backfillAgentSandboxTeamId } from './tasks/4173/20261009_backfill_agent_sandbox_team_id';
 import { migrateTokenPricesPerMillion } from './tasks/4173/20261025_token_prices_per_million';
+import { backfillLegacyAppDrafts } from './tasks/4179/20261216_backfill_legacy_app_drafts';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -574,8 +576,34 @@ export const systemMigrations = [
     // 系统模型迁移由全局启动链保证先成功；计价转换随后独立运行，不阻塞业务或普通队列。
     independent: true,
     run: migrateTokenPricesPerMillion
+  },
+  {
+    id: '20261216_backfill_legacy_app_drafts',
+    // 必须等 4.17.1 清理 V1 应用并补建缺失的初始正式 Version 后，再在旧节点全部下线后手动恢复历史未同步草稿。
+    dependsOn: ['20260916_backfill_app_resource_snapshots'],
+    version: '4.17.9',
+    nameKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261216_backfill_legacy_app_drafts.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.result'),
+    progressSteps: [
+      {
+        key: 'apps',
+        labelKey: i18nT('system_migration:migrations.20261216_backfill_legacy_app_drafts.apps')
+      }
+    ],
+    manual: true,
+    run: (context: SystemMigrationContext) =>
+      backfillLegacyAppDrafts(context, getPost4170UpgradeCutoffAt)
   }
 ] as const satisfies readonly SystemMigration[];
+
+/** 惰性按当前注册表派生 4.17.1+ 任务 ID 并查询最早状态创建时间，避免任务反向依赖注册表。 */
+const getPost4170UpgradeCutoffAt = (): Promise<Date | undefined> =>
+  getEarliestMigrationStateCreatedAt(
+    systemMigrations.filter((item) => item.version !== '4.17.0').map((item) => item.id)
+  );
 
 /** 在 runner 启动前验证静态注册表，尽早暴露重复或不稳定的任务 ID。 */
 export const validateSystemMigrationRegistry = (migrations: readonly SystemMigration[]): void => {

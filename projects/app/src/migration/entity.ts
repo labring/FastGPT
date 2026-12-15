@@ -100,6 +100,33 @@ export const getMigrationStates = async (
   return MongoSystemMigrationState.find({ _id: { $in: migrationIds } }).lean();
 };
 
+/**
+ * 只读查询指定迁移 ID 集合中最早的状态创建时间，供迁移任务推断历史升级边界时间。
+ * 显式限定 createdAt 为 date 类型，避免缺失或异常值在升序排序时排在有效日期之前。
+ */
+export const getEarliestMigrationStateCreatedAt = async (
+  includeIds: readonly string[]
+): Promise<Date | undefined> => {
+  if (includeIds.length === 0) return undefined;
+
+  const filter: Record<string, unknown> = {
+    _id: { $in: [...includeIds] },
+    createdAt: { $type: 'date' }
+  };
+
+  const record = await MongoSystemMigrationState.collection.findOne<{ createdAt?: unknown }>(
+    filter,
+    {
+      projection: { createdAt: 1 },
+      sort: { createdAt: 1 }
+    }
+  );
+
+  return record?.createdAt instanceof Date && !Number.isNaN(record.createdAt.getTime())
+    ? record.createdAt
+    : undefined;
+};
+
 /** 读取单个任务最近保存的错误数据；状态表本身不再承载明细数组。 */
 export const getMigrationFailedRecords = async (
   migrationId: string,

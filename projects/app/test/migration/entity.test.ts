@@ -6,6 +6,7 @@ import {
   completeMigration,
   ensureMigrationStates,
   failMigration,
+  getEarliestMigrationStateCreatedAt,
   getMigrationFailedRecordCounts,
   getMigrationFailedRecords,
   getMigrationStates,
@@ -602,5 +603,50 @@ describe('system migration entity lease', () => {
     await expect(completeMigration({ migrationId, runId: retryRunId })).resolves.toBe(true);
     await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([]);
     await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([]);
+  });
+
+  it('queries earliest migration state createdAt within includeIds and ignores missing dates', async () => {
+    await MongoSystemMigrationState.deleteMany({});
+    const t0 = new Date('2026-09-01T00:00:00.000Z');
+    const t1 = new Date('2026-09-16T08:00:00.000Z');
+    const t2 = new Date('2026-10-25T00:00:00.000Z');
+
+    await MongoSystemMigrationState.insertMany([
+      {
+        _id: '20260903_v4170_task',
+        status: SystemMigrationStatusEnum.succeeded,
+        createdAt: t0,
+        updatedAt: t0
+      },
+      {
+        _id: '20260916_v4171_task',
+        status: SystemMigrationStatusEnum.succeeded,
+        createdAt: t1,
+        updatedAt: t1
+      },
+      {
+        _id: '20261025_v4173_task',
+        status: SystemMigrationStatusEnum.succeeded,
+        createdAt: t2,
+        updatedAt: t2
+      }
+    ]);
+    const missingDateDoc: Record<string, unknown> = {
+      _id: '20260916_missing_created_at',
+      status: SystemMigrationStatusEnum.pending
+    };
+    await MongoSystemMigrationState.collection.insertOne(missingDateDoc);
+
+    await expect(
+      getEarliestMigrationStateCreatedAt([
+        '20260916_v4171_task',
+        '20261025_v4173_task',
+        '20260916_missing_created_at'
+      ])
+    ).resolves.toEqual(t1);
+    await expect(getEarliestMigrationStateCreatedAt([])).resolves.toBeUndefined();
+    await expect(
+      getEarliestMigrationStateCreatedAt(['20261216_nonexistent'])
+    ).resolves.toBeUndefined();
   });
 });
