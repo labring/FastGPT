@@ -5,7 +5,11 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTagTypeEnum,
+  DatasetTypeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -170,7 +174,7 @@ describe('datasetDeleteProcessor', () => {
       teamId: user.teamId,
       datasetId: String(child._id),
       tag: 'keep-until-index-removed',
-      tagType: 'string'
+      tagType: DatasetCollectionTagTypeEnum.string
     });
     const job = createDeleteJob({ teamId: user.teamId, datasetId: String(root._id) });
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
@@ -362,37 +366,37 @@ describe('datasetDeleteProcessor', () => {
           teamId: user.teamId,
           datasetId: String(rootDataset._id),
           tag: 'root-v2-tag',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         },
         {
           teamId: user.teamId,
           datasetId: String(childDataset._id),
           tag: 'child-v2-tag',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         },
         {
           teamId: user.teamId,
           datasetId: String(retainedDataset._id),
           tag: 'retained-v2-tag-1',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         },
         {
           teamId: user.teamId,
           datasetId: String(retainedDataset._id),
           tag: 'retained-v2-tag-2',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         },
         {
           teamId: otherTeamUser.teamId,
           datasetId: String(rootDataset._id),
           tag: 'other-team-same-dataset-id',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         },
         {
           teamId: otherTeamUser.teamId,
           datasetId: String(otherTeamDataset._id),
           tag: 'other-team-dataset-tag',
-          tagType: 'string'
+          tagType: DatasetCollectionTagTypeEnum.string
         }
       ]
     });
@@ -761,7 +765,11 @@ describe('deleteTeamAllDatasets', () => {
       await clearExpiredMinioFiles();
       expect(enqueue).toHaveBeenCalledTimes(3);
       for (const { prefix, key } of images) {
-        expect(enqueue).toHaveBeenCalledWith({ bucketName: S3Buckets.private, prefix });
+        expect(enqueue).toHaveBeenCalledWith({
+          bucketName: S3Buckets.private,
+          prefix,
+          ttlId: expect.any(String)
+        });
         expect(await bucket.client.getObjectMetadata({ key })).toBeTruthy();
       }
       for (const [job] of enqueue.mock.calls) await executeS3DeleteJob(job);

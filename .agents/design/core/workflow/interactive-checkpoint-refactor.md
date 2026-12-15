@@ -63,10 +63,14 @@
 **线协议兼容关键设计**：保持 `type` 和 `params` 位于**顶层**（不套一层 `prompt`），与已发布的 `sdk/client/src/helpers/interactive.ts:104-108,245-279`、`sdk/client/src/core/sse.ts:244-252`、OpenAPI `examples.ts` 及所有第三方 SSE 消费者 **100% 线兼容**，同时彻底剥离所有引擎运行态字段：
 
 ```ts
-export const InteractiveCardStatusSchema = strictEnum(['pending', 'submitted', 'expired'], {
-  reason: '交互卡片生命周期仅包含待响应、已提交与已过期三态'
+export const InteractiveCardStatusWriteSchema = strictEnum(['pending', 'submitted', 'expired'], {
+  reason: 'Interactive card status write transition and strict protocol boundary'
 });
-export type InteractiveCardStatus = z.infer<typeof InteractiveCardStatusSchema>;
+export const InteractiveCardStatusReadSchema = requiredFallbackEnum(
+  ['pending', 'submitted', 'expired'],
+  'expired'
+);
+export type InteractiveCardStatus = z.infer<typeof InteractiveCardStatusWriteSchema>;
 
 export type InteractiveContinuationMode = 'submit' | 'query';
 
@@ -74,7 +78,7 @@ export type InteractiveContinuationMode = 'submit' | 'query';
 export const InteractivePromptPayloadSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema,            // { type: 'userSelect', params: { description, userSelectOptions, userSelectedVal? } }
   UserInputInteractiveSchema,             // { type: 'userInput', params: { description, inputForm: UserInputFormItemSchema[] } }（画布节点配置单独使用 FormInputConfigItemSchema）
-  PaymentPauseInteractiveSchema,          // { type: 'paymentPause', params: { description? } }
+  PaymentPauseInteractiveSchema,          // { type: 'paymentPause', params: { description? } }（兼容历史 null -> '' 预处理且保持可选）
   AgentAskInteractiveSchema,              // { type: 'agentAsk', params: { toolCallId, arguments } }
   WorkflowBuilderPreviewInteractiveSchema // { type: 'workflowBuilderPreview', params: { toolCallId, arguments } }
 ]);
@@ -83,13 +87,13 @@ export type InteractivePromptPayload = z.infer<typeof InteractivePromptPayloadSc
 /** 扁平附加到顶层 type / params 旁的极简控制元信息（零引擎运行态字段）。 */
 const ClientInteractiveCardMetaShape = {
   interruptId: z.string().min(1).meta({ description: '服务端签发的不透明交互 ID' }),
-  status: InteractiveCardStatusSchema.meta({ description: '卡片展示状态' })
+  status: InteractiveCardStatusReadSchema.meta({ description: '卡片展示状态' })
 };
 
-/** 写入 SSE event=interactive 与历史 API 的唯一扁平客户端结构。 */
+/** 写入 SSE event=interactive 与历史 API 的唯一扁平客户端结构（userInput 额外声明已弃用只读兼容字段 params.submitted，由出站边界按 status !== 'pending' 派生，不落盘）。 */
 export const ClientInteractiveCardSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema.extend(ClientInteractiveCardMetaShape),
-  UserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
+  ClientUserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   PaymentPauseInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   AgentAskInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   WorkflowBuilderPreviewInteractiveSchema.extend(ClientInteractiveCardMetaShape)
@@ -285,12 +289,12 @@ export const chatCheckpointMongoCollection = defineMongoCollection<ChatCheckpoin
 
 #### 出站硬边界与历史只读投影 `toClientInteractiveCard()`
 在 `packages/service/core/chat/interactiveCard.ts` 导出统一只读投影函数 `toClientInteractiveCard()`、批量归一化辅助 `normalizeChatItemsInteractive()` 与出站剥离辅助 `stripInternalInteractiveFields()`，统一接入 `getChatItems`（`packages/service/core/chat/controller.ts`）、客户端历史读取接口（`getRecords_v2` / `getPaginationRecords` / `resume`）以及两处绕过 `getChatItems` 直查 `MongoChatItem.find` 的 `pro/` 历史加载器（`pro/admin/src/pages/api/core/chat/chatAgentHelper/completions.ts` 与 `pro/admin/src/service/core/ai/workflowBuilder/task/entity.ts`）：
-- **新格式 `PersistedInteractiveCard` / `ClientInteractiveCard`**：内部持久化保留可选 `parentToolCallId`（供 `chats2GPTMessages` 子工具交互过滤），对外出站统一剥离为扁平 `ClientInteractiveCard`（仅含 `type`、`params`、`interruptId`、`status: 'pending' | 'submitted' | 'expired'`）；
+- **新格式 `PersistedInteractiveCard` / `ClientInteractiveCard`**：内部持久化保留可选 `parentToolCallId`（供 `chats2GPTMessages` 子工具交互过滤），对外出站统一剥离为扁平 `ClientInteractiveCard`（顶层含 `type`、`params`、`interruptId`、`status: 'pending' | 'submitted' | 'expired'`，并为非 `pending` 的 `userInput` 派生只读兼容字段 `params.submitted: true`）；
 - **存量旧格式 `ChatItem.value[].interactive`**：
   1. 沿 `params.childrenResponse` 向下遍历（深度上限 100 + `WeakSet` 防环），**扫描每一层中间包装**（如 `loopRunInteractive → toolChildrenInteractive → childrenInteractive → leaf`）：若遇到 `toolChildrenInteractive`，提取内部 `parentToolCallId = params.toolCallId ?? params.toolParams?.toolCallId`；若该层畸形缺失 `toolCallId`，直接返回 `undefined`（丢弃 `value.interactive`，绝不降级成顶层 `agentAsk`）；
   2. 对叶子 `userInput` 归一化剔除画布静态配置字段（`valueType` / `customPdfParse` / `listInputType` / `listReference`）与空数值限制，并校验叶子属于 `InteractivePromptPayloadSchema`；
   3. 合成稳定 `interruptId = leaf.interactiveId ?? leaf.params?.toolCallId ?? \`legacy:${chatItemDataId}:${valueIndex}\``；
-  4. 投影历史 `status`（剔除旧 `params.submitted` / `params.continue` 冗余字段）：
+  4. 投影历史 `status`（持久化写边界剥离旧 `params.submitted` / `params.continue`，客户端出站边界对非 `pending` 的 `userInput` 自动派生只读兼容字段 `params.submitted: true`）：
      - `userSelect`：`params.userSelectedVal ? 'submitted' : 'expired'`；
      - `userInput`：`params.submitted || !isTailItem || hasMoreNext ? 'submitted' : 'expired'`（兼容早于 `submitted` 字段引入的存量非尾项表单）；
      - `paymentPause`：`params.continue ? 'submitted' : 'expired'`；
@@ -446,9 +450,9 @@ export type WorkflowCheckpointContext = {
 
 ### 5.2 部署与存量历史兼容边界
 
-- **存量已完成历史记录**：无需全表数据迁移。`toClientInteractiveCard()` 实时将历史 `userSelect` / `userInput` / `agentAsk` / `workflowBuilderPreview` / 4 种旧嵌套交互投影为 `status: 'submitted'` 的扁平卡片（剔除所有运行态字段，内部 `chats2GPTMessages` 按需保留 `parentToolCallId`），保证历史展示、引用、外链和后续追问 100% 正常。
-- **部署窗口在途未提交旧交互**：不保留运行期双读迁移逻辑；存量未提交交互经 `toClientInteractiveCard()` 投影为 `status: 'expired'`（只读解锁输入框），用户刷新重发即可。
-- **跨仓同步**：主仓 PR 与 `pro/` 子模块 PR 同步合并并更新主仓 `pro` 指针；OpenAI/v1/v2 非流式响应与 SSE `event: interactive` 均保留顶层 `type`/`params`（`sdk/` 在后续独立分支同步生成，不在当前分支处理）。
+- **存量已完成历史记录**：无需强制全表数据迁移（`20261210_migrate_chat_interactive_checkpoints` 已切换为 `manual: true` 按需手动瘦身，不重建旧活跃断点）。`toClientInteractiveCard()` 实时将历史 `userSelect` / `userInput` / `paymentPause`（含 `description: null` 兜底） / `agentAsk` / `workflowBuilderPreview` / 4 种旧嵌套交互投影为扁平卡片（剔除所有运行态字段，内部 `chats2GPTMessages` 按需保留 `parentToolCallId`）；客户端出站投影（`stripInternalInteractiveFields` / `toClientInteractiveCard(..., { keepInternalFields: false })`）对非 `pending` 的 `userInput` 卡片统一派生已弃用只读兼容字段 `params.submitted: true`（数据库不双写），保证老客户端表单只读锁定、历史展示、引用、外链和后续追问正常。
+- **部署窗口在途未提交旧交互**：不保留运行期双读迁移逻辑，也不通过迁移任务重建旧活跃断点；存量未提交交互经 `toClientInteractiveCard()` 投影为 `status: 'expired'`（只读解锁输入框），用户刷新重发即可。
+- **跨仓同步**：主仓 PR 与 `pro/` 子模块 PR 同步合并并更新主仓 `pro` 指针；OpenAI/v1/v2 非流式响应与 SSE `event: interactive` 均保留顶层 `type`/`params`。
 
 ---
 
@@ -456,7 +460,7 @@ export type WorkflowCheckpointContext = {
 
 ### 6.1 共享契约、安全入出站与旧契约清理
 - [x] `packages/global/core/workflow/checkpoint/{type.ts,utils.ts}`：新建容器无关的通用 Zod Schema（`SparseEdgeStateMapSchema`、`PausedNodeCursorSchema`、`DagCursorSchema`、`ScopeCheckpointSchema`、`PendingInterruptEntrySchema`、`DebugCheckpointSchema`）与编码工具（`encodeEdgeStateKey`、`encodeScopeSegment`），零容器类型依赖、零物理表名、零 re-export。
-- [x] `packages/global/core/workflow/template/system/interactive/{type.ts,constants.ts}`：定义极简扁平 `ClientInteractiveCardSchema`（顶层保留 `type`/`params` + `{ interruptId, status: 'pending' | 'submitted' | 'expired' }`）、内部 `PersistedInteractiveCardSchema`（附加 `parentToolCallId?: string`）、拆分画布 `FormInputConfigItemSchema` 与运行期 `UserInputFormItemSchema`、移除 `params.submitted` 与 `params.continue`；**直接删除** `InteractiveBasicTypeSchema`、`ChildrenInteractiveSchema`、`ToolCallChildrenInteractiveSchema`、`LoopInteractiveSchema`、`LoopRunInteractiveSchema`、`WorkflowInteractiveResponseTypeSchema` 及 `isChildInteractive`。
+- [x] `packages/global/core/workflow/template/system/interactive/{type.ts,constants.ts}`：定义极简扁平 `ClientInteractiveCardSchema`（顶层保留 `type`/`params` + `{ interruptId, status: 'pending' | 'submitted' | 'expired' }`，其中 `ClientUserInputInteractiveSchema` 保留已弃用只读可选 `params.submitted` 供出站兼容）、内部 `PersistedInteractiveCardSchema`（附加 `parentToolCallId?: string`）、拆分画布 `FormInputConfigItemSchema` 与运行期 `UserInputFormItemSchema`、持久化移除 `params.submitted` 与 `params.continue`；**直接删除** `InteractiveBasicTypeSchema`、`ChildrenInteractiveSchema`、`ToolCallChildrenInteractiveSchema`、`LoopInteractiveSchema`、`LoopRunInteractiveSchema`、`WorkflowInteractiveResponseTypeSchema` 及 `isChildInteractive`。
 - [x] `packages/global/core/workflow/runtime/utils.ts`：新增 `attachClientInteractiveCard`（保留 `modelResponseId` 分组）；**直接删除** `extractDeepestInteractive`、`getLastInteractiveValue`、`appendWorkflowInteractiveValue`、`rewriteNodeOutputByHistories` 及 `storeEdges2RuntimeEdges` / `getWorkflowEntryNodeIds` 中的 `lastInteractive` 分支。
 - [x] `packages/global/core/workflow/builder/utils.ts` & `packages/global/core/workflow/type/node.ts`：`getWorkflowBuilderPreview` 改直接读取扁平 `ClientInteractiveCard`（删除 `extractDeepestInteractive`）；`debugResult.interactiveResponse` 类型切换为 `ClientInteractiveCard`。
 - [x] `packages/global/core/chat/{type.ts,adapt.ts,utils.ts}`：`AIChatItemValueSchema.interactive` 切换为 `PersistedInteractiveCardSchema`，公开客户端契约抽取共享 `ClientAIChatItemValueSchema` / `ClientAIChatItemSchema` / `ClientChatItemMiniSchema`（用于 `GetRecordsV2ResponseSchema` 与 `WorkflowDebugBodySchema.history`）；`GPTMessages2Chats` 无条件剥离入站 `messages[].interactive`；`chats2GPTMessages` 改读 `card.type`/`card.params`/`card.parentToolCallId`/`card.status`（`'expired'` 生成闭合合成工具响应不吞下轮 `Human`），删除 `getParentInteractiveToolContext` 与 `extractDeepestInteractive`。

@@ -1,10 +1,10 @@
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { getSharedMongoConnection } from '@fastgpt/dal/db/mongo/runtime';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { systemMigrationLimits } from '@fastgpt/global/migration/constants';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { createMigrationTranslator } from '@/migration/i18n';
 import { createMongoIndexCleanupMigration } from '@/migration/mongoIndexCleanup';
 import type { SystemMigrationContext } from '@/migration/registry';
@@ -87,7 +87,7 @@ export const cleanupLegacyModelIndexes = async (context: SystemMigrationContext)
     if (!collection)
       throw new Error(`Missing MongoDB index declaration for ${AI_MODEL_COLLECTION_NAME}`);
     const { errors } = await syncMongoCollectionIndexes({
-      client: connectionMongo,
+      client: getSharedMongoConnection(),
       collections: [collection],
       logger: context.logger
     });

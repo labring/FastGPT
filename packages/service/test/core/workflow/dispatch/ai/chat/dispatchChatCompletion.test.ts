@@ -1,16 +1,30 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchChatCompletion } from '@fastgpt/service/core/workflow/dispatch/ai/chat/dispatchChatCompletion';
+import type { ChatProps } from '@fastgpt/service/core/workflow/dispatch/ai/chat/type';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatFileTypeEnum,
+  ChatRoleEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { ModerationActionEnum } from '@fastgpt/global/core/plugin/moderation/constants';
+import type { CheckContentByPolicyResult } from '@fastgpt/global/core/plugin/moderation/type';
 import {
   NodeInputKeyEnum,
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { loadRequestMessages } from '@fastgpt/service/core/ai/llm/utils';
+import { stripGeneratedMediaAttachmentAnchors } from '@fastgpt/service/core/ai/llm/mediaAttachmentAnchor';
+import * as moderationChecker from '@fastgpt/service/core/plugin/moderation/checker';
 import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { axios } from '@fastgpt/service/common/api/axios';
@@ -178,6 +192,7 @@ describe('dispatchChatCompletion media file inputs', () => {
 
   afterEach(() => {
     fixture.useRealFileFlow = false;
+    fixture.useRealDatasetCite = false;
     fixture.modelSupportsAudio = false;
     fixture.modelSupportsVideo = false;
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
@@ -303,6 +318,13 @@ describe('dispatchChatCompletion media file inputs', () => {
       expect(requestMessages[0].content).toEqual(
         nodeMedia && modelMedia
           ? [
+              {
+                type: 'text',
+                text:
+                  media === 'audio'
+                    ? '[Attached audio: sample-3s.mp3]'
+                    : '[Attached video: download]'
+              },
               media === 'audio'
                 ? { type: 'input_audio', input_audio: { data: url, format: 'mp3' } }
                 : { type: 'video_url', video_url: { url } },
@@ -314,6 +336,292 @@ describe('dispatchChatCompletion media file inputs', () => {
       expect(get).not.toHaveBeenCalled();
     }
   );
+
+  const createMediaChatProps = ({
+    nodeName = 'Chat',
+    bindFileUrlInput = true,
+    histories = [],
+    params
+  }: {
+    nodeName?: string;
+    bindFileUrlInput?: boolean;
+    histories?: ChatProps['histories'];
+    params: Partial<ChatProps['params']>;
+  }): ChatProps => {
+    const node: RuntimeNodeItemType = {
+      nodeId: `node-${nodeName}`,
+      name: nodeName,
+      flowNodeType: FlowNodeTypeEnum.chatNode,
+      inputs: bindFileUrlInput
+        ? [
+            {
+              key: NodeInputKeyEnum.fileUrlList,
+              label: 'fileUrlList',
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              valueType: WorkflowIOValueTypeEnum.arrayString,
+              value: ['global', 'file']
+            }
+          ]
+        : [],
+      outputs: []
+    };
+    return {
+      timezone: 'Asia/Shanghai',
+      externalProvider: {},
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        teamId: 'team',
+        tmbId: 'member',
+        name: 'App'
+      },
+      runningUserInfo: {
+        username: 'tester',
+        teamName: 'Team',
+        memberName: 'Member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      uid: 'user-1',
+      chatId: 'chat-1',
+      responseChatItemId: 'resp-1',
+      histories,
+      query: [],
+      stream: false,
+      node,
+      runtimeNodes: [node],
+      runtimeNodesMap: new Map([[node.nodeId, node]]),
+      runtimeEdges: [],
+      params: {
+        modelId: 'gemini-3.8-flash',
+        isResponseAnswerText: true,
+        userChatInput: 'question',
+        history: 6,
+        ...params
+      },
+      nodeSummary: createNodeSummary(),
+      usagePush: vi.fn()
+    };
+  };
+
+  it('仅音频文件名命中模型输入审核时在调用模型前拦截，且历史与被过滤附件免审', async () => {
+    fixture.useRealFileFlow = true;
+    fixture.modelSupportsAudio = true;
+    getTestInstanceConfig().feature.multipleDataToBase64 = false;
+
+    const bannedAudioUrl = 'https://samplelib.com/mp3/banned-secret.mp3';
+    const historyAudioUrl = 'https://samplelib.com/mp3/banned-history.mp3';
+    const checkerSpy = vi
+      .spyOn(moderationChecker, 'checkContentByPolicy')
+      .mockImplementation(async ({ text }): Promise<CheckContentByPolicyResult> => {
+        if (text.includes('banned-secret.mp3')) {
+          return {
+            action: ModerationActionEnum.block,
+            isPass: false,
+            text,
+            verdict: 'block',
+            hits: [],
+            keywords: ['banned-secret.mp3']
+          };
+        }
+        return {
+          action: ModerationActionEnum.pass,
+          isPass: true,
+          text,
+          verdict: 'pass',
+          hits: [],
+          keywords: []
+        };
+      });
+    requestMock.mockClear().mockResolvedValue({
+      completeMessages: [],
+      answerText: 'ok',
+      finish_reason: 'stop',
+      requestId: 'req',
+      usage: { inputTokens: 1, outputTokens: 1 }
+    });
+
+    const { fileContext } = await prepareWorkflowFileContext({
+      query: [],
+      histories: [],
+      scope: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        uid: 'user-1',
+        chatId: 'chat-1'
+      },
+      maxFileAmount: 5
+    });
+    const historiesWithBannedAudio: ChatProps['histories'] = [
+      {
+        obj: ChatRoleEnum.Human,
+        value: [
+          {
+            file: {
+              type: ChatFileTypeEnum.audio,
+              name: 'banned-history.mp3',
+              url: historyAudioUrl
+            }
+          },
+          { text: { content: 'old question' } }
+        ]
+      },
+      { obj: ChatRoleEnum.AI, value: [{ text: { content: 'old answer' } }] }
+    ];
+
+    // 1. 开启音频能力时，仅文件名命中审核策略，必须在调用模型前单次审核并拦截。
+    const blockedResult = await runWithContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () =>
+        dispatchChatCompletion(
+          createMediaChatProps({
+            histories: historiesWithBannedAudio,
+            params: {
+              fileUrlList: [bannedAudioUrl],
+              aiChatAudio: true
+            }
+          })
+        )
+    );
+
+    expect(blockedResult.rawError).toBeDefined();
+    expect(requestMock).not.toHaveBeenCalled();
+    expect(checkerSpy).toHaveBeenCalledTimes(1);
+    const moderatedText = checkerSpy.mock.calls[0]?.[0]?.text ?? '';
+    expect(moderatedText).toContain('[Attached audio: banned-secret.mp3]');
+    expect(moderatedText).toContain('question');
+    expect(moderatedText).not.toContain('banned-history.mp3');
+
+    // 2. 关闭音频能力时，本轮附件被过滤，文件名不进入审核，请求正常放行。
+    checkerSpy.mockClear();
+    const allowedResult = await runWithContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () =>
+        dispatchChatCompletion(
+          createMediaChatProps({
+            histories: historiesWithBannedAudio,
+            params: {
+              fileUrlList: [bannedAudioUrl],
+              aiChatAudio: false
+            }
+          })
+        )
+    );
+
+    expect(allowedResult.rawError).toBeUndefined();
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(checkerSpy).toHaveBeenCalledTimes(1);
+    const filteredModeratedText = checkerSpy.mock.calls[0]?.[0]?.text ?? '';
+    expect(filteredModeratedText).toBe('question');
+    expect(filteredModeratedText).not.toContain('banned-secret.mp3');
+    expect(filteredModeratedText).not.toContain('banned-history.mp3');
+  });
+
+  it('节点输出历史回放到关闭音视频的下游节点时，不残留生成的孤立标记并保留用户原文', async () => {
+    fixture.useRealFileFlow = true;
+    fixture.useRealDatasetCite = true;
+    fixture.modelSupportsAudio = true;
+    getTestInstanceConfig().feature.multipleDataToBase64 = false;
+
+    const audioUrl = 'https://samplelib.com/mp3/sample-3s.mp3';
+    const userLiteralText = '[Attached audio: user-typed.mp3] 请结合上下文回答';
+    let downstreamMessages: ChatCompletionMessageParam[] = [];
+
+    requestMock.mockClear().mockImplementationOnce(async ({ body }) => {
+      const outbound = await loadRequestMessages({
+        messages: body.messages,
+        useAudio: body.useAudio,
+        useVideo: body.useVideo
+      });
+      // 模拟 createLLMResponse：供应商拿到含锚点的 outbound，可复用 completeMessages 按来源剥离生成锚点。
+      expect(outbound[0]?.content).toEqual([
+        { type: 'text', text: '[Attached audio: sample-3s.mp3]' },
+        { type: 'input_audio', input_audio: { data: audioUrl, format: 'mp3' } },
+        { type: 'text', text: userLiteralText }
+      ]);
+      return {
+        requestMessages: outbound,
+        completeMessages: [
+          ...stripGeneratedMediaAttachmentAnchors(outbound),
+          { role: 'assistant', content: 'first answer' }
+        ],
+        answerText: 'first answer',
+        finish_reason: 'stop',
+        requestId: 'req-1',
+        usage: { inputTokens: 1, outputTokens: 1 }
+      };
+    });
+
+    const { fileContext } = await prepareWorkflowFileContext({
+      query: [],
+      histories: [],
+      scope: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        uid: 'user-1',
+        chatId: 'chat-1'
+      },
+      maxFileAmount: 5
+    });
+
+    const firstResult = await runWithContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () =>
+        dispatchChatCompletion(
+          createMediaChatProps({
+            nodeName: 'Chat1',
+            params: {
+              userChatInput: userLiteralText,
+              fileUrlList: [audioUrl],
+              aiChatAudio: true
+            }
+          })
+        )
+    );
+
+    const exportedHistory = firstResult.data?.history ?? [];
+    expect(exportedHistory).toEqual([
+      { obj: ChatRoleEnum.Human, value: [{ text: { content: userLiteralText } }] },
+      { obj: ChatRoleEnum.AI, value: [{ text: { content: 'first answer' } }] }
+    ]);
+
+    requestMock.mockImplementationOnce(async ({ body }) => {
+      downstreamMessages = await loadRequestMessages({
+        messages: body.messages,
+        useAudio: body.useAudio,
+        useVideo: body.useVideo
+      });
+      return {
+        completeMessages: downstreamMessages,
+        answerText: 'second answer',
+        finish_reason: 'stop',
+        requestId: 'req-2',
+        usage: { inputTokens: 1, outputTokens: 1 }
+      };
+    });
+
+    await runWithContext({ checkIsStopping: () => false, mcpClientMemory: {}, fileContext }, () =>
+      dispatchChatCompletion(
+        createMediaChatProps({
+          nodeName: 'Chat2',
+          bindFileUrlInput: false,
+          histories: exportedHistory,
+          params: {
+            userChatInput: 'follow up',
+            aiChatAudio: false,
+            aiChatVideo: false
+          }
+        })
+      )
+    );
+
+    expect(downstreamMessages).toEqual([
+      { role: 'user', content: userLiteralText },
+      { role: 'assistant', content: 'first answer' },
+      { role: 'user', content: 'follow up' }
+    ]);
+  });
 });
 
 describe('dispatchChatCompletion empty input guard', () => {

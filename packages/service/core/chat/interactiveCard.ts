@@ -76,6 +76,29 @@ const extractLegacyParentToolCallId = (wrapper: Record<string, unknown>): string
   return undefined;
 };
 
+/** 为面向客户端的已结束 userInput 卡片派生只读兼容字段 `params.submitted: true`（数据库不双写）。 */
+const deriveClientInteractiveCompatFields = (
+  card: ClientInteractiveCard
+): ClientInteractiveCard => {
+  if (card.type !== 'userInput') return card;
+  if (card.status === 'pending') {
+    if (!Object.hasOwn(card.params, 'submitted')) return card;
+    const { submitted: _omitted, ...params } = card.params;
+    return { ...card, params };
+  }
+  return card.params.submitted === true
+    ? card
+    : { ...card, params: { ...card.params, submitted: true } };
+};
+
+const needsClientInteractiveProjection = (card: unknown): boolean =>
+  isPlainRecord(card) &&
+  (Object.hasOwn(card, 'parentToolCallId') ||
+    (card.type === 'userInput' &&
+      (card.status === 'pending'
+        ? isPlainRecord(card.params) && Object.hasOwn(card.params, 'submitted')
+        : !isPlainRecord(card.params) || card.params.submitted !== true)));
+
 /** 将服务端 PendingInterruptEntry 投影为公开扁平 ClientInteractiveCard（供 SSE / 调试共用，零内部字段）。 */
 export const buildClientInteractiveCardFromInterrupt = ({
   entry,
@@ -83,11 +106,12 @@ export const buildClientInteractiveCardFromInterrupt = ({
 }: {
   entry: PendingInterruptEntry;
   status?: InteractiveCardStatus;
-}): ClientInteractiveCard => ({
-  ...entry.prompt,
-  interruptId: entry.interruptId,
-  status
-});
+}): ClientInteractiveCard =>
+  deriveClientInteractiveCompatFields({
+    ...entry.prompt,
+    interruptId: entry.interruptId,
+    status
+  });
 
 /** 将服务端 PendingInterruptEntry 构建为 ChatItem 持久化卡片（仅在子工具交互时附带内部 parentToolCallId）。 */
 export const buildPersistedInteractiveCardFromInterrupt = ({
@@ -103,7 +127,7 @@ export const buildPersistedInteractiveCardFromInterrupt = ({
   ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {})
 });
 
-/** 剥离持久化交互卡片上的服务端内部字段（如 parentToolCallId），输出纯客户端展示卡片。 */
+/** 面向客户端出站边界统一投影交互卡片：剥离服务端内部字段（如 parentToolCallId），并为非 pending 的 userInput 派生兼容字段 params.submitted: true。 */
 export const stripInternalInteractiveFields = <
   T extends ChatItemMiniType | HistoricalChatItemType | HistoricalChatItemWithResponsesType
 >(
@@ -113,16 +137,16 @@ export const stripInternalInteractiveFields = <
     if (item.obj !== ChatRoleEnum.AI || !Array.isArray(item.value)) {
       return item;
     }
-    const hasInternalField = item.value.some(
-      (value) => value.interactive?.parentToolCallId !== undefined
+    const needsProjection = item.value.some((value) =>
+      needsClientInteractiveProjection(value.interactive)
     );
-    if (!hasInternalField) {
+    if (!needsProjection) {
       return item;
     }
     return {
       ...item,
       value: item.value.map((value) => {
-        if (!value.interactive || value.interactive.parentToolCallId === undefined) {
+        if (!value.interactive || !needsClientInteractiveProjection(value.interactive)) {
           return value;
         }
         const parsed = ClientInteractiveCardSchema.safeParse(value.interactive);
@@ -132,7 +156,7 @@ export const stripInternalInteractiveFields = <
         }
         return {
           ...value,
-          interactive: parsed.data
+          interactive: deriveClientInteractiveCompatFields(parsed.data)
         };
       })
     };
@@ -171,10 +195,6 @@ export function toClientInteractiveCard(
     return undefined;
   }
 
-  const targetSchema = context.keepInternalFields
-    ? PersistedInteractiveCardSchema
-    : ClientInteractiveCardSchema;
-
   // 1. 已是 4.19 扁平卡片格式：直接通过目标 Schema 校验（新格式写入前已完成归一化，无需再清洗旧编辑器字段）。
   if (
     typeof rawInteractive.interruptId === 'string' &&
@@ -182,15 +202,21 @@ export function toClientInteractiveCard(
     typeof rawInteractive.type === 'string' &&
     !LEGACY_CHILD_WRAPPER_TYPES.has(rawInteractive.type)
   ) {
-    const parsed = targetSchema.safeParse(rawInteractive);
-    if (!parsed.success) return undefined;
-    if ((context.hasMoreNext || context.isTailItem === false) && parsed.data.status === 'pending') {
-      return {
-        ...parsed.data,
-        status: 'expired'
-      };
+    const expireIfNonTail = <TCard extends PersistedInteractiveCard | ClientInteractiveCard>(
+      card: TCard
+    ): TCard =>
+      (context.hasMoreNext || context.isTailItem === false) && card.status === 'pending'
+        ? { ...card, status: 'expired' }
+        : card;
+
+    if (context.keepInternalFields) {
+      const parsed = PersistedInteractiveCardSchema.safeParse(rawInteractive);
+      return parsed.success ? expireIfNonTail(parsed.data) : undefined;
     }
-    return parsed.data;
+    const parsed = ClientInteractiveCardSchema.safeParse(rawInteractive);
+    return parsed.success
+      ? deriveClientInteractiveCompatFields(expireIfNonTail(parsed.data))
+      : undefined;
   }
 
   // 2. 存量旧格式：沿 params.childrenResponse 逐层展开（深度上限 100 + WeakSet 防环），
@@ -265,12 +291,13 @@ export function toClientInteractiveCard(
     }
   })();
 
-  return {
+  const card = {
     ...prompt,
     interruptId,
     status,
     ...(context.keepInternalFields && parentToolCallId ? { parentToolCallId } : {})
   };
+  return context.keepInternalFields ? card : deriveClientInteractiveCompatFields(card);
 }
 
 export type RawAIChatItemValueForNormalization = Omit<AIChatItemValueItemType, 'interactive'> & {
@@ -507,7 +534,9 @@ const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
     hasFollowingHuman: boolean;
     keepInternalFields: boolean;
   }
-): Omit<TValue, 'interactive'> & { interactive?: PersistedInteractiveCard } => {
+): Omit<TValue, 'interactive'> & {
+  interactive?: PersistedInteractiveCard | ClientInteractiveCard;
+} => {
   if (value.interactive === undefined) {
     const { interactive: _omit, ...rest } = value;
     return rest;

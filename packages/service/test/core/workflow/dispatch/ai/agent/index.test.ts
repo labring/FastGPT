@@ -395,7 +395,8 @@ describe('dispatchRunAgent user context', () => {
       },
       exec: sandboxClientExecMock,
       runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) => fn()),
-      getSandboxId: () => 'sandbox_prepared'
+      getSandboxId: () => 'sandbox_prepared',
+      getEventContext: () => ({ sandboxId: 'sandbox_prepared' })
     });
     getAgentSkillInfosMock.mockResolvedValue([
       {

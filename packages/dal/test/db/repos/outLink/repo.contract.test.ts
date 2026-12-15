@@ -97,6 +97,7 @@ const buildAllMethodInvocations = ({
       tx
     }),
   () => repo.updateById({ id: 'bad-id', teamId: id, data: { name: 'Updated' }, tx }),
+  () => repo.updateMcpById({ id: 'bad-id', teamId: id, data: { name: 'Updated' }, tx }),
   () =>
     repo.upsertPlaygroundConfig({
       data: {
@@ -701,6 +702,48 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByIdInTeam({ id: foreignShare._id, teamId: teamId2 })).not.toBeNull();
         expect(await repo.deleteByTeam({ teamId: teamId2 })).toBe(1);
         expect(await repo.findByIdInTeam({ id: foreignShare._id, teamId: teamId2 })).toBeNull();
+      });
+
+      it('sends only $unset when clearing an MCP link expiry', async () => {
+        const teamId = createEntityId();
+        const link = await repo.create({
+          data: {
+            shareId: 'mcp-expiry-only',
+            teamId,
+            tmbId: createEntityId(),
+            appId: createEntityId(),
+            type: PublishChannelEnum.mcp,
+            name: 'Support MCP',
+            app: { toolName: 'ask_support', description: 'Ask support' },
+            limit: {
+              expiredTime: new Date('2028-01-01T00:00:00.000Z'),
+              QPM: 30,
+              maxUsagePoints: 100
+            }
+          }
+        });
+        const model = getDbRuntime().bindMongoModel<OutLinkMongoDoc, Model<OutLinkMongoDoc>>(
+          outLinkMongoCollection
+        );
+        const findOneAndUpdate = vi.spyOn(model, 'findOneAndUpdate');
+
+        try {
+          const target = { id: link._id, teamId };
+          await expect(
+            repo.updateMcpById({ ...target, data: { limit: { expiredTime: null } } })
+          ).resolves.toEqual({ shareId: link.shareId });
+          expect(findOneAndUpdate).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            { $unset: { 'limit.expiredTime': 1 } },
+            expect.anything()
+          );
+          expect(await repo.findByIdInTeam(target)).toEqual({
+            ...link,
+            limit: { QPM: 30, maxUsagePoints: 100 }
+          });
+        } finally {
+          findOneAndUpdate.mockRestore();
+        }
       });
 
       it('enforces global partial uniqueness on wecom_websocket app.botId across teams on create and updateById', async () => {
@@ -1945,7 +1988,7 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
         expect(await repo.findByIdInTeam({ id: createdInTx._id, teamId })).not.toBeNull();
         expect(getOceanBaseTxCalls()).toBe(0);
 
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 28 个方法（含早退分支）均须 fail-closed
+        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有方法（含早退分支）均须 fail-closed
         const methodCount = buildAllMethodInvocations({ repo, id: teamId }).length;
         for (let idx = 0; idx < methodCount; idx++) {
           await assertRejectsOceanBaseTx((obTx) => {
@@ -1954,7 +1997,7 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
           });
         }
 
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储所有 28 个方法同样 fail-closed
+        // 3. datasource: 'log' 的 DbSession 传入 main 仓储所有方法同样 fail-closed
         for (let idx = 0; idx < methodCount; idx++) {
           await expect(
             runInTransaction(

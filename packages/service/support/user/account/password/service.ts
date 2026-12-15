@@ -10,8 +10,6 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { type ClientSession } from '../../../../common/mongo';
-import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
@@ -71,12 +69,9 @@ const getPasswordChangeSessionDataId = (sessionId: string) =>
 export const createPasswordChangeSession = async ({
   userId,
   loginSessionId,
-  tx,
-  session
+  tx
 }: PasswordChangeSessionData & {
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
 }): Promise<PasswordChangeSession> => {
   const sessionId = randomBytes(32).toString('base64url');
   const created = await injectRepo(TmpDataRepoToken).create({
@@ -85,11 +80,7 @@ export const createPasswordChangeSession = async ({
       data: { userId, loginSessionId },
       ttlMs: TmpDataExpireTime[TmpDataEnum.PasswordChangeSession]
     },
-    tx: resolveBridgedDbSession({
-      tx,
-      session,
-      operationName: 'createPasswordChangeSession'
-    })
+    tx
   });
 
   return { sessionId, expiredAt: created.expireAt.toISOString() };
@@ -124,10 +115,19 @@ export const updatePassword = async ({
 
       if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
+      // 一次性授权的期限固定且不可续期。由服务端到期时间还原签发时刻，兼容已发出的授权。
+      const issuedAt =
+        record.expireAt.getTime() - TmpDataExpireTime[TmpDataEnum.PasswordChangeSession];
+      const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: userId, tx });
+      if (!user || (user.passwordUpdateTime && issuedAt < user.passwordUpdateTime.getTime())) {
+        throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
+      }
+
+      const passwordUpdateTime = new Date();
       const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         excludeStatus: UserStatusEnum.forbidden,
         nextStatus: UserStatusEnum.active,
         tx
@@ -142,6 +142,7 @@ export const updatePassword = async ({
       if (deletedCount !== 1) {
         throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
       }
+      return passwordUpdateTime;
     },
     { repos: [TmpDataRepoToken, UserRepoToken], timeoutScope: 'commit' }
   );
@@ -165,16 +166,18 @@ export const updateRootPassword = async ({
         await assertOldPasswordMatches({ userId, oldPassword, tx });
       }
 
+      const passwordUpdateTime = new Date();
       const updated = await injectRepo(UserRepoToken).updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         requireUsername: 'root',
         excludeStatus: UserStatusEnum.forbidden,
         nextStatus: UserStatusEnum.active,
         tx
       });
       if (!updated) throw new Error('Failed to update password');
+      return passwordUpdateTime;
     },
     { repos: [UserRepoToken], timeoutScope: 'commit' }
   );
@@ -199,15 +202,17 @@ export const activateAccount = async ({
         throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
       }
 
+      const passwordUpdateTime = new Date();
       const updated = await userRepo.updatePasswordWithStatusGuard({
         id: userId,
         password: newPassword,
-        passwordUpdateTime: new Date(),
+        passwordUpdateTime,
         expectedStatus: UserStatusEnum.inactive,
         nextStatus: UserStatusEnum.active,
         tx
       });
       if (!updated) throw new Error('Failed to update password');
+      return passwordUpdateTime;
     },
     { repos: [UserRepoToken], timeoutScope: 'commit' }
   );

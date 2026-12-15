@@ -41,6 +41,12 @@ import { SandboxLifecycleStateError, SandboxOperationConflictError } from '../li
 import { restoreArchivedSandboxWithinLease } from '../archive';
 import { stopSandboxResourceWithinLease } from '../resource';
 import { createAgentSandboxInitializingError } from '../../error';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import {
+  recordSandboxAdmissionRejectionEvent,
+  recordSandboxRuntimeSelfHealed
+} from '../../observability/events';
+import { withSandboxSpan } from '../../observability/tracing';
 import type {
   SandboxClientQuery,
   SandboxRuntimeOptions,
@@ -200,231 +206,246 @@ async function prepareSandboxRuntime(params: {
     }
   }
 
-  return withSandboxLease({
-    sandboxId: query.sandboxId,
-    label: `prepare-sandbox:${query.sandboxId}`,
-    fn: async (lease: RedisLeaseContext) => {
-      await assertSandboxSourceActive(query);
-      lease.assertValid();
-      const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
-      let current = await sandboxRepo.findBySource(query);
-
-      const bindOwnedResource = (resource: SandboxInstanceDTO): OwnedSandboxResource => {
-        if (resource.sandboxId !== query.sandboxId || resource.teamId !== owned.teamId) {
-          throw new Error(`Sandbox identity or team ownership mismatch: ${query.sandboxId}`);
-        }
-        return { ...resource, teamId: owned.teamId };
-      };
-
-      let upgraded = false;
-      let wasRunningBeforeUpgrade = false;
-      if (current) {
-        bindOwnedResource(current);
-        current = await recoverSandboxActivationWithinLease({
-          resource: current,
-          lease
-        });
-        if (current.status === SandboxInstanceStatusEnum.stopping) {
-          current = await stopSandboxResourceWithinLease({ current, lease });
-          if (!current) throw new SandboxOperationConflictError(query.sandboxId);
-        }
-        if (current.status === SandboxInstanceStatusEnum.archiving) {
-          current = await recoverArchivingSandboxWithinLease({ resource: current, lease });
-        }
-        if (
-          current.status !== SandboxInstanceStatusEnum.running &&
-          current.status !== SandboxInstanceStatusEnum.stopped &&
-          current.status !== SandboxInstanceStatusEnum.archived
-        ) {
-          throw new SandboxLifecycleStateError(current.status);
-        }
-
-        // 同 PVC 静默换镜像：先停掉旧容器卸载 RWO PVC（保留原 claimName，不走 S3 归档），再按新镜像原位重拉。
-        if (
-          (current.status === SandboxInstanceStatusEnum.running ||
-            current.status === SandboxInstanceStatusEnum.stopped) &&
-          !matchesConfiguration(current)
-        ) {
-          upgraded = true;
-          options.onUpgrade?.();
-          if (current.status === SandboxInstanceStatusEnum.running) {
-            wasRunningBeforeUpgrade = true;
-            // 显式镜像升级有意中断旧镜像活跃会话（不传 matchLastActiveAt），同时由 stopSandboxResourceWithinLease 校验 instanceId 与 PVC generation。
-            current = await stopSandboxResourceWithinLease({
-              current,
-              lease
-            });
-            if (!current) throw new SandboxOperationConflictError(query.sandboxId);
-          }
-        }
-      }
-
-      let alreadyClaimed = false;
-      if (!current) {
-        await checkSandboxQuota({ teamId: owned.teamId, current: null });
-        const claimName = createSessionVolumeClaimName({
-          sandboxId: query.sandboxId,
-          generationId: '0'
-        });
-        if (!isSandboxSourceType(query.sourceType)) {
-          throw new Error(`Unsupported sandbox source type: ${query.sourceType}`);
-        }
-        const created = await sandboxRepo.createProvisioning({
-          data: {
-            sandboxId: query.sandboxId,
-            sourceType: query.sourceType,
-            sourceId: query.sourceId,
-            userId: query.userId,
-            teamId: owned.teamId,
-            storage: buildVolumeConfig(claimName).storage,
-            ...(image ? { image } : {}),
-            ...(options.resourceLimits ? { limit: options.resourceLimits } : {})
-          }
-        });
-        current = created.instance;
-        alreadyClaimed = created.created;
-        if (!current) throw new SandboxOperationConflictError(query.sandboxId);
-
-        // Store-Load 屏障：落库 `provisioning` 占位后再次确认 source 未软删；若已删除则撤回占位记录。
-        try {
+  return withSandboxSpan(
+    {
+      name: 'sandbox.runtime.prepare',
+      operation: 'provision'
+    },
+    () =>
+      withSandboxLease({
+        sandboxId: query.sandboxId,
+        label: `prepare-sandbox:${query.sandboxId}`,
+        fn: async (lease: RedisLeaseContext) => {
           await assertSandboxSourceActive(query);
-        } catch (error) {
-          if (alreadyClaimed && current.operation?.id) {
-            await sandboxRepo
-              .deleteClaimed({
-                resource: current,
-                operationId: current.operation.id,
-                status: SandboxInstanceStatusEnum.provisioning
-              })
-              .catch(() => undefined);
-          }
-          throw error;
-        }
+          lease.assertValid();
+          const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+          let current = await sandboxRepo.findBySource(query);
 
-        bindOwnedResource(current);
-        if (!alreadyClaimed) {
-          if (
-            current.status !== SandboxInstanceStatusEnum.running &&
-            current.status !== SandboxInstanceStatusEnum.stopped
-          ) {
-            throw new SandboxLifecycleStateError(current.status);
-          }
-        }
-      }
-
-      if (current.status === SandboxInstanceStatusEnum.archived) {
-        await checkSandboxQuota({ teamId: owned.teamId, current });
-        try {
-          current = await restoreArchivedSandboxWithinLease({
-            resource: bindOwnedResource(current),
-            lease,
-            resourceLimit: options.resourceLimits,
-            createConfig: options.createConfig
-          });
-        } catch (error) {
-          // 数据面 /restore 或确定性拒绝失败时控制面状态已明确，立即在同一租约内销毁临时容器与新 PVC 并退回 archived 释放配额；
-          // 仅当控制面创建本身处于未收到响应的传输未决状态时保留 240s 冷却窗口防止在途创建迟到逃逸。
-          if (!lease.signal.aborted && !isUncertainControlPlaneError(error)) {
-            const targetSandboxId = current.sandboxId;
-            const failed = await sandboxRepo.findBySandboxId({
-              sandboxId: targetSandboxId
-            });
-            if (failed) {
-              await recoverSandboxActivationWithinLease({
-                resource: failed,
-                lease,
-                now: new Date(Date.now() + 1)
-              }).catch((recoverError) => {
-                logger.warn('Failed to immediately recover sandbox restore failure', {
-                  sandboxId: targetSandboxId,
-                  error: recoverError
-                });
-              });
+          const bindOwnedResource = (resource: SandboxInstanceDTO): OwnedSandboxResource => {
+            if (resource.sandboxId !== query.sandboxId || resource.teamId !== owned.teamId) {
+              throw new Error(`Sandbox identity or team ownership mismatch: ${query.sandboxId}`);
             }
-          }
-          throw error;
-        }
-      }
+            return { ...resource, teamId: owned.teamId };
+          };
 
-      if (current.status === SandboxInstanceStatusEnum.stopped && !wasRunningBeforeUpgrade) {
-        await checkSandboxQuota({ teamId: owned.teamId, current });
-      }
-
-      let opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
-      try {
-        if (current.status === SandboxInstanceStatusEnum.running) {
-          try {
-            lease.assertValid();
-            await opensandbox.connectRunning({
-              verifyHealth: forceVerifyHealth,
-              remoteSandboxId: current.instanceId || undefined
-            });
-            lease.assertValid();
-            return {
-              resource: bindOwnedResource(current),
-              opensandbox
-            };
-          } catch (error) {
-            // 仅在远端已明确证实容器失效/丢失时才进入 stopping 重建；瞬时 502/503 等结果未决错误保留原运行实例并向上抛错。
-            if (!isConfirmedContainerDeadError(error)) {
-              throw error;
-            }
-            // 远端容器已失效或驱逐：先收口到 stopped（卸载残留并 unset instanceId），再在同一 PVC 上重拉；
-            // 已在同一租约内确认远端容器失效，不按 lastActiveAt 拦截，但仍由 stopSandboxResourceWithinLease 校验物理实例代次。
-            await disconnectSandbox(opensandbox);
-            const stopped = await stopSandboxResourceWithinLease({
-              current,
+          let upgraded = false;
+          let wasRunningBeforeUpgrade = false;
+          if (current) {
+            bindOwnedResource(current);
+            current = await recoverSandboxActivationWithinLease({
+              resource: current,
               lease
             });
-            if (!stopped) throw new SandboxOperationConflictError(query.sandboxId);
-            current = stopped;
-            opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
-          }
-        }
+            // 首次建盒失败回滚会物理撤回占位记录并返回 null，交由下方 if (!current) 重新检查配额并新建占位。
+            if (current) {
+              if (current.status === SandboxInstanceStatusEnum.stopping) {
+                current = await stopSandboxResourceWithinLease({ current, lease });
+                if (!current) throw new SandboxOperationConflictError(query.sandboxId);
+              }
+              if (current.status === SandboxInstanceStatusEnum.archiving) {
+                current = await recoverArchivingSandboxWithinLease({ resource: current, lease });
+              }
+              if (
+                current.status !== SandboxInstanceStatusEnum.running &&
+                current.status !== SandboxInstanceStatusEnum.stopped &&
+                current.status !== SandboxInstanceStatusEnum.archived
+              ) {
+                throw new SandboxLifecycleStateError(current.status);
+              }
 
-        const activated = await runSandboxLifecycleOperation({
-          resource: current,
-          lease,
-          claim: alreadyClaimed ? { type: 'created' } : undefined,
-          definition: {
-            status: SandboxInstanceStatusEnum.provisioning,
-            steps: [
-              {
-                fromPhase: 'claimed',
-                toPhase: 'providerEnsured',
-                run: async ({ resource, operationId, assertValid }) => {
-                  const claimName = getSessionVolumeClaimName(resource.storage);
-                  if (claimName) {
-                    await ensureSessionVolume(claimName, {
-                      storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
-                    });
-                  }
-                  assertValid();
-                  await opensandbox.ensureRunning({ signal: lease.signal, operationId });
-                  return {
-                    ...(image ? { image } : {}),
-                    ...(opensandbox.id ? { instanceId: opensandbox.id } : {})
-                  };
+              // 同 PVC 静默换镜像：先停掉旧容器卸载 RWO PVC（保留原 claimName，不走 S3 归档），再按新镜像原位重拉。
+              if (
+                (current.status === SandboxInstanceStatusEnum.running ||
+                  current.status === SandboxInstanceStatusEnum.stopped) &&
+                !matchesConfiguration(current)
+              ) {
+                upgraded = true;
+                options.onUpgrade?.();
+                if (current.status === SandboxInstanceStatusEnum.running) {
+                  wasRunningBeforeUpgrade = true;
+                  // 显式镜像升级有意中断旧镜像活跃会话（不传 matchLastActiveAt），同时由 stopSandboxResourceWithinLease 校验 instanceId 与 PVC generation。
+                  current = await stopSandboxResourceWithinLease({
+                    current,
+                    lease
+                  });
+                  if (!current) throw new SandboxOperationConflictError(query.sandboxId);
                 }
               }
-            ],
-            finish: {
-              type: 'complete',
-              status: SandboxInstanceStatusEnum.running,
-              touchActive: true
             }
           }
-        });
-        if (upgraded) {
-          options.onUpgradeComplete?.();
+
+          let alreadyClaimed = false;
+          if (!current) {
+            await checkSandboxQuota({ teamId: owned.teamId, current: null, query });
+            const claimName = createSessionVolumeClaimName({
+              sandboxId: query.sandboxId,
+              generationId: '0'
+            });
+            if (!isSandboxSourceType(query.sourceType)) {
+              throw new Error(`Unsupported sandbox source type: ${query.sourceType}`);
+            }
+            const created = await sandboxRepo.createProvisioning({
+              data: {
+                sandboxId: query.sandboxId,
+                sourceType: query.sourceType,
+                sourceId: query.sourceId,
+                userId: query.userId,
+                teamId: owned.teamId,
+                storage: buildVolumeConfig(claimName).storage,
+                ...(image ? { image } : {}),
+                ...(options.resourceLimits ? { limit: options.resourceLimits } : {})
+              }
+            });
+            current = created.instance;
+            alreadyClaimed = created.created;
+            if (!current) throw new SandboxOperationConflictError(query.sandboxId);
+
+            // Store-Load 屏障：落库 `provisioning` 占位后再次确认 source 未软删；若已删除则撤回占位记录。
+            try {
+              await assertSandboxSourceActive(query);
+            } catch (error) {
+              if (alreadyClaimed && current.operation?.id) {
+                await sandboxRepo
+                  .deleteClaimed({
+                    resource: current,
+                    operationId: current.operation.id,
+                    status: SandboxInstanceStatusEnum.provisioning
+                  })
+                  .catch(() => undefined);
+              }
+              throw error;
+            }
+
+            bindOwnedResource(current);
+            if (!alreadyClaimed) {
+              if (
+                current.status !== SandboxInstanceStatusEnum.running &&
+                current.status !== SandboxInstanceStatusEnum.stopped
+              ) {
+                throw new SandboxLifecycleStateError(current.status);
+              }
+            }
+          }
+
+          if (current.status === SandboxInstanceStatusEnum.archived) {
+            await checkSandboxQuota({ teamId: owned.teamId, current, query });
+            try {
+              current = await restoreArchivedSandboxWithinLease({
+                resource: bindOwnedResource(current),
+                lease,
+                resourceLimit: options.resourceLimits,
+                createConfig: options.createConfig
+              });
+            } catch (error) {
+              // 数据面 /restore 或确定性拒绝失败时控制面状态已明确，立即在同一租约内销毁临时容器与新 PVC 并退回 archived 释放配额；
+              // 仅当控制面创建本身处于未收到响应的传输未决状态时保留 240s 冷却窗口防止在途创建迟到逃逸。
+              if (!lease.signal.aborted && !isUncertainControlPlaneError(error)) {
+                const targetSandboxId = current.sandboxId;
+                const failed = await sandboxRepo.findBySandboxId({
+                  sandboxId: targetSandboxId
+                });
+                if (failed) {
+                  await recoverSandboxActivationWithinLease({
+                    resource: failed,
+                    lease,
+                    now: new Date(Date.now() + 1)
+                  }).catch((recoverError) => {
+                    logger.warn('Failed to immediately recover sandbox restore failure', {
+                      sandboxId: targetSandboxId,
+                      error: extractSandboxErrorDiagnostic(recoverError).message
+                    });
+                  });
+                }
+              }
+              throw error;
+            }
+          }
+
+          if (current.status === SandboxInstanceStatusEnum.stopped && !wasRunningBeforeUpgrade) {
+            await checkSandboxQuota({ teamId: owned.teamId, current, query });
+          }
+
+          let opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
+          try {
+            if (current.status === SandboxInstanceStatusEnum.running) {
+              try {
+                lease.assertValid();
+                await opensandbox.connectRunning({
+                  verifyHealth: forceVerifyHealth,
+                  remoteSandboxId: current.instanceId || undefined
+                });
+                lease.assertValid();
+                return {
+                  resource: bindOwnedResource(current),
+                  opensandbox
+                };
+              } catch (error) {
+                // 仅在远端已明确证实容器失效/丢失时才进入 stopping 重建；瞬时 502/503 等结果未决错误保留原运行实例并向上抛错。
+                if (!isConfirmedContainerDeadError(error)) {
+                  throw error;
+                }
+                recordSandboxRuntimeSelfHealed({ resource: current, error });
+                // 远端容器已失效或驱逐：先收口到 stopped（卸载残留并 unset instanceId），再在同一 PVC 上重拉；
+                // 已在同一租约内确认远端容器失效，不按 lastActiveAt 拦截，但仍由 stopSandboxResourceWithinLease 校验物理实例代次。
+                await disconnectSandbox(opensandbox);
+                const stopped = await stopSandboxResourceWithinLease({
+                  current,
+                  lease
+                });
+                if (!stopped) throw new SandboxOperationConflictError(query.sandboxId);
+                current = stopped;
+                opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
+              }
+            }
+
+            const activated = await runSandboxLifecycleOperation({
+              resource: current,
+              lease,
+              claim: alreadyClaimed ? { type: 'created' } : undefined,
+              definition: {
+                status: SandboxInstanceStatusEnum.provisioning,
+                steps: [
+                  {
+                    fromPhase: 'claimed',
+                    toPhase: 'providerEnsured',
+                    run: async ({ resource, operationId, assertValid, observeStage }) => {
+                      const claimName = getSessionVolumeClaimName(resource.storage);
+                      if (claimName) {
+                        await observeStage('ensure_volume', () =>
+                          ensureSessionVolume(claimName, {
+                            storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+                          })
+                        );
+                      }
+                      assertValid();
+                      await observeStage('provider_ensure', () =>
+                        opensandbox.ensureRunning({ signal: lease.signal, operationId })
+                      );
+                      return {
+                        ...(image ? { image } : {}),
+                        ...(opensandbox.id ? { instanceId: opensandbox.id } : {})
+                      };
+                    }
+                  }
+                ],
+                finish: {
+                  type: 'complete',
+                  status: SandboxInstanceStatusEnum.running,
+                  touchActive: true
+                }
+              }
+            });
+            if (upgraded) {
+              options.onUpgradeComplete?.();
+            }
+            return { resource: bindOwnedResource(activated), opensandbox };
+          } catch (error) {
+            await disconnectSandbox(opensandbox);
+            throw error;
+          }
         }
-        return { resource: bindOwnedResource(activated), opensandbox };
-      } catch (error) {
-        await disconnectSandbox(opensandbox);
-        throw error;
-      }
-    }
-  });
+      })
+  );
 }
 
 /** 完整激活入口，所有业务使用与 client 再次使用都经过同一决策链。 */
@@ -444,8 +465,21 @@ export async function ensureSandboxRuntime(params: {
       isRedisLeaseError(error) ||
       error instanceof SandboxOperationConflictError ||
       error instanceof SandboxLifecycleStateError
-    )
+    ) {
+      recordSandboxAdmissionRejectionEvent({
+        reason: 'lease_timeout',
+        errorCategory: 'lease_conflict',
+        error,
+        context: {
+          sandboxId: params.query.sandboxId,
+          sourceType: params.query.sourceType,
+          sourceId: params.query.sourceId,
+          userId: params.query.userId,
+          teamId: params.connection?.resource.teamId
+        }
+      });
       throw createAgentSandboxInitializingError();
+    }
     throw error;
   }
 }

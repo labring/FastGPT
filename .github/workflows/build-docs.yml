@@ -87,7 +87,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Refresh documentation last-modified timestamps
+        run: node document/script/initDocTime.js
 
       - name: Prepare Docker workspace catalog
         run: cp pnpm-workspace.yaml document/pnpm-workspace.yaml
@@ -169,6 +173,9 @@ jobs:
   update-images:
     needs: [generate-timestamp, build-images]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     strategy:
       matrix:
         domain_config:
@@ -178,11 +185,19 @@ jobs:
           - domain: 'https://fastgpt.cn'
             suffix: 'cn'
             deployment: 'fastgpt-docs'
+    concurrency:
+      group: fastgpt-docs-deploy-${{ matrix.domain_config.suffix }}
+      cancel-in-progress: false
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       # Add kubeconfig setup step to handle encoding issues
       - name: Setup kubeconfig (io)
@@ -203,6 +218,26 @@ jobs:
           printf '%s\n' "$KUBE_CONFIG" > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
 
+      - name: Download prior docs search push artifacts on re-run
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.run_id }}
+          pattern: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-*
+          path: ${{ runner.temp }}/docs-push-prev/${{ matrix.domain_config.suffix }}
+
+      - name: Restore prior docs sitemap baseline on re-run
+        if: github.run_attempt > 1
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --restore --variant "${{ matrix.domain_config.suffix }}" --from-dir "${{ runner.temp }}/docs-push-prev/${{ matrix.domain_config.suffix }}" --out-dir "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}"
+
+      - name: Snapshot live docs sitemap before rollout
+        id: docs_snapshot_before
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --snapshot --variant "${{ matrix.domain_config.suffix }}" --out "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json" --keep-existing
+
       - name: Update deployment image
         env:
           DOMAIN_SUFFIX: ${{ matrix.domain_config.suffix }}
@@ -220,3 +255,39 @@ jobs:
         run: |
           IMAGE="${GHCR_IMAGE_PREFIX}/fastgpt-docs:${DOMAIN_SUFFIX}-${IMAGE_TAG}"
           kubectl annotate deployment/${{ matrix.domain_config.deployment }} originImageName="$IMAGE" --overwrite
+
+      - name: Wait for docs rollout before search engine push
+        id: docs_rollout
+        continue-on-error: true
+        env:
+          DOMAIN_SUFFIX: ${{ matrix.domain_config.suffix }}
+          IMAGE_TAG: ${{ needs.generate-timestamp.outputs.datetime }}
+          GHCR_IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+        run: |
+          IMAGE="${GHCR_IMAGE_PREFIX}/fastgpt-docs:${DOMAIN_SUFFIX}-${IMAGE_TAG}"
+          node document/script/wait-docs-rollout.mjs --deployment "${{ matrix.domain_config.deployment }}" --container "${{ matrix.domain_config.deployment }}" --image "$IMAGE" --timeout 300
+
+      - name: Snapshot live docs sitemap after rollout
+        id: docs_snapshot_after
+        if: steps.docs_snapshot_before.outcome == 'success' && steps.docs_rollout.outcome == 'success'
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --snapshot --variant "${{ matrix.domain_config.suffix }}" --out "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json"
+
+      - name: Submit changed docs URLs to IndexNow
+        id: docs_indexnow
+        if: steps.docs_snapshot_after.outcome == 'success'
+        continue-on-error: true
+        run: node document/script/submit-indexnow.mjs --diff --variant "${{ matrix.domain_config.suffix }}" --before "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json" --after "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json" --release "${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}" --prev-report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/prev-report.json" --report "${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/indexnow-report.json"
+
+      - name: Upload docs search push artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-search-push-${{ matrix.domain_config.suffix }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/before.json
+            ${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/after.json
+            ${{ runner.temp }}/docs-push/${{ matrix.domain_config.suffix }}/indexnow-report.json
+          if-no-files-found: ignore
+          retention-days: 30

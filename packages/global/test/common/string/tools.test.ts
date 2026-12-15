@@ -31,19 +31,16 @@ describe('string tools', () => {
 
   it('should normalize text formatting', () => {
     const input = '  你 好 \r\n\r\n\r\nfoo\x00bar  ';
-    expect(simpleText(input)).toBe('你好 \n\nfoo bar');
+    expect(simpleText(input)).toBe('你 好 \n\nfoo bar');
     expect(simpleText('a   b')).toBe('a b');
   });
 
-  it('should collapse blanks between chinese characters', () => {
-    expect(simpleText('中文  中文')).toBe('中文中文');
-    expect(simpleText('中文\t中文')).toBe('中文中文');
-    // 全角空格
-    expect(simpleText('中文　中文')).toBe('中文中文');
-    // 超过两个汉字时,每一处空白都要去掉,而不是隔一个去一个
-    expect(simpleText('中 文 字 符 串')).toBe('中文字符串');
-    expect(simpleText('产 品 说 明 书')).toBe('产品说明书');
-    expect(simpleText('这 是 一 段 中文')).toBe('这是一段中文');
+  it('should preserve single separators and collapse repeated blanks between Chinese characters', () => {
+    expect(simpleText('第一章 总则')).toBe('第一章 总则');
+    expect(simpleText('中文  中文')).toBe('中文 中文');
+    expect(simpleText('中文\t中文')).toBe('中文\t中文');
+    expect(simpleText('中文　中文')).toBe('中文　中文');
+    expect(simpleText('产 品 说 明 书')).toBe('产 品 说 明 书');
   });
 
   it('should keep brackets and line indentation while normalizing blanks', () => {

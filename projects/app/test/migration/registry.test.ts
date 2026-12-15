@@ -26,14 +26,19 @@ describe('validateSystemMigrationRegistry', () => {
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.backgroundMigrations).toContain(task);
     expect(plan.startupMigrations).not.toContain(task);
-    expect(
-      tasks.find(({ id }) => id === '20261210_migrate_chat_interactive_checkpoints')
-    ).toMatchObject({
+    const interactiveTask = tasks.find(
+      ({ id }) => id === '20261210_migrate_chat_interactive_checkpoints'
+    );
+    expect(interactiveTask).toMatchObject({
       version: '4.19.0',
       requiresLegacyMongo: true,
-      delay: true,
-      progressSteps: [{ key: 'scan' }, { key: 'validation' }]
+      manual: true,
+      progressSteps: [{ key: 'scan' }]
     });
+    expect(interactiveTask?.delay).toBeUndefined();
+    expect(plan.backgroundMigrations).toContain(interactiveTask);
+    expect(plan.startupMigrations).not.toContain(interactiveTask);
+    expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 
   it('switches model indexes before startup and runs reference repair independently', () => {

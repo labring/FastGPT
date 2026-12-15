@@ -14,11 +14,9 @@ import type {
 import { datasetDataDocumentTrainingStatusByMode } from '@fastgpt/global/core/dataset/data/utils';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import { predictDataLimitLength } from '../../../../global/core/dataset/utils';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, type EntityId } from '@fastgpt/global/common/string/entityId';
 import { delImgByRelatedId } from '../../../common/file/image/controller';
-import type { ClientSession } from '../../../common/mongo';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { resolveBridgedDbSession } from '../../../common/mongo/sessionRun';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -44,7 +42,6 @@ import { buildDatasetCollectionNameSortKey } from './sortKey';
 import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import { retryFn } from '@fastgpt/global/common/system/utils';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   computedCollectionChunkSettings,
@@ -87,20 +84,15 @@ export const API_FILE_FILE_BATCH_SIZE = 200;
  */
 export const API_FILE_FILE_COMMIT_TIMEOUT_MS = 5 * 60 * 1000;
 
-type CollectionIdInput = string | { toHexString(): string };
-
-const toCollectionIdString = (id: CollectionIdInput): string =>
-  typeof id === 'string' ? id : id.toHexString();
-
 export type BulkInsertCollectionDoc = {
-  /** 调用方预生成的实体 ID，以便同轮后续节点直接引用；兼容过渡期 ObjectId，WP 3.3a-3 收窄。 */
-  _id: CollectionIdInput;
+  /** 调用方预生成的实体 ID，以便同轮后续节点直接引用。 */
+  _id: EntityId;
   name: string;
   metadata?: Record<string, unknown>;
   type: DatasetCollectionTypeEnum;
   apiFileId: string;
   apiFileParentId?: string | null;
-  parentId: CollectionIdInput | null;
+  parentId: EntityId | null;
   /** API 目录级同步范围标记；自动补建祖先为 false，显式或自动展开目录为 true */
   syncChildren?: boolean;
   /**
@@ -122,22 +114,14 @@ export const bulkInsertFolderCollections = async ({
   tmbId,
   datasetId,
   docs,
-  tx: externalTx,
-  session: externalSession
+  tx: externalTx
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   docs: BulkInsertCollectionDoc[];
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
 }): Promise<{ successApiFileIds: string[]; failedApiFileIds: string[] }> => {
-  const resolvedExternalTx = resolveBridgedDbSession({
-    tx: externalTx,
-    session: externalSession,
-    operationName: 'bulkInsertFolderCollections'
-  });
   const successApiFileIds: string[] = [];
   const failedApiFileIds: string[] = [];
   if (docs.length === 0) return { successApiFileIds, failedApiFileIds };
@@ -150,19 +134,19 @@ export const bulkInsertFolderCollections = async ({
         await createCollections({
           collections: batch.map((doc) => ({
             ...doc,
-            _id: toCollectionIdString(doc._id),
+            _id: doc._id,
             teamId,
             tmbId,
             datasetId,
-            parentId: doc.parentId ? toCollectionIdString(doc.parentId) : null,
+            parentId: doc.parentId ?? null,
             apiFileParentId: doc.apiFileParentId ?? undefined
           })),
           tx: writeTx
         });
       };
 
-      if (resolvedExternalTx) {
-        await insertBatch(resolvedExternalTx);
+      if (externalTx) {
+        await insertBatch(externalTx);
       } else {
         await runInTransaction(insertBatch, { dialect: 'mongo', timeoutScope: 'commit' });
       }
@@ -172,12 +156,12 @@ export const bulkInsertFolderCollections = async ({
         const landedIds = new Set(
           await injectRepo(DatasetCollectionRepoToken).findExistingIds({
             teamId: String(teamId),
-            ids: batch.map((doc) => toCollectionIdString(doc._id))
+            ids: batch.map((doc) => doc._id)
           })
         );
 
         for (const doc of batch) {
-          if (landedIds.has(toCollectionIdString(doc._id))) successApiFileIds.push(doc.apiFileId);
+          if (landedIds.has(doc._id)) successApiFileIds.push(doc.apiFileId);
           else failedApiFileIds.push(doc.apiFileId);
         }
 
@@ -206,8 +190,8 @@ export const bulkInsertFolderCollections = async ({
 };
 
 export type BulkUpdateCollectionParentItem = {
-  _id: string;
-  parentId: CollectionIdInput | null;
+  _id: EntityId;
+  parentId: EntityId | null;
   /** server 侧父节点 id；挂到知识库根时是根哨兵 id 或 null */
   apiFileParentId: string | null;
 };
@@ -240,7 +224,7 @@ export const bulkUpdateCollectionsParent = async ({
       teamId: String(teamId),
       updates: updates.map((item) => ({
         id: String(item._id),
-        parentId: item.parentId ? toCollectionIdString(item.parentId) : null,
+        parentId: item.parentId ?? null,
         apiFileParentId: item.apiFileParentId
       })),
       tx
@@ -259,14 +243,14 @@ export const bulkUpdateCollectionsParent = async ({
 
 export type BulkMoveCollectionParentItem = {
   /** collection _id，同时也是 ACL 的 resourceId */
-  _id: string;
-  datasetId: string;
+  _id: EntityId;
+  datasetId: EntityId;
   type: DatasetCollectionTypeEnum;
   inheritPermission?: boolean;
   /** 变更前的父级 collection _id；null = dataset 根 */
-  oldParentId: string | null;
+  oldParentId: EntityId | null;
   /** 变更后的父级 collection _id；null = dataset 根 */
-  newParentId: CollectionIdInput | null;
+  newParentId: EntityId | null;
   /** server 侧父节点 id */
   apiFileParentId: string | null;
 };
@@ -281,23 +265,15 @@ export type BulkMoveCollectionParentItem = {
 export const bulkMoveCollectionsParent = async ({
   teamId,
   items,
-  tx: rawTx,
-  session
+  tx
 }: {
   teamId: string;
   items: BulkMoveCollectionParentItem[];
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
 }) => {
-  const tx = resolveBridgedDbSession({
-    tx: rawTx,
-    session,
-    operationName: 'bulkMoveCollectionsParent'
-  });
   if (items.length === 0) return { successIds: [], failedIds: [], matchedCount: 0 };
   if (!tx) {
-    throw new DbConfigurationError('bulkMoveCollectionsParent requires tx or session');
+    throw new DbConfigurationError('bulkMoveCollectionsParent requires tx');
   }
 
   // 树结构校验独立于 ACL，按知识库隔离读取涉及的祖先；关闭态和独立态也不能成环。
@@ -312,7 +288,7 @@ export const bulkMoveCollectionsParent = async ({
     await assertParentPlanAcyclic({
       changes: updates.map((item) => ({
         id: item._id,
-        parentId: item.newParentId ? toCollectionIdString(item.newParentId) : null
+        parentId: item.newParentId ?? null
       })),
       loadParents: async (ids) => {
         const parents = await collectionRepo.listIdAndParentByIds({
@@ -363,7 +339,7 @@ export const bulkMoveCollectionsParent = async ({
       collectionId: item._id,
       datasetId: item.datasetId,
       oldParentId: item.oldParentId,
-      newParentId: item.newParentId ? toCollectionIdString(item.newParentId) : null,
+      newParentId: item.newParentId ?? null,
       type: item.type,
       inheritPermission: item.inheritPermission
     })),
@@ -922,7 +898,6 @@ export const createApiFileCollectionsBatch = async ({
   createCollectionParams,
   indexLimitEstimate,
   tx,
-  session,
   modelAuthContext
 }: {
   dataset: DatasetEntityType;
@@ -935,15 +910,8 @@ export const createApiFileCollectionsBatch = async ({
   /** 缺省按文件数预估；同步的旧解析路径没有已知分块，传 0 保留其原估算契约。 */
   indexLimitEstimate?: number;
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
   modelAuthContext?: DatasetModelAuthContext;
 }): Promise<{ collectionIds: string[] }> => {
-  const activeTx = resolveBridgedDbSession({
-    tx,
-    session,
-    operationName: 'createApiFileCollectionsBatch'
-  });
   if (files.length === 0) return { collectionIds: [] };
 
   // 1. 模型和训练参数整批计算；额度估算由上层业务策略决定。
@@ -1007,7 +975,7 @@ export const createApiFileCollectionsBatch = async ({
     const collectionIds = collections.map((collection) => String(collection._id));
     return { collectionIds };
   };
-  if (activeTx) return create(activeTx);
+  if (tx) return create(tx);
 
   const result = await runInTransaction(create, { dialect: 'mongo', timeoutScope: 'commit' });
   await enqueueDatasetTrainingBatch({
@@ -1054,8 +1022,7 @@ export const delCollectionRelatedSource = async ({
  */
 export async function delCollection({
   collections,
-  tx: rawTx,
-  session,
+  tx,
   delImg = true,
   delFile = true
 }: {
@@ -1064,19 +1031,12 @@ export async function delCollection({
     '_id' | 'teamId' | 'datasetId' | 'type' | 'fileId' | 'metadata'
   >[];
   tx?: DbSession;
-  /** @deprecated 过渡期兼容 pro/admin 调用方，WP 3.3a-3 移除。 */
-  session?: ClientSession;
   delImg: boolean;
   delFile: boolean;
 }) {
-  const tx = resolveBridgedDbSession({
-    tx: rawTx,
-    session,
-    operationName: 'delCollection'
-  });
   if (collections.length === 0) return;
   if (!tx) {
-    throw new DbConfigurationError('delCollection requires tx or session');
+    throw new DbConfigurationError('delCollection requires tx');
   }
 
   const teamId = collections[0].teamId;
@@ -1174,14 +1134,7 @@ export async function delCollection({
     }
   };
 
-  const inTransaction =
-    rawTx !== undefined ||
-    (session !== undefined &&
-      session !== null &&
-      typeof session.inTransaction === 'function' &&
-      session.inTransaction());
-  if (inTransaction) return remove();
-  return retryFn(remove);
+  return remove();
 }
 
 const ID_DATASET_FIELDS = new Set(['_id', 'datasetId']);

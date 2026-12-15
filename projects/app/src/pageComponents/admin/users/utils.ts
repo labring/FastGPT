@@ -27,6 +27,42 @@ const ADMIN_USER_STATUS_TAG_MAP: Record<UserStatusEnum | 'cancelled', AdminUserS
   }
 };
 
+/** 管理端用户列表状态筛选选项（含只读虚拟状态 cancelled），与状态标签共用同一文案源。 */
+export const ADMIN_USER_STATUS_FILTER_OPTIONS = [
+  {
+    value: UserStatusEnum.active,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.active].labelKey
+  },
+  {
+    value: UserStatusEnum.inactive,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.inactive].labelKey
+  },
+  {
+    value: UserStatusEnum.forbidden,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.forbidden].labelKey
+  },
+  {
+    value: 'cancelled' as const,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP.cancelled.labelKey
+  }
+] as const;
+
+/** 管理端「编辑用户」弹窗可选状态列表（仅包含可写入的 UserStatusEnum，不含只读虚拟状态 cancelled）。 */
+export const ADMIN_USER_EDIT_STATUS_OPTIONS = [
+  {
+    value: UserStatusEnum.active,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.active].labelKey
+  },
+  {
+    value: UserStatusEnum.forbidden,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.forbidden].labelKey
+  },
+  {
+    value: UserStatusEnum.inactive,
+    labelKey: ADMIN_USER_STATUS_TAG_MAP[UserStatusEnum.inactive].labelKey
+  }
+] as const;
+
 /** 推导管理端用户列表的状态标签元信息；跨版本未知状态中性回退为 `common:UnKnow`。 */
 export const resolveAdminUserStatusTag = ({
   username,

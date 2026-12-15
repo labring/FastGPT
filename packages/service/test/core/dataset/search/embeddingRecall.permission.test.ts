@@ -4,7 +4,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -38,7 +38,7 @@ import { embeddingRecall } from '@fastgpt/service/core/dataset/search/defaultRec
 type User = Awaited<ReturnType<typeof getFakeUsers>>['owner'];
 
 const createDataset = async (user: User) =>
-  mongoSessionRun(async (session) => {
+  runInTransaction(async (tx) => {
     const dataset = await injectRepo(DatasetRepoToken).create({
       data: {
         teamId: String(user.teamId),
@@ -54,7 +54,7 @@ const createDataset = async (user: User) =>
         teamId: String(dataset.teamId)
       },
       resourceType: PerResourceTypeEnum.dataset,
-      session,
+      tx,
       tmbId: String(user.tmbId)
     });
     return dataset;

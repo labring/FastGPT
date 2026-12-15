@@ -4,6 +4,8 @@ seoTitle: System OpenAPI Reference Overview & Index | FastGPT OpenAPI
 description: Browse FastGPT System OpenAPI across 4 groups and 11 modules, including auth rules, base URLs, OpenAPI 3.1 JSON specs, and Scalar consoles.
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 This documentation portal provides static, structured reference pages for FastGPT **System OpenAPI**—covering 51 operations organized into 4 groups and 11 modules explicitly exposed for API key authentication. It is designed for browser navigation, single-page Markdown retrieval, and AI coding agents.
 
 To run same-origin **Try it out** requests in a browser or inspect internal **Dev API** operations, open the `/apidoc/*` interactive consoles on FastGPT Cloud or your self-hosted deployment.
@@ -15,6 +17,14 @@ To run same-origin **Try it out** requests in a browser or inspect internal **De
 | International Cloud  | `https://cloud.fastgpt.io/api` | [System OpenAPI](https://cloud.fastgpt.io/apidoc/systemopenapi) · [Dev API](https://cloud.fastgpt.io/apidoc/devapi) |
 | Mainland China Cloud | `https://cloud.fastgpt.cn/api` | [System OpenAPI](https://cloud.fastgpt.cn/apidoc/systemopenapi) · [Dev API](https://cloud.fastgpt.cn/apidoc/devapi) |
 | Self-Hosted Instance | `<instance>/api`               | `<instance>/apidoc/systemopenapi` · `<instance>/apidoc/devapi`                                                      |
+
+<Alert context="info">
+
+Self-hosted v4.11.x instances do not include the `/apidoc/systemopenapi` page. Open the OpenAPI docs for your release in the FastGPT repository, for example [v4.11.0](https://github.com/labring/FastGPT/tree/v4.11.0/docSite/content/zh-cn/docs/development/openapi) or [v4.11.1](https://github.com/labring/FastGPT/tree/v4.11.1/document/content/docs/introduction/development/openapi).
+
+Replace the example server address with your instance URL and choose an API key as described for your release. Use `POST /api/v1/chat/completions` to chat with an App and `POST /api/core/dataset/searchTest` to test Dataset search.
+
+</Alert>
 
 ## Authentication and Identity Rules
 

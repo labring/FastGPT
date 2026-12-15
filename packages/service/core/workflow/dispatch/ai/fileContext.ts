@@ -61,6 +61,7 @@ export const parseWorkflowAIInputFiles = async ({
       usedNames
     }),
     ...(file.filename ? { filename: file.filename } : {}),
+    ...(file.key ? { key: file.key } : {}),
     type: file.type,
     url: file.url
   }));

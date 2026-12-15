@@ -30,6 +30,7 @@ import {
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<WorkflowDebugResponse> {
   const {
@@ -56,8 +57,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     // 工作流调试会执行用户传入的节点定义（包括代码节点），需要写入权限
     authApp({ req, authToken: true, appId, per: WritePermissionVal })
   ]);
-  // 兼容未传 chatConfig 的旧客户端；App 主表不再保存工作流配置，默认值从草稿 Version 读取。
-  const workflowChatConfig = chatConfig ?? (await getAppDraftWorkflow(appId, app)).chatConfig;
+  // 兼容未传 chatConfig 的旧客户端；仅在缺省 chatConfig 或节点含团队托管密钥时按需加载一次草稿。
+  let draftWorkflowPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
+  const loadDraftWorkflow = () => {
+    if (!draftWorkflowPromise) {
+      draftWorkflowPromise = getAppDraftWorkflow(appId, app);
+    }
+    return draftWorkflowPromise;
+  };
+  const workflowChatConfig = chatConfig ?? (await loadDraftWorkflow()).chatConfig;
+  await assertNodesTeamSecretAccess({
+    nodes,
+    loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
+    teamId: String(app.teamId),
+    tmbId
+  });
 
   const normalizedInterruptId = interruptId?.trim() || undefined;
   // 未显式传 interruptId 且 query 为空时表示用户在调试画布点击非交互节点的「下一步」，仅保留 carryover 不误消费队列头中断。

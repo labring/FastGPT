@@ -21,28 +21,36 @@ const markDockerRedZone = (claimName: string, limitBytes = 1024 * 1024 * 1024) =
     ttlMs: 60_000
   });
 
-const createSandboxInstance = (options: { withDiskProbe?: boolean; id?: string } = {}) =>
-  ({
+const createSandboxInstance = (options: { withDiskProbe?: boolean; id?: string } = {}) => {
+  const id = options.id ?? 'sbx-shell-1';
+  const opensandbox = {
+    id,
+    sandboxId: `logical-${id}`,
+    workspaceClaimName: `claim-${id}`,
+    deleteFiles: vi.fn(async () => []),
+    ...(options.withDiskProbe
+      ? {
+          getEndpoint: vi.fn(async () => ({
+            url: '127.0.0.1:1319',
+            protocol: 'http',
+            headers: {}
+          })),
+          readFiles: vi.fn(async () => [{ content: Buffer.from('token'), error: null }])
+        }
+      : {})
+  };
+  return {
     ensureAvailable: vi.fn(async () => undefined),
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     exec: vi.fn(async () => ({ stdout: 'out', stderr: '', exitCode: 0, truncated: false })),
-    opensandbox: {
-      id: options.id ?? 'sbx-shell-1',
-      sandboxId: `logical-${options.id ?? 'sbx-shell-1'}`,
-      workspaceClaimName: `claim-${options.id ?? 'sbx-shell-1'}`,
-      deleteFiles: vi.fn(async () => []),
-      ...(options.withDiskProbe
-        ? {
-            getEndpoint: vi.fn(async () => ({
-              url: '127.0.0.1:1319',
-              protocol: 'http',
-              headers: {}
-            })),
-            readFiles: vi.fn(async () => [{ content: Buffer.from('token'), error: null }])
-          }
-        : {})
-    }
-  }) as any;
+    getEventContext: vi.fn(() => ({
+      sandboxId: opensandbox.sandboxId,
+      instanceId: opensandbox.id,
+      claimName: opensandbox.workspaceClaimName
+    })),
+    opensandbox
+  } as any;
+};
 
 describe('sandboxShellTool', () => {
   const originalFetch = globalThis.fetch;

@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { createSchema } from 'zod-openapi';
+import { openApiDocumentOptions } from '../../../openapi/generation';
 import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
 import { WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
 import { normalizeUserInputFormItem } from '../../../core/workflow/template/system/interactive/constants';
 import {
+  ClientInteractiveCardSchema,
   FormInputConfigItemSchema,
+  PaymentPauseInteractiveSchema,
+  PersistedInteractiveCardSchema,
+  PersistedInteractiveCardWriteSchema,
   UserInputFormItemSchema,
   UserInputInteractiveSchema,
   UserSelectInteractiveSchema
@@ -107,6 +113,13 @@ describe('interactive description', () => {
         params: { description, inputForm: [] }
       })
     ).toMatchObject({ params: { description: description ?? '' } });
+
+    expect(
+      PaymentPauseInteractiveSchema.parse({
+        type: 'paymentPause',
+        params: description === undefined ? {} : { description }
+      }).params
+    ).toEqual(description === undefined ? {} : { description: description ?? '' });
   });
   it.each([123, {}, []])('rejects an invalid description %s', (description) => {
     expect(
@@ -121,5 +134,43 @@ describe('interactive description', () => {
         params: { description, userSelectOptions: [] }
       }).success
     ).toBe(false);
+    expect(
+      PaymentPauseInteractiveSchema.safeParse({ type: 'paymentPause', params: { description } })
+        .success
+    ).toBe(false);
+  });
+
+  it('allows deprecated params.submitted only on ClientInteractiveCardSchema and documents OpenAPI metadata', () => {
+    const rawCard = {
+      type: 'userInput' as const,
+      interruptId: 'int-form-1',
+      status: 'submitted' as const,
+      params: { description: 'Fill', inputForm: [], submitted: true }
+    };
+    const client = ClientInteractiveCardSchema.parse(rawCard);
+    expect(client.type === 'userInput' && client.params.submitted).toBe(true);
+    for (const s of [PersistedInteractiveCardSchema, PersistedInteractiveCardWriteSchema]) {
+      const persisted = s.parse(rawCard);
+      expect(persisted.type === 'userInput' && 'submitted' in persisted.params).toBe(false);
+    }
+
+    const { schema } = createSchema(ClientInteractiveCardSchema, {
+      io: 'output',
+      opts: openApiDocumentOptions
+    });
+    const branches = ('anyOf' in schema && schema.anyOf) || ('oneOf' in schema && schema.oneOf);
+    expect(branches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          properties: expect.objectContaining({
+            params: expect.objectContaining({
+              properties: expect.objectContaining({
+                submitted: expect.objectContaining({ type: 'boolean', deprecated: true })
+              })
+            })
+          })
+        })
+      ])
+    );
   });
 });

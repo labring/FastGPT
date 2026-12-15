@@ -57,8 +57,10 @@ import { deploySkillPackage } from '../runtime/skill/prepare';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
+import { isSandboxErrorRecorded, recordSandboxRuntimeFailed } from '../../observability/events';
 
-const addLog = getLogger(LogCategories.MODULE.AI.AGENT);
+const addLog = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const EDIT_DEBUG_SANDBOX_SCENARIO = 'edit-debug';
 
 export type SkillEditRuntimeContext = {
@@ -306,7 +308,10 @@ export async function initSkillEditRuntimeSandbox({
             !isRedisLeaseError(innerError)
           ) {
             await runtimeState.client.delete().catch((cleanupError) => {
-              addLog.error('[Sandbox] Failed to cleanup sandbox after error', { cleanupError });
+              addLog.warn('[Sandbox] Failed to cleanup sandbox after error', {
+                sandboxId: sessionId,
+                error: extractSandboxErrorDiagnostic(cleanupError).message
+              });
             });
             runtimeState.client = null;
           }
@@ -320,15 +325,18 @@ export async function initSkillEditRuntimeSandbox({
       phase: 'ready'
     });
   } catch (error) {
-    const getProviderRawBody = (value: unknown): unknown => {
-      if (!value || typeof value !== 'object') return undefined;
-      if ('rawBody' in value) return value.rawBody;
-      return 'cause' in value ? getProviderRawBody(value.cause) : undefined;
-    };
-    addLog.error('[Sandbox] Failed to create sandbox', {
-      error,
-      rawBody: getProviderRawBody(error)
-    });
+    if (!(error instanceof UserError) && !isSandboxErrorRecorded(error)) {
+      recordSandboxRuntimeFailed({
+        error,
+        context: {
+          sandboxId: sessionId,
+          teamId,
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          userId: ChatSourceTypeEnum.skillEdit
+        }
+      });
+    }
 
     throw error;
   } finally {
@@ -513,10 +521,17 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
     throw primaryError;
   } catch (error) {
     const mapped = mapSkillArchiveError(error);
-    if (!(mapped instanceof UserError)) {
-      addLog.error('[Sandbox] Failed to package skill', {
-        sandboxId: params.sandboxId,
-        error: mapped
+    if (!(mapped instanceof UserError) && !isSandboxErrorRecorded(mapped)) {
+      recordSandboxRuntimeFailed({
+        error: mapped,
+        context: {
+          sandboxId: params.sandboxId,
+          instanceId: params.instanceId,
+          teamId: params.teamId,
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: params.skillId,
+          userId: ChatSourceTypeEnum.skillEdit
+        }
       });
     }
     throw mapped;
@@ -647,10 +662,17 @@ export async function streamSkillEditWorkspaceZip(params: {
         }
       } catch (error) {
         const mapped = mapSkillArchiveError(error);
-        if (!(mapped instanceof UserError)) {
-          addLog.error('[Sandbox] Failed to stream skill export workspace', {
-            sandboxId: sandboxInfo.sandboxId,
-            error: mapped
+        if (!(mapped instanceof UserError) && !isSandboxErrorRecorded(mapped)) {
+          recordSandboxRuntimeFailed({
+            error: mapped,
+            context: {
+              sandboxId: sandboxInfo.sandboxId,
+              instanceId: sandboxInfo.instanceId,
+              teamId: params.teamId,
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: params.skillId,
+              userId: ChatSourceTypeEnum.skillEdit
+            }
           });
         }
         throw mapped;

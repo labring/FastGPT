@@ -1,0 +1,29 @@
+---
+title: V4.18.2
+description: FastGPT V4.18.2 improves model error handling and fixes expired download links, PDF parsing, and Dataset processing.
+upgradeTags:
+  - In dev
+---
+
+## Upgrade guide
+
+### Configuration
+
+This update requires no new environment variables or app upgrade scripts.
+
+## ⚙️ Improvements
+
+1. Improved classification, logging, and retry handling for non-retryable upstream model business errors (content moderation blocks, invalid image dimensions or aspect ratios, permanent image download URL failures, and input-too-long rejections): these errors are normalized to `ModelErrEnum` business errors, downgraded to warn-level logs, and excluded from unnecessary retries, while timeouts and 5xx errors remain retryable and auth, quota, and unavailable-model failures continue to log at error level. For authenticated internal Pro RPC model requests, retryability metadata is propagated via an internal response header.
+2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing streaming error log and alert noise caused by client disconnects.
+3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
+4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
+5. Improved preview security for active files (HTML, SVG, XML, etc.) on same-origin deployments: active files served via App file download, avatar, and `/api/proApi/*` file proxy routes support sandboxed inline preview only when `site.publicUrl` is valid, an independent file domain (`storage.fileDomain` / `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`) is isolated from site domains, and the request passes independent-domain verification; otherwise they force `Content-Disposition: attachment` while retaining `CSP sandbox` and other security headers. Regular files keep each endpoint's existing preview or download behavior.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where follow-up turns kept failing with upstream model `403` / `400 fetch object failed` errors after self-issued signed download short links expired—either when external API calls to `/api/v1/chat/completions` or `/api/v2/chat/completions` omitted `key`, or when Agent / ToolCall replayed historical message snapshots (`AI.inputContext`): inbound normalization now binds persistent S3 `key` values for verified same-chat private short links, Workflow and history hydration now preserve and re-sign media URLs in `AI.inputContext` by `key`, and outbound LLM message preparation locally drops expired self-issued signed download short links to unblock existing stuck conversations.
+2. Fixed an issue where PDF parsing failed immediately when LiteParse hit a Wasm runtime trap: parsing now falls back automatically to PDF.js when a Wasm trap occurs.
+3. Fixed an issue in the storage SDK where supplying both an explicit expiration time and a relative TTL when creating download links did not prioritize the explicit expiration time.
+4. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
+5. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
+6. Fixed an issue in the admin User Management view where status radio options in the edit modal and status values in the user detail modal displayed raw English enum values (`active`, `forbidden`, `inactive`): both now reuse localized status labels, including cancelled-account display and unknown-status fallback.

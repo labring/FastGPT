@@ -11,21 +11,39 @@ import type {
 } from '@fastgpt/global/core/workflow/type/node';
 import {
   FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import {
+  normalizeWorkflowSourceHandle,
+  normalizeWorkflowTargetHandle
+} from '@fastgpt/global/common/workflow/connection';
+import {
+  getHandleId,
+  getSelectedInputRenderType,
+  isWorkflowReferenceItem
+} from '@fastgpt/global/common/workflow/reference';
 import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/workflowStart';
 import { userFilesInput } from '@fastgpt/global/core/workflow/template/output';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { workflowStartNodeId } from '@/web/core/app/constants';
 import { AgentNode } from '@fastgpt/global/core/workflow/template/system/agent/index';
-import { getDefaultAppForm, hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
-import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import {
+  getDefaultAppForm,
+  hasDebugToolInNodes,
+  hasEnabledFileSelect
+} from '@fastgpt/global/core/app/utils';
+import {
+  StoredSelectedDatasetSchema,
+  type FlowNodeInputItemType
+} from '@fastgpt/global/core/workflow/type/io';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { Input_Template_File_Link } from '@fastgpt/global/core/workflow/template/input';
 import {
@@ -46,6 +64,96 @@ import {
   getAgentToolIdentityKey,
   getPromptRefToolId
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
+import {
+  CanonicalSelectedAgentToolSchema,
+  type CanonicalWorkflowData
+} from '@fastgpt/global/core/workflow/migration/schema';
+import type { TFunction } from 'next-i18next';
+
+const agentImportToolsSchema = CanonicalSelectedAgentToolSchema.array();
+const agentImportFormSchema = AppFormEditFormV1TypeSchema.pick({ aiSettings: true }).extend({
+  dataset: AppFormEditFormV1TypeSchema.shape.dataset.extend({
+    datasets: StoredSelectedDatasetSchema.array()
+  })
+});
+
+const createAgentStartEdge = (source: string, target: string): StoreEdgeItemType => ({
+  source,
+  target,
+  sourceHandle: getHandleId({ nodeId: source, type: 'source', key: 'right' }),
+  targetHandle: getHandleId({ nodeId: target, type: 'target', key: 'left' })
+});
+
+/** 导入首版前，验证 Start 可把本轮问题传给 Agent，且 V2 编辑器能回填表单。 */
+export const validateAgentImportWorkflow = (
+  { nodes, edges, chatConfig }: Pick<CanonicalWorkflowData, 'nodes' | 'edges' | 'chatConfig'>,
+  t: TFunction
+) => {
+  const start = nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.workflowStart);
+  const agent = nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.agent);
+  const [edge] = edges;
+  if (
+    nodes.length !== 2 ||
+    !start ||
+    !agent ||
+    start.nodeId === agent.nodeId ||
+    start.nodeId === VARIABLE_NODE_ID ||
+    start.parentNodeId ||
+    agent.parentNodeId ||
+    edges.length !== 1 ||
+    edge.source !== start.nodeId ||
+    edge.target !== agent.nodeId
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  const executionEdge = createAgentStartEdge(start.nodeId, agent.nodeId);
+  if (
+    normalizeWorkflowSourceHandle(edge.sourceHandle, start) !== executionEdge.sourceHandle ||
+    normalizeWorkflowTargetHandle(edge.targetHandle, agent.nodeId) !== executionEdge.targetHandle
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  // 首版直接执行导入图。Start 写入问题输出的 key，Agent 按输出 id 解析引用。
+  const questionOutput = start.outputs.find(({ id }) => id === NodeOutputKeyEnum.userChatInput);
+  const questionInputs = agent.inputs.filter(({ key }) => key === NodeInputKeyEnum.userChatInput);
+  const [questionInput] = questionInputs;
+  if (
+    questionOutput?.key !== NodeOutputKeyEnum.userChatInput ||
+    questionOutput.type !== FlowNodeOutputTypeEnum.static ||
+    questionOutput.valueType !== WorkflowIOValueTypeEnum.string ||
+    questionOutput.invalid === true ||
+    questionInputs.length !== 1 ||
+    getSelectedInputRenderType(questionInput) !== FlowNodeInputTypeEnum.reference ||
+    questionInput.valueType !== WorkflowIOValueTypeEnum.string ||
+    !isWorkflowReferenceItem(questionInput.value) ||
+    questionInput.value[0] !== start.nodeId ||
+    questionInput.value[1] !== questionOutput.id
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  // 通用工作流允许用变量引用工具列表，V2 表单要求静态列表。
+  if (
+    agent.inputs.some(
+      ({ key, value }) =>
+        key === NodeInputKeyEnum.selectedTools && !agentImportToolsSchema.safeParse(value).success
+    )
+  ) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  // 只检验表单读取的设置。工具和知识库展示数据由目标环境按权限回填。
+  const form = appWorkflow2AgentForm({ nodes, chatConfig });
+  if (!agentImportFormSchema.safeParse(form).success) {
+    throw new Error(t('app:type_not_recognized'));
+  }
+
+  if (hasDebugToolInNodes(nodes)) {
+    throw new Error(t('app:publish_remove_debug_tool_tip'));
+  }
+};
 
 /* format app nodes to edit form */
 export const appWorkflow2AgentForm = ({
@@ -260,7 +368,7 @@ export function agentForm2AppWorkflow(
               label: i18nT('common:core.module.input.label.user question'),
               required: true,
               toolDescription: i18nT('common:core.module.input.label.user question'),
-              value: [workflowStartNodeId, NodeInputKeyEnum.userChatInput]
+              value: [workflowStartNodeId, NodeOutputKeyEnum.userChatInput]
             },
             {
               key: NodeInputKeyEnum.selectedTools,
@@ -333,14 +441,7 @@ export function agentForm2AppWorkflow(
           outputs: AgentNode.outputs
         }
       ],
-      edges: [
-        {
-          source: workflowStartNodeId,
-          target: aiChatNodeId,
-          sourceHandle: `${workflowStartNodeId}-source-right`,
-          targetHandle: `${aiChatNodeId}-target-left`
-        }
-      ]
+      edges: [createAgentStartEdge(workflowStartNodeId, aiChatNodeId)]
     };
   }
 

@@ -18,6 +18,7 @@ import {
 import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import * as ideAgentModule from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import * as quotaModule from '@fastgpt/service/core/ai/sandbox/application/quota';
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 import * as pvcResizeModule from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import * as volumeServiceModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
@@ -97,7 +98,7 @@ function makeDirectoryEntry(
 }
 
 function makeFileInfoMap(path: string, info: Partial<FileInfo>): Map<string, FileInfo> {
-  return new Map([[path, { path, ...info }]]);
+  return new Map([[path, { path, isDirectory: false, isFile: true, isSymlink: false, ...info }]]);
 }
 
 describe('writeUrlFilesToSandbox', () => {
@@ -178,8 +179,14 @@ describe('writeUrlFilesToSandbox', () => {
     ]);
   });
 
-  it('maps ENOSPC write failures to agentSandboxDiskQuotaExceeded', async () => {
+  it('maps ENOSPC write failures to agentSandboxDiskQuotaExceeded with sandbox attribution context', async () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
     const sandbox = {
+      sandboxId: 'sbx-file-enospc',
+      workspaceClaimName: 'claim-file-enospc',
+      sourceType: ChatSourceTypeEnum.app,
       createDirectories: vi.fn(async () => undefined),
       writeFiles: vi.fn(async () => [
         {
@@ -191,13 +198,25 @@ describe('writeUrlFilesToSandbox', () => {
     };
     const readInputFile = vi.fn().mockResolvedValue(Buffer.from('data'));
 
-    await expect(
-      writeUrlFilesToSandbox({
-        sandbox: sandbox as any,
-        files: [{ path: '/workspace/a.txt', url: 'https://files.example.com/a.txt' }],
-        readInputFile
-      })
-    ).rejects.toThrowError(new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded));
+    try {
+      await expect(
+        writeUrlFilesToSandbox({
+          sandbox: sandbox as any,
+          files: [{ path: '/workspace/a.txt', url: 'https://files.example.com/a.txt' }],
+          readInputFile
+        })
+      ).rejects.toThrowError(new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded));
+
+      expect(recordSpy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sandboxId: 'sbx-file-enospc',
+          claimName: 'claim-file-enospc',
+          sourceType: ChatSourceTypeEnum.app
+        })
+      );
+    } finally {
+      recordSpy.mockRestore();
+    }
   });
 
   it('rejects relative input URLs instead of calling an internal axios', async () => {

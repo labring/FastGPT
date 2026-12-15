@@ -208,14 +208,14 @@ describe('registerNodeInstrumentation', () => {
       }
 
       await global.systemMigrationRunner!.tick();
-      expect(initialInteractiveMigrationStatus).toBe(SystemMigrationStatusEnum.pending);
+      expect(initialInteractiveMigrationStatus).toBe(SystemMigrationStatusEnum.waiting);
       expect(
         (
           await getMigrationStateCollection().findOne({
             _id: '20261210_migrate_chat_interactive_checkpoints'
           })
         )?.status
-      ).toBe(SystemMigrationStatusEnum.succeeded);
+      ).toBe(SystemMigrationStatusEnum.waiting);
       expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
         legacyState
       );

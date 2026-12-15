@@ -35,6 +35,8 @@ import {
   UserDetailReadSchema,
   UserFastgptSemReadSchema,
   UserIdentityStatusReadSchema,
+  UserSessionIdentityReadSchema,
+  type UserSessionIdentityDTO,
   UserIdReadSchema,
   UserInformTargetReadSchema,
   UserLanguageReadSchema,
@@ -75,6 +77,10 @@ const USER_ID_PROJECTION = { _id: 1 } as const;
 const USER_USERNAME_PROJECTION = { _id: 1, username: 1 } as const;
 const USER_STATUS_PROJECTION = { _id: 1, status: 1 } as const;
 const USER_IDENTITY_STATUS_PROJECTION = { _id: 1, username: 1, status: 1 } as const;
+const USER_SESSION_IDENTITY_PROJECTION = {
+  ...USER_IDENTITY_STATUS_PROJECTION,
+  passwordUpdateTime: 1
+} as const;
 const USER_CANCELLATION_PROFILE_PROJECTION = {
   _id: 1,
   username: 1,
@@ -257,6 +263,23 @@ export class MongoUserRepository
       .findOne({ _id: idOid }, USER_IDENTITY_STATUS_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc, UserIdentityStatusReadSchema);
+  }
+
+  async findSessionIdentityById({
+    id,
+    tx,
+    useReadReplica
+  }: { id: string } & DbReadOptions): Promise<UserSessionIdentityDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne({ _id: idOid }, USER_SESSION_IDENTITY_PROJECTION, readOpts)
+      .lean();
+    return this.parseNullable(doc, UserSessionIdentityReadSchema);
   }
 
   async findCancellationProfileById({

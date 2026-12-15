@@ -330,6 +330,8 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
         userId: 'u1',
         teamId: 't1',
         tmbId: 'm1',
+        createdAt: 100,
+        passwordVerifiedAt: 200,
         contextVersion: 1
       };
     };
@@ -355,6 +357,7 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
           userId: 'u1',
           teamId: 't1',
           tmbId: 'm1',
+          createdAt: 100,
           contextVersion: 1,
           oauth: { clientId: OAUTH_CLI_CLIENT_ID, source: 'cli', scopes: [OAUTH_DEFAULT_SCOPE] }
         })
@@ -370,6 +373,7 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
           userId: 'u1',
           teamId: 't1',
           tmbId: 'm1',
+          createdAt: 100,
           contextVersion: 1
         })
       })
@@ -383,6 +387,7 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
           userId: 'u1',
           teamId: 't1',
           tmbId: 'm1',
+          createdAt: 100,
           contextVersion: 2
         })
       })
@@ -393,7 +398,13 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
       authSession: primaryAuthSession,
       verifyRefresh: primaryVerifyRefresh
     });
-    expect(approvedIdentity).toEqual({ userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false });
+    expect(approvedIdentity).toEqual({
+      userId: 'u1',
+      teamId: 't1',
+      tmbId: 'm1',
+      isRoot: false,
+      credentialTime: 200
+    });
 
     const { redirectTo } = await service.approveAuthorization({
       clientId: OAUTH_CLI_CLIENT_ID,

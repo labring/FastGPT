@@ -1,3 +1,6 @@
+import { getSharedMongoConnection } from '@fastgpt/dal/db/mongo/runtime';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   isValidEntityId,
   normalizeEntityId,
@@ -16,8 +19,6 @@ import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum, datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetMongoSchemaType } from '@fastgpt/global/core/dataset/type';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { connectionMongo, Types, type ClientSession } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { resolveDefaultModelIds } from '@fastgpt/service/core/ai/model/catalog/handle';
 import {
   computeAppModelIssues,
@@ -28,6 +29,7 @@ import { createSystemToolResourceKeyCache } from '@fastgpt/service/core/app/reso
 import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { isEqual } from 'lodash-es';
+import { Types, type ClientSession } from 'mongoose';
 import { modelMigrationError as errorMessage } from './errors';
 import {
   getDatasetSlotModelId,
@@ -51,17 +53,27 @@ const appFilter = {
   publishedVersionId: { $exists: true, $ne: null }
 };
 // 升级任务读取迁移前的原始字段，保留资源快照缺省、旧字段与损坏数据供回填判断。
-const apps = () => connectionMongo.connection.collection<AppMongoRow>('apps');
-const appVersions = () => connectionMongo.connection.collection<VersionMongoRow>('app_versions');
-const aiModels = () => connectionMongo.connection.collection<CatalogMongoRow>('ai_models');
-const datasets = () => connectionMongo.connection.collection<DatasetMongoRow>('datasets');
+const mongo = () => getSharedMongoConnection();
+const apps = () => mongo().connection.collection<AppMongoRow>('apps');
+const appVersions = () => mongo().connection.collection<VersionMongoRow>('app_versions');
+const aiModels = () => mongo().connection.collection<CatalogMongoRow>('ai_models');
+const datasets = () => mongo().connection.collection<DatasetMongoRow>('datasets');
 const aiModelCatalog = () =>
-  connectionMongo.connection.collection<{
+  mongo().connection.collection<{
     _id: Types.ObjectId;
     scope: ModelScopeEnum;
     catalogRevision?: number;
     defaultModelIds?: unknown;
   }>('ai_default_models');
+const runSnapshotMongoTx = <T>(fn: (session: ClientSession) => Promise<T>) =>
+  runInTransaction(
+    (tx) => {
+      const session = unwrapMongoSession(tx);
+      if (!session) throw new Error('Missing MongoDB transaction session');
+      return fn(session);
+    },
+    { dialect: 'mongo', readConsistency: 'snapshot', timeoutScope: 'commit' }
+  );
 const collections = {
   appVersions: { collection: appVersions, filter: {} },
   datasets: { collection: datasets, filter: datasetFilter },
@@ -151,9 +163,7 @@ export const readStageIds = async (stage: WriteStage, { endId, lastId }: ReadCur
 
 /** 迁移只读取目录的身份、生命周期和槽位能力，系统模型和默认配置使用同一个快照。 */
 export const prepareMigration = async (assertActive: () => Promise<void>) => {
-  const { defaults } = await mongoSessionRun((session) => readBatchCatalog([], session), {
-    readConcern: { level: 'snapshot' }
-  });
+  const { defaults } = await runSnapshotMongoTx((session) => readBatchCatalog([], session));
 
   if (!defaults.datasetImageLLM) {
     const endId = await readStageEndId('datasets');
@@ -163,20 +173,17 @@ export const prepareMigration = async (assertActive: () => Promise<void>) => {
       const ids = await readStageIds('datasets', { endId, lastId });
       const last = ids.at(-1);
       if (!last) break;
-      await mongoSessionRun(
-        async (session) => {
-          const rows = (await readDatasetRows(ids, session)).filter((row) => {
-            const { modelId, model } = getDatasetSlotReference(row, 'vlm');
-            return modelId || model;
-          });
-          if (rows.length === 0) return;
-          const catalog = await readBatchCatalog(rows, session);
-          for (const row of rows) {
-            getDatasetSlotUpdate(row, 'vlm', catalog);
-          }
-        },
-        { readConcern: { level: 'snapshot' } }
-      );
+      await runSnapshotMongoTx(async (session) => {
+        const rows = (await readDatasetRows(ids, session)).filter((row) => {
+          const { modelId, model } = getDatasetSlotReference(row, 'vlm');
+          return modelId || model;
+        });
+        if (rows.length === 0) return;
+        const catalog = await readBatchCatalog(rows, session);
+        for (const row of rows) {
+          getDatasetSlotUpdate(row, 'vlm', catalog);
+        }
+      });
       lastId = last;
     }
   }
@@ -682,13 +689,10 @@ const writeBatch = async <Row extends OwnedRow>({
   let pending = ids;
   for (let attempt = 0; attempt < maxWriteAttempts && pending.length > 0; attempt++) {
     await assertActive();
-    const { rows, catalog } = await mongoSessionRun(
-      async (session) => {
-        const rows = await readRows(pending, session);
-        return { rows, catalog: await readBatchCatalog(rows, session) };
-      },
-      { readConcern: { level: 'snapshot' } }
-    );
+    const { rows, catalog } = await runSnapshotMongoTx(async (session) => {
+      const rows = await readRows(pending, session);
+      return { rows, catalog: await readBatchCatalog(rows, session) };
+    });
     const changes = new Map<string, { row: Row; update: ModelUpdate }>();
     const batchFailures: SystemMigrationFailedRecord[] = [];
     for (const row of rows) {
@@ -708,34 +712,31 @@ const writeBatch = async <Row extends OwnedRow>({
       pending = [];
       break;
     }
-    const result = await mongoSessionRun(
-      async (session) => {
-        await assertActive();
-        // 预检后的目录更新也可能改变有效引用或替换目标，整批用最新目录重新计算。
-        const revisions = getRevisions(await readCatalogStates(catalog.teamIds, session));
-        if (!isEqual(catalog.revisions, revisions)) return { retry: pending };
-        // 在短事务里复查原始投影，借助写冲突检测保护源文档，避免把整份工作流放进 BSON CAS 查询。
-        const currentRows = changes.size > 0 ? await readRows([...changes.keys()], session) : [];
-        const conflicts: string[] = [];
-        const operations = currentRows.flatMap((row) => {
-          const change = changes.get(row._id);
-          if (!change) return [];
-          if (!isEqual(change.row, row)) {
-            conflicts.push(row._id);
-            return [];
-          }
-          return [
-            { updateOne: { filter: { _id: new Types.ObjectId(row._id) }, update: change.update } }
-          ];
-        });
-        await assertActive();
-        if (operations.length) {
-          await collections[stage].collection().bulkWrite(operations, { session });
+    const result = await runSnapshotMongoTx(async (session) => {
+      await assertActive();
+      // 预检后的目录更新也可能改变有效引用或替换目标，整批用最新目录重新计算。
+      const revisions = getRevisions(await readCatalogStates(catalog.teamIds, session));
+      if (!isEqual(catalog.revisions, revisions)) return { retry: pending };
+      // 在短事务里复查原始投影，借助写冲突检测保护源文档，避免把整份工作流放进 BSON CAS 查询。
+      const currentRows = changes.size > 0 ? await readRows([...changes.keys()], session) : [];
+      const conflicts: string[] = [];
+      const operations = currentRows.flatMap((row) => {
+        const change = changes.get(row._id);
+        if (!change) return [];
+        if (!isEqual(change.row, row)) {
+          conflicts.push(row._id);
+          return [];
         }
-        return { retry: conflicts, failures: batchFailures };
-      },
-      { readConcern: { level: 'snapshot' } }
-    );
+        return [
+          { updateOne: { filter: { _id: new Types.ObjectId(row._id) }, update: change.update } }
+        ];
+      });
+      await assertActive();
+      if (operations.length) {
+        await collections[stage].collection().bulkWrite(operations, { session });
+      }
+      return { retry: conflicts, failures: batchFailures };
+    });
     pending = result.retry;
     if (result.failures) failures.push(...result.failures);
   }

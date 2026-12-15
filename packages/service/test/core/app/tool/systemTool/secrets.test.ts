@@ -98,6 +98,42 @@ describe('encryptSystemToolSecrets', () => {
     expect(encryptSystemToolSecrets({ existingSecretsVal, secretKeys })).toBeUndefined();
   });
 
+  it('clears optional non-secret fields on empty/null/undefined submission while preserving 0, false, and omitted fields', () => {
+    const existingSecretsVal = {
+      apiKey: { secret: encryptSecret('keep-secret') },
+      baseUrl: 'https://old.example.com',
+      region: 'us-east',
+      note: 'remove-me',
+      timeout: 30,
+      useProxy: true,
+      keptField: 'stay'
+    };
+
+    const stored = encryptSystemToolSecrets({
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        baseUrl: '',
+        region: null,
+        note: undefined,
+        timeout: 0,
+        useProxy: false
+      },
+      existingSecretsVal,
+      secretKeys
+    });
+
+    assert(stored);
+    expect(stored).toEqual({
+      apiKey: existingSecretsVal.apiKey,
+      timeout: 0,
+      useProxy: false,
+      keptField: 'stay'
+    });
+    expect(Object.hasOwn(stored, 'baseUrl')).toBe(false);
+    expect(Object.hasOwn(stored, 'region')).toBe(false);
+    expect(Object.hasOwn(stored, 'note')).toBe(false);
+  });
+
   it('preserves configured masked credentials and drops missing, empty, or invalid ones', () => {
     const reference = { ref: ['node', 'token'] as [string, string] };
     for (const value of [{ secret: encryptSecret('old') }, reference]) {
@@ -161,6 +197,46 @@ describe('maskSystemToolSecrets', () => {
       region: 'us'
     });
     expect(maskSystemToolSecrets({ secretKeys })).toBeUndefined();
+  });
+
+  it('never leaks persisted ciphertext objects when secretKeys is empty or omits a removed field', () => {
+    const cipher = encryptSecret('super-secret');
+    const existingSecretsVal = {
+      apiKey: { secret: cipher },
+      removedSecret: { secret: encryptSecret('legacy-secret') },
+      emptyCipher: { secret: '' },
+      baseUrl: 'https://api.example.com'
+    };
+
+    expect(
+      maskSystemToolSecrets({
+        secretsVal: existingSecretsVal,
+        secretKeys: new Set()
+      })
+    ).toEqual({
+      apiKey: SystemToolSecretMaskedValue,
+      removedSecret: SystemToolSecretMaskedValue,
+      emptyCipher: '',
+      baseUrl: 'https://api.example.com'
+    });
+
+    // 当编辑表单把旧密文字段的占位符回传时，保留既有密文对象而不是覆写为字面量占位符
+    const resaved = encryptSystemToolSecrets({
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        removedSecret: SystemToolSecretMaskedValue,
+        ghostSecret: SystemToolSecretMaskedValue,
+        baseUrl: 'https://next.example.com'
+      },
+      existingSecretsVal,
+      secretKeys: new Set(['apiKey'])
+    });
+    expect(resaved).toEqual({
+      apiKey: { secret: cipher },
+      removedSecret: existingSecretsVal.removedSecret,
+      emptyCipher: { secret: '' },
+      baseUrl: 'https://next.example.com'
+    });
   });
 });
 

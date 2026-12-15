@@ -107,8 +107,8 @@ export const systemMigrations = [
     id: CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
     version: '4.19.0',
     requiresLegacyMongo: true,
-    // 后台自动分批执行；多副本滚动升级场景可通过 SYSTEM_MIGRATION_DELAY_SECONDS 延迟待旧节点退出后再锁上界，默认 0 秒无额外等待。
-    delay: true,
+    // 管理员确认旧版本（< 4.19）节点退出后按需手动执行，单遍分批瘦身历史 chatitems 交互卡片与旧断点记忆。
+    manual: true,
     nameKey: i18nT(
       'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name'
     ),
@@ -123,12 +123,6 @@ export const systemMigrations = [
         key: 'scan',
         labelKey: i18nT(
           'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.scan'
-        )
-      },
-      {
-        key: 'validation',
-        labelKey: i18nT(
-          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.validation'
         )
       }
     ],

@@ -34,6 +34,9 @@ vi.mock('@apidevtools/json-schema-ref-parser', () => ({
 
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   MCPClient,
   assertMCPUrlNotInternal,
@@ -554,6 +557,417 @@ describe('MCPClient', () => {
       await mcpClient.getTools();
       // Original schema should not be mutated
       expect(originalSchema).not.toHaveProperty('mutated');
+    });
+
+    it('should follow nextCursor across multiple tools/list pages including empty intermediate pages', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_1',
+              description: 'first',
+              inputSchema: { type: 'object', properties: { a: { type: 'string' } } }
+            },
+            {
+              name: 'tool_2',
+              description: 'second',
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: [],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_3',
+              description: 'third',
+              inputSchema: { type: 'object', properties: { b: { type: 'number' } } }
+            }
+          ]
+        });
+
+      const tools = await mcpClient.getTools();
+
+      expect(client.listTools).toHaveBeenCalledTimes(3);
+      expect(client.listTools.mock.calls[0]).toEqual([]);
+      expect(client.listTools.mock.calls[1]).toEqual([{ cursor: 'cursor-1' }]);
+      expect(client.listTools.mock.calls[2]).toEqual([{ cursor: 'cursor-2' }]);
+      expect(tools.map((tool) => tool.name)).toEqual(['tool_1', 'tool_2', 'tool_3']);
+      expect(tools[2]?.inputSchema).toEqual({
+        type: 'object',
+        properties: { b: { type: 'number' } }
+      });
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should stop pagination when nextCursor is an empty string', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      client.listTools.mockResolvedValueOnce({
+        tools: [{ name: 'only_tool', description: 'single', inputSchema: { type: 'object' } }],
+        nextCursor: ''
+      });
+
+      const tools = await mcpClient.getTools();
+
+      expect(client.listTools).toHaveBeenCalledTimes(1);
+      expect(tools.map((tool) => tool.name)).toEqual(['only_tool']);
+    });
+
+    it('should reject with UserConfigError when a subsequent page returns non-array tools', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [{ name: 'tool_1', description: 'first' }],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: 'not-array'
+        });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Get tools response is not an array');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      {
+        label: 'direct self-loop cursor',
+        pages: [
+          { tools: [{ name: 'tool_1' }], nextCursor: 'cursor-1' },
+          { tools: [{ name: 'tool_2' }], nextCursor: 'cursor-1' }
+        ],
+        expectedCalls: 2
+      },
+      {
+        label: 'multi-hop cyclic cursor',
+        pages: [
+          { tools: [{ name: 'tool_1' }], nextCursor: 'cursor-1' },
+          { tools: [{ name: 'tool_2' }], nextCursor: 'cursor-2' },
+          { tools: [{ name: 'tool_3' }], nextCursor: 'cursor-1' }
+        ],
+        expectedCalls: 3
+      }
+    ])('should reject with UserConfigError on $label', async ({ pages, expectedCalls }) => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      for (const page of pages) {
+        client.listTools.mockResolvedValueOnce(page);
+      }
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Duplicate pagination cursor');
+      expect(client.listTools).toHaveBeenCalledTimes(expectedCalls);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { label: 'number cursor', nextCursor: 123 },
+      { label: 'explicit null cursor', nextCursor: null }
+    ])('should reject with UserConfigError when nextCursor is $label', async ({ nextCursor }) => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      client.listTools.mockResolvedValueOnce({
+        tools: [{ name: 'tool_1' }],
+        nextCursor
+      });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Invalid tools pagination cursor');
+      expect(client.listTools).toHaveBeenCalledTimes(1);
+      expect(mockDereference).not.toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should allow up to 100 pages and reject with UserConfigError when page cap is exceeded', async () => {
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      // Exactly 100 pages (last page has no nextCursor) should succeed
+      const exactClient = new MCPClient(config);
+      const exactSdkClient = stubConnection(exactClient);
+      let exactPage = 0;
+      exactSdkClient.listTools.mockImplementation(async () => {
+        exactPage += 1;
+        return {
+          tools: [{ name: `tool_${exactPage}`, description: '' }],
+          ...(exactPage < 100 ? { nextCursor: `cursor_${exactPage}` } : {})
+        };
+      });
+
+      const exactTools = await exactClient.getTools();
+      expect(exactSdkClient.listTools).toHaveBeenCalledTimes(100);
+      expect(exactTools).toHaveLength(100);
+      expect(exactTools[99]?.name).toBe('tool_100');
+
+      // 100th page still returning a nextCursor should be rejected without fetching page 101
+      const cappedClient = new MCPClient(config);
+      const cappedSdkClient = stubConnection(cappedClient);
+      const closeSpy = vi.spyOn(cappedClient, 'closeConnection').mockResolvedValue(undefined);
+      let cappedPage = 0;
+      cappedSdkClient.listTools.mockImplementation(async () => {
+        cappedPage += 1;
+        return {
+          tools: [{ name: `tool_${cappedPage}`, description: '' }],
+          nextCursor: `cursor_${cappedPage}`
+        };
+      });
+
+      const request = cappedClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Maximum tools/list pages exceeded: 100');
+      expect(cappedSdkClient.listTools).toHaveBeenCalledTimes(100);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should stop pagination and close connection when cumulative raw tools size exceeds budget', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      const twoMiBText = 'a'.repeat(2 * 1024 * 1024);
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_page_1',
+              description: twoMiBText,
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'tool_page_2',
+              description: twoMiBText,
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [{ name: 'tool_page_3', description: 'should not be fetched' }]
+        });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Maximum tools/list payload size exceeded');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+      // Page 2 failed the raw size budget before dereferencing its schemas
+      expect(mockDereference).toHaveBeenCalledTimes(1);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should stop pagination and close connection when dereferenced tools size exceeds budget', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      const expandedPayload = 'x'.repeat(2.5 * 1024 * 1024);
+      mockDereference.mockImplementation(async () => ({
+        type: 'object',
+        properties: {
+          blob: { type: 'string', description: expandedPayload }
+        }
+      }));
+
+      client.listTools
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'expanded_page_1',
+              description: 'small raw',
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-1'
+        })
+        .mockResolvedValueOnce({
+          tools: [
+            {
+              name: 'expanded_page_2',
+              description: 'small raw',
+              inputSchema: { type: 'object', properties: {} }
+            }
+          ],
+          nextCursor: 'cursor-2'
+        })
+        .mockResolvedValueOnce({
+          tools: [{ name: 'expanded_page_3', description: 'should not be fetched' }]
+        });
+
+      const request = mcpClient.getTools();
+      await expect(request).rejects.toBeInstanceOf(UserConfigError);
+      await expect(request).rejects.toThrow('Maximum tools/list payload size exceeded');
+      expect(client.listTools).toHaveBeenCalledTimes(2);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should bound schema dereference concurrency across pages while preserving tool order', async () => {
+      const mcpClient = new MCPClient(config);
+      const client = stubConnection(mcpClient);
+      const closeSpy = vi.spyOn(mcpClient, 'closeConnection').mockResolvedValue(undefined);
+
+      const totalPages = 20;
+      const toolsPerPage = 50;
+      const expectedNames: string[] = [];
+
+      for (let page = 0; page < totalPages; page++) {
+        const pageTools = Array.from({ length: toolsPerPage }, (_, offset) => {
+          const index = page * toolsPerPage + offset;
+          const name = `tool_${index}`;
+          expectedNames.push(name);
+          return {
+            name,
+            description: `Tool ${index}`,
+            inputSchema: {
+              type: 'object',
+              properties: {
+                seq: { type: 'number', default: index }
+              }
+            }
+          };
+        });
+        client.listTools.mockResolvedValueOnce({
+          tools: pageTools,
+          ...(page + 1 < totalPages ? { nextCursor: `cursor_${page + 1}` } : {})
+        });
+      }
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockDereference.mockImplementation(async (schema: any) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // 故意让靠前工具比靠后工具晚完成，验证并发受限时仍严格保持服务端工具顺序
+        const seq = schema?.properties?.seq?.default ?? 0;
+        const delayTicks = 3 - (seq % 4);
+        for (let tick = 0; tick <= delayTicks; tick++) {
+          await Promise.resolve();
+        }
+        inFlight -= 1;
+        return schema;
+      });
+
+      const tools = await mcpClient.getTools();
+
+      expect(client.listTools).toHaveBeenCalledTimes(totalPages);
+      expect(mockDereference).toHaveBeenCalledTimes(totalPages * toolsPerPage);
+      expect(maxInFlight).toBe(8);
+      expect(inFlight).toBe(0);
+      expect(tools.map((tool) => tool.name)).toEqual(expectedNames);
+      expect(closeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should fetch all paginated tools end-to-end over real Streamable HTTP MCP server', async () => {
+      getTestInstanceConfig().security.checkInternalIp = true;
+      vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
+      mockDereference.mockImplementation((schema: any) => Promise.resolve(schema));
+
+      const allTools = Array.from({ length: 5 }, (_, index) => ({
+        name: `tool_${index + 1}`,
+        description: `Tool ${index + 1}`,
+        inputSchema: { type: 'object' as const, properties: {} }
+      }));
+      const receivedCursors: Array<string | undefined> = [];
+
+      const httpServer = await listen(async (req, res) => {
+        if (req.url?.startsWith('http://') || req.url?.startsWith('https://')) {
+          const parsedUrl = new URL(req.url);
+          req.url = `${parsedUrl.pathname}${parsedUrl.search}`;
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const parsedBody = rawBody ? JSON.parse(rawBody) : undefined;
+
+        const mcpServer = new Server(
+          { name: 'paged-test-server', version: '1.0.0' },
+          { capabilities: { tools: {} } }
+        );
+        mcpServer.setRequestHandler(ListToolsRequestSchema, async (request) => {
+          const cursor = request.params?.cursor;
+          receivedCursors.push(cursor);
+          const start = cursor ? Number(cursor) : 0;
+          const nextCursor = start + 2 < allTools.length ? String(start + 2) : undefined;
+          return {
+            tools: allTools.slice(start, start + 2),
+            ...(nextCursor ? { nextCursor } : {})
+          };
+        });
+
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, parsedBody);
+        await transport.close();
+        await mcpServer.close();
+      });
+
+      try {
+        for (const key of [
+          'http_proxy',
+          'HTTPS_PROXY',
+          'https_proxy',
+          'ALL_PROXY',
+          'all_proxy',
+          'npm_config_http_proxy',
+          'npm_config_https_proxy',
+          'npm_config_proxy'
+        ]) {
+          vi.stubEnv(key, '');
+        }
+        vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(httpServer)}`);
+        vi.stubEnv('NO_PROXY', '');
+        vi.stubEnv('no_proxy', '');
+
+        const mcpClient = new MCPClient({
+          url: 'http://paged-mcp.example.test/mcp',
+          headers: {}
+        });
+
+        const tools = await mcpClient.getTools();
+
+        expect(receivedCursors).toEqual([undefined, '2', '4']);
+        expect(tools.map((tool) => tool.name)).toEqual([
+          'tool_1',
+          'tool_2',
+          'tool_3',
+          'tool_4',
+          'tool_5'
+        ]);
+      } finally {
+        await closeServer(httpServer);
+      }
     });
   });
 

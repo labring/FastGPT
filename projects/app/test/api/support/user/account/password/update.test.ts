@@ -138,7 +138,10 @@ describe('password/update API', () => {
       session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
     });
     expect(response.data).not.toHaveProperty('refreshToken');
-    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
+    expect(rekeyUserSession).toHaveBeenCalledWith({
+      sessionId: 'current-session',
+      passwordUpdateTime: expect.any(Date)
+    });
     expect(mocks.assertPasswordUpdateRateLimit).toHaveBeenCalledWith({
       account: String(testUser._id),
       limit: expect.any(Number)
@@ -150,6 +153,24 @@ describe('password/update API', () => {
     ).resolves.toBe(true);
     const updatedUser = await userRepo.findPasswordCheckById({ id: testUser._id });
     expect(updatedUser?.passwordUpdateTime).toBeInstanceOf(Date);
+  });
+
+  it('rejects an unused authorization after another device changed the password', async () => {
+    const body = await getBody();
+    const repo = injectRepo(UserRepoToken);
+    const password = hashStr('other-device-password');
+    await repo.updatePasswordWithStatusGuard({
+      id: testUser._id,
+      password,
+      passwordUpdateTime: new Date(Date.now() + 1000)
+    });
+    const response = await Call(updatePasswordApi, { body, auth: getAuth() });
+    expect(response.error).toMatchObject({
+      message: UserErrEnum.passwordChangeAuthorizationInvalid
+    });
+    expect(await repo.existsByIdAndPassword({ id: testUser._id, password })).toBe(true);
+    expect(rekeyUserSession).not.toHaveBeenCalled();
+    expect(delUserAllSession).not.toHaveBeenCalled();
   });
 
   it('rejects password updates after the per-user rate limit is reached', async () => {

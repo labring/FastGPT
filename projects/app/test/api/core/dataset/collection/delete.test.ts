@@ -215,7 +215,7 @@ describe('delete collection permission', () => {
           expect.objectContaining({
             bucketName: S3Buckets.private,
             keys: [ownFileId],
-            dedupeId: expect.any(String)
+            ttlId: expect.any(String)
           })
         );
     }
@@ -274,7 +274,7 @@ describe('delete collection permission', () => {
       expect.objectContaining({
         bucketName: S3Buckets.private,
         keys: [ownImageId],
-        dedupeId: expect.any(String)
+        ttlId: expect.any(String)
       })
     );
   });

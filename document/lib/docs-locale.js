@@ -6,6 +6,15 @@
 const LOCAL_HOME_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
 
 /**
+ * Isolated public IndexNow verification keys for canonical documentation hosts.
+ * Disabled on preview builds and distinct from fastgpt.cn / fastgpt.io main-site keys.
+ */
+const DOCS_INDEXNOW_KEYS = Object.freeze({
+  cn: 'a8e3d94c7b124f6095c1e8b32d4a7f19',
+  io: '6c4b91f2e08a4d37b512c9f7e3a81d64'
+});
+
+/**
  * Check whether the configured home origin points to a local development host.
  * Local hosts should stay in multi-locale preview mode unless DOCS_SITE_VARIANT is explicitly set.
  * @param {string} homeOrigin
@@ -159,6 +168,7 @@ function appendSourcePagePathToContactUrl(rawUrl, currentPathname) {
 }
 
 module.exports = {
+  DOCS_INDEXNOW_KEYS,
   appendSourcePagePathToContactUrl,
   getFastGPTDocsLocaleFromHomeOrigin,
   getFastGPTDocsOriginForLocale,

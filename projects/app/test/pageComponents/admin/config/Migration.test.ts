@@ -421,8 +421,6 @@ describe('migration stage progress', () => {
             key: 'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.result',
             params: {
               scannedItems: 120,
-              migratedCheckpoints: 7,
-              expiredTails: 3,
               shrunkItems: 42,
               prunedMemoryItems: 15
             }
@@ -443,8 +441,6 @@ describe('migration stage progress', () => {
         zhMigration['migrations.20261210_migrate_chat_interactive_checkpoints.name']
       );
       expect(text).toContain('已扫描 120 条消息');
-      expect(text).toContain('迁移活跃断点 7 条');
-      expect(text).toContain('过期归档末尾交互 3 条');
       expect(text).toContain('瘦身交互卡片消息 42 条');
       expect(text).toContain('清理旧断点记忆 15 条');
     } finally {

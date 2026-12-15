@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getModelErrorRetryable,
   getModelErrorRetryDelayMs,
   isModelConfigError,
   isNonRetryableModelError
 } from '../../../common/error/model';
-import { ModelErrEnum } from '../../../common/error/code/model';
+import modelErrs, { ModelErrEnum } from '../../../common/error/code/model';
 import { UserError } from '../../../common/error/utils';
 
 describe('isModelConfigError', () => {
@@ -98,6 +99,61 @@ describe('isNonRetryableModelError', () => {
         name: 'ModelRequestError',
         message: ModelErrEnum.imageDownloadFailed,
         retryable: true
+      })
+    ).toBe(false);
+  });
+
+  it('recognizes translated cross-service error payloads by matching (statusText, code) and explicit retryable flag', () => {
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.contentBlocked].code,
+        statusText: ModelErrEnum.contentBlocked,
+        message: '输入内容触发安全风控'
+      })
+    ).toBe(true);
+    expect(
+      isNonRetryableModelError({
+        code: 500,
+        statusText: ModelErrEnum.contentBlocked,
+        message: '输入内容触发安全风控'
+      })
+    ).toBe(false);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败'
+      })
+    ).toBe(false);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败',
+        retryable: false
+      })
+    ).toBe(true);
+    expect(
+      isNonRetryableModelError({
+        code: modelErrs[ModelErrEnum.imageDownloadFailed].code,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        message: '模型拉取图片失败',
+        retryable: true
+      })
+    ).toBe(false);
+    // 未登记或业务码不匹配的对象不得采信 retryable 字段
+    expect(
+      getModelErrorRetryable({
+        code: 500,
+        statusText: ModelErrEnum.imageDownloadFailed,
+        retryable: false
+      })
+    ).toBeUndefined();
+    expect(
+      isNonRetryableModelError({
+        code: 500,
+        statusText: 'error',
+        retryable: false
       })
     ).toBe(false);
   });

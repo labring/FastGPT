@@ -59,6 +59,7 @@ import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parent
 import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
+import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps<CreateAppBodyType>) {
@@ -148,6 +149,7 @@ export const config = {
  */
 const formatAppWorkflowForSave = async ({
   nodes,
+  previousNodes,
   edges,
   chatConfig,
   referenceSnapshots,
@@ -158,6 +160,7 @@ const formatAppWorkflowForSave = async ({
 }: {
   appType?: AppTypeEnum;
   nodes?: unknown[];
+  previousNodes?: AppVersionSchemaType['nodes'];
   edges?: AppVersionSchemaType['edges'];
   chatConfig?: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
@@ -188,6 +191,12 @@ const formatAppWorkflowForSave = async ({
     modelReferencePolicy: 'fallback'
   });
   await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId });
+  await assertNodesTeamSecretAccess({
+    nodes: workflow.nodes,
+    previousNodes,
+    teamId,
+    tmbId
+  });
   workflow.referenceSnapshots = compactWorkflowReferenceSnapshots(workflow);
 
   return { workflow, modelHandle };
@@ -442,6 +451,7 @@ export const onCreateApp = async ({
 export const onUpdateAppWorkflow = async ({
   appId,
   nodes,
+  previousNodes,
   edges,
   chatConfig,
   referenceSnapshots,
@@ -453,6 +463,7 @@ export const onUpdateAppWorkflow = async ({
 }: {
   appId: string;
   nodes?: AppVersionSchemaType['nodes'];
+  previousNodes?: AppVersionSchemaType['nodes'];
   edges?: AppVersionSchemaType['edges'];
   chatConfig?: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
@@ -464,6 +475,7 @@ export const onUpdateAppWorkflow = async ({
 }) => {
   const { workflow } = await formatAppWorkflowForSave({
     nodes,
+    previousNodes,
     edges,
     chatConfig,
     referenceSnapshots,

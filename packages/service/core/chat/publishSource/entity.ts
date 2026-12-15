@@ -26,6 +26,7 @@ export const getChatPublishSourceNames = async ({
   const mcpIds = ids([ChatSourceEnum.mcp]);
   const outLinkIds = ids([
     ChatSourceEnum.share,
+    ChatSourceEnum.mcpPublish,
     ChatSourceEnum.feishu,
     ChatSourceEnum.wecom,
     ChatSourceEnum.wechat,

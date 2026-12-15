@@ -2,6 +2,7 @@ export enum PublishChannelEnum {
   share = 'share',
   iframe = 'iframe',
   apikey = 'apikey',
+  mcp = 'mcp',
   feishu = 'feishu',
   dingtalk = 'dingtalk',
   wecom = 'wecom',

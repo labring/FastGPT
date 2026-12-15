@@ -17,6 +17,7 @@ import {
 
 const countTypes = [
   PublishChannelEnum.share,
+  PublishChannelEnum.mcp,
   PublishChannelEnum.feishu,
   PublishChannelEnum.dingtalk,
   PublishChannelEnum.wecom,
@@ -52,6 +53,7 @@ async function handler(
   });
   const counts: Record<OutLinkCountType, number> = {
     [PublishChannelEnum.share]: 0,
+    [PublishChannelEnum.mcp]: 0,
     [PublishChannelEnum.feishu]: 0,
     [PublishChannelEnum.dingtalk]: 0,
     [PublishChannelEnum.wecom]: 0,

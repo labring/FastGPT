@@ -262,7 +262,8 @@ export const prepareSandboxToolRuntime = async ({
             await writeUrlFilesToSandbox({
               sandbox: ctx.sandbox,
               files: writeEntries,
-              readInputFile
+              readInputFile,
+              ...(ctx.sandboxClient ? { eventContext: ctx.sandboxClient.getEventContext() } : {})
             });
             return ctx;
           }

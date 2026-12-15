@@ -18,19 +18,25 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { createTestSandboxPair } from '../runtime/testFixtures';
 
-const createSandboxInstance = () =>
-  ({
+const createSandboxInstance = () => {
+  const opensandbox = {
+    sandboxId: 'sbx-edit-1',
+    workspaceClaimName: 'claim-edit-1',
+    replaceContent: vi.fn(async (entries: { path: string }[]) =>
+      entries.map((entry) => ({ path: entry.path, status: 'replaced', replacedCount: 1 }))
+    )
+  };
+  return {
     ensureAvailable: vi.fn(async () => undefined),
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     resolveRuntimePath: vi.fn((path: string) => path),
-    opensandbox: {
-      sandboxId: 'sbx-edit-1',
-      workspaceClaimName: 'claim-edit-1',
-      replaceContent: vi.fn(async (entries: { path: string }[]) =>
-        entries.map((entry) => ({ path: entry.path, status: 'replaced', replacedCount: 1 }))
-      )
-    }
-  }) as any;
+    getEventContext: vi.fn(() => ({
+      sandboxId: opensandbox.sandboxId,
+      claimName: opensandbox.workspaceClaimName
+    })),
+    opensandbox
+  } as any;
+};
 
 describe('sandboxEditFileTool', () => {
   let enqueueSpy: ReturnType<typeof vi.spyOn>;

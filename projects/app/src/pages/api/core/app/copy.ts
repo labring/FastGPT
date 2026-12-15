@@ -22,6 +22,7 @@ import {
   encodeMcpToolSetNodesForStorage
 } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { stripUnauthorizedTeamSecretsFromNodes } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppResponseType> {
   const { appId: sourceAppId } = parseApiInput({
@@ -43,6 +44,11 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
 
   const draftWorkflow = await getAppDraftWorkflow(app._id, app);
   assertWorkflowDocumentStructure(draftWorkflow);
+  await stripUnauthorizedTeamSecretsFromNodes({
+    nodes: draftWorkflow.nodes,
+    teamId,
+    tmbId
+  });
 
   const storageNodes = (() => {
     if (app.type === AppTypeEnum.mcpToolSet) {

@@ -25,9 +25,10 @@ import {
 } from '../state';
 import { extractToSandboxDirectory } from '../../ideAgent';
 import { runWithSandboxPvcDiskFullRetry } from '../../pvcResize/service';
+import { extractSandboxErrorDiagnostic } from '../../../observability/diagnostic';
 import { openSkillPackageTarZstStream } from '../../../../skill/package/storage';
 
-const logger = getLogger(LogCategories.MODULE.AI.AGENT);
+const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const parseCommandOutputNulls = (stdout: string) =>
   Array.from(new Set(stdout.split('\0').filter(Boolean)));
 // 扫描规则与发布校验同源：prune 基础列表来自 skill/utils，额外跳过沙盒运行与挂载保留目录。
@@ -102,7 +103,7 @@ export const getAgentSkillInfos = async ({
       if (file.error) {
         logger.error('[Agent Skills] Failed to read skill.md file', {
           path: file.path,
-          error: file.error
+          error: extractSandboxErrorDiagnostic(file.error).message
         });
         return null;
       }
@@ -178,7 +179,7 @@ export const injectAgentSkillFilesToSandbox = async ({
     await sandbox.deleteDirectories(staleTempDirs).catch((error) => {
       logger.warn('[Agent Skills] Failed to cleanup stale temporary skill directories', {
         staleTempDirs,
-        error
+        error: extractSandboxErrorDiagnostic(error).message
       });
     });
   }

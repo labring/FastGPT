@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
@@ -7,10 +8,13 @@ import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   callMcpServerTool,
-  pluginNodes2InputSchema,
+  nodeInputs2McpInputSchema,
   workflow2InputSchema
 } from '@/service/support/mcp/utils';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
@@ -132,31 +136,25 @@ afterEach(() => {
 });
 
 describe('toolList', () => {
-  describe('pluginNodes2InputSchema', () => {
-    it('should generate input schema for plugin nodes', () => {
-      const nodes = [
+  describe('nodeInputs2McpInputSchema', () => {
+    it('generates the input schema for a plugin parameter', () => {
+      const schema = nodeInputs2McpInputSchema([
         {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [
-            {
-              key: 'test',
-              label: 'test',
-              renderTypeList: [],
-              valueType: WorkflowIOValueTypeEnum.string,
-              description: 'test desc',
-              required: true
-            }
-          ]
+          key: 'test',
+          label: 'test',
+          renderTypeList: [],
+          valueType: WorkflowIOValueTypeEnum.string,
+          description: 'test desc',
+          required: true
         }
-      ];
-
-      const schema = pluginNodes2InputSchema(nodes);
+      ]);
 
       expect(schema).toEqual({
         type: 'object',
         properties: {
           test: {
             type: 'string',
+            title: 'test',
             description: 'test desc'
           }
         },
@@ -223,6 +221,7 @@ describe('toolList', () => {
           },
           var1: {
             type: 'string',
+            title: 'var1',
             description: 'test var'
           }
         },
@@ -297,7 +296,14 @@ describe('callMcpServerTool', () => {
           nodeId: 'plugin-input-node',
           name: 'Plugin Input',
           flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [],
+          inputs: [
+            {
+              key: 'payload',
+              label: 'Payload',
+              renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+              valueType: WorkflowIOValueTypeEnum.any
+            }
+          ],
           outputs: []
         }
       ],
@@ -360,17 +366,12 @@ describe('callMcpServerTool', () => {
       authProxy: false,
       apps: []
     });
-    vi.mocked(assertCancellation).mockRejectedValue(
-      new Error('MCP team member is no longer active')
-    );
+    vi.mocked(teamMemberRepoOverrides.findActiveOrPendingLeaveUserId!).mockResolvedValueOnce(null);
 
     await expect(
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
-    ).rejects.toThrow('MCP team member is no longer active');
-    expect(assertCancellation).toHaveBeenCalledWith({
-      teamId: 'team-id',
-      userId: 'user-id'
-    });
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(assertCancellation).not.toHaveBeenCalled();
   });
 
   it('checks account usability with the resolved MCP auth context', async () => {
@@ -508,7 +509,7 @@ describe('callMcpServerTool', () => {
       callMcpServerTool({
         key: 'mcp-key',
         toolName: 'plugin_tool',
-        inputs: {}
+        inputs: { payload: 'false' }
       })
     ).resolves.toBe(JSON.stringify({ result: 'plugin output value' }));
 
@@ -530,7 +531,12 @@ describe('callMcpServerTool', () => {
       expect.objectContaining({
         chatId: 'prepared-mcp-chat-id',
         responseChatItemId: 'prepared-mcp-response-id',
-        uid: 'publisher-tmb-id'
+        uid: 'publisher-tmb-id',
+        runtimeNodes: [
+          expect.objectContaining({
+            inputs: [expect.objectContaining({ key: 'payload', value: 'false' })]
+          })
+        ]
       })
     );
     expect(finalizeChatRound).toHaveBeenCalledWith(

@@ -1192,6 +1192,37 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(errorPage.total).toBe(1);
     expect(errorPage.list[0]?.sandboxId).toBe(errId.sandboxId);
 
+    // 关键词仅匹配 sandboxId/sourceId 及用户名解析出的 matchedUserIds，不匹配底层 teamId/userId 原文
+    const byKeyword = await repo.findOpsInstancesPage({
+      keyword: errId.sourceId,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(byKeyword.list.map((item: SandboxInstanceDTO) => item.sandboxId)).toEqual([
+      errId.sandboxId
+    ]);
+    const byMatchedUser = await repo.findOpsInstancesPage({
+      keyword: 'non-matching-id',
+      matchedUserIds: [errId.userId],
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(byMatchedUser.list.map((item: SandboxInstanceDTO) => item.sandboxId)).toEqual([
+      errId.sandboxId
+    ]);
+    const byExcludedTeam = await repo.findOpsInstancesPage({
+      keyword: 'team-hot',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(byExcludedTeam.total).toBe(0);
+
     // 含脏归档的页仍可正常解析输出，不抛 DbRecordCorruptedError
     const archivedPage = await repo.findOpsInstancesPage({
       status: SandboxInstanceStatusEnum.archived,

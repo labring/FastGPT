@@ -9,6 +9,8 @@ import {
   GetAgentSandboxOpsArchiveRunQuerySchema,
   GetAgentSandboxOpsDetailQuerySchema,
   GetAgentSandboxOpsDetailResponseSchema,
+  GetAgentSandboxOpsEventsQuerySchema,
+  GetAgentSandboxOpsEventsResponseSchema,
   GetAgentSandboxOpsListQuerySchema,
   GetAgentSandboxOpsListResponseSchema,
   GetAgentSandboxOpsOverviewResponseSchema
@@ -20,7 +22,7 @@ export const AdminOpsAgentSandboxPath: OpenAPIPath = {
     get: {
       summary: '获取 Agent 沙盒运维总览',
       description:
-        '返回全局与团队配额水位、状态及异常计数、S3 归档总占用、旧镜像数量及 Top 活跃团队',
+        '返回全局与团队配额水位、状态及异常计数、S3 归档总占用、旧镜像数量、Top 活跃团队与近 24 小时异常事件计数',
       tags: [DevApiTagsMap.adminOpsAgentSandbox],
       responses: {
         200: {
@@ -62,10 +64,40 @@ export const AdminOpsAgentSandboxPath: OpenAPIPath = {
       }
     }
   },
+  '/admin/ops/agentSandbox/events': {
+    get: {
+      summary: '分页查询 Agent 沙盒异常事件',
+      description:
+        '按有界时间范围与级别、操作类型、错误分类、团队、沙盒 ID 及关键词分页检索沙盒异常事件，并返回分类计数汇总',
+      tags: [DevApiTagsMap.adminOpsAgentSandbox],
+      parameters: [
+        GetAgentSandboxOpsEventsQuerySchema.optional().meta({
+          param: {
+            name: 'query',
+            in: 'query',
+            required: false,
+            style: 'form',
+            explode: true
+          }
+        })
+      ],
+      responses: {
+        200: {
+          description: '分页异常事件列表与分类计数汇总',
+          content: {
+            'application/json': {
+              schema: GetAgentSandboxOpsEventsResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
   '/admin/ops/agentSandbox/detail': {
     get: {
       summary: '获取单个 Agent 沙盒实例详情及实时探针',
-      description: '返回完整持久化元数据及按需并发探测的远端容器、CPU/内存、磁盘与持久卷状态',
+      description:
+        '返回完整持久化元数据、按需并发探测的四路实时探针及近期异常事件；实例未激活或已回收但存在历史事件时返回 null 实例与事件列表',
       tags: [DevApiTagsMap.adminOpsAgentSandbox],
       requestParams: {
         query: GetAgentSandboxOpsDetailQuerySchema

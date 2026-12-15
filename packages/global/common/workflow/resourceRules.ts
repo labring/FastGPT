@@ -119,6 +119,6 @@ export const getAbnormalWorkflowAgentTools = (
 ): SelectedToolItemType[] =>
   tools.filter((tool) => {
     if (!tool || typeof tool !== 'object') return false;
-    const status = getAgentToolRuntimeStatus(tool);
+    const status = getAgentToolRuntimeStatus(tool, { allowOptionalUnconfiguredSecret: true });
     return status === 'invalid' || status === 'offline' || status === 'waitingForConfig';
   });
