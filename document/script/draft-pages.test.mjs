@@ -281,3 +281,60 @@ test('static search export uses the filtered source', async () => {
     '/zh-CN/guide/published'
   ]);
 });
+
+test('pageTree suppresses deprecated strikethrough only for openapi/legacy while keeping page deprecated metadata', () => {
+  const files = [
+    { type: 'meta', path: 'meta.json', data: { pages: ['guide', 'openapi/legacy'] } },
+    { type: 'meta', path: 'guide/meta.json', data: { pages: ['legacy'] } },
+    {
+      type: 'page',
+      path: 'guide/legacy.mdx',
+      data: { title: 'Guide Legacy', deprecated: true, _file: { path: 'guide/legacy.mdx' } }
+    },
+    { type: 'meta', path: 'openapi/legacy/meta.json', data: { pages: ['index', 'app'] } },
+    {
+      type: 'page',
+      path: 'openapi/legacy/index.mdx',
+      data: { title: 'Legacy Index', deprecated: true, _file: { path: 'openapi/legacy/index.mdx' } }
+    },
+    {
+      type: 'page',
+      path: 'openapi/legacy/app.mdx',
+      data: { title: 'Legacy App', deprecated: true, _file: { path: 'openapi/legacy/app.mdx' } }
+    }
+  ];
+  const customSource = loadModule('../lib/source.ts', {
+    imports: {
+      '@/.source': { docs: { toFumadocsSource: () => ({ files }) } },
+      'fumadocs-core/source': { loader },
+      './i18n': {
+        i18n: { defaultLanguage: 'zh-CN', languages: ['zh-CN', 'en'], hideLocale: 'never' }
+      },
+      './page-tree': loadModule('../lib/page-tree.ts', { imports: {} }),
+      'lucide-react': { icons: {} },
+      react: {
+        createElement() {
+          throw Error('Fixture has no icons');
+        }
+      }
+    }
+  }).source;
+
+  const flattenPages = (nodes) =>
+    nodes.flatMap((node) => {
+      if (node.type === 'page') return [node];
+      if (node.type === 'folder') {
+        return [...(node.index ? [node.index] : []), ...flattenPages(node.children)];
+      }
+      return [];
+    });
+
+  const treePages = new Map(
+    flattenPages(customSource.pageTree['zh-CN'].children).map((node) => [node.url, node])
+  );
+  assert.equal(treePages.get('/zh-CN/guide/legacy')?.deprecated, true);
+  assert.equal(treePages.get('/zh-CN/openapi/legacy')?.deprecated, false);
+  assert.equal(treePages.get('/zh-CN/openapi/legacy/app')?.deprecated, false);
+  assert.equal(customSource.getPage(['openapi', 'legacy'], 'zh-CN')?.data.deprecated, true);
+  assert.equal(customSource.getPage(['openapi', 'legacy', 'app'], 'zh-CN')?.data.deprecated, true);
+});
