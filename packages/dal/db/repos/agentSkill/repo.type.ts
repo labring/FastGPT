@@ -248,6 +248,8 @@ export type ListActiveAgentSkillsQuery = {
 
 /** AgentSkill 公开领域仓储契约（DB 无关，供业务服务与权限适配器消费）。 */
 export type AgentSkillRepository = {
+  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   create: (params: { data: CreateAgentSkillWriteInput } & DbWriteOptions) => Promise<AgentSkillDTO>;
 
   /**
@@ -380,9 +382,7 @@ export type AgentSkillRepository = {
     params: { teamId: string; includeDeleted?: boolean } & DbReadOptions
   ) => Promise<string[]>;
 
-  listPendingCreationSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
-
-  listMarkedDeletedPersonalSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
+  iteratePendingCreationSkills: (params?: DbReadOptions) => AsyncGenerator<AgentSkillScopeDTO>;
 
   existsActivePersonalSkillInFolders: (
     params: {

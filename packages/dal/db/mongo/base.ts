@@ -178,6 +178,22 @@ export abstract class MongoRepositoryBase<
   // 1. ID、会话路由与错误归类适配
   // ---------------------------------------------------------------------------
 
+  /** 流式读取投影，提前结束或读失败时也释放游标，清理失败不覆盖原异常。 */
+  protected async *iterateRows<S extends z.ZodTypeAny>(
+    cursor: AsyncIterable<unknown> & { close(): Promise<void> },
+    schema: S,
+    onRowError: 'skip' | 'strict' = 'skip'
+  ): AsyncGenerator<z.output<S>> {
+    try {
+      for await (const doc of cursor) {
+        if (onRowError === 'strict') yield this.parseRow(doc, schema);
+        else yield* this.parseList([doc], schema);
+      }
+    } finally {
+      await cursor.close().catch(() => undefined);
+    }
+  }
+
   protected oid(id: string): Types.ObjectId {
     return new Types.ObjectId(id);
   }

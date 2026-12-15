@@ -45,7 +45,10 @@ export const deleteApp = async ({
         tx
       });
       await deleteAppsImmediate({ teamId, appIds: deleteIds, tx });
-      await addAppDeleteJob({ teamId, appId });
+      // 事务回滚不投递。提交后的队列故障由统一补建按 deleteTime 恢复。
+      tx.afterCommit(async () => {
+        await addAppDeleteJob({ teamId, appId });
+      });
     },
     { dialect: 'mongo', timeoutScope: 'commit' }
   );

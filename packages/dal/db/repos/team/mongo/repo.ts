@@ -95,6 +95,18 @@ export class MongoTeamRepository
     });
   }
 
+  async *iterateMarkedDeletionIds() {
+    const cursor = this.model
+      .find(
+        { deleteTime: { $type: 'date' } },
+        TEAM_ID_PROJECTION,
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const row of this.iterateRows(cursor, TeamIdReadSchema)) yield row._id;
+  }
+
   protected override readOpts({
     tx,
     useReadReplica,

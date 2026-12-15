@@ -10,13 +10,23 @@ export type { DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { JobSchedulerJson } from '@fastgpt/dal/redis/bullmq';
+import { datasetSyncIntervalMs } from '@fastgpt/global/core/dataset/constants';
+import { recoverJobs } from '../../../common/system/mqRecovery';
 import { datasetSyncMQService, type DatasetSyncJobData } from '@fastgpt/dal/redis/bullmq';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 
 export const addDatasetSyncJob = (data: DatasetSyncJobData) => datasetSyncMQService.addJob(data);
 export const getDatasetSyncDatasetStatus = (datasetId: string) =>
   datasetSyncMQService.getDatasetStatus(datasetId);
+
+/** 复用主库的启用条件，只读取指定知识库当前的计划。 */
+async function readSyncPlan(datasetId: string) {
+  const [plan] = await Array.fromAsync(
+    injectRepo(DatasetRepoToken).iterateAutoSyncSchedules([datasetId])
+  );
+  return plan;
+}
+
 /**
  * 注册内容同步 worker，并在结束后补一轮文件权限同步。
  *
@@ -28,6 +38,33 @@ export const getDatasetSyncWorker = (
   processor: Parameters<typeof datasetSyncMQService.getWorker>[0]
 ) =>
   datasetSyncMQService.getWorker(async (job, token) => {
+    const { scheduledFor, advancedTo } = job.data;
+    if (job.repeatJobKey || scheduledFor !== undefined) {
+      const datasetId = String(job.data.datasetId);
+      const plan = await readSyncPlan(datasetId);
+      if (!plan) return;
+      const now = Date.now();
+      const due = plan.nextSyncAt?.getTime();
+      if (due !== undefined && due > now) {
+        // 仅允许推进过当前计划的任务重试。关闭再开启会产生新的计划时间。
+        if (advancedTo !== due) return;
+      } else {
+        if (scheduledFor !== undefined && scheduledFor !== due) return;
+        const scheduled = await datasetSyncMQService.getScheduledTime(datasetId);
+        const next =
+          scheduled && scheduled.getTime() > now
+            ? scheduled
+            : new Date(now + datasetSyncIntervalMs);
+        // 先记到当前 Job，再推进 Mongo，避免推进后进程退出导致同一轮无法重试。
+        await job.updateData({ ...job.data, scheduledFor: due, advancedTo: next.getTime() });
+        const advanced = await injectRepo(DatasetRepoToken).advanceAutoSync({
+          datasetId,
+          expected: plan.nextSyncAt ?? null,
+          next
+        });
+        if (!advanced) return;
+      }
+    }
     try {
       return await processor(job, token);
     } finally {
@@ -38,50 +75,64 @@ export const getDatasetSyncJobScheduler = (datasetId: string) =>
   datasetSyncMQService.getScheduler(datasetId);
 export const removeDatasetSyncJobScheduler = (datasetId: string) =>
   datasetSyncMQService.removeScheduler(datasetId);
-export const upsertDatasetSyncJobScheduler = (data: DatasetSyncJobData, startDate?: number) =>
-  datasetSyncMQService.upsertScheduler(data, startDate);
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 
-export type DatasetSyncSchedulerReconcileResult = {
-  autoSyncDatasetCount: number;
-  schedulerCount: number;
-  createdSchedulerCount: number;
-  createdDatasetIds: string[];
-};
+/** 首次启用、关闭均在事务提交后按主库最新值对齐。Redis 故障交给统一补建重试。 */
+export async function refreshDatasetSyncSchedule(datasetId: string) {
+  try {
+    const plan = await readSyncPlan(datasetId);
+    if (!plan) await datasetSyncMQService.removeScheduler(datasetId);
+    else await datasetSyncMQService.upsertScheduler({ datasetId }, plan.nextSyncAt?.getTime());
+  } catch (error) {
+    logger.error('Failed to refresh dataset sync schedule', { datasetId, error });
+  }
+}
 
-/**
- * 以 Mongo `autoSync=true` 作为期望态，补齐缺失的 BullMQ scheduler。
- *
- * Mongo 查询和 reconcile 属于 dataset domain；队列创建、状态和 scheduler 操作由 DAL
- * BullMQ service 提供，避免队列层反向依赖具体存储模型。
- */
-export const reconcileDatasetSyncSchedulers =
-  async (): Promise<DatasetSyncSchedulerReconcileResult> => {
-    const autoSyncDatasetIds = new Set(await injectRepo(DatasetRepoToken).listActiveAutoSyncIds());
-
-    const schedulers = (await datasetSyncMQService
-      .getQueue()
-      .getJobSchedulers(0, -1, true)) as JobSchedulerJson<DatasetSyncJobData>[];
-    const schedulerIds = new Set(
-      schedulers.map((scheduler) => String(scheduler.key)).filter(Boolean)
-    );
-
-    const createdDatasetIds: string[] = [];
-    for (const datasetId of autoSyncDatasetIds) {
-      if (schedulerIds.has(datasetId)) continue;
-
-      await datasetSyncMQService.upsertScheduler({ datasetId });
-      createdDatasetIds.push(datasetId);
+/** 启用的计划按 Mongo 时间补齐；漏跑多天只创建一次立即可执行的调度。 */
+export async function reconcileDatasetSyncSchedulers(assertValid: () => void) {
+  const repo = injectRepo(DatasetRepoToken);
+  await recoverJobs({
+    rows: repo.iterateAutoSyncSchedules(),
+    assertValid,
+    enqueue: async ({ _id: datasetId, nextSyncAt }) => {
+      const scheduled = await datasetSyncMQService.getScheduledTime(datasetId);
+      assertValid();
+      // 老版本没有保存时间。保留现有调度；两侧都没有时间时从下一周期开始。
+      if (!nextSyncAt) {
+        // BullMQ 在本期 Worker 读计划前就会排好下一期。在途时让 Worker 首次推进，避免跳过本期。
+        if (await datasetSyncMQService.hasActiveSchedule(datasetId)) return;
+        assertValid();
+        nextSyncAt = scheduled ?? new Date(Date.now() + datasetSyncIntervalMs);
+        if (!(await repo.advanceAutoSync({ datasetId, expected: null, next: nextSyncAt }))) return;
+      }
+      const now = Date.now();
+      if (
+        scheduled &&
+        (scheduled.getTime() === nextSyncAt.getTime() ||
+          (scheduled.getTime() <= now && nextSyncAt.getTime() <= now))
+      )
+        return;
+      // 扫描到投递之间，Worker 可能已推进计划，用户也可能已关闭或重设同步。
+      const current = await readSyncPlan(datasetId);
+      if (current?.nextSyncAt?.getTime() !== nextSyncAt.getTime()) return;
+      assertValid();
+      if (scheduled && nextSyncAt.getTime() <= now) {
+        // BullMQ 在 Worker 执行前就安排下一期。只补本期，由 Mongo 条件更新决定谁执行。
+        await datasetSyncMQService.addJob({ datasetId, scheduledFor: nextSyncAt.getTime() });
+        return;
+      }
+      await datasetSyncMQService.upsertScheduler({ datasetId }, nextSyncAt.getTime());
     }
+  });
 
-    const result = {
-      autoSyncDatasetCount: autoSyncDatasetIds.size,
-      schedulerCount: schedulers.length,
-      createdSchedulerCount: createdDatasetIds.length,
-      createdDatasetIds
-    };
-
-    logger.info('Dataset sync scheduler reconcile finished', result);
-    return result;
-  };
+  for await (const ids of datasetSyncMQService.iterateSchedulerIds()) {
+    assertValid();
+    const stale = new Set(ids);
+    for await (const row of repo.iterateAutoSyncSchedules(ids)) stale.delete(row._id);
+    for (const datasetId of stale) {
+      assertValid();
+      await datasetSyncMQService.removeScheduler(datasetId);
+    }
+  }
+}

@@ -51,6 +51,31 @@ describe('BullMQ business services', () => {
     expect(queue.getJob).toHaveBeenCalledWith('team-1-app-1');
   });
 
+  it('uses the scheduler offset despite queue creation latency and detects a missing job', async () => {
+    const queue = {
+      getJobScheduler: vi.fn().mockResolvedValue({ next: 86400000 }),
+      getJob: vi.fn().mockResolvedValueOnce({
+        timestamp: 86400012,
+        opts: { delay: 3600000, repeat: { offset: 3600000 } }
+      })
+    };
+    const service = new DatasetSyncMQService(createBinding({ queue }));
+    await expect(service.getScheduledTime('dataset')).resolves.toEqual(new Date(90000000));
+    expect(queue.getJob).toHaveBeenCalledWith('repeat:dataset:86400000');
+    await expect(service.getScheduledTime('dataset')).resolves.toBeUndefined();
+  });
+
+  it('distinguishes active periodic syncs from manual and unrelated jobs during backfill', async () => {
+    const queue = {
+      getActive: vi
+        .fn()
+        .mockResolvedValue([{ data: { datasetId: 'manual' } }, { repeatJobKey: 'daily' }])
+    };
+    const service = new DatasetSyncMQService(createBinding({ queue }));
+    await expect(service.hasActiveSchedule('manual')).resolves.toBe(false);
+    await expect(service.hasActiveSchedule('daily')).resolves.toBe(true);
+  });
+
   it('uses failed-job recovery for Dataset deletion jobs', async () => {
     const queue = {
       add: vi.fn().mockResolvedValue({ id: 'job-2' }),

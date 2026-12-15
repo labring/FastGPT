@@ -1,3 +1,4 @@
+import { recoverJobs } from '../../../../../common/system/mqRecovery';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
@@ -33,41 +34,19 @@ let hookedWorker: Worker<AgentSkillCreateJobData> | null = null;
 export const addAgentSkillCreateJob = (data: AgentSkillCreateJobData) =>
   skillCreateMQService.addJob(data);
 
-/**
- * worker 启动时恢复仍处于 creating 的可见 skill。
- *
- * 创建 API 会先持久化生成输入，再写入 BullMQ。如果进程刚好在这两步之间退出，
- * 启动扫描会把 pending 数据重新转成幂等 job，避免详情页永久停留在创建中。
- */
-async function resumePendingSkillCreationJobs(): Promise<void> {
-  const pendingSkills = await injectRepo(AgentSkillRepoToken).listPendingCreationSkills();
-
-  const results = await Promise.allSettled(
-    pendingSkills.flatMap((skill) => {
-      if (!skill.teamId || !skill.tmbId) {
-        // 老数据或异常数据缺少归属信息时不能安全计费/生成，跳过并留下日志即可。
-        logger.warn('Pending skill missing owner info, skip resume', {
-          skillId: skill._id
-        });
-        return [];
+/** 仅恢复可见且仍在创建的技能，缺少归属时无法安全生成。 */
+export const resumePendingSkillCreationJobs = (assertValid: () => void) =>
+  recoverJobs({
+    rows: injectRepo(AgentSkillRepoToken).iteratePendingCreationSkills(),
+    assertValid,
+    enqueue: async ({ _id: skillId, teamId, tmbId }) => {
+      if (!teamId || !tmbId) {
+        logger.warn('Pending skill missing owner info, skip resume', { skillId });
+        return;
       }
-
-      return addAgentSkillCreateJob({
-        skillId: skill._id,
-        teamId: skill.teamId,
-        tmbId: skill.tmbId
-      });
-    })
-  );
-
-  const failedCount = results.filter((result) => result.status === 'rejected').length;
-  if (pendingSkills.length > 0) {
-    logger.info('Pending skill creation jobs resumed', {
-      total: pendingSkills.length,
-      failed: failedCount
-    });
-  }
-}
+      await addAgentSkillCreateJob({ teamId, tmbId, skillId });
+    }
+  });
 
 /**
  * 完成一个 pending skill 的空白初始工作区上传和 v0 版本绑定。
@@ -182,10 +161,6 @@ export const initAgentSkillCreateWorker = () => {
 
     hookedWorker = worker;
   }
-
-  resumePendingSkillCreationJobs().catch((error) => {
-    logger.error('Failed to resume pending skill creation jobs', { error });
-  });
 
   return worker;
 };

@@ -13,7 +13,7 @@ import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/ty
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
 /**
- * 删除知识库或文件夹子树：移除同步调度、标记删除、投递清理任务并记录审计日志。
+ * 删除知识库或文件夹子树：标记删除后移除同步调度、投递清理任务并记录审计日志。
  * 返回被删除的知识库与文件夹 ID 列表。
  */
 export const deleteDataset = async ({
@@ -37,11 +37,14 @@ export const deleteDataset = async ({
   });
   const datasetIds = datasets.map((item) => item._id);
 
-  await removeDatasetSyncSchedulers(datasetIds);
   await runInTransaction(
     async (tx) => {
       await markDatasetsForDeletion({ teamId, datasetIds }, tx);
-      await addDatasetDeleteJob({ teamId, datasetId: id });
+      // 调度撤销和删除投递独立执行，任一步失败都可以按已提交的标记恢复。
+      tx.afterCommit(() => removeDatasetSyncSchedulers(datasetIds));
+      tx.afterCommit(async () => {
+        await addDatasetDeleteJob({ teamId, datasetId: id });
+      });
     },
     { repos: [DatasetRepoToken, DatasetCollectionRepoToken], timeoutScope: 'commit' }
   );

@@ -8,11 +8,16 @@ import {
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DatasetModelIssueSchema } from '@fastgpt/global/core/ai/model/issue';
-import { datasetModelSlots, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  datasetModelSlots,
+  DatasetTypeEnum,
+  datasetSyncIntervalMs
+} from '@fastgpt/global/core/dataset/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildModelIssueUpdatePipeline, modelIssuesUpdate } from '../../../mongo/modelIssueUpdate';
 import {
   buildEqOrInFilter,
+  markedDeletionRoots,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
   MAX_MONGO_INSERT_CHUNK_SIZE
 } from '../../../mongo/query';
@@ -35,6 +40,7 @@ import {
   DatasetFolderHierarchyNodeReadSchema,
   DatasetFolderPathNodeReadSchema,
   DatasetIdParentReadSchema,
+  DatasetSyncScheduleReadSchema,
   DatasetIdReadSchema,
   DatasetIndexModelRefReadSchema,
   DatasetListItemReadSchema,
@@ -423,6 +429,17 @@ export class MongoDatasetRepository
       readSchema: DatasetReadSchema,
       runtime
     });
+  }
+
+  async *iterateDeletionRoots() {
+    const cursor = this.model
+      .aggregate(markedDeletionRoots(this.collection.name))
+      .read('primary')
+      .cursor({ batchSize: 100 });
+    const schema = DatasetReadSchema.pick({ _id: true, teamId: true });
+    for await (const row of this.iterateRows(cursor, schema)) {
+      if (row.teamId) yield { _id: row._id, teamId: row.teamId };
+    }
   }
 
   protected override readOpts({
@@ -1971,12 +1988,44 @@ export class MongoDatasetRepository
     return new Set(rows.map((row) => row._id));
   }
 
-  async listActiveAutoSyncIds({ tx, useReadReplica }: DbReadOptions = {}): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const docs = await this.model
-      .find({ autoSync: true, deleteTime: null }, ID_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(docs, DatasetIdReadSchema).map((row) => row._id);
+  async *iterateAutoSyncSchedules(ids?: readonly string[]) {
+    const cursor = this.model
+      .find(
+        {
+          autoSync: true,
+          deleteTime: null,
+          ...(ids && { _id: { $in: ids.filter(isValidEntityId).map((id) => this.oid(id)) } })
+        },
+        { _id: 1, nextSyncAt: 1 },
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean()
+      .cursor({ batchSize: 100 });
+    yield* this.iterateRows(cursor, DatasetSyncScheduleReadSchema);
+  }
+
+  async advanceAutoSync({
+    datasetId,
+    expected,
+    next,
+    tx
+  }: {
+    datasetId: string;
+    expected: Date | null;
+    next: Date;
+  } & DbWriteOptions) {
+    const txOpts = this.txOpts(tx);
+    const res = await this.model.updateOne(
+      {
+        _id: this.oid(EntityIdStringSchema.parse(datasetId)),
+        autoSync: true,
+        deleteTime: null,
+        nextSyncAt: PersistedDateSchema.nullable().parse(expected)
+      },
+      { $set: { nextSyncAt: PersistedDateSchema.parse(next) } },
+      txOpts
+    );
+    return res.matchedCount === 1;
   }
 
   async bumpSyncScopeVersion({
@@ -2577,6 +2626,7 @@ export class MongoDatasetRepository
         ? { collectionPermissionEnabled: parsed.collectionPermissionEnabled }
         : {}),
       ...(parsed.autoSync !== undefined ? { autoSync: parsed.autoSync } : {}),
+      ...(parsed.autoSync && { nextSyncAt: new Date(Date.now() + datasetSyncIntervalMs) }),
       ...(parsed.syncAll !== undefined ? { syncAll: parsed.syncAll } : {}),
       ...(parsed.externalReadUrl !== undefined ? { externalReadUrl: parsed.externalReadUrl } : {}),
       ...(parsed.createTime !== undefined ? { createTime: parsed.createTime } : {}),
@@ -2618,7 +2668,10 @@ export class MongoDatasetRepository
     if (parsed.websiteConfig !== undefined) setFields.websiteConfig = parsed.websiteConfig;
     if (parsed.chunkSettings !== undefined) setFields.chunkSettings = parsed.chunkSettings;
     if (parsed.externalReadUrl !== undefined) setFields.externalReadUrl = parsed.externalReadUrl;
-    if (parsed.autoSync !== undefined) setFields.autoSync = parsed.autoSync;
+    if (parsed.autoSync !== undefined) {
+      setFields.autoSync = parsed.autoSync;
+      setFields.nextSyncAt = parsed.autoSync ? new Date(Date.now() + datasetSyncIntervalMs) : null;
+    }
     if (parsed.syncAll !== undefined) setFields.syncAll = parsed.syncAll;
     if (parsed.sangforFileParseConfig !== undefined) {
       setFields.sangforFileParseConfig = parsed.sangforFileParseConfig;
@@ -2812,7 +2865,16 @@ export class MongoDatasetRepository
       return false;
     }
 
-    const res = await this.model.updateOne({ _id: datasetOid }, { $set: { autoSync } }, txOpts);
+    const res = await this.model.updateOne(
+      { _id: datasetOid },
+      {
+        $set: {
+          autoSync,
+          nextSyncAt: autoSync ? new Date(Date.now() + datasetSyncIntervalMs) : null
+        }
+      },
+      txOpts
+    );
     return (res.matchedCount ?? 0) > 0;
   }
 

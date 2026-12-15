@@ -352,7 +352,7 @@ export type OutLinkRepository = {
     params: { shareId: string } & DbReadOptions
   ) => Promise<OutLinkActiveWechatDTO | null>;
   existsActiveWechatByShareId: (params: { shareId: string } & DbReadOptions) => Promise<boolean>;
-  listOnlineWechatShareIds: (params?: DbReadOptions) => Promise<string[]>;
+  iterateOnlineWechatShareIds: (params?: DbReadOptions) => AsyncGenerator<string>;
   existsWechatCursorBinding: (
     params: {
       shareId: string;

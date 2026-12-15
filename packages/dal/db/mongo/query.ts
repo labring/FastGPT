@@ -1,6 +1,36 @@
-import { Types, type FilterQuery } from 'mongoose';
+import { Types, type FilterQuery, type PipelineStage } from 'mongoose';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+
+/** 只投递同团队中待删子树的根。父级已被清理的孤立子资源自动成为新的根。 */
+export const markedDeletionRoots = (
+  collection: string,
+  scope: Record<string, unknown> = {}
+): PipelineStage[] => [
+  { $match: { ...scope, deleteTime: { $type: 'date' }, teamId: { $ne: null } } },
+  { $project: { teamId: 1, parentId: 1 } },
+  {
+    $lookup: {
+      from: collection,
+      let: { parent: { $ifNull: ['$parentId', null] }, team: '$teamId' },
+      pipeline: [
+        {
+          $match: {
+            ...scope,
+            deleteTime: { $type: 'date' },
+            $expr: {
+              $and: [{ $eq: ['$_id', '$$parent'] }, { $eq: ['$teamId', '$$team'] }]
+            }
+          }
+        },
+        { $project: { _id: 1 } }
+      ],
+      as: 'markedParent'
+    }
+  },
+  { $match: { 'markedParent.0': { $exists: false } } },
+  { $project: { teamId: 1 } }
+];
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;

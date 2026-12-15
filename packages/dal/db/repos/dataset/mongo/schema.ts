@@ -103,6 +103,7 @@ export type DatasetMongoDoc = {
   apiDatasetServer?: ApiDatasetServerType | null;
   deleteTime?: Date | null;
   autoSync?: boolean | null;
+  nextSyncAt?: Date | null;
   syncAll?: boolean | null;
   externalReadUrl?: string | null;
   defaultPermission?: number | null;
@@ -255,6 +256,7 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
       default: null
     },
     autoSync: Boolean,
+    nextSyncAt: Date,
     syncAll: {
       type: Boolean,
       default: false

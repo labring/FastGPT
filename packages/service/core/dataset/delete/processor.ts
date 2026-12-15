@@ -19,7 +19,7 @@ import { removeDatasetVectorIndexes } from '../vectorData/service';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
-/** 在标记知识库删除前，移除这些知识库的定时同步调度。 */
+/** 在标记知识库删除后，移除这些知识库的定时同步调度。 */
 export const removeDatasetSyncSchedulers = async (datasetIds: string[]) => {
   await Promise.all(datasetIds.map(removeDatasetSyncJobScheduler));
 };
@@ -29,7 +29,6 @@ export const deleteTeamAllDatasets = async (teamId: string) => {
   const datasets = await injectRepo(DatasetRepoToken).listIdParentsByTeam({
     teamId: String(teamId)
   });
-  await removeDatasetSyncSchedulers(datasets.map((dataset) => dataset._id));
 
   const datasetIdSet = new Set(datasets.map((dataset) => String(dataset._id)));
   const deleteRootDatasets = datasets.filter(
@@ -39,14 +38,12 @@ export const deleteTeamAllDatasets = async (teamId: string) => {
   await runInTransaction(
     async (tx) => {
       await markDatasetsForDeletion({ teamId }, tx);
-      await Promise.all(
-        deleteRootDatasets.map((dataset) => {
-          return addDatasetDeleteJob({
-            teamId,
-            datasetId: dataset._id
-          });
-        })
-      );
+      tx.afterCommit(() => removeDatasetSyncSchedulers(datasets.map(({ _id }) => _id)));
+      for (const dataset of deleteRootDatasets) {
+        tx.afterCommit(async () => {
+          await addDatasetDeleteJob({ teamId, datasetId: dataset._id });
+        });
+      }
     },
     { repos: [DatasetRepoToken, DatasetCollectionRepoToken], timeoutScope: 'commit' }
   );

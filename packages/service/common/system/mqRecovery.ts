@@ -12,6 +12,31 @@ const delayMs = 10 * 60 * 1000;
 /** 批量补建任务应在每次投递前调用 assertValid，租约失效时让异常向上传播。 */
 type RecoveryTask = (assertValid: () => void) => Promise<unknown>;
 
+/** 单条失败留到下一轮；租约异常在投递外抛出，立即停止读取后续记录。 */
+export async function recoverJobs<T extends string | { _id: string }>({
+  rows,
+  assertValid,
+  enqueue
+}: {
+  rows: AsyncIterable<T>;
+  assertValid: () => void;
+  enqueue: (row: T) => Promise<unknown>;
+}) {
+  for await (const row of rows) {
+    assertValid();
+    try {
+      await enqueue(row);
+    } catch (error) {
+      // 内层在多次异步读取后也会复核租约，失租时不得继续下一个对象。
+      assertValid();
+      logger.error('MQ recovery failed for record', {
+        id: typeof row === 'string' ? row : row._id,
+        error
+      });
+    }
+  }
+}
+
 /** 按服务隔离补建轮次。启动时检查一次，所有任务依次完成后再等待 10 分钟。 */
 export const startMqRecovery = ({
   scope,

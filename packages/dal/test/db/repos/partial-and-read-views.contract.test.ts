@@ -8,6 +8,9 @@ import {
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import { EvaluationRecoveryRepoToken } from '@fastgpt/dal/db/repos/evaluationRecovery/repo';
+import { evaluationRecoveryMongoCollection } from '../../../db/repos/evaluationRecovery/mongo/schema';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
 import { datasetCollectionMongoCollection } from '../../../db/repos/datasetCollection/mongo/schema';
@@ -185,4 +188,30 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     // 显式直连主库读取路径同样工作
     expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: false })).toBe(true);
   });
+});
+
+it('recovers an unfinished evaluation once, then only after an exhausted item is retried', async () => {
+  const harness = await createMongoTestHarness({
+    collections: [evaluationRecoveryMongoCollection]
+  });
+  try {
+    const db = harness.client.connection.db!;
+    const teamId = new Types.ObjectId();
+    const appId = new Types.ObjectId();
+    const evalId = new Types.ObjectId();
+    const evaluations = db.collection(DAL_MONGO_COLLECTION_NAMES.evals);
+    const items = db.collection(DAL_MONGO_COLLECTION_NAMES.evalItems);
+    await db.collection(DAL_MONGO_COLLECTION_NAMES.apps).insertOne({ _id: appId, teamId });
+    await evaluations.insertOne({ _id: evalId, appId, teamId });
+    await items.insertOne({ evalId, status: EvaluationStatusEnum.evaluating, retry: 0 });
+    const recover = () =>
+      Array.fromAsync(injectRepo(EvaluationRecoveryRepoToken).iterateRunnableIds());
+    expect(await recover()).toEqual([String(evalId)]);
+    await evaluations.updateOne({ _id: evalId }, { $set: { finishTime: new Date() } });
+    expect(await recover()).toEqual([]);
+    await items.updateOne({ evalId }, { $set: { status: EvaluationStatusEnum.queuing, retry: 1 } });
+    expect(await recover()).toEqual([String(evalId)]);
+  } finally {
+    await harness.close();
+  }
 });
