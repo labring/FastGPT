@@ -1,6 +1,6 @@
 ---
 title: V4.18.2
-description: FastGPT V4.18.2 improves model error handling and fixes expired download links, PDF parsing, and Dataset processing.
+description: FastGPT V4.18.2 improves model error handling, active-file security, media attachment anchors, and Dataset spacing, and fixes expired download links, PDF parsing, MCP pagination, and interactive forms.
 upgradeTags:
   - In dev
 ---
@@ -18,6 +18,8 @@ This update requires no new environment variables or app upgrade scripts.
 3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
 4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
 5. Improved preview security for active files (HTML, SVG, XML, etc.) on same-origin deployments: active files served via App file download, avatar, and `/api/proApi/*` file proxy routes support sandboxed inline preview only when `site.publicUrl` is valid, an independent file domain (`storage.fileDomain` / `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`) is isolated from site domains, and the request passes independent-domain verification; otherwise they force `Content-Disposition: attachment` while retaining `CSP sandbox` and other security headers. Regular files keep each endpoint's existing preview or download behavior.
+6. Improved filename context for audio and video attachments sent to multimodal models: outbound audio and video parts are now preceded by `[Attached audio: ...]` and `[Attached video: ...]` text anchors, and orphan anchors are stripped automatically when the target model does not support the media modality or when reusing chat history.
+7. Improved Chinese whitespace handling during Dataset document parsing, chunking, and manual data entry: single regular spaces, full-width spaces, and tabs between Chinese characters are now preserved, while consecutive inline whitespace continues to collapse into a single space.
 
 ## 🐛 Bug fixes
 
@@ -27,3 +29,5 @@ This update requires no new environment variables or app upgrade scripts.
 4. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
 5. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
 6. Fixed an issue in the admin User Management view where status radio options in the edit modal and status values in the user detail modal displayed raw English enum values (`active`, `forbidden`, `inactive`): both now reuse localized status labels, including cancelled-account display and unknown-status fallback.
+7. Fixed an issue where MCP Toolkits did not follow `nextCursor` pagination when listing tools, causing tools on subsequent pages to be omitted: tool discovery now traverses pagination cursors automatically, dereferences `$ref` schemas across all pages, and guards against duplicate cursors and oversized payloads.
+8. Fixed an issue in Workflow interactive Form Input cards where special characters in field keys (such as double quotes, periods, or commas) caused form state cross-talk, and where consecutive form cards leaked prior state and broke required-field validation: internal form keys are now isolated by field index and form state resets per card instance.
