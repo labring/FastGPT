@@ -71,12 +71,6 @@ export const parseLimitNumber = (value: unknown) => {
   return typeof value === 'string' && value.trim() ? Number(value) : NaN;
 };
 
-/** 必填限额将非法输入交给表单的 required 拦截，显式 0 仍由字段范围判定。 */
-export const parseRequiredLimitNumber = (value: unknown) => {
-  const number = parseLimitNumber(value);
-  return Number.isFinite(number) ? number : undefined;
-};
-
 export const maxUsagePointsRules = {
   required: true,
   min: -1,

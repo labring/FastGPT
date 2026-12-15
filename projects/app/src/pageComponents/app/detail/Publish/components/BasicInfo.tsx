@@ -1,8 +1,4 @@
-import {
-  maxUsagePointsRules,
-  parseRequiredLimitNumber,
-  requiredTextRules
-} from '@/web/core/app/constants';
+import { maxUsagePointsRules, requiredTextRules } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import React from 'react';
 import { Box, Flex, Input } from '@chakra-ui/react';
@@ -57,13 +53,8 @@ function BasicInfo({
         <LimitNumberInput
           control={control}
           name="limit.QPM"
-          min={qpmRules.min}
-          max={1000}
-          step={1}
-          parseValue={parseRequiredLimitNumber}
           rules={{
             ...qpmRules,
-            max: 1000,
             required: t('publish:qpm_is_empty')
           }}
         />
@@ -79,8 +70,6 @@ function BasicInfo({
         <LimitNumberInput
           control={control}
           name="limit.maxUsagePoints"
-          min={-1}
-          max={10000000}
           rules={maxUsagePointsRules}
         />
       </Flex>

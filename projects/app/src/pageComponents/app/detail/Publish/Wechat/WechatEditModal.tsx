@@ -109,8 +109,6 @@ const WechatEditModal = ({
           <LimitNumberInput
             control={control}
             name="limit.maxUsagePoints"
-            min={-1}
-            max={10000000}
             rules={{ ...maxUsagePointsRules, required: false }}
           />
         </Flex>

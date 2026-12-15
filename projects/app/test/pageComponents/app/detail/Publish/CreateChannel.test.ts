@@ -110,12 +110,23 @@ const change = async (name: string, value: string) => {
   await act(async () => Simulate.change(input));
 };
 
+const blur = async (name: string) => {
+  const { Simulate } = await import('react-dom/test-utils');
+  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
+  if (!input) throw new Error(name);
+  await act(async () => Simulate.blur(input));
+};
+
 const invalidFields = () =>
   Array.from(document.querySelectorAll('[aria-invalid="true"]'), (el) => el.getAttribute('name'));
 
 const checkInvalid = async (field: string, values: string[]) => {
   for (const value of values) {
     await change(field, value);
+    const input = document.querySelector<HTMLInputElement>(`[name="${field}"]`);
+    expect(input?.value).toBe(value);
+    await blur(field);
+    expect(input?.value).toBe(value);
     await click();
     expect(invalidFields()).toEqual([field]);
     expect(mocks.submit).not.toHaveBeenCalled();
@@ -266,20 +277,29 @@ it.each(['DingTalk', 'Wechat', 'API Key'])(
       await change('app.clientSecret', 'secret');
     }
 
-    expect(document.querySelector('input[name="limit.maxUsagePoints"]')?.getAttribute('role')).toBe(
-      'spinbutton'
+    const pointsInput = document.querySelector<HTMLInputElement>(
+      'input[name="limit.maxUsagePoints"]'
     );
+    expect(pointsInput?.getAttribute('role')).toBe('spinbutton');
+    expect(pointsInput?.getAttribute('aria-valuemin')).toBe('-1');
+    expect(pointsInput?.getAttribute('aria-valuemax')).toBe('10000000');
     if (channel === 'DingTalk') {
-      expect(document.querySelector('input[name="limit.QPM"]')?.getAttribute('role')).toBe(
-        'spinbutton'
-      );
-      await checkInvalid('limit.QPM', ['   ', 'abc', '-', '', '0', '1.5', '1001']);
+      const qpmInput = document.querySelector<HTMLInputElement>('input[name="limit.QPM"]');
+      expect(qpmInput?.getAttribute('role')).toBe('spinbutton');
+      expect(qpmInput?.getAttribute('aria-valuemin')).toBe('1');
+      expect(qpmInput?.getAttribute('aria-valuemax')).toBe('1000');
+      await checkInvalid('limit.QPM', ['   ', 'abc', '1a2', '-', '', '0', '1.5', '1001']);
       await change('limit.QPM', '1');
     }
-    await checkInvalid(
-      'limit.maxUsagePoints',
-      channel === 'Wechat' ? ['-', '-2', '10000001'] : ['   ', 'abc', '-', '10000001', '']
-    );
+    await checkInvalid('limit.maxUsagePoints', [
+      '   ',
+      'abc',
+      '1,5',
+      '-',
+      '-2',
+      '10000001',
+      ...(channel === 'Wechat' ? [] : [''])
+    ]);
     await change('limit.maxUsagePoints', '0');
     await click();
     expect(mocks.submit).toHaveBeenCalledOnce();
@@ -289,6 +309,9 @@ it.each(['DingTalk', 'Wechat', 'API Key'])(
     });
     if (channel === 'Wechat') {
       await change('limit.maxUsagePoints', '');
+      expect(pointsInput?.value).toBe('');
+      await blur('limit.maxUsagePoints');
+      expect(pointsInput?.value).toBe('');
       await click();
       expect(mocks.submit).toHaveBeenCalledTimes(2);
       expect(mocks.submit.mock.calls[1][0].limit.maxUsagePoints).toBeUndefined();

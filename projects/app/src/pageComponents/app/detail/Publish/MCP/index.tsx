@@ -49,7 +49,6 @@ import {
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import {
   maxUsagePointsRules,
-  parseRequiredLimitNumber,
   requiredTextRules,
   publishFormStyles
 } from '@/web/core/app/constants';
@@ -461,13 +460,8 @@ function EditMcpModal({
                 <LimitNumberInput
                   control={control}
                   name="limit.QPM"
-                  min={qpmRules.min}
-                  max={1000}
-                  step={1}
-                  parseValue={parseRequiredLimitNumber}
                   rules={{
                     ...qpmRules,
-                    max: 1000,
                     required: t('publish:qpm_is_empty')
                   }}
                 />
@@ -480,8 +474,6 @@ function EditMcpModal({
                 <LimitNumberInput
                   control={control}
                   name="limit.maxUsagePoints"
-                  min={-1}
-                  max={10000000}
                   rules={maxUsagePointsRules}
                 />
               </Flex>
