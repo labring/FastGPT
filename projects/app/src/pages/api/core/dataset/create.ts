@@ -15,6 +15,7 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -141,9 +142,12 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
               intro,
               teamId: String(teamId),
               tmbId: String(tmbId),
-              vectorModelId: vectorModelStore.modelId,
-              agentModelId: agentModelStore.modelId,
-              ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
+              ...buildDatasetModelFields({
+                agent: agentModelStore,
+                embedding: vectorModelStore,
+                vlm: vlmModelStore,
+                isFolder
+              }),
               avatar,
               type,
               apiDatasetServer,

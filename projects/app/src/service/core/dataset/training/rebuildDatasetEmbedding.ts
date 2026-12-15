@@ -3,6 +3,10 @@ import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schem
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import {
+  computeDatasetModelIssues,
+  createReferenceModelLookup
+} from '@fastgpt/service/core/ai/model/issue';
 import { getTrainingAuditModelLabel } from '@fastgpt/service/core/dataset/audit/training';
 import { switchDatasetEmbeddingModel } from '@fastgpt/service/core/dataset/training/orchestration';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -20,16 +24,18 @@ export const rebuildDatasetEmbedding = async ({
   tmbId: string;
   datasetId: string;
   vectorModel: EmbeddingModelDataType;
-  modelHandle: Pick<ModelHandle, 'findModelData'>;
+  modelHandle: Pick<ModelHandle, 'findModelData' | 'getAllModels'>;
   expectedModelId?: string;
 }) => {
+  const lookup = createReferenceModelLookup(modelHandle.getAllModels());
   const { dataset, oldModelReference } = await switchDatasetEmbeddingModel({
     teamId,
     tmbId,
     datasetId,
     vectorModelId: vectorModel.modelId,
     supportsImageEmbedding: isImageEmbeddingModel(vectorModel),
-    expectedModelId
+    expectedModelId,
+    computeModelIssues: (dataset) => computeDatasetModelIssues(dataset, lookup)
   });
 
   // 沿用入口鉴权时的目录，旧模型删除后仍可使用持久化的引用展示。

@@ -934,6 +934,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         name: 'String UpdateTime App',
         publishedVersionId: new Types.ObjectId(versionId),
         updateTime: '2026-01-01T00:00:00.000Z',
+        modelIssues: [{ modelId: versionId, status: 'disabled' }],
         deleteTime: null
       }
     });
@@ -957,6 +958,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       publishedVersionId: versionId,
       updateTime: undefined
     });
+    expect(await repo.findModelIssueScanPage({ teamId: '', limit: 10 })).toEqual([]);
+    expect(await repo.listModelIssueCandidates({ teamId, category: 'agent' })).toEqual([
+      expect.objectContaining({
+        _id: stringDatePublishedId.toHexString(),
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      })
+    ]);
     const healedTime = new Date('2026-12-03T00:00:00.000Z');
     expect(
       await repo.casTouchUpdateTimeForPublishedVersion({
@@ -1148,6 +1156,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: appMongoCollection,
+        expectedCreatedIndexNames: ['fg_app_model_issues'],
         legacyIndexes: [
           { key: { teamId: 1, updateTime: -1 } },
           { key: { teamId: 1, createTime: 1 } },
@@ -1311,6 +1320,16 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.count({ teamId: 'invalid', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listModelIssueCandidates({ teamId: 'invalid', category: 'agent', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateModelIssuesIfCurrent({
+            expected: { _id: appId, teamId, publishedVersionId: undefined },
+            patch: { handledModelIds: [], issues: [] },
+            tx: obTx
+          })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.updatePin({ teamId: 'invalid', appId: 'invalid', isPinned: true, tx: obTx })
         );

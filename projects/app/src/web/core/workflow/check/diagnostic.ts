@@ -37,7 +37,9 @@ const legacyIssueCodes: Partial<Record<WorkflowDiagnosticCodeEnum, WorkflowCheck
   [WorkflowDiagnosticCodeEnum.referenceSourceNotUpstream]:
     WorkflowCheckIssueCodeEnum.invalidReference,
   [WorkflowDiagnosticCodeEnum.modelRequired]: WorkflowCheckIssueCodeEnum.modelRequired,
-  [WorkflowDiagnosticCodeEnum.modelUnavailable]: WorkflowCheckIssueCodeEnum.modelUnavailable
+  [WorkflowDiagnosticCodeEnum.modelUnavailable]: WorkflowCheckIssueCodeEnum.modelUnavailable,
+  [WorkflowDiagnosticCodeEnum.modelUpcomingDeprecation]:
+    WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation
 };
 
 // 仅为 Core 额外严格规则增加具体文案；已有 Web 规则继续使用原来的错误码、翻译和字段标签。

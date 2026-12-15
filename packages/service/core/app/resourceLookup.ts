@@ -6,10 +6,16 @@ import {
   type AppVersionResourceMatcher,
   type AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import type { AppResourcesType, AppResourceType } from '@fastgpt/global/core/app/type';
+import type {
+  AppEntityType,
+  AppResourcesType,
+  AppResourceType
+} from '@fastgpt/global/core/app/type';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
+type AppWithPublishedVersion = Pick<AppEntityType, '_id' | 'publishedVersionId'>;
 type MatchedPublishedApp = AppPublishedLookupSummaryDTO & {
   publishedResources?: PublishedAppResource[];
 };
@@ -59,6 +65,47 @@ export const findPublishedAppVersionId = async ({
     teamId,
     appId
   });
+
+/** 补齐当前页应用的展示字段，版本名使用扫描命中时的发布指针。 */
+export const findPublishedAppListInfo = async (
+  teamId: string,
+  page: readonly AppWithPublishedVersion[]
+) => {
+  const [apps, versionNames] = await Promise.all([
+    injectRepo(AppRepoToken).listPublishedAppsByTeam({ teamId, ids: page.map(({ _id }) => _id) }),
+    findPublishedAppVersionNames(page)
+  ]);
+  return apps.map(({ _id, name, avatar }) => ({
+    id: String(_id),
+    name,
+    avatar: avatar ?? undefined,
+    publishedVersionName: versionNames.get(String(_id))
+  }));
+};
+
+/** 批量读取已鉴权应用指向的发布版本名。历史未命名版本沿用版本历史的时间显示。 */
+export const findPublishedAppVersionNames = async (
+  apps: readonly AppWithPublishedVersion[]
+): Promise<Map<string, string>> => {
+  const versionIdsByApp = new Map(
+    apps.flatMap(({ _id, publishedVersionId }) =>
+      publishedVersionId ? [[String(_id), String(publishedVersionId)] as const] : []
+    )
+  );
+  if (versionIdsByApp.size === 0) return new Map();
+
+  const versions = await injectRepo(AppVersionRepoToken).findListNamesByIds({
+    ids: [...versionIdsByApp.values()]
+  });
+  return new Map(
+    versions.flatMap(({ _id, appId, versionName, time }) => {
+      const id = String(appId);
+      return versionIdsByApp.get(id) === String(_id)
+        ? [[id, versionName || formatTime2YMDHM(time)]]
+        : [];
+    })
+  );
+};
 
 type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };
 

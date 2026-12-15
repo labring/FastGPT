@@ -1,3 +1,4 @@
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUnmountedRef } from 'ahooks';
 import {
@@ -5,7 +6,6 @@ import {
   Button,
   Flex,
   Grid,
-  HStack,
   IconButton,
   Skeleton,
   Text,
@@ -23,9 +23,8 @@ import {
 } from '@/components/Select/AIModelSelector.utils';
 import DeprecationTag from '@/components/core/ai/DeprecationTag';
 import {
-  getInvalidModelImpactExists,
-  getInvalidModelImpactSummary,
   getModelImpactExists,
+  getModelImpactResources,
   getModelImpactSummary,
   getModelReferenceSources,
   postReplaceModelReferences
@@ -34,7 +33,7 @@ import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { HUGGING_FACE_ICON } from '@fastgpt/global/common/system/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { ModelTypeEnum, modelTypeList } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   formatModelProviders,
   getModelProviderFromCache,
@@ -43,6 +42,7 @@ import {
 import {
   ReplaceModelReferencesBodySchema,
   type ModelImpactItem,
+  type ModelImpactResourcesQuery,
   type ModelImpactSummaryResponse,
   type ModelReferenceSourcesResponse,
   type ReplaceModelReferencesBody
@@ -58,21 +58,33 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useToast } from '@fastgpt/web/hooks/useToast';
+import ModelReferenceListModal from './ModelReferenceListModal';
+import { getReplacementSourceDisplay } from './replacementSourceDisplay';
 
-type ReplaceTab = 'all' | 'invalid' | 'disabled' | 'upcoming';
+type ReplaceTab = 'all' | 'disabled' | 'upcoming';
 type BadgeTab = Exclude<ReplaceTab, 'all'>;
 export type ModelReferenceBadges = Record<BadgeTab, boolean>;
-type InvalidTargets = Extract<ReplaceModelReferencesBody, { mode: 'invalid' }>['replacements'];
 type ReplacementRow = {
   id: string;
   sourceModelId?: string;
   targetModelId?: string;
 };
+type ImpactResourceType = ModelImpactResourcesQuery['resourceType'];
+type ImpactResourceSelection = {
+  modelId: string;
+  resourceType: ImpactResourceType;
+  count: number;
+};
+const impactCountText = {
+  app: 'config_model:replace_app_count',
+  dataset: 'config_model:replace_dataset_count'
+} as const;
 
-const badgeTabOrder: BadgeTab[] = ['invalid', 'disabled', 'upcoming'];
+const badgeTabOrder: BadgeTab[] = ['disabled', 'upcoming'];
 
-/** 拉取源模型并调用两条 exists 接口检查后三个 Tab 是否有待替换条目。 */
+/** 检查停用（含软删除）和即将下架的源模型是否仍有引用。 */
 export const loadModelReferenceStatus = async () => {
   const sources = await getModelReferenceSources();
   const disabledIds = sources.models
@@ -81,13 +93,11 @@ export const loadModelReferenceStatus = async () => {
   const upcomingIds = sources.models
     .filter(({ isActive, isUpcomingDeprecation }) => isActive !== false && isUpcomingDeprecation)
     .map(({ modelId }) => modelId);
-  const [invalidRes, disabledRes, upcomingRes] = await Promise.all([
-    getInvalidModelImpactExists(),
+  const [disabledRes, upcomingRes] = await Promise.all([
     disabledIds.length ? getModelImpactExists({ modelIds: disabledIds }) : { exists: false },
     upcomingIds.length ? getModelImpactExists({ modelIds: upcomingIds }) : { exists: false }
   ]);
   const badges: ModelReferenceBadges = {
-    invalid: invalidRes.exists,
     disabled: disabledRes.exists,
     upcoming: upcomingRes.exists
   };
@@ -96,7 +106,7 @@ export const loadModelReferenceStatus = async () => {
     disabledIds,
     upcomingIds,
     badges,
-    hasAnyBadge: badges.invalid || badges.disabled || badges.upcoming
+    hasAnyBadge: badges.disabled || badges.upcoming
   };
 };
 export type ModelReferenceStatus = Awaited<ReturnType<typeof loadModelReferenceStatus>>;
@@ -107,19 +117,9 @@ type Submission =
       completed: boolean;
       previousStatus: ModelReferenceStatus;
       previousSpecificData?: ModelImpactSummaryResponse;
-      previousInvalidData?: ModelImpactSummaryResponse;
     }
   | { status: 'closing' };
 
-const invalidFields = [
-  { key: 'llmModelId', type: ModelTypeEnum.llm },
-  { key: 'embeddingModelId', type: ModelTypeEnum.embedding },
-  { key: 'ttsModelId', type: ModelTypeEnum.tts },
-  { key: 'rerankModelId', type: ModelTypeEnum.rerank }
-] as const;
-
-const getTypeLabel = (type: ModelTypeEnum) =>
-  modelTypeList.find(({ value }) => value === type)?.label ?? type;
 const gridColumns = 'minmax(0, 5fr) minmax(0, 7fr)';
 
 const getTargetOptions = ({
@@ -133,8 +133,11 @@ const getTargetOptions = ({
 }) =>
   models
     .filter(
-      ({ type, modelId }) =>
-        type === source.type && modelId !== source.modelId && !selectedSources.has(modelId)
+      ({ type, modelId, isActive }) =>
+        isActive &&
+        type === source.type &&
+        modelId !== source.modelId &&
+        !selectedSources.has(modelId)
     )
     .map(({ name, modelId }) => ({ label: name, value: modelId }));
 
@@ -156,7 +159,6 @@ export default function ReplaceModelsModal({
   const [selectedTab, setSelectedTab] = useState<ReplaceTab>();
   const replaceTabs: { value: ReplaceTab; label: string }[] = [
     { value: 'all', label: t('config_model:replace_all_tab') },
-    { value: 'invalid', label: t('config_model:replace_invalid_tab') },
     { value: 'disabled', label: t('config_model:replace_disabled_tab') },
     { value: 'upcoming', label: t('config_model:replace_upcoming_tab') }
   ];
@@ -172,9 +174,9 @@ export default function ReplaceModelsModal({
     selectedTab ?? (badges ? (badgeTabOrder.find((tab) => badges[tab]) ?? 'all') : 'all');
 
   const [allRows, setAllRows] = useState<ReplacementRow[]>(() => [{ id: getNanoid() }]);
-  const [invalidTargets, setInvalidTargets] = useState<Partial<InvalidTargets>>({});
   const [disabledTargets, setDisabledTargets] = useState<Record<string, string | undefined>>({});
   const [upcomingTargets, setUpcomingTargets] = useState<Record<string, string | undefined>>({});
+  const [impactResources, setImpactResources] = useState<ImpactResourceSelection>();
   const [submission, setSubmission] = useState<Submission>();
   const submitLock = useRef(false);
   const isUnmounted = useUnmountedRef();
@@ -203,9 +205,7 @@ export default function ReplaceModelsModal({
       ? selectedAllModelIds
       : activeTab === 'disabled'
         ? impactStatus?.disabledIds
-        : activeTab === 'upcoming'
-          ? impactStatus?.upcomingIds
-          : undefined;
+        : impactStatus?.upcomingIds;
   const specificIdsKey = specificIds?.join(',') ?? '';
   const readSpecificSummary = useCallback(
     () => getModelImpactSummary({ modelIds: specificIdsKey.split(',') }),
@@ -217,21 +217,10 @@ export default function ReplaceModelsModal({
     observeCatalog: false,
     read: readSpecificSummary
   });
-  const invalidQuery = useModelQuery({
-    enabled: !!impactStatus && activeTab === 'invalid',
-    queryKey: 'model-reference-invalid-summary',
-    observeCatalog: false,
-    read: getInvalidModelImpactSummary
-  });
-  const impactQuery = activeTab === 'invalid' ? invalidQuery : specificQuery;
   const displaySpecificData =
     specificQuery.data ??
     (submission?.status === 'refreshing' ? submission.previousSpecificData : undefined);
-  const displayInvalidData =
-    invalidQuery.data ??
-    (submission?.status === 'refreshing' ? submission.previousInvalidData : undefined);
   const impactById = new Map(displaySpecificData?.items.map((item) => [item.modelId, item]));
-  const invalidNeedsEmbedding = (displayInvalidData?.embeddingDatasetCount ?? 0) > 0;
   const displaySpecificIds =
     specificIds ??
     (submitting
@@ -246,7 +235,8 @@ export default function ReplaceModelsModal({
     activeTab === 'disabled' || activeTab === 'upcoming'
       ? (displaySpecificIds ?? []).flatMap((modelId) => {
           const expectedStatus = activeTab === 'disabled' ? 'disabled' : 'upcoming_deprecation';
-          if (impactById.get(modelId)?.status !== expectedStatus) return [];
+          const status = impactById.get(modelId)?.status;
+          if (status !== expectedStatus && status !== UNKNOWN_ENUM_VALUE) return [];
           const targetModelId =
             activeTab === 'disabled' ? disabledTargets[modelId] : upcomingTargets[modelId];
           const target = targetModelId ? modelsById.get(targetModelId) : undefined;
@@ -255,6 +245,7 @@ export default function ReplaceModelsModal({
               id: modelId,
               sourceModelId: modelId,
               targetModelId:
+                status === expectedStatus &&
                 target?.isActive !== false &&
                 (activeTab !== 'upcoming' || !target?.isUpcomingDeprecation)
                   ? target?.modelId
@@ -264,46 +255,29 @@ export default function ReplaceModelsModal({
         })
       : [];
 
-  const buildSpecificBody = ({
-    rows,
-    mode
-  }: {
-    rows: ReplacementRow[];
-    mode: Exclude<ReplaceModelReferencesBody['mode'], 'invalid'>;
-  }): ReplaceModelReferencesBody | undefined => {
-    const replacements = rows.flatMap(({ sourceModelId, targetModelId }) =>
-      sourceModelId && targetModelId ? [{ sourceModelId, targetModelId }] : []
-    );
+  const body: ReplaceModelReferencesBody | undefined = (() => {
+    if (!status || specificQuery.loading || specificQuery.error) return undefined;
+    const rows = activeTab === 'all' ? allRows : fixedRows;
+    const replacements = rows.flatMap(({ sourceModelId, targetModelId }) => {
+      if (!sourceModelId || !targetModelId) return [];
+      const sourceType = modelsById.get(sourceModelId)?.type;
+      if (!sourceType || sourceType === UNKNOWN_ENUM_VALUE) return [];
+      if (modelsById.get(targetModelId)?.type === UNKNOWN_ENUM_VALUE) return [];
+      return [{ sourceModelId, targetModelId }];
+    });
     return ReplaceModelReferencesBodySchema.safeParse({
-      mode,
+      mode: activeTab === 'all' ? 'specific' : activeTab,
       replacements
     }).data;
-  };
-
-  const body: ReplaceModelReferencesBody | undefined = (() => {
-    if (!status || impactQuery.loading || impactQuery.error) return undefined;
-    if (activeTab === 'invalid') {
-      if (!invalidQuery.data?.items.length) return undefined;
-      const { embeddingModelId, ...otherTargets } = invalidTargets;
-      if (invalidNeedsEmbedding && !embeddingModelId) return undefined;
-      return ReplaceModelReferencesBodySchema.safeParse({
-        mode: 'invalid',
-        replacements: invalidNeedsEmbedding ? invalidTargets : otherTargets
-      }).data;
-    }
-    return buildSpecificBody({
-      rows: activeTab === 'all' ? allRows : fixedRows,
-      mode: activeTab === 'all' ? 'specific' : activeTab
-    });
   })();
 
   if (
     submission?.status === 'refreshing' &&
     !statusLoading &&
     status !== submission.previousStatus &&
-    !impactQuery.loading
+    !specificQuery.loading
   ) {
-    const canClose = submission.completed && status?.hasAnyBadge === false && !impactQuery.error;
+    const canClose = submission.completed && status?.hasAnyBadge === false && !specificQuery.error;
     setSubmission(canClose ? { status: 'closing' } : undefined);
   }
   useEffect(() => {
@@ -335,20 +309,16 @@ export default function ReplaceModelsModal({
       status: 'refreshing',
       completed,
       previousStatus: status,
-      previousSpecificData: specificQuery.data,
-      previousInvalidData: invalidQuery.data
+      previousSpecificData: specificQuery.data
     });
     onSubmitted();
   };
 
   const onReplace = async () => {
     if (!status || !body || submitting) return;
-    const includesEmbedding =
-      body.mode === 'invalid'
-        ? invalidNeedsEmbedding
-        : body.replacements.some(
-            ({ sourceModelId }) => modelsById.get(sourceModelId)?.type === ModelTypeEnum.embedding
-          );
+    const includesEmbedding = body.replacements.some(
+      ({ sourceModelId }) => modelsById.get(sourceModelId)?.type === ModelTypeEnum.embedding
+    );
     if (includesEmbedding) {
       openConfirm({
         onConfirm: () => {
@@ -379,7 +349,7 @@ export default function ReplaceModelsModal({
     error,
     onRetry,
     emptyText,
-    tag,
+    tab,
     onTargetChange
   }: {
     rows: ReplacementRow[];
@@ -388,7 +358,7 @@ export default function ReplaceModelsModal({
     error: unknown;
     onRetry: () => void;
     emptyText: string;
-    tag: 'disabled' | 'upcoming';
+    tab: BadgeTab;
     onTargetChange: (sourceModelId: string, targetModelId: string) => void;
   }) => {
     if (!sources) return null;
@@ -422,7 +392,7 @@ export default function ReplaceModelsModal({
     );
     const selectedTargets = new Set(getSelectedTargetIds(rows));
     const targetModels =
-      tag === 'upcoming'
+      tab === 'upcoming'
         ? sources.models.filter(({ isUpcomingDeprecation }) => !isUpcomingDeprecation)
         : sources.models;
 
@@ -436,6 +406,7 @@ export default function ReplaceModelsModal({
           const source = sourceModelId ? modelsById.get(sourceModelId) : undefined;
           const count = sourceModelId ? impactById.get(sourceModelId) : undefined;
           if (!source || !sourceModelId) return null;
+          const { name, color } = getReplacementSourceDisplay(source, t);
           return (
             <Grid
               key={id}
@@ -456,40 +427,43 @@ export default function ReplaceModelsModal({
                   w="1.5rem"
                 />
                 <Box minW={0} flex={1}>
-                  <Flex align="center" gap={2}>
-                    <MyTooltip label={source.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                      <Text isTruncated fontSize="md" fontWeight="medium">
-                        {source.name}
-                      </Text>
-                    </MyTooltip>
-                    {tag === 'disabled' ? (
-                      <MyTag flexShrink={0} colorSchema="red" fontSize="10px">
-                        {t('config_model:replace_inactive')}
-                      </MyTag>
-                    ) : (
-                      <DeprecationTag size="sm" />
-                    )}
-                  </Flex>
+                  <MyTooltip label={name} showOnlyWhenOverflow shouldWrapChildren={false}>
+                    <Text isTruncated fontSize="md" fontWeight="medium" color={color}>
+                      {name}
+                    </Text>
+                  </MyTooltip>
                   {count && (
-                    <ImpactCounts appCount={count.appCount} datasetCount={count.datasetCount} />
+                    <ImpactCounts
+                      appCount={count.appCount}
+                      datasetCount={count.datasetCount}
+                      onOpen={(resourceType, count) =>
+                        setImpactResources({ modelId: sourceModelId, resourceType, count })
+                      }
+                    />
                   )}
                 </Box>
               </Flex>
               <Box minW={0}>
-                <AIModelSelector
-                  h="40px"
-                  fontWeight="normal"
-                  color={targetModelId ? 'myGray.900' : 'myGray.500'}
-                  modelType={source.type}
-                  requireTtsVoice={source.type === ModelTypeEnum.tts}
-                  isDisabled={submitting || selectedTargets.has(sourceModelId)}
-                  canBeUnset={Boolean(targetModelId)}
-                  list={getTargetOptions({ models: targetModels, source, selectedSources })}
-                  aria-label={targetPlaceholder}
-                  placeholder={targetPlaceholder}
-                  value={targetModelId}
-                  onChange={(modelId) => onTargetChange(sourceModelId, modelId)}
-                />
+                {source.type !== UNKNOWN_ENUM_VALUE && (
+                  <AIModelSelector
+                    h="40px"
+                    fontWeight="normal"
+                    color={targetModelId ? 'myGray.900' : 'myGray.500'}
+                    modelType={source.type}
+                    requireTtsVoice={source.type === ModelTypeEnum.tts}
+                    isDisabled={
+                      submitting ||
+                      count?.status === UNKNOWN_ENUM_VALUE ||
+                      selectedTargets.has(sourceModelId)
+                    }
+                    canBeUnset={Boolean(targetModelId)}
+                    list={getTargetOptions({ models: targetModels, source, selectedSources })}
+                    aria-label={targetPlaceholder}
+                    placeholder={targetPlaceholder}
+                    value={targetModelId}
+                    onChange={(modelId) => onTargetChange(sourceModelId, modelId)}
+                  />
+                )}
               </Box>
             </Grid>
           );
@@ -557,12 +531,15 @@ export default function ReplaceModelsModal({
                       <ImpactCounts
                         appCount={impactById.get(sourceModelId)?.appCount ?? 0}
                         datasetCount={impactById.get(sourceModelId)?.datasetCount ?? 0}
+                        onOpen={(resourceType, count) =>
+                          setImpactResources({ modelId: sourceModelId, resourceType, count })
+                        }
                       />
                     )}
                 </Box>
                 <Flex minW={0} align="center" gap={2}>
                   <Box minW={0} flex={1}>
-                    {source ? (
+                    {source && source.type !== UNKNOWN_ENUM_VALUE ? (
                       <AIModelSelector
                         h="40px"
                         fontWeight="normal"
@@ -640,69 +617,6 @@ export default function ReplaceModelsModal({
       >
         {t('config_model:replace_add')}
       </Button>
-    </>
-  );
-
-  const invalidPanel = sources && (
-    <>
-      {!submitting && (statusLoading || invalidQuery.loading) ? (
-        <MyBox isLoading h="100%" minH="160px" />
-      ) : !submitting && invalidQuery.error ? (
-        <Button variant="link" onClick={invalidQuery.refresh}>
-          {t('config_model:replace_impact_retry')}
-        </Button>
-      ) : !displayInvalidData?.items.length ? (
-        <EmptyTip
-          mt={0}
-          h="100%"
-          justifyContent="center"
-          py={6}
-          textGap={4}
-          iconSize="72px"
-          text={t('config_model:replace_no_invalid_models')}
-        />
-      ) : (
-        <>
-          <Box mb={2}>
-            <ImpactCounts
-              appCount={displayInvalidData.appCount}
-              datasetCount={displayInvalidData.datasetCount}
-            />
-          </Box>
-          <TableHeading
-            left={t('config_model:replace_model_type')}
-            right={t('config_model:replace_target')}
-          />
-          {invalidFields
-            .filter(({ key }) => key !== 'embeddingModelId' || invalidNeedsEmbedding)
-            .map(({ key, type }) => (
-              <Grid
-                key={key}
-                templateColumns={gridColumns}
-                alignItems="center"
-                gap={6}
-                px={3}
-                py={3}
-                borderBottom="1px solid"
-                borderColor="myGray.200"
-              >
-                <Text fontWeight="medium">{t(getTypeLabel(type))}</Text>
-                <AIModelSelector
-                  h="40px"
-                  fontWeight="normal"
-                  color={invalidTargets[key] ? 'myGray.900' : 'myGray.500'}
-                  modelType={type}
-                  requireTtsVoice={type === ModelTypeEnum.tts}
-                  isDisabled={submitting}
-                  aria-label={`${t(getTypeLabel(type))} ${targetPlaceholder}`}
-                  placeholder={targetPlaceholder}
-                  value={invalidTargets[key]}
-                  onChange={(id) => setInvalidTargets((current) => ({ ...current, [key]: id }))}
-                />
-              </Grid>
-            ))}
-        </>
-      )}
     </>
   );
 
@@ -805,9 +719,6 @@ export default function ReplaceModelsModal({
                   {allPanel}
                 </TabPanel>
                 <TabPanel p={0} h="100%">
-                  {invalidPanel}
-                </TabPanel>
-                <TabPanel p={0} h="100%">
                   {activeTab === 'disabled' &&
                     renderFixedRowsPanel({
                       rows: fixedRows,
@@ -816,7 +727,7 @@ export default function ReplaceModelsModal({
                       error: submitting ? undefined : specificQuery.error,
                       onRetry: specificQuery.refresh,
                       emptyText: t('config_model:replace_no_disabled_models'),
-                      tag: 'disabled',
+                      tab: 'disabled',
                       onTargetChange: (sourceModelId, targetModelId) =>
                         setDisabledTargets((current) => ({
                           ...current,
@@ -833,7 +744,7 @@ export default function ReplaceModelsModal({
                       error: submitting ? undefined : specificQuery.error,
                       onRetry: specificQuery.refresh,
                       emptyText: t('config_model:replace_no_upcoming_models'),
-                      tag: 'upcoming',
+                      tab: 'upcoming',
                       onTargetChange: (sourceModelId, targetModelId) =>
                         setUpcomingTargets((current) => ({
                           ...current,
@@ -847,6 +758,12 @@ export default function ReplaceModelsModal({
         )}
       </MyModal>
       <ConfirmModal />
+      {impactResources && (
+        <ModelImpactResourcesModal
+          {...impactResources}
+          onClose={() => setImpactResources(undefined)}
+        />
+      )}
     </>
   );
 }
@@ -868,13 +785,81 @@ const TableHeading = ({ left, right }: { left: string; right: string }) => (
   </Grid>
 );
 
-const ImpactCounts = ({ appCount, datasetCount }: { appCount: number; datasetCount: number }) => {
+const ImpactCounts = ({
+  appCount,
+  datasetCount,
+  onOpen
+}: {
+  appCount: number;
+  datasetCount: number;
+  onOpen?: (resourceType: ImpactResourceType, count: number) => void;
+}) => {
   const { t } = useSafeTranslation();
   return (
-    <HStack spacing={3} mt={1} fontSize="xs" color="myGray.600">
-      <Text>{t('config_model:replace_app_count', { count: appCount })}</Text>
-      <Text>{t('config_model:replace_dataset_count', { count: datasetCount })}</Text>
-    </HStack>
+    <Flex
+      columnGap={3}
+      rowGap={1}
+      wrap="wrap"
+      align="center"
+      mt={1}
+      fontSize="xs"
+      color="myGray.600"
+    >
+      {(
+        [
+          ['app', appCount],
+          ['dataset', datasetCount]
+        ] as const
+      ).map(([type, count]) => {
+        const label = t(impactCountText[type], { count });
+        return onOpen && count > 0 ? (
+          <Button
+            key={type}
+            variant="link"
+            color="primary.700"
+            fontSize="inherit"
+            fontWeight="inherit"
+            textDecoration="underline"
+            aria-haspopup="dialog"
+            onClick={() => onOpen(type, count)}
+          >
+            {label}
+          </Button>
+        ) : (
+          <Text key={type}>{label}</Text>
+        );
+      })}
+    </Flex>
+  );
+};
+
+const ModelImpactResourcesModal = ({
+  modelId,
+  resourceType,
+  count,
+  onClose
+}: ImpactResourceSelection & { onClose: () => void }) => {
+  const { t } = useSafeTranslation();
+  const { data, total, isEmpty, isInitialLoading, isLoadingMore, error, fetchData, ScrollData } =
+    useScrollPagination(getModelImpactResources, {
+      params: { modelId, resourceType },
+      showErrorToast: false
+    });
+  const title = t(impactCountText[resourceType], {
+    count: data.length > 0 || isEmpty ? total : count
+  });
+  return (
+    <ModelReferenceListModal
+      title={title}
+      resourceType={resourceType}
+      list={data}
+      isLoading={isInitialLoading}
+      isLoadingMore={isLoadingMore}
+      isEmpty={isEmpty}
+      ScrollData={ScrollData}
+      onRetry={error ? () => fetchData({ init: !data.length }) : undefined}
+      onClose={onClose}
+    />
   );
 };
 
@@ -899,8 +884,10 @@ const SourceModelSelector = ({
   const excludedSet = useMemo(() => new Set(excludeModelIds), [excludeModelIds]);
   const models = useMemo(
     () =>
-      sortModelSelectorModels(sources.models.filter((model) => !excludedSet.has(model.modelId))),
-    [excludedSet, sources.models]
+      sortModelSelectorModels(
+        sources.models.filter((model) => !excludedSet.has(model.modelId))
+      ).map((model) => ({ ...model, display: getReplacementSourceDisplay(model, t) })),
+    [excludedSet, sources.models, t]
   );
   const providerCache = useMemo(() => formatModelProviders(sources.providers), [sources.providers]);
   const providerIds = useMemo(
@@ -946,9 +933,13 @@ const SourceModelSelector = ({
                       fallbackSrc={HUGGING_FACE_ICON}
                       w="1.2rem"
                     />
-                    <MyTooltip label={model.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                      <Text isTruncated minW={0}>
-                        {model.name}
+                    <MyTooltip
+                      label={model.display.name}
+                      showOnlyWhenOverflow
+                      shouldWrapChildren={false}
+                    >
+                      <Text isTruncated minW={0} color={model.display.color}>
+                        {model.display.name}
                       </Text>
                     </MyTooltip>
                   </Flex>
@@ -982,9 +973,13 @@ const SourceModelSelector = ({
               fallbackSrc={HUGGING_FACE_ICON}
               w="1.2rem"
             />
-            <MyTooltip label={selectedModel.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-              <Text isTruncated minW={0}>
-                {selectedModel.name}
+            <MyTooltip
+              label={selectedModel.display.name}
+              showOnlyWhenOverflow
+              shouldWrapChildren={false}
+            >
+              <Text isTruncated minW={0} color={selectedModel.display.color}>
+                {selectedModel.display.name}
               </Text>
             </MyTooltip>
           </Flex>

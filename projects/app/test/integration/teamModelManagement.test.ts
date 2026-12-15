@@ -8,7 +8,12 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { publishSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { loadInstalledModels } from '@fastgpt/service/core/ai/model/catalog/service';
-import { countAIModelDocs, findAIModelDocs, findOneAIModelDoc } from '@test/utils/aiModelFixture';
+import {
+  countAIModelDocs,
+  findAIModelDocById,
+  findAIModelDocs,
+  findOneAIModelDoc
+} from '@test/utils/aiModelFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
@@ -267,7 +272,16 @@ describe('team model management integration: permission, member isolation and AI
         body: { modelIds: [created.data.modelId], channelType: 'team' }
       });
       expect(removed.code).toBe(200);
-      expect(await countAIModelDocs({ model: 'team-model-a' })).toBe(0);
+      expect(await findAIModelDocById(created.data.modelId)).toMatchObject({
+        model: 'team-model-a',
+        deleteTime: expect.any(Date)
+      });
+      const configAfterRemoval = await Call(modelConfigHandler, {
+        auth: installer,
+        query: { channelType: 'team' }
+      });
+      expect(configAfterRemoval.code).toBe(200);
+      expect(configAfterRemoval.data.models).toEqual([]);
     });
 
     it('rejects every management read and write for a member without the permission', async () => {
@@ -743,7 +757,7 @@ describe('team model management integration: permission, member isolation and AI
       expect(foreign.models).toEqual(['model-m']);
       // 渠道本身都还在，保留的模型仍然可用
       expect(bucketOf(group).map((item) => item.id)).toEqual([71, 72, 73]);
-      expect(await countAIModelDocs({ model: 'model-m' })).toBe(0);
+      expect(await countAIModelDocs({ model: 'model-m', deleteTime: null })).toBe(0);
       expect(await countAIModelDocs({ model: 'model-m2' })).toBe(1);
     });
 
@@ -769,7 +783,7 @@ describe('team model management integration: permission, member isolation and AI
       } finally {
         external.baseUrl = originalBase;
       }
-      expect(await countAIModelDocs({ model: 'model-m' })).toBe(0);
+      expect(await countAIModelDocs({ model: 'model-m', deleteTime: null })).toBe(0);
     });
   });
 });

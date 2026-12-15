@@ -29,7 +29,7 @@ import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/cod
 import { runWorkflowTest } from '@/pageComponents/app/detail/Workflow/runWorkflowTest';
 import {
   dedupeWorkflowIssueMessages,
-  serializeWorkflowAndCheckData
+  prepareWorkflowForRunOrPublish
 } from '@/web/core/workflow/editor/session/workflowPersistence';
 
 vi.mock('@/web/core/ai/model/modelData', () => ({ ensureModelCatalog: vi.fn() }));
@@ -84,6 +84,7 @@ const createGate = (runtime = createRuntime()) => ({
   pendingSaveRevisionRef: { current: undefined as number | undefined },
   toast: vi.fn(),
   focusIssueNode: vi.fn(),
+  onUnavailableModel: vi.fn(),
   t: ((key: string) => key) as TFunction,
   appId: 'app-id'
 });
@@ -95,7 +96,11 @@ const invalidAnswerReference = {
   inputKey: NodeInputKeyEnum.answerText
 } as const;
 
-describe('serializeWorkflowAndCheckData', () => {
+const serializeWorkflowAndCheckData = async (
+  args: Parameters<typeof prepareWorkflowForRunOrPublish>[0]
+) => (await prepareWorkflowForRunOrPublish(args))?.data;
+
+describe('prepareWorkflowForRunOrPublish', () => {
   beforeEach(() => {
     vi.mocked(ensureModelCatalog).mockResolvedValue(useUserModelStore.getState());
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
@@ -113,6 +118,41 @@ describe('serializeWorkflowAndCheckData', () => {
     );
     expect(gate.focusIssueNode).toHaveBeenCalledWith(undefined);
     expect(gate.toast).not.toHaveBeenCalled();
+  });
+
+  it('reports upcoming deprecation after checks pass and still blocks missing models', async () => {
+    const model = { modelId: 'retiring', type: ModelTypeEnum.tts, isUpcomingDeprecation: true };
+    const gate = createGate(
+      createRuntime({
+        getEnvironment: () => ({
+          models: [model],
+          sandbox: { configured: true, planSupported: true }
+        })
+      })
+    );
+    const runtime = gate.runtimeRef.current;
+    runtime.dispatch({
+      type: 'updateChatConfig',
+      chatConfig: { ttsConfig: { type: 'model', modelId: model.modelId } }
+    });
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({
+      references: [model],
+      defaultModelIds: {}
+    });
+
+    expect(runtime.getWorkflowIssues().chatConfigIssues).toEqual([
+      expect.objectContaining({ level: 'warning', code: 'model_upcoming_deprecation' })
+    ]);
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toMatchObject({
+      hasUpcomingModelDeprecation: true
+    });
+    expect(gate.toast).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
+
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toBeUndefined();
+    expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -391,6 +431,7 @@ describe('serializeWorkflowAndCheckData', () => {
     expect(gate.runtimeRef.current.getWorkflowIssues().issues).toEqual([]);
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
     expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
     expect(gate.pendingSaveRevisionRef.current).toBeUndefined();
   });
 
@@ -647,7 +688,11 @@ describe('serializeWorkflowAndCheckData', () => {
 
   it.each(['duplicate-input', 'duplicate-output'])('blocks core IO errors: %s', async (kind) => {
     const gate = createGate();
-    const input = gate.runtimeRef.current.getNode('answer')!.inputs[0];
+    const answer = gate.runtimeRef.current
+      .getWorkflowData()
+      .nodes.find(({ nodeId }) => nodeId === 'answer');
+    if (!answer) throw new Error('Expected the Answer node fixture');
+    const [input] = answer.inputs;
     gate.runtimeRef.current.dispatch({
       type: 'updateNode',
       nodeId: 'answer',
@@ -695,6 +740,7 @@ describe('serializeWorkflowAndCheckData', () => {
     expect(await serializeWorkflowAndCheckData({ ...gate, hideTip: true })).toBeUndefined();
     expect(gate.toast).not.toHaveBeenCalled();
     expect(gate.focusIssueNode).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
   });
 
   it.each(['edit', 'replace', 'dispose'])(

@@ -4,6 +4,7 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelDefaultIdsSchema, type ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import { modelIssueStatuses, teamModelImpactStatuses } from '@fastgpt/global/core/ai/model/issue';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
@@ -49,9 +50,38 @@ export type UpsertSystemDefaultModelIdsWriteInput = z.input<
   typeof UpsertSystemDefaultModelIdsWriteSchema
 >;
 
+const IssueScanRevisionSchema = z.number().int().positive();
+export const PendingModelIssueScanSchema = z.object({
+  revision: IssueScanRevisionSchema,
+  changes: z
+    .array(
+      z.object({
+        modelId: EntityIdStringSchema,
+        modelScope: z.union([z.literal('system'), z.literal('team')]),
+        revision: IssueScanRevisionSchema,
+        initialStatus: strictEnum(teamModelImpactStatuses, { reason: '投递前验证扫描起始状态' }),
+        nextStatus: strictEnum([...modelIssueStatuses, 'active'], { reason: '投递前验证扫描终态' })
+      })
+    )
+    .readonly()
+});
+export type PendingModelIssueScan = z.infer<typeof PendingModelIssueScanSchema>;
+
 export type AIModelCatalogRepository = {
   /** 在事务或独立写中原子递增目标作用域的目录修订号（不存在时自动初始化 `defaultModelIds: {}`）。 */
-  incrementRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<void>;
+  incrementRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<number>;
+
+  appendPendingIssueScan: (params: {
+    scope: AIModelCatalogScope;
+    batch: PendingModelIssueScan;
+    tx: DbSession;
+  }) => Promise<void>;
+  listPendingIssueScans: (scope: AIModelCatalogScope) => Promise<PendingModelIssueScan[]>;
+  acknowledgeIssueScans: (params: {
+    scope: AIModelCatalogScope;
+    revision: number;
+  }) => Promise<void>;
+  iterateScopesWithPendingIssueScans: () => AsyncIterable<AIModelCatalogScope>;
 
   /** 从主节点线性化读取权威修订号（记录不存在或历史缺省时返回 `0`）。 */
   readRevision: (params: { scope: AIModelCatalogScope; tx?: DbSession }) => Promise<number>;

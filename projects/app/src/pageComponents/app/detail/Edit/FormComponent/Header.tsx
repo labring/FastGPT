@@ -20,7 +20,7 @@ import { useRouter } from 'next/router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { publishStatusStyle } from '../../constants';
-import { AppContext, TabEnum } from '../../context';
+import { AppContext, TabEnum, usePublishedVersionToast } from '../../context';
 import PublishHistories from '../../PublishHistoriesSlider';
 import RouteTab from '../../RouteTab';
 import SaveButton from '../../Workflow/components/SaveButton';
@@ -49,6 +49,7 @@ const Header = ({
   form2AppWorkflowFn: AppForm2WorkflowFnType;
   form2WorkflowFn: Form2WorkflowFnType;
 }) => {
+  usePublishedVersionToast();
   const { t } = useTranslation();
   const { isPc } = useSystem();
   const { toast } = useToast();
@@ -237,8 +238,8 @@ const Header = ({
               isLoading={loading}
               isDisabled={isShowHistories}
               onClickSave={onClickSave}
-              checkData={async () => {
-                const error = await checkAppFormBeforePublish({
+              checkPublish={async () => {
+                const result = await checkAppFormBeforePublish({
                   appId,
                   appForm,
                   form2WorkflowFn,
@@ -247,15 +248,15 @@ const Header = ({
                   t
                 });
 
-                if (error) {
+                if ('error' in result) {
                   toast({
-                    title: error,
+                    title: result.error,
                     status: 'warning'
                   });
-                  return false;
+                  return;
                 }
 
-                return true;
+                return result;
               }}
             />
           </Flex>

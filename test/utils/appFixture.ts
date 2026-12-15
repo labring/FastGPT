@@ -1,3 +1,4 @@
+import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
@@ -26,6 +27,7 @@ export type AppRawDocInput = {
   scheduledTriggerConfig?: Record<string, unknown>;
   scheduledTriggerNextTime?: Date;
   publishedVersionId?: Types.ObjectId | string | null;
+  modelIssues?: AppModelIssue[];
   inheritPermission?: boolean;
   favourite?: boolean;
   quick?: boolean;
@@ -58,6 +60,7 @@ export type AppRawStoredDoc = {
   scheduledTriggerConfig?: Record<string, unknown>;
   scheduledTriggerNextTime?: Date;
   publishedVersionId?: Types.ObjectId | string | null;
+  modelIssues?: AppModelIssue[];
   inheritPermission?: boolean;
   favourite?: boolean;
   quick?: boolean;
@@ -208,6 +211,9 @@ const toStoredRawDoc = (doc: AppRawDocInput): AppRawStoredDoc => {
   }
   if ('publishedVersionId' in doc && doc.publishedVersionId !== undefined) {
     stored.publishedVersionId = normalizeOptionalEntityIdField(doc.publishedVersionId);
+  }
+  if (doc.modelIssues !== undefined) {
+    stored.modelIssues = doc.modelIssues;
   }
   if (doc.inheritPermission !== undefined) {
     stored.inheritPermission = doc.inheritPermission;

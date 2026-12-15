@@ -7,7 +7,6 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
@@ -22,6 +21,7 @@ import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/e
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -83,11 +83,7 @@ it('reports pending QA without precreating index rows or writing a legacy QA tas
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', async () => {
-  if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-  await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  vi.mocked(bullMQ.getQueue).mockRestore();
-  vi.mocked(bullMQ.getWorker).mockRestore();
+  const redis = await openTrainingQueue(redisUrl);
   const generating = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   generateQa.mockImplementationOnce(async () => {
@@ -150,18 +146,14 @@ it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', 
     expect(await countLegacyDatasetTrainingDocs({ collectionId: scope.collectionId })).toBe(0);
   } finally {
     release.resolve();
-    await closeRedisRuntime();
+    await redis.close();
   }
 });
 
 it.skipIf(!redisUrl)(
   'processes only the requested QA retry while the document is indexing',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
-    if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
     const embeddingStarted = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const readQa = vi.spyOn(datasetQaTrainingService, 'list');
@@ -248,7 +240,7 @@ it.skipIf(!redisUrl)(
     } finally {
       release.resolve();
       readQa.mockRestore();
-      await closeRedisRuntime();
+      await redis.close();
     }
   },
   15_000

@@ -1,6 +1,6 @@
 import React, {
   type Dispatch,
-  type ReactNode,
+  type PropsWithChildren,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -10,7 +10,7 @@ import React, {
   useState
 } from 'react';
 import { useMemoizedFn } from 'ahooks';
-import { createContext } from 'use-context-selector';
+import { createContext, useContextSelector } from 'use-context-selector';
 import { defaultApp } from '@/web/core/app/constants';
 import { delAppById, getAppDetailById, putAppById } from '@/web/core/app/api';
 import { useRouter } from 'next/router';
@@ -28,6 +28,7 @@ import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge'
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
 import { ToastHandledError } from '@fastgpt/global/common/error/utils';
@@ -47,6 +48,7 @@ type AppContextType = {
   currentTab: TabEnum;
   route2Tab: (currentTab: TabEnum) => void;
   appDetail: AppDetailType;
+  openPublishedVersion: boolean;
   setAppDetail: Dispatch<SetStateAction<AppDetailType>>;
   loadingApp: boolean;
   updateAppDetail: (data: UpdateAppBodyType) => Promise<void>;
@@ -99,6 +101,7 @@ export const AppContext = createContext<AppContextType>({
     throw new Error('Function not implemented.');
   },
   appDetail: defaultApp,
+  openPublishedVersion: false,
   loadingApp: false,
   updateAppDetail: function (_data: UpdateAppBodyType): Promise<void> {
     throw new Error('Function not implemented.');
@@ -124,7 +127,25 @@ export const AppContext = createContext<AppContextType>({
   }
 });
 
-const AppContextProvider = ({ children }: { children: ReactNode }) => {
+/** 编辑器挂载后再提示，避免首屏加载时提示提前消失。 */
+export const usePublishedVersionToast = () => {
+  const { toast } = useToast();
+  const shouldNotify = useContextSelector(
+    AppContext,
+    (value) => value.openPublishedVersion && value.appDetail.permission.hasWritePer
+  );
+  const notified = useRef(false);
+  useEffect(() => {
+    if (!shouldNotify || notified.current) return;
+    notified.current = true;
+    toast({ status: 'success', title: i18nT('app:switched_to_published_version') });
+  }, [shouldNotify, toast]);
+};
+
+const AppContextProvider = ({
+  children,
+  openPublishedVersion = false
+}: PropsWithChildren<{ openPublishedVersion?: boolean }>) => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const router = useRouter();
@@ -175,19 +196,27 @@ const AppContextProvider = ({ children }: { children: ReactNode }) => {
   const { loading: loadingApp, runAsync: reloadApp } = useRequest(
     () => {
       if (appId) {
-        return getAppDetailById(appId);
+        return getAppDetailById(appId, openPublishedVersion ? 'published' : undefined);
       }
       return Promise.resolve(defaultApp);
     },
     {
       manual: false,
-      refreshDeps: [appId],
+      refreshDeps: [appId, openPublishedVersion],
       errorToast: t('common:core.app.error.Get app failed'),
       onError(_err: any) {
         router.replace('/dashboard/agent');
       },
       onSuccess(res) {
         setAppDetail(res);
+        const { version, ...query } = router.query;
+        if (openPublishedVersion && version === 'published' && query.appId === res._id) {
+          void router.replace(
+            { pathname: router.pathname, query, hash: window.location.hash },
+            undefined,
+            { shallow: true, scroll: false }
+          );
+        }
       }
     }
   );
@@ -281,7 +310,9 @@ const AppContextProvider = ({ children }: { children: ReactNode }) => {
   const onSaveApp = useCallback(
     (data: PostPublishAppProps, request?: WorkflowSaveRequest) => {
       const scope = saveScopeRef.current;
+      // 发布版另开编辑会话，后台保存不能覆盖原工作副本。
       if (
+        (openPublishedVersion && isBackgroundSave(data)) ||
         scope.appId !== appId ||
         appDetail._id !== appId ||
         !appDetail.permission.hasWritePer ||
@@ -327,7 +358,14 @@ const AppContextProvider = ({ children }: { children: ReactNode }) => {
         })();
       });
     },
-    [appDetail._id, appDetail.chatConfig, appDetail.permission.hasWritePer, appId, saveApp]
+    [
+      appDetail._id,
+      appDetail.chatConfig,
+      appDetail.permission.hasWritePer,
+      appId,
+      openPublishedVersion,
+      saveApp
+    ]
   );
 
   const isAgent = AppTypeList.includes(appDetail.type);
@@ -365,6 +403,7 @@ const AppContextProvider = ({ children }: { children: ReactNode }) => {
       currentTab,
       route2Tab,
       appDetail,
+      openPublishedVersion,
       setAppDetail,
       loadingApp,
       updateAppDetail,
@@ -384,6 +423,7 @@ const AppContextProvider = ({ children }: { children: ReactNode }) => {
       onDelApp,
       onOpenInfoEdit,
       onSaveApp,
+      openPublishedVersion,
       reloadApp,
       reloadAppLatestVersion,
       route2Tab,

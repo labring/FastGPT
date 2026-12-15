@@ -1,4 +1,5 @@
 import { EmbeddingModelDataSchema, LLMModelDataSchema } from '../ai/model/schema';
+import type { DatasetModelIssue } from '../ai/model/issue';
 import {
   DataChunkSplitModeEnum,
   DatasetCollectionDataProcessModeEnum,
@@ -218,6 +219,7 @@ export const DatasetSchema = z
   })
   .meta({ description: '知识库' });
 export type DatasetSchemaType = z.infer<typeof DatasetSchema>;
+export type DatasetMongoSchemaType = DatasetSchemaType & { modelIssues?: DatasetModelIssue[] };
 
 /**
  * 知识库持久化实体视图（供后端服务与仓储共享）：

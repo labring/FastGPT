@@ -6,8 +6,8 @@ import { NEW_MODEL_SORT_ORDER } from '@fastgpt/global/core/ai/model/order';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { type ParsedSystemModelsWithJsonBody } from '@fastgpt/global/openapi/core/ai/model/api';
-import { runModelTransaction } from './catalog/transaction';
 import { deleteModelRecords } from './cleanup';
+import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { updatedReloadSystemModel } from './catalog/service';
 import { getModelConfigUpdate } from './utils';
 
@@ -27,21 +27,13 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
   };
   assertNoDuplicateIds(latestRecords);
 
-  const changes = await runModelTransaction({ scope: ModelScopeEnum.system }, async (tx) => {
+  const context = { scope: ModelScopeEnum.system } as const;
+  const changes = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
     const aiModelRepo = injectRepo(AIModelRepoToken);
     const existingModels = await aiModelRepo.listSystemModelIdentities({ tx });
-    const existingModelMap = new Map(
-      existingModels.map((model) => [
-        model._id,
-        { modelId: model._id, model: model.model, type: model.type }
-      ])
-    );
-    const existingModelNameMap = new Map(
-      existingModels.map((model) => [
-        model.model,
-        { modelId: model._id, model: model.model, type: model.type }
-      ])
-    );
+    const existing = existingModels.map((model) => ({ ...model, modelId: model._id }));
+    const existingModelMap = new Map(existing.map((model) => [model.modelId, model]));
+    const existingModelNameMap = new Map(existing.map((model) => [model.model, model]));
     const resolvedLocalModelIds = new Set<string>();
 
     const importedModels = latestRecords.map(({ record, modelId }) => {
@@ -103,10 +95,11 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
     const retainedModelIds = new Set(
       resolvedModels.filter((model) => model.isExistingModel).map((model) => model.modelId)
     );
-    const removedModelIds = existingModels
-      .filter(({ _id }) => !retainedModelIds.has(_id))
-      .map(({ _id }) => _id);
-    await deleteModelRecords(removedModelIds, tx);
+    const removedModels = existingModels.filter(({ _id }) => !retainedModelIds.has(_id));
+    await deleteModelRecords(
+      removedModels.map(({ _id }) => _id),
+      tx
+    );
 
     if (resolvedModels.length > 0) {
       await aiModelRepo.bulkSyncSystemModels({
@@ -140,9 +133,34 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
           ? [{ modelId: model.modelId, oldModel, newModel: model.model }]
           : [];
       }),
-      removedModels: existingModels
-        .filter(({ _id }) => !retainedModelIds.has(_id))
-        .map(({ model }) => model)
+      removedModels: removedModels.map(({ model }) => model),
+      issueChanges: [
+        ...removedModels.flatMap((model) =>
+          collectModelStatusChange({
+            modelId: model._id,
+            modelScope: context.scope,
+            revision,
+            before: model,
+            after: null
+          })
+        ),
+        ...resolvedModels.flatMap(({ modelId, modelData, isExistingModel }) => {
+          const previous = isExistingModel ? existingModelMap.get(modelId) : undefined;
+          if (!previous) return [];
+          return collectModelStatusChange({
+            modelId,
+            modelScope: context.scope,
+            revision,
+            before: previous,
+            // 导入未提供的状态字段保留原值，与配置写入保持一致。
+            after: {
+              isActive: modelData.isActive ?? previous.isActive,
+              isUpcomingDeprecation:
+                modelData.isUpcomingDeprecation ?? previous.isUpcomingDeprecation
+            }
+          });
+        })
+      ]
     };
   });
 

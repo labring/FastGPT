@@ -1,7 +1,6 @@
 import exists from '@/pages/api/core/ai/model/references/impact/exists';
-import invalidExists from '@/pages/api/core/ai/model/references/impact/exists/invalid';
+import resources from '@/pages/api/core/ai/model/references/impact/resources';
 import summary from '@/pages/api/core/ai/model/references/impact/summary';
-import invalidSummary from '@/pages/api/core/ai/model/references/impact/summary/invalid';
 import replace from '@/pages/api/core/ai/model/references/replace';
 import sources from '@/pages/api/core/ai/model/references/sources';
 import catalog from '@/pages/api/core/ai/model/catalog';
@@ -11,10 +10,12 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { STTModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AIModelPath } from '@fastgpt/global/openapi/core/ai/model';
+import { ReplacePersonalModelReferencesBodySchema } from '@fastgpt/global/openapi/core/ai/model/references';
 import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { insertAIModelRawDoc } from '@test/utils/aiModelFixture';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -22,6 +23,7 @@ import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/service/core/ai/model/references/impact', () => ({
+  getTeamModelImpactResources: vi.fn(),
   getTeamModelImpactSummary: vi.fn(),
   hasTeamModelImpact: vi.fn()
 }));
@@ -30,53 +32,107 @@ vi.mock('@/service/core/ai/model/references/replace', () => ({
 }));
 
 const replaceBody = {
-  mode: 'invalid',
-  replacements: {
-    llmModelId: 'new-llm',
-    embeddingModelId: 'new-embedding',
-    ttsModelId: 'new-tts',
-    rerankModelId: 'new-rerank'
-  }
+  mode: 'disabled',
+  replacements: [{ sourceModelId: 'old-llm', targetModelId: 'new-llm' }]
 };
 const getRequest = { method: 'GET', query: { modelIds: 'model-a' } };
+const resourcesRequest = { method: 'GET', query: { modelId: 'model-a', resourceType: 'app' } };
 const emptySummary = { items: [], appCount: 0, datasetCount: 0, embeddingDatasetCount: 0 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   global.ModelProviderRawCache = [];
   vi.mocked(impactService.getTeamModelImpactSummary).mockResolvedValue(emptySummary);
+  vi.mocked(impactService.getTeamModelImpactResources).mockResolvedValue({ total: 0, list: [] });
   vi.mocked(impactService.hasTeamModelImpact).mockResolvedValue({ exists: false });
   vi.mocked(replaceTeamModelReferences).mockResolvedValue({ completed: true });
 });
 
 describe('team model reference routes', () => {
-  it('registers exactly six reference operations under the developer model tag', () => {
+  it('registers seven reference operations and removes the invalid impact routes', () => {
     const paths = Object.keys(AIModelPath).filter((path) =>
       path.startsWith('/core/ai/model/references/')
     );
-    expect(paths).toHaveLength(6);
+    expect(paths).toHaveLength(7);
     for (const path of paths) {
-      const operation = path.endsWith('/replace') ? AIModelPath[path].post : AIModelPath[path].get;
+      const operation = path.includes('/replace') ? AIModelPath[path].post : AIModelPath[path].get;
       expect(operation?.tags).toEqual([DevApiTagsMap.model]);
       expect(operation).not.toHaveProperty('x-fastgpt-sdk');
     }
-    expect(AIModelPath['/core/ai/model/references/impact/summary/invalid'].get).not.toHaveProperty(
-      'requestParams'
-    );
-    expect(AIModelPath['/core/ai/model/references/impact/exists/invalid'].get).not.toHaveProperty(
-      'requestParams'
-    );
+    expect(paths).not.toContain('/core/ai/model/references/impact/summary/invalid');
+    expect(paths).not.toContain('/core/ai/model/references/impact/exists/invalid');
     expect(AIModelPath['/core/ai/model/references/sources'].get).not.toHaveProperty(
       'requestParams'
     );
     expect(AIModelPath['/core/ai/model/invalidReferences/replace']).toBeUndefined();
   });
 
+  it('validates precise resource mappings after normalizing stable IDs', () => {
+    const id = '68ee0bd23d17260b7829b137';
+    const from = 'abcdef0123456789abcdef01';
+    const replacements = [{ from, to: 'target-llm' }];
+    const parse = ReplacePersonalModelReferencesBodySchema.safeParse;
+    expect(parse({ resourceType: 'app', items: [{ appId: id, replacements }] }).success).toBe(true);
+    expect(
+      parse({
+        resourceType: 'app',
+        items: [
+          { appId: id, replacements },
+          { appId: id.toUpperCase(), replacements }
+        ]
+      }).error?.issues[0].message
+    ).toBe('App IDs must be unique');
+    expect(
+      parse({
+        resourceType: 'app',
+        items: [
+          {
+            appId: id,
+            replacements: [...replacements, { from: 'another-llm', to: from.toUpperCase() }]
+          }
+        ]
+      }).error?.issues[0].message
+    ).toBe('A model cannot be both a source and a target in the same resource');
+    expect(
+      parse({
+        resourceType: 'dataset',
+        items: [
+          {
+            datasetId: id,
+            replacements: [
+              { ...replacements[0], slot: 'agent' },
+              { ...replacements[0], slot: 'vlm' }
+            ]
+          }
+        ]
+      }).success
+    ).toBe(true);
+    expect(
+      parse({
+        resourceType: 'dataset',
+        items: [{ datasetId: id, replacements: [{ ...replacements[0], slot: 'future-slot' }] }]
+      }).error?.issues[0].path
+    ).toEqual(['items', 0, 'replacements', 0, 'slot']);
+    expect(
+      parse({
+        resourceType: 'dataset',
+        items: [
+          {
+            datasetId: id,
+            replacements: [
+              { ...replacements[0], slot: 'agent' },
+              { ...replacements[0], slot: 'agent' }
+            ]
+          }
+        ]
+      }).error?.issues[0].message
+    ).toBe('Source model IDs must be unique within each slot');
+  });
+
   it.each([
     { route: 'sources', handler: sources, request: { method: 'GET' } },
-    { route: 'invalid summary', handler: invalidSummary, request: { method: 'GET' } },
     { route: 'specific summary', handler: summary, request: getRequest },
-    { route: 'invalid exists', handler: invalidExists, request: { method: 'GET' } },
+    { route: 'affected resources', handler: resources, request: resourcesRequest },
     { route: 'specific exists', handler: exists, request: getRequest },
     { route: 'replace', handler: replace, request: { method: 'POST', body: replaceBody } }
   ])('limits $route to active owners and root', async ({ handler, request }) => {
@@ -84,9 +140,11 @@ describe('team model reference routes', () => {
     const member = await getUser('reference-member', owner.teamId);
     const root = await getRootUser();
 
-    expect((await Call(handler, { ...request, auth: member })).error).toBe(TeamErrEnum.unAuthTeam);
-    expect((await Call(handler, { ...request, auth: owner })).code).toBe(200);
-    expect((await Call(handler, { ...request, auth: root })).code).toBe(200);
+    const call = (auth: typeof owner) =>
+      Call<unknown, Record<string, unknown>>(handler, { ...request, auth });
+    expect((await call(member)).error).toBe(TeamErrEnum.unAuthTeam);
+    expect((await call(owner)).code).toBe(200);
+    expect((await call(root)).code).toBe(200);
 
     for (const status of [TeamMemberStatusEnum.forbidden, TeamMemberStatusEnum.leave]) {
       await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
@@ -95,7 +153,7 @@ describe('team model reference routes', () => {
         status,
         updateTime: new Date()
       });
-      expect((await Call(handler, { ...request, auth: root })).error).toBe(TeamErrEnum.unAuthTeam);
+      expect((await call(root)).error).toBe(TeamErrEnum.unAuthTeam);
     }
   });
 
@@ -124,27 +182,51 @@ describe('team model reference routes', () => {
     }
   );
 
-  it('returns summary items with deduplicated totals and uses the session team', async () => {
+  it('scopes the impact summary to the session team', async () => {
     const auth = await getRootUser();
-    const invalid = await Call(invalidSummary, { auth, method: 'GET', query: { teamId: 'other' } });
-    const specific = await Call(summary, { ...getRequest, auth });
-    expect(invalid.data).toEqual(emptySummary);
+    const specific = await Call(summary, {
+      ...getRequest,
+      auth,
+      query: { ...getRequest.query, teamId: 'other' }
+    });
     expect(specific.data).toEqual(emptySummary);
     expect(impactService.getTeamModelImpactSummary).toHaveBeenNthCalledWith(1, {
-      teamId: auth.teamId
+      teamId: auth.teamId,
+      modelIds: ['model-a']
     });
   });
 
+  it('returns affected app versions for the session team and validates the resource filter', async () => {
+    const auth = await getRootUser();
+    const page = {
+      total: 11,
+      list: [{ id: '68ad85a7463006c963799a05', name: 'Assistant', publishedVersionName: 'v3' }]
+    };
+    vi.mocked(impactService.getTeamModelImpactResources).mockResolvedValue(page);
+    const response = await Call(resources, {
+      auth,
+      ...resourcesRequest,
+      query: { ...resourcesRequest.query, pageNum: '2', pageSize: '10', teamId: 'other' }
+    });
+    expect(response.data).toEqual(page);
+    expect(impactService.getTeamModelImpactResources).toHaveBeenCalledWith({
+      teamId: auth.teamId,
+      modelId: 'model-a',
+      resourceType: 'app',
+      offset: 10,
+      pageSize: 10
+    });
+    const invalid = await Call(resources, {
+      auth,
+      ...resourcesRequest,
+      query: { ...resourcesRequest.query, resourceType: 'tool' }
+    });
+    expect(getZodParseErrorInputSource(invalid.error)).toEqual({ inputSource: 'query' });
+  });
+
   it.each([
-    { mode: 'invalid', replacements: {} },
-    {
-      mode: 'invalid',
-      replacements: { llmModelId: 'new-llm', rerankModelId: 'new-rerank' }
-    },
-    {
-      mode: 'invalid',
-      replacements: { ...replaceBody.replacements, llmModelId: ' ' }
-    },
+    { ...replaceBody, mode: 'invalid' },
+    { ...replaceBody, mode: 'future-mode' },
     { mode: 'specific', replacements: [] },
     { mode: 'specific', replacements: [{ sourceModelId: 'model-a', targetModelId: ' model-a ' }] },
     {
@@ -197,19 +279,7 @@ describe('team model reference routes', () => {
     }
   );
 
-  it('accepts the three fixed targets without an embedding target for invalid references', async () => {
-    const auth = await getRootUser();
-    const { embeddingModelId: _embeddingModelId, ...replacements } = replaceBody.replacements;
-    const body = { mode: 'invalid', replacements };
-    const result = await Call(replace, { auth, method: 'POST', body });
-    expect(result.data).toEqual({ completed: true });
-    expect(replaceTeamModelReferences).toHaveBeenCalledWith(
-      { teamId: auth.teamId, tmbId: auth.tmbId, isRoot: true },
-      body
-    );
-  });
-
-  it('returns inactive model choices only from the dedicated owner sources endpoint', async () => {
+  it('exposes disabled and scoped soft-deleted models only in the owner replacement sources', async () => {
     const owner = await getUser('reference-catalog-owner');
     const member = await getUser('reference-catalog-member', owner.teamId);
     const { llm } = getModelTestDefaults();
@@ -232,10 +302,33 @@ describe('team model reference routes', () => {
     });
     addModelTestModel(disabled);
     addModelTestModel(stt);
+    const other = await getUser('other-team-owner');
+    const [deleted, external] = await Promise.all([
+      insertAIModelRawDoc({
+        ...llm,
+        scope: ModelScopeEnum.system,
+        model: 'deleted-system',
+        deleteTime: new Date()
+      }),
+      insertAIModelRawDoc({
+        ...llm,
+        scope: ModelScopeEnum.team,
+        teamId: other.teamId,
+        tmbId: other.tmbId,
+        model: 'deleted-other-team',
+        deleteTime: new Date()
+      })
+    ]);
     const allowed = await Call(sources, { method: 'GET', auth: owner });
     expect(allowed.code, JSON.stringify(allowed)).toBe(200);
     expect(allowed.data?.models).toContainEqual(
       expect.objectContaining({ modelId: disabled.modelId, isActive: false })
+    );
+    expect(allowed.data?.models).toContainEqual(
+      expect.objectContaining({ modelId: String(deleted._id), isActive: false })
+    );
+    expect(allowed.data?.models).not.toContainEqual(
+      expect.objectContaining({ modelId: String(external._id) })
     );
     expect(allowed.data?.models).not.toContainEqual(
       expect.objectContaining({ modelId: stt.modelId })
@@ -246,6 +339,9 @@ describe('team model reference routes', () => {
     const normal = await Call(catalog, { method: 'GET', auth: owner });
     expect(normal.data?.data?.models).not.toContainEqual(
       expect.objectContaining({ modelId: disabled.modelId })
+    );
+    expect(normal.data?.data?.models).not.toContainEqual(
+      expect.objectContaining({ modelId: String(deleted._id) })
     );
   });
 });

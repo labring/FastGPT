@@ -478,9 +478,18 @@ describe('frontend HTTP read boundary enum normalization', () => {
       hiddenApps: [{ sourceMember: { name: 'Legacy', status: 'waiting' } }],
       hiddenCount: 1
     });
-    const referencedApps = await getReferencedApps({
+    const cancelToken = new AbortController();
+    const params = {
       resourceType: 'dataset',
-      resourceId: '68ad85a7463006c963799a05'
+      resourceId: '68ad85a7463006c963799a05',
+      offset: 0,
+      pageSize: 20
+    } as const;
+    const referencedApps = await getReferencedApps(params, cancelToken);
+    expect(mocks.get).toHaveBeenLastCalledWith({
+      url: '/core/app/referencedApps',
+      params,
+      config: { cancelToken }
     });
     expect(referencedApps.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
     expect(referencedApps.hiddenApps[0]?.sourceMember?.status).toBe('waiting');

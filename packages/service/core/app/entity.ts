@@ -2,11 +2,17 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { CreateDerivedPublishedAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AppEntityType, AppResourcesType } from '@fastgpt/global/core/app/type';
 
 export class PublishedAppVersionConflictError extends Error {}
+
+type ComputeModelIssues = (
+  resources: AppResourcesType,
+  tx: DbSession
+) => Promise<AppModelIssue[]>;
 
 /** 在调用方事务内追加正式版本并切换发布指针，指针冲突时回滚新版本；资源快照按事务内最新基线计算。 */
 export const createPublishedAppVersionIfCurrent = async ({
@@ -15,6 +21,7 @@ export const createPublishedAppVersionIfCurrent = async ({
   expectedVersionId,
   version,
   updateResources,
+  computeModelIssues,
   tx
 }: {
   teamId: string;
@@ -25,6 +32,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     'tmbId' | 'nodes' | 'chatConfig' | 'versionName'
   >;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
+  computeModelIssues: ComputeModelIssues;
   tx: DbSession;
 }): Promise<Pick<AppEntityType, '_id' | 'name' | 'avatar' | 'type'>> => {
   if (!tx) throw new Error('Publishing an app version requires a MongoDB transaction');
@@ -53,6 +61,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
+  const modelIssues = await computeModelIssues(resources, tx);
 
   const time = new Date();
   const createdVersionId = await appVersionRepo.createDerivedPublishedVersion({
@@ -74,6 +83,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     expectedVersionId: normalizedExpectedVersionId,
     newVersionId: createdVersionId,
     updateTime: time,
+    modelIssues,
     tx
   });
   if (!pointerUpdated) throw new PublishedAppVersionConflictError('Published version changed');
@@ -92,12 +102,14 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   appId,
   expectedVersionId,
   updateResources,
+  computeModelIssues,
   tx
 }: {
   teamId: string;
   appId: string;
   expectedVersionId: string;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
+  computeModelIssues: ComputeModelIssues;
   tx: DbSession;
 }): Promise<void> => {
   if (!tx) {
@@ -117,18 +129,6 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
     throw new PublishedAppVersionConflictError('Published version changed');
   }
 
-  // 与并发发布及并发原地清理竞争同一 App 文档写锁，避免快照隔离下覆盖已提交的清理结果或误改归档版本。
-  const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
-  const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
-  const touched = await appRepo.casTouchUpdateTimeForPublishedVersion({
-    teamId,
-    appId,
-    expectedVersionId: normalizedExpectedVersionId,
-    nextUpdateTime,
-    tx
-  });
-  if (!touched) throw new PublishedAppVersionConflictError('Published version changed');
-
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
     id: normalizedExpectedVersionId,
@@ -139,6 +139,20 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
     throw new PublishedAppVersionConflictError('Published version was removed');
   }
   const resources = updateResources(currentVersion.resources);
+  const modelIssues = await computeModelIssues(resources, tx);
+
+  // 与并发发布及并发原地清理竞争同一 App 文档写锁，避免快照隔离下覆盖已提交的清理结果或误改归档版本。
+  const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
+  const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
+  const touched = await appRepo.casTouchUpdateTimeForPublishedVersion({
+    teamId,
+    appId,
+    expectedVersionId: normalizedExpectedVersionId,
+    nextUpdateTime,
+    modelIssues,
+    tx
+  });
+  if (!touched) throw new PublishedAppVersionConflictError('Published version changed');
 
   const updated = await appVersionRepo.updateResourcesByIdAndAppId({
     id: normalizedExpectedVersionId,

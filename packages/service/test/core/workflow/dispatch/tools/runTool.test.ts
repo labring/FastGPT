@@ -328,42 +328,43 @@ describe('dispatchRunTool runtime toolset auth', () => {
   ])(
     'charges call cost and key-dependent cost for $title',
     async ({ systemInputConfig, expectedPoints }) => {
-    getSystemToolRuntimeMock.mockResolvedValueOnce({
-      id: 'search',
-      version: '1.0.0',
-      currentCost: 2,
-      systemKeyCost: 3,
-      secretsVal: {}
-    });
-    const props = createRunToolProps(
-      {
-        systemTool: {
-          toolId: 'systemTool-search'
+      getSystemToolRuntimeMock.mockResolvedValueOnce({
+        id: 'search',
+        version: '1.0.0',
+        currentCost: 2,
+        systemKeyCost: 3,
+        secretsVal: {}
+      });
+      const props = createRunToolProps(
+        {
+          systemTool: {
+            toolId: 'systemTool-search'
+          }
+        },
+        {
+          keyword: 'fastgpt',
+          system_input_config: systemInputConfig
         }
-      },
-      {
-        keyword: 'fastgpt',
-        system_input_config: systemInputConfig
-      }
-    );
+      );
 
-    await dispatchRunTool(props);
+      await dispatchRunTool(props);
 
-    expect(props.usagePush).toHaveBeenCalledWith([
-      {
-        moduleName: 'Tool node',
-        totalPoints: expectedPoints
-      }
-    ]);
-    expect(pushTrack.runSystemTool).toHaveBeenCalledWith({
-      teamId: props.runningUserInfo.teamId,
-      tmbId: props.runningUserInfo.tmbId,
-      toolId: 'search',
-      result: 1,
-      usagePoint: expectedPoints,
-      msg: ''
-    });
-  });
+      expect(props.usagePush).toHaveBeenCalledWith([
+        {
+          moduleName: 'Tool node',
+          totalPoints: expectedPoints
+        }
+      ]);
+      expect(pushTrack.runSystemTool).toHaveBeenCalledWith({
+        teamId: props.runningUserInfo.teamId,
+        tmbId: props.runningUserInfo.tmbId,
+        toolId: 'search',
+        result: 1,
+        usagePoint: expectedPoints,
+        msg: ''
+      });
+    }
+  );
 
   it('returns value to workflow and ordered content to the agent', async () => {
     getSystemToolDetailMock.mockResolvedValueOnce({

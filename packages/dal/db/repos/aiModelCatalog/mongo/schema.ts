@@ -2,6 +2,7 @@ import { Schema, type Types } from 'mongoose';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
 import { defineMongoCollection } from '../../../mongo/collection';
+import type { PendingModelIssueScan } from '../repo.type';
 
 /** 历史集合名保持不变，目录状态包含修订号与系统默认槽位。 */
 export const AI_MODEL_CATALOG_COLLECTION_NAME = 'ai_default_models' as const;
@@ -13,6 +14,7 @@ export type AIModelCatalogMongoDoc = {
   defaultModelIds: ModelDefaultIds;
   /** 与模型写入事务共同提交的目录修订号；历史数据按 0 处理。 */
   catalogRevision?: number;
+  pendingIssueScans?: PendingModelIssueScan[];
 };
 
 const defaultModelIdsSchema = new Schema(
@@ -31,6 +33,32 @@ const defaultModelIdsSchema = new Schema(
 
 const aiModelCatalogSchema = new Schema<AIModelCatalogMongoDoc>({
   catalogRevision: { type: Number, default: 0 },
+  pendingIssueScans: {
+    type: [
+      new Schema(
+        {
+          revision: { type: Number, required: true },
+          changes: {
+            type: [
+              new Schema(
+                {
+                  modelId: { type: String, required: true },
+                  modelScope: { type: String, required: true },
+                  revision: { type: Number, required: true },
+                  initialStatus: { type: String, required: true },
+                  nextStatus: { type: String, required: true }
+                },
+                { _id: false }
+              )
+            ],
+            required: true
+          }
+        },
+        { _id: false }
+      )
+    ],
+    default: undefined
+  },
   scope: {
     type: String,
     enum: Object.values(ModelScopeEnum),
@@ -71,6 +99,13 @@ export const aiModelCatalogMongoCollection = defineMongoCollection<AIModelCatalo
           scope: ModelScopeEnum.team,
           teamId: { $exists: true }
         }
+      }
+    },
+    {
+      key: { scope: 1, teamId: 1, _id: 1 },
+      options: {
+        name: 'fg_ai_model_catalog_pending_scan',
+        partialFilterExpression: { pendingIssueScans: { $exists: true } }
       }
     }
   ]

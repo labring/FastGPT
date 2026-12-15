@@ -20,6 +20,7 @@ const expectedPaths = {
   '/core/ai/model/catalog': 'get',
   '/core/ai/model/config': 'get',
   '/core/ai/model/list': 'get',
+  '/core/ai/model/references/impact/resources': 'get',
   '/core/ai/model/summary': 'post',
   '/proApi/system/model/collaborator/list': 'get',
   '/proApi/system/model/collaborator/update': 'post',

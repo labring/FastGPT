@@ -495,7 +495,7 @@ const List = () => {
         {isInitialLoading ? (
           <Grid
             ref={gridRef}
-            py={4}
+            pb={4}
             gridTemplateColumns={
               parentId
                 ? ['1fr', 'repeat(2,1fr)', 'repeat(2,1fr)', 'repeat(3,1fr)']
@@ -511,7 +511,7 @@ const List = () => {
         ) : (
           <Grid
             ref={gridRef}
-            py={4}
+            pb={4}
             gridTemplateColumns={
               parentId
                 ? ['1fr', 'repeat(2,1fr)', 'repeat(2,1fr)', 'repeat(3,1fr)']

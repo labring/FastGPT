@@ -6,9 +6,7 @@ import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrain
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import modelErrs, { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import {
   CollectionTrainingStatusEnum,
@@ -81,11 +79,7 @@ it.skipIf(!redisUrl).each([
     expectedModes: ['image', 'image', 'image', 'auto']
   }
 ])('$scenario', async ({ enhancement, expectedModes }) => {
-  if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-  await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  if (vi.isMockFunction(bullMQ.getQueue)) vi.mocked(bullMQ.getQueue).mockRestore();
-  if (vi.isMockFunction(bullMQ.getWorker)) vi.mocked(bullMQ.getWorker).mockRestore();
+  const redis = await openTrainingQueue(redisUrl);
   const { license } = getTestInstanceConfig();
   const { frontendContext } = getSystemConfigRuntimeState();
   const previousLicense = license.data;
@@ -329,7 +323,7 @@ it.skipIf(!redisUrl).each([
     });
   } finally {
     try {
-      await closeRedisRuntime();
+      await redis.close();
     } finally {
       global.concatUsageHandler = originalConcatUsage;
       license.data = previousLicense;

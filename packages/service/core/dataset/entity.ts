@@ -7,6 +7,8 @@ import type {
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { extractStaticModelId } from '@fastgpt/global/common/workflow/model/parse';
+import type { DatasetModelIssue } from '@fastgpt/global/core/ai/model/issue';
+import { datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
 
 /** 查询指定团队内可用于索引模型校验的知识库引用。 */
 export const findDatasetIndexModelReferences = ({
@@ -23,12 +25,6 @@ export const findDatasetIndexModelReferences = ({
     datasetIds: datasetIds.map(String),
     tx
   });
-
-export const datasetModelSlots = {
-  agent: 'agentModelId',
-  vlm: 'vlmModelId',
-  embedding: 'vectorModelId'
-} as const;
 
 const datasetModelFields = Object.values(datasetModelSlots);
 type ObjectIdLike = { toHexString(): string };
@@ -60,22 +56,33 @@ export const getDatasetReferenceIds = (dataset: DatasetModelReferenceRow): strin
 /** 流式读取影响查询所需的模型 ID，按指定 ID 缩小候选集。 */
 export const iterateDatasetModelReferences = ({
   teamId,
-  modelIds
+  modelIds,
+  sortById
 }: {
   teamId: string;
   modelIds?: readonly string[];
+  sortById?: boolean;
 }): AsyncGenerator<DatasetModelReferenceRow> =>
   injectRepo(DatasetRepoToken).iterateModelReferences({
     teamId: String(teamId),
-    modelIds
+    modelIds,
+    sortById
   });
+
+/** 补齐已命中的当前页展示字段。 */
+export const findDatasetModelReferenceBasicInfoByIds = async (teamId: string, ids: string[]) => {
+  const cards = await injectRepo(DatasetRepoToken).listActiveAccessibleCardsByIds({ teamId, ids });
+  return cards.map(({ _id, name, avatar }) => ({ id: _id, name, avatar }));
+};
 
 /** 流式读取替换所需的原始引用和审计元数据。 */
 export const iterateDatasetModelReplacementRows = (
-  teamId: string
+  teamId: string,
+  modelIds: readonly string[]
 ): AsyncGenerator<DatasetModelReferenceRow> =>
   injectRepo(DatasetRepoToken).iterateModelReplacementRows({
-    teamId: String(teamId)
+    teamId: String(teamId),
+    modelIds
   });
 
 type DatasetModelLookup = { teamId: string; datasetId: string };
@@ -105,11 +112,15 @@ export const updateDatasetLanguageModelReferences = async ({
   teamId,
   expected,
   next,
+  computeModelIssues,
   tx
 }: {
   teamId: string;
   expected: DatasetModelReferenceRow;
   next: { agentModelId?: string; vlmModelId?: string };
+  computeModelIssues: (
+    dataset: Pick<DatasetModelReferenceRow, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
+  ) => DatasetModelIssue[];
   tx?: DbSession;
 }) =>
   injectRepo(DatasetRepoToken).updateLanguageModelReferences({
@@ -117,8 +128,14 @@ export const updateDatasetLanguageModelReferences = async ({
     datasetId: String(expected._id),
     expected: {
       agentModelId: toExpectedSlotState(expected.agentModelIdCas, expected.agentModelId),
-      vlmModelId: toExpectedSlotState(expected.vlmModelIdCas, expected.vlmModelId)
+      vlmModelId: toExpectedSlotState(expected.vlmModelIdCas, expected.vlmModelId),
+      vectorModelId: toExpectedSlotState(expected.vectorModelIdCas, expected.vectorModelId)
     },
     next,
+    modelIssues: computeModelIssues({
+      agentModelId: next.agentModelId ?? expected.agentModelId,
+      vlmModelId: next.vlmModelId ?? expected.vlmModelId,
+      vectorModelId: expected.vectorModelId
+    }),
     tx
   });

@@ -1,4 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
+import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
+import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
@@ -292,7 +294,7 @@ export const onCreateApp = async ({
           isRoot,
           modelHandle
         });
-        return { workflow, resources };
+        return { workflow, resources, modelHandle };
       })();
 
   const templateAvatar =
@@ -370,6 +372,12 @@ export const onCreateApp = async ({
           const appId = String(createdApp._id);
 
           if (preparedVersion) {
+            const modelIssues = await computeCurrentAppModelIssues({
+              teamId,
+              resources: preparedVersion.resources,
+              lookup: createReferenceModelLookup(preparedVersion.modelHandle.getAllModels()),
+              tx
+            });
             const version = await injectRepo(AppVersionRepoToken).create({
               data: {
                 tmbId,
@@ -387,6 +395,7 @@ export const onCreateApp = async ({
             await appRepo.updatePublishedVersionAndNodeVersion({
               id: appId,
               versionId: version._id,
+              modelIssues,
               tx
             });
           }

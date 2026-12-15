@@ -477,7 +477,7 @@ export class MongoResourcePermissionRepository
     const teamOid = this.tryOid(teamId);
     const resourceOids = this.validUniqueOids(resourceIds);
     const collaboratorFilters = this.buildMemberIdentityOrFilters({
-      tmbIds: [tmbId],
+      tmbIds: tmbId === undefined ? [] : [tmbId],
       groupIds,
       orgIds
     });
@@ -525,7 +525,7 @@ export class MongoResourcePermissionRepository
     const teamOid = this.tryOid(teamId);
     const resourceOids = this.validUniqueOids(resourceIds);
     const collaboratorFilters = this.buildMemberIdentityOrFilters({
-      tmbIds: [tmbId],
+      tmbIds: tmbId === undefined ? [] : [tmbId],
       groupIds,
       orgIds
     });

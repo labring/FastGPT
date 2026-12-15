@@ -1,4 +1,11 @@
 import { i18nT } from '../../common/i18n/utils';
+import type { DatasetModelSlot } from '../ai/model/issue';
+
+export const datasetModelSlots = {
+  agent: 'agentModelId',
+  vlm: 'vlmModelId',
+  embedding: 'vectorModelId'
+} as const satisfies Record<DatasetModelSlot, string>;
 
 /* ------------ dataset -------------- */
 export enum DatasetTypeEnum {

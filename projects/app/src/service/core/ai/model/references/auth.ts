@@ -4,21 +4,30 @@ import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
-import {
-  ReplaceableModelTypeSchema,
-  type ReplaceModelReferencesBody
+import type { ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
+import { AppReplaceableModelTypeSchema } from '@fastgpt/global/core/ai/model/issue';
+import type {
+  ReplaceModelReferencesBody,
+  ReplacePersonalModelReferencesBody
 } from '@fastgpt/global/openapi/core/ai/model/references';
+import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
-import { createReferenceModelLookup } from './reference';
+import {
+  createReferenceModelLookup,
+  getStaticModelReference,
+  resolveEffectiveModelStatus
+} from '@fastgpt/service/core/ai/model/issue';
+import { readTeamModelReplacementSources } from './sources';
 
 const hasOwnerAccess = (
   member: { role?: string | null; status?: string; permission?: { isOwner?: boolean } },
@@ -34,39 +43,87 @@ export const authTeamModelReferences = async (req: ApiRequestProps) => {
   return { teamId, tmbId, isRoot };
 };
 
-type TargetRequest = { targetModelId: string; type: ModelTypeEnum; source?: AIModelDataType };
+/** 个人级查询与替换允许任意活跃团队成员，所有资源操作限制在当前团队。 */
+export const authPersonalModelReferences = async (req: ApiRequestProps) => {
+  const { tmb, teamId, tmbId, isRoot, permission } = await authUserPer({ req, authToken: true });
+  if (String(tmb.teamId) !== teamId || tmb.status !== TeamMemberStatusEnum.active) {
+    throw TeamErrEnum.unAuthTeam;
+  }
+  return { teamId, tmbId, isRoot, teamPermission: permission };
+};
+
+type Actor = Awaited<ReturnType<typeof authTeamModelReferences>>;
+
+const getAuthorizedReplacementTargets = async ({
+  actor,
+  handle,
+  teamPermission
+}: {
+  actor: Actor;
+  handle: ModelHandle;
+  teamPermission: TeamPermission;
+}) => {
+  // 绕过成员目录缓存，权限查询结束后再检查目录版本；删除停用模型时可能只有 revision 变化。
+  const authorizedIds = await getAuthorizedModelIds({
+    actor: { ...actor, teamPermission },
+    handle,
+    includeInactive: true
+  });
+  const currentHandle = await getTeamModelHandle({ teamId: actor.teamId });
+  if (currentHandle.revision !== handle.revision || currentHandle.version !== handle.version) {
+    throw new Error('Model catalog changed during replacement');
+  }
+  return (
+    targetId: string,
+    {
+      type,
+      excludeUpcomingDeprecation
+    }: { type?: ModelTypeEnum; excludeUpcomingDeprecation: boolean }
+  ) => {
+    const target = currentHandle.getModelData(
+      { modelId: normalizeEntityId(targetId) },
+      { type, authorizedIds }
+    );
+    if (
+      target.type === ModelTypeEnum.tts &&
+      !target.config.voices.some(({ value }) => value.trim())
+    ) {
+      throw new UserConfigError('Replacement TTS must have an available voice');
+    }
+    if (excludeUpcomingDeprecation && target.isUpcomingDeprecation) {
+      throw new UserConfigError(i18nT('config_model:replace_target_upcoming'));
+    }
+    return target;
+  };
+};
 
 /** 解析一次替换映射，并在写入前以同一目录版本重新核验身份与目标模型权限。 */
 export const prepareTeamModelReplacement = async (
-  { teamId, tmbId, isRoot }: Awaited<ReturnType<typeof authTeamModelReferences>>,
+  actor: Actor,
   body: ReplaceModelReferencesBody
 ) => {
+  const { teamId, tmbId, isRoot } = actor;
   const handle = await getTeamModelHandle({ teamId });
   const lookup = createReferenceModelLookup(handle.getAllModels());
-  const targetRequests: TargetRequest[] =
-    body.mode === 'invalid'
-      ? (
-          [
-            [ModelTypeEnum.llm, body.replacements.llmModelId],
-            [ModelTypeEnum.embedding, body.replacements.embeddingModelId],
-            [ModelTypeEnum.tts, body.replacements.ttsModelId],
-            [ModelTypeEnum.rerank, body.replacements.rerankModelId]
-          ] as const
-        ).flatMap(([type, targetModelId]) => (targetModelId ? [{ targetModelId, type }] : []))
-      : body.replacements.map(({ sourceModelId, targetModelId }) => {
-          const source = lookup.byId.get(sourceModelId);
-          if (!source) throw new UserError(ModelErrEnum.unExist);
-          if (!ReplaceableModelTypeSchema.safeParse(source.type).success) {
-            throw new UserConfigError('Model type does not support reference replacement');
-          }
-          if (body.mode === 'disabled' && source.isActive) {
-            throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
-          }
-          if (body.mode === 'upcoming' && (!source.isActive || !source.isUpcomingDeprecation)) {
-            throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
-          }
-          return { source, targetModelId, type: source.type };
-        });
+  const modelIds = body.replacements.map(({ sourceModelId }) => sourceModelId);
+  const sources = await readTeamModelReplacementSources({ teamId, handle, modelIds });
+  const sourceById = new Map(sources.map((source) => [source.modelId, source]));
+  const targetRequests = body.replacements.map(({ sourceModelId, targetModelId }) => {
+    const source = sourceById.get(sourceModelId);
+    if (!source) {
+      if (lookup.byId.has(sourceModelId)) {
+        throw new UserConfigError('Model type does not support reference replacement');
+      }
+      throw new UserError(ModelErrEnum.unExist);
+    }
+    if (body.mode === 'disabled' && source.isActive) {
+      throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
+    }
+    if (body.mode === 'upcoming' && (!source.isActive || !source.isUpcomingDeprecation)) {
+      throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
+    }
+    return { sourceModelId, targetModelId, type: source.type };
+  });
 
   const assertCanContinue = async () => {
     const member = await getTmbInfoByTmbId({ tmbId });
@@ -74,66 +131,130 @@ export const prepareTeamModelReplacement = async (
       throw TeamErrEnum.unAuthTeam;
     }
 
-    const authorizedIds = await getAuthorizedModelIds({
-      actor: { teamId, tmbId, isRoot, teamPermission: member.permission },
+    const getTarget = await getAuthorizedReplacementTargets({
+      actor,
       handle,
-      // 绕过成员目录缓存，以本次替换的目录快照计算权限。
-      includeInactive: true
+      teamPermission: member.permission
     });
-    // ACL 查询结束后再复验目录。删除已停用系统模型时，可能只有修订号变化。
-    const currentHandle = await getTeamModelHandle({ teamId });
-    if (currentHandle.revision !== handle.revision || currentHandle.version !== handle.version) {
-      throw new Error('Model catalog changed during replacement');
-    }
-    return targetRequests.map(({ targetModelId, type }) => {
-      const target = currentHandle.getModelData(
-        { modelId: normalizeEntityId(targetModelId) },
-        { type, authorizedIds }
-      );
-      if (body.mode === 'upcoming' && target.isUpcomingDeprecation) {
-        throw new UserConfigError(i18nT('config_model:replace_target_upcoming'));
-      }
-      if (
-        target.type === ModelTypeEnum.tts &&
-        !target.config.voices.some(({ value }) => value.trim())
-      ) {
-        throw new UserConfigError('Replacement TTS must have an available voice');
-      }
-      return target;
-    });
+    return targetRequests.map(({ targetModelId, type }) =>
+      getTarget(targetModelId, { type, excludeUpcomingDeprecation: body.mode === 'upcoming' })
+    );
   };
 
   const targets = await assertCanContinue();
-  const targetsByType = new Map(targets.map((target) => [target.type, target]));
+  const targetTypes = new Set(targets.map(({ type }) => type));
   const targetsBySource = new Map(
-    targetRequests.flatMap(({ source }, index) =>
-      source ? [[source.modelId, targets[index]] as const] : []
-    )
+    targetRequests.map(({ sourceModelId }, index) => [sourceModelId, targets[index]])
   );
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
-    const source = lookup.find(reference);
-    if (body.mode === 'invalid') {
-      // 失效替换模式下，非本槽位类型的有效模型（含缺失与跨类型错配）一律替换为本槽位目标模型。
-      return source?.type === type ? undefined : targetsByType.get(type);
-    }
-    return source?.type === type ? targetsBySource.get(source.modelId) : undefined;
+    const source = getStaticModelReference(reference);
+    const target = source && targetsBySource.get(source.modelId);
+    return target?.type === type ? target : undefined;
   };
 
   return {
     handle,
+    lookup,
     assertCanContinue,
     resolveTarget,
-    findModel: lookup.find,
+    modelIds,
+    findSourceName: (reference: ModelReferenceType) => {
+      const source = getStaticModelReference(reference);
+      return source && sourceById.get(source.modelId)?.name;
+    },
     matchesAppModelId: (id: string) => {
-      if (body.mode === 'invalid') return lookup.isMissingModelId(id);
       const target = targetsBySource.get(id);
       return target !== undefined && target.type !== ModelTypeEnum.embedding;
     },
     affectsApps: targets.some(({ type }) => type !== ModelTypeEnum.embedding),
-    affectsDatasets:
-      targetsByType.has(ModelTypeEnum.llm) || targetsByType.has(ModelTypeEnum.embedding),
+    affectsDatasets: targetTypes.has(ModelTypeEnum.llm) || targetTypes.has(ModelTypeEnum.embedding),
     needsVisionPreflight: targets.some(
       (target) => target.type === ModelTypeEnum.llm && !target.config.vision
     )
+  };
+};
+
+/** 集中验证精确替换的目标及 App 源类型，目录变化后禁止使用旧计划继续写入。 */
+export const preparePersonalModelReplacement = async (
+  actor: Actor,
+  body: ReplacePersonalModelReferencesBody
+) => {
+  const { teamId, tmbId, isRoot } = actor;
+  const handle = await getTeamModelHandle({ teamId });
+  const lookup = createReferenceModelLookup(handle.getAllModels());
+  const targetRequirements = new Map<string, boolean>();
+  for (const { from, to } of body.items.flatMap(({ replacements }) => replacements)) {
+    targetRequirements.set(
+      to,
+      targetRequirements.get(to) ||
+        resolveEffectiveModelStatus(lookup.byId.get(from)) === 'upcoming_deprecation'
+    );
+  }
+  const validateTargets = async () => {
+    const member = await getTmbInfoByTmbId({ tmbId });
+    if (String(member.teamId) !== teamId || member.status !== TeamMemberStatusEnum.active) {
+      throw TeamErrEnum.unAuthTeam;
+    }
+    const getTarget = await getAuthorizedReplacementTargets({
+      actor,
+      handle,
+      teamPermission: member.permission
+    });
+    return {
+      member: {
+        teamId,
+        permission: isRoot ? new TeamPermission({ isOwner: true }) : member.permission
+      },
+      targets: new Map(
+        Array.from(targetRequirements, ([id, excludeUpcomingDeprecation]) => [
+          id,
+          getTarget(id, { excludeUpcomingDeprecation })
+        ])
+      )
+    };
+  };
+
+  const { targets } = await validateTargets();
+  const getTarget = (id: string) => {
+    const target = targets.get(id);
+    if (!target) throw new UserError(ModelErrEnum.unExist);
+    return target;
+  };
+
+  const deletedAppSourceIds =
+    body.resourceType === 'app'
+      ? [
+          ...new Set(
+            body.items.flatMap(({ replacements }) =>
+              replacements.flatMap(({ from }) => (lookup.byId.has(from) ? [] : [from]))
+            )
+          )
+        ]
+      : [];
+  const deletedSources =
+    deletedAppSourceIds.length > 0
+      ? await findDeletedModelSummaries({ teamId, modelIds: deletedAppSourceIds })
+      : [];
+  const deletedSourceById = new Map(deletedSources.map((model) => [model._id, model]));
+  if (body.resourceType === 'app') {
+    for (const { replacements } of body.items) {
+      for (const { from, to } of replacements) {
+        const source = lookup.byId.get(from) ?? deletedSourceById.get(from);
+        if (!source) throw new UserError(ModelErrEnum.unExist);
+        const type = AppReplaceableModelTypeSchema.parse(source.type);
+        if (type === undefined || getTarget(to).type !== type) {
+          throw new UserConfigError(ModelErrEnum.invalidModelConfig);
+        }
+      }
+    }
+  }
+
+  return {
+    handle,
+    lookup,
+    getTarget,
+    getSourceName: (modelId: string) =>
+      (lookup.byId.get(modelId) ?? deletedSourceById.get(modelId))?.name,
+    assertCanContinue: async () => (await validateTargets()).member
   };
 };

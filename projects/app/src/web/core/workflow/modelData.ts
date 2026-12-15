@@ -1,5 +1,6 @@
 import type { WorkflowModelCheckData } from '@fastgpt/global/core/workflow/model/type';
 import { isSystemModel } from '@fastgpt/global/core/ai/model/utils';
+import { collectAgentSelectedToolModelEntries } from '@fastgpt/global/common/workflow/model/agentTool';
 import {
   getWorkflowNodeModelInputs,
   isWorkflowModelExpression,
@@ -15,7 +16,6 @@ import {
   resolveModelDefault
 } from '@/web/core/ai/model/modelData';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type { MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getModelReferenceValue, isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import {
   getSelectedInputRenderType,
@@ -64,11 +64,14 @@ export const peekWorkflowEnvironmentModels = ():
       .map((model) => ({
         modelId: model.modelId,
         ...(isSystemModel(model) ? { legacyModel: model.model } : {}),
+        ...(model.isUpcomingDeprecation && { isUpcomingDeprecation: true }),
         type: model.type,
         config: model.config
       })),
     defaultModelIds: {
       [ModelTypeEnum.llm]: resolveModelDefault(catalog, { modelType: ModelTypeEnum.llm })?.modelId,
+      [ModelTypeEnum.rerank]: resolveModelDefault(catalog, { modelType: ModelTypeEnum.rerank })
+        ?.modelId,
       [ModelTypeEnum.tts]: resolveModelDefault(catalog, { modelType: ModelTypeEnum.tts })?.modelId
     }
   };
@@ -89,10 +92,14 @@ export const getWorkflowModelCheckData = async ({
 }): Promise<WorkflowModelCheckData> => {
   const references = new Map<string, { modelId?: string; model?: string }>();
   const legacySelectorValues = new Set<string>();
-  const add = (modelId: unknown, model: unknown) => {
+  const defaultTypes = new Set<ModelTypeEnum>();
+  const add = (modelId: unknown, model: unknown, defaultType?: ModelTypeEnum) => {
     const value = getModelReferenceValue({ modelId, model });
-    if (typeof value !== 'string' || isEmptyModelValue(value) || isWorkflowModelExpression(value))
+    if (isEmptyModelValue(value)) {
+      if (defaultType) defaultTypes.add(defaultType);
       return;
+    }
+    if (typeof value !== 'string' || isWorkflowModelExpression(value)) return;
     const reference = !isEmptyModelValue(modelId) ? { modelId: value } : { model: value };
     references.set(JSON.stringify(reference), reference);
   };
@@ -102,15 +109,24 @@ export const getWorkflowModelCheckData = async ({
       const inputs = getWorkflowNodeModelInputs({ node: data, slot });
       const canonicalInputs = inputs.modelIdInputs.filter((input) => !nodeInputIsReference(input));
       const legacyInputs = inputs.legacyInputs.filter((input) => !nodeInputIsReference(input));
+      const defaultType =
+        slot.defaultWhenEmpty &&
+        slot.featureKey &&
+        data.inputs.some(({ key, value }) => key === slot.featureKey && value)
+          ? slot.type
+          : undefined;
       if (canonicalInputs.length > 0) {
         const fallbackLegacyValue = legacyInputs[0]?.value ?? legacyInputs[0]?.defaultValue;
         for (const canonical of canonicalInputs) {
-          add(canonical.value ?? canonical.defaultValue, fallbackLegacyValue);
+          add(canonical.value ?? canonical.defaultValue, fallbackLegacyValue, defaultType);
         }
       } else {
         for (const legacy of legacyInputs) {
-          add(undefined, legacy.value ?? legacy.defaultValue);
+          add(undefined, legacy.value ?? legacy.defaultValue, defaultType);
         }
+      }
+      if (defaultType && inputs.modelIdInputs.length === 0 && inputs.legacyInputs.length === 0) {
+        defaultTypes.add(defaultType);
       }
     }
     for (const input of data.inputs) {
@@ -128,32 +144,42 @@ export const getWorkflowModelCheckData = async ({
 
     // 仅 Agent 知识库参数内的重排、问题优化参与校验，工具业务数据与向量模型快照不属于此范围。
     if (data.flowNodeType === FlowNodeTypeEnum.agent) {
+      const selectedTools = data.inputs.find(
+        (input) => input.key === NodeInputKeyEnum.selectedTools
+      );
+      if (selectedTools && !nodeInputIsReference(selectedTools)) {
+        for (const { value } of collectAgentSelectedToolModelEntries({
+          selectedTools: selectedTools.value
+        })) {
+          add(value, undefined);
+          if (typeof value === 'string') legacySelectorValues.add(value);
+        }
+      }
       const datasetParams = data.inputs.find(
         (input) => input.key === NodeInputKeyEnum.datasetParams
       )?.value;
-      for (const { legacyKey, modelIdKey } of workflowDatasetParamModelSlots) {
-        add(datasetParams?.[modelIdKey], datasetParams?.[legacyKey]);
+      for (const { legacyKey, modelIdKey, type, featureKey } of workflowDatasetParamModelSlots) {
+        add(
+          datasetParams?.[modelIdKey],
+          datasetParams?.[legacyKey],
+          datasetParams?.[featureKey] ? type : undefined
+        );
       }
     }
   }
-  add(chatConfig?.questionGuide?.modelId, chatConfig?.questionGuide?.model);
-  add(chatConfig?.ttsConfig?.modelId, chatConfig?.ttsConfig?.model);
+  add(
+    chatConfig?.questionGuide?.modelId,
+    chatConfig?.questionGuide?.model,
+    chatConfig?.questionGuide?.open === true ? ModelTypeEnum.llm : undefined
+  );
+  add(
+    chatConfig?.ttsConfig?.modelId,
+    chatConfig?.ttsConfig?.model,
+    chatConfig?.ttsConfig?.type === 'model' ? ModelTypeEnum.tts : undefined
+  );
 
   const identity = getModelReadIdentity()?.key;
   const refs = [...references.values()];
-  const defaultChecks: Promise<MyModelItemType | undefined>[] = [];
-  if (
-    chatConfig?.questionGuide?.open === true &&
-    isEmptyModelValue(getModelReferenceValue(chatConfig.questionGuide))
-  ) {
-    defaultChecks.push(getModelDefault({ modelType: ModelTypeEnum.llm }));
-  }
-  if (
-    chatConfig?.ttsConfig?.type === 'model' &&
-    isEmptyModelValue(getModelReferenceValue(chatConfig.ttsConfig))
-  ) {
-    defaultChecks.push(getModelDefault({ modelType: ModelTypeEnum.tts }));
-  }
   const [details, defaultDetails] = await Promise.all([
     Promise.all(
       refs.map(async (reference) => {
@@ -163,15 +189,20 @@ export const getWorkflowModelCheckData = async ({
         return getModelDetail({ model: reference.modelId });
       })
     ),
-    Promise.all(defaultChecks)
+    Promise.all([...defaultTypes].map((modelType) => getModelDefault({ modelType })))
   ]);
   const data: WorkflowModelCheckData = {
-    references: details.flatMap((model) =>
+    // 默认模型只在需要展示下架告警时进入引用状态，普通默认 ID 继续单独保存。
+    references: [
+      ...details,
+      ...defaultDetails.filter((model) => model?.isUpcomingDeprecation)
+    ].flatMap((model) =>
       model
         ? [
             {
               modelId: model.modelId,
               type: model.type,
+              ...(model.isUpcomingDeprecation && { isUpcomingDeprecation: true }),
               ...(isSystemModel(model) ? { legacyModel: model.model } : {})
             }
           ]
@@ -197,7 +228,11 @@ export const getWorkflowModelCheckData = async ({
     }
     for (const summary of summaries) {
       if (summary.status === 'active' && summary.type) {
-        data.references.push({ modelId: summary.modelId, type: summary.type });
+        data.references.push({
+          modelId: summary.modelId,
+          type: summary.type,
+          ...(summary.isUpcomingDeprecation && { isUpcomingDeprecation: true })
+        });
       }
     }
   }

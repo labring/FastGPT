@@ -1,4 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
+import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
@@ -27,6 +28,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import {
   beforeUpdateAppFormat,
   updateParentFoldersUpdateTime
@@ -260,7 +262,16 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       // update app
       const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
       const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
+      const modelIssues = isPublish
+        ? await computeCurrentAppModelIssues({
+            teamId,
+            resources: metadata.resources,
+            lookup: createReferenceModelLookup(modelHandle.getAllModels()),
+            tx
+          })
+        : undefined;
       const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
+        modelIssues,
         id: appId,
         updateTime: new Date(),
         version: 'v2',

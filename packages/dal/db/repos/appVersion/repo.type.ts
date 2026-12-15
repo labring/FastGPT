@@ -157,6 +157,14 @@ export const AppVersionNameReadSchema = AppVersionReadSchema.pick({
 });
 export type AppVersionNameDTO = z.infer<typeof AppVersionNameReadSchema>;
 
+export const AppVersionListNameReadSchema = AppVersionReadSchema.pick({
+  _id: true,
+  appId: true,
+  versionName: true,
+  time: true
+});
+export type AppVersionListNameDTO = z.infer<typeof AppVersionListNameReadSchema>;
+
 /** 仅读取版本 ID 与资源快照的窄读契约（供写回事务权威重读、模型影响统计与只读资源反查统一复用）。 */
 export const AppVersionResourcesReadSchema = z.object({
   _id: EntityIdSchema,
@@ -407,6 +415,9 @@ export type AppVersionRepository = {
   findNamesByIds: (
     params: { ids: readonly string[] } & DbReadOptions
   ) => Promise<AppVersionNameDTO[]>;
+  findListNamesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<AppVersionListNameDTO[]>;
   listNonAutoSaveNamesByAppId: (
     params: { appId: string } & DbReadOptions
   ) => Promise<AppVersionNameDTO[]>;
