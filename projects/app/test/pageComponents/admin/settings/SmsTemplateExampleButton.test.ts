@@ -80,5 +80,8 @@ describe('SmsTemplateExampleButton', () => {
     for (const template of Object.values(SMS_TEMPLATE_EXAMPLES)) {
       expect(template.trim().length).toBeGreaterThan(0);
     }
+    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toContain('${modelCount}');
+    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toContain('${plannedDeprecationAt}');
+    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).not.toContain('${models}');
   });
 });
