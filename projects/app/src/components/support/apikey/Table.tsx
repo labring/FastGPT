@@ -90,9 +90,9 @@ type ApiKeyTableProps = {
 };
 
 const apiKeyTableFields = [
+  'sourceMember',
   'name',
   'apiKey',
-  'sourceMember',
   'usagePoints',
   'createTime',
   'expiredTime',
@@ -379,9 +379,9 @@ const ApiKeyTable = ({
   );
 
   const tableHeaders: Record<ApiKeyTableField, { label: React.ReactNode; width?: string }> = {
+    sourceMember: { label: t('apikey:owner_member'), width: '140px' },
     name: { label: t('common:Name'), width: '240px' },
     apiKey: { label: 'API KEY', width: '130px' },
-    sourceMember: { label: t('apikey:owner_member'), width: '140px' },
     usagePoints: { label: t('common:support.outlink.Usage points'), width: '150px' },
     createTime: { label: t('apikey:create_time'), width: '160px' },
     expiredTime: { label: t('common:expired_time'), width: '120px' },

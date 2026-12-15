@@ -31,6 +31,8 @@ import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 
 type OutLinkCreateRequestBodyType = z.input<typeof OutLinkCreateBodySchema>;
 type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
+type TypedOutLinkListItem<T extends OutlinkAppType> = CoreOutLinkSchemaType<T> &
+  Pick<OutLinkListResponseType[number], 'sourceMember'>;
 
 type LegacyOutLinkCreateBodyType =
   | Omit<
@@ -65,10 +67,10 @@ export function getShareChatList(
 ): Promise<OutLinkListResponseType>;
 export function getShareChatList<T extends OutlinkAppType>(
   data: OutLinkListRequestQueryType
-): Promise<CoreOutLinkSchemaType<T>[]>;
+): Promise<TypedOutLinkListItem<T>[]>;
 export async function getShareChatList(
   data: OutLinkListRequestQueryType
-): Promise<OutLinkListResponseType | CoreOutLinkSchemaType<OutlinkAppType>[]> {
+): Promise<OutLinkListResponseType | TypedOutLinkListItem<OutlinkAppType>[]> {
   const list = await GET<OutLinkListResponseType>({ url: `/support/outLink/list`, params: data });
 
   const normalizeWechatListApp = (app: unknown): WechatOutLinkListItemType['app'] => {
