@@ -9,8 +9,6 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
 import {
-  ModelChannelChangeReadSchema,
-  PendingChannelChangesSchema,
   AIModelConfigPatchSchema,
   AIModelDefaultCheckReadSchema,
   AIModelDeprecationConfigReadSchema,
@@ -27,7 +25,6 @@ import {
   CreateAIModelWriteSchema,
   DeletedAIModelSummaryReadSchema,
   UpdateAIModelSortOrderItemWriteSchema,
-  type ModelChannelChange,
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
   type AIModelDeprecationConfigDTO,
@@ -637,218 +634,6 @@ export class MongoAIModelRepository
     };
   }
 
-  async stageChannelChanges({
-    changes,
-    channelIds,
-    importChannelId,
-    tx
-  }: Parameters<AIModelRepository['stageChannelChanges']>[0]) {
-    const txOpts = this.txOpts(tx);
-    for (const chunk of this.chunkBatch([...changes])) {
-      const ops: AnyBulkWriteOperation<AIModelMongoDoc>[] = chunk.map(
-        ({ modelId, model, previousModel, bindingActor }) => {
-          const pending = PendingChannelChangesSchema.parse({
-            id: createEntityId(),
-            channelIds,
-            bindingActors:
-              bindingActor &&
-              channelIds &&
-              Object.fromEntries(channelIds.map((id) => [id, bindingActor])),
-            importChannelId,
-            previousModels: previousModel ? [previousModel] : undefined
-          });
-          const additions = {
-            ...(previousModel && { 'pendingChannelChanges.previousModels': previousModel }),
-            ...(pending.channelIds?.length && {
-              'pendingChannelChanges.channelIds': { $each: pending.channelIds }
-            })
-          };
-          return {
-            updateOne: {
-              filter: { _id: this.oid(modelId), model, deleteTime: null },
-              update: {
-                $set: {
-                  'pendingChannelChanges.id': pending.id,
-                  // 同一模型可由不同操作人追加渠道，仅覆盖当前请求涉及的渠道。
-                  ...Object.fromEntries(
-                    Object.entries(pending.bindingActors ?? {}).map(([id, actor]) => [
-                      `pendingChannelChanges.bindingActors.${id}`,
-                      actor
-                    ])
-                  ),
-                  ...(pending.importChannelId && {
-                    'pendingChannelChanges.importChannelId': pending.importChannelId
-                  })
-                },
-                ...(Object.keys(additions).length && { $addToSet: additions }),
-                ...(pending.channelIds?.length && {
-                  $pull: { 'pendingChannelChanges.unboundChannelIds': { $in: pending.channelIds } }
-                })
-              }
-            }
-          };
-        }
-      );
-      const result = await this.model.bulkWrite(ops, { ...txOpts, ordered: true });
-      if (result.matchedCount !== chunk.length)
-        throw new Error('Model changed during channel registration');
-    }
-  }
-
-  async *iteratePendingChannelChanges(modelIds?: readonly string[]) {
-    const readOpts = this.readOpts({ forcePrimary: true });
-    const cursor = this.model
-      .find(
-        {
-          'pendingChannelChanges.id': { $exists: true },
-          ...(modelIds && { _id: { $in: this.validUniqueOids(modelIds) } })
-        },
-        {
-          _id: 1,
-          model: 1,
-          scope: 1,
-          teamId: 1,
-          tmbId: 1,
-          name: 1,
-          provider: 1,
-          deleteTime: 1,
-          pendingChannelChanges: 1
-        },
-        { ...readOpts, readConcern: { level: 'majority' } }
-      )
-      .lean()
-      .cursor({ batchSize: 100 });
-    yield* this.iterateRows(cursor, ModelChannelChangeReadSchema);
-  }
-
-  async canSyncChannelChange(change: ModelChannelChange, oldModel?: string) {
-    const opts = {
-      ...this.readOpts({ forcePrimary: true }),
-      readConcern: { level: 'majority' as const }
-    };
-    const { _id, model, scope, tmbId, pendingChannelChanges } = change;
-    if (
-      oldModel &&
-      (await this.model
-        .findOne(
-          {
-            scope,
-            ...(scope === ModelScopeEnum.team && {
-              tmbId: this.oid(EntityIdStringSchema.parse(tmbId))
-            }),
-            model: oldModel,
-            deleteTime: null
-          },
-          { _id: 1 },
-          opts
-        )
-        .lean())
-    )
-      return false;
-
-    return Boolean(
-      await this.model
-        .findOne(
-          {
-            _id: this.oid(_id),
-            model,
-            deleteTime: change.deleteTime ?? null,
-            'pendingChannelChanges.id': pendingChannelChanges.id
-          },
-          { _id: 1 },
-          opts
-        )
-        .lean()
-    );
-  }
-
-  async acknowledgeChannelChanges({
-    changes,
-    tx
-  }: Parameters<AIModelRepository['acknowledgeChannelChanges']>[0]) {
-    const opts = this.txOpts(tx);
-    for (const chunk of this.chunkBatch([...changes])) {
-      await this.model.updateMany(
-        {
-          $or: chunk.map(({ _id, pendingChannelChanges }) => ({
-            _id: this.oid(_id),
-            'pendingChannelChanges.id': pendingChannelChanges.id
-          }))
-        },
-        { $unset: { pendingChannelChanges: 1 } },
-        opts
-      );
-    }
-  }
-
-  async applyManualChannelBindings({
-    channelId,
-    editedModels,
-    boundModels,
-    scope,
-    tmbId,
-    tx
-  }: Parameters<AIModelRepository['applyManualChannelBindings']>[0]) {
-    const opts = this.txOpts(tx);
-    if (!editedModels.length) return;
-    const owner = {
-      scope,
-      ...(scope === ModelScopeEnum.team && { tmbId: this.oid(tmbId) }),
-      deleteTime: null
-    };
-    // 渠道页可能仍展示旧名。按当前归属确定模型 ID，只有未被复用的名称才匹配改名历史。
-    const live = await this.model
-      .find(
-        { ...owner, model: buildEqOrInFilter(editedModels) },
-        { _id: 1, model: 1 },
-        this.readOpts({ tx, forcePrimary: true })
-      )
-      .lean();
-    const liveIds = new Map(live.map((row) => [row.model, row._id]));
-    const targets = (names: string[]) => {
-      const ids = [];
-      const previous = [];
-      for (const name of names) {
-        const id = liveIds.get(name);
-        if (id) ids.push(id);
-        else previous.push(name);
-      }
-      return [
-        ...(ids.length ? [{ _id: buildEqOrInFilter(ids) }] : []),
-        ...(previous.length
-          ? [{ 'pendingChannelChanges.previousModels': buildEqOrInFilter(previous) }]
-          : [])
-      ];
-    };
-    const pending = { ...owner, 'pendingChannelChanges.id': { $exists: true } };
-    const bound = new Set(boundModels);
-    const added = targets(editedModels.filter((name) => bound.has(name)));
-    const removed = targets(editedModels.filter((name) => !bound.has(name)));
-    if (removed.length) {
-      // 删除旧名时，新名可能在同次保存或更早的操作中已绑定，不能把它登记成解绑。
-      await this.model.updateMany(
-        { ...pending, $or: removed, $nor: [...added, { model: { $in: boundModels } }] },
-        {
-          $set: { 'pendingChannelChanges.id': createEntityId() },
-          $pull: { 'pendingChannelChanges.channelIds': channelId },
-          $unset: { [`pendingChannelChanges.bindingActors.${channelId}`]: 1 },
-          $addToSet: { 'pendingChannelChanges.unboundChannelIds': channelId }
-        },
-        opts
-      );
-    }
-    if (added.length) {
-      await this.model.updateMany(
-        { ...pending, $or: added, 'pendingChannelChanges.unboundChannelIds': channelId },
-        {
-          $set: { 'pendingChannelChanges.id': createEntityId() },
-          $pull: { 'pendingChannelChanges.unboundChannelIds': channelId }
-        },
-        opts
-      );
-    }
-  }
-
   async updateActiveStatusByIdsInScope({
     modelIds,
     scope,
@@ -995,15 +780,7 @@ export class MongoAIModelRepository
     for (const chunk of this.chunkBatch(oids)) {
       const result = await this.model.updateMany(
         { _id: buildEqOrInFilter(chunk), deleteTime: null },
-        {
-          $set: {
-            deleteTime,
-            isActive: false,
-            isUpcomingDeprecation: false,
-            // 未返回的创建 PUT 可能不在渠道列表中。保留其目标 ID，清理时须在同一把锁后读回。
-            'pendingChannelChanges.id': createEntityId()
-          }
-        },
+        { $set: { deleteTime, isActive: false, isUpcomingDeprecation: false } },
         txOpts
       );
       deleted += result.modifiedCount;

@@ -15,10 +15,6 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { writeScopedModelAudit, type ModelAuditActor } from '../audit';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
-import { channelTypeToScope } from '@fastgpt/global/core/ai/model/utils';
-
 /** 从渠道配置中剔除指定模型名及其 model_mapping 条目；没有任何变化时返回 undefined。 */
 const stripModelsFromChannel = (
   channel: AiproxyChannel | AiproxyGroupChannel,
@@ -64,16 +60,6 @@ const getChannelModelsBindingPatch = ({
   };
 };
 
-/** 按渠道快照追加单个模型，透传已有别名配置；已关联时不写入。 */
-const getChannelModelBindingPatch = ({
-  channel,
-  model
-}: {
-  channel: Pick<AiproxyChannel, 'models' | 'model_mapping'>;
-  model: string;
-}): Pick<UpdateChannelData, 'models' | 'model_mapping'> | undefined =>
-  getChannelModelsBindingPatch({ channel, models: [model] });
-
 /** 从最新渠道快照迁移旧名及别名，保留目标已有的手动映射。 */
 const buildChannelModelRenamePlan = ({
   channel,
@@ -112,61 +98,6 @@ const buildChannelModelRenamePlan = ({
   };
 };
 
-/**
- * 在渠道写锁内，按 AI Proxy 已确认的手动操作调整待办。
- * 幂等请求无需 PUT，锁内快照也能确认绑定状态，仍需修正尚未完成的待办。
- */
-export const applyManualChannelEdit = async ({
-  channelType,
-  tmbId,
-  channelId,
-  editedModels,
-  boundModels,
-  write,
-  assertValid
-}: {
-  channelType: ChannelType;
-  tmbId: string;
-  channelId: number;
-  editedModels: string[];
-  boundModels: string[];
-  write?: () => Promise<void>;
-  assertValid: () => void;
-}) => {
-  const recordBindings = async (models: string[]) => {
-    if (!editedModels.length) return;
-    assertValid();
-    await injectRepo(AIModelRepoToken).applyManualChannelBindings({
-      scope: channelTypeToScope(channelType),
-      tmbId,
-      channelId,
-      editedModels,
-      boundModels: models
-    });
-  };
-
-  if (!write) return recordBindings(boundModels);
-  assertValid();
-  try {
-    await write();
-  } catch (error) {
-    // 丢失回执时只认锁内读回的绑定结果。密钥等其他字段不可读，仍向调用方抛出原错误。
-    if (!editedModels.length || !isAiproxyAmbiguousWriteError(error)) throw error;
-    assertValid();
-    const observed = await resolveChannelForOperation({ id: channelId, channelType, tmbId }).catch(
-      () => undefined
-    );
-    if (!observed) throw error;
-    const actual = new Set(observed.models);
-    const expected = new Set(boundModels);
-    if (editedModels.every((name) => actual.has(name) === expected.has(name))) {
-      await recordBindings(observed.models ?? []);
-    }
-    throw error;
-  }
-  await recordBindings(boundModels);
-};
-
 export type ModelChannelBindingResult = {
   addedChannelIds: number[];
   removedChannelIds: number[];
@@ -189,7 +120,7 @@ export const updateModelChannelBindings = async ({
   tmbId,
   audit,
   auditModel,
-  canBind,
+  source = 'manual',
   onSettled
 }: {
   model: string;
@@ -203,7 +134,7 @@ export const updateModelChannelBindings = async ({
     name?: string;
     provider?: string;
   };
-  canBind?: () => Promise<boolean>;
+  source?: 'manual' | 'creation';
   onSettled?: (result: ModelChannelBindingResult) => void;
 }): Promise<void> => {
   const trimmedModel = model.trim();
@@ -223,54 +154,35 @@ export const updateModelChannelBindings = async ({
     return;
   }
 
-  // 1. 先校验全部目标渠道在当前作用域存在，避免部分写入后才因无效 ID 失败。
-  // 事务登记的渠道逐个处理，已被删除的目标不能阻塞同批其他渠道。
-  if (!canBind) await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
+  // 手动操作先校验所有渠道。创建后逐个处理，单个渠道已删不影响其余渠道。
+  if (source === 'manual') {
+    await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
+  }
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
   const addedChannelIds: number[] = [];
   const removedChannelIds: number[] = [];
   const addedChannels: string[] = [];
   const removedChannels: string[] = [];
 
-  // 2. 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
+  // 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
   const runBindingWrite = (channelId: number, action: 'add' | 'remove') =>
     withChannelWriteLock({
       channelId,
       channelType,
       tmbId,
       fn: async ({ assertValid }) => {
-        const target = { id: channelId, channelType, tmbId };
-        const latestChannel = await resolveChannelForOperation(target).catch((error) => {
-          if (canBind && error === ModelErrEnum.channelNotExist) return;
-          throw error;
+        const latestChannel = await resolveChannelForOperation({
+          id: channelId,
+          channelType,
+          tmbId
         });
-        if (!latestChannel || (canBind && !(await canBind()))) return;
         const patch =
           action === 'add'
-            ? getChannelModelBindingPatch({ channel: latestChannel, model: trimmedModel })
+            ? getChannelModelsBindingPatch({ channel: latestChannel, models: [trimmedModel] })
             : stripModelsFromChannel(latestChannel, new Set([trimmedModel]));
-        if (!canBind) {
-          await applyManualChannelEdit({
-            channelType,
-            tmbId,
-            channelId,
-            editedModels: [trimmedModel],
-            boundModels: patch?.models ?? latestChannel.models ?? [],
-            write: patch ? () => client.update(channelId, patch) : undefined,
-            assertValid
-          });
-        } else if (patch) {
-          // 待补绑定由补偿流程按版本确认，不作为人工编辑改写自己的待办。
-          assertValid();
-          await client.update(channelId, patch).catch(async (error) => {
-            if (action !== 'add' || !isAiproxyAmbiguousWriteError(error)) throw error;
-            assertValid();
-            const observed = await resolveChannelForOperation(target).catch(() => undefined);
-            assertValid();
-            if (!observed?.models?.includes(trimmedModel)) throw error;
-          });
-        }
         if (!patch) return;
+        assertValid();
+        await client.update(channelId, patch);
         const channelLabel = latestChannel.name?.trim() || String(channelId);
         if (action === 'add') {
           addedChannelIds.push(channelId);
@@ -323,21 +235,12 @@ export const updateModelChannelBindings = async ({
 type ChannelReferenceScope = {
   channelType: ChannelType;
   tmbId: string;
-  pendingChannelIds?: number[];
-  assertRecoveryValid?: () => void;
-  onChannelFailure?: (channelId: number) => void;
 };
 
-/**
- * 列表只能用来筛选候选渠道。之前的 PUT 可能还在执行，已登记的渠道须等待写锁后重读。
- * 已成功写入的渠道不回滚，下一次仅处理还未对齐的引用。
- */
+/** 列表仅用于选择候选渠道。锁内按最新快照写一次，单个失败不回滚其他渠道。 */
 const patchReferencingChannels = async ({
   channelType,
   tmbId,
-  pendingChannelIds,
-  assertRecoveryValid,
-  onChannelFailure,
   models,
   buildPatch
 }: ChannelReferenceScope & {
@@ -347,24 +250,15 @@ const patchReferencingChannels = async ({
   ) => Promise<UpdateChannelData | undefined>;
 }) => {
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
+  const channels = await tolerateNotFound(() => client.listAll(), []);
   const failures: unknown[] = [];
-  // 列表不可用时仍逐个检查已登记的目标，保留待办以便后续发现其他旧引用。
-  const channels = await tolerateNotFound(() => client.listAll(), []).catch((error) => {
-    assertRecoveryValid?.();
-    failures.push(error);
-    return [];
-  });
-  const candidates = new Set(pendingChannelIds);
   for (const channel of channels ?? []) {
     if (
-      (channel.models ?? []).some((name) => models.has(name)) ||
-      Object.keys(channel.model_mapping ?? {}).some((name) => models.has(name))
-    ) {
-      candidates.add(channel.id);
-    }
-  }
-  for (const channelId of candidates) {
-    assertRecoveryValid?.();
+      !channel.models?.some((name) => models.has(name)) &&
+      !Object.keys(channel.model_mapping ?? {}).some((name) => models.has(name))
+    )
+      continue;
+    const channelId = channel.id;
     await withChannelWriteLock({
       channelType,
       tmbId,
@@ -374,40 +268,31 @@ const patchReferencingChannels = async ({
         if (!latest) return;
         const patch = await buildPatch(latest);
         if (!patch) return;
-        assertRecoveryValid?.();
         assertValid();
         await client.update(channelId, patch);
       }
-    }).catch((error) => {
-      // 单渠道失败不影响其他渠道，统一补偿租约失效则立即结束本轮。
-      assertRecoveryValid?.();
-      onChannelFailure?.(channelId);
-      failures.push(error);
-    });
+    }).catch((error) => failures.push(error));
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Channel synchronization failed');
 };
 
+/** 仅迁移本次改名前仍在渠道中的名称，不追溯历史别名。 */
 export const syncModelNameInChannels = async ({
   oldModel,
   newModel,
-  unboundChannelIds,
   canWrite,
   ...scope
 }: ChannelReferenceScope & {
   oldModel: string;
   newModel: string;
-  unboundChannelIds?: number[];
   canWrite: () => Promise<boolean>;
 }) =>
   patchReferencingChannels({
     ...scope,
-    models: new Set([oldModel, newModel]),
+    models: new Set([oldModel]),
     buildPatch: async (channel) => {
-      const patch = unboundChannelIds?.includes(channel.id)
-        ? stripModelsFromChannel(channel, new Set([oldModel]))
-        : buildChannelModelRenamePlan({ channel, oldModel, newModel });
+      const patch = buildChannelModelRenamePlan({ channel, oldModel, newModel });
       return patch && (await canWrite()) ? patch : undefined;
     }
   });
@@ -448,14 +333,12 @@ export const bindImportedModelsToChannel = async ({
   channelId,
   channelType,
   tmbId,
-  models,
-  currentModels
+  models
 }: {
   channelId: number;
   channelType: ChannelType;
   tmbId: string;
   models: readonly string[];
-  currentModels: () => Promise<Set<string>>;
 }): Promise<Map<string, ChannelBatchBindItemResult>> => {
   const uniqueModels = Array.from(new Set(models));
   const outcome = new Map<string, ChannelBatchBindItemResult>();
@@ -472,19 +355,15 @@ export const bindImportedModelsToChannel = async ({
       ...scope,
       fn: async ({ assertValid }) => {
         const currentChannel = await resolveChannelForOperation(channelScope);
-        const pending = await currentModels();
-        const boundModels = new Set(currentChannel.models);
+        const currentModels = new Set(currentChannel.models);
         for (const model of uniqueModels) {
           if (hasChannelModelMappingConflict(currentChannel.model_mapping, model)) {
             outcome.set(model, {
               status: 'failed',
               error: ModelErrEnum.channelModelMappingConflict
             });
-          } else if (boundModels.has(model)) {
-            // 同批导入尚在建模时，补偿轮次可能已完成该项并清除了登记。
+          } else if (currentModels.has(model)) {
             outcome.set(model, { status: 'success' });
-          } else if (!pending.has(model)) {
-            outcome.set(model, { status: 'failed', error: ModelErrEnum.unExist });
           }
         }
 

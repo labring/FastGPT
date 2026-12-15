@@ -60,30 +60,6 @@ vi.mock('@fastgpt/service/thirdProvider/aiproxy/client', () => ({
   }
 }));
 
-// 此套件以创建模型为桩，同步模拟对应的事务登记，渠道锁、批量 PUT 和回执读回仍走真实逻辑。
-vi.mock('@fastgpt/service/core/ai/model/channel/recovery', async () => {
-  const { bindImportedModelsToChannel } =
-    await import('@fastgpt/service/core/ai/model/channel/binding');
-  return {
-    syncImportedModelChannels: ({
-      models,
-      ...scope
-    }: {
-      models: { model: string }[];
-      channelId: number;
-      channelType: 'system' | 'team';
-      tmbId: string;
-    }) => {
-      const names = models.map((item) => item.model);
-      return bindImportedModelsToChannel({
-        ...scope,
-        models: names,
-        currentModels: async () => new Set(names)
-      });
-    }
-  };
-});
-
 import { updateModelChannelBindings } from '@fastgpt/service/core/ai/model/channel/binding';
 import {
   importFromChannel,

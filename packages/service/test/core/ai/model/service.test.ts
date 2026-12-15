@@ -1,6 +1,5 @@
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import type { AIModelRepository } from '@fastgpt/dal/db/repos/aiModel/repo.type';
-import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -35,7 +34,6 @@ import {
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
-import { recoverModelChannelChanges } from '@fastgpt/service/core/ai/model/channel/recovery';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import {
@@ -50,18 +48,8 @@ import {
 } from '@test/utils/resourcePermissionFixture';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const overrides = vi.hoisted((): Partial<AIModelRepository> => ({}));
-vi.mock('@fastgpt/dal/db/container', async (original) => {
-  const { createDalRepoContainerMock } = await import('@fastgpt/service/test/utils/dalRepoMock');
-  return createDalRepoContainerMock({
-    actual: await original<typeof import('@fastgpt/dal/db/container')>(),
-    tokenName: 'AIModelRepository',
-    overrides
-  });
-});
-
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
-// 只替换渠道 I/O 边界，模型、版本、ACL 和补偿更新均执行真实数据库实现。
+// 只替换渠道 I/O 边界，模型、版本和 ACL 更新均执行真实数据库实现。
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   updateModelChannelBindings: proxy.append,
   syncModelNameInChannels: proxy.rename,
@@ -273,9 +261,9 @@ describe('model lifecycle', () => {
   it('keeps a committed creation successful when the channel binding fails', async () => {
     proxy.append.mockRejectedValueOnce(new Error('proxy unavailable'));
     const created = await createModel({ ...owner, modelData: draft, channelIds: [1] });
-    expect(await findAIModelDocById(created.modelId)).toMatchObject({
-      pendingChannelChanges: { channelIds: [1] }
-    });
+    const stored = await findAIModelDocById(created.modelId);
+    expect(stored?.model).toBe(draft.model);
+    expect(stored).not.toHaveProperty('pendingChannelChanges');
     expect(proxy.append).toHaveBeenCalledWith(
       expect.objectContaining({
         model: draft.model,
@@ -284,31 +272,19 @@ describe('model lifecycle', () => {
         tmbId: ''
       })
     );
-    await recoverModelChannelChanges(() => {});
-    await recoverModelChannelChanges(() => {});
-    expect(proxy.append).toHaveBeenCalledTimes(2);
-    expect((await findAIModelDocById(created.modelId))?.pendingChannelChanges).toBeUndefined();
+    expect(proxy.append).toHaveBeenCalledTimes(1);
   });
 
-  it('aborts creation when staging fails and retains a committed change when acknowledgment fails', async () => {
-    overrides.stageChannelChanges = vi.fn().mockRejectedValueOnce(new Error('stage failed'));
-    try {
-      await expect(createModel({ ...owner, modelData: draft, channelIds: [1] })).rejects.toThrow(
-        'stage failed'
-      );
-      expect(await countAIModelDocs({ model: draft.model })).toBe(0);
-      expect(proxy.append).not.toHaveBeenCalled();
-    } finally {
-      resetDalRepoOverrides(overrides);
-    }
-
-    overrides.acknowledgeChannelChanges = vi.fn().mockRejectedValueOnce(new Error('ack failed'));
-    const { modelId } = await createModel({ ...owner, modelData: draft, channelIds: [1] }).finally(
-      () => resetDalRepoOverrides(overrides)
-    );
-    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeDefined();
-    await recoverModelChannelChanges(() => {});
-    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeUndefined();
+  it('does not call AI Proxy on duplicate creation or a display name change', async () => {
+    const { modelId } = await createModel({ ...owner, modelData: draft });
+    await expect(
+      createModel({ ...owner, modelData: draft, channelIds: [1] })
+    ).rejects.toMatchObject({
+      message: ModelErrEnum.alreadyExists
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, name: 'Renamed display' } });
+    expect(proxy.append).not.toHaveBeenCalled();
+    expect(proxy.rename).not.toHaveBeenCalled();
   });
 
   it('binds already installed templates too and continues after one binding fails', async () => {
@@ -333,21 +309,17 @@ describe('model lifecycle', () => {
     }
   });
 
-  it('retains failed renames and targets the latest name on the next edit', async () => {
+  it('never replays a failed rename on the next edit', async () => {
     const { modelId } = await createModel({ ...owner, modelData: draft });
     proxy.rename.mockRejectedValueOnce(new Error('proxy unavailable'));
     await updateModel({ ...owner, modelId, modelData: { ...draft, model: 'second' } });
-    expect(await findAIModelDocById(modelId)).toMatchObject({
-      model: 'second',
-      pendingChannelChanges: { previousModels: ['original'] }
-    });
+    expect((await findAIModelDocById(modelId))?.model).toBe('second');
     await updateModel({ ...owner, modelId, modelData: { ...draft, model: 'third' } });
     expect(proxy.rename.mock.calls.map(([arg]) => [arg.oldModel, arg.newModel])).toEqual([
       ['original', 'second'],
-      ['original', 'third'],
       ['second', 'third']
     ]);
-    expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeUndefined();
+    expect((await findAIModelDocById(modelId))?.model).toBe('third');
   });
   it('imports stable IDs through the same rename and deletion cleanup used by ordinary CRUD', async () => {
     const retained = await createModel({ ...owner, modelData: draft });
@@ -373,13 +345,12 @@ describe('model lifecycle', () => {
     );
     expect(proxy.remove).toHaveBeenCalledWith({
       selectUnclaimed: expect.any(Function),
-      pendingChannelIds: [],
       models: ['removed'],
       channelType: 'system',
       tmbId: ''
     });
   });
-  it('retains failed import renames, continues later renames and cleans deleted mappings', async () => {
+  it('keeps committed import renames on failure, continues later renames and cleans deleted mappings', async () => {
     const first = await createModel({ ...owner, modelData: draft });
     const second = await createModel({
       ...owner,
@@ -405,14 +376,12 @@ describe('model lifecycle', () => {
         ]
       });
       expect(await findAIModelDocById(first.modelId)).toMatchObject({
-        model: 'first-renamed',
-        pendingChannelChanges: { previousModels: ['original'] }
+        model: 'first-renamed'
       });
       expect((await findAIModelDocById(second.modelId))?.model).toBe('second-renamed');
       expect(proxy.rename).toHaveBeenCalledTimes(2);
       expect(proxy.remove).toHaveBeenCalledWith({
         selectUnclaimed: expect.any(Function),
-        pendingChannelIds: [],
         models: ['removed'],
         channelType: 'system',
         tmbId: ''
@@ -668,13 +637,10 @@ describe('model lifecycle', () => {
     proxy.remove.mockRejectedValueOnce(new Error('proxy unavailable'));
     expect(await deleteModels({ ...owner, modelIds: [model.modelId] })).toEqual(['original']);
     expect(await countAIModelDocs({ deleteTime: null })).toBe(0);
-    expect(await findAIModelDocById(model.modelId)).toMatchObject({
-      deleteTime: expect.any(Date),
-      pendingChannelChanges: expect.any(Object)
-    });
-    await recoverModelChannelChanges(() => {});
-    expect(proxy.remove).toHaveBeenCalledTimes(2);
-    expect((await findAIModelDocById(model.modelId))?.pendingChannelChanges).toBeUndefined();
+    const stored = await findAIModelDocById(model.modelId);
+    expect(stored?.deleteTime).toBeInstanceOf(Date);
+    expect(stored).not.toHaveProperty('pendingChannelChanges');
+    expect(proxy.remove).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -897,7 +863,6 @@ describe('team model writes', () => {
         });
         const latest = await findAIModelDocById(a.modelId);
         expect(latest?.model).toBe('third');
-        expect(latest?.pendingChannelChanges).toBeUndefined();
         expect(addAuditSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             teamId,

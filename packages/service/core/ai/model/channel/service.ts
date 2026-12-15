@@ -18,7 +18,6 @@ import type { UpdateChannelData } from '../../../../thirdProvider/aiproxy/type';
 import { getCachedTypeMetas } from './cache';
 import { resolveChannelForOperation, resolveChannelsForOperation } from './resolve';
 import { getAiproxyClientByScope } from './client';
-import { applyManualChannelEdit } from './binding';
 import { withChannelWriteLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { getModelProviderMetadata } from '../provider/controller';
@@ -228,17 +227,14 @@ export const updateChannel = async ({
       };
 
       // 模型列表与映射增删基于锁内最新快照合并，避免过期表单擦除并发导入或手动绑定。
-      const currentModels = channel.models ?? [];
-      const currentSet = new Set(currentModels);
-      const fullModels = baseChannelData.models;
-      const addSet = new Set(fullModels ?? addModels);
-      const removeSet = new Set(
-        (fullModels ? currentModels : (removeModels ?? [])).filter((name) => !addSet.has(name))
-      );
-      const addedModels = [...addSet].filter((name) => !currentSet.has(name));
       if (hasModelsDelta) {
+        const currentModels = channel.models ?? [];
+        const addList = Array.from(new Set(addModels ?? []));
+        const addSet = new Set(addList);
+        const removeSet = new Set((removeModels ?? []).filter((model) => !addSet.has(model)));
         const keptModels = currentModels.filter((model) => !removeSet.has(model));
-        const nextModels = [...keptModels, ...addedModels];
+        const keptSet = new Set(keptModels);
+        const nextModels = [...keptModels, ...addList.filter((model) => !keptSet.has(model))];
         const modelsChanged =
           nextModels.length !== currentModels.length ||
           nextModels.some((model, index) => model !== currentModels[index]);
@@ -270,26 +266,19 @@ export const updateChannel = async ({
         }
       }
 
-      const hasPatch = Object.keys(aiproxyPatch).length > 0;
-      const write = async () => {
-        try {
-          await client.update(id, aiproxyPatch);
-        } catch (error) {
-          if (isChannelNameConflictError(error)) throw ModelErrEnum.channelNameConflict;
-          throw error;
-        }
-      };
-      await applyManualChannelEdit({
-        channelType,
-        tmbId,
-        channelId: id,
-        editedModels: [...(fullModels ? addedModels : addSet), ...removeSet],
-        boundModels: aiproxyPatch.models ?? currentModels,
-        write: hasPatch ? write : undefined,
-        assertValid
-      });
+      if (Object.keys(aiproxyPatch).length === 0) return;
 
-      if (hasPatch && audit) {
+      assertValid();
+      try {
+        await client.update(id, aiproxyPatch);
+      } catch (error) {
+        if (isChannelNameConflictError(error)) {
+          return Promise.reject(ModelErrEnum.channelNameConflict);
+        }
+        throw error;
+      }
+
+      if (audit) {
         const diff = diffChannelUpdateAudit({ existing: channel, patch: aiproxyPatch });
         if (diff) {
           const nextName = aiproxyPatch.name?.trim() || channel.name;

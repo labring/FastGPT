@@ -225,33 +225,6 @@ export type BulkSyncSystemAIModelOperation = z.input<typeof BulkSyncSystemAIMode
 
 export type AIModelListSortBy = 'none' | 'idDesc';
 
-const BindingActorSchema = z.object({
-  userId: z.string().min(1),
-  teamId: z.string().min(1),
-  tmbId: z.string().min(1)
-});
-
-/** 仅保存尚未完成的增量。目标名称和删除状态始终取自同一条模型记录。 */
-export const PendingChannelChangesSchema = z.object({
-  id: EntityIdStringSchema,
-  previousModels: z.array(z.string().min(1)).optional(),
-  channelIds: z.array(z.number().int().positive()).optional(),
-  bindingActors: z.record(z.string().regex(/^[1-9][0-9]*$/), BindingActorSchema).optional(),
-  importChannelId: z.number().int().positive().optional(),
-  unboundChannelIds: z.array(z.number().int().positive()).optional()
-});
-export type PendingChannelChanges = z.infer<typeof PendingChannelChangesSchema>;
-
-export const ModelChannelChangeReadSchema = AIModelSummaryReadSchema.extend({
-  scope: ModelScopeWriteSchema,
-  teamId: EntityIdSchema.nullish(),
-  tmbId: EntityIdSchema.nullish(),
-  model: z.string().min(1),
-  deleteTime: PersistedDateSchema.nullish(),
-  pendingChannelChanges: PendingChannelChangesSchema
-});
-export type ModelChannelChange = z.infer<typeof ModelChannelChangeReadSchema>;
-
 export type AIModelRepository = {
   listIssueScanModels: (modelIds: readonly string[]) => Promise<AIModelIssueScanDTO[]>;
 
@@ -350,38 +323,6 @@ export type AIModelRepository = {
     patch: AIModelConfigPatch;
     tx?: DbSession;
   }) => Promise<{ matchedCount: number; modifiedCount: number }>;
-
-  /** 模型变更与渠道待办一同提交。重复改名合并历史名，未完成的绑定延续到最新名称。 */
-  stageChannelChanges: (params: {
-    changes: readonly {
-      modelId: string;
-      model: string;
-      previousModel?: string;
-      bindingActor?: z.infer<typeof BindingActorSchema>;
-    }[];
-    channelIds?: number[];
-    importChannelId?: number;
-    tx: DbSession;
-  }) => Promise<void>;
-
-  iteratePendingChannelChanges: (modelIds?: readonly string[]) => AsyncIterable<ModelChannelChange>;
-  /** 锁内确认待办仍有效，且待清理的旧名称未被同一作用域的另一模型复用。 */
-  canSyncChannelChange: (change: ModelChannelChange, oldModel?: string) => Promise<boolean>;
-  /** 按模型 ID 和该次待办 ID 成对确认，晚到的回执不会清除后续变更。 */
-  acknowledgeChannelChanges: (params: {
-    changes: readonly Pick<ModelChannelChange, '_id' | 'pendingChannelChanges'>[];
-    tx?: DbSession;
-  }) => Promise<void>;
-  /** 将 AI Proxy 已确认的手动增删同步到未完成的渠道待办，重绑撤销之前的解绑。 */
-  applyManualChannelBindings: (params: {
-    channelId: number;
-    /** 本次手动指定的名称，以及操作完成后渠道实际保留的全部名称。 */
-    editedModels: string[];
-    boundModels: string[];
-    scope: ModelScopeEnum;
-    tmbId: string;
-    tx?: DbSession;
-  }) => Promise<void>;
 
   /** 在作用域内批量更新指定模型 ID 集合的启停状态。 */
   updateActiveStatusByIdsInScope: (params: {

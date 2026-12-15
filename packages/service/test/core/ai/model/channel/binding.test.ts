@@ -36,7 +36,6 @@ import {
 } from '@fastgpt/service/core/ai/model/channel/binding';
 import { createModel, updateModel } from '@fastgpt/service/core/ai/model/service';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { findAIModelDocById } from '@test/utils/aiModelFixture';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
@@ -175,7 +174,7 @@ describe('channel binding write serialization', () => {
     });
   });
 
-  describe('manual edits during a pending rename', () => {
+  describe('manual edits after a partial rename', () => {
     const owner = {
       channelType: 'team' as const,
       teamId: '60000000000000000000000b',
@@ -195,9 +194,8 @@ describe('channel binding write serialization', () => {
       setChannel(2, { models: ['a'] });
       mocks.group.update.mockRejectedValueOnce(new Error('rename unavailable'));
       await updateModel({ ...owner, modelId, modelData: draft('b') });
-      expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toMatchObject({
-        previousModels: ['a']
-      });
+      expect(channels.get(1)?.models).toEqual(['a']);
+      expect(channels.get(2)?.models).toEqual(['b']);
       return modelId;
     };
 
@@ -219,7 +217,6 @@ describe('channel binding write serialization', () => {
         expect(channels.get(1)?.models).toEqual(['b']);
         await updateModel({ ...owner, modelId, modelData: draft('c') });
         expect(channels.get(1)?.models).toEqual(['c']);
-        expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toBeUndefined();
       }
     );
 
@@ -250,8 +247,6 @@ describe('channel binding write serialization', () => {
         await expect(
           updateModelChannelBindings({ ...owner, model: 'b', addChannelIds: [1] })
         ).rejects.toBe(error);
-        const pending = (await findAIModelDocById(modelId))?.pendingChannelChanges;
-        expect(pending).toMatchObject({ unboundChannelIds: applied ? [] : [1] });
         await updateModel({ ...owner, modelId, modelData: draft('c') });
         expect(channels.get(1)?.models).toEqual(applied ? ['c'] : []);
       }
@@ -260,7 +255,6 @@ describe('channel binding write serialization', () => {
     it.each(['model', 'channel'])('does not replay a rejected unlink via %s', async (via) => {
       // 渠道 1 改名失败，渠道 2 已经同步为 b，两个页面分别操作新旧名。
       const modelId = await startRename();
-      const before = (await findAIModelDocById(modelId))?.pendingChannelChanges;
       const error = new Error('unlink rejected');
       mocks.group.update.mockRejectedValueOnce(error);
       await expect(
@@ -268,75 +262,33 @@ describe('channel binding write serialization', () => {
           ? updateModelChannelBindings({ ...owner, model: 'b', removeChannelIds: [2] })
           : updateChannel({ ...owner, id: 1, channelData: { removeModels: ['a'] } })
       ).rejects.toBe(error);
-      expect((await findAIModelDocById(modelId))?.pendingChannelChanges).toEqual(before);
       await updateModel({ ...owner, modelId, modelData: draft('c') });
-      expect(channels.get(1)?.models).toEqual(['c']);
+      expect(channels.get(1)?.models).toEqual(['a']);
       expect(channels.get(2)?.models).toEqual(['c']);
     });
   });
 
-  it('preserves concurrently added models across a partial rename and retry', async () => {
-    setChannel(1, {
-      models: ['old-model', 'keep-model'],
-      model_mapping: { 'old-model': 'upstream/old' }
-    });
-    setChannel(2, { models: ['old-model'] });
-
+  it('continues after a failed channel write without reverting or retrying any channel', async () => {
+    setChannel(1, { models: ['old'] });
+    setChannel(2, { models: ['old'] });
+    setChannel(3, { models: ['old', 'new'], model_mapping: { old: 'before', new: 'manual' } });
     mocks.group.update.mockImplementation(async (id, patch) => {
-      if (id === 2) {
-        // 模拟渠道 1 改名后、重试前，有另一并发写入向渠道 1 追加了新模型。
-        channels.get(1)!.models.push('concurrent-model');
-        throw new Error('channel 2 update failed');
-      }
+      if (id === 2) throw new Error('channel 2 update failed');
       Object.assign(channels.get(id)!, patch);
     });
-
     await expect(
       syncModelNameInChannels({
         canWrite: async () => true,
-        oldModel: 'old-model',
-        newModel: 'new-model',
+        oldModel: 'old',
+        newModel: 'new',
         channelType: 'team',
         tmbId: TMB_ID
       })
     ).rejects.toThrow('channel 2 update failed');
-
-    expect(channels.get(1)?.models).toEqual(['new-model', 'keep-model', 'concurrent-model']);
-    expect(channels.get(1)?.model_mapping).toEqual({ 'new-model': 'upstream/old' });
-    mocks.group.update.mockImplementation(async (id, patch) =>
-      Object.assign(channels.get(id)!, patch)
-    );
-    await syncModelNameInChannels({
-      canWrite: async () => true,
-      oldModel: 'old-model',
-      newModel: 'new-model',
-      channelType: 'team',
-      tmbId: TMB_ID
-    });
-    expect(channels.get(2)?.models).toEqual(['new-model']);
-    expect(mocks.group.update).toHaveBeenCalledTimes(3);
-  });
-
-  it('stops processing further channels when the recovery lease expires', async () => {
-    setChannel(1, { models: ['deleted'] });
-    setChannel(2, { models: ['deleted'] });
-    let expired = false;
-    mocks.group.update.mockImplementationOnce(async () => {
-      expired = true;
-      throw new Error('write failed');
-    });
-    await expect(
-      removeModelsFromChannels({
-        channelType: 'team',
-        tmbId: TMB_ID,
-        models: ['deleted'],
-        selectUnclaimed: async (names) => new Set(names),
-        assertRecoveryValid: () => {
-          if (expired) throw new Error('recovery lease lost');
-        }
-      })
-    ).rejects.toThrow('recovery lease lost');
-    expect(mocks.group.get).toHaveBeenCalledTimes(1);
+    expect(mocks.group.update.mock.calls.map(([id]) => id)).toEqual([1, 2, 3]);
+    expect(channels.get(1)?.models).toEqual(['new']);
+    expect(channels.get(2)?.models).toEqual(['old']);
+    expect(channels.get(3)).toMatchObject({ models: ['new'], model_mapping: { new: 'manual' } });
   });
 
   it('removes deleted models against the latest channel state without clobbering concurrent additions', async () => {
