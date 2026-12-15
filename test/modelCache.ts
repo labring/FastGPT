@@ -1,4 +1,8 @@
-import { asRedisLogicalKey, getRedisRuntime, toPhysicalRedisKey } from '@fastgpt/dal/redis/runtime';
+import {
+  asRedisLogicalKey,
+  getConfiguredRedisRuntime,
+  toPhysicalRedisKey
+} from '@fastgpt/dal/redis/runtime';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { SystemCacheKeyEnum } from '@fastgpt/service/common/cache/type';
 import {
@@ -12,23 +16,45 @@ const SYSTEM_CATALOG_REDIS_KEY = toPhysicalRedisKey(
   asRedisLogicalKey(`VERSION_KEY:${SystemCacheKeyEnum.aiModelCatalog}`)
 );
 
+const writeModelCatalogVersion = (version: string) => {
+  const runtime = getConfiguredRedisRuntime();
+  if (!runtime) return undefined;
+  return runtime.getCommandConnection().set(SYSTEM_CATALOG_REDIS_KEY, version);
+};
+
 /**
  * 发布测试目录快照并同步写入测试 Redis 替身的系统目录版本，让生产读路径复用同一新鲜度判断。
- * 未配置 Redis 运行时的纯单测安全忽略写入，仅发布内存快照。
+ * 未配置 Redis 运行时的纯单测安全忽略写入，仅发布内存快照；调用方已显式 await 同步 Redis 时可关闭重复写入。
  */
-export const publishModelTestHandle = (handle: ModelHandle | undefined) => {
+export const publishModelTestHandle = (
+  handle: ModelHandle | undefined,
+  options?: { syncRedis?: boolean }
+) => {
   if (!handle) {
     publishSystemModelHandle(undefined);
     return;
   }
   const version = handle.version;
-  try {
-    const result = getRedisRuntime().getCommandConnection().set(SYSTEM_CATALOG_REDIS_KEY, version);
-    if (result && typeof (result as Promise<unknown>).catch === 'function') {
-      void (result as Promise<unknown>).catch(() => {});
-    }
-  } catch {}
+  if (options?.syncRedis !== false) {
+    try {
+      const result = writeModelCatalogVersion(version);
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch(() => {});
+      }
+    } catch {}
+  }
   publishSystemModelHandle(handle, { version });
+};
+
+/**
+ * 将测试模型快照版本同步写入当前活跃 Redis 并等待落盘。
+ * 未配置 Redis 运行时安全跳过；已配置 Redis 但写入失败时直接抛出错误，避免内存与 Redis 版本脱节。
+ */
+export const syncModelTestHandleToRedis = async (
+  handle: ModelHandle | undefined = getCachedSystemModelHandle()
+): Promise<void> => {
+  if (!handle) return;
+  await writeModelCatalogVersion(handle.version);
 };
 
 /** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取。 */

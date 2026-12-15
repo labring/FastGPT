@@ -495,13 +495,17 @@ const createSharedMockRedisClient = () => {
 
 const sharedRedisClient = createSharedMockRedisClient();
 
+/** 恢复进程级内存 Redis 运行时，供切换过真实 Redis 的集成用例在 teardown 时复原。 */
+export const restoreMockRedisRuntime = () =>
+  configureTestRedisRuntime({
+    redisUrl: 'redis://default:mypassword@localhost:6379',
+    clientFactory: (options) => {
+      const client = sharedRedisClient as any;
+      // Runtime 的 blocking/worker 角色必须拥有独立连接，测试中按 ioredis 的
+      // maxRetriesPerRequest=null 选项模拟 duplicate 生命周期，避免 XREAD 与 command 共用 mock。
+      return options.maxRetriesPerRequest === null ? (client.duplicate?.() ?? client) : client;
+    }
+  });
+
 // 通过公开配置入口让预加载的 service adapter 也使用内存 Redis，不依赖模块 mock 顺序。
-configureTestRedisRuntime({
-  redisUrl: 'redis://default:mypassword@localhost:6379',
-  clientFactory: (options) => {
-    const client = sharedRedisClient as any;
-    // Runtime 的 blocking/worker 角色必须拥有独立连接，测试中按 ioredis 的
-    // maxRetriesPerRequest=null 选项模拟 duplicate 生命周期，避免 XREAD 与 command 共用 mock。
-    return options.maxRetriesPerRequest === null ? (client.duplicate?.() ?? client) : client;
-  }
-});
+restoreMockRedisRuntime();

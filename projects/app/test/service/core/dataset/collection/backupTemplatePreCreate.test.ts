@@ -116,7 +116,7 @@ const insertCollection = async ({
 
 describe('backup / template pre-created data', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = false;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
     resetVectorMocks();
     mockCountPromptTokens.mockReset();
     mockCountPromptTokens.mockImplementation(async (text: string) =>
@@ -133,7 +133,10 @@ describe('backup / template pre-created data', () => {
     mockGetVectors.mockImplementation(async ({ inputs }) =>
       createMockVectorsResponse(inputs.map((input) => input.input))
     );
-    mockVectorInsert.mockResolvedValue({ insertIds: ['backup_vector_1'] });
+    let vectorSeq = 0;
+    mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+      insertIds: vectors.map(() => `backup_vector_${++vectorSeq}`)
+    }));
   });
 
   /** 备份导入的内容在请求内已切好，应先落库再更新索引。 */
