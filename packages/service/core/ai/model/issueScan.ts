@@ -5,7 +5,7 @@ import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/re
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   modelIssueScanMQService,
-  getModelIssueScanDueAt,
+  getModelIssueScanTiming,
   type ModelStatusChange
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -51,7 +51,7 @@ export const runModelTransactionWithIssueScan = async <
       if (issueChanges.length > 0) {
         await injectRepo(AIModelCatalogRepoToken).appendPendingIssueScan({
           scope: context,
-          batch: { revision, dueAt: getModelIssueScanDueAt(), changes: issueChanges },
+          batch: { revision, ...getModelIssueScanTiming(), changes: issueChanges },
           tx
         });
         hasPendingScan = true;

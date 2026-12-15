@@ -1,4 +1,5 @@
 import { DelayedError } from 'bullmq';
+import type { PendingModelIssueScan } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import type { ModelIssueStatus } from '@fastgpt/global/core/ai/model/issue';
 import { LeaseCache, RedisLeaseUnavailableError, type RedisLeaseContext } from '../../caches';
 import { bullMQ, type BullMQBinding } from '../binding';
@@ -21,11 +22,7 @@ type PendingModelChange = {
   window?: { firstRevision: number; lastRevision: number; nextStatus: ModelStatus };
 };
 
-export type ModelStatusChange = Pick<PendingModelChange, 'initialStatus' | 'modelScope'> & {
-  modelId: string;
-  revision: number;
-  nextStatus: ModelStatus;
-};
+export type ModelStatusChange = PendingModelIssueScan['changes'][number];
 
 type ModelChanges = Record<string, PendingModelChange>;
 
@@ -33,9 +30,8 @@ export type ModelIssueScanData = ModelIssueScanScope & { changes: ModelChanges }
 
 /** 每个窗口只确认自己实际扫描的批次。旧任务没有 revisions，沿用其扫描载荷。 */
 type ScanWindow = { dueAt: number; changes: ModelChanges; revisions?: number[] };
-type ScanBatch = { revision: number; dueAt?: number; changes: readonly ModelStatusChange[] };
 type ScanOutbox = {
-  load: () => Promise<readonly ScanBatch[]>;
+  load: () => Promise<readonly PendingModelIssueScan[]>;
   acknowledge: (revisions: readonly number[]) => Promise<void>;
 };
 type DeltaWindow = ScanWindow & { reconciliations?: ModelChanges };
@@ -61,13 +57,12 @@ const getJobId = (dedupId: string, revision: number) =>
 const getDedupId = (scope: ModelIssueScanScope) =>
   scope.scope === 'system' ? 'system' : `team:${scope.teamId}`;
 
-/** 在登记时确定截止时间，丢失任务后仍按原窗口补建。 */
-export const getModelIssueScanDueAt = () => {
-  // 无效的延迟配置不能阻断模型写事务，沿用默认时间。
+/** 记录真实变更时间，重放时按原截止时间划分窗口，避免延迟配置变更影响既有任务。 */
+export const getModelIssueScanTiming = () => {
+  const createdAt = Date.now();
   const delay = Number(process.env.MODEL_ISSUE_SCAN_DELAY_MS);
-  return (
-    Date.now() + (Number.isSafeInteger(delay) && delay > 0 ? delay : MODEL_ISSUE_SCAN_DELAY_MS)
-  );
+  const duration = Number.isSafeInteger(delay) && delay > 0 ? delay : MODEL_ISSUE_SCAN_DELAY_MS;
+  return { createdAt, dueAt: createdAt + duration };
 };
 
 /** 目录修订号给出提交顺序。抵消净变更后仍需核对窗口内资源同步写入的标记。 */
@@ -151,12 +146,30 @@ export class ModelIssueScanMQService {
       const pendingRevisions = getRevisions(pending?.data);
       const covered = new Set(pendingRevisions);
       const now = Date.now();
-      let earlier: ModelIssueScanJobData | undefined;
+      let restored: ModelIssueScanJobData | undefined;
       let data = pending?.data;
       for (const batch of batches) {
         if (covered.has(batch.revision)) continue;
-        // 已接手的任务排在待合并窗口之前。每个任务只按首个修订号查一次，跳过整批。
-        if (data === pending?.data) {
+        // 已排队且尚未被 Worker 接手的窗口仍可合并新变更。
+        if (pending && batch.revision >= (pendingRevisions[0] ?? 0)) {
+          data = this.mergeWindow({ scope, current: data, batch });
+          continue;
+        }
+
+        // 即使所有任务都丢失，也不能让旧窗口的补跑提前确认之后才发生的变更。
+        const window = restored?.delta ?? restored?.reconciliation;
+        if (
+          restored &&
+          window &&
+          batch.createdAt !== undefined &&
+          batch.createdAt >= window.dueAt
+        ) {
+          lease.assertValid();
+          await this.enqueue({ queue, dedupId, data: restored, now, deduplicate: false });
+          restored = undefined;
+        }
+        // 已接手的任务按首个修订号定位，一次跳过整个窗口。
+        if (!restored) {
           const claimed = await queue.getJob(getJobId(dedupId, batch.revision));
           if (claimed) {
             if ((await claimed.getState()) === 'failed') {
@@ -167,37 +180,31 @@ export class ModelIssueScanMQService {
             continue;
           }
         }
-        if (pendingRevisions.length && batch.revision < pendingRevisions[0]) {
-          // 旧任务丢失时，新窗口可能已经排队。两者各自沿用原截止时间。
-          earlier = this.mergeWindow({ scope, current: earlier, batch, now });
-        } else {
-          data = this.mergeWindow({ scope, current: data, batch, now });
-        }
+        restored = this.mergeWindow({ scope, current: restored, batch });
       }
-      if (earlier) {
+      if (restored) {
         lease.assertValid();
-        await this.enqueue({ queue, dedupId, data: earlier, now, deduplicate: false });
+        await this.enqueue({ queue, dedupId, data: restored, now, deduplicate: !pending });
       }
-      if (!data || data === pending?.data) return;
-      lease.assertValid();
-      if (pending) await pending.updateData(data);
-      else await this.enqueue({ queue, dedupId, data, now });
+      if (pending && data && data !== pending.data) {
+        lease.assertValid();
+        await pending.updateData(data);
+      }
     });
   }
 
   private mergeWindow({
     scope,
     current,
-    batch,
-    now
+    batch
   }: {
     scope: ModelIssueScanScope;
     current?: ModelIssueScanJobData;
-    batch: ScanBatch;
-    now: number;
+    batch: PendingModelIssueScan;
   }): ModelIssueScanJobData | undefined {
     const delta = mergeChanges(
-      current?.delta ?? { dueAt: batch.dueAt ?? now, changes: {} },
+      // 旧登记无截止时间，按已到期处理，避免用补建时间把后续新批次并入旧窗口。
+      current?.delta ?? { dueAt: batch.dueAt ?? 0, changes: {} },
       batch.changes
     );
     delta.revisions = [...(delta.revisions ?? []), batch.revision];

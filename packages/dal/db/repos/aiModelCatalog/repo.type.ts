@@ -53,7 +53,8 @@ export type UpsertSystemDefaultModelIdsWriteInput = z.input<
 const IssueScanRevisionSchema = z.number().int().positive();
 export const PendingModelIssueScanSchema = z.object({
   revision: IssueScanRevisionSchema,
-  /** 变更提交时计算的原定扫描时间（毫秒），历史登记没有该字段。 */
+  /** 登记时间和原定扫描时间（毫秒）。旧登记可缺省，补建时不能用当前延迟反推变更时间。 */
+  createdAt: z.number().int().positive().optional(),
   dueAt: z.number().int().positive().optional(),
   changes: z
     .array(

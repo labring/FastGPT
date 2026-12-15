@@ -38,6 +38,7 @@ const aiModelCatalogSchema = new Schema<AIModelCatalogMongoDoc>({
       new Schema(
         {
           revision: { type: Number, required: true },
+          createdAt: Number,
           dueAt: Number,
           changes: {
             type: [

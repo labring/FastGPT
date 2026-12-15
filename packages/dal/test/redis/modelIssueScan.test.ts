@@ -2,7 +2,7 @@ import { DelayedError } from 'bullmq';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelIssueScanMQService,
-  getModelIssueScanDueAt,
+  getModelIssueScanTiming,
   type ModelIssueScanData,
   type ModelIssueScanJobData,
   type ModelStatusChange
@@ -74,7 +74,7 @@ const makeService = () => {
     service.deliverPending(
       { scope: 'system' },
       {
-        load: async () => [{ revision, dueAt: getModelIssueScanDueAt(), changes }]
+        load: async () => [{ revision, ...getModelIssueScanTiming(), changes }]
       }
     );
 
@@ -137,15 +137,21 @@ describe('model issue scan queue', () => {
     expect(acknowledge).not.toHaveBeenCalled();
   });
 
-  it('clears a stale deduplication key and immediately restores a legacy batch without a deadline', async () => {
+  it('restores legacy work immediately after clearing a stale key and preserves the next deadline', async () => {
     const { queue, service } = makeService();
+    vi.spyOn(Date, 'now').mockReturnValue(openedAt + 5000);
     queue.getDeduplicationJobId.mockResolvedValue('lost');
     await service.deliverPending(
       { scope: 'system' },
-      { load: async () => [{ revision: 1, changes: [broken] }] }
+      {
+        load: async () => [
+          { revision: 1, changes: [broken] },
+          { revision: 2, createdAt: openedAt, dueAt, changes: [recovered] }
+        ]
+      }
     );
     expect(queue.removeDeduplicationKey).toHaveBeenCalledWith('system');
-    expect(queue.add.mock.calls[0][2]).toMatchObject({ delay: 0 });
+    expect(queue.add.mock.calls.map(([, , options]) => options.delay)).toEqual([0, hour - 5000]);
   });
 
   it('cancels reverted delta entries and retains reconciliation at the same deadline', async () => {

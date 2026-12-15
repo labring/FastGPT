@@ -155,7 +155,7 @@ describe('model issue scan with MongoDB', () => {
     expect(deliver.mock.calls.map(([scope]) => scope)).toEqual(expect.arrayContaining(scopes));
     for (const scope of scopes) {
       await expect(readPendingModelIssueScans(scope)).resolves.toMatchObject([
-        { revision: 1, dueAt: expect.any(Number) }
+        { revision: 1, createdAt: expect.any(Number), dueAt: expect.any(Number) }
       ]);
     }
     await expect(

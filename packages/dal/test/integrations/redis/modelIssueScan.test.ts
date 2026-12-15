@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import type { PendingModelIssueScan } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelIssueScanMQService,
   modelIssueScanMQService,
-  getModelIssueScanDueAt,
-  type ModelStatusChange
+  getModelIssueScanTiming,
+  type ModelStatusChange,
+  type ModelIssueScanData
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { BullMQBinding } from '@fastgpt/dal/redis/bullmq/binding';
 import { LeaseCache } from '@fastgpt/dal/redis/caches';
@@ -27,13 +29,13 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
 
   const createOutbox = () => {
     let revision = 0;
-    let batches: { revision: number; dueAt: number; changes: ModelStatusChange[] }[] = [];
+    let batches: PendingModelIssueScan[] = [];
     return {
       commit(changes: readonly StatusChange[]) {
         revision += 1;
         batches.push({
           revision,
-          dueAt: getModelIssueScanDueAt(),
+          ...getModelIssueScanTiming(),
           changes: changes.map((change) => ({ ...change, revision }))
         });
       },
@@ -291,31 +293,54 @@ describe.skipIf(!redisUrl)('model issue scan queue with Redis', () => {
     }
   });
 
-  it('restores a lost retry immediately without advancing a newer window', async () => {
-    const runner = makeManualRunner();
-    const started = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
-    const scan = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Scan failed'));
-    try {
-      await deliver(runner, [broken]);
-      clock.mockReturnValue(started + 3_600_000);
-      const worker = runner.getWorker(scan, getOutbox);
-      const job = await worker.getNextJob('first', { block: false });
-      await worker.processJob(job, 'first', () => false, new Set());
-      await deliver(runner, [{ ...broken, modelId: 'second' }]);
-      await job.remove();
-      await runner.deliverPending(scope, outbox);
-      await runner.deliverPending(scope, outbox);
-      const restored = await worker.getNextJob('restore', { block: false });
-      expect(restored?.data.delta?.revisions).toEqual([1]);
-      await worker.processJob(restored, 'restore', () => false, new Set());
-      expect(await outbox.load()).toMatchObject([{ revision: 2 }]);
-      const [later] = await getPending();
-      expect(later.timestamp + later.delay).toBe(started + 7_200_000);
-    } finally {
-      clock.mockRestore();
+  it.each(['retry only', 'both jobs'])(
+    'restores a lost retry without advancing the next window (lost %s)',
+    async (missing) => {
+      const runner = makeManualRunner();
+      const started = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+      const scans: string[][] = [];
+      const scan = vi
+        .fn(async ({ changes }: ModelIssueScanData) => {
+          scans.push(Object.keys(changes));
+        })
+        .mockRejectedValueOnce(new Error('Scan failed'));
+      try {
+        await deliver(runner, [broken]);
+        clock.mockReturnValue(started + 3_600_000);
+        const worker = runner.getWorker(scan, getOutbox);
+        const job = await worker.getNextJob('first', { block: false });
+        await worker.processJob(job, 'first', () => false, new Set());
+        await deliver(runner, [{ ...broken, modelId: 'second' }]);
+        clock.mockReturnValue(started + 3_605_000);
+        await deliver(runner, [{ ...broken, modelId: 'third' }]);
+        await job.remove();
+        if (missing === 'both jobs') {
+          // 补建时的延迟配置已变化，不能用它推断已提交批次的窗口。
+          vi.stubEnv('MODEL_ISSUE_SCAN_DELAY_MS', '7200000');
+          const [later] = await getPending();
+          await later.remove();
+        }
+        await runner.deliverPending(scope, outbox);
+        await runner.deliverPending(scope, outbox);
+        const restored = await worker.getNextJob('restore', { block: false });
+        expect(restored?.data.delta?.revisions).toEqual([1]);
+        await worker.processJob(restored, 'restore', () => false, new Set());
+        expect(scans).toEqual([[broken.modelId]]);
+        expect(await outbox.load()).toMatchObject([{ revision: 2 }, { revision: 3 }]);
+        const [later] = await getPending();
+        expect(later.timestamp + later.delay).toBe(started + 7_200_000);
+        clock.mockReturnValue(started + 7_200_000);
+        const next = await worker.getNextJob('next', { block: false });
+        expect(next?.data.delta?.revisions).toEqual([2, 3]);
+        await worker.processJob(next, 'next', () => false, new Set());
+        expect(scans).toEqual([[broken.modelId], ['second', 'third']]);
+        expect(await outbox.load()).toEqual([]);
+      } finally {
+        clock.mockRestore();
+      }
     }
-  });
+  );
 
   it('keeps reconciliation at the original deadline when new delta windows open and cancel', async () => {
     const anchor = {
