@@ -68,12 +68,13 @@ const pendingChannelIds = ({
 }: ModelChannelChange) => (importChannelId ? [...channelIds, importChannelId] : channelIds);
 
 // 多次追加可合并到同一待办。按操作人分组后复用原有绑定审计，只记录实际新增的渠道。
-const groupBindingsByActor = ({
-  channelIds,
-  bindingActors
-}: ModelChannelChange['pendingChannelChanges']) => {
+const groupBindingsByActor = (
+  { channelIds, bindingActors }: ModelChannelChange['pendingChannelChanges'],
+  failedRenames: Set<number>
+) => {
   const groups = new Map<string, { audit?: ModelAuditActor; ids: number[] }>();
   for (const id of channelIds ?? []) {
+    if (failedRenames.has(id)) continue;
     const audit = bindingActors?.[id];
     const key = audit ? `${audit.userId}:${audit.tmbId}` : '';
     const group = groups.get(key);
@@ -169,9 +170,16 @@ const syncPendingModelChannels = async ({
       assertValid?.();
       return current;
     };
+    // 不同旧名、导入和补绑可能涉及不同渠道。一项失败仍继续其他项，全部成功才确认待办。
+    const failures: unknown[] = [];
+    // 同一渠道的补绑依赖改名成功，否则会把新旧两个名称同时写进去。
+    const failedRenames = new Set<number>();
+    const recordFailure = (error: unknown) => {
+      assertValid?.();
+      failures.push(error);
+    };
     try {
-      const previous = pending.previousModels ?? [];
-      for (const oldModel of previous) {
+      for (const oldModel of pending.previousModels ?? []) {
         if (oldModel === model) continue;
         await syncModelNameInChannels({
           ...scope,
@@ -180,30 +188,36 @@ const syncPendingModelChannels = async ({
           pendingChannelIds: pendingChannelIds(row),
           unboundChannelIds: pending.unboundChannelIds,
           assertRecoveryValid: assertValid,
+          onChannelFailure: (id) => failedRenames.add(id),
           canWrite: () => canWrite(oldModel)
-        });
+        }).catch(recordFailure);
       }
       const importId = pending.importChannelId;
-      if (importId && !pending.unboundChannelIds?.includes(importId)) {
+      if (
+        importId &&
+        !failedRenames.has(importId) &&
+        !pending.unboundChannelIds?.includes(importId)
+      ) {
         const results = await bindImportedModelsToChannel({
           ...scope,
           channelId: importId,
           models: [model],
           currentModels: async () => new Set((await canWrite()) ? [model] : [])
-        });
-        const result = results.get(model);
+        }).catch(recordFailure);
+        assertValid?.();
+        const result = results?.get(model);
         if (
           result &&
           result.status !== 'success' &&
           result.error !== ModelErrEnum.channelNotExist &&
           result.error !== ModelErrEnum.channelModelMappingConflict
         ) {
-          throw new Error(result.error);
+          recordFailure(new Error(result.error));
         }
       }
       if (pending.channelIds?.length) {
-        const results = await Promise.allSettled(
-          Array.from(groupBindingsByActor(pending), ({ audit, ids }) =>
+        await Promise.all(
+          Array.from(groupBindingsByActor(pending, failedRenames), ({ audit, ids }) =>
             updateModelChannelBindings({
               ...scope,
               model,
@@ -219,13 +233,13 @@ const syncPendingModelChannels = async ({
                       for (const id of result.addedChannelIds) bound.add(id);
                     }
                   })
-            })
+            }).catch(recordFailure)
           )
         );
-        const failed = results.find((result) => result.status === 'rejected');
-        if (failed) throw failed.reason;
       }
       assertValid?.();
+      if (failures.length)
+        throw new AggregateError(failures, 'Model channel synchronization failed');
       await repo.acknowledgeChannelChanges({ changes: [row] });
     } catch (error) {
       assertValid?.();

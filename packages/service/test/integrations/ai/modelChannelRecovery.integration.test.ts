@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -138,6 +139,40 @@ describe.runIf(process.env.MODEL_CHANNEL_INTEGRATION === '1')(
       }
     );
 
+    it('keeps later renames and new bindings moving while the first channel is offline', async () => {
+      const offline = await createChannel();
+      const healthy = await createChannel();
+      const delayed = await createChannel();
+      const name = 'm-' + createEntityId();
+      const update = client.update;
+      let creating = true;
+      let delayBinding = true;
+      const writes = vi.spyOn(client, 'update').mockImplementation(async (id, patch) => {
+        if ((!creating && id === offline) || (delayBinding && id === delayed))
+          throw new Error('channel unavailable');
+        return update(id, patch);
+      });
+      const { modelId } = await createModel({
+        modelData: draft(name),
+        channelIds: [offline, healthy, delayed]
+      });
+      creating = false;
+      await updateModel({ modelId, modelData: draft(name + '-b') });
+      expect((await client.get(healthy)).models).toEqual([name + '-b']);
+      delayBinding = false;
+      const next = draft(name + '-c');
+      await updateModel({ modelId, modelData: next });
+      await run();
+      expect((await client.get(offline)).models).toEqual([name]);
+      expect((await client.get(healthy)).models).toEqual([next.model]);
+      expect((await client.get(delayed)).models).toEqual([next.model]);
+      expect(await pending(modelId)).toBeDefined();
+      writes.mockRestore();
+      await run();
+      expect((await client.get(offline)).models).toEqual([next.model]);
+      expect(await pending(modelId)).toBeUndefined();
+    });
+
     it('cleans healthy channels while the first deletion keeps failing', async () => {
       const ids = [await createChannel(), await createChannel()];
       const modelIds = [];
@@ -166,7 +201,7 @@ describe.runIf(process.env.MODEL_CHANNEL_INTEGRATION === '1')(
       for (const modelId of modelIds) expect(await pending(modelId)).toBeUndefined();
     });
 
-    it('audits only new template bindings for each actor across retries', async () => {
+    it('audits each template addition once after a lost response and a partial retry', async () => {
       const first = await createChannel();
       const second = await createChannel();
       const modelData = draft('m-' + createEntityId());
@@ -193,8 +228,9 @@ describe.runIf(process.env.MODEL_CHANNEL_INTEGRATION === '1')(
       writes.mockRestore();
       const update = client.update;
       vi.spyOn(client, 'update').mockImplementation(async (id, patch) => {
-        if (id === second) throw new Error('still unavailable');
-        return update(id, patch);
+        // 一个渠道已写入但回执丢失，另一个实际未写入。仅确认生效的增量应进入审计。
+        if (id === first) await update(id, patch);
+        throw new AxiosError('connection interrupted', 'ECONNRESET');
       });
       await run();
       expect(auditLog).toHaveBeenCalledTimes(1);

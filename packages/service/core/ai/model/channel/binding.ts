@@ -184,11 +184,8 @@ export const updateModelChannelBindings = async ({
       channelType,
       tmbId,
       fn: async ({ assertValid }) => {
-        const latestChannel = await resolveChannelForOperation({
-          id: channelId,
-          channelType,
-          tmbId
-        }).catch((error) => {
+        const target = { id: channelId, channelType, tmbId };
+        const latestChannel = await resolveChannelForOperation(target).catch((error) => {
           if (canBind && error === ModelErrEnum.channelNotExist) return;
           throw error;
         });
@@ -208,7 +205,14 @@ export const updateModelChannelBindings = async ({
             : stripModelsFromChannel(latestChannel, new Set([trimmedModel]));
         if (!patch) return;
         assertValid();
-        await client.update(channelId, patch);
+        await client.update(channelId, patch).catch(async (error) => {
+          // 待补绑定写前确定缺失。响应不明确时在同一把锁内读回，确认生效才计入新增和审计。
+          if (!canBind || action !== 'add' || !isAiproxyAmbiguousWriteError(error)) throw error;
+          assertValid();
+          const observed = await resolveChannelForOperation(target).catch(() => undefined);
+          assertValid();
+          if (!observed?.models?.includes(trimmedModel)) throw error;
+        });
         const channelLabel = latestChannel.name?.trim() || String(channelId);
         if (action === 'add') {
           addedChannelIds.push(channelId);
@@ -263,6 +267,7 @@ type ChannelReferenceScope = {
   tmbId: string;
   pendingChannelIds?: number[];
   assertRecoveryValid?: () => void;
+  onChannelFailure?: (channelId: number) => void;
 };
 
 /**
@@ -274,6 +279,7 @@ const patchReferencingChannels = async ({
   tmbId,
   pendingChannelIds,
   assertRecoveryValid,
+  onChannelFailure,
   models,
   buildPatch
 }: ChannelReferenceScope & {
@@ -283,7 +289,13 @@ const patchReferencingChannels = async ({
   ) => Promise<UpdateChannelData | undefined>;
 }) => {
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
-  const channels = await tolerateNotFound(() => client.listAll(), []);
+  const failures: unknown[] = [];
+  // 列表不可用时仍逐个检查已登记的目标，保留待办以便后续发现其他旧引用。
+  const channels = await tolerateNotFound(() => client.listAll(), []).catch((error) => {
+    assertRecoveryValid?.();
+    failures.push(error);
+    return [];
+  });
   const candidates = new Set(pendingChannelIds);
   for (const channel of channels ?? []) {
     if (
@@ -293,7 +305,6 @@ const patchReferencingChannels = async ({
       candidates.add(channel.id);
     }
   }
-  const failures: unknown[] = [];
   for (const channelId of candidates) {
     assertRecoveryValid?.();
     await withChannelWriteLock({
@@ -312,6 +323,7 @@ const patchReferencingChannels = async ({
     }).catch((error) => {
       // 单渠道失败不影响其他渠道，统一补偿租约失效则立即结束本轮。
       assertRecoveryValid?.();
+      onChannelFailure?.(channelId);
       failures.push(error);
     });
   }
