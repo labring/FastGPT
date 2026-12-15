@@ -2,7 +2,6 @@ import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { filterGPTMessageByMaxContext } from '../llm/utils';
-import json5 from 'json5';
 import { createLLMResponse } from '../llm/request';
 import { useTextCosine } from '../hooks/useTextCosine';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -12,6 +11,7 @@ import type {
   EmbeddingModelDataType,
   LLMModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
+import { parseModelJsonArray } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.FUNCTIONS);
 
@@ -218,12 +218,16 @@ export const queryExtension = async ({
     }
 
     // 2. Parse answer
-    const start = answer.indexOf('[');
-    const end = answer.lastIndexOf(']');
-    if (start === -1 || end === -1) {
-      logger.warn('Query extension returned invalid JSON', {
-        answer
-      });
+    const parsedRes = parseModelJsonArray(answer);
+    if (!parsedRes.ok) {
+      logger.warn(
+        parsedRes.stage === 'missing_array'
+          ? 'Query extension returned invalid JSON'
+          : 'Query extension failed to parse JSON',
+        parsedRes.stage === 'parse_json'
+          ? { stage: parsedRes.stage, error: parsedRes.error }
+          : { stage: parsedRes.stage }
+      );
       return {
         rawQuery: query,
         extensionQueries: [],
@@ -231,8 +235,8 @@ export const queryExtension = async ({
         embeddingModel: embeddingModel.model,
         requestId,
         seconds: getSeconds(),
-        inputTokens: inputTokens,
-        outputTokens: outputTokens,
+        inputTokens,
+        outputTokens,
         cacheReadTokens,
         cacheCreationTokens,
         usedUserOpenAIKey,
@@ -240,40 +244,26 @@ export const queryExtension = async ({
       };
     }
 
-    // Intercept the content of [] and retain []
-    const jsonStr = answer.substring(start, end + 1);
+    const queries = parsedRes.items.map((item) => String(item).trim()).filter(Boolean);
+
+    if (queries.length === 0) {
+      return {
+        rawQuery: query,
+        extensionQueries: [],
+        llmModel: llmModel.model,
+        embeddingModel: embeddingModel.model,
+        requestId,
+        seconds: getSeconds(),
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        usedUserOpenAIKey,
+        embeddingTokens: 0
+      };
+    }
 
     try {
-      // 优先原样解析，保留检索词中的转义引号、反斜杠和连续空格；
-      // 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
-      const parsedQueries: unknown = (() => {
-        try {
-          return json5.parse(jsonStr);
-        } catch {
-          return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
-        }
-      })();
-      const queries = Array.isArray(parsedQueries)
-        ? parsedQueries.map((item) => String(item).trim()).filter(Boolean)
-        : [];
-
-      if (queries.length === 0) {
-        return {
-          rawQuery: query,
-          extensionQueries: [],
-          llmModel: llmModel.model,
-          embeddingModel: embeddingModel.model,
-          requestId,
-          seconds: getSeconds(),
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens,
-          usedUserOpenAIKey,
-          embeddingTokens: 0
-        };
-      }
-
       // 3. 通过计算获取到最优的检索词
       const { lazyGreedyQuerySelection, embeddingModel: useEmbeddingModel } = useTextCosine({
         embeddingModel
@@ -302,8 +292,8 @@ export const queryExtension = async ({
       };
     } catch (error) {
       logger.warn('Query extension failed', {
-        error,
-        answer
+        stage: 'select_queries',
+        error
       });
       return {
         rawQuery: query,

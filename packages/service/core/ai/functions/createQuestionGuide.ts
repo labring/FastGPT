@@ -4,11 +4,11 @@ import {
   QuestionGuidePrompt,
   QuestionGuideFooterPrompt
 } from '@fastgpt/global/core/ai/prompt/agent';
-import json5 from 'json5';
 import { createLLMResponse } from '../llm/request';
 import { checkOutputTextModeration } from '../../plugin/moderation/output';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { parseModelJsonArray } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.FUNCTIONS);
 
@@ -52,11 +52,16 @@ export async function createQuestionGuide({
     }
   });
 
-  const start = answer.indexOf('[');
-  const end = answer.lastIndexOf(']');
-
-  if (start === -1 || end === -1) {
-    logger.warn('Question guide response missing JSON array', { answer });
+  const parsedRes = parseModelJsonArray(answer);
+  if (!parsedRes.ok) {
+    logger.warn(
+      parsedRes.stage === 'missing_array'
+        ? 'Question guide response missing JSON array'
+        : 'Failed to parse question guide JSON',
+      parsedRes.stage === 'parse_json'
+        ? { stage: parsedRes.stage, error: parsedRes.error }
+        : { stage: parsedRes.stage }
+    );
     return {
       result: [],
       inputTokens,
@@ -66,22 +71,11 @@ export async function createQuestionGuide({
     };
   }
 
-  const jsonStr = answer.substring(start, end + 1);
+  const rawList = parsedRes.items.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0
+  );
 
   try {
-    // 优先原样解析，保留问题中的转义引号、反斜杠和连续空格；
-    // 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
-    const parsed: unknown = (() => {
-      try {
-        return json5.parse(jsonStr);
-      } catch {
-        return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
-      }
-    })();
-    const rawList = Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : [];
-
     const moderatedList: string[] = [];
     for (const item of rawList) {
       const checkRes = await checkOutputTextModeration({
@@ -102,7 +96,10 @@ export async function createQuestionGuide({
       cacheCreationTokens
     };
   } catch (error) {
-    logger.warn('Failed to parse question guide JSON', { error, raw: jsonStr });
+    logger.warn('Failed to moderate question guide suggestions', {
+      stage: 'moderation',
+      error
+    });
 
     return {
       result: [],
