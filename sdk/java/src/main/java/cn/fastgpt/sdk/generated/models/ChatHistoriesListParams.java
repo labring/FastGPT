@@ -118,7 +118,7 @@ public final class ChatHistoriesListParams {
 
   /**
    * 对话来源筛选；应用 API Key 固定查询 API 来源，无需传入
-   * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+   * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
    */
   @JsonProperty("source")
   public JsonField<String> source() {
@@ -274,7 +274,7 @@ public final class ChatHistoriesListParams {
 
     /**
      * 对话来源筛选；应用 API Key 固定查询 API 来源，无需传入
-     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+     * Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
      */
     public Builder source(String value) {
       this.source = JsonField.ofNullable(value);

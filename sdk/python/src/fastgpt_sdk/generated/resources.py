@@ -183,7 +183,7 @@ _CHAT_COMPLETIONS_V2_SPEC = OperationSpec(
     identity_carrier="body",
     path_params=(),
     query_params=(),
-    body_params=("appId", "chatId", "metadata", "messages", "variables", "responseChatItemId", "detail", "retainDatasetCite", "showSkillReferences", "interruptId", "interruptAction", "customUid", "authProxy"),
+    body_params=("appId", "chatId", "metadata", "messages", "variables", "responseChatItemId", "detail", "retainDatasetCite", "showSkillReferences", "interruptId", "customUid", "authProxy"),
 )
 
 _CHAT_FEEDBACKS_UPDATE_USER_SPEC = OperationSpec(
@@ -760,7 +760,7 @@ class AppsLogsResource:
         chat_timespan: Literal["day", "week", "month", "quarter"],
         app_timespan: Literal["day", "week", "month", "quarter"],
         app_id: str | NotGiven = NOT_GIVEN,
-        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         offset: float | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
     ) -> AppsLogsGetChartDataRes:
@@ -906,7 +906,7 @@ class AppsLogsResource:
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
-        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
@@ -1198,7 +1198,7 @@ class ChatHistoriesResource:
         offset: int | NotGiven = NOT_GIVEN,
         app_id: str | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
-        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
+        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
         start_create_time: str | NotGiven = NOT_GIVEN,
         end_create_time: str | NotGiven = NOT_GIVEN,
         start_update_time: str | NotGiven = NOT_GIVEN,
@@ -1366,7 +1366,7 @@ class ChatRecordsResource:
     ) -> None:
         """删除对话
 
-        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
         """
         self._client._request(
         spec=_CHAT_RECORDS_DELETE_SPEC,
@@ -1670,7 +1670,6 @@ class ChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -1727,7 +1726,6 @@ class ChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -3191,7 +3189,7 @@ class WithRawResponseAppsLogsResource:
         chat_timespan: Literal["day", "week", "month", "quarter"],
         app_timespan: Literal["day", "week", "month", "quarter"],
         app_id: str | NotGiven = NOT_GIVEN,
-        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         offset: float | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
     ) -> APIResponse[AppsLogsGetChartDataRes]:
@@ -3337,7 +3335,7 @@ class WithRawResponseAppsLogsResource:
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
-        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
@@ -3637,7 +3635,7 @@ class WithRawResponseChatHistoriesResource:
         offset: int | NotGiven = NOT_GIVEN,
         app_id: str | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
-        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
+        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
         start_create_time: str | NotGiven = NOT_GIVEN,
         end_create_time: str | NotGiven = NOT_GIVEN,
         start_update_time: str | NotGiven = NOT_GIVEN,
@@ -3809,7 +3807,7 @@ class WithRawResponseChatRecordsResource:
     ) -> APIResponse[None]:
         """删除对话
 
-        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
         """
         return cast(
             APIResponse[None],
@@ -4115,7 +4113,6 @@ class WithRawResponseChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -5596,7 +5593,7 @@ class AsyncAppsLogsResource:
         chat_timespan: Literal["day", "week", "month", "quarter"],
         app_timespan: Literal["day", "week", "month", "quarter"],
         app_id: str | NotGiven = NOT_GIVEN,
-        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         offset: float | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
     ) -> AppsLogsGetChartDataRes:
@@ -5742,7 +5739,7 @@ class AsyncAppsLogsResource:
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
-        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
@@ -6034,7 +6031,7 @@ class AsyncChatHistoriesResource:
         offset: int | NotGiven = NOT_GIVEN,
         app_id: str | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
-        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
+        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
         start_create_time: str | NotGiven = NOT_GIVEN,
         end_create_time: str | NotGiven = NOT_GIVEN,
         start_update_time: str | NotGiven = NOT_GIVEN,
@@ -6202,7 +6199,7 @@ class AsyncChatRecordsResource:
     ) -> None:
         """删除对话
 
-        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
         """
         await self._client._request(
         spec=_CHAT_RECORDS_DELETE_SPEC,
@@ -6506,7 +6503,6 @@ class AsyncChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -6563,7 +6559,6 @@ class AsyncChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
@@ -8027,7 +8022,7 @@ class AsyncWithRawResponseAppsLogsResource:
         chat_timespan: Literal["day", "week", "month", "quarter"],
         app_timespan: Literal["day", "week", "month", "quarter"],
         app_id: str | NotGiven = NOT_GIVEN,
-        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        source: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         offset: float | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,
     ) -> APIResponse[AppsLogsGetChartDataRes]:
@@ -8173,7 +8168,7 @@ class AsyncWithRawResponseAppsLogsResource:
         feedback_type: Literal["all", "has_feedback", "good", "bad"] | NotGiven = NOT_GIVEN,
         unread_only: bool | NotGiven = NOT_GIVEN,
         error_filter: Literal["all", "has_error"] | NotGiven = NOT_GIVEN,
-        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
+        sources: Sequence[Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"]] | NotGiven = NOT_GIVEN,
         tmb_ids: list[str] | NotGiven = NOT_GIVEN,
         out_link_uids: list[str] | NotGiven = NOT_GIVEN,
         chat_search: str | NotGiven = NOT_GIVEN,
@@ -8473,7 +8468,7 @@ class AsyncWithRawResponseChatHistoriesResource:
         offset: int | NotGiven = NOT_GIVEN,
         app_id: str | NotGiven = NOT_GIVEN,
         page_size: int | NotGiven = NOT_GIVEN,
-        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
+        source: Literal["test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown"] | NotGiven = NOT_GIVEN,
         start_create_time: str | NotGiven = NOT_GIVEN,
         end_create_time: str | NotGiven = NOT_GIVEN,
         start_update_time: str | NotGiven = NOT_GIVEN,
@@ -8645,7 +8640,7 @@ class AsyncWithRawResponseChatRecordsResource:
     ) -> APIResponse[None]:
         """删除对话
 
-        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+        通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
         """
         return cast(
             APIResponse[None],
@@ -8951,7 +8946,6 @@ class AsyncWithRawResponseChatResource:
         retain_dataset_cite: bool | NotGiven = NOT_GIVEN,
         show_skill_references: bool | NotGiven = NOT_GIVEN,
         interrupt_id: str | NotGiven = NOT_GIVEN,
-        interrupt_action: Literal["cancel"] | NotGiven = NOT_GIVEN,
         custom_uid: str | NotGiven = NOT_GIVEN,
         auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | Mapping[str, Any] | NotGiven = NOT_GIVEN,
         request_options: RequestOptions | None = None,

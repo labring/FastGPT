@@ -208,7 +208,7 @@ type AppsLogsSearchParams struct {
 
 type AppsLogsSearchResListItemPublishSource struct {
 	// 最近一次运行的调用渠道类型；无法识别时归为 unknown
-	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
 	Type *string `json:"type,omitempty"`
 	// 渠道记录的数据库 ID；内部入口及无法恢复引用的历史数据可省略
 	ID *string `json:"id,omitempty"`
@@ -247,7 +247,7 @@ type AppsLogsSearchResListItem struct {
 	// 自定义对话标题
 	CustomTitle *string `json:"customTitle,omitempty"`
 	// 旧调用渠道类型，兼容保留；使用 publishSource.type
-	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
 	//
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
 	Source string `json:"source"`
@@ -894,9 +894,6 @@ type ChatCompletionsV2Params struct {
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
 	// 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
 	InterruptID Opt[string] `json:"interruptId,omitzero"`
-	// 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）
-	// Fixed literal value: "cancel".
-	InterruptAction Opt[string] `json:"interruptAction,omitzero"`
 	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -1138,7 +1135,7 @@ type ChatHistoriesListParams struct {
 	// 每页条数，默认 20，最大 500，超出自动按 500 处理
 	PageSize Opt[int] `json:"pageSize,omitzero"`
 	// 对话来源筛选；应用 API Key 固定查询 API 来源，无需传入
-	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "dingtalk", "unknown".
+	// Allowed values: "test", "online", "share", "api", "cronJob", "feishu", "official_account", "wecom", "wechat", "mcp", "mcp_publish", "dingtalk", "unknown".
 	Source Opt[string] `json:"source,omitzero"`
 	// 创建时间开始
 	StartCreateTime Opt[string] `json:"startCreateTime,omitzero"`
@@ -4138,11 +4135,24 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentIte
 	return &out, true
 }
 
+// 子 Agent 工具恢复完成后回填的执行引用指针
+type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef struct {
+	// 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+	SubSessionID any `json:"subSessionId"`
+	// 本次工具调用对应的子 Agent 单调运行轮次号
+	RunSeq int `json:"runSeq"`
+	// 本次子 Agent 调用的运行状态
+	// Allowed values: "completed", "failed", "stopped", "unknown".
+	Status string `json:"status"`
+}
+
 type ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItem struct {
 	ID       string `json:"id"`
 	Response string `json:"response"`
 	// 子工具恢复时返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具恢复完成后回填的执行引用指针
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemReasoning struct {
@@ -4157,6 +4167,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemToolsItem struct {
 	Response   *string `json:"response,omitempty"`
 	// 工具实际返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 	// 仅展示工具信息，不提供参数或响应详情
 	HideDetails *bool `json:"hideDetails,omitempty"`
 	// 隐藏内部工具展示，仍保留模型上下文
@@ -4178,18 +4190,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractive struct {
 	Type string `json:"type"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -4240,18 +4243,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelectParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserSelect decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect when it matches that variant.
@@ -4280,8 +4274,6 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	MaxFiles *int `json:"maxFiles,omitempty"`
 	// 是否允许在对话中选择普通文件
 	CanSelectFile *bool `json:"canSelectFile,omitempty"`
-	// 是否使用自定义 PDF 解析配置
-	CustomPDFParse *bool `json:"customPdfParse,omitempty"`
 	// 是否允许在对话中选择图片
 	CanSelectImg *bool `json:"canSelectImg,omitempty"`
 	// 是否允许在对话中选择视频
@@ -4297,9 +4289,7 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	// 当前填写值
-	Value any `json:"value,omitempty"`
-	// Allowed values: "string", "number", "boolean", "object", "arrayString", "arrayNumber", "arrayBoolean", "arrayObject", "arrayAny", "any", "chatHistory", "datasetQuote", "dynamic", "selectDataset", "selectApp".
-	ValueType   string  `json:"valueType"`
+	Value       any     `json:"value,omitempty"`
 	Description *string `json:"description,omitempty"`
 	// 默认值
 	DefaultValue any  `json:"defaultValue,omitempty"`
@@ -4313,19 +4303,17 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInpu
 	Max             *float64                                              `json:"max,omitempty"`
 	Min             *float64                                              `json:"min,omitempty"`
 	List            []ChatInitResAppPluginInputsItemInputListItemListItem `json:"list,omitempty"`
-	// 选项配置方式（input 手动输入 / reference 变量引用）
-	// Allowed values: "input", "reference".
-	ListInputType *string `json:"listInputType,omitempty"`
-	// 动态选项引用变量列表
-	ListReference  [][2]string `json:"listReference,omitempty"`
-	CanLocalUpload *bool       `json:"canLocalUpload,omitempty"`
-	CanURLUpload   *bool       `json:"canUrlUpload,omitempty"`
+	CanLocalUpload  *bool                                                 `json:"canLocalUpload,omitempty"`
+	CanURLUpload    *bool                                                 `json:"canUrlUpload,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams struct {
 	Description string                                                                                 `json:"description"`
 	InputForm   []ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParamsInputFormItem `json:"inputForm"`
-	Submitted   *bool                                                                                  `json:"submitted,omitempty"`
+	// 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Submitted *bool `json:"submitted,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
@@ -4334,18 +4322,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInputParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsUserInput decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput when it matches that variant.
@@ -4371,7 +4350,6 @@ func (u ChatRecordsListByAnchorResListItemAIValueItemInteractive) AsUserInput() 
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams struct {
 	Description *string `json:"description,omitempty"`
-	Continue    *bool   `json:"continue,omitempty"`
 }
 
 type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct {
@@ -4380,18 +4358,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPauseParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsPaymentPause decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause when it matches that variant.
@@ -4428,18 +4397,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk struct {
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsAgentAsk decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk when it matches that variant.
@@ -4469,18 +4429,9 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPrev
 	Params ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAskParams `json:"params"`
 	// 服务端签发的不透明交互 ID
 	InterruptID string `json:"interruptId"`
-	// 续跑模式：submit 原位合并 / query 新建轮次
-	// Allowed values: "submit", "query".
-	ContinuationMode string `json:"continuationMode"`
 	// 卡片展示状态
-	// Allowed values: "pending", "submitted", "cancelled", "expired".
+	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
-	// 仅用于前端表单结果回填展示，服务端绝不信任
-	SourceNodeID *string `json:"sourceNodeId,omitempty"`
-	// 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-	ParentToolCallID *string `json:"parentToolCallId,omitempty"`
-	// 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应）
-	PendingInterruptCount *int `json:"pendingInterruptCount,omitempty"`
 }
 
 // AsWorkflowBuilderPreview decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview when it matches that variant.
@@ -4559,6 +4510,700 @@ type ChatRecordsListByAnchorResListItemAIValueItemAgentAsk struct {
 	AskID string `json:"askId"`
 }
 
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem struct {
+	Role             string  `json:"role"`
+	Name             *string `json:"name,omitempty"`
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	DataID           *string `json:"dataId,omitempty"`
+	HideInUI         *bool   `json:"hideInUI,omitempty"`
+	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
+	RawJSON json.RawMessage `json:"-"`
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+	var plain rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+	if err := json.Unmarshal(data, &plain); err != nil {
+		if json.Valid(data) {
+			return nil
+		}
+		return err
+	}
+	plain.RawJSON = u.RawJSON
+	*u = ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(plain)
+	return nil
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) MarshalJSON() ([]byte, error) {
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+	return json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContentPart struct {
+	// Fixed literal value: "text".
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	Key  *string `json:"key,omitempty"`
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent struct {
+	text    string
+	parts   []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContentPart
+	isText  bool
+	isParts bool
+	RawJSON json.RawMessage `json:"-"`
+}
+
+// IsText reports whether the content is a plain string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) IsText() bool {
+	return u.isText
+}
+
+// IsParts reports whether the content is a structured slice of parts.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) IsParts() bool {
+	return u.isParts
+}
+
+// Text returns the string content and true when the value is a string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) Text() (string, bool) {
+	if !u.isText {
+		return "", false
+	}
+	return u.text, true
+}
+
+// Parts returns the structured parts slice and true when the value is an array.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) Parts() ([]ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContentPart, bool) {
+	if !u.isParts {
+		return nil, false
+	}
+	return u.parts, true
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	u.isText = false
+	u.isParts = false
+	u.text = ""
+	u.parts = nil
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		u.text = s
+		u.isText = true
+		return nil
+	}
+	var arr []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContentPart
+	if err := json.Unmarshal(data, &arr); err == nil {
+		u.parts = arr
+		u.isParts = true
+		return nil
+	}
+	if json.Valid(data) {
+		return nil
+	}
+	return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent: invalid JSON")
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent) MarshalJSON() ([]byte, error) {
+	if u.isText {
+		return json.Marshal(u.text)
+	}
+	if u.isParts {
+		if u.parts == nil {
+			return []byte("[]"), nil
+		}
+		return json.Marshal(u.parts)
+	}
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	return []byte("null"), nil
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystem struct {
+	// Fixed literal value: "system".
+	Role             string                                                                              `json:"role"`
+	Content          ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent `json:"content"`
+	Name             *string                                                                             `json:"name,omitempty"`
+	ReasoningContent *string                                                                             `json:"reasoning_content,omitempty"`
+	DataID           *string                                                                             `json:"dataId,omitempty"`
+	HideInUI         *bool                                                                               `json:"hideInUI,omitempty"`
+}
+
+// AsSystem decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystem when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsSystem() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystem, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "system") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystem
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemDeveloper struct {
+	// Fixed literal value: "developer".
+	Role             string                                                                              `json:"role"`
+	Content          ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemSystemContent `json:"content"`
+	Name             *string                                                                             `json:"name,omitempty"`
+	ReasoningContent *string                                                                             `json:"reasoning_content,omitempty"`
+	DataID           *string                                                                             `json:"dataId,omitempty"`
+	HideInUI         *bool                                                                               `json:"hideInUI,omitempty"`
+}
+
+// AsDeveloper decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemDeveloper when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsDeveloper() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemDeveloper, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "developer") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemDeveloper
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemUser struct {
+	// Fixed literal value: "user".
+	Role             string                                                           `json:"role"`
+	Content          ChatRecordsListByAnchorResListItemAIValueItemInputContextContent `json:"content"`
+	Name             *string                                                          `json:"name,omitempty"`
+	ReasoningContent *string                                                          `json:"reasoning_content,omitempty"`
+	DataID           *string                                                          `json:"dataId,omitempty"`
+	HideInUI         *bool                                                            `json:"hideInUI,omitempty"`
+}
+
+// AsUser decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemUser when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsUser() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemUser, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "user") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemUser
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart struct {
+	Type string `json:"type"`
+	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
+	RawJSON json.RawMessage `json:"-"`
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+	var plain rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+	if err := json.Unmarshal(data, &plain); err != nil {
+		if json.Valid(data) {
+			return nil
+		}
+		return err
+	}
+	plain.RawJSON = u.RawJSON
+	*u = ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart(plain)
+	return nil
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart) MarshalJSON() ([]byte, error) {
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+	return json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart(u))
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartText struct {
+	// Fixed literal value: "text".
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	Key  *string `json:"key,omitempty"`
+}
+
+// AsText decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartText when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart) AsText() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartText, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "text") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartText
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartRefusal struct {
+	// Fixed literal value: "refusal".
+	Type    string `json:"type"`
+	Refusal string `json:"refusal"`
+}
+
+// AsRefusal decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartRefusal when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart) AsRefusal() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartRefusal, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "refusal") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPartRefusal
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+// Assistant message content
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent struct {
+	text    string
+	parts   []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+	isText  bool
+	isParts bool
+	RawJSON json.RawMessage `json:"-"`
+}
+
+// IsText reports whether the content is a plain string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) IsText() bool {
+	return u.isText
+}
+
+// IsParts reports whether the content is a structured slice of parts.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) IsParts() bool {
+	return u.isParts
+}
+
+// Text returns the string content and true when the value is a string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) Text() (string, bool) {
+	if !u.isText {
+		return "", false
+	}
+	return u.text, true
+}
+
+// Parts returns the structured parts slice and true when the value is an array.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) Parts() ([]ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart, bool) {
+	if !u.isParts {
+		return nil, false
+	}
+	return u.parts, true
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	u.isText = false
+	u.isParts = false
+	u.text = ""
+	u.parts = nil
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		u.text = s
+		u.isText = true
+		return nil
+	}
+	var arr []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContentPart
+	if err := json.Unmarshal(data, &arr); err == nil {
+		u.parts = arr
+		u.isParts = true
+		return nil
+	}
+	if json.Valid(data) {
+		return nil
+	}
+	return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent: invalid JSON")
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent) MarshalJSON() ([]byte, error) {
+	if u.isText {
+		return json.Marshal(u.text)
+	}
+	if u.isParts {
+		if u.parts == nil {
+			return []byte("[]"), nil
+		}
+		return json.Marshal(u.parts)
+	}
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	return []byte("null"), nil
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantToolCallsItemFunction struct {
+	// 工具参数
+	Arguments string `json:"arguments"`
+	// 工具名称
+	Name string `json:"name"`
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantToolCallsItem struct {
+	ID string `json:"id"`
+	// Fixed literal value: "function".
+	Type     string                                                                                               `json:"type"`
+	Function ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantToolCallsItemFunction `json:"function"`
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantAudio struct {
+	ID string `json:"id"`
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantFunctionCall struct {
+	// 工具参数
+	Arguments string `json:"arguments"`
+	// 工具名称
+	Name string `json:"name"`
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistant struct {
+	// Fixed literal value: "assistant".
+	Role string `json:"role"`
+	// Assistant message content
+	Content *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantContent `json:"content,omitempty"`
+	// 工具调用
+	ToolCalls []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantToolCallsItem `json:"tool_calls,omitempty"`
+	// 已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	Interactive map[string]any                                                                        `json:"interactive,omitempty"`
+	Audio       *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantAudio `json:"audio,omitempty"`
+	// 函数调用
+	//
+	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
+	FunctionCall     *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistantFunctionCall `json:"function_call,omitempty"`
+	Name             *string                                                                                      `json:"name,omitempty"`
+	Refusal          *string                                                                                      `json:"refusal,omitempty"`
+	ReasoningContent *string                                                                                      `json:"reasoning_content,omitempty"`
+	DataID           *string                                                                                      `json:"dataId,omitempty"`
+	HideInUI         *bool                                                                                        `json:"hideInUI,omitempty"`
+}
+
+// AsAssistant decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistant when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsAssistant() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistant, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "assistant") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemAssistant
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart struct {
+	Type string  `json:"type"`
+	Key  *string `json:"key,omitempty"`
+	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
+	RawJSON json.RawMessage `json:"-"`
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+	var plain rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+	if err := json.Unmarshal(data, &plain); err != nil {
+		if json.Valid(data) {
+			return nil
+		}
+		return err
+	}
+	plain.RawJSON = u.RawJSON
+	*u = ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart(plain)
+	return nil
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart) MarshalJSON() ([]byte, error) {
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+	return json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart(u))
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartText struct {
+	// Fixed literal value: "text".
+	Type string  `json:"type"`
+	Text string  `json:"text"`
+	Key  *string `json:"key,omitempty"`
+}
+
+// AsText decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartText when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart) AsText() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartText, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "text") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartText
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartImageURL struct {
+	// Fixed literal value: "image_url".
+	Type     string                                                                               `json:"type"`
+	ImageURL ChatRecordsListByAnchorResListItemAIValueItemInputContextContentPartImageURLImageURL `json:"image_url"`
+	Key      *string                                                                              `json:"key,omitempty"`
+}
+
+// AsImageURL decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartImageURL when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart) AsImageURL() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartImageURL, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Type == "image_url") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPartImageURL
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent struct {
+	text    string
+	parts   []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+	isText  bool
+	isParts bool
+	RawJSON json.RawMessage `json:"-"`
+}
+
+// IsText reports whether the content is a plain string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) IsText() bool {
+	return u.isText
+}
+
+// IsParts reports whether the content is a structured slice of parts.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) IsParts() bool {
+	return u.isParts
+}
+
+// Text returns the string content and true when the value is a string.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) Text() (string, bool) {
+	if !u.isText {
+		return "", false
+	}
+	return u.text, true
+}
+
+// Parts returns the structured parts slice and true when the value is an array.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) Parts() ([]ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart, bool) {
+	if !u.isParts {
+		return nil, false
+	}
+	return u.parts, true
+}
+
+func (u *ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	u.isText = false
+	u.isParts = false
+	u.text = ""
+	u.parts = nil
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		u.text = s
+		u.isText = true
+		return nil
+	}
+	var arr []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContentPart
+	if err := json.Unmarshal(data, &arr); err == nil {
+		u.parts = arr
+		u.isParts = true
+		return nil
+	}
+	if json.Valid(data) {
+		return nil
+	}
+	return errors.New("fastgpt.ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent: invalid JSON")
+}
+
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent) MarshalJSON() ([]byte, error) {
+	if u.isText {
+		return json.Marshal(u.text)
+	}
+	if u.isParts {
+		if u.parts == nil {
+			return []byte("[]"), nil
+		}
+		return json.Marshal(u.parts)
+	}
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	return []byte("null"), nil
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemTool struct {
+	// Fixed literal value: "tool".
+	Role             string                                                                            `json:"role"`
+	Content          ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemToolContent `json:"content"`
+	ToolCallID       string                                                                            `json:"tool_call_id"`
+	Name             *string                                                                           `json:"name,omitempty"`
+	ReasoningContent *string                                                                           `json:"reasoning_content,omitempty"`
+	DataID           *string                                                                           `json:"dataId,omitempty"`
+	HideInUI         *bool                                                                             `json:"hideInUI,omitempty"`
+}
+
+// AsTool decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemTool when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsTool() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemTool, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "tool") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemTool
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+type ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemFunction struct {
+	// Fixed literal value: "function".
+	Role             string  `json:"role"`
+	Content          *string `json:"content"`
+	Name             string  `json:"name"`
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	DataID           *string `json:"dataId,omitempty"`
+	HideInUI         *bool   `json:"hideInUI,omitempty"`
+}
+
+// AsFunction decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemFunction when it matches that variant.
+func (u ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem) AsFunction() (*ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemFunction, bool) {
+	raw := u.RawJSON
+	if len(raw) == 0 {
+		type rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem
+		encoded, err := json.Marshal(rawChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem(u))
+		if err != nil {
+			return nil, false
+		}
+		raw = encoded
+	}
+	if !(u.Role == "function") {
+		return nil, false
+	}
+	var out ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItemFunction
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
 type ChatRecordsListByAnchorResListItemAIValueItemWorkflowBuilderVersion struct {
 	// 当前工作流辅助生成会话中的 AI 生成版本序号
 	VersionNo int `json:"versionNo"`
@@ -4593,6 +5238,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemTool struct {
 	Response   *string `json:"response,omitempty"`
 	// 工具实际返回给模型的结构化内容
 	Content []ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemContentItem `json:"content,omitempty"`
+	// 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+	SubAgentRef *ChatRecordsListByAnchorResListItemAIValueItemToolResponsesItemSubAgentRef `json:"subAgentRef,omitempty"`
 	// 仅展示工具信息，不提供参数或响应详情
 	HideDetails *bool `json:"hideDetails,omitempty"`
 	// 隐藏内部工具展示，仍保留模型上下文
@@ -4634,8 +5281,12 @@ type ChatRecordsListByAnchorResListItemAIValueItem struct {
 	// 旧版 Ask 副本，新消息仅保存 interactive
 	//
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.
-	AgentAsk                *ChatRecordsListByAnchorResListItemAIValueItemAgentAsk                `json:"agentAsk,omitempty"`
-	ContextCheckpoint       *string                                                               `json:"contextCheckpoint,omitempty"`
+	AgentAsk          *ChatRecordsListByAnchorResListItemAIValueItemAgentAsk `json:"agentAsk,omitempty"`
+	ContextCheckpoint *string                                                `json:"contextCheckpoint,omitempty"`
+	// 压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离）
+	ContextCheckpointTail []ChatRecordsListByAnchorResListItemAIValueItemContextCheckpointTailItem `json:"contextCheckpointTail,omitempty"`
+	// L2 上下文裁剪记录的 toolCallId 到占位文本映射（仅内部上下文恢复使用，对外接口剥离）
+	ContextPrunedToolCalls  map[string]string                                                     `json:"contextPrunedToolCalls,omitempty"`
 	WorkflowBuilderVersion  *ChatRecordsListByAnchorResListItemAIValueItemWorkflowBuilderVersion  `json:"workflowBuilderVersion,omitempty"`
 	ChatAgentBuilderVersion *ChatRecordsListByAnchorResListItemAIValueItemChatAgentBuilderVersion `json:"chatAgentBuilderVersion,omitempty"`
 	// Deprecated: this field is marked deprecated in the FastGPT OpenAPI spec.

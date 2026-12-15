@@ -100,16 +100,15 @@ try (ChatStream stream = client.chat().completionsV2Stream(params)) {
     }
   }
   var summary = stream.finalResult();
-  if (client.chat().interactive().isInteractivePending(summary)) {
-    var prompt = client.chat().interactive().unwrapInteractive(summary.interactive());
-    if (prompt.isUserSelect()) {
-      var resumed = client.chat().interactive().replyUserSelect(
-          ReplyUserSelectParams.builder()
-              .chatId("session-1")
-              .value(prompt.userSelect().userSelectOptions().get(0).value())
-              .build());
-      System.out.println(resumed.choices().get(0).message().content().text());
-    }
+  var prompt = client.chat().interactive().extractInteractive(summary);
+  if (prompt != null && prompt.isPending() && prompt.isUserSelect()) {
+    var resumed = client.chat().interactive().replyUserSelect(
+        ReplyUserSelectParams.builder()
+            .chatId("session-1")
+            .value(prompt.userSelect().userSelectOptions().get(0).value())
+            .interruptId(prompt.interruptId())
+            .build());
+    System.out.println(resumed.choices().get(0).message().content().text());
   }
 }
 ```

@@ -22,7 +22,7 @@ public class AsyncChatRecordsResource {
 
   /**
    * 删除对话
-   * 通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+   * 通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
    */
   public CompletableFuture<Void> delete(ChatRecordsDeleteParams params) {
     return delete(params, RequestOptions.none());
@@ -30,7 +30,7 @@ public class AsyncChatRecordsResource {
 
   /**
    * 删除对话
-   * 通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。Ask/Preview 的待回答状态由剩余消息推导；删除末轮回答及后续 AI 后可重新回答。
+   * 通过 JSON Body 软删除指定消息，outLinkAuthData 传对象，contentIds 传数组。同事务清空该会话活跃断点，并将剩余末尾可见 AI 消息上未闭环的交互卡片（pending 及 agentAsk / workflowBuilderPreview）定格为 expired。
    */
   public CompletableFuture<Void> delete(ChatRecordsDeleteParams params, RequestOptions options) {
     return transport.executeVoidAsync(OperationSpecs.CHAT_RECORDS_DELETE, params, options);

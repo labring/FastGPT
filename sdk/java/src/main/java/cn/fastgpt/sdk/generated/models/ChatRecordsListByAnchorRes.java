@@ -3395,6 +3395,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具恢复完成后回填的执行引用指针
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItem {
     @JsonProperty("id")
@@ -3405,6 +3461,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -3426,6 +3485,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具恢复完成后回填的执行引用指针
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     @JsonAnySetter
@@ -3679,6 +3746,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemToolsItem {
     @JsonProperty("id")
@@ -3698,6 +3821,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef subAgentRef;
 
     @JsonProperty("hideDetails")
     private Boolean hideDetails;
@@ -3746,6 +3872,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolsItemSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     /**
@@ -3941,20 +4075,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -3982,45 +4104,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4079,9 +4168,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("canSelectFile")
     private Boolean canSelectFile;
 
-    @JsonProperty("customPdfParse")
-    private Boolean customPdfParse;
-
     @JsonProperty("canSelectImg")
     private Boolean canSelectImg;
 
@@ -4108,9 +4194,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("value")
     private Object value;
-
-    @JsonProperty("valueType")
-    private String valueType;
 
     @JsonProperty("description")
     private String description;
@@ -4145,12 +4228,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("list")
     private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParamsInputFormItemListItem> list;
 
-    @JsonProperty("listInputType")
-    private String listInputType;
-
-    @JsonProperty("listReference")
-    private List<List<Object>> listReference;
-
     @JsonProperty("canLocalUpload")
     private Boolean canLocalUpload;
 
@@ -4175,14 +4252,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("canSelectFile")
     public Boolean canSelectFile() {
       return canSelectFile;
-    }
-
-    /**
-     * 是否使用自定义 PDF 解析配置
-     */
-    @JsonProperty("customPdfParse")
-    public Boolean customPdfParse() {
-      return customPdfParse;
     }
 
     /**
@@ -4251,14 +4320,6 @@ public final class ChatRecordsListByAnchorRes {
       return value;
     }
 
-    /**
-     * Allowed values: "string", "number", "boolean", "object", "arrayString", "arrayNumber", "arrayBoolean", "arrayObject", "arrayAny", "any", "chatHistory", "datasetQuote", "dynamic", "selectDataset", "selectApp".
-     */
-    @JsonProperty("valueType")
-    public String valueType() {
-      return valueType;
-    }
-
     @JsonProperty("description")
     public String description() {
       return description;
@@ -4320,23 +4381,6 @@ public final class ChatRecordsListByAnchorRes {
       return list;
     }
 
-    /**
-     * 选项配置方式（input 手动输入 / reference 变量引用）
-     * Allowed values: "input", "reference".
-     */
-    @JsonProperty("listInputType")
-    public String listInputType() {
-      return listInputType;
-    }
-
-    /**
-     * 动态选项引用变量列表
-     */
-    @JsonProperty("listReference")
-    public List<List<Object>> listReference() {
-      return listReference;
-    }
-
     @JsonProperty("canLocalUpload")
     public Boolean canLocalUpload() {
       return canLocalUpload;
@@ -4368,6 +4412,7 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("inputForm")
     private List<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInputParamsInputFormItem> inputForm;
 
+    @Deprecated
     @JsonProperty("submitted")
     private Boolean submitted;
 
@@ -4385,6 +4430,11 @@ public final class ChatRecordsListByAnchorRes {
       return inputForm;
     }
 
+    /**
+     * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
     @JsonProperty("submitted")
     public Boolean submitted() {
       return submitted;
@@ -4417,20 +4467,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4458,45 +4496,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4517,9 +4522,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("description")
     private String description;
 
-    @JsonProperty("continue")
-    private Boolean continue_;
-
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPauseParams() {}
@@ -4527,11 +4529,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("description")
     public String description() {
       return description;
-    }
-
-    @JsonProperty("continue")
-    public Boolean continue_() {
-      return continue_;
     }
 
     @JsonAnySetter
@@ -4561,20 +4558,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4602,45 +4587,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4711,20 +4663,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4752,45 +4692,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -4861,20 +4768,8 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("interruptId")
     private String interruptId;
 
-    @JsonProperty("continuationMode")
-    private String continuationMode;
-
     @JsonProperty("status")
     private String status;
-
-    @JsonProperty("sourceNodeId")
-    private String sourceNodeId;
-
-    @JsonProperty("parentToolCallId")
-    private String parentToolCallId;
-
-    @JsonProperty("pendingInterruptCount")
-    private Long pendingInterruptCount;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -4902,45 +4797,12 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 续跑模式：submit 原位合并 / query 新建轮次
-     * Allowed values: "submit", "query".
-     */
-    @JsonProperty("continuationMode")
-    public String continuationMode() {
-      return continuationMode;
-    }
-
-    /**
      * 卡片展示状态
-     * Allowed values: "pending", "submitted", "cancelled", "expired".
+     * Allowed values: "pending", "submitted", "expired".
      */
     @JsonProperty("status")
     public String status() {
       return status;
-    }
-
-    /**
-     * 仅用于前端表单结果回填展示，服务端绝不信任
-     */
-    @JsonProperty("sourceNodeId")
-    public String sourceNodeId() {
-      return sourceNodeId;
-    }
-
-    /**
-     * 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask
-     */
-    @JsonProperty("parentToolCallId")
-    public String parentToolCallId() {
-      return parentToolCallId;
-    }
-
-    /**
-     * 并行多中断排队时剩余待处理中断总数（&gt;1 时透出，前端按顺序逐张响应）
-     */
-    @JsonProperty("pendingInterruptCount")
-    public Long pendingInterruptCount() {
-      return pendingInterruptCount;
     }
 
     @JsonAnySetter
@@ -5345,6 +5207,2377 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContentPartsItem {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("text")
+    private String text;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContentPartsItem() {}
+
+    /**
+     * Fixed value: "text".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("text")
+    public String text() {
+      return text;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isTextual();
+    }
+
+    public Optional<String> asText() {
+      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
+    }
+
+    public String text() {
+      return isText() ? rawJson.asText() : null;
+    }
+
+    public boolean isParts() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContentPartsItem>> asParts() {
+      if (!isParts()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContentPartsItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContentPartsItem> parts() {
+      return asParts().orElse(null);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem System variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystem {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent content;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystem() {}
+
+    /**
+     * Fixed value: "system".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    @JsonProperty("content")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystemContent content() {
+      return content;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContentPartsItem {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("text")
+    private String text;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContentPartsItem() {}
+
+    /**
+     * Fixed value: "text".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("text")
+    public String text() {
+      return text;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isTextual();
+    }
+
+    public Optional<String> asText() {
+      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
+    }
+
+    public String text() {
+      return isText() ? rawJson.asText() : null;
+    }
+
+    public boolean isParts() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContentPartsItem>> asParts() {
+      if (!isParts()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContentPartsItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContentPartsItem> parts() {
+      return asParts().orElse(null);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem Developer variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloper {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent content;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloper() {}
+
+    /**
+     * Fixed value: "developer".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    @JsonProperty("content")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloperContent content() {
+      return content;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAskQuestionsItem {
+    @JsonProperty("question")
+    private String question;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAskQuestionsItem() {}
+
+    /**
+     * 提问时的问题快照
+     */
+    @JsonProperty("question")
+    public String question() {
+      return question;
+    }
+
+    /**
+     * 用户回答内容：选项文本或自定义回答；空字符串表示跳过
+     */
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect AgentAsk variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAsk {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("questions")
+    private List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAskQuestionsItem> questions;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAsk() {}
+
+    /**
+     * 问答输入类型
+     * Fixed value: "agentAsk".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 按题目顺序保存的用户回答
+     */
+    @JsonProperty("questions")
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAskQuestionsItem> questions() {
+      return questions;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect WorkflowBuilderPreviewConfirm variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewConfirm {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("action")
+    private String action;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewConfirm() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 确认方案并开始搭建
+     * Fixed value: "confirm".
+     */
+    @JsonProperty("action")
+    public String action() {
+      return action;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect WorkflowBuilderPreviewCancel variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewCancel {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("action")
+    private String action;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewCancel() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 取消本次搭建
+     * Fixed value: "cancel".
+     */
+    @JsonProperty("action")
+    public String action() {
+      return action;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect WorkflowBuilderPreviewRevise variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewRevise {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("action")
+    private String action;
+
+    @JsonProperty("reviseText")
+    private String reviseText;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewRevise() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 修改方案
+     * Fixed value: "revise".
+     */
+    @JsonProperty("action")
+    public String action() {
+      return action;
+    }
+
+    /**
+     * 修改方案的具体意见，不能为空
+     */
+    @JsonProperty("reviseText")
+    public String reviseText() {
+      return reviseText;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isAgentAsk() {
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText("")) && !("confirm".equals(rawJson.path("action").asText(""))) && !("cancel".equals(rawJson.path("action").asText(""))) && !("revise".equals(rawJson.path("action").asText(""))) && rawJson.has("questions");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAsk> asAgentAsk() {
+      if (!isAgentAsk()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectAgentAsk.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreviewConfirm() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "confirm".equals(rawJson.path("action").asText("")) && rawJson.has("action");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewConfirm> asWorkflowBuilderPreviewConfirm() {
+      if (!isWorkflowBuilderPreviewConfirm()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewConfirm.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreviewCancel() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "cancel".equals(rawJson.path("action").asText("")) && rawJson.has("action");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewCancel> asWorkflowBuilderPreviewCancel() {
+      if (!isWorkflowBuilderPreviewCancel()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewCancel.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreviewRevise() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "revise".equals(rawJson.path("action").asText("")) && rawJson.has("action") && rawJson.has("reviseText");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewRevise> asWorkflowBuilderPreviewRevise() {
+      if (!isWorkflowBuilderPreviewRevise()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelectWorkflowBuilderPreviewRevise.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem Select variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelect {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("select")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect select;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelect() {}
+
+    /**
+     * Fixed value: "select".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("select")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelectSelect select() {
+      return select;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem Text variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemText {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("text")
+    private String text;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemText() {}
+
+    /**
+     * Fixed value: "text".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("text")
+    public String text() {
+      return text;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrlImageUrl {
+    @JsonProperty("url")
+    private String url;
+
+    @JsonProperty("detail")
+    private String detail;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrlImageUrl() {}
+
+    @JsonProperty("url")
+    public String url() {
+      return url;
+    }
+
+    /**
+     * Allowed values: "auto", "low", "high".
+     */
+    @JsonProperty("detail")
+    public String detail() {
+      return detail;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem ImageUrl variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrl {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("image_url")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrlImageUrl imageUrl;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrl() {}
+
+    /**
+     * Fixed value: "image_url".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("image_url")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrlImageUrl imageUrl() {
+      return imageUrl;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudioInputAudio {
+    @JsonProperty("data")
+    private String data;
+
+    @JsonProperty("format")
+    private String format;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudioInputAudio() {}
+
+    @JsonProperty("data")
+    public String data() {
+      return data;
+    }
+
+    /**
+     * 已知音频格式；未知时省略，由模型接口处理音频内容
+     * Allowed values: "mp3", "wav", "ogg", "m4a", "amr", "mpga".
+     */
+    @JsonProperty("format")
+    public String format() {
+      return format;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem InputAudio variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudio {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("input_audio")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudioInputAudio inputAudio;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudio() {}
+
+    /**
+     * Fixed value: "input_audio".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("input_audio")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudioInputAudio inputAudio() {
+      return inputAudio;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrlVideoUrl {
+    @JsonProperty("url")
+    private String url;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrlVideoUrl() {}
+
+    @JsonProperty("url")
+    public String url() {
+      return url;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem VideoUrl variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrl {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("video_url")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrlVideoUrl videoUrl;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrl() {}
+
+    /**
+     * Fixed value: "video_url".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("video_url")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrlVideoUrl videoUrl() {
+      return videoUrl;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileFile {
+    @JsonProperty("file_data")
+    private String fileData;
+
+    @JsonProperty("file_id")
+    private String fileId;
+
+    @JsonProperty("filename")
+    private String filename;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileFile() {}
+
+    @JsonProperty("file_data")
+    public String fileData() {
+      return fileData;
+    }
+
+    @JsonProperty("file_id")
+    public String fileId() {
+      return fileId;
+    }
+
+    @JsonProperty("filename")
+    public String filename() {
+      return filename;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem File variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFile {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("file")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileFile file;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFile() {}
+
+    /**
+     * Fixed value: "file".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("file")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileFile file() {
+      return file;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem FileUrl variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileUrl {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("url")
+    private String url;
+
+    @JsonProperty("fileType")
+    private String fileType;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileUrl() {}
+
+    /**
+     * Fixed value: "file_url".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("url")
+    public String url() {
+      return url;
+    }
+
+    /**
+     * Allowed values: "audio", "video", "document", "unknown", "file".
+     */
+    @JsonProperty("fileType")
+    public String fileType() {
+      return fileType;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isSelect() {
+      return rawJson != null && rawJson.isObject() && "select".equals(rawJson.path("type").asText("")) && rawJson.has("select");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelect> asSelect() {
+      if (!isSelect()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemSelect.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemText> asText() {
+      if (!isText()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemText.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isImageUrl() {
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrl> asImageUrl() {
+      if (!isImageUrl()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemImageUrl.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isInputAudio() {
+      return rawJson != null && rawJson.isObject() && "input_audio".equals(rawJson.path("type").asText("")) && rawJson.has("input_audio");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudio> asInputAudio() {
+      if (!isInputAudio()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemInputAudio.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isVideoUrl() {
+      return rawJson != null && rawJson.isObject() && "video_url".equals(rawJson.path("type").asText("")) && rawJson.has("video_url");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrl> asVideoUrl() {
+      if (!isVideoUrl()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemVideoUrl.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isFile() {
+      return rawJson != null && rawJson.isObject() && "file".equals(rawJson.path("type").asText("")) && rawJson.has("file");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFile> asFile() {
+      if (!isFile()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFile.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isFileUrl() {
+      return rawJson != null && rawJson.isObject() && "file_url".equals(rawJson.path("type").asText("")) && rawJson.has("url");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileUrl> asFileUrl() {
+      if (!isFileUrl()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItemFileUrl.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isTextual();
+    }
+
+    public Optional<String> asText() {
+      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
+    }
+
+    public String text() {
+      return isText() ? rawJson.asText() : null;
+    }
+
+    public boolean isList() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem>> asList() {
+      if (!isList()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContentListItem> list() {
+      return asList().orElse(null);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem User variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUser {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent content;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUser() {}
+
+    /**
+     * Fixed value: "user".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    @JsonProperty("content")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUserContent content() {
+      return content;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem Text variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemText {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("text")
+    private String text;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemText() {}
+
+    /**
+     * Fixed value: "text".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("text")
+    public String text() {
+      return text;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem Refusal variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemRefusal {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("refusal")
+    private String refusal;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemRefusal() {}
+
+    /**
+     * Fixed value: "refusal".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("refusal")
+    public String refusal() {
+      return refusal;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemText> asText() {
+      if (!isText()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemText.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isRefusal() {
+      return rawJson != null && rawJson.isObject() && "refusal".equals(rawJson.path("type").asText("")) && rawJson.has("refusal");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemRefusal> asRefusal() {
+      if (!isRefusal()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItemRefusal.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  /**
+   * Assistant message content
+   */
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isTextual();
+    }
+
+    public Optional<String> asText() {
+      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
+    }
+
+    public String text() {
+      return isText() ? rawJson.asText() : null;
+    }
+
+    public boolean isList() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem>> asList() {
+      if (!isList()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContentListItem> list() {
+      return asList().orElse(null);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItemFunction {
+    @JsonProperty("arguments")
+    private String arguments;
+
+    @JsonProperty("name")
+    private String name;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItemFunction() {}
+
+    /**
+     * 工具参数
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    /**
+     * 工具名称
+     */
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItem {
+    @JsonProperty("id")
+    private String id;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("function")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItemFunction function;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItem() {}
+
+    @JsonProperty("id")
+    public String id() {
+      return id;
+    }
+
+    /**
+     * Fixed value: "function".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("function")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItemFunction function() {
+      return function;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantAudio {
+    @JsonProperty("id")
+    private String id;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantAudio() {}
+
+    @JsonProperty("id")
+    public String id() {
+      return id;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantFunctionCall {
+    @JsonProperty("arguments")
+    private String arguments;
+
+    @JsonProperty("name")
+    private String name;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantFunctionCall() {}
+
+    /**
+     * 工具参数
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    /**
+     * 工具名称
+     */
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem Assistant variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistant {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent content;
+
+    @JsonProperty("tool_calls")
+    private List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItem> toolCalls;
+
+    @Deprecated
+    @JsonProperty("interactive")
+    private Map<String, Object> interactive;
+
+    @JsonProperty("audio")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantAudio audio;
+
+    @Deprecated
+    @JsonProperty("function_call")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantFunctionCall functionCall;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("refusal")
+    private String refusal;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistant() {}
+
+    /**
+     * Fixed value: "assistant".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    /**
+     * Assistant message content
+     */
+    @JsonProperty("content")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantContent content() {
+      return content;
+    }
+
+    /**
+     * 工具调用
+     */
+    @JsonProperty("tool_calls")
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantToolCallsItem> toolCalls() {
+      return toolCalls;
+    }
+
+    /**
+     * 已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("interactive")
+    public Map<String, Object> interactive() {
+      return interactive;
+    }
+
+    @JsonProperty("audio")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantAudio audio() {
+      return audio;
+    }
+
+    /**
+     * 函数调用
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("function_call")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistantFunctionCall functionCall() {
+      return functionCall;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("refusal")
+    public String refusal() {
+      return refusal;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem Text variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemText {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("text")
+    private String text;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemText() {}
+
+    /**
+     * Fixed value: "text".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("text")
+    public String text() {
+      return text;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrlImageUrl {
+    @JsonProperty("url")
+    private String url;
+
+    @JsonProperty("detail")
+    private String detail;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrlImageUrl() {}
+
+    @JsonProperty("url")
+    public String url() {
+      return url;
+    }
+
+    /**
+     * Allowed values: "auto", "low", "high".
+     */
+    @JsonProperty("detail")
+    public String detail() {
+      return detail;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem ImageUrl variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrl {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("image_url")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrlImageUrl imageUrl;
+
+    @JsonProperty("key")
+    private String key;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrl() {}
+
+    /**
+     * Fixed value: "image_url".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("image_url")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrlImageUrl imageUrl() {
+      return imageUrl;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemText> asText() {
+      if (!isText()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemText.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isImageUrl() {
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrl> asImageUrl() {
+      if (!isImageUrl()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItemImageUrl.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isText() {
+      return rawJson != null && rawJson.isTextual();
+    }
+
+    public Optional<String> asText() {
+      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
+    }
+
+    public String text() {
+      return isText() ? rawJson.asText() : null;
+    }
+
+    public boolean isList() {
+      return rawJson != null && rawJson.isArray();
+    }
+
+    public Optional<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem>> asList() {
+      if (!isList()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, new TypeReference<List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem>>() {}.getType()));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContentListItem> list() {
+      return asList().orElse(null);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem Tool variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemTool {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent content;
+
+    @JsonProperty("tool_call_id")
+    private String toolCallId;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemTool() {}
+
+    /**
+     * Fixed value: "tool".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    @JsonProperty("content")
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemToolContent content() {
+      return content;
+    }
+
+    @JsonProperty("tool_call_id")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem Function variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemFunction {
+    @JsonProperty("role")
+    private String role;
+
+    @JsonProperty("content")
+    private String content;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("reasoning_content")
+    private String reasoningContent;
+
+    @JsonProperty("dataId")
+    private String dataId;
+
+    @JsonProperty("hideInUI")
+    private Boolean hideInUi;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemFunction() {}
+
+    /**
+     * Fixed value: "function".
+     */
+    @JsonProperty("role")
+    public String role() {
+      return role;
+    }
+
+    @JsonProperty("content")
+    public String content() {
+      return content;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    @JsonProperty("reasoning_content")
+    public String reasoningContent() {
+      return reasoningContent;
+    }
+
+    @JsonProperty("dataId")
+    public String dataId() {
+      return dataId;
+    }
+
+    @JsonProperty("hideInUI")
+    public Boolean hideInUi() {
+      return hideInUi;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem fromJson(JsonNode rawJson) {
+      return new ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isSystem() {
+      return rawJson != null && rawJson.isObject() && "system".equals(rawJson.path("role").asText("")) && rawJson.has("content");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystem> asSystem() {
+      if (!isSystem()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemSystem.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isDeveloper() {
+      return rawJson != null && rawJson.isObject() && "developer".equals(rawJson.path("role").asText("")) && rawJson.has("content");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloper> asDeveloper() {
+      if (!isDeveloper()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemDeveloper.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isUser() {
+      return rawJson != null && rawJson.isObject() && "user".equals(rawJson.path("role").asText("")) && rawJson.has("content");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUser> asUser() {
+      if (!isUser()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemUser.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isAssistant() {
+      return rawJson != null && rawJson.isObject() && "assistant".equals(rawJson.path("role").asText(""));
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistant> asAssistant() {
+      if (!isAssistant()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemAssistant.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isTool() {
+      return rawJson != null && rawJson.isObject() && "tool".equals(rawJson.path("role").asText("")) && rawJson.has("content") && rawJson.has("tool_call_id");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemTool> asTool() {
+      if (!isTool()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemTool.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isFunction() {
+      return rawJson != null && rawJson.isObject() && "function".equals(rawJson.path("role").asText("")) && rawJson.has("content") && rawJson.has("name");
+    }
+
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemFunction> asFunction() {
+      if (!isFunction()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItemFunction.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemWorkflowBuilderVersion {
     @JsonProperty("versionNo")
     private Long versionNo;
@@ -5676,6 +7909,62 @@ public final class ChatRecordsListByAnchorRes {
     }
   }
 
+  /**
+   * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef {
+    @JsonProperty("subSessionId")
+    private Object subSessionId;
+
+    @JsonProperty("runSeq")
+    private Long runSeq;
+
+    @JsonProperty("status")
+    private String status;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef() {}
+
+    /**
+     * 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证）
+     */
+    @JsonProperty("subSessionId")
+    public Object subSessionId() {
+      return subSessionId;
+    }
+
+    /**
+     * 本次工具调用对应的子 Agent 单调运行轮次号
+     */
+    @JsonProperty("runSeq")
+    public Long runSeq() {
+      return runSeq;
+    }
+
+    /**
+     * 本次子 Agent 调用的运行状态
+     * Allowed values: "completed", "failed", "stopped", "unknown".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class ChatRecordsListByAnchorResListItemAiValueItemTool {
     @JsonProperty("id")
@@ -5695,6 +7984,9 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("content")
     private List<ChatRecordsListByAnchorResListItemAiValueItemToolContentItem> content;
+
+    @JsonProperty("subAgentRef")
+    private ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef subAgentRef;
 
     @JsonProperty("hideDetails")
     private Boolean hideDetails;
@@ -5743,6 +8035,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("content")
     public List<ChatRecordsListByAnchorResListItemAiValueItemToolContentItem> content() {
       return content;
+    }
+
+    /**
+     * 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑
+     */
+    @JsonProperty("subAgentRef")
+    public ChatRecordsListByAnchorResListItemAiValueItemToolSubAgentRef subAgentRef() {
+      return subAgentRef;
     }
 
     /**
@@ -5845,6 +8145,12 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("contextCheckpoint")
     private String contextCheckpoint;
+
+    @JsonProperty("contextCheckpointTail")
+    private List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem> contextCheckpointTail;
+
+    @JsonProperty("contextPrunedToolCalls")
+    private Map<String, String> contextPrunedToolCalls;
 
     @JsonProperty("workflowBuilderVersion")
     private ChatRecordsListByAnchorResListItemAiValueItemWorkflowBuilderVersion workflowBuilderVersion;
@@ -5987,6 +8293,22 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("contextCheckpoint")
     public String contextCheckpoint() {
       return contextCheckpoint;
+    }
+
+    /**
+     * 压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离）
+     */
+    @JsonProperty("contextCheckpointTail")
+    public List<ChatRecordsListByAnchorResListItemAiValueItemContextCheckpointTailItem> contextCheckpointTail() {
+      return contextCheckpointTail;
+    }
+
+    /**
+     * L2 上下文裁剪记录的 toolCallId 到占位文本映射（仅内部上下文恢复使用，对外接口剥离）
+     */
+    @JsonProperty("contextPrunedToolCalls")
+    public Map<String, String> contextPrunedToolCalls() {
+      return contextPrunedToolCalls;
     }
 
     @JsonProperty("workflowBuilderVersion")

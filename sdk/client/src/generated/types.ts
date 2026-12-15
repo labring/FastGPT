@@ -22,6 +22,7 @@ export type AppsLogsGetChartDataReq = {
     | 'wecom'
     | 'wechat'
     | 'mcp'
+    | 'mcp_publish'
     | 'dingtalk'
     | 'unknown'
   >;
@@ -180,6 +181,7 @@ export type AppsLogsSearchReq = {
     | 'wecom'
     | 'wechat'
     | 'mcp'
+    | 'mcp_publish'
     | 'dingtalk'
     | 'unknown'
   >;
@@ -217,6 +219,7 @@ export type AppsLogsSearchRes = {
         | 'wecom'
         | 'wechat'
         | 'mcp'
+        | 'mcp_publish'
         | 'dingtalk'
         | 'unknown';
       /** 渠道记录的数据库 ID；内部入口及无法恢复引用的历史数据可省略 */
@@ -247,6 +250,7 @@ export type AppsLogsSearchRes = {
       | 'wecom'
       | 'wechat'
       | 'mcp'
+      | 'mcp_publish'
       | 'dingtalk'
       | 'unknown';
     /**
@@ -537,8 +541,6 @@ export type ChatCompletionsV2Req = {
   showSkillReferences?: boolean;
   /** 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝 */
   interruptId?: string;
-  /** 对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行） */
-  interruptAction?: 'cancel';
   /** API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段 */
   customUid?: string;
   authProxy?:
@@ -714,6 +716,7 @@ export type ChatHistoriesListReq = {
     | 'wecom'
     | 'wechat'
     | 'mcp'
+    | 'mcp_publish'
     | 'dingtalk'
     | 'unknown';
   /** 创建时间开始 */
@@ -5170,6 +5173,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
           }>;
           /**
            * 旧版 Ask 关联字段，新消息停止写入
@@ -5204,6 +5216,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 仅展示工具信息，不提供参数或响应详情 */
             hideDetails?: boolean;
             /** 隐藏内部工具展示，仍保留模型上下文 */
@@ -5232,16 +5253,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'userInput';
@@ -5252,8 +5265,6 @@ export type ChatRecordsListByAnchorRes = {
                     maxFiles?: number;
                     /** 是否允许在对话中选择普通文件 */
                     canSelectFile?: boolean;
-                    /** 是否使用自定义 PDF 解析配置 */
-                    customPdfParse?: boolean;
                     /** 是否允许在对话中选择图片 */
                     canSelectImg?: boolean;
                     /** 是否允许在对话中选择视频 */
@@ -5296,22 +5307,6 @@ export type ChatRecordsListByAnchorRes = {
                     label: string;
                     /** 当前填写值 */
                     value?: unknown;
-                    valueType:
-                      | 'string'
-                      | 'number'
-                      | 'boolean'
-                      | 'object'
-                      | 'arrayString'
-                      | 'arrayNumber'
-                      | 'arrayBoolean'
-                      | 'arrayObject'
-                      | 'arrayAny'
-                      | 'any'
-                      | 'chatHistory'
-                      | 'datasetQuote'
-                      | 'dynamic'
-                      | 'selectDataset'
-                      | 'selectApp';
                     description?: string;
                     /** 默认值 */
                     defaultValue?: unknown;
@@ -5327,46 +5322,29 @@ export type ChatRecordsListByAnchorRes = {
                       label: string;
                       value: string;
                     }>;
-                    /** 选项配置方式（input 手动输入 / reference 变量引用） */
-                    listInputType?: 'input' | 'reference';
-                    /** 动态选项引用变量列表 */
-                    listReference?: Array<[string, string]>;
                     canLocalUpload?: boolean;
                     canUrlUpload?: boolean;
                   }>;
+                  /**
+                   * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+                   * @deprecated
+                   */
                   submitted?: boolean;
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'paymentPause';
                 params: {
                   description?: string;
-                  continue?: boolean;
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'agentAsk';
@@ -5378,16 +5356,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               }
             | {
                 type: 'workflowBuilderPreview';
@@ -5399,16 +5369,8 @@ export type ChatRecordsListByAnchorRes = {
                 };
                 /** 服务端签发的不透明交互 ID */
                 interruptId: string;
-                /** 续跑模式：submit 原位合并 / query 新建轮次 */
-                continuationMode: 'submit' | 'query';
                 /** 卡片展示状态 */
-                status: 'pending' | 'submitted' | 'cancelled' | 'expired';
-                /** 仅用于前端表单结果回填展示，服务端绝不信任 */
-                sourceNodeId?: string;
-                /** 该交互来自父 Agent/ToolCall 派发的子工具时记录父工具调用 ID，供 chats2GPTMessages 区分直调 Ask 与子工具 Ask */
-                parentToolCallId?: string;
-                /** 并行多中断排队时剩余待处理中断总数（>1 时透出，前端按顺序逐张响应） */
-                pendingInterruptCount?: number;
+                status: 'pending' | 'submitted' | 'expired';
               };
           plan?: {
             planId: string;
@@ -5461,6 +5423,213 @@ export type ChatRecordsListByAnchorRes = {
             askId: string;
           } | null;
           contextCheckpoint?: string | null;
+          /** 压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离） */
+          contextCheckpointTail?: Array<
+            | {
+                role: 'system';
+                content:
+                  | string
+                  | Array<{
+                      type: 'text';
+                      text: string;
+                      key?: string;
+                    }>;
+                name?: string;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+            | {
+                role: 'developer';
+                content:
+                  | string
+                  | Array<{
+                      type: 'text';
+                      text: string;
+                      key?: string;
+                    }>;
+                name?: string;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+            | {
+                role: 'user';
+                content:
+                  | string
+                  | Array<
+                      | {
+                          type: 'select';
+                          select:
+                            | {
+                                /** 问答输入类型 */
+                                type: 'agentAsk';
+                                /** 按题目顺序保存的用户回答 */
+                                questions: Array<{
+                                  /** 提问时的问题快照 */
+                                  question: string;
+                                  /** 用户回答内容：选项文本或自定义回答；空字符串表示跳过 */
+                                  value: string;
+                                }>;
+                              }
+                            | {
+                                type: 'workflowBuilderPreview';
+                                /** 确认方案并开始搭建 */
+                                action: 'confirm';
+                              }
+                            | {
+                                type: 'workflowBuilderPreview';
+                                /** 取消本次搭建 */
+                                action: 'cancel';
+                              }
+                            | {
+                                type: 'workflowBuilderPreview';
+                                /** 修改方案 */
+                                action: 'revise';
+                                /** 修改方案的具体意见，不能为空 */
+                                reviseText: string;
+                              };
+                          key?: string;
+                        }
+                      | {
+                          type: 'text';
+                          text: string;
+                          key?: string;
+                        }
+                      | {
+                          type: 'image_url';
+                          image_url: {
+                            url: string;
+                            detail?: 'auto' | 'low' | 'high';
+                          };
+                          key?: string;
+                        }
+                      | {
+                          type: 'input_audio';
+                          input_audio: {
+                            data: string;
+                            /** 已知音频格式；未知时省略，由模型接口处理音频内容 */
+                            format?: 'mp3' | 'wav' | 'ogg' | 'm4a' | 'amr' | 'mpga';
+                          };
+                          key?: string;
+                        }
+                      | {
+                          type: 'video_url';
+                          video_url: {
+                            url: string;
+                          };
+                          key?: string;
+                        }
+                      | {
+                          type: 'file';
+                          file: {
+                            file_data?: string;
+                            file_id?: string;
+                            filename?: string;
+                          };
+                          key?: string;
+                        }
+                      | {
+                          type: 'file_url';
+                          name?: string;
+                          url: string;
+                          fileType?: 'audio' | 'video' | 'document' | 'unknown' | 'file';
+                          key?: string;
+                        }
+                    >;
+                name?: string;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+            | {
+                role: 'assistant';
+                /** Assistant message content */
+                content?:
+                  | string
+                  | Array<
+                      | {
+                          type: 'text';
+                          text: string;
+                          key?: string;
+                        }
+                      | {
+                          type: 'refusal';
+                          refusal: string;
+                        }
+                    >
+                  | null;
+                /** 工具调用 */
+                tool_calls?: Array<{
+                  id: string;
+                  type: 'function';
+                  function: {
+                    /** 工具参数 */
+                    arguments: string;
+                    /** 工具名称 */
+                    name: string;
+                  };
+                }>;
+                /**
+                 * 已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段
+                 * @deprecated
+                 */
+                interactive?: Record<string, unknown>;
+                audio?: {
+                  id: string;
+                } | null;
+                /**
+                 * 函数调用
+                 * @deprecated
+                 */
+                function_call?: {
+                  /** 工具参数 */
+                  arguments: string;
+                  /** 工具名称 */
+                  name: string;
+                } | null;
+                name?: string;
+                refusal?: string | null;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+            | {
+                role: 'tool';
+                content:
+                  | string
+                  | Array<
+                      | {
+                          type: 'text';
+                          text: string;
+                          key?: string;
+                        }
+                      | {
+                          type: 'image_url';
+                          image_url: {
+                            url: string;
+                            detail?: 'auto' | 'low' | 'high';
+                          };
+                          key?: string;
+                        }
+                    >;
+                tool_call_id: string;
+                name?: string;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+            | {
+                role: 'function';
+                content: string | null;
+                name: string;
+                reasoning_content?: string;
+                dataId?: string;
+                hideInUI?: boolean;
+              }
+          >;
+          /** L2 上下文裁剪记录的 toolCallId 到占位文本映射（仅内部上下文恢复使用，对外接口剥离） */
+          contextPrunedToolCalls?: Record<string, string>;
           workflowBuilderVersion?: {
             /** 当前工作流辅助生成会话中的 AI 生成版本序号 */
             versionNo: number;
@@ -5508,6 +5677,15 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
+            /** 子 Agent 工具执行引用指针，用于按轮懒加载执行过程与跨轮续跑 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 仅展示工具信息，不提供参数或响应详情 */
             hideDetails?: boolean;
             /** 隐藏内部工具展示，仍保留模型上下文 */
