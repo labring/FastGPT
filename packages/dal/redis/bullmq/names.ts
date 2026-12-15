@@ -18,6 +18,7 @@ export enum QueueNames {
   teamDelete = 'teamDelete',
   accountCancellation = 'accountCancellation',
   modelDeprecationInform = 'modelDeprecationInform',
+  sendInform = 'sendInform',
 
   // Publish
   wechatPoll = 'wechatPoll',
