@@ -225,7 +225,7 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     await streamDatasetBackupCsvBatches({
       rawText: prepared!.streamCsvRawText!,
       batchSize: 2,
-      onBatch: (batch) => {
+      onBatch: async (batch) => {
         data.push(
           ...batch.map((item) => ({
             q: item.q,

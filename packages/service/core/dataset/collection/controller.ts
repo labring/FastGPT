@@ -493,18 +493,18 @@ export const formatCollectionParamsByDataset = async ({
 };
 
 /**
- * 供已有正文的同步/爬虫路径（`websiteProcessor`、`syncCollection`）共用：
- * 在打开建集合或删旧换新事务之前先完成切块、容量校验与分页暂存（500 条 / 4 MiB），
- * 再由调用方在短事务内调用 `commitInTx` 原子建集合并绑定已提交 `parseRunId`；
- * 任何前置失败均不触碰旧集合，事务失败（非 outcome-unknown）自动回收未提交暂存行。
+ * 统一解析模型与分块配置、切分输入分块、校验 V1 条数上限与团队容量，并构造 `formattedData`。
+ * 供 `createCollectionAndInsertData` 与 `preparePreStagedCollection` 共用，避免两套分块准备逻辑漂移。
  */
-export const preparePreStagedCollection = async ({
+const prepareCollectionInsertInput = async ({
   dataset,
   rawText,
   importedTable,
   imageIds,
   createCollectionParams,
   backupParse = false,
+  maxChunks,
+  estimatedChunkCount,
   modelAuthContext
 }: {
   dataset: DatasetEntityType;
@@ -514,6 +514,8 @@ export const preparePreStagedCollection = async ({
   createCollectionParams: CreateOneCollectionParams;
   modelAuthContext?: DatasetModelAuthContext;
   backupParse?: boolean;
+  maxChunks?: number;
+  estimatedChunkCount?: number;
 }) => {
   const {
     agentModelData,
@@ -574,9 +576,81 @@ export const preparePreStagedCollection = async ({
     return { chunks: [], chunkSize, indexSize };
   })();
 
+  if (maxChunks !== undefined && chunks.length > maxChunks) {
+    throw new UserConfigError(
+      `Sync dataset import chunk count ${chunks.length} exceeds limit ${maxChunks}`,
+      i18nT('dataset:legacy_import_chunk_limit_exceeded')
+    );
+  }
+
+  // V2 模板/备份传入精确有效行数，按 100% 与 V1 保持同一准入口径
+  const insertLen =
+    estimatedChunkCount !== undefined
+      ? predictDataLimitLength(trainingMode, { length: estimatedChunkCount })
+      : predictDataLimitLength(trainingMode, chunks);
   await checkDatasetIndexLimit({
     teamId,
-    insertLen: predictDataLimitLength(trainingMode, chunks)
+    insertLen
+  });
+
+  const formattedData = chunks.map((item, chunkIndex) => ({
+    ...item,
+    indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
+    chunkIndex
+  }));
+
+  return {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    trainingMode,
+    teamId,
+    tmbId,
+    chunkSize,
+    indexSize,
+    formattedData
+  };
+};
+
+/**
+ * 供已有正文的同步/爬虫路径（`websiteProcessor`、`syncCollection`）共用：
+ * 在打开建集合或删旧换新事务之前先完成切块、容量校验与分页暂存（500 条 / 4 MiB），
+ * 再由调用方在短事务内调用 `commitInTx` 原子建集合并绑定已提交 `parseRunId`；
+ * 任何前置失败均不触碰旧集合，事务失败（非 outcome-unknown）自动回收未提交暂存行。
+ */
+export const preparePreStagedCollection = async ({
+  dataset,
+  rawText,
+  createCollectionParams,
+  backupParse = false,
+  modelAuthContext
+}: {
+  dataset: DatasetEntityType;
+  rawText: string;
+  createCollectionParams: CreateOneCollectionParams;
+  modelAuthContext?: DatasetModelAuthContext;
+  backupParse?: boolean;
+}) => {
+  const {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    trainingMode,
+    teamId,
+    tmbId,
+    chunkSize,
+    indexSize,
+    formattedData
+  } = await prepareCollectionInsertInput({
+    dataset,
+    rawText,
+    createCollectionParams,
+    backupParse,
+    modelAuthContext
   });
 
   const isQa = trainingMode === TrainingModeEnum.qa;
@@ -585,11 +659,6 @@ export const preparePreStagedCollection = async ({
     throw new Error(`Unsupported collection training mode: ${trainingMode}`);
   }
 
-  const formattedData = chunks.map((item, chunkIndex) => ({
-    ...item,
-    indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
-    chunkIndex
-  }));
   const stagedItems = prepareDatasetParseStageBatch({
     data: formattedData,
     isQa,
@@ -679,8 +748,8 @@ export const preparePreStagedCollection = async ({
           trainingType,
           chunkSize,
           indexSize,
-          hashRawText: rawText ? hashStr(rawText) : undefined,
-          rawTextLength: rawText?.length ?? importedTable?.rawTextLength,
+          hashRawText: hashStr(rawText),
+          rawTextLength: rawText.length,
           training: undefined
         }
       ],
@@ -758,12 +827,15 @@ export const createCollectionAndInsertData = async ({
         'createCollectionAndInsertData asyncStaging cannot be combined with an external transaction'
       );
     }
+    if (!rawText) {
+      throw new DbConfigurationError(
+        'createCollectionAndInsertData asyncStaging requires rawText input'
+      );
+    }
 
     const staged = await preparePreStagedCollection({
       dataset,
       rawText,
-      importedTable,
-      imageIds,
       createCollectionParams,
       backupParse,
       modelAuthContext
@@ -800,85 +872,23 @@ export const createCollectionAndInsertData = async ({
     vlmModelData,
     formatCreateCollectionParams,
     trainingType,
-    trainingMode
-  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
-
-  const teamId = formatCreateCollectionParams.teamId;
-  const tmbId = formatCreateCollectionParams.tmbId;
-
-  // 1. split chunks or create image chunks
-  const {
-    chunks,
-    chunkSize,
-    indexSize
-  }: {
-    chunks: Array<{
-      q?: string;
-      a?: string; // answer or custom content
-      imageId?: string;
-      indexes?: string[];
-      metadata?: Record<string, unknown>;
-    }>;
-    chunkSize?: number;
-    indexSize?: number;
-  } = await (async () => {
-    const { chunkSize, indexSize } = formatCreateCollectionParams;
-    if (importedTable) return { chunks: importedTable.chunks, chunkSize, indexSize };
-    if (rawText) {
-      // Process text chunks
-      const chunks = await rawText2Chunks({
-        rawText,
-        chunkTriggerType: formatCreateCollectionParams.chunkTriggerType,
-        chunkTriggerMinSize: formatCreateCollectionParams.chunkTriggerMinSize,
-        chunkSize,
-        paragraphChunkDeep: formatCreateCollectionParams.paragraphChunkDeep,
-        paragraphChunkMinSize: formatCreateCollectionParams.paragraphChunkMinSize,
-        maxSize: getLLMMaxChunkSize(agentModelData),
-        overlapRatio: trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
-        customReg: formatCreateCollectionParams.chunkSplitter
-          ? [formatCreateCollectionParams.chunkSplitter]
-          : [],
-        chunkSettingMode: formatCreateCollectionParams.chunkSettingMode,
-        trainingType,
-        backupParse
-      });
-      return { chunks, chunkSize, indexSize };
-    }
-
-    if (imageIds) {
-      // Process image chunks
-      const chunks = imageIds.map((imageId: string) => ({
-        imageId,
-        indexes: []
-      }));
-      return { chunks };
-    }
-
-    return { chunks: [], chunkSize, indexSize };
-  })();
-
-  if (maxChunks !== undefined && chunks.length > maxChunks) {
-    throw new UserConfigError(
-      `Sync dataset import chunk count ${chunks.length} exceeds limit ${maxChunks}`,
-      i18nT('dataset:legacy_import_chunk_limit_exceeded')
-    );
-  }
-
-  // 2. auth limit（V2 模板/备份传入精确有效行数，按 100% 与 V1 保持同一准入口径）
-  const insertLen =
-    estimatedChunkCount !== undefined
-      ? predictDataLimitLength(trainingMode, { length: estimatedChunkCount })
-      : predictDataLimitLength(trainingMode, chunks);
-  await checkDatasetIndexLimit({
+    trainingMode,
     teamId,
-    insertLen
+    tmbId,
+    chunkSize,
+    indexSize,
+    formattedData
+  } = await prepareCollectionInsertInput({
+    dataset,
+    rawText,
+    importedTable,
+    imageIds,
+    createCollectionParams,
+    backupParse,
+    maxChunks,
+    estimatedChunkCount,
+    modelAuthContext
   });
-
-  const formattedData = chunks.map((item, chunkIndex) => ({
-    ...item,
-    indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
-    chunkIndex
-  }));
 
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({
