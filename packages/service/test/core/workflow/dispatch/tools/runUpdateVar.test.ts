@@ -1,3 +1,8 @@
+import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import {
+  hydrateWorkflowEditor,
+  serializeWorkflowEditor
+} from '@fastgpt/global/common/workflow/editor/protocol';
 import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, it, expect, vi } from 'vitest';
 import { dispatchUpdateVariable as dispatchUpdateVariableWithoutContext } from '@fastgpt/service/core/workflow/dispatch/tools/runUpdateVar';
@@ -763,5 +768,55 @@ describe('dispatchUpdateVariable — 多条 update 的顺序语义', () => {
     );
 
     expect(variables.target).toBe('new');
+  });
+});
+
+describe('legacy update', () => {
+  it.each([
+    { value: ['', '北京'], expected: '北京' },
+    { value: ['start', 'userChatInput'], expected: '上海' }
+  ])('sets city to $expected after saving and reopening', async ({ value, expected }) => {
+    const graph = {
+      nodes: [
+        {
+          nodeId: 'start',
+          flowNodeType: FlowNodeTypeEnum.workflowStart,
+          outputs: [{ key: 'userChatInput', valueType: 'string' }]
+        },
+        {
+          nodeId: 'updateVar',
+          flowNodeType: FlowNodeTypeEnum.variableUpdate,
+          inputs: [
+            {
+              key: 'updateList',
+              renderTypeList: ['hidden'],
+              value: [{ variable: ref('city'), valueType: 'string', value }]
+            }
+          ]
+        }
+      ],
+      edges: [
+        {
+          source: 'start',
+          target: 'updateVar',
+          sourceHandle: 'start-source-right',
+          targetHandle: 'updateVar-target-left'
+        }
+      ],
+      chatConfig: { variables: [{ key: 'city', type: 'input', valueType: 'string' }] }
+    };
+    const stored = migrateWorkflowToCurrent(serializeWorkflowEditor(hydrateWorkflowEditor(graph)));
+    const reopened = hydrateWorkflowEditor(stored);
+    const variables = { city: '杭州' };
+    const runtimeNodesMap = new Map([
+      [
+        'start',
+        { nodeId: 'start', outputs: [{ id: 'userChatInput', key: 'userChatInput', value: '上海' }] }
+      ]
+    ]);
+    await dispatchUpdateVariable(
+      buildProps(variables, reopened.getNode('updateVar')?.inputs[0].value, { runtimeNodesMap })
+    );
+    expect(variables.city).toBe(expected);
   });
 });

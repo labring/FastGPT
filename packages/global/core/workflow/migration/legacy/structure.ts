@@ -1,4 +1,4 @@
-import { VariableInputEnum, WorkflowIOValueTypeEnum } from '../../constants';
+import { NodeInputKeyEnum, VariableInputEnum, WorkflowIOValueTypeEnum } from '../../constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -239,6 +239,34 @@ export const migrateLegacyWorkflowStructureData = ({
       });
       if (typeof input.key !== 'string') input.key = `inputs_${inputIndex}`;
       if (typeof input.label !== 'string') input.label = input.key;
+
+      // 4.18 并行节点的两个计数器只支持手填整数。运行时会转为数字，文档校验则检查存储值本身。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.parallelRun &&
+        (input.key === NodeInputKeyEnum.parallelRunMaxConcurrency ||
+          input.key === NodeInputKeyEnum.parallelRunMaxRetryTimes) &&
+        input.valueType === WorkflowIOValueTypeEnum.number &&
+        Array.isArray(input.renderTypeList) &&
+        input.renderTypeList.length === 1 &&
+        input.renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
+        (input.selectedType === undefined ||
+          input.selectedType === FlowNodeInputTypeEnum.numberInput) &&
+        (input.selectedTypeIndex === undefined || input.selectedTypeIndex === 0) &&
+        typeof input.value === 'string'
+      ) {
+        const count = Number(input.value);
+        const isConcurrency = input.key === NodeInputKeyEnum.parallelRunMaxConcurrency;
+        if (
+          Number.isSafeInteger(count) &&
+          String(count) === input.value &&
+          (isConcurrency ? count >= 1 : count >= 0 && count <= 5) &&
+          (input.min === undefined || (typeof input.min === 'number' && count >= input.min)) &&
+          (input.max === undefined || (typeof input.max === 'number' && count <= input.max))
+        ) {
+          input.value = count;
+        }
+      }
+
       // 将字符串形式的枚举表达式还原为枚举值，并过滤当前版本无法识别的输入类型。
       const renderTypeList = Array.isArray(input.renderTypeList)
         ? input.renderTypeList
@@ -260,6 +288,20 @@ export const migrateLegacyWorkflowStructureData = ({
       }
       // 缺失或非法 valueType 统一使用 any，避免严格 schema 阻断整条 workflow。
       input.valueType = normalizeValueType(input.valueType);
+
+      // 旧表单清空长度上限后保存空串，画布表单配置只接受可选数字。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.formInput &&
+        input.key === NodeInputKeyEnum.userInputForms &&
+        Array.isArray(input.value)
+      ) {
+        input.value = input.value.map((field: unknown) => {
+          if (!isRecord(field) || field.maxLength !== '') return field;
+          const { maxLength: _maxLength, ...rest } = field;
+          return rest;
+        });
+      }
+
       const inputList = normalizeInputList(input.inputList);
       // null inputList 表示历史字段缺省；保留合法数组或其他原始值交给后续 schema 判断。
       if (inputList === undefined) delete input.inputList;
