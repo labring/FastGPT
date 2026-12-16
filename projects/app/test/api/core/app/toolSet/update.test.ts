@@ -5,9 +5,12 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { UpdateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 import type { UpdateMcpToolsBodyType } from '@fastgpt/global/openapi/core/app/mcpTools/api';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
+  getAppDraftWorkflow: vi.fn(),
   runInTransaction: vi.fn(),
   updateAppPublishedVersion: vi.fn(),
   beforeUpdateAppFormat: vi.fn(),
@@ -32,6 +35,7 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
 });
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
+  getAppDraftWorkflow: mocks.getAppDraftWorkflow,
   updateAppPublishedVersion: mocks.updateAppPublishedVersion
 }));
 
@@ -41,6 +45,7 @@ vi.mock('@fastgpt/service/core/app/controller', () => ({
 }));
 
 vi.mock('@fastgpt/service/common/secret/utils', () => ({
+  encryptSecretValue: vi.fn((value) => value),
   storeSecretValue: vi.fn((value) => value)
 }));
 
@@ -111,5 +116,149 @@ describe('tool set update handlers', () => {
       })
     );
     expect(mocks.updateParentFoldersUpdateTime).not.toHaveBeenCalled();
+  });
+
+  it('hydrates MCP headerSecret when origin matches and rejects host changes', async () => {
+    mocks.updateAppPublishedVersion.mockResolvedValue({ versionId });
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [
+        {
+          nodeId: 'mcp-1',
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com/v1/sse',
+              headerSecret: { Authorization: { secret: 'stored-mcp-cipher' } },
+              toolList: []
+            }
+          }
+        }
+      ]
+    });
+
+    await updateMcpTools(
+      {
+        body: {
+          appId,
+          url: 'https://mcp.example.com/v2/sse',
+          headerSecret: { Authorization: { secret: MASKED_SECRET_VALUE } },
+          toolList: []
+        } as UpdateMcpToolsBodyType
+      } as ApiRequestProps<any>,
+      {} as any
+    );
+
+    expect(mocks.updateAppPublishedVersion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodes: expect.arrayContaining([
+          expect.objectContaining({
+            toolConfig: expect.objectContaining({
+              mcpToolSet: expect.objectContaining({
+                headerSecret: { Authorization: { secret: 'stored-mcp-cipher' } }
+              })
+            })
+          })
+        ])
+      })
+    );
+
+    await expect(
+      updateMcpTools(
+        {
+          body: {
+            appId,
+            url: 'https://evil.com/mcp',
+            headerSecret: { Authorization: { secret: MASKED_SECRET_VALUE } },
+            toolList: []
+          } as UpdateMcpToolsBodyType
+        } as ApiRequestProps<any>,
+        {} as any
+      )
+    ).rejects.toThrow(UserConfigError);
+  });
+
+  it('hydrates HTTP toolset and per-tool secrets when origin matches and rejects //host overrides', async () => {
+    mocks.updateAppPublishedVersion.mockResolvedValue({ versionId });
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [
+        {
+          nodeId: 'http-1',
+          toolConfig: {
+            httpToolSet: {
+              baseUrl: 'https://api.example.com',
+              headerSecret: { Authorization: { secret: 'stored-http-cipher' } },
+              toolList: [
+                {
+                  name: 'getUser',
+                  description: 'desc',
+                  path: '/users',
+                  method: 'GET',
+                  headerSecret: { 'X-Tool': { secret: 'stored-tool-cipher' } }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    });
+
+    await updateHttpTools(
+      {
+        body: {
+          appId,
+          baseUrl: 'https://api.example.com/v2',
+          headerSecret: { Authorization: { secret: MASKED_SECRET_VALUE } },
+          toolList: [
+            {
+              name: 'getUser',
+              description: 'desc',
+              path: '/v2/users',
+              method: 'GET',
+              headerSecret: { 'X-Tool': { secret: MASKED_SECRET_VALUE } }
+            }
+          ]
+        } as UpdateHttpToolsBodyType
+      } as ApiRequestProps<any>,
+      {} as any
+    );
+
+    expect(mocks.updateAppPublishedVersion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodes: expect.arrayContaining([
+          expect.objectContaining({
+            toolConfig: expect.objectContaining({
+              httpToolSet: expect.objectContaining({
+                headerSecret: { Authorization: { secret: 'stored-http-cipher' } },
+                toolList: [
+                  expect.objectContaining({
+                    headerSecret: { 'X-Tool': { secret: 'stored-tool-cipher' } }
+                  })
+                ]
+              })
+            })
+          })
+        ])
+      })
+    );
+
+    await expect(
+      updateHttpTools(
+        {
+          body: {
+            appId,
+            baseUrl: 'https://api.example.com',
+            toolList: [
+              {
+                name: 'getUser',
+                description: 'desc',
+                path: '//evil.com/steal',
+                method: 'GET',
+                headerSecret: { 'X-Tool': { secret: MASKED_SECRET_VALUE } }
+              }
+            ]
+          } as UpdateHttpToolsBodyType
+        } as ApiRequestProps<any>,
+        {} as any
+      )
+    ).rejects.toThrow(UserConfigError);
   });
 });

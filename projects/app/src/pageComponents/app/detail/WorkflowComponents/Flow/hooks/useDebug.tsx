@@ -11,6 +11,7 @@ import { getGlobalVariableNode } from '@/web/core/workflow/adapt';
 import LabelAndFormRender from '@/components/core/app/formRender/LabelAndForm';
 import { variableInputTypeToInputType } from '@/components/core/app/formRender/utils';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
+import { AppContext } from '../../../context';
 import { Box, Button, Flex, useToast } from '@chakra-ui/react';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
@@ -168,6 +169,7 @@ export const useDebug = () => {
       node: Awaited<ReturnType<typeof getClientToolPreviewNode>>;
     }>();
     const fileUploading = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploading);
+    const appId = useContextSelector(AppContext, (v) => v.appId);
 
     const runtimeNode = runtimeNodes.find((node) => node.nodeId === runtimeNodeId);
     const mcpToolSet = runtimeNode?.toolConfig?.mcpToolSet;
@@ -321,7 +323,11 @@ export const useDebug = () => {
       setIsLoadingToolSet(true);
       setToolSetDebugError(undefined);
       setToolSetDebugData(undefined);
-      getToolSetDebugData(runtimeNode, { runtimeNodes, variables: debugVariables })
+      getToolSetDebugData(runtimeNode, {
+        appId: appId || undefined,
+        runtimeNodes,
+        variables: debugVariables
+      })
         .then((data) => {
           if (cancelled) return;
           setToolIndex(0);
@@ -342,12 +348,11 @@ export const useDebug = () => {
         cancelled = true;
       };
     }, [
+      appId,
       runtimeNode,
-      runtimeNodes,
       debugVariables,
       isIndependentToolSet,
       hasToolSetSummary,
-      toast,
       toolSetReloadKey
     ]);
 

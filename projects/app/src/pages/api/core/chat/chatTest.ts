@@ -62,6 +62,10 @@ import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
+import {
+  assertNoClientSecretCipherInVariables,
+  hydrateWorkflowNodeSecrets
+} from '@fastgpt/service/core/app/tool/secretBinding';
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   ensureAppWorkflowLoopbackRegistered();
@@ -118,6 +122,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         tmbId
       })
     ]);
+    await hydrateWorkflowNodeSecrets({
+      nodes,
+      loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+      onUnmatchedCipher: 'reject'
+    });
 
     // 类型获取
     const isPlugin = app.type === AppTypeEnum.workflowTool;
@@ -182,6 +191,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         chatId
       })
     ]);
+
+    assertNoClientSecretCipherInVariables(variables);
 
     // 把旧的历史变量值写入
     if (chatDetail?.variables) {

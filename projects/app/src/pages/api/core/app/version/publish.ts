@@ -36,10 +36,12 @@ import {
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
 import {
   getAppDraftVersion,
+  getAppDraftWorkflow,
   normalizeAppVersionWorkflow,
   normalizeAppWorkflow,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
+import { hydrateWorkflowNodeSecrets } from '@fastgpt/service/core/app/tool/secretBinding';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import {
@@ -115,6 +117,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: isPublish ? 'validate' : 'preserve'
   });
+  await hydrateWorkflowNodeSecrets({
+    nodes: normalizedWorkflow.nodes,
+    loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+    onUnmatchedCipher: 'strip'
+  });
+
   await beforeUpdateAppFormat({
     nodes: normalizedWorkflow.nodes,
     teamId,

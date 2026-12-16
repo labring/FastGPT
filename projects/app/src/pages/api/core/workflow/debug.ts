@@ -31,6 +31,10 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import {
+  assertNoClientSecretCipherInVariables,
+  hydrateWorkflowNodeSecrets
+} from '@fastgpt/service/core/app/tool/secretBinding';
 
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<WorkflowDebugResponse> {
   const {
@@ -71,6 +75,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
     teamId: String(app.teamId),
     tmbId
+  });
+  assertNoClientSecretCipherInVariables(variables);
+  await hydrateWorkflowNodeSecrets({
+    nodes,
+    loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
+    onUnmatchedCipher: 'reject'
   });
 
   const normalizedInterruptId = interruptId?.trim() || undefined;

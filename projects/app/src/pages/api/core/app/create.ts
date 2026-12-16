@@ -34,6 +34,7 @@ import {
   resolveOptionalAppParentId,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
+import { hydrateWorkflowNodeSecrets } from '@fastgpt/service/core/app/tool/secretBinding';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
@@ -103,6 +104,14 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
     : null;
 
+  const safeNodes = Array.isArray(nodes)
+    ? await hydrateWorkflowNodeSecrets({
+        nodes,
+        loadPreviousNodes: async () => [],
+        onUnmatchedCipher: 'strip'
+      })
+    : nodes;
+
   // 创建app
   const appId = await onCreateApp({
     parentId,
@@ -110,7 +119,7 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     avatar: avatar ?? undefined,
     intro: intro ?? undefined,
     type,
-    nodes,
+    nodes: safeNodes,
     edges,
     chatConfig,
     referenceSnapshots,

@@ -24,6 +24,7 @@ import {
   normalizeFlowNodeInputType
 } from '@fastgpt/global/core/app/formEdit/utils';
 import { getClientToolPreviewNode } from './tool/utils/client';
+import { maskWorkflowNodesSecrets } from './tool/secretBinding';
 import { authAppByTmbId } from '../../support/permission/app/auth';
 import { authDatasetByTmbId } from '../../support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -780,6 +781,8 @@ export async function rewriteAppWorkflowToDetail({
       httpToolSet.headerSecret = storeSecretValue(httpToolSet.headerSecret);
     }
   });
+
+  maskWorkflowNodesSecrets(nodes);
 
   return nodes;
 }

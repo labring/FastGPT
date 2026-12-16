@@ -2,6 +2,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { assertMCPUrlNotInternal, MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getSecretValue } from '@fastgpt/service/common/secret/utils';
+import { resolveToolTestHeaderSecret } from '@fastgpt/service/core/app/tool/secretBinding';
 import {
   GetMcpToolsBodySchema,
   GetMcpToolsResponseSchema,
@@ -17,7 +18,7 @@ async function handler(
   await authCert({ req, authToken: true });
 
   const {
-    body: { url, headerSecret }
+    body: { url, appId, nodeId, headerSecret }
   } = parseApiInput({
     req,
     bodySchema: GetMcpToolsBodySchema
@@ -25,10 +26,19 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
+  const resolvedHeaderSecret = await resolveToolTestHeaderSecret({
+    kind: 'mcp',
+    req,
+    appId,
+    nodeId,
+    url,
+    headerSecret
+  });
+
   const mcpClient = new MCPClient({
     url,
     headers: getSecretValue({
-      storeSecret: headerSecret
+      storeSecret: resolvedHeaderSecret
     })
   });
 

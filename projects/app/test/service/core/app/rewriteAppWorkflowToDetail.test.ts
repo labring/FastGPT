@@ -22,6 +22,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { OpenAPIStoreNodeItemTypeSchema } from '@fastgpt/global/openapi/core/workflow/node';
 import { getUser } from '@test/datas/users';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
 
 const { getClientToolPreviewNodeMock, authAppByTmbIdMock } = vi.hoisted(() => ({
   getClientToolPreviewNodeMock: vi.fn(),
@@ -1390,12 +1391,13 @@ describe('rewriteAppWorkflowToDetail - tool set descriptions', () => {
     });
 
     expect(nodes[0].toolConfig?.httpToolSet?.toolList?.[0]).toMatchObject({
-      headerSecret: { Authorization: { secret: encryptedSecret } }
+      headerSecret: { Authorization: { secret: MASKED_SECRET_VALUE } }
     });
     expect(nodes[0].toolConfig?.httpToolSet?.toolList?.[1]).toMatchObject({
-      headerSecret: { Authorization: { secret: expect.any(String) } }
+      headerSecret: { Authorization: { secret: MASKED_SECRET_VALUE } }
     });
     expect(JSON.stringify(nodes)).not.toContain(secret);
+    expect(JSON.stringify(nodes)).not.toContain(encryptedSecret);
   });
 });
 

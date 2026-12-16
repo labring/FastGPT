@@ -55,7 +55,11 @@ export const resolveToolSetHeaderSecret = ({
 /** 调试使用当前远端定义；父节点只保留名称和描述摘要。 */
 export const getToolSetDebugData = async (
   toolSetNode: RuntimeNodeItemType,
-  debugContext: { runtimeNodes: RuntimeNodeItemType[]; variables: Record<string, unknown> }
+  debugContext: {
+    appId?: string;
+    runtimeNodes: RuntimeNodeItemType[];
+    variables: Record<string, unknown>;
+  }
 ): Promise<ToolSetDebugData> => {
   const mcpToolSet = McpToolSetNodeConfigSchema.safeParse(toolSetNode.toolConfig?.mcpToolSet).data;
   if (!toolSetNode.pluginId && mcpToolSet) {
@@ -64,10 +68,12 @@ export const getToolSetDebugData = async (
     );
     const toolList = await getMCPTools({
       url: mcpToolSet.url,
+      ...(debugContext.appId ? { appId: debugContext.appId, nodeId: toolSetNode.nodeId } : {}),
       headerSecret: mcpToolSet.headerSecret
         ? resolveToolSetHeaderSecret({
             headerSecret: mcpToolSet.headerSecret,
-            ...debugContext
+            runtimeNodes: debugContext.runtimeNodes,
+            variables: debugContext.variables
           })
         : undefined
     });

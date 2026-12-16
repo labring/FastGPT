@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { runHTTPTool } from '@fastgpt/service/core/app/http';
+import { resolveToolTestHeaderSecret } from '@fastgpt/service/core/app/tool/secretBinding';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -16,6 +17,9 @@ async function handler(
   await authCert({ req, authToken: true });
 
   const {
+    appId,
+    nodeId,
+    toolName,
     apiSchemaStr,
     params,
     baseUrl,
@@ -31,6 +35,18 @@ async function handler(
     bodySchema: RunHttpToolBodySchema
   }).body;
 
+  const resolvedHeaderSecret = await resolveToolTestHeaderSecret({
+    kind: 'http',
+    req,
+    appId,
+    nodeId,
+    toolName,
+    baseUrl,
+    toolPath,
+    method,
+    headerSecret
+  });
+
   return RunHttpToolResponseSchema.parse(
     await runHTTPTool({
       apiSchemaStr,
@@ -38,7 +54,7 @@ async function handler(
       toolPath,
       method,
       params,
-      headerSecret,
+      headerSecret: resolvedHeaderSecret,
       customHeaders: customHeaders
         ? Object.fromEntries(
             Object.entries(customHeaders).map(([key, value]) => [key, String(value)])

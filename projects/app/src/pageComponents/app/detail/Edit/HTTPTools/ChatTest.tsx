@@ -35,8 +35,13 @@ const ChatTest = ({
   customHeaders: Record<string, string>;
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appDetail._id || v.appId);
 
-  const [output, setOutput] = useState<string>('');
+  const [outputState, setOutputState] = useState<{
+    tool?: HttpToolConfigType;
+    value: string;
+  }>({ value: '' });
+  const output = outputState.tool === currentTool ? outputState.value : '';
 
   const form = useForm();
   const { handleSubmit, reset } = form;
@@ -49,7 +54,6 @@ const ChatTest = ({
 
   useEffect(() => {
     reset({});
-    setOutput('');
   }, [currentTool, reset]);
 
   const { runAsync: runTool, loading: isRunning } = useRequest(
@@ -65,14 +69,16 @@ const ChatTest = ({
         customHeaders: customHeaders,
         staticParams: currentTool.staticParams,
         staticHeaders: currentTool.staticHeaders,
-        staticBody: currentTool.staticBody
+        staticBody: currentTool.staticBody,
+        toolName: currentTool.name,
+        ...(appId ? { appId } : {})
       });
     },
     {
       onSuccess: (res) => {
         try {
           const resStr = JSON.stringify(res, null, 2);
-          setOutput(resStr);
+          setOutputState({ tool: currentTool, value: resStr });
           setActiveTab('output');
         } catch (error) {
           console.error(error);

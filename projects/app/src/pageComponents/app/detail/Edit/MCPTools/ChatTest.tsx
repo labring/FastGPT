@@ -30,6 +30,7 @@ const ChatTest = ({
   headerSecret: StoreSecretValueType;
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appDetail._id || v.appId);
 
   const [output, setOutput] = useState<string>('');
 
@@ -57,7 +58,8 @@ const ChatTest = ({
         params: data,
         url,
         headerSecret,
-        toolName: currentTool.name
+        toolName: currentTool.name,
+        ...(appId ? { appId } : {})
       });
     },
     {

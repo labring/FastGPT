@@ -24,6 +24,8 @@ import NodeCard from './render/NodeCard';
 import Container from '../components/Container';
 import IOTitle from '../components/IOTitle';
 import ToolSetList, { getNodeToolSetList } from './components/ToolSetList';
+import { AppContext } from '../../../context';
+import { useContextSelector } from 'use-context-selector';
 
 const NodeToolSet = ({ data, selected }: CanvasNodeProps) => {
   const { t } = useTranslation();
@@ -174,6 +176,7 @@ const McpToolSetForm = ({
   updateNode?: WorkflowNodeActions['updateNode'];
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appId);
   const runtime = useWorkflowRuntime();
   const [url, setUrl] = useState(initialConfig.url);
   const [headerSecret, setHeaderSecret] = useState<StoreSecretValueType>(
@@ -230,7 +233,10 @@ const McpToolSetForm = ({
       });
 
       try {
-        const tools = await getMCPTools(connection);
+        const tools = await getMCPTools({
+          ...connection,
+          ...(appId ? { appId, nodeId } : {})
+        });
         // useRequest 的 onSuccess 随视图取消。请求本身按 Runtime 节点和当前连接配置结算。
         const currentConfig = getCurrentConfig();
         if (

@@ -119,4 +119,43 @@ describe('standalone toolset debug API compatibility', () => {
     });
     expect(result.data).toEqual({ content: [{ type: 'text', text: 'debug response' }] });
   });
+
+  it('rejects client ciphertexts without appId on getMCPTools, runMCP, and runHTTP', async () => {
+    const auth = await getUser('cipher-oracle-block');
+
+    const getToolsRes = await Call(getMCPTools, {
+      auth,
+      body: {
+        url: 'https://203.0.113.10/mcp',
+        headerSecret: { Authorization: { secret: 'victim-cipher' } }
+      }
+    });
+    expect(getToolsRes.code).toBeGreaterThanOrEqual(400);
+    expect(mocks.constructor).not.toHaveBeenCalled();
+
+    const runMcpRes = await Call(runMCP, {
+      auth,
+      body: {
+        url: 'https://203.0.113.10/mcp',
+        toolName: 'search',
+        params: {},
+        headerSecret: { Authorization: { secret: 'victim-cipher' } }
+      }
+    });
+    expect(runMcpRes.code).toBeGreaterThanOrEqual(400);
+    expect(mocks.constructor).not.toHaveBeenCalled();
+
+    const runHttpRes = await Call(runHTTP, {
+      auth,
+      body: {
+        baseUrl: 'https://203.0.113.10',
+        toolPath: '/steal',
+        method: 'GET',
+        params: {},
+        headerSecret: { Authorization: { secret: 'victim-cipher' } }
+      }
+    });
+    expect(runHttpRes.code).toBeGreaterThanOrEqual(400);
+    expect(mocks.runHTTPTool).not.toHaveBeenCalled();
+  });
 });

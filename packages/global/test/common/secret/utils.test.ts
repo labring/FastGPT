@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
+import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
 import {
   formatSecretReference,
   getSecretCipherValue,
   getSecretPlainValue,
   getSecretReferenceValue,
+  hasClientSecretCipher,
+  isClientSecretCipher,
   isSecretValueConfigured,
+  maskSecretStore,
+  maskSecretValue,
   parseSecretValue,
   StoreSecretValueTypeApiInputSchema
 } from '@fastgpt/global/common/secret/utils';
@@ -156,5 +161,48 @@ describe('formatSecretReference', () => {
     ]
   ])('formats validated references for both editors: %j', (value, expected) => {
     expect(formatSecretReference(value)).toBe(expected);
+  });
+});
+
+describe('client secret cipher detection and masking', () => {
+  it('detects non-empty cipher objects while ignoring empty ciphers, plaintexts, and refs', () => {
+    expect(isClientSecretCipher({ secret: 'iv:ct:tag' })).toBe(true);
+    expect(isClientSecretCipher({ secret: MASKED_SECRET_VALUE })).toBe(true);
+    expect(isClientSecretCipher({ secret: '' })).toBe(false);
+    expect(isClientSecretCipher({ value: 'plain' })).toBe(false);
+    expect(isClientSecretCipher({ ref: ['node', 'key'] })).toBe(false);
+
+    expect(
+      hasClientSecretCipher({
+        Authorization: { value: 'plain' },
+        'X-Api-Key': { secret: 'iv:ct:tag' }
+      })
+    ).toBe(true);
+    expect(
+      hasClientSecretCipher({
+        Authorization: { value: 'plain' },
+        Empty: { secret: '' },
+        Env: { ref: ['node', 'key'] }
+      })
+    ).toBe(false);
+  });
+
+  it('masks non-empty secrets with MASKED_SECRET_VALUE while keeping plaintexts, empty ciphers, and refs', () => {
+    expect(maskSecretValue({ secret: 'iv:ct:tag' })).toEqual({ secret: MASKED_SECRET_VALUE });
+    expect(maskSecretValue({ secret: '' })).toEqual({ secret: '' });
+    expect(maskSecretValue({ value: 'plain' })).toEqual({ value: 'plain' });
+    expect(maskSecretValue({ ref: ['node', 'key'] })).toEqual({ ref: ['node', 'key'] });
+
+    expect(
+      maskSecretStore({
+        Bearer: { secret: 'iv:ct:tag' },
+        Empty: { secret: '' },
+        Env: { ref: ['node', 'key'] }
+      })
+    ).toEqual({
+      Bearer: { secret: MASKED_SECRET_VALUE },
+      Empty: { secret: '' },
+      Env: { ref: ['node', 'key'] }
+    });
   });
 });

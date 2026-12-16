@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -306,5 +312,111 @@ describe('workflow debug API chatId', () => {
       })
     ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('rejects client cipher variables or moved-host node secrets and hydrates matching secrets', async () => {
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { secretVar: { secret: 'stolen-cipher' } }
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    const storedNode = {
+      nodeId: 'http-1',
+      name: 'http',
+      flowNodeType: FlowNodeTypeEnum.httpRequest468,
+      outputs: [],
+      inputs: [
+        {
+          key: NodeInputKeyEnum.httpReqUrl,
+          label: 'url',
+          renderTypeList: [FlowNodeInputTypeEnum.input],
+          value: 'https://api.example.com/v1'
+        },
+        {
+          key: NodeInputKeyEnum.headerSecret,
+          label: 'headers',
+          renderTypeList: [FlowNodeInputTypeEnum.custom],
+          value: { Authorization: { secret: 'real-draft-cipher' } }
+        }
+      ]
+    };
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [storedNode],
+      edges: [],
+      chatConfig: savedChatConfig,
+      resources: []
+    });
+
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...storedNode,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'url',
+                renderTypeList: [FlowNodeInputTypeEnum.input],
+                value: 'https://evil.com/steal'
+              },
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'headers',
+                renderTypeList: [FlowNodeInputTypeEnum.custom],
+                value: { Authorization: { secret: MASKED_SECRET_VALUE } }
+              }
+            ]
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    await callDebug({
+      appId,
+      nodes: [
+        {
+          ...storedNode,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.httpReqUrl,
+              label: 'url',
+              renderTypeList: [FlowNodeInputTypeEnum.input],
+              value: 'https://api.example.com/v2'
+            },
+            {
+              key: NodeInputKeyEnum.headerSecret,
+              label: 'headers',
+              renderTypeList: [FlowNodeInputTypeEnum.custom],
+              value: { Authorization: { secret: MASKED_SECRET_VALUE } }
+            }
+          ]
+        }
+      ],
+      edges: []
+    });
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeNodes: expect.arrayContaining([
+          expect.objectContaining({
+            nodeId: 'http-1',
+            inputs: expect.arrayContaining([
+              expect.objectContaining({
+                key: NodeInputKeyEnum.headerSecret,
+                value: { Authorization: { secret: 'real-draft-cipher' } }
+              })
+            ])
+          })
+        ])
+      })
+    );
   });
 });
