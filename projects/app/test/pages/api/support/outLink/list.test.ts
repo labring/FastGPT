@@ -4,10 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import {
-  WechatAppSchema,
-  WechatConnectionStatusValues
-} from '@fastgpt/global/support/outLink/type';
+import { WechatAppSchema } from '@fastgpt/global/support/outLink/type';
 import { isActiveWechatConnection } from '@fastgpt/service/support/outLink/wechat/utils';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -290,7 +287,7 @@ describe('list outlink anonymous access', () => {
     });
   });
 
-  it('keeps WeChat list wire status within v4.18.1-compatible values while treating unknown stored status as inactive', async () => {
+  it('normalizes missing WeChat status to offline and unknown stored status to UNKNOWN_ENUM_VALUE while treating it as inactive', async () => {
     mocks.listByAppAndType.mockResolvedValue([
       {
         ...baseOutLink,
@@ -321,11 +318,8 @@ describe('list outlink anonymous access', () => {
 
     expect(result[0].app).toEqual({ status: 'offline', isBound: false });
     expect(result[1].app).toEqual({ status: 'offline', isBound: false });
-    expect(result[2].app).toEqual({ status: 'offline', isBound: true });
-    expect(result[3].app).toEqual({ status: 'offline', isBound: true });
-    for (const item of result) {
-      expect(WechatConnectionStatusValues).toContain(item.app.status);
-    }
+    expect(result[2].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
+    expect(result[3].app).toEqual({ status: UNKNOWN_ENUM_VALUE, isBound: true });
     expect(
       isActiveWechatConnection(
         WechatAppSchema.parse({ status: 'reconnecting', token: 'stored-token' })

@@ -831,10 +831,31 @@ describe('pushChatRecords', () => {
         originIp: '139.162.20.230'
       });
 
-      // 未传 systemMetadata 的旧内部调用方（如滚动期 pro）传合法字符串 originIp 仍兼容保留，非字符串则丢弃。
+      // 未传 systemMetadata 时，后续轮次仍保留历史已落库的 originIp，同时丢弃客户端伪造的 metadata.originIp。
+      const propsFollowUpWithoutSystemMetadata = createMockProps(
+        {
+          chatId: props1.chatId,
+          source: ChatSourceEnum.api,
+          metadata: {
+            originIp: '1.2.3.4',
+            extra: 'v3'
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await pushChatRecords(propsFollowUpWithoutSystemMetadata);
+
+      const chatFollowUp = await findOneChatDoc({ appId: testAppId, chatId: props1.chatId });
+      expect(chatFollowUp?.metadata).toEqual({
+        custom: 'keep',
+        extra: 'v3',
+        originIp: '139.162.20.230'
+      });
+
+      // 未传 systemMetadata 的新对话中，客户端 metadata.originIp 一律丢弃，不再兜底写入。
       const props3 = createMockProps(
         {
-          chatId: 'legacy-caller-origin-ip',
+          chatId: 'client-metadata-origin-ip-ignored',
           source: ChatSourceEnum.online,
           metadata: {
             originIp: '139.162.20.230',
@@ -846,11 +867,11 @@ describe('pushChatRecords', () => {
       await pushChatRecords(props3);
 
       const chat3 = await findOneChatDoc({ appId: testAppId, chatId: props3.chatId });
-      expect(chat3?.metadata).toEqual({ custom: 'ok', originIp: '139.162.20.230' });
+      expect(chat3?.metadata).toEqual({ custom: 'ok' });
 
       const props4 = createMockProps(
         {
-          chatId: 'legacy-caller-invalid-origin-ip',
+          chatId: 'client-metadata-invalid-origin-ip',
           source: ChatSourceEnum.api,
           metadata: {
             originIp: { spoof: true },

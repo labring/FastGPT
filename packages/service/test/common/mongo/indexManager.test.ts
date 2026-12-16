@@ -1,4 +1,3 @@
-import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -73,7 +72,12 @@ describe('runtime configuration scope indexes', () => {
     expect(getSchemaDeprecatedMongoIndexes(systemInstanceConfigCollection!.schema)).toEqual([]);
   });
   it('keeps startup index sync additive-only when an undeclared legacy scope index exists', async () => {
-    const model = createModel({ schema: MongoSystemConfigs.schema, prefix: 'RuntimeScopeIndexes' });
+    const legacyScopeSchema = new Schema({
+      type: { type: String, required: true },
+      value: { type: Object, required: true }
+    });
+    defineIndex(legacyScopeSchema, { key: { type: 1 } });
+    const model = createModel({ schema: legacyScopeSchema, prefix: 'RuntimeScopeIndexes' });
     await model.collection.createIndex({ type: 1 });
     await model.collection.createIndex(
       { type: 1 },
@@ -85,7 +89,7 @@ describe('runtime configuration scope indexes', () => {
     );
     await model.create({ type: 'subPlans', value: { extraDatasetSize: { price: 4 } } });
     // Schema itself no longer holds deprecated tombstones; startup sync is additive-only
-    expect(getSchemaDeprecatedMongoIndexes(MongoSystemConfigs.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(legacyScopeSchema)).toEqual([]);
     await MongoIndexManager.syncModelIndexes({ model, logger });
     expect(await getIndexNames(model)).toContain('runtime_scope_type_unique');
     expect(await getIndexNames(model)).toContain('type_1');
