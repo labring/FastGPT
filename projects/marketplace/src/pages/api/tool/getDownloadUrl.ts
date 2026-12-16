@@ -3,7 +3,11 @@ import {
   GetMarketplaceDownloadUrlQuerySchema,
   GetMarketplaceDownloadUrlResponseSchema,
   GetMarketplaceDownloadUrlsBodySchema,
-  GetMarketplaceDownloadUrlsResponseSchema
+  GetMarketplaceDownloadUrlsResponseSchema,
+  type GetMarketplaceDownloadUrlQueryType,
+  type GetMarketplaceDownloadUrlResponseType,
+  type GetMarketplaceDownloadUrlsBodyType,
+  type GetMarketplaceDownloadUrlsResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { MarketplaceHttpError, NextAPI } from '@/service/middleware/entry';
@@ -12,20 +16,13 @@ import { getToolList } from '@/service/tool/data';
 import { getPkgdownloadURL } from '@/service/s3';
 import { increaseDownloadCount } from '@/service/downloadCount';
 
-export type GetDownloadURLQuery = {
-  toolId?: string;
-  version?: string;
-  type?: 'tool' | 'moderation';
-};
-export type GetDownloadURLBody = {
-  toolIds?: string[];
-};
-export type GetDownloadURLResponse = string | string[];
-
 async function handler(
-  req: ApiRequestProps<GetDownloadURLBody, GetDownloadURLQuery>,
+  req: ApiRequestProps<
+    Partial<GetMarketplaceDownloadUrlsBodyType>,
+    Partial<GetMarketplaceDownloadUrlQueryType>
+  >,
   res: ApiResponseType<any>
-): Promise<GetDownloadURLResponse> {
+): Promise<GetMarketplaceDownloadUrlResponseType | GetMarketplaceDownloadUrlsResponseType> {
   const { query, body } =
     req.method === 'POST'
       ? parseApiInput({

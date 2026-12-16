@@ -4,12 +4,10 @@ import {
   normalizePluginServerVersion,
   type PluginEnginesType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
-import { marketplaceEnv } from '@/env';
+import { DEFAULT_MARKETPLACE_LEGACY_PLUGIN_VERSION, marketplaceEnv } from '@/env';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.API);
-
-const FALLBACK_LEGACY_PLUGIN_VERSION = '1.3.2';
 
 export type MarketplaceClientVersionContext =
   | { mode: 'all' }
@@ -31,7 +29,7 @@ export const resolveMarketplaceClientCompatibility = (
 ): MarketplaceClientVersionContext => {
   const getLegacyBaselineVersion = (): string =>
     normalizePluginServerVersion(marketplaceEnv.MARKETPLACE_LEGACY_PLUGIN_VERSION) ??
-    FALLBACK_LEGACY_PLUGIN_VERSION;
+    DEFAULT_MARKETPLACE_LEGACY_PLUGIN_VERSION;
 
   const rawHeader = req?.headers?.[MARKETPLACE_PLUGIN_VERSION_HEADER];
   const rawValue = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim();

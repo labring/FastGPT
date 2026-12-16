@@ -14,14 +14,18 @@ import type {
   InputConfigType
 } from '@fastgpt/global/core/workflow/type/io';
 
-export type ToolDetailVersionType = {
-  version: string;
-  versionDescription?: PluginTextType;
+export type ToolCompatibilityFields = {
   engines?: PluginEnginesType;
   compatible?: boolean;
+  latestVersion?: string;
 };
 
-export type ToolDetailExtendedType = {
+export type ToolDetailVersionType = ToolCompatibilityFields & {
+  version: string;
+  versionDescription?: PluginTextType;
+};
+
+export type ToolDetailExtendedType = ToolCompatibilityFields & {
   type?: MarketplacePluginTypeRead;
   pluginId: string;
   id?: string;
@@ -51,10 +55,7 @@ export type ToolDetailExtendedType = {
   readmeUrl?: string;
   readmeUrls?: Partial<Record<localeType, string>>;
   userGuide?: string | null;
-  engines?: PluginEnginesType;
-  compatible?: boolean;
   isLatestVersion?: boolean;
-  latestVersion?: string;
   versionList: {
     inputs: FlowNodeInputItemType[];
     outputs: FlowNodeOutputItemType[];

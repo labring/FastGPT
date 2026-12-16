@@ -11,6 +11,7 @@ import {
   MarketplaceOfficialSource,
   MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import { MarketplaceHttpError } from '../middleware/entry';
 import { MarketplaceToolManifestZodSchema } from '../mongo/models/tool';
 import { pluginRepo } from '../plugin/repo';
 import {
@@ -23,15 +24,6 @@ import {
   uploadPkgToS3
 } from '../s3';
 import { refreshToolList } from './data';
-
-export class MarketplaceInvalidEnginesError extends Error {
-  readonly status = 400;
-
-  constructor(message: string) {
-    super(message);
-    this.name = 'MarketplaceInvalidEnginesError';
-  }
-}
 
 const streamToBuffer = async (stream: Readable) => {
   const chunks: Buffer[] = [];
@@ -123,11 +115,12 @@ export const uploadMarketplacePkg = async ({
     ? PluginEnginesSchema.safeParse(tool.engines)
     : ({ success: true, data: undefined } as const);
   if (!parsedEngines.success) {
-    throw new MarketplaceInvalidEnginesError('Invalid plugin engines metadata');
+    throw new MarketplaceHttpError(400, 'Invalid plugin engines metadata');
   }
   const pluginServerRange = parsedEngines.data?.pluginServer;
   if (pluginServerRange && !isValidPluginServerVersionRange(pluginServerRange)) {
-    throw new MarketplaceInvalidEnginesError(
+    throw new MarketplaceHttpError(
+      400,
       `Invalid engines.pluginServer semver range: ${pluginServerRange}`
     );
   }

@@ -1,5 +1,6 @@
 import type { NextApiResponse } from 'next';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { MARKETPLACE_PLUGIN_VERSION_HEADER } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { getLogger, LogCategories } from '../logger';
 
@@ -32,7 +33,7 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, x-fastgpt-plugin-version'
+        `Content-Type, Authorization, ${MARKETPLACE_PLUGIN_VERSION_HEADER}`
       );
 
       if (req.method === 'OPTIONS') {

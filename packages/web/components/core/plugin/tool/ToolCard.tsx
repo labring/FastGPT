@@ -8,15 +8,16 @@ import MyIcon from '../../../common/Icon';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
 import type { PluginTextType } from '@fastgpt/global/core/plugin/type';
-import type { PluginEnginesType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import DebugToolTag from './DebugToolTag';
 import SystemToolTag from './SystemToolTag';
 import { normalizeToolCardTags } from './utils';
+import { getIncompatibleVersionTip } from './ToolDetail/compatibility';
+import type { ToolCompatibilityFields } from './ToolDetail/types';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 
 const marketplaceOfficialSource = 'official';
 
-export type ToolCardItemType = {
+export type ToolCardItemType = ToolCompatibilityFields & {
   id: string;
   name: PluginTextType;
   description?: PluginTextType;
@@ -37,9 +38,6 @@ export type ToolCardItemType = {
   registrySource?: 'system' | 'team';
   isDebug?: boolean;
   teamInstallStatus?: string;
-  engines?: PluginEnginesType;
-  compatible?: boolean;
-  latestVersion?: string;
 };
 
 /**
@@ -91,11 +89,11 @@ const ToolCard = ({
       : displayTags.length;
   const isMarketplaceVariant = variant === 'marketplace';
   const isIncompatible = mode !== 'marketplace' && item.compatible === false;
-  const incompatibleTip = isIncompatible
-    ? t('app:toolkit_incompatible_version_tip', {
-        version: item.engines?.pluginServer || ''
-      })
-    : undefined;
+  const incompatibleTip = getIncompatibleVersionTip({
+    isIncompatible,
+    requiredRange: item.engines?.pluginServer,
+    t
+  });
   const showOfficialBadge =
     isMarketplaceVariant && (!item.source || item.source === marketplaceOfficialSource);
   const shouldShowRegistrySourceBadge =

@@ -373,6 +373,95 @@ describe('marketplace tool data service', () => {
     });
   });
 
+  it('only falls back to the global latest incompatible version when querying a missing child tool', async () => {
+    const indexV3 = createIndex({
+      pluginId: 'toolset-a',
+      version: '3.0.0',
+      engines: { pluginServer: '>=2.0.0' }
+    });
+    const indexV2 = createIndex({
+      pluginId: 'toolset-a',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.5.0' }
+    });
+    const indexV1 = createIndex({
+      pluginId: 'toolset-a',
+      version: '1.0.0',
+      engines: { pluginServer: '>=1.0.0' }
+    });
+    repoMocks.listToolIndexes.mockResolvedValue([indexV3, indexV2, indexV1]);
+    repoMocks.getToolManifest.mockImplementation(async (index: { version: string }) => {
+      if (index.version === '1.0.0') {
+        return createManifest({
+          pluginId: 'toolset-a',
+          version: '1.0.0',
+          engines: { pluginServer: '>=1.0.0' },
+          tool: {
+            pluginId: 'toolset-a',
+            toolId: 'toolset-a',
+            name: { en: 'Toolset A' },
+            description: { en: 'v1' },
+            icon: 'icon.svg',
+            author: 'FastGPT',
+            tags: ['search'],
+            children: []
+          }
+        });
+      }
+      if (index.version === '2.0.0') {
+        return createManifest({
+          pluginId: 'toolset-a',
+          version: '2.0.0',
+          engines: { pluginServer: '>=1.5.0' },
+          tool: {
+            pluginId: 'toolset-a',
+            toolId: 'toolset-a',
+            name: { en: 'Toolset A' },
+            description: { en: 'v2' },
+            icon: 'icon.svg',
+            author: 'FastGPT',
+            tags: ['search'],
+            children: [
+              {
+                id: 'only-in-v2',
+                name: { en: 'Only in v2' },
+                description: { en: 'v2 child' },
+                icon: 'icon.svg'
+              }
+            ]
+          }
+        });
+      }
+      return createManifest({
+        pluginId: 'toolset-a',
+        version: '3.0.0',
+        engines: { pluginServer: '>=2.0.0' },
+        tool: {
+          pluginId: 'toolset-a',
+          toolId: 'toolset-a',
+          name: { en: 'Toolset A' },
+          description: { en: 'v3' },
+          icon: 'icon.svg',
+          author: 'FastGPT',
+          tags: ['search'],
+          children: []
+        }
+      });
+    });
+
+    const { getToolDetails } = await import('../../../src/service/tool/data');
+    const result = await getToolDetails({
+      toolId: 'toolset-a/only-in-v2',
+      client: { mode: 'versioned', serverVersion: '1.3.2' }
+    });
+
+    expect(result.tools).toEqual([]);
+    expect(repoMocks.getToolManifest).toHaveBeenCalledTimes(2);
+    expect(
+      repoMocks.getToolManifest.mock.calls.map(([index]) => (index as { version: string }).version)
+    ).toEqual(['1.0.0', '3.0.0']);
+  });
+
   it('refreshes list by invalidating repo cache', async () => {
     const { refreshToolList } = await import('../../../src/service/tool/data');
     await refreshToolList();

@@ -51,6 +51,9 @@ const evaluateIndexesForClient = ({
     return [{ index, compatible }];
   });
 
+/**
+ * 将轻量索引按 pluginId 分组，并保证组间按 pluginId 字典序、组内按 SemVer 降序排列。
+ */
 const groupSortedIndexesByPlugin = (indexes: MarketplaceToolIndexSchemaType[]) => {
   const grouped = new Map<string, MarketplaceToolIndexSchemaType[]>();
   for (const index of indexes) {
@@ -69,6 +72,9 @@ const groupSortedIndexesByPlugin = (indexes: MarketplaceToolIndexSchemaType[]) =
     );
 };
 
+/**
+ * 读取清单级或工具对象级的 engines 声明（仅当包含有效 pluginServer 范围时返回）。
+ */
 const resolveManifestEngines = (
   record: MarketplaceToolManifestSchemaType,
   tool: ToolDetailType
@@ -343,11 +349,12 @@ export const getToolDetails = async ({
     }
 
     const evaluated = evaluateIndexesForClient({ indexes: sortedIndexes, client });
-    // 兼容版本优先；versioned 下若无兼容版本（含仅存在于不兼容新版本的子工具）回退最新不兼容版本。
-    return [
-      ...evaluated.filter((item) => item.compatible),
-      ...evaluated.filter((item) => !item.compatible)
-    ];
+    const compatibleCandidates = evaluated.filter((item) => item.compatible);
+    const globalLatest = evaluated[0];
+    // 兼容版本按降序优先匹配；均未命中时仅回退全局最新版（若不兼容则标 compatible: false），不扫描更老的不兼容版本。
+    return globalLatest && !globalLatest.compatible
+      ? [...compatibleCandidates, globalLatest]
+      : compatibleCandidates;
   })();
 
   if (candidates.length === 0) {
