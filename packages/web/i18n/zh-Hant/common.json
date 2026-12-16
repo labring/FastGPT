@@ -128,6 +128,7 @@
   "bill_expired": "訂單已過期",
   "bill_not_found": "訂單不存在",
   "bill_not_pay_processed": "非在線訂單",
+  "bill_status_changed": "訂單狀態已變更，請重新整理後查看",
   "button.extra_dataset_size_tip": "您正在購買【額外知識庫索引量】",
   "button.extra_points_tip": "您正在購買【額外 AI 積分】",
   "can_copy_content_tip": "無法使用瀏覽器自動複製，請手動複製下面內容",

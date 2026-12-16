@@ -128,6 +128,7 @@
   "bill_expired": "주문이 만료됨",
   "bill_not_found": "주문이 존재하지 않음",
   "bill_not_pay_processed": "온라인이 아닌 주문",
+  "bill_status_changed": "주문 상태가 변경되었습니다. 새로고침 후 확인해 주세요",
   "button.extra_dataset_size_tip": "추가 데이터셋 인덱스 용량을 구매하고 있습니다",
   "button.extra_points_tip": "[추가 AI 포인트]를 구매 중입니다",
   "can_copy_content_tip": "브라우저에서 자동으로 복사할 수 없습니다. 다음 내용을 수동으로 복사해 주세요",
