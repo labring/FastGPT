@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -83,7 +84,12 @@ describe('team cooldown APIs consume current resource configuration', () => {
         resource[field] = minutes;
         fixture.last.set(timestamp, new Date(Date.now() - 60_000));
         if (minutes === 0) await expect(invoke()).resolves.toBeUndefined();
-        else await expect(invoke()).rejects.toContain(`${minutes} 分钟`);
+        else {
+          await expect(invoke()).rejects.toSatisfy(
+            (error: unknown) =>
+              error instanceof UserError && error.message.includes(`${minutes} 分钟`)
+          );
+        }
         const call = fixture.allowedCalls.at(-1)!;
         expect(call.field).toBe(timestamp);
         expect(call.id).toBe('team-owned');
@@ -92,7 +98,10 @@ describe('team cooldown APIs consume current resource configuration', () => {
         fixture.last.set(timestamp, new Date(Date.now() - minutes * 60_000));
         await expect(invoke()).resolves.toBeUndefined();
         fixture.last.set(timestamp, new Date(Date.now() - minutes * 60_000 + 1));
-        await expect(invoke()).rejects.toContain(`${minutes} 分钟`);
+        await expect(invoke()).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof UserError && error.message.includes(`${minutes} 分钟`)
+        );
       }
       expect(fixture.touch).not.toHaveBeenCalled();
     }

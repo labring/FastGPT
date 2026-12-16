@@ -14,7 +14,12 @@ import type {
   WorkflowResponseItemType,
   WorkflowResponseType
 } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getErrResponse, getErrText, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  getErrResponse,
+  getErrText,
+  isExpectedBusinessError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
 import { getUsageSourceByPublishChannel } from '@fastgpt/global/support/wallet/usage/tools';
 import {
   getChatSourceByPublishChannel,
@@ -517,12 +522,18 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
       }
     }
 
-    logger.error('Outlink runtime failed', {
+    const runtimeErrorPayload = {
       shareId: outLinkConfig.shareId,
       chatId,
       messageId,
       error
-    });
+    };
+    // 链接超限、权限或配额等预期业务错误降级为 info，避免污染系统 error 监控。
+    if (isExpectedBusinessError(error)) {
+      logger.info('Outlink runtime failed', runtimeErrorPayload);
+    } else {
+      logger.error('Outlink runtime failed', runtimeErrorPayload);
+    }
 
     responseController ??= createResponseController(respond);
     if (!responseController.terminal) {
