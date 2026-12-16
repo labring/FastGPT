@@ -125,7 +125,7 @@ async function handler(
       teamId
     });
 
-  pushQuestionGuideUsage({
+  await pushQuestionGuideUsage({
     model: qgModelData,
     inputTokens,
     outputTokens,

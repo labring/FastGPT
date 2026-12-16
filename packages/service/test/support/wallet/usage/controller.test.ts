@@ -1,3 +1,8 @@
+import { submitUsage } from '@fastgpt/service/support/wallet/usage/submit';
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
+  submitUsage: vi.fn(),
+  newUsageEvent: () => ({})
+}));
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
@@ -102,9 +107,6 @@ describe('buildUsageItemIncrementInput', () => {
 
 describe('pushChatItemUsage', () => {
   it('preserves PDF page counts when workflow usage is persisted', () => {
-    const pushUsageItemsHandler = vi.fn();
-    global.pushUsageItemsHandler = pushUsageItemsHandler;
-
     pushChatItemUsage({
       teamId: 'team_1',
       usageId: 'usage_1',
@@ -117,10 +119,11 @@ describe('pushChatItemUsage', () => {
       ]
     });
 
-    expect(pushUsageItemsHandler).toHaveBeenCalledWith({
+    expect(submitUsage).toHaveBeenCalledWith({
       teamId: 'team_1',
       usageId: 'usage_1',
-      list: [
+      detailMode: 'append',
+      items: [
         {
           moduleName: 'PDF enhanced parse',
           amount: 12,
@@ -135,7 +138,7 @@ describe('pushChatItemUsage', () => {
 
   it('returns the underlying pushUsageItems promise so callers can await settlement dispatch', async () => {
     let resolved = false;
-    global.pushUsageItemsHandler = vi.fn().mockImplementation(async () => {
+    vi.mocked(submitUsage).mockImplementationOnce(async () => {
       await Promise.resolve();
       resolved = true;
     });
@@ -157,10 +160,11 @@ describe('pushChatItemUsage', () => {
     });
 
     expect(resolved).toBe(true);
-    expect(global.pushUsageItemsHandler).toHaveBeenCalledWith({
+    expect(submitUsage).toHaveBeenCalledWith({
       teamId: 'team_1',
       usageId: 'usage_2',
-      list: [
+      detailMode: 'append',
+      items: [
         {
           moduleName: 'Plugin model invoke',
           amount: 1.5,

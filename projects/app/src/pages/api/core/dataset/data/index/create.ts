@@ -4,7 +4,7 @@ import {
 } from '@fastgpt/service/core/dataset/model';
 import { createDatasetDataIndex } from '@/service/core/dataset/data/dataIndex';
 import { NextAPI } from '@/service/middleware/entry';
-import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 import {
   CreateDatasetDataIndexBodySchema,
   DatasetDataIndexResponseSchema,
@@ -49,21 +49,13 @@ async function handler(req: ApiRequestProps): Promise<DatasetDataIndexResponse> 
     embeddingModels,
     String(collection.datasetId)
   );
-  const { index, tokens } = await createDatasetDataIndex({
+  const { index } = await createDatasetDataIndex({
     data: datasetData,
     type,
     text,
+    recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: embeddingModel }),
     model: embeddingModel
   });
-
-  if (tokens > 0) {
-    pushGenerateVectorUsage({
-      teamId,
-      tmbId,
-      inputTokens: tokens,
-      model: embeddingModel
-    });
-  }
 
   addAuditLog({
     tmbId,

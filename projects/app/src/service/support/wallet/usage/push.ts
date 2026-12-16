@@ -1,5 +1,10 @@
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { createUsage, concatUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import {
+  newUsageEvent,
+  submitUsage,
+  submitNewUsage
+} from '@fastgpt/service/support/wallet/usage/submit';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { TTSModelDataType, AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -9,90 +14,63 @@ import {
   type TTSBillableUsageType
 } from '@fastgpt/global/core/ai/audio/type';
 
-export const pushGenerateVectorUsage = ({
-  usageId,
+export type RecordVectorUsage = (tokens: number, tx: DbSession) => Promise<void>;
+
+/** 调用方显式选择计费。对账等后台修复不传回调，不登记消费。 */
+export const createVectorUsageRecorder = ({
   teamId,
   tmbId,
-  inputTokens,
+  usageId,
   model,
-  source = UsageSourceEnum.fastgpt,
-  extensionModel,
-  extensionInputTokens,
-  extensionOutputTokens
+  includeZero = false
 }: {
-  usageId?: string;
   teamId: string;
   tmbId: string;
-  inputTokens: number;
+  usageId?: string;
   model: AIModelDataType;
-  source?: UsageSourceEnum;
-
-  extensionModel?: AIModelDataType;
-  extensionInputTokens?: number;
-  extensionOutputTokens?: number;
-}) => {
-  const { totalPoints: totalVector, modelId: vectorModelId } = formatModelChars2Points({
-    model,
-    inputTokens
-  });
-
-  const { extensionTotalPoints, extensionModelId } = (() => {
-    if (!extensionModel || !extensionInputTokens)
-      return {
-        extensionTotalPoints: 0,
-        extensionModelId: undefined
-      };
-    const { totalPoints, modelId } = formatModelChars2Points({
-      model: extensionModel,
-      inputTokens: extensionInputTokens,
-      outputTokens: extensionOutputTokens
-    });
-    return {
-      extensionTotalPoints: totalPoints,
-      extensionModelId: modelId
-    };
-  })();
-  const totalPoints = totalVector + extensionTotalPoints;
-
-  // 插入 Bill 记录
-  if (usageId) {
-    concatUsage({
-      teamId,
-      totalPoints,
-      usageId,
-      inputTokens,
-      modelId: vectorModelId,
-      itemType: UsageItemTypeEnum.training_vector
-    });
-  } else {
-    createUsage({
-      teamId,
-      tmbId,
-      appName: i18nT('account_usage:embedding_index'),
-      totalPoints,
-      source,
-      list: [
+  includeZero?: boolean;
+}): RecordVectorUsage => {
+  const event = newUsageEvent();
+  return async (inputTokens, tx) => {
+    if (!includeZero && inputTokens === 0) return;
+    const { totalPoints, modelId } = formatModelChars2Points({ model, inputTokens });
+    if (usageId) {
+      await submitUsage(
         {
-          moduleName: i18nT('account_usage:embedding_index'),
-          amount: totalVector,
-          modelId: vectorModelId,
-          inputTokens
+          ...event,
+          teamId,
+          usageId,
+          detailMode: 'aggregate',
+          items: [
+            {
+              amount: totalPoints,
+              inputTokens,
+              modelId,
+              itemType: UsageItemTypeEnum.training_vector
+            }
+          ]
         },
-        ...(extensionModel !== undefined
-          ? [
-              {
-                moduleName: i18nT('common:core.module.template.Query extension'),
-                amount: extensionTotalPoints,
-                modelId: extensionModelId,
-                inputTokens: extensionInputTokens,
-                outputTokens: extensionOutputTokens
-              }
-            ]
-          : [])
-      ]
-    });
-  }
-  return { totalPoints };
+        { tx }
+      );
+    } else {
+      const name = i18nT('account_usage:embedding_index');
+      await submitUsage(
+        {
+          ...event,
+          teamId,
+          detailMode: 'create',
+          usage: {
+            tmbId,
+            appName: name,
+            totalPoints,
+            source: UsageSourceEnum.fastgpt,
+            list: [{ moduleName: name, amount: totalPoints, modelId, inputTokens }]
+          }
+        },
+        { tx }
+      );
+    }
+  };
 };
 
 export const pushQuestionGuideUsage = ({
@@ -120,7 +98,7 @@ export const pushQuestionGuideUsage = ({
     model
   });
 
-  createUsage({
+  return submitNewUsage({
     teamId,
     tmbId,
     appName: i18nT('common:core.app.Question Guide'),
@@ -166,7 +144,7 @@ export const pushAudioSpeechUsage = ({
     ttsUsage: billableUsage
   });
 
-  createUsage({
+  return submitNewUsage({
     teamId,
     tmbId,
     appName,

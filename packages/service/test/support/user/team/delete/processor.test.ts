@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
+  hasPending: vi.fn<() => Promise<boolean>>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn<AppRepository['count']>(),
   countDatasets: vi.fn<DatasetRepository['count']>(),
@@ -107,6 +108,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'TeamDiscountCouponRepository') {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
       }
+      if (token.name === 'UsageTaskRepository') return { hasPending: mocks.hasPending };
       if (token.name === 'TeamSubscriptionRepository') {
         return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
@@ -152,9 +154,21 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
+    mocks.hasPending.mockResolvedValue(false);
     mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
+  });
+
+  it('retains the subscription while team usage is pending', async () => {
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.hasPending.mockResolvedValueOnce(true);
+    const job = createJob(0);
+    job.data.teamId = new Types.ObjectId().toHexString();
+    await expect(teamDeleteProcessor(job)).rejects.toThrow(
+      'Team resources are still being deleted'
+    );
+    expect(mocks.deleteTeamSubscriptionByTeam).not.toHaveBeenCalled();
   });
 
   it('silently retries expected resource deletion lag before the final attempt', async () => {
@@ -172,7 +186,7 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamAuditByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamDiscountCouponByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
-    expect(mocks.deleteTeamSubscriptionByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteTeamSubscriptionByTeam).not.toHaveBeenCalled();
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();
@@ -331,7 +345,11 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(mocks.existsTeamById).toHaveBeenCalledWith({ id: teamId });
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId });
     expect(mocks.clearTeamSensitiveFieldsById).toHaveBeenCalledWith({ id: teamId });
-    expect(mocks.deleteTeamById).toHaveBeenCalledWith({ id: teamId });
+    const tx = mocks.deleteTeamById.mock.calls[0][0].tx;
+    expect(tx).toBeDefined();
+    expect(mocks.hasPending).toHaveBeenCalledWith(teamId, tx);
+    expect(mocks.deleteTeamSubscriptionByTeam).toHaveBeenCalledWith({ teamId, tx });
+    expect(mocks.deleteTeamById).toHaveBeenCalledWith({ id: teamId, tx });
     expect(
       await connectionMongo.connection.collection('teams').findOne({ _id: teamObjectId })
     ).toBeNull();

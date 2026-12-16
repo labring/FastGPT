@@ -16,7 +16,7 @@ import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
-import { createUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.OPTIMIZE_CODE);
@@ -171,7 +171,7 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       cacheCreationTokens
     });
 
-    createUsage({
+    await submitNewUsage({
       teamId,
       tmbId,
       appName: i18nT('common:support.wallet.usage.Code Copilot'),

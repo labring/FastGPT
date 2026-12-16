@@ -1,3 +1,4 @@
+import * as submission from '@fastgpt/service/support/wallet/usage/submit';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
@@ -76,10 +77,9 @@ describe('audio transcription API', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    const previousUsageHandler = global.createUsageHandler;
-    global.createUsageHandler = createUsageHandler;
+    const spy = vi.spyOn(submission, 'submitNewUsage').mockImplementation(createUsageHandler);
     onTestFinished(() => {
-      global.createUsageHandler = previousUsageHandler;
+      spy.mockRestore();
     });
     createUsageHandler.mockResolvedValue(undefined);
     mocks.getDefaultModelData.mockReturnValue({

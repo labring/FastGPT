@@ -61,7 +61,7 @@ import { createNodeSummary, mergeWorkflowRuntimeSummary } from './utils/summary'
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { callbackMap } from './constants';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { pushChatItemUsage } from '../../../support/wallet/usage/controller';
+import { createUsageSink } from '../../../support/wallet/usage/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../utils/tarjan';
@@ -753,16 +753,18 @@ export class WorkflowQueue {
     return 'wait';
   };
 
+  private sink?: ReturnType<typeof createUsageSink>;
+  async flushUsage() {
+    await this.sink?.flush();
+  }
+
   private usagePush(usages: ChatNodeUsageType[]) {
     if (this.closed) return;
     // 暂时只有 root runtime 需要 push usage，child 的统一给到 root 去推送
     if (this.isRootRuntime) {
       if (this.data.usageId) {
-        pushChatItemUsage({
-          teamId: this.data.runningUserInfo.teamId,
-          usageId: this.data.usageId,
-          nodeUsages: usages
-        });
+        this.sink ??= createUsageSink(this.data.runningUserInfo.teamId, this.data.usageId);
+        this.sink.push(usages);
       }
       if (this.data.concatUsage) {
         this.data.concatUsage(usages.reduce((sum, item) => sum + (item.totalPoints || 0), 0));

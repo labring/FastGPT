@@ -13,40 +13,12 @@ import {
 } from '@fastgpt/global/core/ai/audio/type';
 import { calculateModelPrice, resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
 import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
-import type {
-  ConcatUsageProps,
-  CreateUsageProps,
-  PushUsageItemsProps
-} from '@fastgpt/global/support/wallet/usage/api';
+import type { ConcatUsageProps } from '@fastgpt/global/support/wallet/usage/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
-import { getLogger, LogCategories } from '../../../common/logger';
+import { newUsageEvent, submitUsage, submitNewUsage } from './submit';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { formatModelChars2Points } from './utils';
-
-const logger = getLogger(LogCategories.MODULE.WALLET.USAGE);
-
-export async function createUsage(data: CreateUsageProps) {
-  try {
-    return await global.createUsageHandler(data);
-  } catch (error) {
-    logger.error('Failed to create usage', { error });
-  }
-}
-export async function concatUsage(data: ConcatUsageProps) {
-  try {
-    await global.concatUsageHandler(data);
-  } catch (error) {
-    logger.error('Failed to concat usage', { error });
-  }
-}
-export async function pushUsageItems(data: PushUsageItemsProps) {
-  try {
-    await global.pushUsageItemsHandler(data);
-  } catch (error) {
-    logger.error('Failed to push usage items', { error });
-  }
-}
 
 export const createPdfParseUsage = async ({
   teamId,
@@ -63,13 +35,15 @@ export const createPdfParseUsage = async ({
   const totalPoints = pages * unitPrice;
 
   if (usageId) {
-    pushUsageItems({
+    await submitUsage({
+      ...newUsageEvent(),
+      detailMode: 'append',
       teamId,
       usageId,
-      list: [{ moduleName: i18nT('account_usage:pdf_enhanced_parse'), amount: totalPoints, pages }]
+      items: [{ moduleName: i18nT('account_usage:pdf_enhanced_parse'), amount: totalPoints, pages }]
     });
   } else {
-    createUsage({
+    await submitNewUsage({
       teamId,
       tmbId,
       appName: i18nT('account_usage:pdf_enhanced_parse'),
@@ -85,25 +59,28 @@ export const createPdfParseUsage = async ({
     });
   }
 };
-export const pushLLMTrainingUsage = async ({
-  teamId,
-  model,
-  inputTokens,
-  outputTokens,
-  cacheReadTokens,
-  cacheCreationTokens,
-  usageId,
-  type
-}: {
-  teamId: string;
-  model: AIModelDataType;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-  usageId: string;
-  type: UsageItemTypeEnum;
-}) => {
+export const pushLLMTrainingUsage = async (
+  {
+    teamId,
+    model,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    usageId,
+    type
+  }: {
+    teamId: string;
+    model: AIModelDataType;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+    usageId: string;
+    type: UsageItemTypeEnum;
+  },
+  { event, tx }: { event: ReturnType<typeof newUsageEvent>; tx: DbSession }
+) => {
   // Compute points
   const { modelId, totalPoints } = formatModelChars2Points({
     model,
@@ -113,17 +90,31 @@ export const pushLLMTrainingUsage = async ({
     cacheCreationTokens
   });
 
-  concatUsage({
-    usageId,
-    teamId,
-    itemType: type,
-    modelId,
-    totalPoints,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens
-  });
+  if (
+    type === UsageItemTypeEnum.evaluation_answerAccuracy ||
+    type === UsageItemTypeEnum.evaluation_generateAnswer
+  )
+    throw new Error('Expected training item');
+  await submitUsage(
+    {
+      ...event,
+      teamId,
+      usageId,
+      detailMode: 'aggregate',
+      items: [
+        {
+          itemType: type,
+          modelId,
+          amount: totalPoints,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheCreationTokens
+        }
+      ]
+    },
+    { tx }
+  );
 
   return { totalPoints };
 };
@@ -160,7 +151,7 @@ export const createChatUsageRecord = async ({
   });
   return created._id;
 };
-export const pushChatItemUsage = ({
+export const pushChatItemUsage = async ({
   teamId,
   usageId,
   nodeUsages
@@ -169,20 +160,44 @@ export const pushChatItemUsage = ({
   usageId: string;
   nodeUsages: ChatNodeUsageType[];
 }) => {
-  return pushUsageItems({
-    teamId,
-    usageId,
-    list: nodeUsages.map((item) => ({
-      moduleName: item.moduleName,
-      amount: item.totalPoints,
-      modelId: item.modelId,
-      inputTokens: item.inputTokens,
-      outputTokens: item.outputTokens,
-      cacheReadTokens: item.cacheReadTokens,
-      cacheCreationTokens: item.cacheCreationTokens,
-      pages: item.pages
-    }))
-  });
+  const items = nodeUsages.map((item) => ({
+    moduleName: item.moduleName,
+    amount: item.totalPoints,
+    modelId: item.modelId,
+    inputTokens: item.inputTokens,
+    outputTokens: item.outputTokens,
+    cacheReadTokens: item.cacheReadTokens,
+    cacheCreationTokens: item.cacheCreationTokens,
+    pages: item.pages
+  }));
+  const [first, ...rest] = items;
+  if (first)
+    await submitUsage({
+      ...newUsageEvent(),
+      detailMode: 'append',
+      teamId,
+      usageId,
+      items: [first, ...rest]
+    });
+};
+
+/** 同步回调立即启动登记，在所属运行结束前统一等待并向上抛出登记错误。 */
+export const createUsageSink = (teamId: string, usageId: string) => {
+  const pending: Promise<void>[] = [];
+  let failure: unknown;
+  return {
+    push: (nodeUsages: ChatNodeUsageType[]) => {
+      pending.push(
+        pushChatItemUsage({ teamId, usageId, nodeUsages }).catch((error) => {
+          failure = error;
+        })
+      );
+    },
+    flush: async () => {
+      await Promise.all(pending);
+      if (failure) throw failure;
+    }
+  };
 };
 
 /**
@@ -211,7 +226,7 @@ export const pushSTTUsage = async ({
 
   const name = i18nT('common:support.wallet.usage.Whisper');
 
-  await createUsage({
+  await submitNewUsage({
     teamId,
     tmbId,
     appName: name,

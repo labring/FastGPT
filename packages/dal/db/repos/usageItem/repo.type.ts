@@ -150,6 +150,7 @@ export const IncrementUsageItemWriteSchema = z.object({
   itemType: UsageItemTypeSchema,
   modelId: NonEmptyUsageModelIdWriteSchema.optional(),
   /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
+  occurredAt: PersistedDateSchema.optional(),
   upsertName: z.string().min(1).optional(),
   amountDelta: z.number().finite(),
   inputTokensDelta: z.number().finite().optional(),
@@ -176,5 +177,5 @@ export type UsageItemRepository = {
   incrementOne: (params: { data: IncrementUsageItemWriteInput } & DbWriteOptions) => Promise<void>;
   bulkIncrement: (
     params: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions
-  ) => Promise<void>;
+  ) => Promise<number>;
 };

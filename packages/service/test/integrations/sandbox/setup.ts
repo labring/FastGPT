@@ -12,7 +12,6 @@ import {
   closeRedisRuntime,
   getRedisRuntime
 } from '@fastgpt/dal/redis/runtime';
-import { initGlobalVariables } from '@/service/common/system';
 import setupModels from '@test/setupModels';
 import { afterAll, beforeAll, inject } from 'vitest';
 
@@ -95,7 +94,6 @@ beforeAll(async () => {
   }
   await enableTestMongoIndexReadiness(uniqueMongoClients);
 
-  initGlobalVariables();
   global.agentUserTmbIds = new Set();
   global.systemInstanceConfig = buildSandboxIntegrationInstanceConfig();
   await setupModels();

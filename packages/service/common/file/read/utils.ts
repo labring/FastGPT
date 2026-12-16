@@ -229,7 +229,7 @@ const readFileContent = async ({
           imageKeyOptions
         });
 
-  const reportPdfParseUsage = (pages: number) => {
+  const reportPdfParseUsage = async (pages: number) => {
     if (onPdfParseUsage) {
       onPdfParseUsage({
         moduleName: i18nT('account_usage:pdf_enhanced_parse'),
@@ -239,7 +239,7 @@ const readFileContent = async ({
       return;
     }
 
-    createPdfParseUsage({
+    await createPdfParseUsage({
       teamId,
       tmbId,
       pages,
@@ -284,7 +284,7 @@ const readFileContent = async ({
 
     const text = await parseMarkdownImages(response.markdown);
 
-    reportPdfParseUsage(response.pages);
+    await reportPdfParseUsage(response.pages);
 
     return {
       rawText: text,
@@ -303,7 +303,7 @@ const readFileContent = async ({
     }).parsePDF(buffer);
     const text = await parseMarkdownImages(rawText);
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -341,7 +341,7 @@ const readFileContent = async ({
         : undefined
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -374,7 +374,7 @@ const readFileContent = async ({
         : undefined
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -391,7 +391,7 @@ const readFileContent = async ({
       sangforFileParseConfig
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,

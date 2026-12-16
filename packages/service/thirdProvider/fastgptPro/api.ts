@@ -5,11 +5,6 @@ import {
   type AdminLlmParagraphBody,
   type AdminLlmParagraphResponse
 } from '@fastgpt/global/openapi/admin/dataset/training/api';
-import type {
-  ConcatUsageProps,
-  CreateUsageProps,
-  PushUsageItemsProps
-} from '@fastgpt/global/support/wallet/usage/api';
 import type { SendInform2UserProps } from '@fastgpt/global/support/user/inform/type';
 import { POST, plusRequest } from './plusRequest';
 import type { ProHealthResponse } from '@fastgpt/global/openapi/common/system/api';
@@ -25,15 +20,6 @@ export type FastGPTProOutLinkRequest = {
 export type CreateParagraphTitleRequest = Omit<AdminLlmParagraphBody, 'modelId'> & {
   modelId?: string;
 };
-
-export const postCreateUsage = (data: CreateUsageProps) =>
-  POST<string>({ url: '/support/wallet/usage/createUsage', data });
-
-export const postConcatUsage = (data: ConcatUsageProps) =>
-  POST({ url: '/support/wallet/usage/concatUsage', data });
-
-export const postPushUsageItems = (data: PushUsageItemsProps) =>
-  POST({ url: '/support/wallet/usage/pushUsageItems', data });
 
 export const postHealth = (config?: { timeout?: number }) =>
   POST<ProHealthResponse>({ url: '/health', data: {}, config });

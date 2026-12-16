@@ -6,6 +6,7 @@ export enum QueueNames {
   s3FileDelete = 's3FileDelete',
   collectionUpdate = 'collectionUpdate',
   datasetVectorIndex = 'datasetVectorIndex',
+  usageSettlement = 'usageSettlement',
   datasetTraining = 'datasetTraining',
   agentSkillCreate = 'agentSkillCreate',
   sandboxDiskCheck = 'sandboxDiskCheck',

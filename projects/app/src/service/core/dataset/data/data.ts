@@ -1,3 +1,4 @@
+import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -54,6 +55,7 @@ type DatasetDataWriteOptions =
   | { tx?: never; commit: CommitDatasetData };
 
 type UpdateDatasetDataByIndexesProps = Omit<UpdateDatasetDataPropsType, 'indexes' | 'q'> & {
+  recordUsage?: RecordVectorUsage;
   /** 仅 API 转存阶段传入，业务数据与取消临时清理共享实际提交事务。 */
   imageUploadKeys?: string[];
   /** 替换索引必须等待整个事务提交，不能传入尚未提交的外部 session。 */
@@ -82,6 +84,7 @@ type RebuildDatasetDataIndexesProps = {
   dataId: string;
   model: EmbeddingModelDataType;
   commit?: CommitDatasetData;
+  recordUsage?: RecordVectorUsage;
   /** 仅同义词重建允许复用输入未变化的向量；模型切换必须全量生成。 */
   diffSynonym?: boolean;
 };
@@ -164,10 +167,12 @@ export class DatasetDataOperation {
     imageDescMap,
     metadata,
     imageUploadKeys,
+    recordUsage,
     tx,
     commit
   }: CreateDatasetDataPropsType &
     DatasetDataWriteOptions & {
+      recordUsage?: RecordVectorUsage;
       embeddingModel: EmbeddingModelDataType;
       indexSize?: number;
       imageIndex?: boolean;
@@ -267,6 +272,7 @@ export class DatasetDataOperation {
           writingId,
           tx: activeTx
         });
+        await recordUsage?.(tokens, activeTx);
       }
     });
 
@@ -304,6 +310,7 @@ export class DatasetDataOperation {
     forceRebuild = false,
     imageDescMap,
     imageUploadKeys,
+    recordUsage,
     commit
   }: UpdateDatasetDataByIndexesProps) {
     const embModel = model;
@@ -430,6 +437,7 @@ export class DatasetDataOperation {
           tx
         });
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
+        await recordUsage?.(tokens, tx);
       }
     });
 
@@ -449,7 +457,12 @@ export class DatasetDataOperation {
    * 同义词重建复用转换输入未变化的向量；模型重建全量生成，不支持的图片由索引层跳过。
    * 新索引与任务完成原子提交，CAS 防止覆盖在途编辑；提交失败清理新向量，成功后清理旧向量。
    */
-  async rebuildIndexes({ dataId, commit, diffSynonym = false }: RebuildDatasetDataIndexesProps) {
+  async rebuildIndexes({
+    dataId,
+    commit,
+    recordUsage,
+    diffSynonym = false
+  }: RebuildDatasetDataIndexesProps) {
     // 1. 读取已存索引快照，保留 updateTime 用于提交时检查并发修改。
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findRebuildSnapshotById({ id: String(dataId) });
@@ -564,6 +577,7 @@ export class DatasetDataOperation {
           retained: indexes.map((index) => index.dataId),
           tx
         });
+        await recordUsage?.(tokens, tx);
       }
     });
     // 索引无变化时集合统计与更新时间都不变，无需投递去抖任务。
@@ -595,7 +609,8 @@ export class DatasetDataOperation {
     indexSize = 512,
     indexPrefix,
     imageIndex,
-    imageUploadKeys
+    imageUploadKeys,
+    recordUsage
   }: UpdateDatasetDataSystemIndexesProps) {
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
@@ -769,6 +784,7 @@ export class DatasetDataOperation {
           tx
         });
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
+        await recordUsage?.(tokens, tx);
       },
       { dialect: 'mongo', timeoutScope: 'commit' }
     );
@@ -847,6 +863,7 @@ export class DatasetDataOperation {
 export const createDatasetData = async (
   props: CreateDatasetDataPropsType &
     DatasetDataWriteOptions & {
+      recordUsage?: RecordVectorUsage;
       embeddingModel: EmbeddingModelDataType;
       indexSize?: number;
       imageIndex?: boolean;

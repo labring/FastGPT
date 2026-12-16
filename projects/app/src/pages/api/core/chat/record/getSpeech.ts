@@ -17,6 +17,8 @@ import {
   ttsBufferService
 } from '@fastgpt/service/common/buffer/tts/service';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getSafeHttpErrorFields } from '@fastgpt/service/common/api/httpError';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { authTargetModelResource } from '@fastgpt/service/core/app/resource/service';
 
 /*
@@ -120,9 +122,10 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       voice: ttsConfig.voice,
       speed: ttsConfig.speed,
       onSuccess: async ({ model, buffer, usage }) => {
+        const logger = getLogger(LogCategories.MODULE.WALLET.USAGE);
+        // 首包已经发送，登记和缓存各自记录故障，不能再向音频流写入错误响应。
         try {
-          /* bill */
-          pushAudioSpeechUsage({
+          await pushAudioSpeechUsage({
             model,
             usage: getTTSBillableUsage({
               pricing: model.pricing,
@@ -133,13 +136,27 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
             teamId,
             source: authType2UsageSource({ authType })
           });
-
-          /* create buffer */
+        } catch (error) {
+          logger.error('TTS usage registration failed', {
+            teamId,
+            modelId: model.modelId,
+            error: new Error('TTS usage registration failed'),
+            ...getSafeHttpErrorFields({ error, statusSource: 'responseOrDirect' })
+          });
+        }
+        try {
           await ttsBufferService.saveAudioBuffer({
             ...cacheKey,
             buffer
           });
-        } catch {}
+        } catch (error) {
+          logger.warn('TTS buffer save failed', {
+            teamId,
+            modelId: model.modelId,
+            error: new Error('TTS buffer save failed'),
+            ...getSafeHttpErrorFields({ error, statusSource: 'responseOrDirect' })
+          });
+        }
       },
       onError: writeSpeechError
     });

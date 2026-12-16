@@ -15,7 +15,6 @@ import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
 import { createUserSession } from '@fastgpt/service/support/user/session';
 import { getUser } from '@test/datas/users';
 import setupModels from '@test/setupModels';
-import { initGlobalVariables } from '@/service/common/system';
 import appCreate from '@/pages/api/core/app/create';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
@@ -197,7 +196,6 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       environment.redisVersion = (await redis.info('server')).match(
         /redis_version:([^\r\n]+)/
       )?.[1];
-      initGlobalVariables();
       global.agentUserTmbIds = new Set();
       global.systemInstanceConfig = resolveSystemInstanceConfig();
       global.feConfigs = {

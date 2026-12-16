@@ -73,8 +73,10 @@ vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
   formatModelChars2Points: mocks.formatModelChars2Points
 }));
 
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
+  submitNewUsage: mocks.createUsage
+}));
 vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({
-  createUsage: mocks.createUsage,
   pushChatItemUsage: mocks.pushChatItemUsage
 }));
 
@@ -118,6 +120,7 @@ const rerankModel: RerankModelDataType = {
   provider: 'Cohere',
   model: 'rerank-v3',
   name: 'Rerank V3',
+  config: {},
   isActive: true,
   scope: ModelScopeEnum.system
 };
@@ -284,8 +287,8 @@ describe('createInvokeDatasetSearchRuntime', () => {
     const models = await runtime.resolveModels({
       actor,
       datasets: [snapshotDataset, memberDataset],
-      rerank: { enabled: true, modelId: RERANK_MODEL_ID },
-      queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
+      rerank: { enabled: true, weight: 0.5, modelId: RERANK_MODEL_ID },
+      queryExtension: { enabled: true, background: '', modelId: LLM_MODEL_ID }
     });
     expect(models.embeddings).toEqual([embeddingSnapshotModel, embeddingMemberModel]);
     expect(models.rerank).toEqual(rerankModel);
@@ -347,7 +350,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
       runtime.resolveModels({
         actor,
         datasets: [snapshotDataset],
-        rerank: { enabled: true, modelId: RERANK_MODEL_ID },
+        rerank: { enabled: true, weight: 0.5, modelId: RERANK_MODEL_ID },
         queryExtension: { enabled: false }
       })
     ).rejects.toBe('unAuthModel');
@@ -357,7 +360,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
       runtime.resolveModels({
         actor,
         datasets: [snapshotDataset],
-        rerank: { enabled: true },
+        rerank: { enabled: true, weight: 0.5 },
         queryExtension: { enabled: false }
       })
     ).rejects.toBe('unAuthModel');
@@ -379,8 +382,8 @@ describe('createInvokeDatasetSearchRuntime', () => {
       rerankOnlyRuntime.resolveModels({
         actor,
         datasets: [snapshotDataset],
-        rerank: { enabled: true },
-        queryExtension: { enabled: true }
+        rerank: { enabled: true, weight: 0.5 },
+        queryExtension: { enabled: true, background: '' }
       })
     ).rejects.toBe('unAuthModel');
 
@@ -400,8 +403,8 @@ describe('createInvokeDatasetSearchRuntime', () => {
     const models = await fullAuthorizedRuntime.resolveModels({
       actor,
       datasets: [snapshotDataset],
-      rerank: { enabled: true },
-      queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
+      rerank: { enabled: true, weight: 0.5 },
+      queryExtension: { enabled: true, background: '', modelId: LLM_MODEL_ID }
     });
     expect(models.embeddings).toEqual([embeddingSnapshotModel]);
     expect(models.rerank).toEqual(rerankModel);
@@ -453,7 +456,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
       legacyRuntime.resolveModels({
         actor,
         datasets: [snapshotDataset],
-        rerank: { enabled: true },
+        rerank: { enabled: true, weight: 0.5 },
         queryExtension: { enabled: false }
       })
     ).rejects.toBe('unAuthModel');
@@ -472,8 +475,8 @@ describe('createInvokeDatasetSearchRuntime', () => {
     const models = await snapshotModelRuntime.resolveModels({
       actor,
       datasets: [snapshotDataset],
-      rerank: { enabled: true },
-      queryExtension: { enabled: true }
+      rerank: { enabled: true, weight: 0.5 },
+      queryExtension: { enabled: true, background: '' }
     });
     expect(models.embeddings).toEqual([embeddingSnapshotModel]);
     expect(models.rerank).toEqual(rerankModel);

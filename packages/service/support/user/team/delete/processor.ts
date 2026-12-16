@@ -1,3 +1,4 @@
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
@@ -17,6 +18,7 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
@@ -82,7 +84,6 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除优惠券
       await injectRepo(TeamDiscountCouponRepoToken).deleteByTeam({ teamId: String(teamId) });
 
-      await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({ teamId: String(teamId) });
       // 删除使用记录（不删除，等待自动过期）
       // 充值记录不删除
 
@@ -126,7 +127,20 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 8. 清理团队敏感信息
       await teamRepo.clearSensitiveFieldsById({ id: teamId });
 
-      await teamRepo.deleteById({ id: teamId });
+      // 以最终删除事务的快照为截止点。之前登记的先结清，之后晚到的由 Worker 按团队是否仍存在隔离。
+      await runInTransaction(
+        async (tx) => {
+          if (await injectRepo(UsageTaskRepoToken).hasPending(normalizedTeamId, tx)) {
+            throw new TeamResourcesStillDeletingError(0, 0);
+          }
+          await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({
+            teamId: normalizedTeamId,
+            tx
+          });
+          await teamRepo.deleteById({ id: teamId, tx });
+        },
+        { repos: [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken] }
+      );
 
       logger.info('Team delete completed', {
         teamId,

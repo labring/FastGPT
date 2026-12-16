@@ -1,3 +1,4 @@
+import * as submission from '@fastgpt/service/support/wallet/usage/submit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
@@ -24,8 +25,7 @@ describe('pushAudioSpeechUsage character pricing', () => {
       const saved = await createAIModel(normalizeModelPricingForSave(source));
       const model = formatDbModelToRuntimeModel(saved, { fallbackProvider: true });
       if (model.type !== ModelTypeEnum.tts) throw new Error('Expected TTS model');
-      const createUsage = vi.fn();
-      vi.stubGlobal('createUsageHandler', createUsage);
+      const createUsage = vi.spyOn(submission, 'submitNewUsage').mockResolvedValue(undefined);
 
       pushAudioSpeechUsage({
         model,
@@ -63,8 +63,7 @@ describe('pushAudioSpeechUsage character pricing', () => {
     const saved = await createAIModel(normalizeModelPricingForSave(source));
     const model = formatDbModelToRuntimeModel(saved, { fallbackProvider: true });
     if (model.type !== ModelTypeEnum.tts) throw new Error('Expected TTS model');
-    const createUsage = vi.fn();
-    vi.stubGlobal('createUsageHandler', createUsage);
+    const createUsage = vi.spyOn(submission, 'submitNewUsage').mockResolvedValue(undefined);
 
     pushAudioSpeechUsage({
       model,

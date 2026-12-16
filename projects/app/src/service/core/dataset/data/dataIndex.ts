@@ -1,3 +1,4 @@
+import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -686,12 +687,14 @@ export class DatasetDataIndexOperation {
    * 更新时会先写入新向量，再替换 Mongo 索引项；旧向量会在索引项替换成功后删除。
    */
   async writeDatasetDataIndex({
+    recordUsage,
     data,
     indexDataId,
     type,
     text
   }: {
     data: DatasetDataItemType;
+    recordUsage?: RecordVectorUsage;
     indexDataId?: string;
     type: DatasetDataIndexTypeEnum;
     text: string;
@@ -817,6 +820,7 @@ export class DatasetDataIndexOperation {
           retained: [createdIndex.dataId],
           tx
         });
+        await recordUsage?.(tokens, tx);
       },
       {
         repos: [
@@ -912,14 +916,17 @@ export const createDatasetDataIndex = async ({
   data,
   type,
   text,
+  recordUsage,
   model
 }: {
   data: DatasetDataItemType;
   type: DatasetDataIndexTypeEnum;
   text: string;
+  recordUsage?: RecordVectorUsage;
   model: EmbeddingModelDataType;
 }) => {
   return new DatasetDataIndexOperation(model).writeDatasetDataIndex({
+    recordUsage,
     data,
     type,
     text
@@ -937,15 +944,18 @@ export const updateDatasetDataIndex = async ({
   indexDataId,
   type,
   text,
+  recordUsage,
   model
 }: {
   data: DatasetDataItemType;
   indexDataId: string;
   type: DatasetDataIndexTypeEnum;
   text: string;
+  recordUsage?: RecordVectorUsage;
   model: EmbeddingModelDataType;
 }) => {
   return new DatasetDataIndexOperation(model).writeDatasetDataIndex({
+    recordUsage,
     data,
     indexDataId,
     type,
