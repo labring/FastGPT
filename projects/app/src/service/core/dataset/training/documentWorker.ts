@@ -12,7 +12,7 @@ import {
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
@@ -831,7 +831,13 @@ async function runItem<T>(
           });
           return skipOnFailure;
         }
-        logger.error('Document training item failed', { collectionId, stage, itemId, error });
+        const itemLogPayload = { collectionId, stage, itemId, error };
+        // 容量不足、格式不支持等预期业务/用户错误降级为 info，避免作为系统异常告警。
+        if (isExpectedBusinessError(error)) {
+          logger.info('Document training item failed', itemLogPayload);
+        } else {
+          logger.error('Document training item failed', itemLogPayload);
+        }
         const errorMsg = getErrText(error, `Dataset ${stage} training failed`);
         await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx));
         return;

@@ -3,6 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -29,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   getWorkflowEntryNodeIds: vi.fn(),
   storeNodes2RuntimeNodes: vi.fn(),
   storeEdges2RuntimeEdges: vi.fn(),
+  loggerInfo: vi.fn(),
   loggerError: vi.fn()
 }));
 
@@ -37,7 +39,7 @@ vi.mock('@fastgpt/service/common/logger', () => {
   return {
     LogCategories: logCategory,
     getLogger: () => ({
-      info: vi.fn(),
+      info: mocks.loggerInfo,
       error: mocks.loggerError
     })
   };
@@ -220,6 +222,10 @@ describe('getScheduleTriggerApp', () => {
     await getScheduleTriggerApp();
 
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'Schedule trigger workflow run failed',
+      expect.objectContaining({ error })
+    );
     expect(mocks.failChatRound).toHaveBeenCalledWith({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: String(defaultAppId),
@@ -227,6 +233,24 @@ describe('getScheduleTriggerApp', () => {
       responseChatItemId: 'prepared-response-id',
       error
     });
+  });
+
+  it('logs expected business quota failures at info level instead of error', async () => {
+    mocks.dispatchWorkFlow.mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+    await getScheduleTriggerApp();
+
+    expect(mocks.loggerError).not.toHaveBeenCalled();
+    expect(mocks.loggerInfo).toHaveBeenCalledWith(
+      'Schedule trigger workflow run failed',
+      expect.objectContaining({
+        error: TeamErrEnum.aiPointsNotEnough,
+        appId: String(defaultAppId)
+      })
+    );
+    expect(mocks.failChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({ error: TeamErrEnum.aiPointsNotEnough })
+    );
   });
 
   it('unsets invalid non-string/missing-timezone records on first scan without aborting sibling valid apps or logging defaultPrompt', async () => {

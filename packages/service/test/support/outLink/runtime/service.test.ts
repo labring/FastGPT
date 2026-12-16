@@ -529,6 +529,50 @@ describe('runOutlinkRuntime', () => {
     });
   });
 
+  it('logs expected UserError runtime failures at info level while keeping unexpected errors as error', async () => {
+    const limitError = new UserError('链接超出使用限制');
+    vi.mocked(authOutLinkLimit).mockRejectedValueOnce(limitError);
+
+    await expect(
+      runOutlinkRuntime({
+        outLinkConfig,
+        message,
+        respond: async () => undefined
+      })
+    ).resolves.toEqual({ status: 'handled' });
+
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      'Outlink runtime failed',
+      expect.objectContaining({
+        shareId: outLinkConfig.shareId,
+        chatId: message.chatId,
+        messageId: message.messageId,
+        error: limitError
+      })
+    );
+
+    vi.clearAllMocks();
+    const systemError = new Error('unexpected runtime crash');
+    vi.mocked(authOutLinkLimit).mockRejectedValueOnce(systemError);
+
+    await expect(
+      runOutlinkRuntime({
+        outLinkConfig,
+        message,
+        respond: async () => undefined
+      })
+    ).resolves.toEqual({ status: 'handled' });
+
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      'Outlink runtime failed',
+      expect.objectContaining({
+        shareId: outLinkConfig.shareId,
+        error: systemError
+      })
+    );
+  });
+
   it('logs expected UserError responder failures as warn while preserving chat errorMsg', async () => {
     const respond = vi.fn(async (stream: AsyncIterable<OutlinkResponseEvent>) => {
       for await (const event of stream) {

@@ -1,4 +1,4 @@
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { cronParser2Fields, parseCronNextTime } from '@fastgpt/global/common/string/time';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { batchRun, retryFn } from '@fastgpt/global/common/system/utils';
@@ -253,7 +253,7 @@ export const getScheduleTriggerApp = async () => {
           workflowRuntimeSummary
         });
       } catch (error) {
-        logger.error('Schedule trigger workflow run failed', {
+        const logPayload = {
           error,
           appId: app._id,
           appName: app.name,
@@ -261,7 +261,13 @@ export const getScheduleTriggerApp = async () => {
           tmbId: app.tmbId,
           chatId,
           usageId
-        });
+        };
+        // 积分不足、权限或用户配置等预期业务错误降级为 info，避免污染系统 error 监控。
+        if (isExpectedBusinessError(error)) {
+          logger.info('Schedule trigger workflow run failed', logPayload);
+        } else {
+          logger.error('Schedule trigger workflow run failed', logPayload);
+        }
 
         if (!chatRoundFinalized && preparedRound?.shouldPersistChatRound) {
           if (preparedRound.shouldFinalizePreparedRound) {

@@ -166,6 +166,49 @@ export const isServerConfigError = (error: unknown): error is ServerConfigError 
     serverConfigErrorBrand in error &&
     (error as Record<symbol, unknown>)[serverConfigErrorBrand] === true);
 
+const isExpected4xxResponseEntry = (key: string): boolean => {
+  if (!Object.hasOwn(ERROR_RESPONSE, key)) {
+    return false;
+  }
+  const entry = ERROR_RESPONSE[key];
+  return entry !== undefined && entry.httpStatus >= 400 && entry.httpStatus < 500;
+};
+
+/**
+ * 判断错误是否为可预期的业务/用户侧错误（如 UserError、UserConfigError 或已登记在 ERROR_RESPONSE 的 4xx 业务码）。
+ * ServerConfigError 虽继承自 UserError，但代表服务端实例配置故障，显式排除以保留 error 告警。
+ */
+export const isExpectedBusinessError = (error: unknown): boolean => {
+  if (isServerConfigError(error)) {
+    return false;
+  }
+  if (error instanceof UserError || isUserConfigError(error)) {
+    return true;
+  }
+  if (typeof error === 'string') {
+    return isExpected4xxResponseEntry(error);
+  }
+  if (typeof error === 'object' && error !== null) {
+    if ('name' in error && error.name === 'UserError') {
+      return true;
+    }
+    if (
+      'statusText' in error &&
+      typeof error.statusText === 'string' &&
+      'code' in error &&
+      typeof error.code === 'number' &&
+      isExpected4xxResponseEntry(error.statusText) &&
+      ERROR_RESPONSE[error.statusText]?.code === error.code
+    ) {
+      return true;
+    }
+    if ('message' in error && typeof error.message === 'string') {
+      return isExpected4xxResponseEntry(error.message);
+    }
+  }
+  return false;
+};
+
 /**
  * 表示错误提示已经由业务侧自行展示，通用请求层应跳过重复 toast。
  */
