@@ -138,6 +138,42 @@ const createRedisStorage = () => {
       if (isExpired(key)) return [];
       return [...(streams.get(key) ?? [])];
     },
+    rangeStream: (key: string, start: string, end: string, count?: number) => {
+      if (isExpired(key)) return [];
+      const entries = streams.get(key) ?? [];
+      const compareStreamId = (a: string, b: string) => {
+        const [aMs = 0, aSeq = 0] = a.split('-').map(Number);
+        const [bMs = 0, bSeq = 0] = b.split('-').map(Number);
+        if (aMs !== bMs) return aMs - bMs;
+        return aSeq - bSeq;
+      };
+      const exclusiveStart = start.startsWith('(');
+      const startId = exclusiveStart ? start.slice(1) : start;
+      const filtered = entries.filter(([id]) => {
+        if (start !== '-') {
+          const cmp = compareStreamId(id, startId);
+          if (exclusiveStart ? cmp <= 0 : cmp < 0) return false;
+        }
+        if (end !== '+') {
+          const exclusiveEnd = end.startsWith('(');
+          const endId = exclusiveEnd ? end.slice(1) : end;
+          const cmp = compareStreamId(id, endId);
+          if (exclusiveEnd ? cmp >= 0 : cmp > 0) return false;
+        }
+        return true;
+      });
+      return typeof count === 'number' && count > 0 ? filtered.slice(0, count) : filtered;
+    },
+    xaddStream: (key: string, fields: string[], maxLen?: number) => {
+      const entries = streams.get(key) ?? [];
+      const streamId = `${Date.now()}-${++streamSeq}`;
+      entries.push([streamId, fields]);
+      if (typeof maxLen === 'number' && maxLen > 0 && entries.length > maxLen) {
+        entries.splice(0, entries.length - maxLen);
+      }
+      streams.set(key, entries);
+      return streamId;
+    },
     clear: () => {
       storage.clear();
       expiryMap.clear();
@@ -246,6 +282,45 @@ const createRedisStorage = () => {
       if (_script.includes('ZREM')) {
         const zset = zsets.get(key);
         return zset?.delete(String(expectedValue)) ? 1 : 0;
+      }
+
+      if (
+        _script.includes('redis.call("XADD", KEYS[1], "MAXLEN"') &&
+        _script.includes('redis.call("PUBLISH", ARGV[5], ARGV[6])')
+      ) {
+        const entries = streams.get(key) ?? [];
+        const streamId = `${Date.now()}-${++streamSeq}`;
+        entries.push([
+          streamId,
+          ['seq', String(argv[0]), 'kind', String(argv[1]), 'payload', String(argv[2])]
+        ]);
+        const maxLen = Number(argv[6]);
+        if (Number.isFinite(maxLen) && maxLen > 0 && entries.length > maxLen) {
+          entries.splice(0, entries.length - maxLen);
+        }
+        streams.set(key, entries);
+        const ttlSec = Number(argv[3]);
+        if (Number.isFinite(ttlSec) && ttlSec > 0) {
+          expiryMap.set(key, Date.now() + ttlSec * 1000);
+        }
+        const channel = String(argv[4]);
+        const message = String(argv[5]);
+        const subscribers = Array.from(pubsubSubscribersByChannel.get(channel) ?? []);
+        queueMicrotask(() => {
+          for (const sub of subscribers) {
+            sub.emit('message', channel, message);
+          }
+        });
+        return streamId;
+      }
+
+      if (_script.includes('redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])')) {
+        if (isExpired(key) || storage.get(key) !== expectedValue) {
+          return 0;
+        }
+        storage.set(key, argv[1]);
+        expiryMap.set(key, Date.now() + Number(argv[2]));
+        return 1;
       }
 
       if (_script.includes('redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL")')) {
@@ -425,6 +500,52 @@ const createSharedMockRedisClient = () => {
       .mockImplementation((script: string, numberOfKeys: number, ...args: any[]) =>
         Promise.resolve(globalRedisStorage.eval(script, numberOfKeys, ...args))
       ),
+    call: vi.fn().mockImplementation((command: string, ...args: any[]) => {
+      const upper = String(command).toUpperCase();
+      if (upper === 'GETDEL') {
+        const key = String(args[0]);
+        const val = globalRedisStorage.get(key);
+        if (val !== null) {
+          globalRedisStorage.del(key);
+        }
+        return Promise.resolve(val);
+      }
+      if (upper === 'XADD') {
+        const key = String(args[0]);
+        const fields = args.slice(2).map(String);
+        return Promise.resolve(globalRedisStorage.xaddStream(key, fields));
+      }
+      if (upper === 'XRANGE') {
+        const key = String(args[0]);
+        const start = String(args[1]);
+        const end = String(args[2]);
+        const countIdx = args.findIndex((item) => String(item).toUpperCase() === 'COUNT');
+        const count = countIdx >= 0 ? Number(args[countIdx + 1]) : undefined;
+        return Promise.resolve(globalRedisStorage.rangeStream(key, start, end, count));
+      }
+      if (upper === 'XREAD') {
+        const countIdx = args.findIndex((item) => String(item).toUpperCase() === 'COUNT');
+        const count = countIdx >= 0 ? Number(args[countIdx + 1]) : undefined;
+        const streamsIdx = args.findIndex((item) => String(item).toUpperCase() === 'STREAMS');
+        if (streamsIdx < 0) return Promise.resolve(null);
+        const rest = args.slice(streamsIdx + 1).map(String);
+        const half = Math.floor(rest.length / 2);
+        const keys = rest.slice(0, half);
+        const cursors = rest.slice(half);
+        const result: Array<[string, [string, string[]][]]> = [];
+        for (let i = 0; i < keys.length; i++) {
+          const streamKey = keys[i];
+          const cursor = cursors[i];
+          const start = cursor === '0' || cursor === '0-0' ? '-' : `(${cursor}`;
+          const entries = globalRedisStorage.rangeStream(streamKey, start, '+', count);
+          if (entries.length > 0) {
+            result.push([streamKey, entries]);
+          }
+        }
+        return Promise.resolve(result.length > 0 ? result : null);
+      }
+      return Promise.reject(new Error(`Unsupported mock Redis call command: ${command}`));
+    }),
 
     // List operations
     lpush: vi.fn().mockResolvedValue(1),

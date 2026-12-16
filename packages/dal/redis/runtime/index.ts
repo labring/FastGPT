@@ -1,9 +1,14 @@
 export {
   closeRedisRuntime,
+  closeStreamRedisRuntime,
   configureRedisRuntime,
+  configureStreamRedisRuntime,
   RedisRuntime,
   getConfiguredRedisRuntime,
-  getRedisRuntime
+  getConfiguredStreamRedisRuntime,
+  getRedisRuntime,
+  getStreamRedisRuntime,
+  hasSeparateStreamRedisRuntime
 } from './connection';
 export type {
   RedisBeforeCloseHook,

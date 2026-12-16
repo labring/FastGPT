@@ -22,6 +22,12 @@ if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL")
 return 1
 `;
+// 仅当当前值仍精确匹配 oldToken 时原位替换并刷新 PX TTL（供 Worker 接管 HTTP 租约时原子续期）。
+const TAKEOVER_CHAT_GENERATION_LEASE_TOKEN_SCRIPT = `
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])
+return 1
+`;
 const UpdateTokenResponseSchema = z.union([z.literal(0), z.literal(1)]);
 
 export const ChatGenerationLeaseParamsSchema = z.object({
@@ -93,15 +99,17 @@ export class ChatGenerationLeaseCache {
     };
   }
 
-  /** 原子 Lua CAS 替换租约载荷（KEEPTTL），用于持锁后将 recovery 切为 reusePreviousAi: true。 */
+  /** 原子 Lua CAS 替换租约载荷：未传 `ttlMs` 时沿用 `KEEPTTL`，传入 `ttlMs` 时同步刷新 PX TTL（用于 Worker 接管）。 */
   async updateToken({
     params,
     oldToken,
-    newToken
+    newToken,
+    ttlMs
   }: {
     params: ChatGenerationLeaseParams;
     oldToken: string;
     newToken: string;
+    ttlMs?: number;
   }): Promise<boolean> {
     const operation = 'chatGenerationLease.updateToken';
     if (typeof oldToken !== 'string' || oldToken.length === 0) {
@@ -116,11 +124,22 @@ export class ChatGenerationLeaseCache {
         message: 'newToken must be a non-empty string'
       });
     }
-    const result = await this.redis.evalScript({
-      script: UPDATE_CHAT_GENERATION_LEASE_TOKEN_SCRIPT,
-      keys: [getChatGenerationLeaseKey(params)],
-      args: [oldToken, newToken]
-    });
+    const result =
+      ttlMs !== undefined
+        ? await this.redis.evalScript({
+            script: TAKEOVER_CHAT_GENERATION_LEASE_TOKEN_SCRIPT,
+            keys: [getChatGenerationLeaseKey(params)],
+            args: [
+              oldToken,
+              newToken,
+              parsePositiveInteger({ value: ttlMs, operation, field: 'ttlMs' })
+            ]
+          })
+        : await this.redis.evalScript({
+            script: UPDATE_CHAT_GENERATION_LEASE_TOKEN_SCRIPT,
+            keys: [getChatGenerationLeaseKey(params)],
+            args: [oldToken, newToken]
+          });
     const parsed = UpdateTokenResponseSchema.safeParse(result);
     if (!parsed.success) {
       throw new RedisInvalidResponseError({

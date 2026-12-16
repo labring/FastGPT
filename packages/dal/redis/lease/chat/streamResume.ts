@@ -196,6 +196,11 @@ export class StreamResumeCache {
     });
   }
 
+  /** 健康建流后清理同会话残留的不可用标记，避免上一轮降级污染后续轮次。 */
+  async clearUnavailable(params: StreamResumeParams) {
+    await this.redis.delete(this.getKeys(params).keyOfUnavailable);
+  }
+
   /** 读取 unavailable 状态；miss 由调用方解释为可继续读取 Stream。 */
   async getUnavailable(params: StreamResumeParams) {
     const value = await this.redis.get(this.getKeys(params).keyOfUnavailable);
