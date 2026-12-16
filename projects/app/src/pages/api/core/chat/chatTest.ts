@@ -23,7 +23,6 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import { failChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatStreamResponse } from '@fastgpt/service/core/chat/generationLease';
 import { writeStoppedWorkflowStreamResponse } from '@fastgpt/service/core/chat/stoppedResponse';
@@ -46,11 +45,15 @@ import { assertWorkflowStreamRedisMemoryHealthy } from '@fastgpt/service/core/wo
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
-  isWorkflowServiceUnavailableError
+  isWorkflowServiceUnavailableError,
+  WorkflowServiceUnavailableError
 } from '@fastgpt/service/core/workflow/transport/errors';
 import {
+  assertWorkflowInputWithinTransportLimit,
+  createTransportLeaseCallbacks,
   resolveZombieTimeoutRound,
-  runWorkflowViaTransport
+  runWorkflowViaTransport,
+  settleUnstartedPreparedRound
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
@@ -210,6 +213,20 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       value: workflowQuery
     };
 
+    assertWorkflowInputWithinTransportLimit(
+      {
+        userContent: workflowUserQuestion,
+        variables: runtimeVariables,
+        ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
+        extraMessages: chatMessages,
+        nodes,
+        edges,
+        chatConfig,
+        resources
+      },
+      'chatTest.preCheck'
+    );
+
     const appSandboxEnabled = isAppSandboxEnabledInNodes(nodes);
     const preparedRound = await preChatRound({
       ...chatSource,
@@ -319,7 +336,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       maxFileAmount,
       maxBytesPerFile,
       userContent: workflowUserQuestion,
-      query: workflowQuery,
       ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
       historyLimit: limit,
       appId: runningSourceId,
@@ -369,38 +385,36 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             roundToken: preparedRound.generationToken
           }
         : undefined,
-      handoffLease: () => {
-        if (leaseValue && preparedRound.handoffGenerationLease) {
-          leaseHandedOff = true;
-          preparedRound.handoffGenerationLease();
+      ...createTransportLeaseCallbacks({
+        preparedRound,
+        leaseValue,
+        setLeaseHandedOff: (handedOff) => {
+          leaseHandedOff = handedOff;
         }
-      },
-      releaseLeaseIfCancelled: async () => {
-        const released = preparedRound.releaseGenerationLeaseIfOwned
-          ? await preparedRound.releaseGenerationLeaseIfOwned()
-          : leaseValue
-            ? false
-            : (await preparedRound.releaseGenerationLease?.(), true);
-        if (released) {
-          leaseHandedOff = false;
-        }
-        return released;
-      },
+      }),
       onStarted: async () => {
         await ensureStreamContext();
       },
-      writeSseItem: (item) => {
+      writeSseItem: (item) =>
         streamResponseContext?.responseWrite({
           event: item.event as SseResponseEventEnum | undefined,
           data: item.data
-        });
-      },
+        }),
       onTerminal: async ({ terminal }) => {
         roundFinalized = true;
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
           ctx.writeStreamError(
             createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
+          );
+          return;
+        }
+        if (terminal.truncated) {
+          ctx.writeStreamError(
+            new WorkflowServiceUnavailableError({
+              reason: 'stream_truncated',
+              message: 'Workflow stream output was truncated'
+            })
           );
           return;
         }
@@ -441,15 +455,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       roundState.sourceId &&
       roundState.chatId
     ) {
-      if (preparedRound.shouldFinalizePreparedRound) {
-        await failChatRound({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: roundState.sourceId,
-          chatId: roundState.chatId,
-          responseChatItemId: roundState.responseChatItemId,
-          error: err
-        });
-      }
+      await settleUnstartedPreparedRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: roundState.sourceId,
+        chatId: roundState.chatId,
+        responseChatItemId: roundState.responseChatItemId,
+        preparedRound,
+        error: err
+      });
     }
     if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
       jsonRes(res, { code: 503, error: err });

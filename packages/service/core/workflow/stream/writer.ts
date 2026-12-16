@@ -7,6 +7,7 @@ import {
   type WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
@@ -100,6 +101,7 @@ export class WorkflowStreamWriter {
   private pendingBytes = 0;
   private cumulativeBytes = 0;
   private capWarningLogged = false;
+  private truncated = false;
   private lastTtlTouchAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -138,6 +140,9 @@ export class WorkflowStreamWriter {
     this.throttleTier2IntervalMs = throttleTier2IntervalMs;
     this.hardCapBytes = hardCapBytes;
     this.onLocalFrame = onLocalFrame;
+    if (!onLocalFrame && store === workflowStreamStore) {
+      ensureStreamRedisRuntimeConfigured();
+    }
   }
 
   /** 返回当前累计写入字节数（供监控与测试断言使用）。 */
@@ -202,6 +207,8 @@ export class WorkflowStreamWriter {
    */
   private enqueueWrite(task: () => Promise<void>): Promise<void> {
     const next = this.writeQueue.then(task).catch((error) => {
+      // 任何流帧写入失败均标记截断，防止读者把缺失中间帧的 SSE 流误判为完整成功；仍不向上抛错阻断 DB 落盘。
+      this.truncated = true;
       logger.warn('Workflow stream write failed', {
         runId: this.runId,
         epoch: this.epoch,
@@ -296,6 +303,7 @@ export class WorkflowStreamWriter {
     const isCapExempt =
       bypassCap || (event !== undefined && CAP_EXEMPT_EVENTS.has(event)) || isAnswerStopData(data);
     if (!isCapExempt && this.cumulativeBytes + itemBytes > this.hardCapBytes) {
+      this.truncated = true;
       if (!this.capWarningLogged) {
         this.capWarningLogged = true;
         logger.warn('Workflow stream reached per-run cumulative byte cap; dropping excess frames', {
@@ -399,9 +407,14 @@ export class WorkflowStreamWriter {
       if (this.pendingItems.length > 0) {
         await this.flushPendingBuffer();
       }
+      // 等待此前全部在途帧写完（或捕获失败置位 truncated）后再构造终态帧，确保写失败绝不漏标 truncated: true。
+      await this.writeQueue;
       await this.dispatchFrame({
         kind: 'terminal',
-        payload: terminalPayload,
+        payload: {
+          ...terminalPayload,
+          ...(this.truncated ? { truncated: true } : {})
+        },
         ttlSeconds: this.terminalTtlSeconds
       });
       await this.writeQueue;

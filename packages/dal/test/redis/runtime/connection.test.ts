@@ -24,18 +24,20 @@ vi.mock('ioredis', () => {
 
 import {
   closeRedisRuntime,
-  closeStreamRedisRuntime,
   configureRedisRuntime,
-  configureStreamRedisRuntime,
   getConfiguredRedisRuntime,
-  getConfiguredStreamRedisRuntime,
   getRedisRuntime,
-  getStreamRedisRuntime,
-  hasSeparateStreamRedisRuntime,
   RedisRuntime,
   type RedisClient,
   type RedisClientFactory
 } from '@fastgpt/dal/redis/runtime';
+import {
+  closeStreamRedisRuntime,
+  configureStreamRedisRuntime,
+  getConfiguredStreamRedisRuntime,
+  getStreamRedisRuntime,
+  hasSeparateStreamRedisRuntime
+} from '@fastgpt/dal/redis/runtime/connection';
 
 class FakeRedisClient extends EventEmitter {
   status: RedisClient['status'] = 'connecting';

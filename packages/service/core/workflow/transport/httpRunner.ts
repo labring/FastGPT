@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type {
-  WorkflowRunInputPayload,
-  WorkflowRunResultPayload
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import type { ChatItemProjectedDTO } from '@fastgpt/dal/db/repos/chatItem/repo.type';
+import {
+  assertWorkflowRunInputSizeWithinLimit,
+  type WorkflowRunInputPayload,
+  type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import type {
   ParsedWorkflowStreamEntry,
@@ -16,10 +20,13 @@ import {
 import type { HistoricalAIChatItemType } from '@fastgpt/global/core/chat/type';
 import { isProcessDraining } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { getChatItems } from '../../chat/controller';
 import { getChatGenerationLeaseState } from '../../chat/generationLease';
 import { failChatRound } from '../../chat/saveChat';
 import { setAgentRuntimeStop } from '../../chat/stop';
+import {
+  rollbackUnstartedQueryInteractiveRound,
+  type PreChatRoundResult
+} from '../../chat/utils/prepare';
 import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
 import { WorkflowServiceUnavailableError } from './errors';
@@ -29,6 +36,115 @@ const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
 /** 排队等待超时默认 SLO（15s）：超时且任务尚未被 Worker 认领时移出队列并返回 HTTP 503。 */
 export const WORKFLOW_QUEUE_WAIT_TIMEOUT_MS = 15_000;
+
+/**
+ * 在 `preChatRound` 抢租与写库占位前做快速载荷体积预检，避免超大请求先消费断点或写入空占位再于入队时被拒。
+ */
+export const assertWorkflowInputWithinTransportLimit = (
+  parts: Record<string, unknown>,
+  operation: string
+): void => {
+  assertWorkflowRunInputSizeWithinLimit({
+    serialized: JSON.stringify(parts),
+    operation
+  });
+};
+
+/**
+ * 统一构造 HTTP 入口移交/取消生成租约的 CAS 回调（被 `completionsTransport`、`chatTest`、`skill/debugChat` 共用）。
+ */
+export const createTransportLeaseCallbacks = ({
+  preparedRound,
+  leaseValue,
+  setLeaseHandedOff,
+  onCancelledByHttp
+}: {
+  preparedRound: Pick<
+    PreChatRoundResult,
+    'handoffGenerationLease' | 'releaseGenerationLeaseIfOwned' | 'releaseGenerationLease'
+  >;
+  leaseValue?: string;
+  setLeaseHandedOff: (handedOff: boolean) => void;
+  onCancelledByHttp?: () => void;
+}) => ({
+  handoffLease: () => {
+    if (leaseValue && preparedRound.handoffGenerationLease) {
+      setLeaseHandedOff(true);
+      preparedRound.handoffGenerationLease();
+    }
+  },
+  releaseLeaseIfCancelled: async () => {
+    const released = preparedRound.releaseGenerationLeaseIfOwned
+      ? await preparedRound.releaseGenerationLeaseIfOwned()
+      : leaseValue
+        ? false
+        : (await preparedRound.releaseGenerationLease?.(), true);
+    if (released) {
+      setLeaseHandedOff(false);
+      onCancelledByHttp?.();
+    }
+    return released;
+  }
+});
+
+/**
+ * 统一收口尚未进入 Worker 执行阶段的预创建轮次（入队失败 / 503 排队超时 / `v1` 开跑前断连）：
+ * - 对 `query` 交互续跑优先原子回滚未开跑占位并恢复断点与 `'pending'` 卡片，保证用户重试原 `interruptId` 成功；
+ * - 其余普通预创建轮次或回滚条件不满足时回退调用 `failChatRound`。
+ */
+export const settleUnstartedPreparedRound = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  responseChatItemId,
+  preparedRound,
+  error
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  responseChatItemId: string;
+  preparedRound?: PreChatRoundResult;
+  error: unknown;
+}): Promise<void> => {
+  if (!preparedRound?.shouldPersistChatRound || !preparedRound.shouldFinalizePreparedRound) {
+    return;
+  }
+
+  if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
+    const rolledBack = await rollbackUnstartedQueryInteractiveRound({
+      sourceType,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      activeCheckpoint: preparedRound.activeCheckpoint,
+      answeringInterrupt: preparedRound.answeringInterrupt
+    }).catch((rollbackError) => {
+      logger.warn(
+        'Failed to rollback unstarted query interactive round; falling back to failChatRound',
+        {
+          sourceType,
+          sourceId,
+          chatId,
+          responseChatItemId,
+          error: rollbackError
+        }
+      );
+      return false;
+    });
+    if (rolledBack) {
+      return;
+    }
+  }
+
+  await failChatRound({
+    sourceType,
+    sourceId,
+    chatId,
+    responseChatItemId,
+    error
+  });
+};
 
 /** 传输编排所需的最小 HTTP 请求事件接口（`NodeHttpRequest` / `NextApiRequest` 天然满足）。 */
 export type WorkflowTransportHttpRequest = {
@@ -159,8 +275,9 @@ export const runWorkflowViaTransport = async ({
   let disconnectedDuringEnqueue = false;
   let startedPromise: Promise<void> | undefined;
   let queueTimer: ReturnType<typeof setTimeout> | undefined;
-  let drainListenerAttached = false;
-  let pendingPause = false;
+  let activeDrainListener: (() => void) | undefined;
+  let drainWaiter: (() => void) | undefined;
+  let pendingResume = false;
   let subscription: Awaited<ReturnType<WorkflowRunTransport['subscribeStream']>> | undefined;
   let frameChain: Promise<void> = Promise.resolve();
 
@@ -184,17 +301,51 @@ export const runWorkflowViaTransport = async ({
     }
   };
 
-  const handleDrain = () => {
-    drainListenerAttached = false;
-    pendingPause = false;
-    subscription?.resume();
+  const waitForDrain = (): Promise<void> => {
+    if (
+      settled ||
+      res.closed ||
+      res.writableEnded ||
+      res.destroyed ||
+      typeof res.once !== 'function'
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const onDrain = () => {
+        if (activeDrainListener === onDrain) {
+          activeDrainListener = undefined;
+        }
+        if (drainWaiter === resolve) {
+          drainWaiter = undefined;
+        }
+        resolve();
+      };
+      activeDrainListener = onDrain;
+      drainWaiter = resolve;
+      res.once?.('drain', onDrain);
+    });
+  };
+
+  const resumeSubscription = () => {
+    if (settled) return;
+    if (subscription) {
+      subscription.resume();
+    } else {
+      pendingResume = true;
+    }
   };
 
   const detachListeners = () => {
     clearQueueTimer();
-    if (drainListenerAttached && typeof res.off === 'function') {
-      res.off('drain', handleDrain);
-      drainListenerAttached = false;
+    if (activeDrainListener && typeof res.off === 'function') {
+      res.off('drain', activeDrainListener);
+      activeDrainListener = undefined;
+    }
+    if (drainWaiter) {
+      const resolve = drainWaiter;
+      drainWaiter = undefined;
+      resolve();
     }
     if (abortTracker) {
       abortTracker.stopSignal.removeEventListener('abort', handleClientDisconnect);
@@ -389,6 +540,10 @@ export const runWorkflowViaTransport = async ({
   const processFrameSequentially = (frame: ParsedWorkflowStreamEntry): boolean => {
     if (settled) return true;
 
+    // 流式场景对非终止帧同步返回 false 立即暂停 Mux 推帧，待本帧（含异步 onStarted 与逐项 drain）
+    // 完整写出后再由 resumeSubscription 放行下一帧，防止慢连接下 frameChain 无界积压。
+    const shouldPauseMux = stream && frame.kind !== 'terminal';
+
     const runStep = async () => {
       if (settled) return;
 
@@ -405,15 +560,7 @@ export const runWorkflowViaTransport = async ({
           const ok = writeSseItem(item);
           const needDrain = ok === false || res.writableNeedDrain === true;
           if (needDrain) {
-            if (subscription) {
-              subscription.pause();
-            } else {
-              pendingPause = true;
-            }
-            if (!drainListenerAttached && typeof res.once === 'function') {
-              drainListenerAttached = true;
-              res.once('drain', handleDrain);
-            }
+            await waitForDrain();
           }
         }
         return;
@@ -456,11 +603,16 @@ export const runWorkflowViaTransport = async ({
     // 串行消费帧回调，保证 started 初始化完成后才写出首条 SSE 及终态补发，并始终运行于 HTTP 请求 ALS 内。
     frameChain = frameChain
       .then(() => runInRequestContext(runStep))
+      .then(() => {
+        if (shouldPauseMux && !settled) {
+          resumeSubscription();
+        }
+      })
       .catch((error) => {
         void finishWith(() => deferred.reject(error));
       });
 
-    return true;
+    return !shouldPauseMux;
   };
 
   try {
@@ -471,9 +623,9 @@ export const runWorkflowViaTransport = async ({
       idleTimeoutMs: observerIdleTimeoutMs,
       onSubscription: (handle) => {
         subscription = handle;
-        if (pendingPause) {
-          pendingPause = false;
-          handle.pause();
+        if (pendingResume) {
+          pendingResume = false;
+          handle.resume();
         }
       },
       checkLeaseAlive: leaseTarget
@@ -498,10 +650,35 @@ export const runWorkflowViaTransport = async ({
           }
         : () => transport.isRunAlive({ runId, epoch }),
       onFrame: (frame) => processFrameSequentially(frame),
+      onGap: () => {
+        frameChain = frameChain
+          .then(() =>
+            runInRequestContext(async () => {
+              if (settled) return;
+              clearQueueTimer();
+              hasStarted = true;
+              await finishWith(() =>
+                deferred.reject(
+                  new WorkflowServiceUnavailableError({
+                    reason: 'stream_truncated',
+                    message: 'Workflow stream was truncated before completion'
+                  })
+                )
+              );
+            })
+          )
+          .catch((error) => {
+            void finishWith(() => deferred.reject(error));
+          });
+      },
       onZombieTimeout: async () => {
         if (settled) return;
-        await runInRequestContext(() => Promise.resolve(onZombieTimeout?.()));
-        await finishWith(() => deferred.resolve({ kind: 'zombie' }));
+        try {
+          await runInRequestContext(() => Promise.resolve(onZombieTimeout?.()));
+          await finishWith(() => deferred.resolve({ kind: 'zombie' }));
+        } catch (error) {
+          await finishWith(() => deferred.reject(error));
+        }
       },
       onOverflow: () => {
         void finishWith(() =>
@@ -528,9 +705,9 @@ export const runWorkflowViaTransport = async ({
     }
 
     subscription = sub;
-    if (pendingPause) {
-      pendingPause = false;
-      sub.pause();
+    if (pendingResume) {
+      pendingResume = false;
+      sub.resume();
     }
   } catch (error) {
     if (settled) {
@@ -545,8 +722,10 @@ export const runWorkflowViaTransport = async ({
 
 /**
  * 观察者防假死超时（护栏 ③）后的权威终态裁决（四入口共用）：
- * - 先回查权威 `chat_items`：若本轮 AI 记录已定稿（含内容或 `errorMsg`），按已提交终态返回，绝不误报 500；
- * - 若仍为未收尾空白占位且 `shouldFinalizePreparedRound` 为真，条件式调用 `failChatRound` 收敛占位后返回失败。
+ * - 通过 `ChatItemRepo.findByDataId` 精确点查本轮 AI 记录（不受会话条数分页上限影响）：
+ *   - 若已定稿（含内容或 `errorMsg`），按已提交终态返回，绝不误报 500；
+ *   - 若 DB 查询抛错或记录不存在，返回 `unknown`，**严禁盲目调用 `failChatRound` 覆写权威记录**；
+ *   - 仅当精确查到本轮 AI 记录且确认仍为空白未定稿占位（`value.length === 0 && !errorMsg`）且 `shouldFinalizePreparedRound` 为真时，才条件式调用 `failChatRound` 收敛。
  */
 export const resolveZombieTimeoutRound = async ({
   sourceType,
@@ -562,27 +741,31 @@ export const resolveZombieTimeoutRound = async ({
   responseChatItemId: string;
   shouldPersistChatRound: boolean;
   shouldFinalizePreparedRound: boolean;
-}): Promise<{ status: 'committed'; aiItem: HistoricalAIChatItemType } | { status: 'failed' }> => {
+}): Promise<
+  | {
+      status: 'committed';
+      aiItem: Pick<
+        HistoricalAIChatItemType,
+        'dataId' | 'obj' | 'value' | 'memories' | 'customFeedbacks' | 'errorMsg'
+      >;
+    }
+  | { status: 'failed' }
+  | { status: 'unknown' }
+> => {
   if (!shouldPersistChatRound) {
     return { status: 'failed' };
   }
 
+  let matched: ChatItemProjectedDTO | null;
   try {
-    const { histories } = await getChatItems({
+    matched = await injectRepo(ChatItemRepoToken).findByDataId({
       sourceType,
       sourceId,
       chatId,
-      offset: 0,
-      limit: 10,
-      field: 'obj value memories customFeedbacks errorMsg'
+      dataId: responseChatItemId,
+      obj: ChatRoleEnum.AI,
+      fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
     });
-    const matched = histories.find(
-      (item): item is HistoricalAIChatItemType =>
-        item.obj === ChatRoleEnum.AI && item.dataId === responseChatItemId
-    );
-    if (matched && (matched.value.length > 0 || Boolean(matched.errorMsg))) {
-      return { status: 'committed', aiItem: matched };
-    }
   } catch (error) {
     logger.warn('Failed to query authoritative DB state during zombie timeout recovery', {
       sourceType,
@@ -591,6 +774,26 @@ export const resolveZombieTimeoutRound = async ({
       responseChatItemId,
       error
     });
+    return { status: 'unknown' };
+  }
+
+  if (!matched) {
+    return { status: 'unknown' };
+  }
+
+  const value = Array.isArray(matched.value) ? matched.value : [];
+  if (value.length > 0 || Boolean(matched.errorMsg)) {
+    return {
+      status: 'committed',
+      aiItem: {
+        dataId: matched.dataId ?? responseChatItemId,
+        obj: ChatRoleEnum.AI,
+        value: value as HistoricalAIChatItemType['value'],
+        ...(matched.memories ? { memories: matched.memories } : {}),
+        ...(matched.customFeedbacks ? { customFeedbacks: matched.customFeedbacks } : {}),
+        ...(matched.errorMsg ? { errorMsg: matched.errorMsg } : {})
+      }
+    };
   }
 
   if (shouldFinalizePreparedRound) {

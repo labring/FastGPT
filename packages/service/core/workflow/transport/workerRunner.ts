@@ -30,10 +30,15 @@ import {
   type WorkerChatGenerationLeaseHandle
 } from '../../chat/generationLease';
 import { failChatRound } from '../../chat/saveChat';
+import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
+import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import type { WorkflowStreamWriter } from '../stream/writer';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/** 构造按 `runId` 严格隔离的停止信号键后缀（供 `v1` 断连取消独占，杜绝跨轮次污染同 `chatId` 的新轮次）。 */
+export const buildWorkflowRunStopSignalChatId = (runId: string): string => `run:${runId}`;
 
 /**
  * 统一将 Worker 侧抛出的任意异常经 `processError` 脱敏并序列化为结构化跨进程错误载荷，
@@ -74,17 +79,8 @@ export const buildShutdownInterruptedFields = ({
       workflowRuntimeSummary
     };
   }
-  const baseSummary: WorkflowRuntimeSummaryType = workflowRuntimeSummary ?? {
-    responseIds: [],
-    finishedNodeIds: [],
-    errorCount: 0,
-    hasLoopRunBreak: false,
-    hasToolStop: false,
-    hasNestedEnd: false,
-    citeCollectionIds: [],
-    llmInputTokens: 0,
-    llmOutputTokens: 0
-  };
+  const baseSummary: WorkflowRuntimeSummaryType =
+    workflowRuntimeSummary ?? createWorkflowRuntimeSummary();
   return {
     interruptedByShutdown: true,
     metadata: {
@@ -177,7 +173,8 @@ export const runRealtimeWorkerLifecycle = async ({
   writer,
   setResult,
   execute,
-  onCleanupBeforeError
+  onCleanupBeforeError,
+  listenRunScopedStopSignal = false
 }: {
   input: WorkflowRunInputPayload;
   sourceType: ChatSourceTypeEnum;
@@ -185,14 +182,19 @@ export const runRealtimeWorkerLifecycle = async ({
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
   execute: (params: {
-    leaseLostSignal: AbortSignal;
+    externalStopSignal: AbortSignal;
+    isLeaseLost: () => boolean;
     markFinalized: () => void;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
+  /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
+  listenRunScopedStopSignal?: boolean;
 }): Promise<void> => {
   return runWithTraceCarrier(input.requestContext, async () => {
     const leaseLostController = new AbortController();
+    const isLeaseLost = () => leaseLostController.signal.aborted;
     let workerLease: WorkerChatGenerationLeaseHandle | undefined;
+    let runStopController: Awaited<ReturnType<typeof createChatStopController>> | undefined;
     let finalized = false;
 
     try {
@@ -238,14 +240,50 @@ export const runRealtimeWorkerLifecycle = async ({
         }
       }
 
+      if (listenRunScopedStopSignal) {
+        runStopController = await createChatStopController({
+          sourceType,
+          sourceId,
+          chatId: buildWorkflowRunStopSignalChatId(input.runId)
+        });
+      }
+      const externalStopSignal = runStopController
+        ? AbortSignal.any([leaseLostController.signal, runStopController.stopSignal])
+        : leaseLostController.signal;
+
       await writer.emitStarted();
 
       const outcome = await execute({
-        leaseLostSignal: leaseLostController.signal,
+        externalStopSignal,
+        isLeaseLost,
         markFinalized: () => {
           finalized = true;
         }
       });
+
+      // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，直接向本轮专属流收尾错误帧防观察者干等。
+      if (isLeaseLost()) {
+        const leaseLostError = serializeWorkflowTransportError(
+          new Error('Workflow generation lease lost')
+        );
+        if (!input.stream) {
+          await setResult({
+            runId: input.runId,
+            epoch: input.epoch,
+            status: 'error',
+            error: leaseLostError,
+            errorMessage: leaseLostError.message,
+            errorCode: leaseLostError.code,
+            errorData: leaseLostError.data
+          }).catch(() => undefined);
+        }
+        await writer.finish({
+          status: 'error',
+          error: leaseLostError,
+          hasResultPayload: !input.stream
+        });
+        return;
+      }
 
       // 终态落库后先释放生成租约，避免客户端在收到终止帧瞬间发起下一轮命中 409。
       await workerLease?.release();
@@ -260,7 +298,13 @@ export const runRealtimeWorkerLifecycle = async ({
       await writer.fence();
 
       let effectiveError: unknown = error;
-      if (!finalized && input.shouldPersistChatRound && input.shouldFinalizePreparedRound) {
+      // 已明确失去生成租约时严禁再回写 DB，防止脑裂旧 Worker 覆写新接管轮次或历史消息状态。
+      if (
+        !finalized &&
+        !isLeaseLost() &&
+        input.shouldPersistChatRound &&
+        input.shouldFinalizePreparedRound
+      ) {
         try {
           await failChatRound({
             sourceType,
@@ -294,6 +338,7 @@ export const runRealtimeWorkerLifecycle = async ({
         hasResultPayload: !input.stream
       });
     } finally {
+      await runStopController?.cleanup().catch(() => undefined);
       await workerLease?.release();
       await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
     }

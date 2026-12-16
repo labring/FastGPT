@@ -106,8 +106,6 @@ export type WorkflowFileContext = {
   }) => Promise<PreparedChatFile[]>;
   /** 只同步登记已校验、已分类的外链，不负责原始输入鉴权、签名或探测，不能创建私有文件权限。 */
   registerExternalFile: (file: PreparedChatFile) => WorkflowFileRef;
-  /** 导出当前上下文已授权文件清单（仅含 S3 objectKey 与外链元数据，严禁包含临时预签名 URL）。 */
-  exportAuthorizedManifest: () => AuthorizedFileManifestItem[];
   derive: (files: WorkflowFileInput[]) => Promise<WorkflowFileContext>;
 };
 
@@ -244,31 +242,6 @@ const createWorkflowFileRegistry = () => {
       aliases: [file.url]
     });
 
-  /** 导出登记表中所有已授权文件清单，仅保留可跨进程安全序列化的 objectKey 与外链元数据。 */
-  const exportAuthorizedManifest = (): AuthorizedFileManifestItem[] => {
-    const items: AuthorizedFileManifestItem[] = [];
-    for (const ref of byIdentity.values()) {
-      if (ref.source.type === 'chatObject') {
-        items.push({
-          sourceType: 'chatObject',
-          objectKey: ref.source.objectKey,
-          ...(ref.name ? { name: ref.name } : {}),
-          ...(ref.filename ? { filename: ref.filename } : {}),
-          fileType: ref.type
-        });
-      } else {
-        items.push({
-          sourceType: 'externalHttp',
-          url: ref.source.url,
-          ...(ref.name ? { name: ref.name } : {}),
-          ...(ref.filename ? { filename: ref.filename } : {}),
-          fileType: ref.type
-        });
-      }
-    }
-    return items;
-  };
-
   return {
     register,
     getByIdentity: (identity: string) => byIdentity.get(identity),
@@ -279,8 +252,7 @@ const createWorkflowFileRegistry = () => {
       resolveInputFile,
       resolveChatFile,
       getIdentity,
-      registerExternalFile,
-      exportAuthorizedManifest
+      registerExternalFile
     }
   };
 };
@@ -1190,9 +1162,13 @@ export const exportAuthorizedManifest = ({
 /**
  * 递归剥离跨进程输入载荷中携带私有 S3 `key` 文件对象的临时预签名 `url`（返回非破坏性克隆）。
  *
- * 严禁将任何短期签名下载链接落盘 Redis `wf:input:{runId}`；Worker 消费时统一凭 `key` + `authorizedFiles` 懒签发。
+ * 严格按真实聊天 S3 对象键（`parseChatFileS3Key`）或已授权私有对象键白名单识别，
+ * 避免误伤含 `{ key, url }` 字段的普通业务变量对象。
  */
-export const stripPrivateFileUrlsForTransport = <T>(value: T): T => {
+export const stripPrivateFileUrlsForTransport = <T>(
+  value: T,
+  authorizedObjectKeys?: ReadonlySet<string>
+): T => {
   const walk = (node: unknown, depth: number, visited: WeakSet<object>): unknown => {
     if (depth > MAX_MANIFEST_WALK_DEPTH || node === null || typeof node !== 'object') {
       return node;
@@ -1210,15 +1186,16 @@ export const stripPrivateFileUrlsForTransport = <T>(value: T): T => {
     }
 
     const record = node as Record<string, unknown>;
-    const hasPrivateKey =
-      typeof record.key === 'string' &&
-      record.key.trim().length > 0 &&
+    const key = typeof record.key === 'string' ? record.key.trim() : '';
+    const hasPrivateFileUrl =
+      key.length > 0 &&
       typeof record.url === 'string' &&
-      record.url.length > 0;
+      record.url.length > 0 &&
+      (parseChatFileS3Key(key) !== null || Boolean(authorizedObjectKeys?.has(key)));
 
     const cloned: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(record)) {
-      if (hasPrivateKey && k === 'url') {
+      if (hasPrivateFileUrl && k === 'url') {
         cloned[k] = '';
       } else {
         cloned[k] = walk(v, depth + 1, visited);

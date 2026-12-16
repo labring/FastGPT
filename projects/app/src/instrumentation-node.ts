@@ -36,7 +36,7 @@ export async function registerNodeInstrumentation() {
       { configureLogger, getLogger, LogCategories },
       { configureMetrics, createRedisRuntimeMetrics },
       { configureTracing },
-      { configureRedisRuntime, configureStreamRedisRuntime },
+      { configureRedisRuntime },
       { serviceEnv },
       { InitialErrorEnum },
       { getReadableSystemResourceInfo },
@@ -109,10 +109,6 @@ export async function registerNodeInstrumentation() {
     const connectLegacyMongo = hasLegacyMongoSource();
 
     // 初始化 REDIS/DB/S3
-    const streamRedisUrl = serviceEnv.STREAM_REDIS_URL?.trim();
-    const hasSeparateStreamRedis =
-      Boolean(streamRedisUrl) && streamRedisUrl !== serviceEnv.REDIS_URL.trim();
-
     await Promise.all([
       runInitializationStep({
         step: 'configure-redis-runtime',
@@ -125,21 +121,6 @@ export async function registerNodeInstrumentation() {
         logger,
         getErrText
       }),
-      ...(hasSeparateStreamRedis && streamRedisUrl
-        ? [
-            runInitializationStep({
-              step: 'configure-stream-redis-runtime',
-              action: () =>
-                configureStreamRedisRuntime({
-                  redisUrl: streamRedisUrl,
-                  logger,
-                  metrics: createRedisRuntimeMetrics()
-                }),
-              logger,
-              getErrText
-            })
-          ]
-        : []),
       runInitializationStep({
         step: 'register-dal-shutdown',
         action: () => registerDalRuntimeShutdown({ logger }),

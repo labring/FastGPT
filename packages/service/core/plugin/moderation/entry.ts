@@ -1,3 +1,4 @@
+import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -52,11 +53,6 @@ export const markEntryModerationChecked = (params: {
   });
 };
 
-export type EntryModerationCheckedState = {
-  queryChecked: boolean;
-  variablesChecked: boolean;
-};
-
 /**
  * 消费一次性的入口已审标记；支持直接传入跨进程透传的 `entryModerationChecked`（取代仅限本进程的 Map），
  * 若未显式传入则兼容回退读取进程内一次性 Map。
@@ -64,8 +60,8 @@ export type EntryModerationCheckedState = {
 export const consumeEntryModerationChecked = (params: {
   chatId?: string;
   responseChatItemId?: string;
-  entryModerationChecked?: EntryModerationCheckedState;
-}): EntryModerationCheckedState => {
+  entryModerationChecked?: WorkflowRunEntryModerationState;
+}): WorkflowRunEntryModerationState => {
   const key = buildEntryRoundKey(params);
   const inProcessState = key ? entryCheckedRounds.get(key) : undefined;
   if (key && inProcessState !== undefined) {

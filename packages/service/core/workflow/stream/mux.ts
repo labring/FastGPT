@@ -1,7 +1,5 @@
-import {
-  getConfiguredStreamRedisRuntime,
-  getConfiguredRedisRuntime
-} from '@fastgpt/dal/redis/runtime';
+import { getConfiguredRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { getConfiguredStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
 import {
   workflowStreamStore,
   type ParsedWorkflowStreamEntry,
@@ -12,6 +10,7 @@ import {
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { stripModerationRecordsFromNodeResponses } from '@fastgpt/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
@@ -116,6 +115,8 @@ export type WorkflowStreamSubscribeOptions = {
   onCatchupComplete?: (info: { reachedTerminal: boolean }) => boolean | void;
   /** 观察者超时且确认失租、完成无竞态最终补拉后仍无终止帧时触发（护栏 ③）。 */
   onZombieTimeout?: () => Promise<void> | void;
+  /** 检测到首帧非 0 或中间 seq 断档（如写入失败或外部裁剪导致缺帧）时触发并摘除当前订阅者。 */
+  onGap?: (info: { expectedSeq: number; actualSeq: number }) => void;
   /** 单订阅者背压队列溢出时触发，仅摘除当前慢订阅者。 */
   onOverflow?: () => void;
   /** 读取异常回调。 */
@@ -142,6 +143,7 @@ type ActiveSubscriber = {
   onFrame: (frame: ParsedWorkflowStreamEntry) => boolean | void;
   onCatchupComplete?: (info: { reachedTerminal: boolean }) => boolean | void;
   onZombieTimeout?: () => Promise<void> | void;
+  onGap?: (info: { expectedSeq: number; actualSeq: number }) => void;
   onOverflow?: () => void;
   onError?: (error: unknown) => void;
   lastDeliveredSeq: number;
@@ -454,6 +456,33 @@ export class WorkflowStreamMux {
     if (sub.closed || sub.reachedTerminal) return;
     if (rawFrame.seq <= sub.lastDeliveredSeq) return;
 
+    // 严格校验帧序号连续性（首帧必须为 0、后续必须逐一递增）：
+    // 发现缺帧断档立即摘除订阅者并显式通知 onGap/onError，绝不把缺失中间帧的残缺流继续按成功收尾。
+    const expectedSeq = sub.lastDeliveredSeq + 1;
+    if (rawFrame.seq > expectedSeq) {
+      logger.warn('WorkflowStreamMux detected missing workflow stream frame seq gap; detaching', {
+        runId: sub.runId,
+        epoch: sub.epoch,
+        expectedSeq,
+        actualSeq: rawFrame.seq
+      });
+      sub.closed = true;
+      sub.pausedSince = 0;
+      sub.queuedFrames.length = 0;
+      sub.queuedBytes = 0;
+      void this.removeSubscriber(sub);
+      if (sub.onGap) {
+        sub.onGap({ expectedSeq, actualSeq: rawFrame.seq });
+      } else {
+        sub.onError?.(
+          new Error(
+            `Workflow stream frame gap detected (expected seq ${expectedSeq}, got ${rawFrame.seq})`
+          )
+        );
+      }
+      return;
+    }
+
     const frame = filterWorkflowStreamFrameForSubscriber({
       frame: rawFrame,
       canReadModerationRecords: sub.canReadModerationRecords
@@ -656,7 +685,13 @@ export class WorkflowStreamMux {
       }
 
       sub.reachedTerminal = true;
-      await sub.onZombieTimeout?.();
+      try {
+        await sub.onZombieTimeout?.();
+      } catch (callbackError) {
+        // 回调自身抛错时必须退订并交给 onError 结束请求，防止 reachedTerminal=true 后请求永久挂起且桶泄漏。
+        await this.removeSubscriber(sub);
+        sub.onError?.(callbackError);
+      }
     } catch (error) {
       logger.warn('WorkflowStreamMux zombie observer check failed', {
         runId: sub.runId,
@@ -832,6 +867,7 @@ export class WorkflowStreamMux {
       onFrame: options.onFrame,
       onCatchupComplete: options.onCatchupComplete,
       onZombieTimeout: options.onZombieTimeout,
+      onGap: options.onGap,
       onOverflow: options.onOverflow,
       onError: options.onError,
       lastDeliveredSeq: -1,
@@ -946,6 +982,7 @@ const getMuxHolder = (): GlobalMuxHolder => {
  * （停机阶段 B2 关闭流式 Redis 或默认 Redis 前自动释放订阅连接与定时器）。
  */
 export const getWorkflowStreamMux = (): WorkflowStreamMux => {
+  ensureStreamRedisRuntimeConfigured();
   const holder = getMuxHolder();
   if (!holder.mux) {
     holder.mux = new WorkflowStreamMux();

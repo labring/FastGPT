@@ -22,7 +22,8 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
-import { jsonRes, sseErrRes } from '@fastgpt/service/common/response';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { jsonRes, responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ dispatchWorkFlow: vi.fn() }));
@@ -243,6 +244,64 @@ describe.each([
       }
     }
   );
+
+  it('defaults showRunningStatus to true for header auth while honoring explicit false on OutLink', async () => {
+    vi.mocked(dispatchWorkFlow).mockImplementation(async (params: any) => {
+      params.workflowStreamResponse?.({
+        event: SseResponseEventEnum.flowNodeStatus,
+        data: { status: 'running', name: 'Node A' }
+      });
+      return {
+        flowUsages: [],
+        assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
+        newVariables: {},
+        durationSeconds: 1,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: { errorCount: 0 }
+      } as any;
+    });
+
+    await Call(handler, {
+      auth,
+      headers: {},
+      body: {
+        appId,
+        chatId: 'status-header-chat',
+        stream: true,
+        detail: true,
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    expect(responseWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ event: SseResponseEventEnum.flowNodeStatus })
+    );
+
+    vi.mocked(responseWrite).mockClear();
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: 'share-no-status',
+        teamId: auth.teamId,
+        tmbId: auth.tmbId,
+        appId,
+        type: PublishChannelEnum.share,
+        name: 'No Status Link',
+        showRunningStatus: false
+      }
+    });
+    await Call(handler, {
+      headers: {},
+      body: {
+        chatId: 'status-outlink-chat',
+        stream: true,
+        detail: true,
+        outLinkAuthData: { shareId: 'share-no-status', outLinkUid: 'u-status' },
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    expect(responseWrite).not.toHaveBeenCalledWith(
+      expect.objectContaining({ event: SseResponseEventEnum.flowNodeStatus })
+    );
+  });
 });
 
 describe('v1 completions socket listener cleanup on 400 parse errors', () => {

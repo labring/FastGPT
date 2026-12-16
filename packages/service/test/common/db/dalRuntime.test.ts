@@ -902,17 +902,19 @@ server.listen(0, '127.0.0.1', () => {
     expect(new Set(timeline.slice(5))).toEqual(new Set(['redis_closed', 'db_closed']));
   });
 
-  it('closes configured streamRedisRuntime in Stage B2 default shutdown resources', async () => {
+  it('auto-configures STREAM_REDIS_URL via registerDalRuntimeShutdown and closes streamRedisRuntime in Stage B2', async () => {
     const dalRuntimeMod = await loadDalRuntime();
-    const [redisRuntimeMod, mongoMod] = await Promise.all([
+    const [redisRuntimeMod, streamConnectionMod, mongoMod] = await Promise.all([
       import('@fastgpt/dal/redis/runtime'),
+      import('@fastgpt/dal/redis/runtime/connection'),
       import('@fastgpt/service/common/mongo')
     ]);
+    const { configureRedisRuntime, getConfiguredRedisRuntime } = redisRuntimeMod;
     const {
       configureStreamRedisRuntime,
       getConfiguredStreamRedisRuntime,
       closeStreamRedisRuntime
-    } = redisRuntimeMod;
+    } = streamConnectionMod;
 
     // 防止默认停机回调断开共享测试 Mongo 连接池，确保不影响 suite 级 afterAll 清理。
     vi.spyOn(mongoMod.connectionMongo, 'disconnect').mockResolvedValue(undefined);
@@ -932,6 +934,23 @@ server.listen(0, '127.0.0.1', () => {
     };
 
     try {
+      // 1. 商业版/未显式调用 configureStreamRedisRuntime 的进程在配置 STREAM_REDIS_URL 后可经共享入口自动对齐独立流式库
+      if (!getConfiguredRedisRuntime()) {
+        configureRedisRuntime({
+          redisUrl: 'redis://default-shutdown-test:6379/0',
+          clientFactory: () => fakeClient as import('@fastgpt/dal/redis/runtime').RedisClient
+        });
+      }
+      expect(
+        dalRuntimeMod.ensureStreamRedisRuntimeConfigured({
+          streamRedisUrl: 'redis://stream-auto-test:6379/2',
+          defaultRedisUrl: 'redis://default-shutdown-test:6379/0'
+        })
+      ).toBe(true);
+      expect(getConfiguredStreamRedisRuntime()).toBeDefined();
+      await closeStreamRedisRuntime();
+
+      // 2. 停机 Stage B2 正确关闭 streamRedisRuntime
       const streamRuntime = configureStreamRedisRuntime({
         redisUrl: 'redis://stream-shutdown-test:6379/2',
         clientFactory: () => fakeClient as import('@fastgpt/dal/redis/runtime').RedisClient

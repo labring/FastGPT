@@ -4,6 +4,7 @@ import {
   type WorkflowRealtimeMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
 import {
+  assertWorkflowRunInputSizeWithinLimit,
   workflowRunPayloadStore,
   WorkflowRunInputPayloadSchema,
   WorkflowRunResultPayloadSchema,
@@ -35,20 +36,51 @@ const runOutsideAsyncLocalStorage = AsyncLocalStorage.snapshot();
 export const sanitizeWorkflowRunInputForTransport = <T extends WorkflowRunInputPayload>(
   input: T
 ): T => {
+  const authorizedObjectKeys = new Set<string>();
+  for (const item of input.authorizedFiles) {
+    if (item.sourceType === 'chatObject') {
+      authorizedObjectKeys.add(item.objectKey);
+    }
+  }
   const sanitizedBase = {
     ...input,
-    userContent: stripPrivateFileUrlsForTransport(input.userContent),
-    query: stripPrivateFileUrlsForTransport(input.query),
+    userContent: stripPrivateFileUrlsForTransport(input.userContent, authorizedObjectKeys),
+    ...(input.query !== undefined
+      ? { query: stripPrivateFileUrlsForTransport(input.query, authorizedObjectKeys) }
+      : {}),
     ...(input.extraMessages !== undefined
-      ? { extraMessages: stripPrivateFileUrlsForTransport(input.extraMessages) }
+      ? {
+          extraMessages: stripPrivateFileUrlsForTransport(input.extraMessages, authorizedObjectKeys)
+        }
+      : {}),
+    ...(input.activeCheckpoint !== undefined
+      ? {
+          activeCheckpoint: stripPrivateFileUrlsForTransport(
+            input.activeCheckpoint,
+            authorizedObjectKeys
+          )
+        }
+      : {}),
+    ...(input.answeringInterrupt !== undefined
+      ? {
+          answeringInterrupt: stripPrivateFileUrlsForTransport(
+            input.answeringInterrupt,
+            authorizedObjectKeys
+          )
+        }
       : {})
   };
   if (input.kind === 'appChat' || input.kind === 'appTest') {
     return {
       ...sanitizedBase,
-      variables: stripPrivateFileUrlsForTransport(input.variables),
+      variables: stripPrivateFileUrlsForTransport(input.variables, authorizedObjectKeys),
       ...(input.pluginInputVariables !== undefined
-        ? { pluginInputVariables: stripPrivateFileUrlsForTransport(input.pluginInputVariables) }
+        ? {
+            pluginInputVariables: stripPrivateFileUrlsForTransport(
+              input.pluginInputVariables,
+              authorizedObjectKeys
+            )
+          }
         : {})
     } as T;
   }
@@ -155,6 +187,7 @@ type LoopbackSubscriber = {
   canReadModerationRecords: boolean;
   onFrame: (frame: ParsedWorkflowStreamEntry) => boolean | void;
   onCatchupComplete?: (info: { reachedTerminal: boolean }) => boolean | void;
+  onGap?: (info: { expectedSeq: number; actualSeq: number }) => void;
   onError?: (error: unknown) => void;
   paused: boolean;
   closed: boolean;
@@ -250,6 +283,21 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
 
   private deliverToSub(sub: LoopbackSubscriber, rawFrame: ParsedWorkflowStreamEntry) {
     if (sub.closed || sub.reachedTerminal || rawFrame.seq <= sub.lastDeliveredSeq) return;
+    const expectedSeq = sub.lastDeliveredSeq + 1;
+    if (rawFrame.seq > expectedSeq) {
+      sub.closed = true;
+      sub.queuedFrames.length = 0;
+      if (sub.onGap) {
+        sub.onGap({ expectedSeq, actualSeq: rawFrame.seq });
+      } else {
+        sub.onError?.(
+          new Error(
+            `Workflow stream frame gap detected (expected seq ${expectedSeq}, got ${rawFrame.seq})`
+          )
+        );
+      }
+      return;
+    }
     const frame = filterWorkflowStreamFrameForSubscriber({
       frame: rawFrame,
       canReadModerationRecords: sub.canReadModerationRecords
@@ -335,10 +383,14 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
 
   async enqueue({ input }: WorkflowRunTransportEnqueueParams): Promise<void> {
     const sanitizedInput = sanitizeWorkflowRunInputForTransport(input);
-    // 强制经过 JSON 往返与 Zod 解析，与生产 Redis `wf:input:{runId}` 保持完全一致的跨进程契约边界。
+    // 强制经过 JSON 往返、大小硬上限与 Zod 解析，与生产 Redis `wf:input:{runId}` 保持完全一致的跨进程契约边界。
     const parsedInput = WorkflowRunInputPayloadSchema.parse(
       JSON.parse(JSON.stringify(sanitizedInput))
     );
+    assertWorkflowRunInputSizeWithinLimit({
+      serialized: JSON.stringify(parsedInput),
+      operation: 'loopbackWorkflowTransport.enqueue'
+    });
     const key = `${parsedInput.runId}:${parsedInput.epoch}`;
     const state: LoopbackRunState = {
       runId: parsedInput.runId,
@@ -377,6 +429,7 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
       canReadModerationRecords: Boolean(options.canReadModerationRecords),
       onFrame: options.onFrame,
       onCatchupComplete: options.onCatchupComplete,
+      onGap: options.onGap,
       onError: options.onError,
       paused: false,
       closed: false,

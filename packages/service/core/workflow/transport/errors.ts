@@ -1,7 +1,10 @@
 import type { WorkflowTransportErrorPayload } from '@fastgpt/dal/redis/workflow/stream';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 
-export type WorkflowServiceUnavailableReason = 'queue_timeout' | 'redis_memory_pressure';
+export type WorkflowServiceUnavailableReason =
+  | 'queue_timeout'
+  | 'redis_memory_pressure'
+  | 'stream_truncated';
 
 /**
  * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时或流式 Redis 内存水位超限）。

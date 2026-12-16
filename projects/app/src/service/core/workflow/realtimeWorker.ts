@@ -17,8 +17,7 @@ import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/a
 import {
   ChatRoleEnum,
   ChatSourceEnum,
-  ChatSourceTypeEnum,
-  isSkipSaveChatId
+  ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import type {
@@ -82,15 +81,6 @@ import {
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
-/** 构造用于停止信号的隔离 chatId：无持久化 v1 使用 `NO_RECORD_HISTORIES:{runId}` 避免误杀同应用其他无状态请求。 */
-export const buildWorkflowStopSignalChatId = ({
-  chatId,
-  runId
-}: {
-  chatId: string;
-  runId: string;
-}): string => (isSkipSaveChatId(chatId) ? `${chatId}:${runId}` : chatId);
-
 /**
  * 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。
  *
@@ -124,7 +114,8 @@ export const executeAppChatRealtimeRun = async ({
     onCleanupBeforeError: () => {
       titleSender?.close();
     },
-    execute: async ({ leaseLostSignal, markFinalized }) => {
+    listenRunScopedStopSignal: input.apiVersion === 'v1',
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) {
         throw new Error(`App not found: ${input.appId}`);
@@ -226,6 +217,9 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
+      const effectiveQuery = (input.query ??
+        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
+
       const {
         flowUsages,
         assistantResponses,
@@ -269,7 +263,7 @@ export const executeAppChatRealtimeRun = async ({
         runtimeNodes,
         runtimeEdges: storeEdges2RuntimeEdges(edges),
         variables: runtimeVariables,
-        query: removeEmptyUserInput(input.query as UserChatItemValueItemType[]),
+        query: removeEmptyUserInput(effectiveQuery),
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext,
@@ -294,14 +288,21 @@ export const executeAppChatRealtimeRun = async ({
         },
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
-        externalStopSignal: leaseLostSignal,
-        stopSignalChatId: buildWorkflowStopSignalChatId({
-          chatId: input.chatId,
-          runId: input.runId
-        })
+        externalStopSignal
       });
 
       await writer.fence();
+
+      // 明确失租后严禁再执行 DB 写入、用量记录、标题发帧或后置计费回调，杜绝脑裂旧 Worker 覆盖新轮次。
+      if (isLeaseLost()) {
+        titleSender.close();
+        return {
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,
@@ -466,7 +467,7 @@ export const executeAppTestRealtimeRun = async ({
     ...chatSource,
     writer,
     setResult,
-    execute: async ({ leaseLostSignal, markFinalized }) => {
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) {
         throw new Error(`App not found: ${input.appId}`);
@@ -533,6 +534,9 @@ export const executeAppTestRealtimeRun = async ({
           : undefined
       );
 
+      const effectiveQuery = (input.query ??
+        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
+
       const {
         assistantResponses,
         system_memories,
@@ -568,7 +572,7 @@ export const executeAppTestRealtimeRun = async ({
         runtimeNodes,
         runtimeEdges: storeEdges2RuntimeEdges(edges),
         variables: runtimeVariables,
-        query: removeEmptyUserInput(input.query as UserChatItemValueItemType[]),
+        query: removeEmptyUserInput(effectiveQuery),
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext,
@@ -588,10 +592,20 @@ export const executeAppTestRealtimeRun = async ({
         }),
         entryModerationChecked: input.entryModerationChecked,
         authorizedFileManifest: input.authorizedFiles,
-        externalStopSignal: leaseLostSignal
+        externalStopSignal
       });
 
       await writer.fence();
+
+      // 明确失租后严禁任何持久化回写，防止覆盖新接管轮次。
+      if (isLeaseLost()) {
+        return {
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,

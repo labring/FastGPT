@@ -491,6 +491,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         onZombieTimeout: () => {
           resolveOnce('zombie');
         },
+        onGap: () => {
+          resolveOnce('overflow');
+        },
         onOverflow: () => {
           resolveOnce('overflow');
         },
@@ -511,7 +514,35 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
       const outcome = await finished.promise;
       if (!isResponseClosed(res)) {
-        if (outcome === 'terminal' && terminalPayload) {
+        const isTruncatedNonErrorTerminal =
+          outcome === 'terminal' &&
+          terminalPayload &&
+          terminalPayload.status !== 'error' &&
+          Boolean(terminalPayload.truncated);
+
+        if (outcome === 'overflow' || isTruncatedNonErrorTerminal) {
+          // 慢客户端背压溢出、流截断或帧序断档：绝不可静默发 [DONE] 让前端把半截回答当成完结，
+          // 改为下发不可续流提示并等待本轮释租后回读完整持久化记录推送给前端。
+          writeResumeUnavailable(res, {
+            reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable,
+            ...(leaseToken ? { token: leaseToken } : {})
+          });
+          const completed = await pollUntil({
+            getIntervalMs: () => resumeUnavailablePollIntervalMs,
+            immediatePing: true,
+            check: async () =>
+              isInitialRoundEnded(await readLeaseState(), { runId, token: leaseToken })
+                ? true
+                : undefined
+          });
+          if (!isResponseClosed(res)) {
+            if (completed) {
+              await writeCompletedChatAndDone();
+            } else {
+              writeSseEvent(res, 'done', '[DONE]');
+            }
+          }
+        } else if (outcome === 'terminal' && terminalPayload) {
           if (terminalPayload.status === 'error') {
             // 统一经 sseErrRes / processError / translateApiMessage 脱敏与翻译后输出，严禁向访客裸露原始错误文本。
             sseErrRes(
@@ -560,28 +591,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             check: async () =>
               isInitialRoundEnded(await readLeaseState(), { runId }) ? true : undefined
           });
-        } else if (outcome === 'overflow') {
-          // 极端慢客户端实时流背压溢出：不可静默 res.end() 让前端误把半截回答当成完结，
-          // 改为下发不可续流提示并等待本轮释租后回读完整持久化记录推送给前端。
-          writeResumeUnavailable(res, {
-            reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable,
-            ...(leaseToken ? { token: leaseToken } : {})
-          });
-          const completed = await pollUntil({
-            getIntervalMs: () => resumeUnavailablePollIntervalMs,
-            immediatePing: true,
-            check: async () =>
-              isInitialRoundEnded(await readLeaseState(), { runId, token: leaseToken })
-                ? true
-                : undefined
-          });
-          if (!isResponseClosed(res)) {
-            if (completed) {
-              await writeCompletedChatAndDone();
-            } else {
-              writeSseEvent(res, 'done', '[DONE]');
-            }
-          }
         } else if (outcome === 'zombie') {
           // 护栏 ③ 兜底：失租且最终补拉仍无终止帧，直接回读持久化记录并结束恢复。
           await writeCompletedChatAndDone();

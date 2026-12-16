@@ -1,4 +1,7 @@
-import type { AuthorizedFileManifestItem } from '@fastgpt/dal/redis/workflow/runPayload';
+import type {
+  AuthorizedFileManifestItem,
+  WorkflowRunEntryModerationState
+} from '@fastgpt/dal/redis/workflow/runPayload';
 import { createChatStopController } from '../../chat/stop';
 import { createPollingAbortSignal, isStopRequested } from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
@@ -53,11 +56,7 @@ import { WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowMaxRunTimes } from '../constants';
 import { createWorkflowRuntimeSummary } from './utils/summary';
-import {
-  checkEntryModeration,
-  consumeEntryModerationChecked,
-  type EntryModerationCheckedState
-} from '../../plugin/moderation/entry';
+import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
 import type { WorkflowCheckpointContext } from '../checkpoint/type';
 
@@ -105,15 +104,13 @@ type Props = Pick<
   maxBytesPerFile: number;
   resourceContext: WorkflowResourceContext; //本次运行的资源快照，必填：App 入口传选中 Version 的快照；Test/Debug 传当前请求临时快照；
   /** 可选：跨进程入口已审标记，避免 Worker 重复执行 Entry Guard 审核。 */
-  entryModerationChecked?: EntryModerationCheckedState;
+  entryModerationChecked?: WorkflowRunEntryModerationState;
   /** 可选：跨进程透传请求 ID（Worker 无 HTTP req 时供审核记录与观测使用）。 */
   requestId?: string;
   /** 可选：跨进程文件授权清单，供 Worker 校验并懒签发临时 URL。 */
   authorizedFileManifest?: readonly AuthorizedFileManifestItem[];
-  /** 可选：外部停止信号（如 Worker CAS 失租中止信号），与内部 stopSignal 合并传播。 */
+  /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
   externalStopSignal?: AbortSignal;
-  /** 可选：停止信号 Redis 监听隔离用 chatId（无持久化 v1 传 `NO_RECORD_HISTORIES:{runId}` 防互杀）。 */
-  stopSignalChatId?: string;
 };
 
 // Run workflow：支持传入 usageSource 配合可选复用 usageId（交互续跑场景），或单独传入 usageId / concatUsage。
@@ -164,7 +161,6 @@ export async function dispatchWorkFlow({
   requestId,
   authorizedFileManifest,
   externalStopSignal,
-  stopSignalChatId,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
   const { stream, runningUserInfo, runningAppInfo, histories, query, chatId } = data;
@@ -182,7 +178,7 @@ export async function dispatchWorkFlow({
   const stopController =
     clientAbortTracker !== undefined
       ? undefined
-      : await createChatStopController({ ...chatSource, chatId: stopSignalChatId ?? chatId });
+      : await createChatStopController({ ...chatSource, chatId });
   const baseStopSignal = clientAbortTracker?.stopSignal ?? stopController?.stopSignal;
   const stopSignal = (() => {
     if (baseStopSignal && externalStopSignal) {

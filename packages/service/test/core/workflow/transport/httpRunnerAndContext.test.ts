@@ -1,7 +1,26 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const dalRepoOverrides = vi.hoisted(() => ({
+  chatItem: {} as Partial<ChatItemRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemRepository',
+    overrides: dalRepoOverrides.chatItem
+  });
+});
 import type { WorkflowAppChatRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
 import type {
   ParsedWorkflowStreamEntry,
@@ -54,7 +73,8 @@ import { runWorkflowViaTransport } from '@fastgpt/service/core/workflow/transpor
 import {
   BullMQWorkflowRunTransport,
   LoopbackWorkflowRunTransport,
-  registerWorkflowLoopbackExecutor
+  registerWorkflowLoopbackExecutor,
+  sanitizeWorkflowRunInputForTransport
 } from '@fastgpt/service/core/workflow/transport/index';
 import { createClientAbortTracker } from '@fastgpt/service/core/workflow/dispatch/utils/clientAbort';
 import * as resumeMod from '@fastgpt/service/core/chat/resume';
@@ -356,13 +376,14 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
       kind: 'sse',
       payload: { items: [{ event: SseResponseEventEnum.answer, data: '{"t":"hi"}' }] }
     };
-    capturedSubscribeOpts!.onFrame(frame);
+    expect(capturedSubscribeOpts!.onFrame(frame)).toBe(false);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(receivedItems).toHaveLength(1);
-    expect(pause).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
 
     resEmitter.emit('drain');
+    await vi.advanceTimersByTimeAsync(0);
     expect(resume).toHaveBeenCalledTimes(1);
 
     // Trigger Guardrail 3 zombie callback from Mux
@@ -654,6 +675,40 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
         getPreviewUrl: getPreviewUrlSpy
       })
     ).toThrow(/unauthorized object key/i);
+
+    // sanitizeWorkflowRunInputForTransport preserves ordinary { key, url } variables while stripping private chat URLs in variables & checkpoints
+    const sanitized = sanitizeWorkflowRunInputForTransport(
+      createAppChatInput({
+        authorizedFiles: manifest,
+        variables: {
+          service: { key: 'region', url: 'https://example.org/service' },
+          privateFile: {
+            key: keyVar,
+            url: 'https://signed.internal/private-var?token=leak'
+          }
+        },
+        activeCheckpoint: {
+          scopes: {
+            root: {
+              file: { key: keyCheckpoint, url: 'https://signed.internal/cp?token=leak' }
+            }
+          }
+        },
+        answeringInterrupt: {
+          interruptId: 'int-1',
+          prompt: {
+            file: { key: keyQuery, url: 'https://signed.internal/int?token=leak' }
+          }
+        }
+      })
+    );
+    expect((sanitized.variables as Record<string, any>).service).toEqual({
+      key: 'region',
+      url: 'https://example.org/service'
+    });
+    expect((sanitized.variables as Record<string, any>).privateFile.url).toBe('');
+    expect(JSON.stringify(sanitized.activeCheckpoint)).not.toContain('token=leak');
+    expect(JSON.stringify(sanitized.answeringInterrupt)).not.toContain('token=leak');
   });
 
   it('consumeEntryModerationChecked honors cross-process entryModerationChecked state over process-local Map', () => {
@@ -803,7 +858,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
         file: {
           type: ChatFileTypeEnum.image,
           name: 'secret.png',
-          key: 'chat/app-1/uid-1/secret.png',
+          key: 'chat/app-1/uid-1/chat-1/secret.png',
           url: 'https://s3.internal/secret.png?X-Amz-Signature=deadbeef'
         }
       },
@@ -822,7 +877,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
     expect(query[0].file.url).toContain('X-Amz-Signature');
     // Sanitized payload strips private signed URL while preserving key and external URL
     expect(sanitized[0].file.url).toBe('');
-    expect(sanitized[0].file.key).toBe('chat/app-1/uid-1/secret.png');
+    expect(sanitized[0].file.key).toBe('chat/app-1/uid-1/chat-1/secret.png');
     expect(sanitized[1].file.url).toBe('https://example.com/public.pdf');
   });
 
@@ -1202,66 +1257,179 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
     await sub.unsubscribe();
   });
 
-  it('httpRunner binds subscription via onSubscription before subscribeStream resolves so early backpressure pauses immediately', async () => {
-    const pause = vi.fn();
-    const resume = vi.fn();
-    const unsubscribe = vi.fn().mockResolvedValue(undefined);
-    const subscribeGate = Promise.withResolvers<void>();
-
-    const transport = new BullMQWorkflowRunTransport({
-      mqService: {
-        enqueueRun: vi.fn().mockResolvedValue({ id: 'job-early-bp' }),
-        removePendingJob: vi.fn().mockResolvedValue(false),
-        isJobAlive: vi.fn().mockResolvedValue(true)
-      },
-      payloadStore: {
-        setInput: vi.fn().mockResolvedValue(undefined),
-        deleteInput: vi.fn().mockResolvedValue(true),
-        getResult: vi.fn().mockResolvedValue(undefined)
-      },
-      getMux: () => ({
-        subscribe: vi.fn(async (opts: WorkflowStreamSubscribeOptions) => {
-          const handle = { pause, resume, unsubscribe };
-          opts.onSubscription?.(handle);
-          // Emit SSE frame BEFORE subscribe() resolves!
-          opts.onFrame({
-            id: '1-0',
-            seq: 0,
-            kind: 'sse',
-            payload: { items: [{ event: SseResponseEventEnum.answer, data: '{"a":1}' }] }
-          });
-          await subscribeGate.promise;
-          opts.onFrame({
-            id: '2-0',
-            seq: 1,
-            kind: 'terminal',
-            payload: { status: 'completed' }
-          });
-          return handle;
-        })
-      }),
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+  it('httpRunner enforces true per-frame and intra-frame drain backpressure without unbounded queueing', async () => {
+    const runId = 'run-true-bp';
+    const transport = new LoopbackWorkflowRunTransport();
+    registerWorkflowLoopbackExecutor('appTest', async ({ writer }) => {
+      await writer.emitStarted();
+      writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"item":1}' });
+      writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"item":2}', immediate: true });
+      await writer.flush();
+      writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"item":3}', immediate: true });
+      await writer.finish({ status: 'completed' });
     });
 
+    const written: string[] = [];
     const { req, res, resEmitter } = createMockReqRes();
     const runPromise = runWorkflowViaTransport({
-      input: createAppChatInput({ runId: 'run-early-pause' }),
+      input: {
+        ...createAppChatInput({ runId, query: undefined }),
+        kind: 'appTest',
+        appName: 'True BP',
+        nodes: [],
+        edges: [],
+        chatConfig: {},
+        resources: [],
+        appSandboxEnabled: false,
+        isRoot: false
+      },
       transport,
       stream: true,
       req,
       res,
       canReadModerationRecords: false,
-      writeSseItem: () => false
+      writeSseItem: (item) => {
+        written.push(item.data);
+        return false;
+      }
     });
 
+    // Only item 1 writes before first drain; item 2 (same batch) & item 3 (next frame) stay paused
     await vi.waitFor(() => {
-      expect(pause).toHaveBeenCalledTimes(1);
+      expect(written).toEqual(['{"item":1}']);
     });
     resEmitter.emit('drain');
-    expect(resume).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(written).toEqual(['{"item":1}', '{"item":2}']);
+    });
+    resEmitter.emit('drain');
+    await vi.waitFor(() => {
+      expect(written).toEqual(['{"item":1}', '{"item":2}', '{"item":3}']);
+    });
+    resEmitter.emit('drain');
 
-    subscribeGate.resolve();
     const outcome = await runPromise;
     expect(outcome.kind).toBe('terminal');
+  });
+
+  it('resolveZombieTimeoutRound uses findByDataId safely on DB error/missing, rejects onZombieTimeout throw & onGap, and enforces 12MiB input limit', async () => {
+    const saveChatMod = await import('@fastgpt/service/core/chat/saveChat');
+    const { assertWorkflowInputWithinTransportLimit, resolveZombieTimeoutRound } =
+      await import('@fastgpt/service/core/workflow/transport/httpRunner');
+
+    const findByDataId = vi.fn();
+    dalRepoOverrides.chatItem.findByDataId = findByDataId;
+    onTestFinished(() => resetDalRepoOverrides(dalRepoOverrides.chatItem));
+    const failSpy = vi.spyOn(saveChatMod, 'failChatRound').mockResolvedValue(undefined);
+    const zombieParams = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-z',
+      chatId: 'chat-z',
+      responseChatItemId: 'resp-z',
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true
+    };
+
+    // 1. DB error & missing item return unknown and NEVER call failChatRound; blank placeholder fails cleanly
+    findByDataId.mockRejectedValueOnce(new Error('mongo timeout'));
+    expect(await resolveZombieTimeoutRound(zombieParams)).toEqual({ status: 'unknown' });
+    findByDataId.mockResolvedValueOnce(null);
+    expect(await resolveZombieTimeoutRound(zombieParams)).toEqual({ status: 'unknown' });
+    expect(failSpy).not.toHaveBeenCalled();
+
+    findByDataId.mockResolvedValueOnce({
+      _id: 'id-1',
+      dataId: 'resp-z',
+      obj: ChatRoleEnum.AI,
+      value: []
+    });
+    expect(await resolveZombieTimeoutRound(zombieParams)).toEqual({ status: 'failed' });
+    expect(failSpy).toHaveBeenCalledTimes(1);
+
+    // 2. onGap rejects with stream_truncated and onZombieTimeout throw rejects cleanly
+    const makeTriggerTransport = (trigger: (opts: WorkflowStreamSubscribeOptions) => void) =>
+      new BullMQWorkflowRunTransport({
+        mqService: {
+          enqueueRun: vi.fn().mockResolvedValue({ id: 'j1' }),
+          removePendingJob: vi.fn().mockResolvedValue(false),
+          isJobAlive: vi.fn().mockResolvedValue(false)
+        },
+        payloadStore: {
+          setInput: vi.fn().mockResolvedValue(undefined),
+          deleteInput: vi.fn().mockResolvedValue(true),
+          getResult: vi.fn().mockResolvedValue(undefined)
+        },
+        getMux: () => ({
+          subscribe: vi.fn(async (opts: WorkflowStreamSubscribeOptions) => {
+            const handle = {
+              pause: vi.fn(),
+              resume: vi.fn(),
+              unsubscribe: vi.fn().mockResolvedValue(undefined)
+            };
+            opts.onSubscription?.(handle);
+            queueMicrotask(() => trigger(opts));
+            return handle;
+          })
+        }),
+        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      });
+
+    await expect(
+      runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-gap-http' }),
+        transport: makeTriggerTransport((opts) => opts.onGap?.({ expectedSeq: 0, actualSeq: 5 })),
+        stream: true,
+        ...createMockReqRes(),
+        canReadModerationRecords: false
+      })
+    ).rejects.toMatchObject({ reason: 'stream_truncated' });
+
+    await expect(
+      runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-zombie-err-http' }),
+        transport: makeTriggerTransport((opts) => {
+          void opts.onZombieTimeout?.();
+        }),
+        stream: true,
+        ...createMockReqRes(),
+        canReadModerationRecords: false,
+        onZombieTimeout: async () => {
+          throw new Error('zombie recovery crashed');
+        }
+      })
+    ).rejects.toThrow('zombie recovery crashed');
+
+    // 3. 2.2 MiB payload without duplicate query passes Loopback; >12 MiB rejected equally by preCheck & Loopback
+    const lb = new LoopbackWorkflowRunTransport();
+    registerWorkflowLoopbackExecutor('appChat', async ({ writer }) => {
+      await writer.emitStarted();
+      await writer.finish({ status: 'completed' });
+    });
+    await expect(
+      lb.enqueue({
+        input: createAppChatInput({
+          runId: 'run-2mb-ok',
+          userContent: {
+            obj: ChatRoleEnum.Human,
+            value: [{ text: { content: 'a'.repeat(2_200_000) } }]
+          },
+          query: undefined
+        })
+      })
+    ).resolves.toBeUndefined();
+
+    const oversized = 'b'.repeat(12 * 1024 * 1024 + 128);
+    expect(() =>
+      assertWorkflowInputWithinTransportLimit({ text: oversized }, 'test.preCheck')
+    ).toThrow(/exceeds max bytes/i);
+    await expect(
+      lb.enqueue({
+        input: createAppChatInput({
+          runId: 'run-12mb-fail',
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: oversized } }] },
+          query: undefined
+        })
+      })
+    ).rejects.toThrow(/exceeds max bytes/i);
   });
 });

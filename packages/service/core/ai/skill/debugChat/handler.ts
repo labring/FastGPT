@@ -27,7 +27,6 @@ import { authSkill } from '../../../../support/permission/skill/auth';
 import { resolveWorkflowRunAuthPolicy } from '../../../../support/user/team/utils';
 import { skillDebugFileSelectConfig } from '@fastgpt/global/core/ai/skill/constants';
 import { getChatItems } from '../../../chat/controller';
-import { failChatRound } from '../../../chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '../../../chat/utils/prepare';
 import { finalizeChatStreamResponse } from '../../../chat/generationLease';
 import {
@@ -44,11 +43,15 @@ import { assertWorkflowStreamRedisMemoryHealthy } from '../../../workflow/stream
 import { getWorkflowRunTransport } from '../../../workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
-  isWorkflowServiceUnavailableError
+  isWorkflowServiceUnavailableError,
+  WorkflowServiceUnavailableError
 } from '../../../workflow/transport/errors';
 import {
+  assertWorkflowInputWithinTransportLimit,
+  createTransportLeaseCallbacks,
   resolveZombieTimeoutRound,
-  runWorkflowViaTransport
+  runWorkflowViaTransport,
+  settleUnstartedPreparedRound
 } from '../../../workflow/transport/httpRunner';
 import { getRunningSkillEditSandbox } from '../../sandbox/application/skillEdit/runtime';
 import { ensureSkillDebugLoopbackRegistered } from './worker';
@@ -188,6 +191,14 @@ export async function runSkillDebugChat({
       ...userQuestion,
       value: workflowQuery
     };
+    assertWorkflowInputWithinTransportLimit(
+      {
+        userContent: workflowUserQuestion,
+        extraMessages: chatMessages,
+        systemPrompt
+      },
+      'skillDebugChat.preCheck'
+    );
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -301,7 +312,6 @@ export async function runSkillDebugChat({
       maxFileAmount,
       maxBytesPerFile,
       userContent: workflowUserQuestion,
-      query: workflowQuery,
       ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
       historyLimit: SKILL_DEBUG_HISTORY_LIMIT,
       skillId,
@@ -350,38 +360,36 @@ export async function runSkillDebugChat({
             roundToken: preparedRound.generationToken
           }
         : undefined,
-      handoffLease: () => {
-        if (leaseValue && preparedRound.handoffGenerationLease) {
-          leaseHandedOff = true;
-          preparedRound.handoffGenerationLease();
+      ...createTransportLeaseCallbacks({
+        preparedRound,
+        leaseValue,
+        setLeaseHandedOff: (handedOff) => {
+          leaseHandedOff = handedOff;
         }
-      },
-      releaseLeaseIfCancelled: async () => {
-        const released = preparedRound.releaseGenerationLeaseIfOwned
-          ? await preparedRound.releaseGenerationLeaseIfOwned()
-          : leaseValue
-            ? false
-            : (await preparedRound.releaseGenerationLease?.(), true);
-        if (released) {
-          leaseHandedOff = false;
-        }
-        return released;
-      },
+      }),
       onStarted: async () => {
         await ensureStreamContext();
       },
-      writeSseItem: (item) => {
+      writeSseItem: (item) =>
         streamResponseContext?.responseWrite({
           event: item.event as SseResponseEventEnum | undefined,
           data: item.data
-        });
-      },
+        }),
       onTerminal: async ({ terminal }) => {
         roundState.finalized = true;
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
           ctx.writeStreamError(
             createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
+          );
+          return;
+        }
+        if (terminal.truncated) {
+          ctx.writeStreamError(
+            new WorkflowServiceUnavailableError({
+              reason: 'stream_truncated',
+              message: 'Workflow stream output was truncated'
+            })
           );
           return;
         }
@@ -423,15 +431,14 @@ export async function runSkillDebugChat({
       roundState.sourceId &&
       roundState.chatId
     ) {
-      if (preparedRound.shouldFinalizePreparedRound) {
-        await failChatRound({
-          sourceType: roundState.sourceType,
-          sourceId: roundState.sourceId,
-          chatId: roundState.chatId,
-          responseChatItemId: roundState.responseChatItemId,
-          error: err
-        });
-      }
+      await settleUnstartedPreparedRound({
+        sourceType: roundState.sourceType,
+        sourceId: roundState.sourceId,
+        chatId: roundState.chatId,
+        responseChatItemId: roundState.responseChatItemId,
+        preparedRound,
+        error: err
+      });
     }
 
     if (!streamResponseContext) throw err;

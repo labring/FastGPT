@@ -9,10 +9,17 @@ import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal
 import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { getConfiguredRedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq';
 import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from '@fastgpt/dal/redis/bullmq/options';
-import { closeRedisRuntime, closeStreamRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import {
+  closeStreamRedisRuntime,
+  configureStreamRedisRuntime,
+  getConfiguredRedisRuntime,
+  getConfiguredStreamRedisRuntime
+} from '@fastgpt/dal/redis/runtime/connection';
 import { serviceEnv } from '../../env';
 import { getLogger, LogCategories } from '../logger';
 import { createDbRuntimeMetrics } from '../metrics/db';
+import { createRedisRuntimeMetrics } from '../metrics/redis';
 import { isProfiling, recordDbOperation } from '../profiling';
 import { resetWorkflowShutdownStop, triggerWorkflowShutdownStop } from '../system/abort';
 import {
@@ -109,6 +116,50 @@ const defaultOnWorkflowDrainTimeout = (): void => {
 };
 
 const defaultCloseBullMQRuntime: CloseResource = () => getConfiguredRedisBullMQRuntime()?.close();
+
+/**
+ * 幂等初始化可选独立流式通道 Redis Runtime（`STREAM_REDIS_URL`）。
+ *
+ * 供 `projects/app` 启动期、`registerDalRuntimeShutdown`（含 `pro/admin`）及流式读写入口共享调用，
+ * 确保配置 `STREAM_REDIS_URL` 时主应用与商业版进程始终读写同一流式 Redis 逻辑库，未配置时零开销复用默认库。
+ */
+export const ensureStreamRedisRuntimeConfigured = ({
+  streamRedisUrl = serviceEnv.STREAM_REDIS_URL,
+  defaultRedisUrl = serviceEnv.REDIS_URL,
+  logger = getLogger(LogCategories.INFRA.REDIS)
+}: {
+  streamRedisUrl?: string;
+  defaultRedisUrl?: string;
+  logger?: Pick<DbLogger, 'info' | 'error'> & {
+    warn?: (message: string, meta?: Record<string, unknown>) => void;
+  };
+} = {}): boolean => {
+  const existing = getConfiguredStreamRedisRuntime();
+  if (existing && existing.getState() !== 'closed') {
+    return true;
+  }
+  const normalizedStreamUrl = streamRedisUrl?.trim();
+  if (!normalizedStreamUrl) {
+    return false;
+  }
+  if (normalizedStreamUrl === defaultRedisUrl?.trim()) {
+    return false;
+  }
+  const defaultRuntime = getConfiguredRedisRuntime();
+  if (!defaultRuntime || defaultRuntime.getState() === 'closed') {
+    return false;
+  }
+  configureStreamRedisRuntime({
+    redisUrl: normalizedStreamUrl,
+    logger: {
+      info: (msg, meta) => logger.info(msg, meta),
+      warn: (msg, meta) => (logger.warn ? logger.warn(msg, meta) : logger.info(msg, meta)),
+      error: (msg, meta) => logger.error(msg, meta)
+    },
+    metrics: createRedisRuntimeMetrics()
+  });
+  return true;
+};
 
 /**
  * 关闭数据库 Runtime 并在生产停机阶段释放已建立的进程共享 MongoDB 连接池。
@@ -253,6 +304,8 @@ export const registerDalRuntimeShutdown = ({
   workflowDrainTimeoutMs = DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS,
   workflowShutdownGraceMs = DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS
 }: RegisterDalRuntimeShutdownOptions = {}) => {
+  // 对仅调用 registerDalRuntimeShutdown 而未单独配置 STREAM_REDIS_URL 的宿主进程（如 pro/admin）自动补齐独立流式 Redis 初始化。
+  ensureStreamRedisRuntimeConfigured({ logger });
   const context = getDalShutdownContext();
   const signalsKey = [...signals].sort().join(',');
   const existing = context.registration;

@@ -18,6 +18,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
@@ -134,10 +135,7 @@ export type PreChatRoundResult = {
   /** 读取当前租约最新的 409 恢复目标载荷。 */
   getGenerationLeaseRecovery?: () => ChatGenerationLeaseRecovery | undefined;
   /** 入口审核已完成状态，供跨进程 Worker 透传跳过重复 Entry Guard。 */
-  entryModerationChecked?: {
-    queryChecked: boolean;
-    variablesChecked: boolean;
-  };
+  entryModerationChecked?: WorkflowRunEntryModerationState;
   /** 是否需要生成首轮会话标题（当 `deferTitleGeneration=true` 时交由 Worker 执行并入流）。 */
   shouldGenerateTitle?: boolean;
   shouldPersistChatRound: boolean;
@@ -381,6 +379,111 @@ export const updateChatItemInteractiveCardStatus = async ({
     toStatus,
     tx
   });
+};
+
+/**
+ * 原子回滚尚未开跑的 `query` 交互续跑预创建轮次（`prepareChatRound` 消费断点的严格逆操作）：
+ * 当入队失败、护栏 ① 排队超时 503 或 `v1` 开跑前主动断连导致本轮从未执行时，
+ * 同事务软删未使用的空白 Human/AI 占位、恢复原交互卡片 `'pending'` 状态并重建原断点，
+ * 确保客户端携带原 `interruptId` 重试时可无缝续跑而不命中断点过期错误。
+ */
+export const rollbackUnstartedQueryInteractiveRound = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  responseChatItemId,
+  activeCheckpoint,
+  answeringInterrupt
+}: ChatSourceParams & {
+  chatId: string;
+  responseChatItemId: string;
+  activeCheckpoint: ChatCheckpointDomainDTO;
+  answeringInterrupt: PendingInterruptEntry;
+}): Promise<boolean> => {
+  if (isSkipSaveChatId(chatId)) return false;
+
+  const chatSource = {
+    sourceType,
+    sourceId: String(sourceId)
+  };
+  const chatItemRepo = injectRepo(ChatItemRepoToken);
+  const remainingInterruptIds = activeCheckpoint.pendingInterrupts
+    .map((entry) => entry.interruptId)
+    .filter((id) => id !== answeringInterrupt.interruptId);
+
+  let rolledBack = false;
+  await runInTransaction(
+    async (tx) => {
+      // 安全守卫：仅当预创建的 AI 占位仍完全空白且会话尚未产生新断点时才执行回滚，防止覆盖已开跑/新轮次。
+      const aiPlaceholder = await chatItemRepo.findByDataId({
+        ...chatSource,
+        chatId,
+        dataId: responseChatItemId,
+        obj: ChatRoleEnum.AI,
+        fields: ['value', 'errorMsg'],
+        tx
+      });
+      const existingCheckpoint = await chatCheckpointService.findByChat({
+        ...chatSource,
+        chatId,
+        tx
+      });
+      const value = Array.isArray(aiPlaceholder?.value) ? aiPlaceholder.value : [];
+      if (
+        !aiPlaceholder ||
+        value.length > 0 ||
+        Boolean(aiPlaceholder.errorMsg) ||
+        existingCheckpoint
+      ) {
+        return;
+      }
+
+      await chatItemRepo.softDeleteByDataIds({
+        ...chatSource,
+        chatId,
+        dataIds: [responseChatItemId],
+        tx
+      });
+
+      await updateChatItemInteractiveCardStatus({
+        ...chatSource,
+        chatId,
+        aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+        interruptIds: [answeringInterrupt.interruptId],
+        fromStatus: 'submitted',
+        toStatus: 'pending',
+        tx
+      });
+
+      if (remainingInterruptIds.length > 0) {
+        await updateChatItemInteractiveCardStatus({
+          ...chatSource,
+          chatId,
+          aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+          interruptIds: remainingInterruptIds,
+          fromStatus: 'expired',
+          toStatus: 'pending',
+          tx
+        });
+      }
+
+      await chatCheckpointService.saveSuspendedCheckpoint({
+        teamId: activeCheckpoint.teamId,
+        ...chatSource,
+        chatId,
+        aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+        usageId: activeCheckpoint.usageId,
+        scopes: activeCheckpoint.scopes,
+        pendingInterrupts: activeCheckpoint.pendingInterrupts,
+        tx
+      });
+
+      rolledBack = true;
+    },
+    { dialect: 'mongo' }
+  );
+
+  return rolledBack;
 };
 
 /**

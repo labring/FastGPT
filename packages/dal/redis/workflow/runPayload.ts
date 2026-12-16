@@ -18,8 +18,8 @@ const WORKFLOW_RUN_RESULT_PREFIX = 'wf:result';
 export const WORKFLOW_RUN_INPUT_TTL_SECONDS = 600;
 /** 实时运行结果载荷 TTL（秒），供非流式 JSON 与无持久化 `/v1` `detail=true` 读取后自然过期。 */
 export const WORKFLOW_RUN_RESULT_TTL_SECONDS = 60;
-/** 单次实时运行输入载荷硬上限（字节）：草稿画布 `chatTest` 允许临时内联节点，线上发布应用仅存版本 ID。 */
-export const WORKFLOW_RUN_INPUT_MAX_BYTES = 4 * 1024 * 1024;
+/** 单次实时运行输入载荷硬上限（字节）：覆盖 10 MiB API 入参体与序列化开销，同时阻断失控大载荷压垮 Redis。 */
+export const WORKFLOW_RUN_INPUT_MAX_BYTES = 12 * 1024 * 1024;
 /** 单次实时运行结果载荷硬上限（字节）。 */
 export const WORKFLOW_RUN_RESULT_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -120,7 +120,8 @@ const workflowRunInputCommonFields = {
   maxFileAmount: z.number().int().nonnegative(),
   maxBytesPerFile: z.number().int().positive(),
   userContent: z.unknown(),
-  query: z.array(z.unknown()),
+  /** 可选覆盖 query；缺省时 Worker 直接复用 `userContent.value`，避免双份大文本导致载荷膨胀翻倍。 */
+  query: z.array(z.unknown()).optional(),
   extraMessages: z.array(z.unknown()).optional(),
   historyLimit: z.number().int().nonnegative()
 };
@@ -238,6 +239,26 @@ export type WorkflowRunPayloadStoreOptions = {
   maxResultBytes?: number;
 };
 
+/** 校验序列化后的输入载荷字节数不超过硬上限，供生产 BullMQ、Loopback 及入队前置 fail-fast 共用。 */
+export const assertWorkflowRunInputSizeWithinLimit = ({
+  serialized,
+  maxBytes = WORKFLOW_RUN_INPUT_MAX_BYTES,
+  operation = 'workflowRunPayload.setInput'
+}: {
+  serialized: string;
+  maxBytes?: number;
+  operation?: string;
+}): number => {
+  const sizeBytes = Buffer.byteLength(serialized, 'utf8');
+  if (sizeBytes > maxBytes) {
+    throw new RedisInvalidArgumentError({
+      operation,
+      message: `Workflow run input payload exceeds max bytes (${sizeBytes} > ${maxBytes})`
+    });
+  }
+  return sizeBytes;
+};
+
 /**
  * 跨进程工作流运行载荷存储（`wf:input:{runId}` 与 `wf:result:{runId}`）。
  *
@@ -265,17 +286,14 @@ export class WorkflowRunPayloadStore {
     this.maxResultBytes = maxResultBytes;
   }
 
-  /** 写入 `wf:input:{runId}`（默认 EX 600s），先经 Zod strict 校验并拦截超限大载荷。 */
+  /** 写入 `wf:input:{runId}`（默认 EX 600s），先经 Zod 校验并拦截超限大载荷。 */
   async setInput(payload: WorkflowRunInputPayload): Promise<void> {
     const parsed = WorkflowRunInputPayloadSchema.parse(payload);
     const serialized = JSON.stringify(parsed);
-    const sizeBytes = Buffer.byteLength(serialized, 'utf8');
-    if (sizeBytes > this.maxInputBytes) {
-      throw new RedisInvalidArgumentError({
-        operation: 'workflowRunPayload.setInput',
-        message: `Workflow run input payload exceeds max bytes (${sizeBytes} > ${this.maxInputBytes})`
-      });
-    }
+    assertWorkflowRunInputSizeWithinLimit({
+      serialized,
+      maxBytes: this.maxInputBytes
+    });
 
     await this.redis.set({
       key: getWorkflowRunInputKey(parsed.runId),

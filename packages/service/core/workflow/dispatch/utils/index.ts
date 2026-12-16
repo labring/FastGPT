@@ -82,8 +82,14 @@ export const getWorkflowResponseWrite = ({
   /** 可选结构化写出回调（供 Worker 将格式化后的 SSE 帧写入 WorkflowStreamWriter）。 */
   onWrite?: (item: { event?: string; data: string }) => void;
 }) => {
-  const writeStreamChunk = ({ event, data }: { event?: string; data: string }) => {
-    if (!streamResponse) return;
+  const writeStreamChunk = ({
+    event,
+    data
+  }: {
+    event?: string;
+    data: string;
+  }): boolean | undefined => {
+    if (!streamResponse) return true;
 
     onWrite?.({ event, data });
 
@@ -92,19 +98,18 @@ export const getWorkflowResponseWrite = ({
       void streamResumeMirror.enqueueRaw(raw);
     }
 
-    if (!res || res.closed || res.writableEnded || res.destroyed) return;
+    if (!res || res.closed || res.writableEnded || res.destroyed) return true;
 
-    responseWrite({
+    return responseWrite({
       res,
       event,
       data
     });
   };
 
-  const fn: WorkflowResponseType = ({ id, event, data }) => {
+  const fn = ({ id, event, data }: Parameters<WorkflowResponseType>[0]): boolean | void => {
     if (typeof data === 'string') {
-      writeStreamChunk({ event, data });
-      return;
+      return writeStreamChunk({ event, data });
     }
 
     if (!streamResponse) return;
@@ -128,7 +133,7 @@ export const getWorkflowResponseWrite = ({
     };
     if (!showNodeStatus && statusEvent[event]) return;
 
-    writeStreamChunk({
+    return writeStreamChunk({
       event: detail || event === SseResponseEventEnum.chatTitle ? event : undefined,
       data: JSON.stringify({
         ...data,

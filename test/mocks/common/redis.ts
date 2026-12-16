@@ -285,7 +285,7 @@ const createRedisStorage = () => {
       }
 
       if (
-        _script.includes('redis.call("XADD", KEYS[1], "MAXLEN"') &&
+        _script.includes('redis.call("XADD", KEYS[1]') &&
         _script.includes('redis.call("PUBLISH", ARGV[5], ARGV[6])')
       ) {
         const entries = streams.get(key) ?? [];
@@ -294,10 +294,6 @@ const createRedisStorage = () => {
           streamId,
           ['seq', String(argv[0]), 'kind', String(argv[1]), 'payload', String(argv[2])]
         ]);
-        const maxLen = Number(argv[6]);
-        if (Number.isFinite(maxLen) && maxLen > 0 && entries.length > maxLen) {
-          entries.splice(0, entries.length - maxLen);
-        }
         streams.set(key, entries);
         const ttlSec = Number(argv[3]);
         if (Number.isFinite(ttlSec) && ttlSec > 0) {

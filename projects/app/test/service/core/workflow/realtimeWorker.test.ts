@@ -20,7 +20,9 @@ import {
   triggerWorkflowShutdownStop,
   WORKFLOW_SHUTDOWN_STOP_REASON
 } from '@fastgpt/service/common/system/abort';
+import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
+import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -99,7 +101,6 @@ vi.mock('@fastgpt/service/core/app/record/service', () => ({
 }));
 
 import {
-  buildWorkflowStopSignalChatId,
   executeAppChatRealtimeRun,
   processWorkflowRealtimeJob
 } from '@/service/core/workflow/realtimeWorker';
@@ -192,13 +193,123 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds isolated stop-signal chatId for stateless NO_RECORD_CHAT_ID runs', () => {
-    expect(buildWorkflowStopSignalChatId({ chatId: NO_RECORD_CHAT_ID, runId: 'run-42' })).toBe(
-      `${NO_RECORD_CHAT_ID}:run-42`
+  it('builds strictly runId-scoped stop-signal key so v1 disconnect never leaks across rounds on the same chatId', async () => {
+    expect(buildWorkflowRunStopSignalChatId('run-42')).toBe('run:run-42');
+    mocks.takeoverChatGenerationLease.mockResolvedValue({
+      acquired: true,
+      leaseValue: 'worker-lease',
+      release: vi.fn().mockResolvedValue(undefined)
+    });
+    const observed: boolean[] = [];
+    mocks.dispatchWorkFlow.mockImplementation(
+      async (params: { externalStopSignal?: AbortSignal }) => {
+        observed.push(Boolean(params.externalStopSignal?.aborted));
+        return {
+          flowUsages: [],
+          assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
+          newVariables: {},
+          durationSeconds: 0.1,
+          flatNodeResponses: [],
+          stopped: Boolean(params.externalStopSignal?.aborted)
+        };
+      }
     );
-    expect(buildWorkflowStopSignalChatId({ chatId: 'chat-normal', runId: 'run-42' })).toBe(
-      'chat-normal'
+
+    await setAgentRuntimeStop({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: buildWorkflowRunStopSignalChatId('run-round-a')
+    });
+    for (const runId of ['run-round-a', 'run-round-b']) {
+      await executeAppChatRealtimeRun({
+        input: createInput({
+          runId,
+          chatId: 'shared-chat-id',
+          query: undefined,
+          shouldGenerateTitle: false
+        }),
+        writer: new WorkflowStreamWriter({ runId, epoch: 1, onLocalFrame: () => {} }),
+        setResult: vi.fn(async () => {})
+      });
+    }
+    expect(observed).toEqual([true, false]);
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+      expect.objectContaining({ query: [{ type: 'text', text: { content: 'hi' } }] })
     );
+  });
+
+  it('suppresses all DB writes, usage billing, and failChatRound when CAS lease is lost while preserving normal user stop persistence', async () => {
+    const stubLease = () => {
+      let onLost: (() => void) | undefined;
+      mocks.takeoverChatGenerationLease.mockImplementationOnce(
+        async (opts: { onLeaseLost?: () => void }) => {
+          onLost = opts.onLeaseLost;
+          return {
+            acquired: true,
+            leaseValue: 'wl',
+            release: vi.fn().mockResolvedValue(undefined)
+          };
+        }
+      );
+      return () => onLost?.();
+    };
+    const baseRes = {
+      flowUsages: [{ totalPoints: 99 }],
+      assistantResponses: [{ type: 'text', text: { content: 'partial' } }],
+      newVariables: {},
+      durationSeconds: 0.2,
+      flatNodeResponses: [],
+      stopped: true
+    };
+
+    // 1. Lease lost on normal return: skips DB & billing, emits terminal error
+    const lose1 = stubLease();
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => (lose1(), baseRes));
+    const framesLost: Array<{ kind: string; payload: any }> = [];
+    await executeAppChatRealtimeRun({
+      input: createInput({ runId: 'run-lease-lost-1', shouldGenerateTitle: false }),
+      writer: new WorkflowStreamWriter({
+        runId: 'run-lease-lost-1',
+        epoch: 1,
+        onLocalFrame: (f) => framesLost.push(f)
+      }),
+      setResult: vi.fn(async () => {})
+    });
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.recordUsage).not.toHaveBeenCalled();
+    expect(mocks.updateApiKeyUsageById).not.toHaveBeenCalled();
+    expect(framesLost.at(-1)).toMatchObject({ kind: 'terminal', payload: { status: 'error' } });
+
+    // 2. Lease lost on thrown error: skips failChatRound
+    const lose2 = stubLease();
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      lose2();
+      throw new Error('aborted after lease loss');
+    });
+    await executeAppChatRealtimeRun({
+      input: createInput({ runId: 'run-lease-lost-2', shouldGenerateTitle: false }),
+      writer: new WorkflowStreamWriter({
+        runId: 'run-lease-lost-2',
+        epoch: 1,
+        onLocalFrame: () => {}
+      }),
+      setResult: vi.fn(async () => {})
+    });
+    expect(mocks.failChatRound).not.toHaveBeenCalled();
+
+    // 3. Normal user stop (lease still owned): persists stopped round
+    stubLease();
+    mocks.dispatchWorkFlow.mockResolvedValueOnce(baseRes);
+    await executeAppChatRealtimeRun({
+      input: createInput({ runId: 'run-user-stop-ok', shouldGenerateTitle: false }),
+      writer: new WorkflowStreamWriter({
+        runId: 'run-user-stop-ok',
+        epoch: 1,
+        onLocalFrame: () => {}
+      }),
+      setResult: vi.fn(async () => {})
+    });
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
   });
 
   it('loads appVersion and active user live from DB, streams Worker title, bills by apiKeyId, and enforces strict termination order', async () => {

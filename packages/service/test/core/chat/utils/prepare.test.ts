@@ -19,6 +19,7 @@ import {
   getPreparedRoundDataIds,
   prepareChatRound,
   preChatRound,
+  rollbackUnstartedQueryInteractiveRound,
   stripUserContentFileUrls,
   type PrepareChatRoundParams,
   type PreChatRoundParams
@@ -1442,4 +1443,122 @@ describe('prepare chat round', () => {
       }
     }
   );
+
+  it('rollbackUnstartedQueryInteractiveRound atomically restores checkpoint & pending cards so retrying the same interruptId succeeds', async () => {
+    const chatId = 'query-503-rollback-chat';
+    const aiDataId = 'paused-ai-1';
+    const makeAskPrompt = (id: string) => ({
+      type: 'agentAsk' as const,
+      params: {
+        toolCallId: `ask-${id}`,
+        arguments: JSON.stringify({
+          reason: `pick ${id}`,
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question: `Q${id}?`,
+              options: [
+                { summary: 'A', value: 'a' },
+                { summary: 'B', value: 'b' }
+              ]
+            }
+          ]
+        })
+      }
+    });
+    const [prompt1, prompt2] = [makeAskPrompt('1'), makeAskPrompt('2')];
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId,
+      dataId: aiDataId,
+      obj: ChatRoleEnum.AI,
+      value: [
+        { interactive: { ...prompt1, interruptId: 'int-q-1', status: 'pending' } },
+        { interactive: { ...prompt2, interruptId: 'int-q-2', status: 'pending' } }
+      ]
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      aiChatItemDataId: aiDataId,
+      scopes: { root: { entryNodeIds: ['n1'], nodeStates: {} } as any },
+      pendingInterrupts: [
+        {
+          interruptId: 'int-q-1',
+          scopePath: 'root/n1',
+          priority: 1,
+          rootEntryNodeId: 'n1',
+          sourceNodeId: 'n1',
+          prompt: prompt1
+        },
+        {
+          interruptId: 'int-q-2',
+          scopePath: 'root/n2',
+          priority: 1,
+          rootEntryNodeId: 'n2',
+          sourceNodeId: 'n2',
+          prompt: prompt2
+        }
+      ]
+    });
+
+    const roundInput = (responseChatItemId: string) =>
+      createPreChatRoundParams(
+        {
+          chatId,
+          interruptId: 'int-q-1',
+          responseChatItemId,
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'A' } }] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+    const first = await preChatRound(roundInput('unstarted-round-503'));
+    await first.releaseGenerationLease?.();
+
+    expect(
+      await rollbackUnstartedQueryInteractiveRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        responseChatItemId: first.responseChatItemId,
+        activeCheckpoint: first.activeCheckpoint!,
+        answeringInterrupt: first.answeringInterrupt!
+      })
+    ).toBe(true);
+
+    const restoredAi = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: aiDataId });
+    expect(
+      restoredAi?.obj === ChatRoleEnum.AI && restoredAi.value.map((v) => v.interactive?.status)
+    ).toEqual(['pending', 'pending']);
+    const restoredCp = await chatCheckpointService.findByChat({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId
+    });
+    expect(restoredCp?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+      'int-q-1',
+      'int-q-2'
+    ]);
+
+    // Retry with the exact original interruptId succeeds instead of throwing WORKFLOW_INTERRUPT_EXPIRED_ERROR
+    const retry = await preChatRound(roundInput('retry-round-ok'));
+    try {
+      expect(retry.answeringInterrupt?.interruptId).toBe('int-q-1');
+    } finally {
+      await retry.releaseGenerationLease?.();
+    }
+  });
 });

@@ -531,6 +531,109 @@ describe('WorkflowStreamMux', () => {
     expect(onZombieTimeout).toHaveBeenCalledTimes(1);
 
     await sub.unsubscribe();
+
+    // Throwing onZombieTimeout MUST unsubscribe subscriber and forward error to onError without leaking bucket
+    const zombieBoom = new Error('db lookup exploded');
+    const onError = vi.fn();
+    await mux.subscribe({
+      runId: 'run-zombie-throw',
+      epoch: 1,
+      idleTimeoutMs: 5_000,
+      checkLeaseAlive: async () => false,
+      onFrame: () => undefined,
+      onZombieTimeout: async () => {
+        throw zombieBoom;
+      },
+      onError
+    });
+    await vi.advanceTimersByTimeAsync(5_000 + WORKFLOW_STREAM_FALLBACK_POLL_MS);
+    expect(onError).toHaveBeenCalledWith(zombieBoom);
+    expect(mux.getActiveStreamCount()).toBe(0);
+
+    await mux.close();
+  });
+
+  it('detects seq gaps (start & mid-stream) via onGap and marks terminal.truncated on write error or byte cap', async () => {
+    const capStore = createInMemoryWorkflowStreamStore();
+    const capWriter = new WorkflowStreamWriter({
+      runId: 'run-cap-trunc',
+      epoch: 1,
+      store: capStore,
+      batchIntervalMs: 0,
+      hardCapBytes: 32
+    });
+    await capWriter.emitStarted();
+    capWriter.writeSse({
+      event: SseResponseEventEnum.answer,
+      data: JSON.stringify({ text: 'x'.repeat(80) }),
+      immediate: true
+    });
+    await capWriter.finish({ status: 'completed' });
+    const capTerm = (
+      await capStore.rangeEntries({ runId: 'run-cap-trunc', epoch: 1, start: '-', count: 50 })
+    ).at(-1);
+    expect(capTerm?.kind === 'terminal' && capTerm.payload.truncated).toBe(true);
+
+    const errStore = createInMemoryWorkflowStreamStore();
+    const origAppend = errStore.appendFrameAndNotify.bind(errStore);
+    let calls = 0;
+    errStore.appendFrameAndNotify = vi.fn(async (p) =>
+      ++calls === 2 ? Promise.reject(new Error('redis write blip')) : origAppend(p)
+    );
+    const errWriter = new WorkflowStreamWriter({
+      runId: 'run-err-trunc',
+      epoch: 1,
+      store: errStore,
+      batchIntervalMs: 0
+    });
+    await errWriter.emitStarted();
+    errWriter.writeSse({ event: SseResponseEventEnum.answer, data: '{"a":1}', immediate: true });
+    await errWriter.finish({ status: 'completed' });
+    const errTerm = (
+      await errStore.rangeEntries({ runId: 'run-err-trunc', epoch: 1, start: '-', count: 50 })
+    ).at(-1);
+    expect(errTerm?.kind === 'terminal' && errTerm.payload.truncated).toBe(true);
+
+    const gapStore = createInMemoryWorkflowStreamStore();
+    await gapStore.appendFrameAndNotify({
+      runId: 'run-start-gap',
+      epoch: 1,
+      frame: { kind: 'sse', seq: 5, payload: { items: [{ event: 'answer', data: 'late' }] } },
+      ttlSeconds: 60
+    });
+    await gapStore.appendFrameAndNotify({
+      runId: 'run-mid-gap',
+      epoch: 1,
+      frame: { kind: 'started', seq: 0, payload: { startedAt: 1 } },
+      ttlSeconds: 60
+    });
+    await gapStore.appendFrameAndNotify({
+      runId: 'run-mid-gap',
+      epoch: 1,
+      frame: { kind: 'terminal', seq: 2, payload: { status: 'completed' } },
+      ttlSeconds: 60
+    });
+
+    const mux = new WorkflowStreamMux({ store: gapStore });
+    const [startGap, midGap, midFrames] = [vi.fn(), vi.fn(), [] as number[]];
+    await mux.subscribe({
+      runId: 'run-start-gap',
+      epoch: 1,
+      onFrame: () => undefined,
+      onGap: startGap
+    });
+    await mux.subscribe({
+      runId: 'run-mid-gap',
+      epoch: 1,
+      onFrame: (f) => {
+        midFrames.push(f.seq);
+      },
+      onGap: midGap
+    });
+    expect(startGap).toHaveBeenCalledWith({ expectedSeq: 0, actualSeq: 5 });
+    expect(midFrames).toEqual([0]);
+    expect(midGap).toHaveBeenCalledWith({ expectedSeq: 1, actualSeq: 2 });
+    expect(mux.getActiveStreamCount()).toBe(0);
     await mux.close();
   });
 

@@ -1852,56 +1852,70 @@ describe('stream resume via WorkflowStreamMux (runId lease)', () => {
     expect(res.end).toHaveBeenCalledOnce();
   });
 
-  it('falls back to StreamResumeUnavailableEvent and DB completion instead of silent truncation on live subscriber overflow', async () => {
-    const runId = 'run-resume-live-overflow';
-    const epoch = 1;
-    let leasePoll = 0;
-    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
-      leasePoll += 1;
-      return leasePoll <= 2
-        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-ovf', runId, epoch }
-        : { status: ChatGenerateStatusEnum.done };
-    });
-    vi.mocked(getChatItems).mockResolvedValue({
-      histories: [
-        {
-          dataId: 'ai-overflow-complete',
-          obj: ChatRoleEnum.AI,
-          value: [{ text: { content: 'full-answer-from-db-after-overflow' } }],
-          time: new Date('2026-04-07T12:10:00.000Z')
+  it.each(['overflow', 'gap', 'truncated'] as const)(
+    'falls back to StreamResumeUnavailableEvent and DB completion instead of silent truncation on %s',
+    async (mode) => {
+      const runId = `run-resume-fallback-${mode}`;
+      const epoch = 1;
+      let leasePoll = 0;
+      vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+        leasePoll += 1;
+        return leasePoll <= 2
+          ? { status: ChatGenerateStatusEnum.generating, token: `tok-${mode}`, runId, epoch }
+          : { status: ChatGenerateStatusEnum.done };
+      });
+      vi.mocked(getChatItems).mockResolvedValue({
+        histories: [
+          {
+            dataId: `ai-${mode}-complete`,
+            obj: ChatRoleEnum.AI,
+            value: [{ text: { content: `full-answer-from-db-after-${mode}` } }],
+            time: new Date('2026-04-07T12:10:00.000Z')
+          }
+        ],
+        total: 1,
+        hasMorePrev: false,
+        hasMoreNext: false
+      } as Awaited<ReturnType<typeof getChatItems>>);
+
+      const mux = getWorkflowStreamMux();
+      const subscribeSpy = vi.spyOn(mux, 'subscribe').mockImplementationOnce(async (opts) => {
+        const handle = {
+          pause: vi.fn(),
+          resume: vi.fn(),
+          unsubscribe: vi.fn().mockResolvedValue(undefined)
+        };
+        opts.onSubscription?.(handle);
+        if (mode === 'overflow') {
+          opts.onOverflow?.();
+        } else if (mode === 'gap') {
+          opts.onGap?.({ expectedSeq: 0, actualSeq: 182 });
+        } else {
+          opts.onFrame({
+            id: '1-0',
+            seq: 0,
+            kind: 'terminal',
+            payload: { status: 'completed', doneEvent: 'answer', truncated: true }
+          });
         }
-      ],
-      total: 1,
-      hasMorePrev: false,
-      hasMoreNext: false
-    } as Awaited<ReturnType<typeof getChatItems>>);
+        return handle;
+      });
 
-    const mux = getWorkflowStreamMux();
-    const subscribeSpy = vi.spyOn(mux, 'subscribe').mockImplementationOnce(async (opts) => {
-      const handle = {
-        pause: vi.fn(),
-        resume: vi.fn(),
-        unsubscribe: vi.fn().mockResolvedValue(undefined)
-      };
-      opts.onSubscription?.(handle);
-      opts.onOverflow?.();
-      return handle;
-    });
-
-    try {
-      const { chunks, res } = await invokeStreamingHandler(
-        { teamId, appId, chatId },
-        { headers: { accept: 'text/event-stream' } }
-      );
-      const body = chunks.join('');
-      expect(body).toContain(`event: ${StreamResumeUnavailableEvent}`);
-      expect(body).toContain(StreamResumeUnavailableReasonEnum.mirrorUnavailable);
-      expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
-      expect(body).toContain('full-answer-from-db-after-overflow');
-      expect(body).toContain('data: [DONE]');
-      expect(res.end).toHaveBeenCalledOnce();
-    } finally {
-      subscribeSpy.mockRestore();
+      try {
+        const { chunks, res } = await invokeStreamingHandler(
+          { teamId, appId, chatId },
+          { headers: { accept: 'text/event-stream' } }
+        );
+        const body = chunks.join('');
+        expect(body).toContain(`event: ${StreamResumeUnavailableEvent}`);
+        expect(body).toContain(StreamResumeUnavailableReasonEnum.mirrorUnavailable);
+        expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+        expect(body).toContain(`full-answer-from-db-after-${mode}`);
+        expect(body).toContain('data: [DONE]');
+        expect(res.end).toHaveBeenCalledOnce();
+      } finally {
+        subscribeSpy.mockRestore();
+      }
     }
-  });
+  );
 });

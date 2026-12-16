@@ -76,7 +76,7 @@ export const executeSkillDebugRealtimeRun = async ({
     ...chatSource,
     writer,
     setResult,
-    execute: async ({ leaseLostSignal, markFinalized }) => {
+    execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
@@ -124,6 +124,9 @@ export const executeSkillDebugRealtimeRun = async ({
         onWrite: (item) => writer.writeSse(item)
       });
 
+      const effectiveQuery = (input.query ??
+        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
+
       const {
         flatNodeResponses,
         assistantResponses,
@@ -159,7 +162,7 @@ export const executeSkillDebugRealtimeRun = async ({
         runtimeNodes,
         runtimeEdges,
         variables: {},
-        query: removeEmptyUserInput(input.query as UserChatItemValueItemType[]),
+        query: removeEmptyUserInput(effectiveQuery),
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext,
@@ -188,7 +191,7 @@ export const executeSkillDebugRealtimeRun = async ({
               ]
             }
           : {}),
-        externalStopSignal: leaseLostSignal
+        externalStopSignal
       });
 
       const computedFlowResponses = (flatNodeResponses || []).map((item) => {
@@ -223,6 +226,16 @@ export const executeSkillDebugRealtimeRun = async ({
       });
 
       await writer.fence();
+
+      // 明确失租后跳过所有持久化回写，避免脑裂旧 Worker 覆写已接管的新轮次。
+      if (isLeaseLost()) {
+        return {
+          terminalPayload: {
+            status: 'stopped',
+            responseChatItemId: input.responseChatItemId
+          }
+        };
+      }
 
       const shutdownFields = buildShutdownInterruptedFields({
         stopped,

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { WorkflowAppChatRunInput } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
@@ -11,8 +13,7 @@ import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType,
   HistoricalChatItemType,
-  UserChatItemType,
-  UserChatItemValueItemType
+  UserChatItemType
 } from '@fastgpt/global/core/chat/type';
 import { removeAIResponseCite } from '@fastgpt/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -24,9 +25,7 @@ import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
-import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
-import { failChatRound } from '@fastgpt/service/core/chat/saveChat';
 import type { PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import { exportAuthorizedManifest } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
@@ -34,16 +33,21 @@ import {
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
 import type { WorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
-import { createErrorFromWorkflowTransportPayload } from '@fastgpt/service/core/workflow/transport/errors';
 import {
+  createErrorFromWorkflowTransportPayload,
+  WorkflowServiceUnavailableError
+} from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  createTransportLeaseCallbacks,
   resolveZombieTimeoutRound,
   runWorkflowViaTransport,
+  settleUnstartedPreparedRound,
   type WorkflowClientAbortTracker
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
+import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
 import { filterWorkflowFinalResponseData } from './nodeResponse';
-import { buildWorkflowStopSignalChatId } from './realtimeWorker';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
 
@@ -84,7 +88,6 @@ export type RunAppChatCompletionsViaTransportParams = {
   pluginFixedTitle?: string;
   originIp?: string;
   workflowUserQuestion: UserChatItemType;
-  workflowQuery: UserChatItemValueItemType[];
   newHistories: HistoricalChatItemType[];
   chatMessages: HistoricalChatItemType[];
   historyLimit: number;
@@ -146,7 +149,6 @@ export const runAppChatCompletionsViaTransport = async ({
   pluginFixedTitle,
   originIp,
   workflowUserQuestion,
-  workflowQuery,
   newHistories,
   chatMessages,
   historyLimit,
@@ -172,7 +174,7 @@ export const runAppChatCompletionsViaTransport = async ({
   const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
 
   const authorizedFiles = exportAuthorizedManifest({
-    query: workflowQuery,
+    query: workflowUserQuestion.value,
     histories: newHistories,
     variables: entryVariables,
     checkpoint: preparedRound.activeCheckpoint,
@@ -244,7 +246,6 @@ export const runAppChatCompletionsViaTransport = async ({
     maxFileAmount,
     maxBytesPerFile,
     userContent: workflowUserQuestion,
-    query: workflowQuery,
     ...(!preparedRound.shouldPersistChatRound
       ? { extraMessages: newHistories }
       : chatMessages.length > 0
@@ -255,7 +256,7 @@ export const runAppChatCompletionsViaTransport = async ({
     ...(versionId ? { appVersionId: String(versionId) } : {}),
     detail,
     showCite: Boolean(showCite),
-    showRunningStatus: Boolean(showRunningStatus),
+    showRunningStatus: showRunningStatus ?? true,
     responseAllData: Boolean(responseAllData),
     workflowRetainDatasetCite,
     jsonRetainDatasetCite,
@@ -350,13 +351,13 @@ export const runAppChatCompletionsViaTransport = async ({
   };
 
   const loadAuthoritativeDbResult = async () => {
-    const [{ histories }, rawFlowResponses] = await Promise.all([
-      getChatItems({
+    const [aiItem, rawFlowResponses] = await Promise.all([
+      injectRepo(ChatItemRepoToken).findByDataId({
         ...chatSource,
         chatId: saveChatId,
-        offset: 0,
-        limit: 10,
-        field: 'obj value memories customFeedbacks errorMsg'
+        dataId: finalResponseChatItemId,
+        obj: ChatRoleEnum.AI,
+        fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
       }),
       detail
         ? getChatItemResponseData({
@@ -366,14 +367,14 @@ export const runAppChatCompletionsViaTransport = async ({
           })
         : Promise.resolve([] as ChatHistoryItemResType[])
     ]);
-    const aiItem = histories.find(
-      (item) => item.obj === ChatRoleEnum.AI && item.dataId === finalResponseChatItemId
-    );
     if (!aiItem || aiItem.obj !== ChatRoleEnum.AI) {
       return undefined;
     }
     return {
-      aiItem,
+      aiItem: {
+        ...aiItem,
+        value: Array.isArray(aiItem.value) ? aiItem.value : []
+      },
       rawFlowResponses
     };
   };
@@ -393,7 +394,7 @@ export const runAppChatCompletionsViaTransport = async ({
       ? {
           stopSignalTarget: {
             ...chatSource,
-            chatId: buildWorkflowStopSignalChatId({ chatId: saveChatId, runId })
+            chatId: buildWorkflowRunStopSignalChatId(runId)
           }
         }
       : {}),
@@ -404,31 +405,21 @@ export const runAppChatCompletionsViaTransport = async ({
           roundToken: preparedRound.generationToken
         }
       : undefined,
-    handoffLease: () => {
-      if (leaseValue && preparedRound.handoffGenerationLease) {
-        setLeaseHandedOff(true);
-        preparedRound.handoffGenerationLease();
-      }
-    },
-    releaseLeaseIfCancelled: async () => {
-      const released = preparedRound.releaseGenerationLeaseIfOwned
-        ? await preparedRound.releaseGenerationLeaseIfOwned()
-        : leaseValue
-          ? false
-          : (await preparedRound.releaseGenerationLease?.(), true);
-      if (released) {
+    ...createTransportLeaseCallbacks({
+      preparedRound,
+      leaseValue,
+      setLeaseHandedOff,
+      onCancelledByHttp: () => {
         leaseCancelledByHttp = true;
-        setLeaseHandedOff(false);
       }
-      return released;
-    },
+    }),
     onStarted: async () => {
       await ensureStreamContext();
     },
     writeSseItem: (item) => {
       const ctx = getStreamResponseContext();
       if (!ctx) return;
-      ctx.responseWrite({
+      return ctx.responseWrite({
         event: item.event as SseResponseEventEnum | undefined,
         data: item.data
       });
@@ -441,6 +432,15 @@ export const runAppChatCompletionsViaTransport = async ({
         if (terminal.status === 'error') {
           ctx?.writeStreamError(
             createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
+          );
+          return;
+        }
+        if (terminal.truncated) {
+          ctx?.writeStreamError(
+            new WorkflowServiceUnavailableError({
+              reason: 'stream_truncated',
+              message: 'Workflow stream output was truncated'
+            })
           );
           return;
         }
@@ -597,7 +597,7 @@ export const runAppChatCompletionsViaTransport = async ({
     }
   });
 
-  // 仅当原子 removePendingJob 返回 true 且 CAS 确认释租由 HTTP 完成（或无租约）时才标失败，绝不覆写 Worker 已接管轮次。
+  // 仅当原子 removePendingJob 返回 true 且 CAS 确认释租由 HTTP 完成（或无租约）时才收口，绝不覆写 Worker 已接管轮次。
   if (
     apiVersion === 'v1' &&
     outcome.kind === 'disconnected' &&
@@ -606,13 +606,14 @@ export const runAppChatCompletionsViaTransport = async ({
     preparedRound.shouldPersistChatRound &&
     preparedRound.shouldFinalizePreparedRound
   ) {
-    await failChatRound({
+    await settleUnstartedPreparedRound({
       ...chatSource,
       chatId: saveChatId,
       responseChatItemId: finalResponseChatItemId,
+      preparedRound,
       error: new Error('Client disconnected before workflow started')
     }).catch((error) => {
-      logger.warn('Failed to mark cancelled v1 round as failed', { error });
+      logger.warn('Failed to settle cancelled v1 round', { error });
     });
   }
 };

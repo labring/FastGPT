@@ -5,6 +5,7 @@ import {
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { StreamResumeUnavailableReasonEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { NodeHttpRequest } from '../../../types/http';
 import { getChatGenerationLeaseState } from '../../chat/generationLease';
@@ -72,6 +73,7 @@ export const createDirectWorkflowStreamBridge = async ({
   if (enableStreamResume === false && !markUnavailableWhenDisabled) {
     return undefined;
   }
+  ensureStreamRedisRuntimeConfigured();
 
   let leaseTokenFromRedis: string | undefined;
   let leaseRunIdFromRedis: string | undefined;

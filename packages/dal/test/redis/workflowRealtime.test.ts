@@ -44,7 +44,6 @@ import {
   getWorkflowStreamKey,
   parseWorkflowNotifyDoorbell,
   parseWorkflowStreamEntry,
-  WORKFLOW_STREAM_DEFAULT_MAX_LEN,
   WorkflowStreamStore,
   type WorkflowStreamRedisClient
 } from '@fastgpt/dal/redis/workflow/stream';
@@ -364,8 +363,7 @@ describe('WorkflowStreamStore and RedisCacheAdapter stream/pubsub extensions', (
           JSON.stringify({ items: [{ event: 'answer', data: '{"text":"hi"}' }] }),
           300,
           toPhysicalRedisKey(getWorkflowNotifyChannel('run-9')),
-          '1:1:0',
-          WORKFLOW_STREAM_DEFAULT_MAX_LEN
+          '1:1:0'
         ]
       })
     );

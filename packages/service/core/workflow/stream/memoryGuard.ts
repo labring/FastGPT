@@ -1,5 +1,6 @@
-import { hasSeparateStreamRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { hasSeparateStreamRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
 import { workflowStreamStore, type WorkflowStreamStore } from '@fastgpt/dal/redis/workflow/stream';
+import { ensureStreamRedisRuntimeConfigured } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { WorkflowServiceUnavailableError } from '../transport/errors';
@@ -79,13 +80,10 @@ const logMemoryPressureTransition = (status: WorkflowStreamMemoryPressureStatus)
  */
 export const checkWorkflowStreamRedisMemoryPressure = async ({
   store = workflowStreamStore,
-  separateStreamRedis = hasSeparateStreamRedisRuntime(),
+  separateStreamRedis,
   sharedRatio = WORKFLOW_STREAM_SHARED_MAXMEMORY_RATIO,
   separateRatio = WORKFLOW_STREAM_SEPARATE_MAXMEMORY_RATIO,
-  unboundedMaxBytes = serviceEnv.STREAM_REDIS_UNBOUNDED_MAX_BYTES ??
-    (separateStreamRedis
-      ? WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES
-      : WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES),
+  unboundedMaxBytes,
   cacheIntervalMs = WORKFLOW_STREAM_MEMORY_CHECK_INTERVAL_MS,
   maxStaleMs = WORKFLOW_STREAM_MEMORY_CACHE_MAX_STALE_MS,
   bypassCache = false
@@ -99,6 +97,16 @@ export const checkWorkflowStreamRedisMemoryPressure = async ({
   maxStaleMs?: number;
   bypassCache?: boolean;
 } = {}): Promise<WorkflowStreamMemoryPressureStatus> => {
+  if (store === workflowStreamStore) {
+    ensureStreamRedisRuntimeConfigured();
+  }
+  const effectiveSeparateStreamRedis = separateStreamRedis ?? hasSeparateStreamRedisRuntime();
+  const effectiveUnboundedMaxBytes =
+    unboundedMaxBytes ??
+    serviceEnv.STREAM_REDIS_UNBOUNDED_MAX_BYTES ??
+    (effectiveSeparateStreamRedis
+      ? WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES
+      : WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES);
   const now = Date.now();
   if (!bypassCache && cachedStatus && now - cachedStatus.checkedAt < cacheIntervalMs) {
     return cachedStatus;
@@ -111,17 +119,17 @@ export const checkWorkflowStreamRedisMemoryPressure = async ({
   const runCheck = async (): Promise<WorkflowStreamMemoryPressureStatus> => {
     try {
       const { usedMemory, maxMemory } = await store.getMemoryInfo();
-      const thresholdRatio = separateStreamRedis ? separateRatio : sharedRatio;
+      const thresholdRatio = effectiveSeparateStreamRedis ? separateRatio : sharedRatio;
 
       let blocked = false;
       let appliedAbsoluteLimit: number | undefined;
       if (typeof usedMemory === 'number') {
         if (typeof maxMemory === 'number' && maxMemory > 0) {
           blocked = usedMemory / maxMemory >= thresholdRatio;
-        } else if (unboundedMaxBytes > 0) {
+        } else if (effectiveUnboundedMaxBytes > 0) {
           // Redis 未设置 maxmemory（返回 0）时按可配置绝对字节阈值兜底（设为 0 可显式关闭）。
-          appliedAbsoluteLimit = unboundedMaxBytes;
-          blocked = usedMemory >= unboundedMaxBytes;
+          appliedAbsoluteLimit = effectiveUnboundedMaxBytes;
+          blocked = usedMemory >= effectiveUnboundedMaxBytes;
         }
       }
 
@@ -132,7 +140,7 @@ export const checkWorkflowStreamRedisMemoryPressure = async ({
         maxMemory,
         thresholdRatio: typeof maxMemory === 'number' && maxMemory > 0 ? thresholdRatio : undefined,
         absoluteBytesLimit: appliedAbsoluteLimit,
-        separateStreamRedis
+        separateStreamRedis: effectiveSeparateStreamRedis
       };
       if (!bypassCache) {
         cachedStatus = status;
@@ -141,7 +149,7 @@ export const checkWorkflowStreamRedisMemoryPressure = async ({
       return status;
     } catch (error) {
       logger.warn('Failed to inspect Stream Redis memory watermark', {
-        separateStreamRedis,
+        separateStreamRedis: effectiveSeparateStreamRedis,
         error
       });
       const checkNow = Date.now();
@@ -153,7 +161,7 @@ export const checkWorkflowStreamRedisMemoryPressure = async ({
       }
       return {
         blocked: false,
-        separateStreamRedis
+        separateStreamRedis: effectiveSeparateStreamRedis
       };
     }
   };

@@ -16,8 +16,6 @@ import type { RedisCacheLogger } from '../types';
 const WORKFLOW_STREAM_PREFIX = 'wf:stream';
 const WORKFLOW_NOTIFY_PREFIX = 'wf:notify';
 
-/** 单条实时流默认最大保留 entry 数（近似裁剪，防止极端异常流无限膨胀）。 */
-export const WORKFLOW_STREAM_DEFAULT_MAX_LEN = 10_000;
 /** 运行中流默认 TTL（秒）。 */
 export const WORKFLOW_STREAM_ACTIVE_TTL_SECONDS = 300;
 /** 终止帧写入后的收尾保留 TTL（秒），供多标签页/断线重连追平后由 Redis 自然过期（读者永不 DEL）。 */
@@ -26,11 +24,12 @@ export const WORKFLOW_STREAM_TERMINAL_TTL_SECONDS = 30;
 /**
  * 单 key 原子 Lua：在一次 RTT 内完成 `XADD + 按需 EXPIRE + 轻门铃 PUBLISH`。
  *
+ * 运行中不做固定条数 `MAXLEN` 裁剪（由写侧累计字节硬上限与 TTL 共同兜底），防止高密小帧提前丢首帧；
  * 仅声明 1 个 `KEYS[1]`（Stream key），`PUBLISH` 的物理频道名通过 `ARGV[5]` 传入，
  * 避免 Redis Cluster 下多键跨槽位 `CROSSSLOT`。
  */
 const APPEND_WORKFLOW_STREAM_AND_NOTIFY_SCRIPT = `
-local id = redis.call("XADD", KEYS[1], "MAXLEN", "~", ARGV[7], "*", "seq", ARGV[1], "kind", ARGV[2], "payload", ARGV[3])
+local id = redis.call("XADD", KEYS[1], "*", "seq", ARGV[1], "kind", ARGV[2], "payload", ARGV[3])
 local ttl = tonumber(ARGV[4])
 if ttl and ttl > 0 then
   redis.call("EXPIRE", KEYS[1], ttl)
@@ -75,6 +74,8 @@ export const WorkflowStreamTerminalPayloadSchema = z.object({
   error: WorkflowTransportErrorPayloadSchema.optional(),
   /** 节点级软错误摘要（HTTP 200 正常收尾但需在 HTTP 请求级 profile 标记失败）。 */
   finalError: z.string().optional(),
+  /** 写侧因累计字节超硬上限或流式 Redis 写入失败发生过缺帧截断；读者不可把残缺 SSE 视为完整成功。 */
+  truncated: z.boolean().optional(),
   hasResultPayload: z.boolean().optional(),
   shouldBackfillFlowResponses: z.boolean().optional(),
   responseChatItemId: z.string().optional()
@@ -233,14 +234,12 @@ export class WorkflowStreamStore {
     runId,
     epoch,
     frame,
-    ttlSeconds = 0,
-    maxLen = WORKFLOW_STREAM_DEFAULT_MAX_LEN
+    ttlSeconds = 0
   }: {
     runId: string;
     epoch: number;
     frame: WorkflowStreamFrame;
     ttlSeconds?: number;
-    maxLen?: number;
   }): Promise<string> {
     const parsedFrame = WorkflowStreamFrameSchema.parse(frame);
     const streamKey = getWorkflowStreamKey({ runId, epoch });
@@ -260,8 +259,7 @@ export class WorkflowStreamStore {
         JSON.stringify(parsedFrame.payload),
         ttlSeconds,
         notifyChannelPhysical,
-        doorbell,
-        maxLen
+        doorbell
       ]
     });
 

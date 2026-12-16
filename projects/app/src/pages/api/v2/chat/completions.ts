@@ -1,7 +1,11 @@
 import { assertChatPublishSource } from '@fastgpt/service/core/chat/publishSource/utils';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { sseErrRes, jsonRes } from '@fastgpt/service/common/response';
-import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatSourceEnum,
+  ChatSourceTypeEnum,
+  NO_RECORD_CHAT_ID
+} from '@fastgpt/global/core/chat/constants';
 import {
   getWorkflowFileLimits,
   prepareWorkflowFileQuery
@@ -9,7 +13,6 @@ import {
 import { getMaxHistoryLimitFromNodes } from '@fastgpt/global/core/workflow/runtime/utils';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
-import { failChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import {
   createGenerationLeaseReleaser,
@@ -47,6 +50,10 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { assertWorkflowStreamRedisMemoryHealthy } from '@fastgpt/service/core/workflow/stream/memoryGuard';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  assertWorkflowInputWithinTransportLimit,
+  settleUnstartedPreparedRound
+} from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { getWorkflowDatasetCiteRetention } from '@/service/core/workflow/nodeResponse';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 import { runAppChatCompletionsViaTransport } from '@/service/core/workflow/completionsTransport';
@@ -279,6 +286,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       value: workflowQuery
     };
 
+    assertWorkflowInputWithinTransportLimit(
+      {
+        userContent: workflowUserQuestion,
+        variables: runtimeVariables,
+        ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
+        extraMessages: chatId === NO_RECORD_CHAT_ID ? newHistories : chatMessages,
+        ...(metadata ? { metadata } : {})
+      },
+      'chatCompletions.preCheck'
+    );
+
     const preparedRound = await preChatRound({
       ...chatSource,
       chatId,
@@ -341,7 +359,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       stream,
       detail,
       showCite: Boolean(showCite),
-      showRunningStatus: Boolean(showRunningStatus),
+      showRunningStatus: showRunningStatus ?? true,
       responseAllData: Boolean(responseAllData),
       canReadModerationRecords: Boolean(canReadModerationRecords),
       workflowRetainDatasetCite,
@@ -360,7 +378,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       pluginFixedTitle,
       originIp,
       workflowUserQuestion,
-      workflowQuery,
       newHistories,
       chatMessages,
       historyLimit: limit,
@@ -391,15 +408,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       roundState.sourceId &&
       roundState.chatId
     ) {
-      if (preparedRound.shouldFinalizePreparedRound) {
-        await failChatRound({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: roundState.sourceId,
-          chatId: roundState.chatId,
-          responseChatItemId: roundState.responseChatItemId,
-          error: err
-        });
-      }
+      await settleUnstartedPreparedRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: roundState.sourceId,
+        chatId: roundState.chatId,
+        responseChatItemId: roundState.responseChatItemId,
+        preparedRound,
+        error: err
+      });
     }
     if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
       await releaseGenerationLeaseOnce();
