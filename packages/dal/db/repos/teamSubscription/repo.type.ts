@@ -316,8 +316,6 @@ export type TeamSubscriptionRepository = {
 
   hasPaidSubscription: (params: { teamId: string } & DbReadOptions) => Promise<boolean>;
 
-  hasExtraPlan: (params: { teamId: string } & DbReadOptions) => Promise<boolean>;
-
   findAdminPage: (
     params: {
       teamId?: string;

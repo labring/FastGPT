@@ -94,7 +94,6 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       expect(freePlan.teamId).toBe(teamA);
       expect(freePlan.currentSubLevel).toBe(StandardSubLevelEnum.free);
       expect(await repo.hasPaidSubscription({ teamId: teamA })).toBe(false);
-      expect(await repo.hasExtraPlan({ teamId: teamA })).toBe(false);
 
       // 同一团队重复创建同等级标准套餐必须触发 DbUniqueConflictError
       await expect(
@@ -153,11 +152,8 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       });
 
       expect(await repo.hasPaidSubscription({ teamId: teamA })).toBe(true);
-      expect(await repo.hasExtraPlan({ teamId: teamA })).toBe(true);
       expect(await repo.hasPaidSubscription({ teamId: teamB })).toBe(false);
-      expect(await repo.hasExtraPlan({ teamId: teamB })).toBe(false);
       expect(await repo.hasPaidSubscription({ teamId: 'invalid-id' })).toBe(false);
-      expect(await repo.hasExtraPlan({ teamId: 'invalid-id' })).toBe(false);
 
       // 2. findById / findByTeamAndStandardLevel（含 excludeId）/ listByTeam
       expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
@@ -1074,9 +1070,6 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
           await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
             DbConfigurationError
           );
-          await expect(repo.hasExtraPlan({ teamId: 'bad', tx: badTx })).rejects.toThrow(
-            DbConfigurationError
-          );
           await expect(repo.findAdminPage({ teamId: 'bad', tx: badTx })).rejects.toThrow(
             DbConfigurationError
           );
@@ -1407,20 +1400,23 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         );
         expect(findSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
 
-        await repo.hasExtraPlan({ teamId, useReadReplica: true });
-        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe(
-          'secondaryPreferred'
-        );
-        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toEqual({ level: 'local' });
-
-        // 非副本与活跃事务路径不注入 local readConcern
-        await repo.hasExtraPlan({ teamId, useReadReplica: false });
+        // hasPaidSubscription 默认强制读主库，且不注入 local readConcern
+        await repo.hasPaidSubscription({ teamId });
         expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe('primary');
         expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
 
+        await repo.hasPaidSubscription({ teamId, useReadReplica: false });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe('primary');
+        expect(findOneSpy.mock.lastCall?.[1]?.readConcern).toBeUndefined();
+
+        await repo.hasPaidSubscription({ teamId, useReadReplica: true });
+        expect(getReadPrefMode(findOneSpy.mock.lastCall?.[1]?.readPreference)).toBe(
+          'secondaryPreferred'
+        );
+
         await runInTransaction(
           async (tx) => {
-            await repo.hasExtraPlan({ teamId, useReadReplica: true, tx });
+            await repo.hasPaidSubscription({ teamId, useReadReplica: true, tx });
             await repo.listExpiringSoon({
               startTime: now,
               endTime: new Date(now.getTime() + 8 * 24 * 3600 * 1000),
@@ -1515,7 +1511,7 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
           ).rejects.toThrow('abort co-transactional balance conversion');
 
           expect((await teamsCollection.findOne({ _id: teamOid }))?.balance).toBe(1000);
-          expect(await repo.hasExtraPlan({ teamId })).toBe(false);
+          expect(await repo.hasPaidSubscription({ teamId })).toBe(false);
         } finally {
           await activeSession.endSession();
         }
@@ -1539,7 +1535,6 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
           }),
         () => repo.listByTeam({ teamId: id }),
         () => repo.hasPaidSubscription({ teamId: id }),
-        () => repo.hasExtraPlan({ teamId: id }),
         () => repo.findAdminPage({}),
         () => repo.listExpiredForTrack({ before: now, standardLevels: [] }),
         () => repo.listExpiredNonFreeStandardPlans({ before: now }),
