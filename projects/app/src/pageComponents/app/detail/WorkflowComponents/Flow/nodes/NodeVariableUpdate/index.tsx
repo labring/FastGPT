@@ -16,6 +16,7 @@ import Container from '../../components/Container';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { SmallAddIcon } from '@chakra-ui/icons';
 import type { ReferenceItemValueType } from '@fastgpt/global/core/workflow/type/io';
+import { isOptionalVariableUpdateText } from '@fastgpt/global/common/workflow/variableUpdate';
 import { getRefData } from '@/web/core/workflow/utils';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
@@ -48,7 +49,7 @@ const getDefaultsForValueType = (valueType?: WorkflowIOValueTypeEnum): Partial<T
     numberOperator: valueType === WorkflowIOValueTypeEnum.number ? '=' : undefined,
     booleanMode: isBoolean ? 'true' : undefined,
     arrayMode: isArray ? 'equal' : undefined,
-    value: isBoolean ? ['', true] : ['', '']
+    value: isBoolean ? ['', true] : undefined
   };
 };
 
@@ -109,7 +110,11 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
   const ValueRow = useMemoizedFn(
     ({ updateItem, index }: { updateItem: TUpdateListItem; index: number }) => {
       // 根据目标变量推断 string 分支的 inputType 与表单参数（select options 等）
-      const { inputType, formParams = {} } = (() => {
+      const {
+        inputType,
+        formParams = {},
+        variableType
+      } = (() => {
         const value = updateItem.variable;
         if (!value) {
           return { inputType: InputTypeEnum.input };
@@ -125,6 +130,7 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
                 : variableInputTypeToInputType(variable.type, variable.valueType);
             return {
               inputType: it,
+              variableType: variable.type,
               formParams: {
                 appId: appDetail._id,
                 maxLength: variable.maxLength,
@@ -198,7 +204,12 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
 
           {/* 值 */}
           <Flex mt={4} className="nodrag" cursor={'default'} alignItems={'center'}>
-            <FormLabel required color={'myGray.600'}>
+            <FormLabel
+              required={
+                !isOptionalVariableUpdateText(updateItem, { valueType, type: variableType })
+              }
+              color={'myGray.600'}
+            >
               {t('common:value')}
             </FormLabel>
             <Box ml={2}>
@@ -214,7 +225,17 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
                     e === FlowNodeInputTypeEnum.reference
                       ? FlowNodeInputTypeEnum.reference
                       : FlowNodeInputTypeEnum.input;
-                  applyPatch({ renderType: nt, value: undefined });
+                  applyPatch(
+                    nt === FlowNodeInputTypeEnum.reference
+                      ? {
+                          renderType: nt,
+                          value: undefined,
+                          numberOperator: undefined,
+                          booleanMode: undefined,
+                          arrayMode: undefined
+                        }
+                      : { renderType: nt, ...getDefaultsForValueType(valueType) }
+                  );
                 }}
               />
             </Box>
@@ -279,7 +300,6 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
                   ...current,
                   {
                     variable: ['', ''],
-                    value: ['', ''],
                     renderType: FlowNodeInputTypeEnum.input
                   }
                 ]);

@@ -13,6 +13,7 @@ import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/c
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import { validateAgentImportWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
+import { isLegacyVariableUpdateVersion } from '@fastgpt/global/core/workflow/migration/legacy/variableUpdate';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -322,8 +323,12 @@ const parseWorkflowLikeImportConfig = async ({
       : {})
   };
 
-  if (migrateWorkflow || appType === AppTypeEnum.chatAgent) {
-    const migrated = migrateWorkflowToCurrent(workflow);
+  // 仅识别导入包显式提供的源端版本，节点 version 和应用 version 都不是产品版本。
+  const sourceVersion = isLegacyVariableUpdateVersion(config.sourceVersion)
+    ? config.sourceVersion
+    : undefined;
+  if (migrateWorkflow || appType === AppTypeEnum.chatAgent || sourceVersion) {
+    const migrated = migrateWorkflowToCurrent(workflow, { sourceVersion });
     if (appType === AppTypeEnum.chatAgent) validateAgentImportWorkflow(migrated, t);
     return migrated;
   }

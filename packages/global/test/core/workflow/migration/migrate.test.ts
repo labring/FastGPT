@@ -4,8 +4,13 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
+  NodeInputKeyEnum,
+  VARIABLE_NODE_ID,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
+import {
+  migrateWorkflowForEditor,
   isLegacyV1Workflow,
   migrateWorkflowToCurrent
 } from '@fastgpt/global/common/workflow/migration';
@@ -413,5 +418,170 @@ describe('legacy system tool canEdit migration', () => {
       key: 'markdown',
       canEdit: true
     });
+  });
+});
+
+describe('旧工作流的变量清空', () => {
+  const legacyRow = (key: string, valueType: string) => ({
+    variable: [VARIABLE_NODE_ID, key],
+    renderType: 'input',
+    valueType,
+    value: ['', '']
+  });
+  const files = legacyRow('files', 'string');
+  const count = legacyRow('count', 'any');
+  const text = legacyRow('text', 'string');
+  const emptyReference = { ...text, renderType: 'reference' };
+  const missing = { variable: text.variable, renderType: 'input', valueType: 'string' };
+  const workflow = (rows: unknown[]) => ({
+    nodes: [
+      {
+        nodeId: 'update',
+        name: 'Update',
+        flowNodeType: FlowNodeTypeEnum.variableUpdate,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.updateList,
+            label: '',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: rows
+          }
+        ],
+        outputs: []
+      }
+    ],
+    edges: [],
+    chatConfig: {
+      variables: [
+        ['files', 'arrayString'],
+        ['count', 'number'],
+        ['text', 'string'],
+        ['flex', 'any']
+      ].map(([key, valueType]) => ({
+        key,
+        label: key,
+        type: 'internal',
+        description: '',
+        valueType
+      }))
+    }
+  });
+
+  it.each([migrateWorkflowForEditor, migrateWorkflowToCurrent])(
+    '按照声明转换并可重复导入 %s',
+    (migrate) => {
+      const rows = [files, count, emptyReference, missing, legacyRow('flex', 'any')];
+      const input = workflow(rows);
+      const original = structuredClone(input);
+      const migrated = migrate(input, { sourceVersion: '4.14.6' });
+      expect(migrated.nodes[0].inputs[0].value).toEqual([
+        {
+          variable: files.variable,
+          renderType: 'input',
+          valueType: 'arrayString',
+          arrayMode: 'clear'
+        },
+        {
+          variable: count.variable,
+          renderType: 'input',
+          valueType: 'number',
+          numberOperator: 'clear'
+        },
+        text,
+        text,
+        legacyRow('flex', 'string')
+      ]);
+      expect(input).toEqual(original);
+      expect(migrated.chatConfig.variables).toMatchObject(input.chatConfig.variables);
+      expect(migrate(migrated, { sourceVersion: '4.14.6' })).toEqual(migrated);
+      expect(migrateStoreWorkflow(JSON.parse(JSON.stringify(migrated)))).toEqual(migrated);
+    }
+  );
+
+  it('普通草稿和按 renderType 执行的空引用保留诊断', () => {
+    const rows = [emptyReference, missing, { ...count, valueType: 'number', numberOperator: '=' }];
+    expect(migrateStoreWorkflow(workflow(rows)).nodes[0].inputs[0].value).toEqual(rows);
+    expect(
+      migrateWorkflowToCurrent(workflow([emptyReference]), { sourceVersion: '4.15.0' }).nodes[0]
+        .inputs[0].value
+    ).toEqual([emptyReference]);
+  });
+
+  it('只在旧元组格式下恢复缺少的模式，校验目标和上游输出', () => {
+    const city = { variable: text.variable, valueType: 'string' };
+    const rows = [
+      { ...city, value: ['', '北京'] },
+      { ...city, value: ['start', 'message'] },
+      { ...city, value: ['start', 'removed'] },
+      { ...city, value: ['orphan', 'message'] },
+      { ...city, value: ['', null] }
+    ];
+    const source = {
+      nodeId: 'start',
+      flowNodeType: FlowNodeTypeEnum.workflowStart,
+      name: 'Start',
+      inputs: [],
+      outputs: [{ key: 'text', id: 'message', type: 'static', label: 'Text', valueType: 'string' }]
+    };
+    const input = workflow(rows);
+    const graph = {
+      ...input,
+      nodes: [...input.nodes, source, { ...source, nodeId: 'orphan' }],
+      edges: [
+        {
+          source: 'start',
+          target: 'update',
+          sourceHandle: 'start-source-right',
+          targetHandle: 'update-target-left'
+        }
+      ]
+    };
+    const migrated = migrateWorkflowToCurrent(graph, { sourceVersion: '4.14.6' });
+    expect(migrated.nodes[0].inputs[0].value).toEqual([
+      { ...rows[0], renderType: 'input' },
+      { ...rows[1], renderType: 'reference' },
+      ...rows.slice(2)
+    ]);
+    const plain = migrateWorkflowToCurrent(graph);
+    expect(migrated.nodes.slice(1)).toEqual(plain.nodes.slice(1));
+    expect(migrated.edges).toEqual(plain.edges);
+    expect(plain.nodes[0].inputs[0].value).toEqual(rows);
+  });
+
+  it('全局数组只迁移旧版按声明解析为空数组的文本', () => {
+    const literal = { ...files, value: ['', '[]'] };
+    const equivalent = { ...literal, valueType: 'arrayString', arrayMode: 'equal' };
+    const actual = { ...files, value: ['', ['']] };
+    const graph = workflow([literal, equivalent, actual]);
+    expect(
+      migrateWorkflowToCurrent(graph, { sourceVersion: '4.15.0' }).nodes[0].inputs[0].value
+    ).toEqual([
+      {
+        variable: files.variable,
+        renderType: 'input',
+        valueType: 'arrayString',
+        arrayMode: 'clear'
+      },
+      equivalent,
+      actual
+    ]);
+  });
+
+  it('保留有效引用、用户输入、未知目标和非清空操作', () => {
+    const rows = [
+      { ...text, renderType: 'reference', value: [VARIABLE_NODE_ID, 'flex'] },
+      ...['[]', 'null', ' ', 0, false, '{{$VARIABLE_NODE_ID.text$}}', ['']].map((value) => ({
+        ...text,
+        value: ['', value]
+      })),
+      { ...files, arrayMode: 'append' },
+      { ...count, numberOperator: '+' },
+      legacyRow('unknown', 'string'),
+      { ...text, variable: ['', ''] },
+      { ...text, value: ['', null] }
+    ];
+    expect(
+      migrateWorkflowToCurrent(workflow(rows), { sourceVersion: '4.14.6' }).nodes[0].inputs[0].value
+    ).toEqual(rows);
   });
 });

@@ -118,6 +118,93 @@ const buildProps = (
 
 const ref = (key: string) => [VARIABLE_NODE_ID, key] as [string, string];
 
+it.each([undefined, null, ''])('手填字符串缺值 %s 时写入空串，保留引用结果', async (value) => {
+  const variables = { text: 'old', source: null, copy: 'old' };
+  await dispatchUpdateVariable(
+    buildProps(variables, [
+      {
+        variable: ref('text'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: value === undefined ? undefined : ['', value]
+      },
+      {
+        variable: ref('copy'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ref('source')
+      }
+    ])
+  );
+  expect(variables).toEqual({ text: '', source: null, copy: null });
+});
+
+it('显式清空跳过残留操作数，下一行引用立即读取清空结果', async () => {
+  const variables = { count: 5, other: 8, files: ['file'], text: 'old' };
+  const result = await dispatchUpdateVariable(
+    buildProps(variables, [
+      {
+        variable: ref('count'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.number,
+        numberOperator: 'clear',
+        value: ['', 42]
+      },
+      {
+        variable: ref('copy'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.number,
+        value: ref('count')
+      },
+      {
+        variable: ref('files'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        arrayMode: 'clear'
+      },
+      {
+        variable: ref('copyFiles'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        arrayMode: 'clear',
+        value: ref('files')
+      },
+      {
+        variable: ref('text'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ['', '']
+      },
+      {
+        variable: ref('copyText'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ref('text')
+      },
+      {
+        variable: ref('copyOther'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.number,
+        numberOperator: 'clear',
+        value: ref('other')
+      }
+    ])
+  );
+  expect(result).toMatchObject({
+    responseData: { updateVarResult: [null, null, [], [], '', '', 8] }
+  });
+  expect(variables).toEqual({
+    count: null,
+    copy: null,
+    files: [],
+    copyFiles: [],
+    text: '',
+    copyText: '',
+    other: 8,
+    copyOther: 8
+  });
+});
+
 describe('dispatchUpdateVariable — Number 公式', () => {
   it.each([
     ['+', 10, 3, 13],

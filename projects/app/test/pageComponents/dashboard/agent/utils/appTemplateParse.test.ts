@@ -1013,3 +1013,32 @@ describe('parseWorkflowImportConfig', () => {
     ).rejects.toThrow('app:type_not_recognized');
   });
 });
+
+it('仅按导入包的源版本恢复旧空引用，导入后移除版本提示', async () => {
+  const row = {
+    variable: ['start', 'text'],
+    renderType: 'reference',
+    valueType: 'string',
+    value: ['', '']
+  };
+  const config = {
+    nodes: [
+      {
+        ...createWorkflowNode('workflowStart', 'start'),
+        outputs: [{ id: 'text', key: 'text', type: 'static', label: 'Text', valueType: 'string' }]
+      },
+      {
+        ...createWorkflowNode('variableUpdate'),
+        inputs: [{ key: 'updateList', label: '', renderTypeList: ['hidden'], value: [row] }]
+      }
+    ],
+    edges: []
+  };
+  for (const sourceVersion of [undefined, '4.14.6', '4.15.0', 'unknown']) {
+    const imported = await parseWorkflowImportConfig({ config: { ...config, sourceVersion }, t });
+    expect(imported).not.toHaveProperty('sourceVersion');
+    expect(imported.nodes[1].inputs[0].value).toEqual([
+      { ...row, renderType: sourceVersion === '4.14.6' ? 'input' : 'reference' }
+    ]);
+  }
+});
