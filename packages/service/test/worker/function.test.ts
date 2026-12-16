@@ -485,6 +485,24 @@ describe('worker/function', () => {
       expect(materialize).not.toHaveBeenCalled();
     });
 
+    it('forwards getFormatText: false into the readFile worker payload', async () => {
+      mockRun.mockResolvedValueOnce({ rawText: 'q,a\n1,2' });
+      await readRawContentFromSource({
+        getFormatText: false,
+        source: {
+          kind: 's3',
+          sizeBytes: 8,
+          metadata: { filename: 'large.csv', extension: 'csv' },
+          materialize: vi.fn()
+        }
+      });
+
+      expect(mockRun.mock.calls[0][0]).toMatchObject({
+        extension: 'csv',
+        getFormatText: false
+      });
+    });
+
     it('未知 External 只按最大 base 启动，下载和最终格式只单调更新软预留', async () => {
       mockRun.mockResolvedValueOnce({ rawText: 'ok' });
       const materialize = vi.fn(async ({ onReadBytes }) => {

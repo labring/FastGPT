@@ -148,6 +148,7 @@
   "input_required_field_to_select_baseurl": "Önce zorunlu bilgileri gir",
   "insert_images": "Görsel ekle",
   "insert_images_success": "Görseller eklendi. Dizinleme tamamlanınca görünür",
+  "legacy_import_chunk_limit_exceeded": "Senkron içe aktarma uç noktası en fazla 50.000 parça destekler. Daha büyük dosyalar için V2 asenkron içe aktarma uç noktasını kullanın",
   "llm_paragraph_mode": "Paragrafları model belirlesin",
   "llm_paragraph_mode_auto": "Otomatik",
   "llm_paragraph_mode_auto_desc": "Metin içeriğinde Markdown başlığı yoksa model tanıma etkinleşir.",

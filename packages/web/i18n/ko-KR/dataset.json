@@ -149,6 +149,7 @@
   "input_required_field_to_select_baseurl": "먼저 필수 정보를 입력해 주세요",
   "insert_images": "이미지 추가됨",
   "insert_images_success": "새 이미지가 추가되었습니다. 학습이 완료될 때까지 기다려야 표시됩니다.",
+  "legacy_import_chunk_limit_exceeded": "동기 가져오기 API는 최대 50,000개 청크까지 지원합니다. 더 큰 파일은 V2 비동기 가져오기 API를 사용해 주세요",
   "llm_paragraph_mode": "LLM 단락 인식",
   "llm_paragraph_mode_auto": "자동",
   "llm_paragraph_mode_auto_desc": "텍스트 내용에 Markdown 제목이 없을 때 모델 인식을 활성화합니다.",

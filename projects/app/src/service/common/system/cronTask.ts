@@ -5,7 +5,13 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { scheduleScopeVectorDeletion } from '@fastgpt/service/core/dataset/vectorTask/service';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
+import {
+  cleanupDatasetParseChunksByScope,
+  cleanupOrphanDatasetParseChunks
+} from '@fastgpt/service/core/dataset/training/mongo/progress';
 const logger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
+/** 未提交孤儿暂存批次的保留窗口（24 小时），仅清理未绑定已提交指针的残留批次。 */
+const DATASET_PARSE_ORPHAN_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /*
   检测无效的 Mongo 数据
@@ -60,6 +66,9 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
               tx
             });
             await datasetDataRepo.deleteByScope({ scope: item, tx });
+            tx.afterCommit(async () => {
+              await cleanupDatasetParseChunksByScope(item);
+            });
           },
           { dialect: 'mongo', timeoutScope: 'commit' }
         );
@@ -73,5 +82,17 @@ export async function checkInvalidDatasetData(start: Date, end: Date) {
         totalCollections: list.length
       });
     }
+  }
+
+  // 按批次提交状态巡检超期未提交暂存行，严格保护仍绑定在集合上的已提交待转正批次。
+  try {
+    const orphanResult = await cleanupOrphanDatasetParseChunks({
+      before: new Date(Date.now() - DATASET_PARSE_ORPHAN_RETENTION_MS)
+    });
+    if (orphanResult.deletedCount > 0 || orphanResult.protectedRuns > 0) {
+      logger.info('Orphan staged parse chunks cleanup completed', orphanResult);
+    }
+  } catch (error) {
+    logger.error('Failed to cleanup orphan staged parse chunks', { error });
   }
 }

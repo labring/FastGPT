@@ -15,7 +15,11 @@ vi.mock('@fastgpt/service/worker/function', async (importOriginal) => ({
   readRawContentFromSource: mockReadRawContentFromSource
 }));
 
-import { parseDatasetImportFile } from '@fastgpt/service/core/dataset/importFile';
+import {
+  LEGACY_SYNC_IMPORT_MAX_CHUNKS,
+  parseDatasetImportFile,
+  validateDatasetImportFile
+} from '@fastgpt/service/core/dataset/importFile';
 
 const defaultParams = {
   teamId: 'team-id',
@@ -248,5 +252,111 @@ describe('parseDatasetImportFile', () => {
     await expect(
       parseDatasetImportFile({ ...defaultParams, filename: 'backup.xlsx' })
     ).rejects.toThrow('Missing structured XLSX import result');
+  });
+});
+
+describe('validateDatasetImportFile', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('exports the 50,000 legacy sync import chunk limit', () => {
+    expect(LEGACY_SYNC_IMPORT_MAX_CHUNKS).toBe(50_000);
+  });
+
+  it('validates CSV headers/content and counts non-empty q/a rows without unparsing', async () => {
+    mockReadFileContentBySource.mockResolvedValue({
+      rawText: '\uFEFFq,a,index\r\nQ1,A1,idx1\r\n,\r\n,A2,\r\nQ3,,\r\n'
+    });
+
+    const result = await validateDatasetImportFile(defaultParams);
+
+    expect(result).toEqual({ chunkCount: 3 });
+    expect(mockReadFileContentBySource).toHaveBeenCalledWith({
+      teamId: defaultParams.teamId,
+      tmbId: defaultParams.tmbId,
+      source: defaultParams.source,
+      getFormatText: false,
+      forceSystemParse: true
+    });
+  });
+
+  it('accepts header-only CSV with 0 chunks and validates XLSX chunk count', async () => {
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: '\uFEFFq,a\r\n' });
+    await expect(validateDatasetImportFile(defaultParams)).resolves.toEqual({ chunkCount: 0 });
+
+    mockReadRawContentFromSource.mockResolvedValueOnce({
+      xlsxRows: [
+        new Map([
+          [0, 'q'],
+          [1, 'a']
+        ]),
+        new Map([
+          [0, 'Question 1'],
+          [1, 'Answer 1']
+        ])
+      ]
+    });
+    await expect(
+      validateDatasetImportFile({ ...defaultParams, filename: 'backup.xlsx' })
+    ).resolves.toEqual({ chunkCount: 1 });
+  });
+
+  it('rejects unsupported extension, malformed CSV, and invalid headers', async () => {
+    await expect(
+      validateDatasetImportFile({ ...defaultParams, filename: 'bad.txt' })
+    ).rejects.toThrow('extension');
+
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'q,a\n"unterminated,row' });
+    await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('content');
+
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'foo,bar\n1,2' });
+    await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('headers');
+
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: '' });
+    await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('content');
+  });
+
+  it('streams large and multiline-quoted CSV across chunk boundaries and rejects undeclared sparse XLSX columns', async () => {
+    // 构造跨越 16 KiB 分片边界的带引号多行字段与大行数 CSV，验证流式校验准确计数且不丢失行
+    const longCell = `${'line-a\n'.repeat(2500)}tail`;
+    const multiBoundaryCsv = `q,a\n"${longCell}","ans-1"\nQ2,A2\n`;
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: multiBoundaryCsv });
+    await expect(validateDatasetImportFile(defaultParams)).resolves.toEqual({ chunkCount: 2 });
+
+    const largeCsv = `q,a\n${'a,b\n'.repeat(100_000)}`;
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: largeCsv });
+    await expect(validateDatasetImportFile(defaultParams)).resolves.toEqual({
+      chunkCount: 100_000
+    });
+
+    // 分号分隔 CSV 且首条记录引号单元格超过 16 KiB 流式分片边界时，V1 与 V2 均必须稳定识别分号表头并一致通过
+    const longSemicolonCsv = `q;a\n"${'a'.repeat(17_000)}";ans\n`;
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: longSemicolonCsv });
+    await expect(validateDatasetImportFile(defaultParams)).resolves.toEqual({ chunkCount: 1 });
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: longSemicolonCsv });
+    const v1SemicolonRes = await parseDatasetImportFile(defaultParams);
+    expect(Papa.parse<string[]>(v1SemicolonRes.rawText ?? '').data).toEqual([
+      ['q', 'a'],
+      ['a'.repeat(17_000), 'ans']
+    ]);
+
+    // XLSX 预检同样复用稀疏未声明列校验，但不构建 chunk 对象
+    mockReadRawContentFromSource.mockResolvedValueOnce({
+      xlsxRows: [
+        new Map([
+          [0, 'q'],
+          [1, 'a']
+        ]),
+        new Map([
+          [0, 'Q1'],
+          [1, 'A1'],
+          [5, 'undeclared-column-value']
+        ])
+      ]
+    });
+    await expect(
+      validateDatasetImportFile({ ...defaultParams, filename: 'bad-column.xlsx' })
+    ).rejects.toThrow('without a header');
   });
 });

@@ -44,7 +44,12 @@ import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './uti
 export const createPendingDatasetData = async (
   input: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    data: (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[];
+    data: (PushDataChunkType & {
+      _id?: string;
+      indexStatus?: DatasetDataDocumentTrainingStatus;
+      synonymVersion?: number;
+      trainingIndexSize?: number;
+    })[];
     indexStatus: DatasetDataDocumentTrainingStatus;
     synonymVersion?: number;
     indexSize?: number;
@@ -57,6 +62,7 @@ export const createPendingDatasetData = async (
   const { scope, data, indexStatus, synonymVersion, indexSize } = input;
   const createdData = await injectRepo(DatasetDataRepoToken).createMany({
     items: data.map((item) => ({
+      ...(item._id ? { _id: String(item._id) } : {}),
       teamId: String(scope.teamId),
       tmbId: String(scope.tmbId),
       datasetId: String(scope.datasetId),
@@ -68,8 +74,8 @@ export const createPendingDatasetData = async (
       chunkIndex: item.chunkIndex ?? 0,
       draftIndexes: item.indexes?.filter(({ text }) => text !== ''),
       indexStatus: item.indexStatus ?? indexStatus,
-      synonymVersion,
-      trainingIndexSize: indexSize
+      synonymVersion: item.synonymVersion ?? synonymVersion,
+      trainingIndexSize: item.trainingIndexSize ?? indexSize
     })),
     tx
   });

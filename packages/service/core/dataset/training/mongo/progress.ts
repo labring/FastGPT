@@ -2,6 +2,11 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataTrainingWorkItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
+import type {
+  DatasetParseChunkDeleteScope,
+  DatasetParseChunkScanCursor
+} from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -10,9 +15,19 @@ import type {
   DatasetCollectionTrainingPausedStatus,
   DatasetDataSchemaType
 } from '@fastgpt/global/core/dataset/type';
+import { getLogger, LogCategories } from '../../../../common/logger';
 import { serviceEnv } from '../../../../env';
 
+const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
+const PARSE_CHUNK_CLEANUP_BATCH_SIZE = 1000;
+const PARSE_CHUNK_SYNC_CLEANUP_BATCH_LIMIT = 10;
+let orphanParseChunkScanCursor: DatasetParseChunkScanCursor | undefined;
+
 export type DatasetTrainingRun = { collectionId: string; runId: string };
+export type ActiveDatasetTrainingParseState = {
+  active: boolean;
+  parseRunId?: string;
+};
 
 export type DatasetTrainingIndexWorkItem = DatasetDataTrainingWorkItemDTO;
 
@@ -26,14 +41,165 @@ type DatasetTrainingRebuildClaim = {
   ids: DatasetDataSchemaType['_id'][];
 };
 
-/** 从主库判断当前执行是否有待解析工作。执行权已失效时返回 null。 */
-export const hasActiveDatasetTrainingParse = async (
+/** 从主库读取当前执行的解析状态及已提交暂存批次 ID。执行权已失效时返回 null。 */
+export const getActiveDatasetTrainingParseState = async (
   run: DatasetTrainingRun
-): Promise<boolean | null> =>
-  injectRepo(DatasetCollectionRepoToken).hasActiveTrainingParse({
+): Promise<ActiveDatasetTrainingParseState | null> =>
+  injectRepo(DatasetCollectionRepoToken).findActiveTrainingParseState({
     collectionId: String(run.collectionId),
     runId: run.runId
   });
+
+/** 分页清理单次解析暂存批次，避免大文件产生超大单次写操作。 */
+export const cleanupDatasetParseChunksByRun = async ({
+  teamId,
+  datasetId,
+  collectionId,
+  parseRunId
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  parseRunId: string;
+}): Promise<number> => {
+  const repo = injectRepo(DatasetParseChunkRepoToken);
+  let deletedTotal = 0;
+  for (;;) {
+    const deleted = await repo.deleteBatchByParseRun({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      collectionId: String(collectionId),
+      parseRunId,
+      limit: PARSE_CHUNK_CLEANUP_BATCH_SIZE
+    });
+    deletedTotal += deleted;
+    if (deleted < PARSE_CHUNK_CLEANUP_BATCH_SIZE) break;
+  }
+  return deletedTotal;
+};
+
+/** 分页按范围清理暂存分块，供孤儿巡检和删除后清理复用。 */
+export const cleanupDatasetParseChunksByScope = async (
+  scope: DatasetParseChunkDeleteScope,
+  { maxBatches }: { maxBatches?: number } = {}
+): Promise<{ deletedCount: number; hasMore: boolean }> => {
+  const repo = injectRepo(DatasetParseChunkRepoToken);
+  let deletedCount = 0;
+  let batches = 0;
+  for (;;) {
+    const deleted = await repo.deleteBatchByScope({
+      scope,
+      limit: PARSE_CHUNK_CLEANUP_BATCH_SIZE
+    });
+    deletedCount += deleted;
+    batches += 1;
+    if (deleted < PARSE_CHUNK_CLEANUP_BATCH_SIZE) {
+      return { deletedCount, hasMore: false };
+    }
+    if (maxBatches !== undefined && batches >= maxBatches) {
+      return { deletedCount, hasMore: true };
+    }
+  }
+};
+
+/**
+ * 集合或知识库删除提交后的暂存分块清理：
+ * 先同步清理前若干批（普通文档可一次清完），若命中超大暂存批次则把剩余分页交给后台继续清理，
+ * 同时由定时孤儿巡检按批次提交状态兜底回收，避免阻塞删除接口或撑爆主事务。
+ */
+export const scheduleDatasetParseChunksCleanup = async (
+  scope: DatasetParseChunkDeleteScope
+): Promise<void> => {
+  try {
+    const { hasMore } = await cleanupDatasetParseChunksByScope(scope, {
+      maxBatches: PARSE_CHUNK_SYNC_CLEANUP_BATCH_LIMIT
+    });
+    if (!hasMore) return;
+
+    void cleanupDatasetParseChunksByScope(scope).catch((error) => {
+      logger.warn('Failed to drain remaining staged parse chunks in background', {
+        scope,
+        error
+      });
+    });
+  } catch (error) {
+    logger.warn('Failed to cleanup staged parse chunks after deletion', { scope, error });
+  }
+};
+
+/**
+ * 定时巡检并回收超期的孤儿暂存批次：
+ * - 逐批核对主库 `dataset_collections.training.parse.parseRunId`，仍处于已提交待转正状态的批次严格保护，
+ *   绝不因长期停机或队列积压误删已提交数据；
+ * - 仅对未提交、集合已删或解析已结束的孤儿批次执行有界分页删除。
+ */
+export const cleanupOrphanDatasetParseChunks = async ({
+  before,
+  maxBatches = 200,
+  maxInspectedRuns = 200
+}: {
+  before: Date;
+  maxBatches?: number;
+  maxInspectedRuns?: number;
+}): Promise<{ deletedCount: number; protectedRuns: number }> => {
+  const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const protectedParseRunIds: string[] = [];
+  let cursor = orphanParseChunkScanCursor;
+  let deletedCount = 0;
+  let deletedBatches = 0;
+  let inspectedRuns = 0;
+
+  while (deletedBatches < maxBatches && inspectedRuns < maxInspectedRuns) {
+    const candidate = await stagingRepo.findExpiredBatchScope({
+      before,
+      after: cursor,
+      excludeParseRunIds: protectedParseRunIds
+    });
+    if (!candidate) {
+      // 完整扫到末尾后归零游标，下一轮从最老记录重新开始，避免长期受保护批次阻塞后续孤儿清理。
+      cursor = undefined;
+      break;
+    }
+    inspectedRuns += 1;
+
+    const committed = await collectionRepo.isTrainingParseRunCommitted({
+      collectionId: candidate.collectionId,
+      parseRunId: candidate.parseRunId
+    });
+    if (committed) {
+      protectedParseRunIds.push(candidate.parseRunId);
+      cursor = candidate.cursor;
+      continue;
+    }
+
+    let exhaustedBatch = false;
+    while (deletedBatches < maxBatches) {
+      const deleted = await stagingRepo.deleteBatchByParseRun({
+        teamId: candidate.teamId,
+        datasetId: candidate.datasetId,
+        collectionId: candidate.collectionId,
+        parseRunId: candidate.parseRunId,
+        limit: PARSE_CHUNK_CLEANUP_BATCH_SIZE
+      });
+      deletedCount += deleted;
+      deletedBatches += 1;
+      if (deleted < PARSE_CHUNK_CLEANUP_BATCH_SIZE) {
+        exhaustedBatch = true;
+        break;
+      }
+    }
+    if (exhaustedBatch) {
+      cursor = candidate.cursor;
+    }
+  }
+
+  orphanParseChunkScanCursor = cursor;
+  return {
+    deletedCount,
+    protectedRuns: protectedParseRunIds.length
+  };
+};
 
 /** 领取本次 Job 的执行权，同时清空上次执行的处理中标记。 */
 export const claimDatasetTrainingRun = async (

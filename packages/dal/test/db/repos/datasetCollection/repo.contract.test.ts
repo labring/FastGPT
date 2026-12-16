@@ -731,8 +731,12 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(claimed?.training?.runningItems).toBeUndefined();
     expect(claimed?.training?.revision).toBe(2);
 
-    expect(await repo.hasActiveTrainingParse({ collectionId: doc._id, runId })).toBe(true);
-    expect(await repo.hasActiveTrainingParse({ collectionId: doc._id, runId: 'wrong' })).toBeNull();
+    expect(await repo.findActiveTrainingParseState({ collectionId: doc._id, runId })).toEqual({
+      active: true
+    });
+    expect(
+      await repo.findActiveTrainingParseState({ collectionId: doc._id, runId: 'wrong' })
+    ).toBeNull();
     expect(
       await repo.markTrainingItemRunning({
         collectionId: doc._id,
@@ -963,6 +967,170 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
 
     const deletedCount = await repo.deleteByIds({ teamId, collectionIds: allIds });
     expect(deletedCount).toBe(total);
+  });
+
+  it('enforces parse staging commit pointer (parseRunId) invariants across state transitions, cancel, and team quota pause', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const usageId = createEntityId();
+
+    const [promotingDoc, plainParseDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Promoting Doc',
+          nameSortKey: '0:p:1:promoting doc',
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: 'Plain Parse Doc',
+          nameSortKey: '0:p:1:plain parse doc',
+          training: {
+            status: 'active',
+            usageId,
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        }
+      ]
+    });
+
+    const runId = 'run-promote-1';
+    const parseRunId = 'parse-run-1';
+    expect(await repo.claimTrainingRun({ collectionId: promotingDoc._id, runId })).not.toBeNull();
+
+    // 提交暂存指针并回写文档元信息；重复提交同一或新 parseRunId 必须拒绝
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: promotingDoc._id,
+        runId,
+        parseRunId,
+        update: {
+          name: 'Renamed After Parse',
+          nameSortKey: '0:r:1:renamed after parse',
+          rawTextLength: 1024,
+          hashRawText: 'hash-1'
+        }
+      })
+    ).toBe(true);
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: promotingDoc._id,
+        runId,
+        parseRunId: 'parse-run-2'
+      })
+    ).toBe(false);
+    expect(
+      await repo.isTrainingParseRunCommitted({ collectionId: promotingDoc._id, parseRunId })
+    ).toBe(true);
+    expect(
+      await repo.isTrainingParseRunCommitted({
+        collectionId: promotingDoc._id,
+        parseRunId: 'parse-run-other'
+      })
+    ).toBe(false);
+
+    expect(
+      await repo.findActiveTrainingParseState({ collectionId: promotingDoc._id, runId })
+    ).toEqual({
+      active: true,
+      parseRunId
+    });
+
+    const updatedDoc = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(updatedDoc).toMatchObject({
+      name: 'Renamed After Parse',
+      rawTextLength: 1024,
+      hashRawText: 'hash-1',
+      training: { parse: { status: 'active', parseRunId } }
+    });
+
+    // 已提交搬运转正的文档：禁止 failTrainingParse、禁止 cancelTrainingTask(cancelParse=true)、禁止团队配额暂停误停
+    expect(
+      await repo.failTrainingParse({
+        collectionId: promotingDoc._id,
+        runId,
+        errorMsg: 'should not overwrite'
+      })
+    ).toBe(false);
+    expect(
+      await repo.cancelTrainingTask({
+        teamId,
+        datasetId,
+        collectionId: promotingDoc._id,
+        cancelParse: true
+      })
+    ).toBe(false);
+
+    const pausedAt = new Date('2026-12-16T00:00:00.000Z');
+    expect(
+      await repo.pauseTeamActiveParseTrainingRuns({
+        teamId,
+        status: 'paused_capacity',
+        pausedAt
+      })
+    ).toBe(1);
+    expect(
+      await repo.listActiveTeamTrainingPage({
+        teamId,
+        limit: 10
+      })
+    ).toEqual({ items: [] });
+    expect(
+      await repo.pauseTeamTrainingCollections({
+        teamId,
+        collectionIds: [promotingDoc._id],
+        status: 'paused_unpaid',
+        pausedAt
+      })
+    ).toBe(0);
+
+    // 未提交 parseRunId 的 plainParseDoc 已被暂停且可随时取消
+    expect(
+      await repo.cancelTrainingTask({
+        teamId,
+        datasetId,
+        collectionId: plainParseDoc._id,
+        cancelParse: true
+      })
+    ).toBe(true);
+
+    // completeTrainingParse 校验 expectedParseRunId：不匹配拒绝，匹配则关闭 parse
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: promotingDoc._id,
+        runId,
+        expectedParseRunId: 'wrong-parse-run'
+      })
+    ).toBe(false);
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: promotingDoc._id,
+        runId,
+        expectedParseRunId: parseRunId
+      })
+    ).toBe(true);
+    expect(
+      await repo.findActiveTrainingParseState({ collectionId: promotingDoc._id, runId })
+    ).toEqual({
+      active: false
+    });
+    expect(
+      await repo.isTrainingParseRunCommitted({ collectionId: promotingDoc._id, parseRunId })
+    ).toBe(false);
   });
 });
 

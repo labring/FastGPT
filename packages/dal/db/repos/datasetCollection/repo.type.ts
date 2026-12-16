@@ -111,7 +111,8 @@ export const DatasetCollectionTrainingReadSchema = z.object({
   parse: optionalNullToUndefined(
     z.object({
       status: DatasetCollectionParseStatusWriteSchema,
-      errorMsg: optionalNullToUndefined(z.string())
+      errorMsg: optionalNullToUndefined(z.string()),
+      parseRunId: optionalNullToUndefined(z.string().min(1))
     })
   ),
   usageId: EntityIdSchema,
@@ -130,7 +131,8 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
   parse: z
     .object({
       status: DatasetCollectionParseStatusWriteSchema,
-      errorMsg: z.string().optional()
+      errorMsg: z.string().optional(),
+      parseRunId: z.string().min(1).optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
@@ -1208,9 +1210,12 @@ export type DatasetCollectionRepository = {
   lockActiveTrainingForReconcile: (
     params: { collectionId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionReconcileLockDTO | null>;
-  hasActiveTrainingParse: (
+  findActiveTrainingParseState: (
     params: { collectionId: string; runId: string } & DbReadOptions
-  ) => Promise<boolean | null>;
+  ) => Promise<{
+    active: boolean;
+    parseRunId?: string;
+  } | null>;
   claimTrainingRun: (
     params: { collectionId: string; runId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO | null>;
@@ -1246,10 +1251,32 @@ export type DatasetCollectionRepository = {
   failTrainingParse: (
     params: { collectionId: string; runId: string; errorMsg: string } & DbWriteOptions
   ) => Promise<boolean>;
+  commitTrainingParseStaging: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      update?: (
+        | { name?: undefined; nameSortKey?: undefined }
+        | { name: string; nameSortKey: string }
+      ) & {
+        rawTextLength?: number;
+        hashRawText?: string;
+      };
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 检查指定解析批次是否仍为集合当前已提交指针，供孤儿暂存回收保护已提交数据。 */
+  isTrainingParseRunCommitted: (
+    params: {
+      collectionId: string;
+      parseRunId: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
   completeTrainingParse: (
     params: {
       collectionId: string;
       runId: string;
+      expectedParseRunId?: string;
       update?: (
         | { name?: undefined; nameSortKey?: undefined }
         | { name: string; nameSortKey: string }

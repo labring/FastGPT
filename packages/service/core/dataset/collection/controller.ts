@@ -1,7 +1,8 @@
 import { checkCreateResourceParent } from '../../../common/parentFolder/depth';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { assertParentPlanAcyclic } from '../../../common/parentFolder/parentPlan';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
@@ -30,6 +31,7 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -66,6 +68,7 @@ import {
   appendDatasetQaTraining,
   ensureDatasetCollectionTraining
 } from '../training/orchestration';
+import { scheduleDatasetParseChunksCleanup } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
 
@@ -487,6 +490,8 @@ export const createCollectionAndInsertData = async ({
   imageIds,
   createCollectionParams,
   backupParse = false,
+  maxChunks,
+  estimatedChunkCount,
   tx,
   modelAuthContext
 }: {
@@ -498,6 +503,10 @@ export const createCollectionAndInsertData = async ({
   modelAuthContext?: DatasetModelAuthContext;
 
   backupParse?: boolean;
+  /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */
+  maxChunks?: number;
+  /** 异步解析路径可选的预估有效分块数（依据已解析的 `trainingMode` 按 0.7 系数统一折算容量）。 */
+  estimatedChunkCount?: number;
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
@@ -563,10 +572,21 @@ export const createCollectionAndInsertData = async ({
     return { chunks: [], chunkSize, indexSize };
   })();
 
-  // 2. auth limit
+  if (maxChunks !== undefined && chunks.length > maxChunks) {
+    throw new UserConfigError(
+      `Sync dataset import chunk count ${chunks.length} exceeds limit ${maxChunks}`,
+      i18nT('dataset:legacy_import_chunk_limit_exceeded')
+    );
+  }
+
+  // 2. auth limit（异步估算与 Worker 共享同一 trainingMode，避免 Pro 开关差异导致误拒）
+  const insertLen =
+    estimatedChunkCount !== undefined
+      ? Math.round(predictDataLimitLength(trainingMode, { length: estimatedChunkCount }) * 0.7)
+      : predictDataLimitLength(trainingMode, chunks);
   await checkDatasetIndexLimit({
     teamId,
-    insertLen: predictDataLimitLength(trainingMode, chunks)
+    insertLen
   });
 
   const needsParse = !rawText && !importedTable && !imageIds;
@@ -1118,6 +1138,13 @@ export async function delCollection({
   await data.deleteByScope({ scope: { teamId, datasetIds, collectionIds }, tx });
   await deleteCollectionPermissions({ teamId, collectionIds, tx });
   await deleteFiles(keys, tx);
+  tx.afterCommit(() =>
+    scheduleDatasetParseChunksCleanup({
+      teamId: String(teamId),
+      datasetIds,
+      collectionIds
+    })
+  );
 }
 
 /** 每轮从主库重新取标记。每批独立提交，崩溃后从剩余分块继续，不需要额外的进度记录。 */
@@ -1172,6 +1199,16 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
           return false;
         }
         if (await qa.deleteMany({ ...scope, batchSize: 500 })) return false;
+        if (
+          await injectRepo(DatasetParseChunkRepoToken).deleteBatchByScope({
+            teamId,
+            datasetIds: [datasetId],
+            collectionIds,
+            limit: 500,
+            tx
+          })
+        )
+          return false;
 
         // 最后一批才移除删除凭据。ACL、旧图及源文件清理登记失败时整轮回滚。
         await deleteImages(collections, collections, tx);

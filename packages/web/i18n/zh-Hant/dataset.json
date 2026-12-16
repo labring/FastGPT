@@ -149,6 +149,7 @@
   "input_required_field_to_select_baseurl": "請先輸入必填信息",
   "insert_images": "新增圖片",
   "insert_images_success": "新增圖片成功，需等待訓練完成才會展示",
+  "legacy_import_chunk_limit_exceeded": "同步匯入介面最多支援 50,000 條分塊，超出上限請使用 V2 非同步匯入介面",
   "llm_paragraph_mode": "模型識別段落",
   "llm_paragraph_mode_auto": "自動",
   "llm_paragraph_mode_auto_desc": "當文本內容不含 Markdown 標題時，啟用模型識別。",

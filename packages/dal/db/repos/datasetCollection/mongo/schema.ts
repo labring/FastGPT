@@ -23,6 +23,7 @@ export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollec
 export type DatasetCollectionParseMongoDoc = {
   status: DatasetCollectionParseStatus;
   errorMsg?: string;
+  parseRunId?: string;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -130,7 +131,8 @@ const CollectionParseMongoSchema = new Schema(
       enum: DatasetCollectionParseStatusSchema.options,
       required: true
     },
-    errorMsg: String
+    errorMsg: String,
+    parseRunId: String
   },
   { _id: false }
 );

@@ -149,6 +149,7 @@
   "input_required_field_to_select_baseurl": "请先输入必填信息",
   "insert_images": "新增图片",
   "insert_images_success": "新增图片成功，需等待训练完成才会展示",
+  "legacy_import_chunk_limit_exceeded": "同步导入接口最多支持 50,000 条分块，超出上限请使用 V2 异步导入接口",
   "llm_paragraph_mode": "模型识别段落",
   "llm_paragraph_mode_auto": "自动",
   "llm_paragraph_mode_auto_desc": "当文本内容不含 Markdown 标题时，启用模型识别。",

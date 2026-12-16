@@ -45,7 +45,7 @@ export function getSourceNameIcon({
   return 'file/fill/file';
 }
 
-export const predictDataLimitLength = (mode: TrainingModeEnum, data: any[]) => {
+export const predictDataLimitLength = (mode: TrainingModeEnum, data: { length: number }) => {
   if (mode === TrainingModeEnum.qa) return data.length * 20;
   if (mode === TrainingModeEnum.auto) return data.length * 5;
   if (mode === TrainingModeEnum.image) return data.length * 2;

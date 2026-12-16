@@ -1,0 +1,535 @@
+import type { Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertPhase1APureOceanBaseFailClosed,
+  createContractBackends,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
+import {
+  datasetParseChunkMongoCollection,
+  type DatasetParseChunkMongoDoc
+} from '../../../../db/repos/datasetParseChunk/mongo/schema';
+
+describe('DatasetParseChunkRepository Phase 1A OceanBase fail-closed guardrail', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('throws DbConfigurationError when pure OceanBase runtime has no fallbackMongo', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const id = createEntityId();
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.createMany({ items: [] }),
+        () =>
+          repo.listBatchForPromotion({
+            teamId: id,
+            datasetId: id,
+            collectionId: id,
+            parseRunId: 'run-1',
+            limit: 10
+          }),
+        () =>
+          repo.deleteByIds({
+            teamId: id,
+            datasetId: id,
+            collectionId: id,
+            parseRunId: 'run-1',
+            ids: [id]
+          }),
+        () =>
+          repo.deleteBatchByParseRun({
+            teamId: id,
+            datasetId: id,
+            collectionId: id,
+            parseRunId: 'run-1'
+          }),
+        () => repo.deleteBatchByScope({ scope: { teamId: id, collectionId: id } }),
+        () => repo.findExpiredBatchScope({ before: new Date() })
+      ],
+      expectedMessagePattern: /DatasetParseChunkRepository/
+    });
+  });
+
+  it('declares ordered promotion index and non-TTL createdAt index with fg_ naming', () => {
+    expect(datasetParseChunkMongoCollection.indexes).toEqual([
+      {
+        key: { teamId: 1, datasetId: 1, collectionId: 1, parseRunId: 1, seq: 1 },
+        options: { name: 'fg_dpc_scope_run_seq', background: true }
+      },
+      {
+        key: { createdAt: 1, _id: 1 },
+        options: { name: 'fg_dpc_created_at' }
+      }
+    ]);
+  });
+
+  it('routes to fallbackMongo in hybrid OceanBase mode and rejects OceanBase tx even on empty/invalid inputs', async () => {
+    await runPhase1AHybridVerification({
+      collections: [datasetParseChunkMongoCollection],
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetParseChunkRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const datasetId = createEntityId();
+        const collectionId = createEntityId();
+        const createdAt = new Date();
+
+        const inserted = await runInTransaction(
+          async (mongoTx) =>
+            repo.createMany({
+              items: [
+                {
+                  teamId,
+                  tmbId,
+                  datasetId,
+                  collectionId,
+                  parseRunId: 'hybrid-run',
+                  seq: 0,
+                  q: 'hybrid-chunk',
+                  indexStatus: DatasetDataIndexStageEnum.index,
+                  createdAt
+                }
+              ],
+              tx: mongoTx
+            }),
+          { repos: [DatasetParseChunkRepoToken] }
+        );
+        expect(inserted).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByIds({
+            teamId: 'invalid',
+            datasetId,
+            collectionId,
+            parseRunId: 'hybrid-run',
+            ids: [],
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteBatchByParseRun({
+            teamId: 'invalid',
+            datasetId,
+            collectionId,
+            parseRunId: 'hybrid-run',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteBatchByScope({ scope: {}, tx: obTx }));
+      }
+    });
+  });
+});
+
+const backends = createContractBackends({
+  mongoCollections: [datasetParseChunkMongoCollection]
+});
+
+describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  it('supports createMany preserving _id/fields, ordered promotion with exact hasMore boundary, and deleteByIds', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const createdAt = new Date();
+
+    const ids = [createEntityId(), createEntityId(), createEntityId()];
+    const count = await repo.createMany({
+      items: [
+        {
+          _id: ids[2],
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-a',
+          seq: 2,
+          q: 'chunk-2',
+          chunkIndex: 2,
+          indexStatus: DatasetDataIndexStageEnum.auto,
+          createdAt
+        },
+        {
+          _id: ids[0],
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-a',
+          seq: 0,
+          q: 'chunk-0',
+          a: 'answer-0',
+          metadata: { source: 'csv', page: 1 },
+          draftIndexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'custom-idx' }],
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          synonymVersion: 3,
+          trainingIndexSize: 512,
+          createdAt
+        },
+        {
+          _id: ids[1],
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-a',
+          seq: 1,
+          q: 'chunk-1',
+          chunkIndex: 1,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-other',
+          seq: 0,
+          q: 'other-run',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt
+        }
+      ]
+    });
+    expect(count).toBe(4);
+
+    // 同一预生成 _id 重复写入必须经 DAL 统一转换为 DbUniqueConflictError
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            _id: ids[0],
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            parseRunId: 'run-a',
+            seq: 99,
+            q: 'dup',
+            indexStatus: DatasetDataIndexStageEnum.index,
+            createdAt
+          }
+        ]
+      })
+    ).rejects.toThrow(DbUniqueConflictError);
+    expect(
+      (
+        await repo.listBatchForPromotion({
+          teamId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-a',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(3);
+
+    // limit=2 with 3 items -> hasMore=true and strictly sorted by seq: 0, 1
+    const page1 = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-a',
+      limit: 2
+    });
+    expect(page1.hasMore).toBe(true);
+    expect(page1.items.map((item) => item._id)).toEqual([ids[0], ids[1]]);
+    expect(page1.items[0]).toMatchObject({
+      _id: ids[0],
+      q: 'chunk-0',
+      a: 'answer-0',
+      metadata: { source: 'csv', page: 1 },
+      draftIndexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'custom-idx' }],
+      chunkIndex: 0,
+      indexStatus: DatasetDataIndexStageEnum.index,
+      synonymVersion: 3,
+      trainingIndexSize: 512
+    });
+
+    // deleteByIds scoped to parseRunId must not touch run-other
+    const deleted1 = await repo.deleteByIds({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-a',
+      ids: [ids[0], ids[1]]
+    });
+    expect(deleted1).toBe(2);
+
+    // Remaining 1 item with limit=1 -> exact boundary hasMore=false
+    const page2 = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-a',
+      limit: 1
+    });
+    expect(page2.hasMore).toBe(false);
+    expect(page2.items.map((item) => item._id)).toEqual([ids[2]]);
+    expect(page2.items[0].indexStatus).toBe(DatasetDataIndexStageEnum.auto);
+
+    expect(
+      (
+        await repo.listBatchForPromotion({
+          teamId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-other',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(1);
+  });
+
+  it('supports paginated deleteBatchByParseRun and scoped deleteBatchByScope without wiping on empty scope', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetA = createEntityId();
+    const datasetB = createEntityId();
+    const colA = createEntityId();
+    const colB = createEntityId();
+    const createdAt = new Date();
+
+    await repo.createMany({
+      items: [
+        ...Array.from({ length: 5 }, (_, seq) => ({
+          teamId,
+          tmbId,
+          datasetId: datasetA,
+          collectionId: colA,
+          parseRunId: 'run-clean',
+          seq,
+          q: `clean-${seq}`,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt
+        })),
+        {
+          teamId,
+          tmbId,
+          datasetId: datasetA,
+          collectionId: colA,
+          parseRunId: 'run-keep',
+          seq: 0,
+          q: 'keep',
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId: datasetB,
+          collectionId: colB,
+          parseRunId: 'run-other-ds',
+          seq: 0,
+          q: 'other-ds',
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt
+        }
+      ]
+    });
+
+    // Paginated delete by parseRunId respects limit=2
+    expect(
+      await repo.deleteBatchByParseRun({
+        teamId,
+        datasetId: datasetA,
+        collectionId: colA,
+        parseRunId: 'run-clean',
+        limit: 2
+      })
+    ).toBe(2);
+    expect(
+      (
+        await repo.listBatchForPromotion({
+          teamId,
+          datasetId: datasetA,
+          collectionId: colA,
+          parseRunId: 'run-clean',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(3);
+
+    // Empty scope must fail closed (delete 0 rows)
+    expect(await repo.deleteBatchByScope({ scope: {} })).toBe(0);
+
+    // Delete collection A scope deletes remaining run-clean + run-keep, preserves datasetB
+    expect(
+      await repo.deleteBatchByScope({
+        scope: { teamId, datasetIds: [datasetA], collectionIds: [colA] },
+        limit: 10
+      })
+    ).toBe(4);
+    expect(
+      (
+        await repo.listBatchForPromotion({
+          teamId,
+          datasetId: datasetA,
+          collectionId: colA,
+          parseRunId: 'run-keep',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(0);
+    expect(
+      (
+        await repo.listBatchForPromotion({
+          teamId,
+          datasetId: datasetB,
+          collectionId: colB,
+          parseRunId: 'run-other-ds',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(1);
+  });
+
+  it('fails strictly on corrupted rows during promotion and finds expired batches excluding protected runs', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const oldDate = new Date(Date.now() - 48 * 3600_000);
+    const midDate = new Date(Date.now() - 36 * 3600_000);
+    const freshDate = new Date();
+    const corruptedId = createEntityId();
+
+    await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-old-committed',
+          seq: 0,
+          q: 'old-committed',
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt: oldDate
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-old-orphan',
+          seq: 0,
+          q: 'old-orphan',
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt: midDate
+        },
+        {
+          _id: corruptedId,
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'run-fresh',
+          seq: 0,
+          q: 'fresh-row',
+          indexStatus: DatasetDataIndexStageEnum.index,
+          createdAt: freshDate
+        }
+      ]
+    });
+
+    const cutoff = new Date(Date.now() - 24 * 3600_000);
+    const firstScope = await repo.findExpiredBatchScope({ before: cutoff });
+    expect(firstScope).toEqual({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-old-committed',
+      cursor: {
+        createdAt: oldDate,
+        id: expect.any(String)
+      }
+    });
+    const secondScope = await repo.findExpiredBatchScope({
+      before: cutoff,
+      excludeParseRunIds: ['run-old-committed']
+    });
+    expect(secondScope).toEqual({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'run-old-orphan',
+      cursor: {
+        createdAt: midDate,
+        id: expect.any(String)
+      }
+    });
+    // 按 (createdAt, _id) 键集游标继续向后扫描，可直接越过前序受保护批次，无需依赖超长 excludeParseRunIds
+    expect(
+      await repo.findExpiredBatchScope({
+        before: cutoff,
+        after: firstScope!.cursor
+      })
+    ).toEqual(secondScope);
+    expect(
+      await repo.findExpiredBatchScope({
+        before: cutoff,
+        after: secondScope!.cursor
+      })
+    ).toBeNull();
+    expect(
+      await repo.findExpiredBatchScope({
+        before: cutoff,
+        excludeParseRunIds: ['run-old-committed', 'run-old-orphan']
+      })
+    ).toBeNull();
+
+    // 破坏暂存行枚举状态后，listBatchForPromotion 必须逐行严格报错，禁止 Warn & Skip 静默丢弃
+    const model = getDbRuntime('mongo').bindMongoModel<
+      DatasetParseChunkMongoDoc,
+      Model<DatasetParseChunkMongoDoc>
+    >(datasetParseChunkMongoCollection);
+    await model.collection.updateOne(
+      { parseRunId: 'run-fresh' },
+      { $set: { indexStatus: 'corrupted_status' } }
+    );
+    await expect(
+      repo.listBatchForPromotion({
+        teamId,
+        datasetId,
+        collectionId,
+        parseRunId: 'run-fresh',
+        limit: 10
+      })
+    ).rejects.toThrow();
+  });
+});

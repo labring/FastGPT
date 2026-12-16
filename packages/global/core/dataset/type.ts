@@ -256,7 +256,11 @@ export const DatasetCollectionTrainingSchema = z.object({
   status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
   parse: z
-    .object({ status: DatasetCollectionParseStatusSchema, errorMsg: z.string().optional() })
+    .object({
+      status: DatasetCollectionParseStatusSchema,
+      errorMsg: z.string().optional(),
+      parseRunId: z.string().min(1).optional()
+    })
     .optional(),
   usageId: ObjectIdSchema,
   runId: z.string().optional(),

@@ -25,6 +25,7 @@ type IncomingMessage = {
     sharedBuffer?: SharedArrayBuffer;
     bufferSize: number;
     sparseXlsxRows?: boolean;
+    getFormatText?: boolean;
     imageKeyOptions?: {
       prefix: string;
       expiredTime?: Date;
@@ -83,7 +84,11 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
 
 const read = async (
   params: ReadRawTextByBuffer,
-  options: { uploadFile?: UploadFileHandler; sparseXlsxRows?: boolean } = {}
+  options: {
+    uploadFile?: UploadFileHandler;
+    sparseXlsxRows?: boolean;
+    getFormatText?: boolean;
+  } = {}
 ) => {
   if (options.sparseXlsxRows && params.extension !== 'xlsx') {
     throw new Error('Expected an XLSX workbook for structured import');
@@ -109,7 +114,7 @@ const read = async (
     case 'xlsx':
       return readXlsxRawText(params, { sparseRows: options.sparseXlsxRows });
     case 'csv':
-      return readCsvRawText(params);
+      return readCsvRawText(params, { formatText: options.getFormatText !== false });
     case 'ofd':
       return readOfdFile(params);
     default:
@@ -140,7 +145,8 @@ parentPort?.on('message', async (props: IncomingMessage) => {
     extension,
     encoding,
     imageKeyOptions,
-    sparseXlsxRows
+    sparseXlsxRows,
+    getFormatText
   } = props;
 
   await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
@@ -167,7 +173,7 @@ parentPort?.on('message', async (props: IncomingMessage) => {
         processingStartedAt = performance.now();
         const data = await read(
           { extension: finalExtension, encoding: finalEncoding, buffer },
-          { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows }
+          { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows, getFormatText }
         );
 
         parentPort?.postMessage({

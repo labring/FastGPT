@@ -54,6 +54,7 @@ type ReadFileWorkerProps = {
   initialResourceBytes?: number;
   sourceKind?: FileSource['kind'] | 'buffer';
   sparseXlsxRows?: boolean;
+  getFormatText?: boolean;
   imageKeyOptions?: {
     prefix: string;
     expiredTime?: Date;
@@ -134,12 +135,14 @@ export const readRawContentFromSource = ({
   caller,
   imageKeyOptions,
   sparseXlsxRows,
+  getFormatText,
   signal: callerSignal
 }: {
   source: FileSource;
   caller?: ReadFileCaller;
   imageKeyOptions?: ReadFileWorkerProps['imageKeyOptions'];
   sparseXlsxRows?: boolean;
+  getFormatText?: boolean;
   signal?: AbortSignal;
 }) => {
   if (callerSignal?.aborted) {
@@ -174,7 +177,8 @@ export const readRawContentFromSource = ({
       initialResourceBytes,
       sourceKind: source.kind,
       imageKeyOptions,
-      ...(sparseXlsxRows ? { sparseXlsxRows } : {})
+      ...(sparseXlsxRows ? { sparseXlsxRows } : {}),
+      ...(getFormatText === false ? { getFormatText: false } : {})
     },
     undefined,
     withReadFileMetrics({
@@ -264,6 +268,7 @@ export const readRawContentFromBuffer = (props: {
   extension: string;
   encoding: string;
   buffer: Buffer;
+  getFormatText?: boolean;
   imageKeyOptions?: {
     prefix: string;
     expiredTime?: Date;
@@ -294,7 +299,8 @@ export const readRawContentFromBuffer = (props: {
         encoding: props.encoding,
         buffer: sourceArrayBuffer,
         bufferSize,
-        imageKeyOptions: props.imageKeyOptions
+        imageKeyOptions: props.imageKeyOptions,
+        ...(props.getFormatText === false ? { getFormatText: false } : {})
       },
       [sourceArrayBuffer],
       handlers
@@ -311,7 +317,8 @@ export const readRawContentFromBuffer = (props: {
       encoding: props.encoding,
       sharedBuffer,
       bufferSize,
-      imageKeyOptions: props.imageKeyOptions
+      imageKeyOptions: props.imageKeyOptions,
+      ...(props.getFormatText === false ? { getFormatText: false } : {})
     },
     undefined,
     handlers

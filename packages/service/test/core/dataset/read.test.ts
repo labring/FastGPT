@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getDatasetFileRawText: vi.fn(),
+  getDatasetFileSource: vi.fn(),
   readFileContentBySource: vi.fn(),
   getTeamFileSizeLimitBytes: vi.fn(),
   getApiFileContent: vi.fn()
@@ -11,7 +12,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
-    getDatasetFileRawText: mocks.getDatasetFileRawText
+    getDatasetFileRawText: mocks.getDatasetFileRawText,
+    getDatasetFileSource: mocks.getDatasetFileSource
   })
 }));
 
@@ -29,7 +31,12 @@ vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   })
 }));
 
-import { readDatasetSourceRawText, readFileRawTextByUrl } from '@fastgpt/service/core/dataset/read';
+import {
+  detectDatasetCsvDelimiter,
+  rawText2Chunks,
+  readDatasetSourceRawText,
+  readFileRawTextByUrl
+} from '@fastgpt/service/core/dataset/read';
 
 describe('readDatasetSourceRawText', () => {
   beforeEach(() => {
@@ -77,6 +84,44 @@ describe('readDatasetSourceRawText', () => {
         datasetId: 'dataset-a'
       })
     );
+  });
+
+  it('reads backup/template CSV via built-in system parse with forceSystemParse and bypasses rawText cache', async () => {
+    const csvSource = {
+      kind: 's3' as const,
+      sizeBytes: 32,
+      metadata: { filename: 'template.csv', extension: 'csv' },
+      materialize: vi.fn()
+    };
+    mocks.getDatasetFileSource.mockResolvedValueOnce(csvSource);
+    mocks.readFileContentBySource.mockResolvedValueOnce({ rawText: 'q,a\nQ1,A1' });
+
+    await expect(
+      readDatasetSourceRawText({
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        type: DatasetSourceReadTypeEnum.fileLocal,
+        sourceId: 'dataset/dataset-a/template.csv',
+        datasetId: 'dataset-a',
+        backupParse: true
+      })
+    ).resolves.toEqual({
+      title: 'template.csv',
+      rawText: 'q,a\nQ1,A1'
+    });
+
+    expect(mocks.getDatasetFileRawText).not.toHaveBeenCalled();
+    expect(mocks.getDatasetFileSource).toHaveBeenCalledWith({
+      fileId: 'dataset/dataset-a/template.csv',
+      datasetId: 'dataset-a'
+    });
+    expect(mocks.readFileContentBySource).toHaveBeenCalledWith({
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      source: csvSource,
+      getFormatText: false,
+      forceSystemParse: true
+    });
   });
 
   it('passes training usageId through external file parsing', async () => {
@@ -167,5 +212,23 @@ describe('readFileRawTextByUrl', () => {
         source: expect.objectContaining({ maxSizeBytes: 999 })
       })
     );
+  });
+});
+
+describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
+  it('detects typed CSV header delimiters even with BOM, blank lines, or >16 KiB quoted cells', async () => {
+    const longValue = 'a'.repeat(17_000);
+    const semicolonCsv = `\uFEFF\n\nq;a\n"${longValue}";ans\n`;
+
+    expect(detectDatasetCsvDelimiter(semicolonCsv)).toBe(';');
+    expect(detectDatasetCsvDelimiter('q\ta\tindex\nQ1\tA1\tidx1')).toBe('\t');
+    expect(detectDatasetCsvDelimiter('q|a\nQ1|A1')).toBe('|');
+    expect(detectDatasetCsvDelimiter('question;answer\nQ1;A1')).toBeUndefined();
+
+    const chunks = await rawText2Chunks({
+      rawText: semicolonCsv,
+      backupParse: true
+    });
+    expect(chunks).toEqual([{ q: longValue, a: 'ans', indexes: [] }]);
   });
 });

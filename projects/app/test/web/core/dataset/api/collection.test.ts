@@ -16,25 +16,45 @@ vi.mock('@/web/common/api/request', () => ({
 import {
   canBatchDownloadDatasetCollections,
   createBatchDownloadDatasetCollectionsSubmitter,
+  postBackupDatasetCollection,
   postTemplateDatasetCollection
 } from '@/web/core/dataset/api/collection';
 
-describe('template dataset import', () => {
+describe('template and backup dataset import', () => {
   it.each([
     ['中文%20.csv', '中文%20.csv'],
     ['file%20name.csv', 'file%20name.csv'],
     ['file%22name.csv', 'file%22name.csv'],
     ['file name.csv', 'file name.csv']
-  ])('preserves the uploaded filename %s', (filename, multipartFilename) => {
-    postTemplateDatasetCollection({
-      datasetId: 'dataset-1',
-      file: new File(['q,a'], filename),
+  ])(
+    'preserves the uploaded filename %s and posts to templateV2',
+    (filename, multipartFilename) => {
+      postTemplateDatasetCollection({
+        datasetId: 'dataset-1',
+        file: new File(['q,a'], filename),
+        percentListen: vi.fn()
+      });
+
+      const call = mocks.post.mock.lastCall?.[0];
+      expect(call?.url).toBe('/core/dataset/collection/create/templateV2');
+      const form = call?.data as FormData;
+      expect((form.get('file') as File).name).toBe(multipartFilename);
+      expect(JSON.parse(form.get('data') as string)).toEqual({ datasetId: 'dataset-1' });
+    }
+  );
+
+  it('posts backup imports to backupV2', () => {
+    postBackupDatasetCollection({
+      datasetId: 'dataset-2',
+      file: new File(['q,a'], 'backup.csv'),
       percentListen: vi.fn()
     });
 
-    const form = mocks.post.mock.lastCall?.[0]?.data as FormData;
-    expect((form.get('file') as File).name).toBe(multipartFilename);
-    expect(JSON.parse(form.get('data') as string)).toEqual({ datasetId: 'dataset-1' });
+    const call = mocks.post.mock.lastCall?.[0];
+    expect(call?.url).toBe('/core/dataset/collection/create/backupV2');
+    const form = call?.data as FormData;
+    expect((form.get('file') as File).name).toBe('backup.csv');
+    expect(JSON.parse(form.get('data') as string)).toEqual({ datasetId: 'dataset-2' });
   });
 });
 

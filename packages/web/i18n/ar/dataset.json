@@ -149,6 +149,7 @@
   "input_required_field_to_select_baseurl": "أدخل المعلومات المطلوبة أولًا",
   "insert_images": "الصور المضافة",
   "insert_images_success": "تمت إضافة الصورة. ستظهر بعد انتهاء الفهرسة.",
+  "legacy_import_chunk_limit_exceeded": "تدعم واجهة الاستيراد المتزامن ما يصل إلى 50,000 مقطع. يرجى استخدام واجهة الاستيراد غير المتزامن V2 للملفات الأكبر حجمًا",
   "llm_paragraph_mode": "التعرف على الفقرات بالنموذج اللغوي",
   "llm_paragraph_mode_auto": "تلقائي",
   "llm_paragraph_mode_auto_desc": "فعّل التعرف بالنموذج عندما لا يحتوي النص على عنوان Markdown.",

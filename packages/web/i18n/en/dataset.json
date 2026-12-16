@@ -149,6 +149,7 @@
   "input_required_field_to_select_baseurl": "Please enter the required information first",
   "insert_images": "Added pictures",
   "insert_images_success": "Image added. It will appear after indexing finishes.",
+  "legacy_import_chunk_limit_exceeded": "The synchronous import endpoint supports up to 50,000 chunks. Use the V2 asynchronous import endpoint for larger files",
   "llm_paragraph_mode": "LLM recognition paragraph",
   "llm_paragraph_mode_auto": "Automatic",
   "llm_paragraph_mode_auto_desc": "Enable model recognition when the text content does not contain a Markdown title.",
