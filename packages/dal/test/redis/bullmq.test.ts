@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getConfiguredRedisBullMQRuntime,
   getRedisBullMQRuntime,
+  QueueNames,
   RedisBullMQRuntime,
   type RedisBullMQRuntimeOptions
 } from '../../redis/bullmq';
@@ -23,6 +24,7 @@ type MockWorkerRecord = EventEmitter & {
   readonly processor: unknown;
   readonly options: Record<string, unknown>;
   readonly close: ReturnType<typeof vi.fn>;
+  readonly pause: ReturnType<typeof vi.fn>;
   readonly resume: ReturnType<typeof vi.fn>;
   readonly disconnect: ReturnType<typeof vi.fn>;
   readonly connection: { disconnect: ReturnType<typeof vi.fn> };
@@ -69,6 +71,7 @@ vi.mock('bullmq', async () => {
       bullMQMocks.onWorkerClose?.();
       this.emit('closed');
     });
+    readonly pause = vi.fn(async (_doNotWaitActive?: boolean) => undefined);
     readonly resume = vi.fn(async () => undefined);
     readonly disconnect = vi.fn(async () => undefined);
     readonly connection = {
@@ -395,6 +398,71 @@ describe('RedisBullMQRuntime', () => {
       error: closeError
     });
     expect(runtime.getState()).toBe('closed');
+  });
+
+  it('pauses and drains workflow workers without disturbing non-workflow workers until close()', async () => {
+    vi.useFakeTimers();
+    try {
+      const { runtime } = createBullMQRuntime();
+      const processor = vi.fn();
+
+      runtime.getQueue(QueueNames.workflowAsync);
+      runtime.getQueue(QueueNames.datasetSync);
+      runtime.getWorker(QueueNames.workflowAsync, processor);
+      runtime.getWorker(QueueNames.workflowRealtime, processor);
+      runtime.getWorker(QueueNames.datasetSync, processor);
+
+      const [workflowAsyncWorker, workflowRealtimeWorker, datasetSyncWorker] = bullMQMocks.workers;
+
+      await expect(runtime.pauseWorkflowWorkers()).resolves.toBe(2);
+      expect(workflowAsyncWorker.pause).toHaveBeenCalledWith(true);
+      expect(workflowRealtimeWorker.pause).toHaveBeenCalledWith(true);
+      expect(datasetSyncWorker.pause).not.toHaveBeenCalled();
+
+      workflowAsyncWorker.emit('paused');
+      datasetSyncWorker.emit('paused');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(workflowAsyncWorker.resume).not.toHaveBeenCalled();
+      expect(datasetSyncWorker.resume).toHaveBeenCalledTimes(1);
+
+      await expect(runtime.drainWorkflowWorkers({ timeoutMs: 2_000 })).resolves.toEqual({
+        drainedCount: 2,
+        timedOut: false
+      });
+
+      expect(bullMQMocks.closeOrder).toEqual([
+        `worker:${QueueNames.workflowAsync}:false`,
+        `worker:${QueueNames.workflowRealtime}:false`
+      ]);
+      expect(datasetSyncWorker.close).not.toHaveBeenCalled();
+      expect(runtime.getState()).toBe('running');
+
+      await runtime.close();
+
+      expect(bullMQMocks.closeOrder).toEqual([
+        `worker:${QueueNames.workflowAsync}:false`,
+        `worker:${QueueNames.workflowRealtime}:false`,
+        `worker:${QueueNames.datasetSync}:true`,
+        `queue:${QueueNames.workflowAsync}`,
+        `queue:${QueueNames.datasetSync}`
+      ]);
+      expect(runtime.getState()).toBe('closed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns safe empty results for workflow pause and drain once runtime is closed', async () => {
+    const { runtime } = createBullMQRuntime();
+    runtime.getWorker(QueueNames.workflowAsync, vi.fn());
+
+    await runtime.close();
+
+    await expect(runtime.pauseWorkflowWorkers()).resolves.toBe(0);
+    await expect(runtime.drainWorkflowWorkers({ timeoutMs: 1_000 })).resolves.toEqual({
+      drainedCount: 0,
+      timedOut: false
+    });
   });
 });
 

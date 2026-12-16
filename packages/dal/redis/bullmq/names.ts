@@ -11,6 +11,10 @@ export enum QueueNames {
   sandboxDiskCheck = 'sandboxDiskCheck',
   modelIssueScan = 'modelIssueScan',
 
+  // Workflow
+  workflowRealtime = 'workflowRealtime',
+  workflowAsync = 'workflowAsync',
+
   // Delete Queue
   datasetDelete = 'datasetDelete',
   appDelete = 'appDelete',
@@ -27,3 +31,14 @@ export enum QueueNames {
   /** @deprecated */
   websiteSync = 'websiteSync'
 }
+
+/** 工作流双车道队列清单（在线实时对话与后台定时/异步调度物理隔离）。 */
+export const WORKFLOW_QUEUE_NAMES = [
+  QueueNames.workflowRealtime,
+  QueueNames.workflowAsync
+] as const;
+
+const WORKFLOW_QUEUE_NAME_SET: ReadonlySet<string> = new Set(WORKFLOW_QUEUE_NAMES);
+
+/** 判断队列名是否属于工作流双车道队列，用于启用优雅停机排空与防重放策略。 */
+export const isWorkflowQueueName = (name: string): boolean => WORKFLOW_QUEUE_NAME_SET.has(name);
