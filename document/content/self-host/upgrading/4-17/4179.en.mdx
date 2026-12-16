@@ -1,0 +1,35 @@
+---
+title: V4.17.9
+description: FastGPT V4.17.9 release notes adding a manual migration script to restore unsynced auto-saved legacy Workflow drafts from V4.14.0 and earlier.
+releaseTime: '2026-12-16'
+upgradeTags:
+  - MIGRATION
+---
+
+## Upgrade guide
+
+### Image updates
+
+- Update the fastgpt-app (FastGPT main service) image tag to v4.17.9.
+
+### Configuration and scope
+
+This update requires no new environment variables. It provides an **on-demand manual** draft recovery script that does not block service startup—deployments unaffected by the scenarios below do not need to run it:
+
+- **Affected apps**: Primarily **Workflow apps created in V4.14.0 or earlier that were never manually saved or published and relied only on auto-save** (also covers existing apps converted in place via "Convert to Workflow" during V4.16.0–V4.17.0 without writing a version record).
+- **Root cause**: Legacy auto-save only updated the Workflow fields on the `apps` collection without writing to `app_versions`. Starting in V4.17.1, the editor reads the latest draft from `app_versions` first, making pre-upgrade unsynced drafts invisible and falling back to the initial published version.
+- **Safety boundary**: The script only appends a single unpublished draft version for apps that had unsynced pre-upgrade edits and have not been edited since upgrading. **Published versions, live serving pointers, and any post-upgrade manual or auto-saved versions remain untouched.**
+
+### Upgrade scripts
+
+#### Restore unsynced legacy app drafts (`20261216_backfill_legacy_app_drafts`)
+
+- **Trigger mode**: Manual (run under **Admin Console → System Upgrade**)
+- **Prerequisites**:
+  1. Confirm that **all App and, if applicable, Pro nodes are upgraded and all legacy nodes have exited**;
+  2. Wait until the automatic task **Backfill App resource snapshots** (`20260916_backfill_app_resource_snapshots`) succeeds.
+- **Behavior**: Scans existing apps in background batches, compares normalized Workflow definitions, filters unauthorized or cross-team resource references, and writes one unpublished draft version inside a transaction using a deterministic ID. Supports checkpoint resumption, retry after fixing failed records, and concurrency deduplication. When upgrading later to V4.18.3+, the completed state is reused automatically without re-running.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where unpublished drafts of certain legacy apps became invisible in the editor after upgrading to V4.17.1+—specifically **Workflow apps from V4.14.0 and earlier that were only auto-saved without ever being manually saved or published**, as well as apps converted in place during V4.16.0–V4.17.0 without version sync: added the manual system upgrade task **Restore unsynced legacy app drafts** (`20261216_backfill_legacy_app_drafts`), which runs after legacy nodes exit and **Backfill App resource snapshots** succeeds, compares legacy Workflow definitions against version snapshots in batches, filters unauthorized resources, and appends an unpublished draft version without modifying existing published versions.
