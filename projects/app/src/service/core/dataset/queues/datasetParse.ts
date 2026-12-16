@@ -239,7 +239,12 @@ export const prepareDatasetCollectionParse = async ({
   })();
 
   if (!sourceResult) return null;
-  const { title, rawText, importedTable } = sourceResult;
+  const {
+    title,
+    rawText,
+    importedTable,
+    pageBoundaries: rawPageBoundaries
+  } = sourceResult;
 
   // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
   // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
@@ -260,14 +265,6 @@ export const prepareDatasetCollectionParse = async ({
       paragraphUsage: undefined
     };
   }
-  if (!sourceResult) return null;
-  const {
-    title,
-    rawText,
-    importedTable,
-    pageBoundaries: rawPageBoundaries
-  } = sourceResult;
-
   // 3. LLM Pargraph
   const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
     await requestLLMPargraph({
@@ -298,6 +295,10 @@ export const prepareDatasetCollectionParse = async ({
     };
   }
 
+  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界
+  const textRewritten = totalInputTokens > 0 || resultText !== rawText;
+  const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
+
   // 4. Chunk split
   const chunks =
     importedTable?.chunks ??
@@ -314,7 +315,8 @@ export const prepareDatasetCollectionParse = async ({
       customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
       chunkSettingMode: collection.chunkSettingMode,
       trainingType: collection.trainingType,
-      backupParse: structured
+      backupParse: structured,
+      pageBoundaries
     }));
 
   // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估；
@@ -332,10 +334,6 @@ export const prepareDatasetCollectionParse = async ({
     teamId,
     insertLen: estimatedNewLen - existingCollectionVectorCount
   });
-
-  // 文本被 LLM 段落改写后行号与内容不再对应，此时不写边界
-  const textRewritten = totalInputTokens > 0 || resultText !== rawText;
-  const pageBoundaries = textRewritten ? undefined : rawPageBoundaries;
   // 'done'：边界可用；'stale'：解析侧有边界但文本被改写后行区间失效；'skipped'：解析未产出边界。
   // 消费方只判非 'done'，取值名不进对外契约。
   const pagingStatus: 'done' | 'stale' | 'skipped' = pageBoundaries

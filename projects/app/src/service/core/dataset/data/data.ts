@@ -415,14 +415,17 @@ export class DatasetDataOperation {
         const documentTraining =
           !commit && isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
         // 重试只改变状态、不更新 updateTime；失败修复还需校验状态，不能覆盖已恢复的任务。
+        const isContentChanged = nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '');
         const modifiedCount = await datasetDataRepo.updateContentAndIndexes({
           id: mongoData._id,
           q: nextQ,
           a: nextA,
           indexes: newIndexes,
+          // 正文真变了才清页码（页内定位/页码失效，与正文写入同一原子更新）；只改 indexes 不清
+          ...(isContentChanged ? { clearPageRange: true } : {}),
           ...(metadata !== undefined ? { metadata } : {}),
           ...(imageDescMap !== undefined ? { imageDescMap } : {}),
-          ...(nextQ !== (mongoData.q ?? '') || nextA !== (mongoData.a ?? '')
+          ...(isContentChanged
             ? {
                 history: [
                   { q: mongoData.q, a: mongoData.a, updateTime },
@@ -777,6 +780,8 @@ export class DatasetDataOperation {
           id: mongoData._id,
           q: nextQ,
           a: nextA,
+          // 正文真变了才清页码（与正文写入同一原子更新）；只改 indexes 不清
+          ...(isDataChanged ? { clearPageRange: true } : {}),
           ...(isDataChanged
             ? {
                 history: [

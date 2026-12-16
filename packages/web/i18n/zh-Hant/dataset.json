@@ -332,5 +332,5 @@
   "sync_children_enabled_next_sync_tip": "已開啟目錄同步，將在下次手動或定時同步時拉取該目錄的新增內容",
   "sync_children_paused_tip": "已關閉目錄同步，已匯入的檔案仍會正常更新",
   "chunk_page": "原檔案 {{pageStart}} 頁",
-  "chunk_page_range": "原檔案 {{pageStart}}–{{pageEnd}} 頁"
+  "chunk_page_range": "原檔案 {{pageStart}}-{{pageEnd}} 頁"
 }

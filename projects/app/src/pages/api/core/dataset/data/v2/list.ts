@@ -24,6 +24,7 @@ import { createS3DownloadAccessUrl } from '@fastgpt/service/common/s3/accessLink
 import {
   getCollectionPageBoundaries,
   getDataPageLines,
+  getDataPageRange,
   resolvePageRange
 } from '@fastgpt/service/core/dataset/pageRange';
 import {
@@ -135,17 +136,17 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
     })
   );
 
-  // IPD 1154869：按 collection.metadata.pageBoundaries 给每个分块补原始文件页码
+  // 分块页码。写入时已定稿（metadata.pageStart/pageEnd）直接读；
+  // 老数据（只有 startLine/startChar）回退用 collection.metadata.pageBoundaries 换算。
   const pageBoundaries = getCollectionPageBoundaries(collection.metadata);
-  const listWithPages = pageBoundaries
-    ? formatList.map((item) => {
-        const range = resolvePageRange({
-          pageBoundaries,
-          ...getDataPageLines(item.metadata)
-        });
-        return { ...item, pageStart: range?.pageStart ?? null, pageEnd: range?.pageEnd ?? null };
-      })
-    : formatList;
+  const listWithPages = formatList.map((item) => {
+    const range =
+      getDataPageRange(item.metadata) ??
+      (pageBoundaries
+        ? resolvePageRange({ pageBoundaries, ...getDataPageLines(item.metadata) })
+        : null);
+    return { ...item, pageStart: range?.pageStart ?? null, pageEnd: range?.pageEnd ?? null };
+  });
 
   return GetDatasetDataListResponseSchema.parse({
     total,

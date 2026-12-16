@@ -1098,6 +1098,8 @@ export type DatasetDataRepository = {
       q: string;
       a: string;
       indexes: readonly DatasetDataIndexItemWriteInput[];
+      /** 正文 q/a 确实变化时由调用方置 true：同一次更新里 $unset metadata.pageRange（页码失效）。 */
+      clearPageRange?: boolean;
       metadata?: Record<string, unknown>;
       imageDescMap?: Record<string, string>;
       history?: readonly DatasetDataHistoryWriteInput[];
@@ -1128,6 +1130,8 @@ export type DatasetDataRepository = {
       id: string;
       q: string;
       a: string;
+      /** 正文 q/a 确实变化时由调用方置 true：同一次更新里移除 metadata.pageRange（页码失效）。 */
+      clearPageRange?: boolean;
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];

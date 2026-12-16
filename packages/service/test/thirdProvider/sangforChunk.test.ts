@@ -61,12 +61,67 @@ describe('chunkByIultmzh', () => {
 
     const result = await chunkByIultmzh({ text: 'content', chunkSize, timeoutMs, url });
     expect(result[0].metadata).toEqual({
-      startChar: 0,
-      endChar: 120,
-      startLine: 1,
-      endLine: 3
+      pageRange: { startChar: 0, endChar: 120, startLine: 1, endLine: 3 }
     });
-    expect(result[1].metadata).toEqual({ startLine: 4, endLine: 6 });
+    expect(result[1].metadata).toEqual({ pageRange: { startLine: 4, endLine: 6 } });
+  });
+
+  it('passes page_boundaries through and reads page_start/page_end into metadata', async () => {
+    mockPost.mockResolvedValue({
+      data: {
+        chunks: [
+          { index: 0, text: 'chunk one', start_line: 1, end_line: 3, page_start: 1, page_end: 2 }
+        ],
+        count: 1
+      }
+    });
+
+    const result = await chunkByIultmzh({
+      text: 'content',
+      url,
+      chunkSize,
+      timeoutMs,
+      pageBoundaries: [1, 4]
+    });
+
+    expect(mockPost).toHaveBeenCalledWith(
+      url,
+      { markdown: 'content', chunk_sizes: { text: chunkSize }, page_boundaries: [1, 4] },
+      expect.anything()
+    );
+    expect(result[0].metadata).toMatchObject({
+      pageRange: { startLine: 1, endLine: 3, pageStart: 1, pageEnd: 2 }
+    });
+  });
+
+  it('retries without page_boundaries when the service rejects the field with 422', async () => {
+    mockPost.mockRejectedValueOnce({ response: { status: 422 } }).mockResolvedValueOnce({
+      data: { chunks: [{ index: 0, text: 'chunk one', start_line: 1, end_line: 2 }], count: 1 }
+    });
+
+    const result = await chunkByIultmzh({
+      text: 'content',
+      url,
+      chunkSize,
+      timeoutMs,
+      pageBoundaries: [1, 3]
+    });
+
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPost.mock.calls[0][1]).toMatchObject({ page_boundaries: [1, 3] });
+    expect(mockPost.mock.calls[1][1]).toEqual({
+      markdown: 'content',
+      chunk_sizes: { text: chunkSize }
+    });
+    expect(result[0].metadata).toEqual({ pageRange: { startLine: 1, endLine: 2 } });
+  });
+
+  it('does not retry when the failure is not a 422 validation error', async () => {
+    mockPost.mockRejectedValueOnce({ response: { status: 500 } });
+    await expect(
+      chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs, pageBoundaries: [1, 3] })
+    ).rejects.toBe(DatasetErrEnum.externalChunkFailed);
+    expect(mockPost).toHaveBeenCalledTimes(1);
   });
 
   it('rejects with externalChunkNotConfigured when no url is configured', async () => {

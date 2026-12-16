@@ -430,6 +430,22 @@ const SUBTREE_VIEW_CONFIG: {
  * dataset_collections 集合的 MongoDB 完整领域仓储实现。
  * 统一封装底层驱动访问、ObjectId 转换、事务与读写分离（含 `readConcern: local` 副本读）及 Zod 读归一化。
  */
+/**
+ * 解析完成时对 collection 的更新载荷（暂存提交 `commitTrainingParseStaging` 与直接完成
+ * `completeTrainingParse` 共用同一套 set/unset 规则）。
+ */
+type ParseCollectionUpdate = (
+  | { name?: undefined; nameSortKey?: undefined }
+  | { name: string; nameSortKey: string }
+) & {
+  rawTextLength?: number;
+  hashRawText?: string;
+  updateTime?: Date;
+  /** null = 显式清掉旧页码边界（重训未产出边界时）；undefined = 不动 */
+  'metadata.pageBoundaries'?: number[] | null;
+  'metadata.pagingStatus'?: string;
+};
+
 export class MongoDatasetCollectionRepository
   extends MongoRepositoryBase<DatasetCollectionMongoDoc, typeof DatasetCollectionReadSchema>
   implements DatasetCollectionRepository
@@ -3868,19 +3884,12 @@ export class MongoDatasetCollectionRepository
     return res.matchedCount > 0;
   }
 
-  private buildParseCollectionUpdateFields(
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-      'metadata.pageBoundaries'?: number[] | null;
-      'metadata.pagingStatus'?: string;
-    }
-  ): Record<string, unknown> {
+  private buildParseCollectionUpdateFields(update?: ParseCollectionUpdate): {
+    setFields: Record<string, unknown>;
+    unsetFields: Record<string, ''>;
+  } {
     const setFields: Record<string, unknown> = {};
+    const unsetFields: Record<string, ''> = {};
     if (update !== undefined) {
       if (update.name !== undefined) {
         setFields.name = update.name;
@@ -3897,6 +3906,7 @@ export class MongoDatasetCollectionRepository
       }
       if (update['metadata.pageBoundaries'] === null) {
         // null = 显式清掉旧页码边界（重新解析未产出边界时），见 datasetParse collectionUpdate
+        unsetFields['metadata.pageBoundaries'] = '';
       } else if (update['metadata.pageBoundaries'] !== undefined) {
         setFields['metadata.pageBoundaries'] = update['metadata.pageBoundaries'];
       }
@@ -3904,7 +3914,7 @@ export class MongoDatasetCollectionRepository
         setFields['metadata.pagingStatus'] = update['metadata.pagingStatus'];
       }
     }
-    return setFields;
+    return { setFields, unsetFields };
   }
 
   async commitTrainingParseStaging({
@@ -3919,16 +3929,7 @@ export class MongoDatasetCollectionRepository
     runId: string;
     parseRunId: string;
     stagedCount: number;
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-      'metadata.pageBoundaries'?: number[] | null;
-      'metadata.pagingStatus'?: string;
-    };
+    update?: ParseCollectionUpdate;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -3945,8 +3946,10 @@ export class MongoDatasetCollectionRepository
     // hashRawText 仅代表正式表已完整落地的版本，提交暂存时先寄存于 training.parse.pendingHashRawText，
     // 直到末页转正或空批清旧完结时才原子发布到集合顶层，避免清旧前失败/取消污染判重基准。
     const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
+    const { setFields: parseSetFields, unsetFields: parseUnsetFields } =
+      this.buildParseCollectionUpdateFields(nonHashUpdate);
     const setFields: Record<string, unknown> = {
-      ...this.buildParseCollectionUpdateFields(nonHashUpdate),
+      ...parseSetFields,
       'training.parse.parseRunId': parseRunId,
       'training.parse.stagedCount': stagedCount,
       'training.parse.nextPromoteSeq': 0,
@@ -3969,7 +3972,8 @@ export class MongoDatasetCollectionRepository
         $set: setFields,
         $unset: {
           'training.parse.rawTextS3Key': '',
-          'training.parse.pendingName': ''
+          'training.parse.pendingName': '',
+          ...parseUnsetFields
         },
         $inc: { 'training.revision': 1 }
       },
@@ -4165,16 +4169,7 @@ export class MongoDatasetCollectionRepository
     collectionId: string;
     runId: string;
     expectedParseRunId?: string;
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-      'metadata.pageBoundaries'?: number[] | null;
-      'metadata.pagingStatus'?: string;
-    };
+    update?: ParseCollectionUpdate;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -4182,7 +4177,7 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    const setFields = this.buildParseCollectionUpdateFields(update);
+    const { setFields, unsetFields } = this.buildParseCollectionUpdateFields(update);
 
     const res = await this.model.updateOne(
       {
@@ -4201,9 +4196,7 @@ export class MongoDatasetCollectionRepository
         $unset: {
           'training.parse': '',
           parseIncomplete: '',
-          ...(update?.['metadata.pageBoundaries'] === null
-            ? { 'metadata.pageBoundaries': '' }
-            : {})
+          ...unsetFields
         }
       },
       txOpts

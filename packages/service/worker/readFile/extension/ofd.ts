@@ -1,3 +1,4 @@
+import { boundariesFromJoinedPages } from '../utils/pageBoundaries';
 import { DOMParser } from '@xmldom/xmldom';
 import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -472,12 +473,12 @@ export const readOfdFile = async ({ buffer }: ReadRawTextByBuffer): Promise<Read
     closeZip();
 
     const baseFontSize = detectBaseFontSize(pageRows);
-    const pageMarkdowns = pageRows
-      .map((rows) => buildPageMarkdown(rows, baseFontSize))
-      .filter(Boolean);
+    const pageMarkdowns = pageRows.map((rows) => buildPageMarkdown(rows, baseFontSize));
 
+    const pageBoundaries = boundariesFromJoinedPages(pageMarkdowns);
     return {
-      rawText: pageMarkdowns.join('\n\n')
+      rawText: pageMarkdowns.join('\n\n'),
+      ...(pageBoundaries ? { pageBoundaries } : {})
     };
   } catch (error) {
     logger.error('Failed to parse OFD file', { error });

@@ -8,7 +8,7 @@ import { uploadParsedPdfImage, type ParsedPdfImageKeyOptions } from '../../commo
 import { requestMultipartDocumentParse } from '../../common/file/read/customPdf';
 import { getPdfEnhancedParseTimeoutMs } from '../../common/file/parseTimeout';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
-import { normalizePageBoundaries } from '../../core/dataset/pageRange';
+import { mapPageBoundariesAfterTransform } from '../../core/dataset/pageRange';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
 
@@ -129,9 +129,14 @@ export const parseFromSangfor = async ({
         : undefined
     });
 
-    // IPD 1154869：解析服务随响应返回 page_boundaries（行号 1-based 或字符偏移 0-based），
-    // 归一化后交回上层落 collection.metadata（非法整体弃用）。
-    const pageBoundaries = normalizePageBoundaries(response.page_boundaries);
+    // 解析服务随响应返回 page_boundaries（行号 1-based 或字符偏移 0-based）。
+    // 上面的图片转存 / markdown 清洗会改写文本（换行合并、图片 key 替换）→ 坐标会漂移，
+    // 必须把边界映射到清洗后的 text；映射不了就整体丢弃（宁可不显示页码也不给错页码）。
+    const pageBoundaries = mapPageBoundariesAfterTransform({
+      before: response.markdown,
+      after: text,
+      boundaries: response.page_boundaries
+    });
 
     return {
       pages: response.pages,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePageBoundaries } from '../../../../../service/common/file/read/customPdf';
+import { normalizePageBoundaries } from '../../../../../service/core/dataset/pageRange';
+import { CustomPdfParseResponseSchema } from '../../../../../service/common/file/read/customPdf';
 
 describe('normalizePageBoundaries', () => {
   it('接受 0-based 字符偏移边界（首元素 0）', () => {
@@ -17,5 +18,26 @@ describe('normalizePageBoundaries', () => {
     expect(normalizePageBoundaries([])).toBeUndefined();
     expect(normalizePageBoundaries('1,10')).toBeUndefined();
     expect(normalizePageBoundaries(null)).toBeUndefined();
+  });
+});
+
+describe('CustomPdfParseResponseSchema.page_boundaries（可选字段宽松解析）', () => {
+  it('非法边界（如 [1, null]）整体降级为 undefined，正文仍通过', () => {
+    const parsed = CustomPdfParseResponseSchema.parse({
+      pages: 2,
+      markdown: '# hello',
+      page_boundaries: [1, null]
+    });
+    expect(parsed.page_boundaries).toBeUndefined();
+    expect(parsed.markdown).toBe('# hello');
+  });
+
+  it('合法边界保留', () => {
+    const parsed = CustomPdfParseResponseSchema.parse({
+      pages: 2,
+      markdown: '# hello',
+      page_boundaries: [1, 4]
+    });
+    expect(parsed.page_boundaries).toEqual([1, 4]);
   });
 });

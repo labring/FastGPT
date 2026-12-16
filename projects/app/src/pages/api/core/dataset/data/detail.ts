@@ -11,6 +11,7 @@ import {
 import {
   getCollectionPageBoundaries,
   getDataPageLines,
+  getDataPageRange,
   resolvePageRange
 } from '@fastgpt/service/core/dataset/pageRange';
 
@@ -25,12 +26,14 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataDetailRespon
     per: ReadPermissionVal
   });
 
-  // IPD 1154869：原始文件页码（无边界 / 老数据均为 null）
-  // 与 list 保持一致：只用 collection.metadata 的边界判定，不再按文件名扩展名门控
+  // 原始文件页码（无边界 / 老数据均为 null）
+  // 与 list 一致：优先读写入时定稿的 metadata.pageStart/pageEnd，老数据回退用边界换算。
   const pageBoundaries = getCollectionPageBoundaries(collection?.metadata);
-  const range = pageBoundaries
-    ? resolvePageRange({ pageBoundaries, ...getDataPageLines(datasetData.metadata) })
-    : null;
+  const range =
+    getDataPageRange(datasetData.metadata) ??
+    (pageBoundaries
+      ? resolvePageRange({ pageBoundaries, ...getDataPageLines(datasetData.metadata) })
+      : null);
 
   return GetDatasetDataDetailResponseSchema.parse({
     ...datasetData,

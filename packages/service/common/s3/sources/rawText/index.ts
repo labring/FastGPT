@@ -12,6 +12,12 @@ import { decodeS3Filename, encodeS3Filename, getS3UploadContentDisposition } fro
 import { createHash } from 'node:crypto';
 import streamConsumer from 'node:stream/consumers';
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+const isNumberArray = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'number');
+
 export class S3RawTextSource extends S3PrivateBucket {
   constructor() {
     super();
@@ -26,13 +32,19 @@ export class S3RawTextSource extends S3PrivateBucket {
   }
 
   async addRawTextBuffer(params: AddRawTextBufferParams) {
-    const { sourceId, sourceName, text, customPdfParse, sangforFileParseConfig } =
+    const { sourceId, sourceName, text, customPdfParse, sangforFileParseConfig, pageBoundaries } =
       AddRawTextBufferParamsSchema.parse(params);
 
     // 因为 Key 唯一对应一个 Object 所以不需要根据文件内容计算 Hash 直接用 Key 计算 Hash 就行了
     const hash = createHash('md5').update(sourceId).digest('hex');
     const key = getFileS3Key.rawText({ hash, customPdfParse, sangforFileParseConfig });
-    const buffer = Buffer.from(text);
+    // page_boundaries 与正文一起放对象体（信封 JSON），不能写对象头：S3 用户元数据上限 2KB，
+    // 长文档（数百页）的边界数组会超限导致整个缓存写入失败。无边界时保持旧版纯文本，兼容旧缓存。
+    const buffer = Buffer.from(
+      pageBoundaries?.length
+        ? JSON.stringify({ __fgRawTextCache: 2, text, pageBoundaries })
+        : text
+    );
 
     await injectRepo(S3TtlRepoToken).create({
       minioKey: key,
@@ -71,9 +83,29 @@ export class S3RawTextSource extends S3PrivateBucket {
     ]);
 
     const buffer = await streamConsumer.buffer(downloadResponse.body);
+    const raw = buffer.toString('utf-8');
+
+    // 新版缓存是信封 JSON（正文 + pageBoundaries）；旧缓存是纯文本，原样兼容。
+    if (raw.startsWith('{"__fgRawTextCache":')) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (isRecord(parsed) && typeof parsed.text === 'string') {
+          const pageBoundaries = isNumberArray(parsed.pageBoundaries)
+            ? parsed.pageBoundaries
+            : undefined;
+          return {
+            text: parsed.text,
+            filename: fileMetadata?.filename || '',
+            ...(pageBoundaries?.length ? { pageBoundaries } : {})
+          };
+        }
+      } catch {
+        // 信封解析失败按普通文本处理
+      }
+    }
 
     return {
-      text: buffer.toString('utf-8'),
+      text: raw,
       filename: fileMetadata?.filename || ''
     };
   }

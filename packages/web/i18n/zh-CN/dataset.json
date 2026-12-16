@@ -332,5 +332,5 @@
   "sync_children_enabled_next_sync_tip": "已开启目录同步，将在下次手动或定时同步时拉取该目录的新增内容",
   "sync_children_paused_tip": "已关闭目录同步，已导入的文件仍会正常更新",
   "chunk_page": "原文件 {{pageStart}} 页",
-  "chunk_page_range": "原文件 {{pageStart}}–{{pageEnd}} 页"
+  "chunk_page_range": "原文件 {{pageStart}}-{{pageEnd}} 页"
 }

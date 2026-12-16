@@ -11,7 +11,8 @@ import { useDoc2xServer } from '../../../thirdProvider/doc2x';
 import { useTextinServer } from '../../../thirdProvider/textin';
 import { useSomarkServer } from '../../../thirdProvider/somark';
 import { parseFromSangfor, useSangforParse } from '../../../thirdProvider/sangfor';
-import { normalizePageBoundaries, requestMultipartDocumentParse } from './customPdf';
+import { requestMultipartDocumentParse } from './customPdf';
+import { mapPageBoundariesAfterTransform } from '../../../core/dataset/pageRange';
 import { readRawContentFromBuffer, readRawContentFromSource } from '../../../worker/function';
 import { getLogger, LogCategories } from '../../logger';
 import { getImageBuffer } from '../image/utils';
@@ -308,7 +309,12 @@ const readFileContent = async ({
     return {
       rawText: text,
       formatText: text,
-      pageBoundaries: normalizePageBoundaries(response.page_boundaries)
+      // parseMarkdownImages 会改写文本 → 边界需映射到清洗后的 text，映射不了就丢弃
+      pageBoundaries: mapPageBoundariesAfterTransform({
+        before: response.markdown,
+        after: text,
+        boundaries: response.page_boundaries
+      })
     };
   };
   const parsePdfFromSomark = async (): Promise<ReadFileResponse> => {
