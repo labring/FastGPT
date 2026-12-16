@@ -213,10 +213,10 @@ export type RestorableSandboxArchiveInfo = {
 };
 
 /**
- * 校验已持久化归档元数据是否满足 `.tar.zst` 冷归档恢复所需字段（单一事实源，供恢复入口与 4180 旧资源清理共同复用）：
+ * 校验已持久化归档元数据是否满足 `.tar.zst` 冷归档恢复所需字段：
  * - 仅要求恢复实际依赖的 `format === 'tar.zst'`、非负整数 `sizeBytes` 与非空 `objectKey`；
  * - 兼容仅缺展示用 `archivedAt` 或日志用 `generation` 的历史存量归档，并在合法时原样保留两者以便检查点回写不丢字段；
- * - 新增归档上传与 4180 迁移写入仍由 `SandboxArchiveInfoWriteSchema` 要求完整元数据。
+ * - 新增归档上传由 `SandboxArchiveInfoWriteSchema` 要求完整元数据。
  */
 export function parseRestorableSandboxArchive(
   archive?: SandboxArchiveInfoReadDTO | null

@@ -12,8 +12,7 @@ export class SsoConfigurationUnavailableError extends Error {
 
 /**
  * 获取 Pro 部署环境中的 SSO 接入状态。Pro 进程使用本地注入的 resolver（同步读取快照），
- * 主服务通过内部接口不带 includeProvider 参数读取，确保不触发 Pro 侧的
- * 外部 SSO provider 网络探测；未接入 Pro 的社区版返回 false。
+ * 主服务通过内部接口读取 `{ enabled }`；未接入 Pro 的社区版返回 false。
  * 服务不可用或响应非法时拒绝降级，由调用方分别决定展示降级与密码安全策略。
  */
 export const getSsoConfigured = async (): Promise<boolean> => {

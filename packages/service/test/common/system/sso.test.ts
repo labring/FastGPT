@@ -51,6 +51,11 @@ describe('getSsoConfigured', () => {
     }
   );
 
+  it('ignores extra future fields in Pro SSO config responses while validating enabled', async () => {
+    mocks.get.mockResolvedValueOnce({ enabled: true, futureProviderField: 'v420' });
+    await expect(getSsoConfigured()).resolves.toBe(true);
+  });
+
   it('hides request details and rejects unreachable, malformed, or invalid local responses', async () => {
     mocks.get.mockRejectedValueOnce(new Error('synthetic-private-pro-token'));
     const error = await getSsoConfigured().catch((error: unknown) => error);

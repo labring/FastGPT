@@ -387,17 +387,9 @@ const mergeChatMetadata = ({
     ...sanitizedClientMetadata
   };
 
-  // originIp 优先取服务端 systemMetadata；传入 systemMetadata 时忽略客户端 originIp，
-  // 未传 systemMetadata 时仅兼容合法字符串（用于滚动升级期尚未迁移的 pro 等内部调用方）。
-  const resolvedOriginIp = (() => {
-    const systemOriginIp = normalizeOriginIp(systemMetadata?.originIp);
-    if (systemOriginIp !== undefined) return systemOriginIp;
-    if (systemMetadata === undefined) {
-      const legacyOriginIp = normalizeOriginIp(_clientOriginIp);
-      if (legacyOriginIp !== undefined) return legacyOriginIp;
-    }
-    return normalizeOriginIp(existingMetadata?.originIp);
-  })();
+  // originIp 仅接受服务端 systemMetadata 或既有合法值，禁止客户端 metadata 写入或覆盖。
+  const resolvedOriginIp =
+    normalizeOriginIp(systemMetadata?.originIp) ?? normalizeOriginIp(existingMetadata?.originIp);
   if (resolvedOriginIp !== undefined) {
     merged.originIp = resolvedOriginIp;
   } else {

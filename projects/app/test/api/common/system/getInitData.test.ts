@@ -5,7 +5,10 @@ import { Call } from '@test/utils/request';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import * as providerMetadata from '@fastgpt/service/core/ai/model/provider/controller';
 import { FastGPTFeConfigsSchema } from '@fastgpt/global/common/system/types';
-import type { GetSystemInitDataResponse } from '@fastgpt/global/openapi/common/system/api';
+import {
+  GetSystemInitDataResponseSchema,
+  type GetSystemInitDataResponse
+} from '@fastgpt/global/openapi/common/system/api';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -40,7 +43,6 @@ const publicConfig = {
   scripts: [{ src: 'https://analytics.example.com/script.js' }],
   isPlus: true,
   login_method: ['email', 'phone'],
-  register_method: ['sync'],
   find_password_method: ['email'],
   loginGuideDocUrl: 'https://docs.example.com/login',
   docUrl: 'https://docs.example.com/',
@@ -163,8 +165,7 @@ describe('getInitData anonymous configuration filtering', () => {
     expect(code).toBe(200);
     expect(data).toEqual({
       bufferId: 'unAuth_v13_sso_1_config-1',
-      // teamMode 被填充为非 sync 的占位值时，弃用兼容字段 register_method 同步降级为空数组。
-      feConfigs: { ...publicConfig, register_method: [] }
+      feConfigs: publicConfig
     });
     expect(global.feConfigs).toEqual(originalConfig);
   });
@@ -412,7 +413,6 @@ describe('getInitData anonymous configuration filtering', () => {
     expect(code).toBe(200);
     expect(data.feConfigs).toEqual({
       ...config,
-      register_method: [],
       ...('sso' in config && { sso: { ...config.sso, enabled: false } })
     });
   });
@@ -695,29 +695,47 @@ describe('getInitData anonymous configuration filtering', () => {
     const { code, data } = await Call(handler, { auth, headers: {} });
     expect(code).toBe(200);
     expect(data.feConfigs?.teamMode).toBe('single');
-    expect(data.feConfigs?.register_method).toEqual([]);
+    expect(data.feConfigs).not.toHaveProperty('register_method');
   });
 
   it.each([
-    { teamMode: 'sync' as const, ssoConfigured: true, expectedRegisterMethod: ['sync'] },
-    { teamMode: 'sync' as const, ssoConfigured: false, expectedRegisterMethod: [] },
-    { teamMode: 'multi' as const, ssoConfigured: true, expectedRegisterMethod: [] },
-    { teamMode: 'single' as const, ssoConfigured: true, expectedRegisterMethod: [] }
+    { teamMode: 'sync' as const, ssoConfigured: true },
+    { teamMode: 'sync' as const, ssoConfigured: false },
+    { teamMode: 'multi' as const, ssoConfigured: true },
+    { teamMode: 'single' as const, ssoConfigured: true }
   ])(
-    'returns deprecated register_method=$expectedRegisterMethod for anonymous getInitData when teamMode=$teamMode and ssoConfigured=$ssoConfigured',
-    async ({ teamMode, ssoConfigured, expectedRegisterMethod }) => {
+    'omits deprecated register_method for anonymous and authenticated getInitData even when legacy snapshot still contains it (teamMode=$teamMode, ssoConfigured=$ssoConfigured)',
+    async ({ teamMode, ssoConfigured }) => {
       global.feConfigs = {
         ...global.feConfigs,
         teamMode,
-        // 即使快照残留旧注册渠道，响应边界仍只按有效团队模式返回 [] 或 ['sync']。
+        // 即使历史快照残留旧注册渠道，响应也不再输出已弃用的 register_method。
         register_method: ['email', 'phone']
       };
       global.getSsoConfiguredHandler = () => ssoConfigured;
 
-      const { code, data } = await Call(handler, { headers: {} });
-      expect(code).toBe(200);
-      expect(data.feConfigs?.register_method).toEqual(expectedRegisterMethod);
-      expect(data.feConfigs?.login_method).toEqual(publicConfig.login_method);
+      const anonymous = await Call(handler, { headers: {} });
+      expect(anonymous.code).toBe(200);
+      expect(anonymous.data.feConfigs).not.toHaveProperty('register_method');
+      expect(anonymous.data.feConfigs?.login_method).toEqual(publicConfig.login_method);
+
+      const authenticated = await Call(handler, { auth, headers: {} });
+      expect(authenticated.code).toBe(200);
+      expect(authenticated.data.feConfigs).not.toHaveProperty('register_method');
     }
   );
+
+  it('keeps GetSystemInitDataResponseSchema backward-compatible with legacy payloads carrying deprecated register_method', () => {
+    const parsed = GetSystemInitDataResponseSchema.safeParse({
+      bufferId: 'legacy-buffer',
+      feConfigs: {
+        ...publicConfig,
+        register_method: ['email', 'phone', 'sync']
+      }
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.feConfigs?.register_method).toEqual(['email', 'phone', 'sync']);
+    }
+  });
 });

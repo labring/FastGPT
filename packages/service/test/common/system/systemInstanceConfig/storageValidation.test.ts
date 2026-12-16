@@ -53,7 +53,6 @@ vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
     runInTransaction: mocks.transaction
   };
 });
-vi.mock('@fastgpt/service/common/system/config/schema', () => ({ MongoSystemConfigs: {} }));
 vi.mock('@fastgpt/service/env', () => ({ serviceEnv: { STORAGE_VENDOR: 'minio' } }));
 vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();

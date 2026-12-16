@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import {
@@ -47,12 +46,14 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/accountVerification', () =>
 
 /** 旧库值只用于验证已退役的开关不能覆盖 Pro 当前配置。 */
 const setLegacyLogin2faEnabled = async (enabled?: boolean) => {
-  await MongoSystemConfigs.deleteMany({ type: SystemConfigsTypeEnum.fastgpt });
+  const legacyCollection = connectionMongo.connection.collection('systemconfigs');
+  await legacyCollection.deleteMany({ type: SystemConfigsTypeEnum.fastgpt });
   if (enabled === undefined) return;
 
-  await MongoSystemConfigs.create({
+  await legacyCollection.insertOne({
     type: SystemConfigsTypeEnum.fastgpt,
-    value: { feConfigs: { login2faEnabled: enabled } }
+    value: { feConfigs: { login2faEnabled: enabled } },
+    createTime: new Date()
   });
 };
 

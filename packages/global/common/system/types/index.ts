@@ -101,7 +101,7 @@ export const FastGPTFeConfigsSchema = z.looseObject({
   register_method: z.array(FastGPTRegisterMethodCompatSchema).optional().meta({
     deprecated: true,
     description:
-      '已弃用；独立自助注册已退役，请改用 login_method 与 teamMode。仅在 getInitData 响应边界按有效团队模式兼容返回 [] 或 ["sync"]'
+      '已弃用；独立自助注册已退役，请改用 login_method 与 teamMode。仅保留用于兼容历史响应，getInitData 新响应不再输出该字段'
   }),
   login_method: z.array(FastGPTRegisterMethodSchema).optional().meta({
     description:

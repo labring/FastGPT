@@ -16,7 +16,8 @@ export const AuxiliaryGenerationChatFileSchema = z.object({
 export type AuxiliaryGenerationChatFileType = z.infer<typeof AuxiliaryGenerationChatFileSchema>;
 
 export const ChatAgentPromptRefVersionSchema = z.enum(['v1', 'v2']).meta({
-  description: '客户端支持的提示词引用协议版本，缺省时返回旧格式',
+  description: '已弃用：客户端提示词引用协议版本，服务端已统一输出 V2 引用格式',
+  deprecated: true,
   example: 'v2'
 });
 export type ChatAgentPromptRefVersion = z.infer<typeof ChatAgentPromptRefVersionSchema>;

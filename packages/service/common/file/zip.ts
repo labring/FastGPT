@@ -1,6 +1,6 @@
 /**
  * 远程 ZIP 读取：基于对象存储 HTTP Range 按需读取 Central Directory 与条目载荷，
- * 并作为 ZIP → `.tar.zst` 转码的唯一入口（导入 Skill 包注入沙盒、4.18.0 历史归档迁移）。
+ * 并作为 ZIP → `.tar.zst` 转码的唯一入口（如导入 Skill 包注入沙盒）。
  */
 import { PassThrough, Readable } from 'node:stream';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
