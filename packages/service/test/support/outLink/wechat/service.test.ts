@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import type { wechatQrLoginCache } from '@fastgpt/dal/redis/caches';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import type { ILinkClient } from '../../../../support/outLink/wechat/ilinkClient';
+import type { startWechatPolling } from '../../../../support/outLink/wechat/mq';
 
 const {
   outLinkRepoOverrides,
@@ -13,11 +16,11 @@ const {
   mockStartWechatPolling
 } = vi.hoisted(() => ({
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
-  mockCacheSet: vi.fn(),
-  mockCacheGet: vi.fn(),
-  mockGetQRCode: vi.fn(),
-  mockGetQRCodeStatus: vi.fn(),
-  mockStartWechatPolling: vi.fn()
+  mockCacheSet: vi.fn<typeof wechatQrLoginCache.set>(),
+  mockCacheGet: vi.fn<typeof wechatQrLoginCache.get>(),
+  mockGetQRCode: vi.fn<ILinkClient['getQRCode']>(),
+  mockGetQRCodeStatus: vi.fn<ILinkClient['getQRCodeStatus']>(),
+  mockStartWechatPolling: vi.fn<typeof startWechatPolling>()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -63,25 +66,33 @@ import {
 const ATTEMPT_1 = '11111111-1111-4111-8111-111111111111';
 const ATTEMPT_OLD = '22222222-2222-4222-8222-222222222222';
 
+const VALID_CONFIRMED_STATUS = {
+  status: 'confirmed',
+  bot_token: 'bot-secret-token',
+  ilink_bot_id: 'bot-123',
+  ilink_user_id: 'user-456',
+  baseurl: 'https://ilinkai.weixin.qq.com'
+} as const;
+
 describe('support/outLink/wechat/service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    outLinkRepoOverrides.setWechatQrAttempt = vi.fn().mockResolvedValue(true);
-    outLinkRepoOverrides.confirmWechatBinding = vi.fn().mockResolvedValue('bound');
-    outLinkRepoOverrides.logoutWechatChannel = vi.fn().mockResolvedValue(undefined);
+    outLinkRepoOverrides.setWechatQrAttempt = vi
+      .fn<OutLinkRepository['setWechatQrAttempt']>()
+      .mockResolvedValue(true);
+    outLinkRepoOverrides.confirmWechatBinding = vi
+      .fn<OutLinkRepository['confirmWechatBinding']>()
+      .mockResolvedValue('confirmed');
+    outLinkRepoOverrides.logoutWechatChannel = vi
+      .fn<OutLinkRepository['logoutWechatChannel']>()
+      .mockResolvedValue(true);
     mockCacheSet.mockResolvedValue(undefined);
     mockCacheGet.mockResolvedValue({ qrcode: 'qr-token-1' });
     mockGetQRCode.mockResolvedValue({
       qrcode: 'qr-token-1',
       qrcode_img_content: 'https://ilink.example.com/qr.png'
     });
-    mockGetQRCodeStatus.mockResolvedValue({
-      status: 'confirmed',
-      bot_token: 'bot-secret-token',
-      ilink_bot_id: 'bot-123',
-      ilink_user_id: 'user-456',
-      baseurl: 'https://ilinkai.weixin.qq.com'
-    });
+    mockGetQRCodeStatus.mockResolvedValue({ ...VALID_CONFIRMED_STATUS });
     mockStartWechatPolling.mockResolvedValue(undefined);
   });
 
@@ -111,15 +122,22 @@ describe('support/outLink/wechat/service', () => {
     });
 
     // 目标渠道不存在直接抛 unExist，不外呼 iLink
-    outLinkRepoOverrides.setWechatQrAttempt = vi.fn().mockResolvedValue(false);
+    outLinkRepoOverrides.setWechatQrAttempt = vi
+      .fn<OutLinkRepository['setWechatQrAttempt']>()
+      .mockResolvedValue(false);
     await expect(
       generateWechatQrCode({ outLinkId: 'missing', teamId: 'team-1', tmbId: 'tmb-1' })
     ).rejects.toBe(OutLinkErrEnum.unExist);
     expect(mockGetQRCode).toHaveBeenCalledTimes(1);
 
-    // 上游返回空二维码内容时报错且不写入 Redis 缓存
-    outLinkRepoOverrides.setWechatQrAttempt = vi.fn().mockResolvedValue(true);
-    mockGetQRCode.mockResolvedValueOnce({ qrcode: '', qrcode_img_content: '' });
+    // 上游返回空 qrcode（保留合法图片地址）时报错且不写入 Redis 缓存
+    outLinkRepoOverrides.setWechatQrAttempt = vi
+      .fn<OutLinkRepository['setWechatQrAttempt']>()
+      .mockResolvedValue(true);
+    mockGetQRCode.mockResolvedValueOnce({
+      qrcode: '',
+      qrcode_img_content: 'https://ilink.example.com/qr.png'
+    });
     await expect(
       generateWechatQrCode({ outLinkId: 'out-1', teamId: 'team-1', tmbId: 'tmb-1' })
     ).rejects.toThrow(/invalid QR image content/i);
@@ -147,7 +165,7 @@ describe('support/outLink/wechat/service', () => {
       })
     ).resolves.toBe('expired');
 
-    mockCacheGet.mockResolvedValueOnce(null);
+    mockCacheGet.mockResolvedValueOnce(undefined);
     await expect(
       getWechatQrStatus({
         outLink: {
@@ -180,20 +198,33 @@ describe('support/outLink/wechat/service', () => {
     ).resolves.toBe('wait');
     expect(outLinkRepoOverrides.confirmWechatBinding).not.toHaveBeenCalled();
 
-    // 2. 上游接口错误码 -> 抛 UserError
-    mockGetQRCodeStatus.mockResolvedValueOnce({ ret: -1, errmsg: 'upstream err' });
+    // 2. 上游接口错误码（基于合法确认响应仅注入 ret=-1）-> 抛 UserError 且不绑定不调度
+    mockGetQRCodeStatus.mockResolvedValueOnce({
+      ...VALID_CONFIRMED_STATUS,
+      ret: -1,
+      errmsg: 'upstream err'
+    });
     await expect(
       getWechatQrStatus({ outLink, tmbId: 'tmb-1', requestedAttemptId: ATTEMPT_1 })
     ).rejects.toBeInstanceOf(UserError);
+    expect(outLinkRepoOverrides.confirmWechatBinding).not.toHaveBeenCalled();
+    expect(mockStartWechatPolling).not.toHaveBeenCalled();
 
-    // 3. confirmed 但缺少凭据 -> 报错且不绑定
-    mockGetQRCodeStatus.mockResolvedValueOnce({ status: 'confirmed', bot_token: '' });
+    // 3. confirmed 但缺少 bot_token（保留合法 ilink_bot_id）-> 报错且不绑定不调度
+    mockGetQRCodeStatus.mockResolvedValueOnce({
+      ...VALID_CONFIRMED_STATUS,
+      bot_token: ''
+    });
     await expect(
       getWechatQrStatus({ outLink, tmbId: 'tmb-1', requestedAttemptId: ATTEMPT_1 })
     ).rejects.toThrow(/without binding credentials/i);
+    expect(outLinkRepoOverrides.confirmWechatBinding).not.toHaveBeenCalled();
+    expect(mockStartWechatPolling).not.toHaveBeenCalled();
 
     // 4. confirmWechatBinding 返回 expired（扫码期间已被新会话覆盖）-> 不得启动轮询
-    outLinkRepoOverrides.confirmWechatBinding = vi.fn().mockResolvedValueOnce('expired');
+    outLinkRepoOverrides.confirmWechatBinding = vi
+      .fn<OutLinkRepository['confirmWechatBinding']>()
+      .mockResolvedValueOnce('expired');
     await expect(
       getWechatQrStatus({ outLink, tmbId: 'tmb-1', requestedAttemptId: ATTEMPT_1 })
     ).resolves.toBe('expired');
