@@ -19,12 +19,18 @@ export function getCollectionSourceAndOpen(
       setLoading(true);
 
       const { value: url } = await getCollectionSource(props);
+      const trimmedUrl = url.trim();
 
-      if (!url) {
-        throw new Error('No file found');
+      if (!trimmedUrl) {
+        newWindow?.close();
+        toast({
+          title: t('common:error.fileNotFound'),
+          status: 'error'
+        });
+        return;
       }
 
-      const target = url.startsWith('/') ? `${location.origin}${url}` : url;
+      const target = trimmedUrl.startsWith('/') ? `${location.origin}${trimmedUrl}` : trimmedUrl;
 
       if (newWindow) {
         newWindow.location.href = target;
@@ -37,7 +43,8 @@ export function getCollectionSourceAndOpen(
         title: t(getErrText(error, t('common:error.fileNotFound'))),
         status: 'error'
       });
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 }

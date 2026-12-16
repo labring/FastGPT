@@ -156,7 +156,7 @@ vi.mock('@chakra-ui/react', () => ({
     React.createElement('div', { onClick }, children)
 }));
 
-describe('CollectionQuoteReader citation IDs', () => {
+describe('CollectionQuoteReader source action menu', () => {
   let dom: JSDOM;
   let container: HTMLDivElement;
   let root: Root;
@@ -200,6 +200,9 @@ describe('CollectionQuoteReader citation IDs', () => {
     });
   };
 
+  const getMenuLabels = () =>
+    Array.from(container.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent);
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.userInfo = { _id: 'user-1' };
@@ -233,6 +236,183 @@ describe('CollectionQuoteReader citation IDs', () => {
     await act(async () => root.unmount());
     dom.window.close();
     vi.unstubAllGlobals();
+  });
+
+  it('hides read_raw_source for blank dataset quotes while keeping download and go_to_dataset actions', async () => {
+    await renderReader({
+      metadata: baseMetadata,
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-virtual',
+          datasetId: 'ds-1',
+          sourceName: '测试报错',
+          chunkIndex: 0,
+          score: []
+        },
+        {
+          id: 'quote-other',
+          collectionId: 'col-file-other',
+          datasetId: 'ds-1',
+          sourceId: 'dataset/ds-1/other.pdf',
+          sourceName: 'other.pdf',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual(['chat:download_chunks', 'chat:go_to_dataset']);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+    expect(mocks.routerPush).toHaveBeenCalledTimes(0);
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    await act(async () => {
+      buttons[0].click();
+    });
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch).toHaveBeenCalledWith({
+      url: '/api/core/dataset/collection/export',
+      filename: 'data.csv',
+      body: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual'
+      }
+    });
+
+    await act(async () => {
+      buttons[1].click();
+    });
+    expect(mocks.routerPush).toHaveBeenCalledTimes(1);
+    expect(mocks.routerPush).toHaveBeenCalledWith(
+      '/dataset/detail?datasetId=ds-1&currentTab=dataCard&collectionId=col-virtual'
+    );
+  });
+
+  it('shows read_raw_source when collection metadata has a sourceId and triggers open source', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        collectionId: 'col-file',
+        sourceId: 'dataset/ds-1/manual.pdf',
+        sourceName: 'manual.pdf'
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-file',
+          datasetId: 'ds-1',
+          sourceId: 'dataset/ds-1/manual.pdf',
+          sourceName: 'manual.pdf',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual([
+      'chat:download_chunks',
+      'chat:read_raw_source',
+      'chat:go_to_dataset'
+    ]);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+    expect(mocks.handleRead).toHaveBeenCalledTimes(0);
+
+    const readButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    ).find((el) => el.textContent === 'chat:read_raw_source');
+    await act(async () => {
+      readButton?.click();
+    });
+    expect(mocks.handleRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows read_raw_source when rawSearch item of the same collection has a sourceId', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        collectionId: 'col-link',
+        sourceId: '',
+        sourceName: 'docs'
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-link',
+          datasetId: 'ds-1',
+          sourceId: 'https://example.com/docs',
+          sourceName: 'docs',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual([
+      'chat:download_chunks',
+      'chat:read_raw_source',
+      'chat:go_to_dataset'
+    ]);
+  });
+
+  it('keeps the menu with download_chunks only when visitor has no dataset permission and no raw source', async () => {
+    mocks.userInfo = null;
+    await renderReader({
+      metadata: {
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual',
+        datasetId: 'ds-1',
+        sourceId: '',
+        sourceName: '测试报错',
+        quoteId: 'quote-1',
+        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' }
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-virtual',
+          datasetId: 'ds-1',
+          sourceName: '测试报错',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual(['chat:download_chunks']);
+    expect(mocks.getDatasetPermission).toHaveBeenCalledTimes(0);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+
+    const downloadButton = container.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    await act(async () => {
+      downloadButton?.click();
+    });
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch).toHaveBeenCalledWith({
+      url: '/api/core/dataset/collection/export',
+      filename: 'data.csv',
+      body: {
+        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual'
+      }
+    });
+  });
+
+  it('does not render the source action menu when canDownloadSource is false', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        sourceId: 'dataset/ds-1/manual.pdf'
+      },
+      canDownloadSource: false
+    });
+
+    expect(container.querySelector('[data-testid="source-action-menu"]')).toBeNull();
   });
 
   it('matches collectionId and quoteId case-insensitively across rawSearch and datasetDataList', async () => {
