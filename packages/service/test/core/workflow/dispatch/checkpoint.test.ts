@@ -25,6 +25,7 @@ import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edg
 import type { WorkflowSuspendResult } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import { dispatchLoopStart } from '@fastgpt/service/core/workflow/dispatch/loop/runLoopStart';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { dispatchPlugin as dispatchAgentPluginWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/app';
 import { createTestVariableContext, createTestWorkflowDispatch } from './context/fixtures';
@@ -473,6 +474,73 @@ describe('WorkflowCheckpoint runtime integration', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('旧循环从暂停节点恢复，保留前轮结果且不重复执行开始节点', async () => {
+    // 首轮生成旧格式断点，第二轮开始时模拟子节点产生记忆增量。
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.nestedStart)
+      .mockImplementationOnce(dispatchLoopStart)
+      .mockImplementationOnce(async (props) => ({
+        ...(await dispatchLoopStart(props)),
+        [DispatchNodeResponseKeyEnum.memories]: { step: 'second' }
+      }));
+    const nodes = [
+      graphNode({
+        id: 'loop',
+        type: FlowNodeTypeEnum.loop,
+        isEntry: true,
+        params: {
+          [NodeInputKeyEnum.nestedInputArray]: ['first', 'second'],
+          [NodeInputKeyEnum.childrenNodeIdList]: ['start', 'select', 'end']
+        },
+        outputs: [NodeOutputKeyEnum.nestedArrayResult]
+      }),
+      graphNode({
+        id: 'start',
+        type: FlowNodeTypeEnum.nestedStart,
+        params: { [NodeInputKeyEnum.nestedStartInput]: undefined },
+        outputs: [NodeOutputKeyEnum.nestedStartInput]
+      }),
+      makeSelectNode('select', [['go', 'GO']]),
+      graphNode({
+        id: 'end',
+        type: FlowNodeTypeEnum.nestedEnd,
+        inputs: [
+          graphReference({
+            key: NodeInputKeyEnum.nestedEndInput,
+            from: ['start', NodeOutputKeyEnum.nestedStartInput]
+          })
+        ]
+      })
+    ];
+    const edges = [
+      graphEdge({ source: 'start', target: 'select' }),
+      graphEdge({ source: 'select', target: 'end', handle: 'go' })
+    ];
+    const first = await runGraph({ nodes: structuredClone(nodes), edges: structuredClone(edges) });
+    expect(first.result.workflowSuspendResult?.scopes['root/loop']?.nodeState).toEqual({
+      currentIndex: 0,
+      loopResult: []
+    });
+    const second = await resumeGraph(nodes, edges, first, 'GO');
+    expect(second.result.workflowSuspendResult?.scopes['root/loop']?.nodeState).toMatchObject({
+      currentIndex: 1,
+      loopResult: ['first'],
+      loopMemories: { step: 'second' }
+    });
+    const done = await resumeGraph(nodes, edges, second, 'GO');
+    expect(done.result.workflowSuspendResult).toBeUndefined();
+    expect(done.checkpointContext.snapshotScopes()).toEqual({});
+    expect(done.result[DispatchNodeResponseKeyEnum.memories]).toEqual({ step: 'second' });
+    expect(graphValues(done.fresh.nodes[0])[NodeOutputKeyEnum.nestedArrayResult]).toEqual([
+      'first',
+      'second'
+    ]);
+    expect(
+      [...first.responses, ...second.responses, ...done.responses].filter(
+        (r) => r.nodeId === 'start'
+      )
+    ).toHaveLength(2);
   });
 
   it('supports 3-layer LoopRun(2 iters) -> AppModule -> UserSelect with 1x nodeOutputs, mid_node paymentPause recovery, and scope cleanup', async () => {
