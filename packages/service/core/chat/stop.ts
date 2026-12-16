@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { getLogger, LogCategories } from '../../common/logger';
+import { getWorkflowShutdownSignal } from '../../common/system/abort';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   WorkflowStopSignalCache,
@@ -40,24 +41,36 @@ export const shouldWorkflowStop = (params: WorkflowStatusParams): Promise<boolea
 };
 
 /**
- * 为一次生成监听主动停止信号，供 Workflow、Helper 与 Builder 共用。
+ * 为一次生成监听主动停止信号（含跨实例 Redis 停止标记、同进程事件及进程级本地优雅停机信号），
+ * 供 Workflow、Helper 与 Builder 共用。
  * 首次读取保留准备阶段已收到的停止请求，后续每 100ms 检查一次且不重叠读取。
  * 停止状态只允许从 false 变成 true；读取失败沿用 Cache 的放行策略，SSE 断开不参与判断。
  * 调用方须在整个初始化和执行流程的 finally 中 cleanup，停止标记只在结束时清理。
  */
 export const createChatStopController = async (params: WorkflowStatusParams) => {
   const statusKey = getRuntimeStatusKey(params);
-  let emittedDuringInit = false;
-  const onInitStop = () => {
-    emittedDuringInit = true;
-  };
-  localStopEmitter.once(statusKey, onInitStop);
+  const shutdownSignal = getWorkflowShutdownSignal();
+  let stopping = shutdownSignal.aborted;
+  let initialAbortReason: unknown = shutdownSignal.aborted ? shutdownSignal.reason : undefined;
 
-  let stopping = false;
-  try {
-    stopping = (await shouldWorkflowStop(params)) || emittedDuringInit;
-  } finally {
-    localStopEmitter.off(statusKey, onInitStop);
+  if (!stopping) {
+    let emittedDuringInit = false;
+    const onInitStop = () => {
+      emittedDuringInit = true;
+    };
+    localStopEmitter.once(statusKey, onInitStop);
+
+    try {
+      const redisStopping = await shouldWorkflowStop(params);
+      if (redisStopping || emittedDuringInit) {
+        stopping = true;
+      } else if (shutdownSignal.aborted) {
+        stopping = true;
+        initialAbortReason = shutdownSignal.reason;
+      }
+    } finally {
+      localStopEmitter.off(statusKey, onInitStop);
+    }
   }
 
   let checking = false;
@@ -66,25 +79,41 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
   let timer: ReturnType<typeof setInterval> | undefined;
   const abortController = new AbortController();
 
+  const abortWithReason = (reason?: unknown) => {
+    if (abortController.signal.aborted) return;
+    if (reason === undefined) {
+      abortController.abort();
+    } else {
+      abortController.abort(reason);
+    }
+  };
+
   const stopPolling = () => {
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
     }
-    localStopEmitter.off(statusKey, markStopping);
+    localStopEmitter.off(statusKey, onLocalStop);
+    shutdownSignal.removeEventListener('abort', onShutdownAbort);
   };
 
-  const markStopping = () => {
+  const markStopping = (reason?: unknown) => {
     if (disposed || stopping) return;
     stopping = true;
     stopPolling();
-    if (!abortController.signal.aborted) {
-      abortController.abort();
-    }
+    abortWithReason(reason);
+  };
+
+  const onLocalStop = () => {
+    markStopping();
+  };
+
+  const onShutdownAbort = () => {
+    markStopping(shutdownSignal.reason);
   };
 
   if (stopping) {
-    abortController.abort();
+    abortWithReason(initialAbortReason);
   } else {
     timer = setInterval(async () => {
       if (disposed || stopping || checking) return;
@@ -98,7 +127,9 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
       }
     }, 100);
     timer.unref?.();
-    localStopEmitter.once(statusKey, markStopping);
+    localStopEmitter.once(statusKey, onLocalStop);
+    // 进程级本地停机信号仅中止本机在途执行，严禁写 Redis 停止标记，避免对 v1 或其他 Pod 误发用户 Stop。
+    shutdownSignal.addEventListener('abort', onShutdownAbort, { once: true });
   }
 
   const dispose = () => {

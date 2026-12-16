@@ -1,5 +1,60 @@
+import { setMaxListeners } from 'node:events';
+
 export const STOPPED_TOOL_RESPONSE_TEXT = 'Tool execution was stopped by user.';
 export const LEAF_STOP_GRACE_MS = 1000;
+export const WORKFLOW_SHUTDOWN_STOP_REASON = 'shutdown';
+
+const WORKFLOW_SHUTDOWN_STOP_SYMBOL = Symbol.for('@fastgpt/service/workflow-shutdown-stop');
+
+type WorkflowShutdownStopContext = {
+  controller: AbortController;
+};
+
+const isWorkflowShutdownStopContext = (value: unknown): value is WorkflowShutdownStopContext =>
+  typeof value === 'object' &&
+  value !== null &&
+  'controller' in value &&
+  value.controller instanceof AbortController;
+
+const createWorkflowShutdownController = (): AbortController => {
+  const controller = new AbortController();
+  // 进程级本地停机信号会被全部在途工作流同时订阅，关闭默认上限避免触发 MaxListenersExceededWarning。
+  setMaxListeners(0, controller.signal);
+  return controller;
+};
+
+const getWorkflowShutdownStopContext = (): WorkflowShutdownStopContext => {
+  const existing = Reflect.get(globalThis, WORKFLOW_SHUTDOWN_STOP_SYMBOL);
+  if (isWorkflowShutdownStopContext(existing)) {
+    return existing;
+  }
+  const context: WorkflowShutdownStopContext = {
+    controller: createWorkflowShutdownController()
+  };
+  Reflect.set(globalThis, WORKFLOW_SHUTDOWN_STOP_SYMBOL, context);
+  return context;
+};
+
+/** 返回进程级本地优雅停机停止信号，供本机在途工作流订阅并在超预算排空时快速收敛。 */
+export const getWorkflowShutdownSignal = (): AbortSignal => {
+  return getWorkflowShutdownStopContext().controller.signal;
+};
+
+/** 幂等触发进程级本地优雅停机停止信号；仅在尚未中止时触发，不触碰跨实例 Redis 用户停止标记。 */
+export const triggerWorkflowShutdownStop = (
+  reason: unknown = WORKFLOW_SHUTDOWN_STOP_REASON
+): void => {
+  const { controller } = getWorkflowShutdownStopContext();
+  if (!controller.signal.aborted) {
+    controller.abort(reason);
+  }
+};
+
+/** 重置进程级本地停机控制器，供停机编排重新注册与单测清理使用。 */
+export const resetWorkflowShutdownStop = (): void => {
+  const context = getWorkflowShutdownStopContext();
+  context.controller = createWorkflowShutdownController();
+};
 
 /**
  * 追踪当前执行节点或工具下活跃的子调度器（子 WorkflowQueue / AgentLoop）数量。

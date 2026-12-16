@@ -7,11 +7,13 @@ import {
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
 import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
+import { getConfiguredRedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '../../env';
 import { getLogger, LogCategories } from '../logger';
 import { createDbRuntimeMetrics } from '../metrics/db';
 import { isProfiling, recordDbOperation } from '../profiling';
+import { resetWorkflowShutdownStop, triggerWorkflowShutdownStop } from '../system/abort';
 import {
   connectionLogMongo,
   connectionMongo,
@@ -38,6 +40,11 @@ export type ConfigureDalRuntimeOptions = {
 type ProcessSignalListener = (signal: NodeJS.Signals) => unknown;
 type CloseResource = () => Promise<void> | void;
 type ShutdownLogger = Pick<DbLogger, 'info' | 'error'>;
+type DrainWorkflowWorkersFn = (params: {
+  timeoutMs: number;
+  onTimeout: () => Promise<void> | void;
+  shutdownGraceMs: number;
+}) => Promise<unknown> | void;
 
 export type ProcessShutdownTarget = {
   on: (signal: NodeJS.Signals, listener: ProcessSignalListener) => unknown;
@@ -56,23 +63,52 @@ export type RegisterDalRuntimeShutdownOptions = {
   hostDrainTimeoutMs?: number;
   /** 关闭全部 DAL 资源的最长总超时预算（毫秒），超时后记录告警并强制退出。 */
   closeTimeoutMs?: number;
+  /** 阶段 A 停拉新并排空活跃工作流 Worker 的钩子；默认调用已配置的 `RedisBullMQRuntime.drainWorkflowWorkers`。 */
+  drainWorkflowWorkers?: DrainWorkflowWorkersFn;
+  /** 工作流 Worker 排空超预算时触发的本地停止钩子；默认发送进程级 `shutdown` 停止信号。 */
+  onWorkflowDrainTimeout?: () => Promise<void> | void;
+  /** 阶段 B1 关闭其余非工作流 BullMQ Worker 与 Queue 的钩子；默认调用 `RedisBullMQRuntime.close`。 */
+  closeBullMQRuntime?: CloseResource;
+  /** 工作流 Worker 优雅排空预算（毫秒，默认 20_000ms）。 */
+  workflowDrainTimeoutMs?: number;
+  /** 工作流排空超预算触发 `shutdown` 信号后的收尾落库宽限期（毫秒，默认 5_000ms）。 */
+  workflowShutdownGraceMs?: number;
 };
 
 type DalShutdownRegistration = {
   processRef: ProcessShutdownTarget;
   closeResources: readonly CloseResource[];
+  drainWorkflowWorkers: DrainWorkflowWorkersFn;
+  onWorkflowDrainTimeout: () => Promise<void> | void;
+  closeBullMQRuntime: CloseResource;
+  hostDrainTimeoutMs: number;
+  workflowDrainTimeoutMs: number;
+  workflowShutdownGraceMs: number;
+  closeTimeoutMs: number;
   signalsKey: string;
   unregister: () => void;
 };
 
 type DalShutdownContext = {
   registration?: DalShutdownRegistration;
+  draining?: boolean;
 };
 
 const DAL_SHUTDOWN_CONTEXT_SYMBOL = Symbol.for('@fastgpt/service/dal-runtime-shutdown');
 const DEFAULT_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 const DEFAULT_HOST_DRAIN_TIMEOUT_MS = 15_000;
+const DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS = 20_000;
+const DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS = 5_000;
 const DEFAULT_DAL_CLOSE_TIMEOUT_MS = 10_000;
+
+const defaultDrainWorkflowWorkers: DrainWorkflowWorkersFn = (params) =>
+  getConfiguredRedisBullMQRuntime()?.drainWorkflowWorkers(params);
+
+const defaultOnWorkflowDrainTimeout = (): void => {
+  triggerWorkflowShutdownStop();
+};
+
+const defaultCloseBullMQRuntime: CloseResource = () => getConfiguredRedisBullMQRuntime()?.close();
 
 /**
  * 关闭数据库 Runtime 并在生产停机阶段释放已建立的进程共享 MongoDB 连接池。
@@ -159,6 +195,9 @@ const getDalShutdownContext = (): DalShutdownContext => {
   return context;
 };
 
+/** 查询当前进程是否已收到停机信号并处于优雅排空阶段（供断连处理区分服务端停机与客户端主动取消）。 */
+export const isProcessDraining = (): boolean => Boolean(getDalShutdownContext().draining);
+
 /**
  * 临时接管 `process.exit`：只记录宿主框架请求的退出码而不立即退出，
  * 由统一出口在 DAL 资源释放完成后执行真正的退出。
@@ -188,11 +227,14 @@ const interceptProcessExit = (processRef: ProcessShutdownTarget) => {
 };
 
 /**
- * 注册进程级统一优雅关闭编排（供 `projects/app` 与 `pro/admin` 共用，位于宿主服务层）：
+ * 注册进程级统一两阶段串行优雅关闭编排（供 `projects/app` 与 `pro/admin` 共用，位于宿主服务层）：
  *
  * - 信号处理期间持续保留监听器吸收重复 `SIGTERM`/`SIGINT`，避免 Node 恢复 OS 默认信号终止打断清理；
- * - 若宿主框架（如 Next.js standalone `start-server`）已先注册信号清理器，先让框架完整排空在途 HTTP 请求，
- *   待其请求退出后再并发关闭 Redis 与 Database Runtime，最后由唯一出口按原信号码（或失败码 `1`）退出。
+ * - 阶段 A（停拉新 + 优雅排空；DB/Mongo/Redis 保持连通）：第一时间同步置位 `draining` 并触发工作流 Worker
+ *   停止拉新与优雅排空，同时并行等待宿主框架（如 Next.js standalone `start-server`）排空在途 HTTP 请求；
+ *   若排空超预算则发送进程级本地 `shutdown` 停止信号让在途工作流在宽限期内完成落库；
+ * - 阶段 B（释放底层连接）：先关闭其余非工作流 BullMQ Worker 与 Queue（B1），全部 Worker 退出后再并发关闭
+ *   Redis 与 Database/Mongo 连接池（B2），最后由唯一出口按原信号码（或失败码 `1`）退出。
  */
 export const registerDalRuntimeShutdown = ({
   logger = silentShutdownLogger,
@@ -200,7 +242,12 @@ export const registerDalRuntimeShutdown = ({
   signals = DEFAULT_SHUTDOWN_SIGNALS,
   closeResources = DEFAULT_DAL_CLOSE_RESOURCES,
   hostDrainTimeoutMs = DEFAULT_HOST_DRAIN_TIMEOUT_MS,
-  closeTimeoutMs = DEFAULT_DAL_CLOSE_TIMEOUT_MS
+  closeTimeoutMs = DEFAULT_DAL_CLOSE_TIMEOUT_MS,
+  drainWorkflowWorkers = defaultDrainWorkflowWorkers,
+  onWorkflowDrainTimeout = defaultOnWorkflowDrainTimeout,
+  closeBullMQRuntime = defaultCloseBullMQRuntime,
+  workflowDrainTimeoutMs = DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS,
+  workflowShutdownGraceMs = DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS
 }: RegisterDalRuntimeShutdownOptions = {}) => {
   const context = getDalShutdownContext();
   const signalsKey = [...signals].sort().join(',');
@@ -208,11 +255,20 @@ export const registerDalRuntimeShutdown = ({
   if (
     existing?.processRef === processRef &&
     existing.closeResources === closeResources &&
+    existing.drainWorkflowWorkers === drainWorkflowWorkers &&
+    existing.onWorkflowDrainTimeout === onWorkflowDrainTimeout &&
+    existing.closeBullMQRuntime === closeBullMQRuntime &&
+    existing.hostDrainTimeoutMs === hostDrainTimeoutMs &&
+    existing.workflowDrainTimeoutMs === workflowDrainTimeoutMs &&
+    existing.workflowShutdownGraceMs === workflowShutdownGraceMs &&
+    existing.closeTimeoutMs === closeTimeoutMs &&
     existing.signalsKey === signalsKey
   ) {
     return existing.unregister;
   }
   existing?.unregister();
+  context.draining = false;
+  resetWorkflowShutdownStop();
 
   let shutdownPromise: Promise<void> | undefined;
   let registered = true;
@@ -250,6 +306,9 @@ export const registerDalRuntimeShutdown = ({
     // 清理期间保持监听器挂载，重复 SIGTERM/SIGINT 直接忽略，防止 Node 回退 OS 默认终止打断关闭。
     if (shutdownPromise !== undefined) return;
 
+    // 第一时间同步置位，确保宿主断连监听器在信号同一 tick 即可区分服务端停机与客户端主动取消。
+    context.draining = true;
+
     const hostListeners = delegatedListeners.get(signal) ?? [];
     const selfHandler = handlers.get(signal);
     const hasLateListeners = processRef
@@ -259,30 +318,100 @@ export const registerDalRuntimeShutdown = ({
     const hasHostDrainers = hostListeners.length > 0 || hasLateListeners;
     const exitGate = hasHostDrainers ? interceptProcessExit(processRef) : undefined;
 
+    // 阶段 A1：在信号同一 tick 同步启动工作流 Worker 停拉新与优雅排空，异常记录日志但不阻断后续阶段。
+    const startWorkflowDrain = (): Promise<void> => {
+      try {
+        return Promise.resolve(
+          drainWorkflowWorkers({
+            timeoutMs: workflowDrainTimeoutMs,
+            onTimeout: onWorkflowDrainTimeout,
+            shutdownGraceMs: workflowShutdownGraceMs
+          })
+        )
+          .then(() => undefined)
+          .catch((error) => {
+            logger.error('Workflow worker drain failed after process shutdown signal', {
+              signal,
+              error
+            });
+          });
+      } catch (error) {
+        logger.error('Workflow worker drain failed after process shutdown signal', {
+          signal,
+          error
+        });
+        return Promise.resolve();
+      }
+    };
+    const workflowDrainPromise = startWorkflowDrain();
+
     shutdownPromise = (async () => {
       let exitCode = 1;
       try {
-        // 1. 先交由宿主框架停接并排空在途 HTTP 请求；加超时兜底防止非退出型/异常监听器造成永久死锁。
-        if (hasHostDrainers && exitGate !== undefined) {
-          for (const listener of hostListeners) {
-            void Promise.resolve()
-              .then(() => listener(signal))
-              .catch((error) => logger.error('Host shutdown listener failed', { signal, error }));
-          }
-          const drained = await waitWithDeadline({
-            promise: exitGate.requested.then(() => true),
-            timeoutMs: hostDrainTimeoutMs,
-            onTimeout: () => false
+        // 1. 阶段 A：工作流 Worker 排空与宿主框架 HTTP 排空并行推进，期间 DB/Mongo/Redis 全部保持连通。
+        const hostDrainPromise: Promise<void> =
+          hasHostDrainers && exitGate !== undefined
+            ? (async () => {
+                for (const listener of hostListeners) {
+                  void Promise.resolve()
+                    .then(() => listener(signal))
+                    .catch((error) =>
+                      logger.error('Host shutdown listener failed', { signal, error })
+                    );
+                }
+                const drained = await waitWithDeadline({
+                  promise: exitGate.requested.then(() => true),
+                  timeoutMs: hostDrainTimeoutMs,
+                  onTimeout: () => false
+                });
+                if (!drained) {
+                  logger.error(
+                    'Timed out waiting for host shutdown listeners to request process exit',
+                    {
+                      signal,
+                      hostDrainTimeoutMs
+                    }
+                  );
+                }
+              })()
+            : Promise.resolve();
+
+        await Promise.all([workflowDrainPromise, hostDrainPromise]);
+
+        // 2. 阶段 B1：全部工作流 Worker 退出后，先关闭其余非工作流 BullMQ Worker 与 Queue；
+        // 失败或超时记日志并影响最终退出码，但绝不跳过阶段 B2 的底层连接关闭。
+        type SingleCloseOutcome =
+          | { status: 'ok' }
+          | { status: 'timeout' }
+          | { status: 'error'; error: unknown };
+
+        const bullmqCloseOutcome = await waitWithDeadline<SingleCloseOutcome>({
+          promise: Promise.resolve()
+            .then(closeBullMQRuntime)
+            .then(
+              (): SingleCloseOutcome => ({ status: 'ok' }),
+              (error): SingleCloseOutcome => ({ status: 'error', error })
+            ),
+          timeoutMs: closeTimeoutMs,
+          onTimeout: () => ({ status: 'timeout' })
+        });
+
+        let bullmqCloseFailed = false;
+        if (bullmqCloseOutcome.status === 'timeout') {
+          bullmqCloseFailed = true;
+          logger.error('Timed out closing BullMQ runtime after process shutdown signal', {
+            signal,
+            closeTimeoutMs
           });
-          if (!drained) {
-            logger.error('Timed out waiting for host shutdown listeners to request process exit', {
-              signal,
-              hostDrainTimeoutMs
-            });
-          }
+        } else if (bullmqCloseOutcome.status === 'error') {
+          bullmqCloseFailed = true;
+          logger.error('BullMQ runtime close failed after process shutdown signal', {
+            signal,
+            error: bullmqCloseOutcome.error
+          });
         }
 
-        // 2. 并发关闭同级资源，单个失败不阻断其余资源释放；受总关闭超时预算约束。
+        // 3. 阶段 B2：BullMQ 关闭结束后再并发关闭 Redis 与数据库/Mongo 连接池，单个失败不阻断其余释放。
         const closeOutcome = await waitWithDeadline<{
           timedOut: boolean;
           results: PromiseSettledResult<void>[];
@@ -294,7 +423,9 @@ export const registerDalRuntimeShutdown = ({
           onTimeout: () => ({ timedOut: true, results: [] })
         });
 
+        let resourcesCloseFailed = false;
         if (closeOutcome.timedOut) {
+          resourcesCloseFailed = true;
           logger.error('Timed out closing DAL runtimes after process shutdown signal', {
             signal,
             closeTimeoutMs
@@ -304,20 +435,23 @@ export const registerDalRuntimeShutdown = ({
             result.status === 'rejected' ? [result.reason] : []
           );
           if (errors.length > 0) {
+            resourcesCloseFailed = true;
             const error =
               errors.length === 1
                 ? errors[0]
                 : new AggregateError(errors, 'Multiple DAL runtimes failed to close');
             logger.error('DAL runtime close failed after process shutdown signal', { error });
-          } else {
-            logger.info('DAL runtimes closed after process shutdown signal');
-            exitCode = exitGate?.requestedCode() ?? 0;
           }
+        }
+
+        if (!bullmqCloseFailed && !resourcesCloseFailed) {
+          logger.info('DAL runtimes closed after process shutdown signal');
+          exitCode = exitGate?.requestedCode() ?? 0;
         }
       } catch (error) {
         logger.error('DAL runtime close failed after process shutdown signal', { error });
       } finally {
-        // 3. 唯一退出出口：恢复原始 exit 后按宿主请求码（或失败码 1）退出。
+        // 4. 唯一退出出口：恢复原始 exit 后按宿主请求码（或失败码 1）退出。
         detachListeners(false);
         exitGate?.restore();
         processRef.exit(exitCode);
@@ -343,6 +477,13 @@ export const registerDalRuntimeShutdown = ({
   const registration: DalShutdownRegistration = {
     processRef,
     closeResources,
+    drainWorkflowWorkers,
+    onWorkflowDrainTimeout,
+    closeBullMQRuntime,
+    hostDrainTimeoutMs,
+    workflowDrainTimeoutMs,
+    workflowShutdownGraceMs,
+    closeTimeoutMs,
     signalsKey,
     unregister
   };
