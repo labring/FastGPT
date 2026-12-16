@@ -47,16 +47,14 @@ export const ProSsoConfigQuerySchema = z.object({
 });
 export type ProSsoConfigQuery = z.infer<typeof ProSsoConfigQuerySchema>;
 
-export const ProSsoConfigResponseSchema = z
-  .object({
-    enabled: z.boolean().meta({ description: 'Pro 是否配置 SSO 服务', example: true }),
-    isWecom: z.boolean().optional().meta({
-      description: '已弃用：历史企业微信 SSO 探测结果字段，当前不再返回',
-      deprecated: true,
-      example: false
-    })
+export const ProSsoConfigResponseSchema = z.object({
+  enabled: z.boolean().meta({ description: 'Pro 是否配置 SSO 服务', example: true }),
+  isWecom: z.boolean().optional().meta({
+    description: '已弃用：历史企业微信 SSO 探测结果字段，当前不再返回',
+    deprecated: true,
+    example: false
   })
-  .strict();
+});
 export type ProSsoConfigResponse = z.infer<typeof ProSsoConfigResponseSchema>;
 
 /* ============================================================================
