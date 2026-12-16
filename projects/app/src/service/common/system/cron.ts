@@ -62,20 +62,37 @@ const setVectorCleanupCron = () => {
 
 // Run app timer trigger every hour
 const scheduleTriggerAppCron = () => {
+  const runWithTimerLock = async ({
+    timerId,
+    lockMinuted
+  }: {
+    timerId: string;
+    lockMinuted: number;
+  }) => {
+    if (await checkTimerLock({ timerId, lockMinuted })) {
+      await getScheduleTriggerApp();
+    }
+  };
+
   setCron({
     time: '0 */1 * * *',
     cb: async () => {
-      if (
-        await checkTimerLock({
-          timerId: TimerIdEnum.scheduleTriggerApp,
-          lockMinuted: 59
-        })
-      ) {
-        getScheduleTriggerApp();
-      }
+      await runWithTimerLock({
+        timerId: TimerIdEnum.scheduleTriggerApp,
+        lockMinuted: 59
+      }).catch((error) => {
+        logger.error('Scheduled trigger app scan failed', { error });
+      });
     }
   });
-  getScheduleTriggerApp();
+
+  // 启动期补扫使用独立 5 分钟短锁，既避免多副本同时发布引发重复扫描，也不占用 59 分钟整点锁而错过下次整点触发。
+  void runWithTimerLock({
+    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
+    lockMinuted: 5
+  }).catch((error) => {
+    logger.error('Startup scheduled trigger app scan failed', { error });
+  });
 };
 
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */

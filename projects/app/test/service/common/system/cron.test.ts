@@ -1,16 +1,40 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { startCron } from '@/service/common/system/cron';
 
 const mocks = vi.hoisted(() => ({
-  setCron: vi.fn<(params: { time: string; cb: () => void }) => void>(),
+  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => void>(),
   recovery: vi.fn(),
+  scheduleTriggerLock:
+    vi.fn<(params: { timerId: string; lockMinuted: number }) => Promise<boolean>>(),
   s3: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-  vector: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  vector: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  getScheduleTriggerApp: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  loggerError: vi.fn()
 }));
 
+vi.mock('@fastgpt/service/common/logger', () => {
+  const logCategory = new Proxy({}, { get: () => logCategory });
+  return {
+    LogCategories: logCategory,
+    getLogger: () => ({
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: mocks.loggerError
+    })
+  };
+});
 vi.mock('@fastgpt/service/common/system/cron', () => ({ setCron: mocks.setCron }));
 vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
-  checkTimerLock: vi.fn().mockResolvedValue(false)
+  checkTimerLock: ({ timerId, lockMinuted }: { timerId: string; lockMinuted: number }) => {
+    if (
+      timerId === TimerIdEnum.scheduleTriggerApp ||
+      timerId === `${TimerIdEnum.scheduleTriggerApp}:startup`
+    ) {
+      return mocks.scheduleTriggerLock({ timerId, lockMinuted });
+    }
+    return Promise.resolve(false);
+  }
 }));
 vi.mock('@fastgpt/service/common/system/mqRecovery', async (original) => ({
   ...(await original<typeof import('@fastgpt/service/common/system/mqRecovery')>()),
@@ -23,12 +47,24 @@ vi.mock(import('@fastgpt/service/common/s3/lifecycle/cleanup'), async (original)
 vi.mock('@fastgpt/service/core/dataset/vectorTask/service', () => ({
   processVectorTasks: mocks.vector
 }));
-vi.mock('@/service/core/app/utils', () => ({ getScheduleTriggerApp: vi.fn() }));
+vi.mock('@/service/core/app/utils', () => ({
+  getScheduleTriggerApp: mocks.getScheduleTriggerApp
+}));
 vi.mock('@fastgpt/service/core/ai/sandbox/application/cron', () => ({ cronJob: vi.fn() }));
 vi.mock('@fastgpt/service/support/outLink/wechat/mq', () => ({
   resumeAllWechatPolling: vi.fn()
 }));
 vi.mock('@fastgpt/service/common/file/utils', () => ({ clearTmpUploadFiles: vi.fn() }));
+
+const flushAsyncTasks = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.scheduleTriggerLock.mockResolvedValue(false);
+  mocks.getScheduleTriggerApp.mockResolvedValue(undefined);
+  mocks.s3.mockResolvedValue(undefined);
+  mocks.vector.mockResolvedValue(undefined);
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -55,4 +91,110 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
   await Promise.all(ticks.filter(({ time }) => time === '*/10 * * * *').map(({ cb }) => cb()));
   expect(mocks.vector).toHaveBeenCalledOnce();
   expect(mocks.s3).not.toHaveBeenCalled();
+});
+
+it('gates startup scheduled trigger scan with a dedicated 5-minute lock and skips when lock is held', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  mocks.scheduleTriggerLock.mockResolvedValueOnce(false);
+
+  startCron();
+  await flushAsyncTasks();
+
+  expect(mocks.scheduleTriggerLock).toHaveBeenCalledExactlyOnceWith({
+    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
+    lockMinuted: 5
+  });
+  expect(mocks.getScheduleTriggerApp).not.toHaveBeenCalled();
+});
+
+it('runs startup scheduled trigger scan once when startup lock succeeds and uses 59-minute lock on hourly ticks', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  mocks.scheduleTriggerLock.mockResolvedValueOnce(true);
+
+  startCron();
+  await flushAsyncTasks();
+
+  expect(mocks.scheduleTriggerLock).toHaveBeenCalledExactlyOnceWith({
+    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
+    lockMinuted: 5
+  });
+  expect(mocks.getScheduleTriggerApp).toHaveBeenCalledTimes(1);
+
+  const hourlyTick = mocks.setCron.mock.calls
+    .map(([cron]) => cron)
+    .find(({ time }) => time === '0 */1 * * *');
+  expect(hourlyTick).toBeDefined();
+
+  mocks.scheduleTriggerLock.mockResolvedValueOnce(false);
+  await hourlyTick!.cb();
+  expect(mocks.scheduleTriggerLock).toHaveBeenLastCalledWith({
+    timerId: TimerIdEnum.scheduleTriggerApp,
+    lockMinuted: 59
+  });
+  expect(mocks.getScheduleTriggerApp).toHaveBeenCalledTimes(1);
+
+  mocks.scheduleTriggerLock.mockResolvedValueOnce(true);
+  await hourlyTick!.cb();
+  expect(mocks.scheduleTriggerLock).toHaveBeenLastCalledWith({
+    timerId: TimerIdEnum.scheduleTriggerApp,
+    lockMinuted: 59
+  });
+  expect(mocks.getScheduleTriggerApp).toHaveBeenCalledTimes(2);
+});
+
+it('catches timer lock and scan rejections on startup and hourly ticks without unhandled rejections', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const unhandledRejections: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => {
+    unhandledRejections.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  try {
+    const startupLockError = new Error('startup timer lock unavailable');
+    mocks.scheduleTriggerLock.mockRejectedValueOnce(startupLockError);
+    startCron();
+    await flushAsyncTasks();
+
+    expect(mocks.getScheduleTriggerApp).not.toHaveBeenCalled();
+    expect(mocks.loggerError).toHaveBeenCalledWith('Startup scheduled trigger app scan failed', {
+      error: startupLockError
+    });
+
+    const startupScanError = new Error('startup schedule scan failed');
+    mocks.scheduleTriggerLock.mockResolvedValueOnce(true);
+    mocks.getScheduleTriggerApp.mockRejectedValueOnce(startupScanError);
+    startCron();
+    await flushAsyncTasks();
+
+    expect(mocks.getScheduleTriggerApp).toHaveBeenCalledTimes(1);
+    expect(mocks.loggerError).toHaveBeenCalledWith('Startup scheduled trigger app scan failed', {
+      error: startupScanError
+    });
+
+    const hourlyTick = mocks.setCron.mock.calls
+      .map(([cron]) => cron)
+      .find(({ time }) => time === '0 */1 * * *');
+    expect(hourlyTick).toBeDefined();
+
+    const hourlyLockError = new Error('hourly timer lock unavailable');
+    mocks.scheduleTriggerLock.mockRejectedValueOnce(hourlyLockError);
+    await hourlyTick!.cb();
+    expect(mocks.loggerError).toHaveBeenCalledWith('Scheduled trigger app scan failed', {
+      error: hourlyLockError
+    });
+
+    const hourlyScanError = new Error('hourly schedule scan failed');
+    mocks.scheduleTriggerLock.mockResolvedValueOnce(true);
+    mocks.getScheduleTriggerApp.mockRejectedValueOnce(hourlyScanError);
+    await hourlyTick!.cb();
+    expect(mocks.loggerError).toHaveBeenCalledWith('Scheduled trigger app scan failed', {
+      error: hourlyScanError
+    });
+
+    await flushAsyncTasks();
+    expect(unhandledRejections).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
 });
