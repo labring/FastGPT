@@ -12,7 +12,8 @@ import { getNestedEndOutputValue } from '../loop/service';
 import { getWorkflowMaxLoopTimes } from '../../constants';
 import { collectResponseFeedbacks, injectNestedStartInputs, pushSubWorkflowUsage } from '../utils';
 import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
-import { getWorkflowContext, runWithContext } from '../context';
+import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
+import { getWorkflowContext, isWorkflowStopping, runWithContext } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.nestedInputArray]: Array<any>;
@@ -22,8 +23,9 @@ type Response = DispatchNodeResultType<{
   [NodeOutputKeyEnum.nestedArrayResult]: Array<any>;
 }>;
 
+/** 旧循环在私有图上顺序执行，逐轮提交状态，按原输入顺序收集 nestedEnd 输出。 */
 export const dispatchLoop = async (props: Props): Promise<Response> => {
-  const { checkIsStopping } = getWorkflowContext();
+  const parentContext = getWorkflowContext();
   const {
     params,
     runtimeEdges,
@@ -43,6 +45,12 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     return Promise.reject(`Input array length cannot be greater than ${maxLength}`);
   }
 
+  // 子队列会消费并清空 isEntry，并发的旧循环不能共用父图上的入口。
+  let isolatedNodes = cloneDeep(runtimeNodes);
+  const isolatedEdges = cloneDeep(runtimeEdges);
+  const childIds = new Set(childrenNodeIdList);
+  const loopMemory = parentContext.memoryContext.fork();
+
   let interactiveData =
     lastInteractive?.type === 'loopInteractive' ? lastInteractive?.params : undefined;
   let lastIndex = interactiveData?.currentIndex;
@@ -55,7 +63,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
   let index = 0;
 
   for await (const item of loopInputArray) {
-    if (checkIsStopping()) {
+    if (isWorkflowStopping(parentContext)) {
       break;
     }
     // Skip already looped
@@ -67,23 +75,36 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     // It takes effect only once in current loop
     const isInteractiveResponseIndex = !!interactiveData && index === interactiveData?.currentIndex;
 
+    // 外部输出和变量都以本轮开始时的父状态为准，循环体仍使用私有节点。
+    isolatedNodes.forEach((node) => {
+      node.isEntry = false;
+      if (childIds.has(node.nodeId)) return;
+      const parentNode = props.runtimeNodesMap.get(node.nodeId);
+      if (parentNode) node.outputs = cloneDeep(parentNode.outputs);
+    });
+
     // Init entry
     if (isInteractiveResponseIndex) {
-      // 已知问题：旧 Loop 会直接修改并传递父级 runtimeNodes；该弃用节点暂时保留兼容行为。
-      runtimeNodes.forEach((node) => {
+      isolatedNodes.forEach((node) => {
         if (interactiveData?.childrenResponse?.entryNodeIds.includes(node.nodeId)) {
           node.isEntry = true;
         }
       });
     } else {
-      injectNestedStartInputs({ nodes: runtimeNodes, childrenNodeIdList, item, index });
+      injectNestedStartInputs({ nodes: isolatedNodes, childrenNodeIdList, item, index });
     }
 
     index++;
 
-    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计。
-    const parentContext = getWorkflowContext();
+    const snapshot = new WorkflowRunStateSnapshot({
+      variableContext: parentContext.variableContext,
+      workflowStreamResponse: parentContext.workflowStreamResponse,
+      nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
+    });
     const iterationContext = parentContext.getChildContext({
+      variableContext: snapshot.variableContext,
+      workflowStreamResponse: snapshot.workflowStreamResponse,
+      memoryContext: loopMemory.fork(),
       nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         ...(props.nodeResponseParentId !== undefined
@@ -95,12 +116,15 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
       runWorkflow({
         ...props,
         lastInteractive: interactiveData?.childrenResponse,
-        runtimeNodes,
+        runtimeNodes: isolatedNodes,
         runtimeEdges: cloneDeep(
-          storeEdges2RuntimeEdges(runtimeEdges, interactiveData?.childrenResponse)
+          storeEdges2RuntimeEdges(isolatedEdges, interactiveData?.childrenResponse)
         )
       })
-    );
+    ).catch((error) => {
+      snapshot.discard();
+      throw error;
+    });
     const childSummary = getWorkflowRuntimeSummary(response);
 
     // Concat runtime response
@@ -124,6 +148,20 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
 
     collectResponseFeedbacks(response, customFeedbacks);
 
+    // 暂停前的写入随交互状态保留。失败轮仍按旧协议收集结果，但后续轮不能读到未提交的输出。
+    if (
+      response.workflowInteractiveResponse ||
+      (!childSummary.errorCount && !isWorkflowStopping(parentContext))
+    ) {
+      await snapshot.commit();
+      loopMemory.merge(response[DispatchNodeResponseKeyEnum.memories]);
+    } else {
+      snapshot.discard();
+      if (childSummary.errorCount && index < loopInputArray.length) {
+        isolatedNodes = cloneDeep(runtimeNodes);
+      }
+    }
+
     // handle interactive response
     if (response.workflowInteractiveResponse) {
       interactiveResponse = response.workflowInteractiveResponse;
@@ -135,7 +173,9 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     lastIndex = undefined;
   }
 
+  const memories = loopMemory.getDelta();
   return {
+    [DispatchNodeResponseKeyEnum.memories]: Object.keys(memories).length ? memories : undefined,
     data: {
       [NodeOutputKeyEnum.nestedArrayResult]: outputValueArr
     },
