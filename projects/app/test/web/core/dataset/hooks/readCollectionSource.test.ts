@@ -71,4 +71,33 @@ describe('getCollectionSourceAndOpen', () => {
 
     expect(location.href).toBe('https://cdn.example/doc.pdf');
   });
+
+  it('closes the blank window and toasts localized fileNotFound when source URL is empty', async () => {
+    mocks.getCollectionSource.mockResolvedValue({ value: '' });
+
+    const read = getCollectionSourceAndOpen({ collectionId: 'col-virtual' });
+    await read();
+
+    expect(mockWindow.close).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).toHaveBeenCalledWith({
+      title: 'common:error.fileNotFound',
+      status: 'error'
+    });
+    expect(mocks.setLoading).toHaveBeenNthCalledWith(1, true);
+    expect(mocks.setLoading).toHaveBeenLastCalledWith(false);
+  });
+
+  it('closes the blank window and resets loading when getCollectionSource rejects', async () => {
+    mocks.getCollectionSource.mockRejectedValue(new Error('common:error.unAuthFile'));
+
+    const read = getCollectionSourceAndOpen({ collectionId: 'col-err' });
+    await read();
+
+    expect(mockWindow.close).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).toHaveBeenCalledWith({
+      title: 'common:error.unAuthFile',
+      status: 'error'
+    });
+    expect(mocks.setLoading).toHaveBeenLastCalledWith(false);
+  });
 });

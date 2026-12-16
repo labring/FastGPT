@@ -41,7 +41,7 @@ const CollectionReader = ({
 
   const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
 
-  const { collectionId, datasetId, chatItemDataId, sourceName, quoteId } = metadata;
+  const { collectionId, datasetId, chatItemDataId, sourceId, sourceName, quoteId } = metadata;
   const chatAuthTarget = useMemo(() => getChatAuthTargetInput(metadata), [metadata]);
   const [selectedQuote, setSelectedQuote] = useState<{ sourceQuoteId?: string; id: string }>();
 
@@ -144,6 +144,12 @@ const CollectionReader = ({
     });
   }, [currentQuoteItem?.id, datasetDataList, filterResults, singleQuote]);
 
+  // 仅当集合存在关联源文件/链接时展示“打开原文”，空白数据集与图片集无对应原始文件。
+  const hasRawSource = useMemo(
+    () => Boolean(sourceId?.trim() || filterResults.some((item) => Boolean(item.sourceId?.trim()))),
+    [filterResults, sourceId]
+  );
+
   const canShowSourceActions = useMemo(
     () =>
       canDownloadSource &&
@@ -222,9 +228,8 @@ const CollectionReader = ({
           <Flex alignItems={'center'} gap={'8px'}>
             {canShowSourceActions && (
               <DownloadButton
-                canAccessRawData={true}
                 onDownload={handleDownload}
-                onRead={handleRead}
+                onRead={hasRawSource ? handleRead : undefined}
                 onRouteToDataset={
                   !!userInfo && datasetData?.permission?.hasReadPer
                     ? () => {
