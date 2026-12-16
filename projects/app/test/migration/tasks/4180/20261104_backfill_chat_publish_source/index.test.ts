@@ -13,6 +13,14 @@ import {
 
 vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
 
+const runSmallBatch = (context: SystemMigrationContext) =>
+  backfillChatPublishSource(context, {
+    backfillBatchSize: 2,
+    validationBatchSize: 2,
+    progressReportIntervalMs: 0,
+    prefetch: false
+  });
+
 const oid = () => new Types.ObjectId();
 /** 仅模拟升级框架的持久恢复状态；业务记录读写使用真实隔离 Mongo。 */
 const createContext = (
@@ -77,7 +85,7 @@ describe('backfillChatPublishSource', () => {
     ]);
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await backfillChatPublishSource(context)).toEqual({
+      expect(await runSmallBatch(context)).toEqual({
         chats: 1,
         chatLogs: 1,
         missingChannelIds: 0
@@ -119,7 +127,7 @@ describe('backfillChatPublishSource', () => {
     );
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await backfillChatPublishSource(context)).toEqual({
+      expect(await runSmallBatch(context)).toEqual({
         chats: 3,
         chatLogs: 0,
         missingChannelIds: 3
@@ -167,7 +175,7 @@ describe('backfillChatPublishSource', () => {
     const { context } = createContext();
     const chatWrites = vi.spyOn(MongoChat.collection, 'bulkWrite');
     const logWrites = vi.spyOn(MongoAppChatLog.collection, 'bulkWrite');
-    expect(await backfillChatPublishSource(context)).toEqual({
+    expect(await runSmallBatch(context)).toEqual({
       chats: 6,
       chatLogs: 1,
       missingChannelIds: 5
@@ -213,7 +221,7 @@ describe('backfillChatPublishSource', () => {
       chatItemCount: 3,
       totalPoints: 4
     });
-    expect(await backfillChatPublishSource(context)).toEqual({
+    expect(await runSmallBatch(context)).toEqual({
       chats: 6,
       chatLogs: 1,
       missingChannelIds: 5
@@ -232,7 +240,7 @@ describe('backfillChatPublishSource', () => {
       chatLogs: { endId: null, lastId: null, scanned: 0 }
     });
 
-    expect(await backfillChatPublishSource(context)).toMatchObject({ chats: 4, chatLogs: 0 });
+    expect(await runSmallBatch(context)).toMatchObject({ chats: 4, chatLogs: 0 });
     expect(context.reportProgress).toHaveBeenCalledWith({
       key: 'chats',
       status: 'running',
@@ -242,7 +250,7 @@ describe('backfillChatPublishSource', () => {
     expect(checkpoint()).toMatchObject({ chats: { total: 4, lastId: String(id(4)) } });
     expect((await MongoChat.collection.findOne({ _id: id(5) }))?.publishSource).toBeUndefined();
 
-    await backfillChatPublishSource(context);
+    await runSmallBatch(context);
     // 完成校验不再发起全范围计数，唯一一次 count 仅用于补算旧回填进度。
     expect(count).toHaveBeenCalledTimes(1);
   });
@@ -265,7 +273,7 @@ describe('backfillChatPublishSource', () => {
       });
 
       const total = change === 'insert' ? 5 : 3;
-      expect(await backfillChatPublishSource(context)).toMatchObject({ chats: total, chatLogs: 0 });
+      expect(await runSmallBatch(context)).toMatchObject({ chats: total, chatLogs: 0 });
       expect(context.reportProgress).toHaveBeenCalledWith({
         key: 'chats',
         status: 'running',
@@ -284,7 +292,7 @@ describe('backfillChatPublishSource', () => {
 
   it('空对话集合上报 0/0，统计桶不补充 total', async () => {
     const { context, checkpoint } = createContext();
-    expect(await backfillChatPublishSource(context)).toEqual({
+    expect(await runSmallBatch(context)).toEqual({
       chats: 0,
       chatLogs: 0,
       missingChannelIds: 0
@@ -306,10 +314,10 @@ describe('backfillChatPublishSource', () => {
     const { context } = createContext();
     const save = context.saveCheckpoint.getMockImplementation()!;
     context.saveCheckpoint.mockImplementationOnce(save).mockRejectedValueOnce(new Error('crash'));
-    await expect(backfillChatPublishSource(context)).rejects.toThrow('crash');
+    await expect(runSmallBatch(context)).rejects.toThrow('crash');
     expect(await MongoChat.countDocuments({ 'publishSource.type': 'api' })).toBe(2);
     context.saveCheckpoint.mockImplementation(save);
-    const result = await backfillChatPublishSource(context);
+    const result = await runSmallBatch(context);
     expect(result).toEqual({ chats: 3, chatLogs: 0, missingChannelIds: 3 });
     expect(await MongoChat.countDocuments({})).toBe(3);
     expect(await MongoChat.collection.countDocuments({ shareId: 'stale' })).toBe(3);
@@ -319,7 +327,7 @@ describe('backfillChatPublishSource', () => {
     const bad = await seed({ teamId: null, shareId: 'keep-until-repaired' });
     await seed();
     const state = createContext();
-    await expect(backfillChatPublishSource(state.context)).rejects.toThrow('require repair');
+    await expect(runSmallBatch(state.context)).rejects.toThrow('require repair');
     expect((await MongoChat.collection.findOne({ _id: bad._id }))?.shareId).toBe(
       'keep-until-repaired'
     );
@@ -331,7 +339,7 @@ describe('backfillChatPublishSource', () => {
       state.context.reportFailedRecords.mock.invocationCallOrder.some((n) => n < checkpointOrder)
     ).toBe(true);
     await MongoChat.collection.updateOne({ _id: bad._id }, { $set: { teamId: oid() } });
-    expect(await backfillChatPublishSource(state.context)).toEqual({
+    expect(await runSmallBatch(state.context)).toEqual({
       chats: 2,
       chatLogs: 0,
       missingChannelIds: 2
@@ -346,7 +354,7 @@ describe('backfillChatPublishSource', () => {
     await seed();
     const { context } = createContext();
     context.assertActive.mockRejectedValueOnce(new Error('lease lost'));
-    await expect(backfillChatPublishSource(context)).rejects.toThrow('lease lost');
+    await expect(runSmallBatch(context)).rejects.toThrow('lease lost');
     expect(await MongoChat.countDocuments({ publishSource: { $exists: true } })).toBe(0);
     expect(context.reportProgress.mock.calls).not.toContainEqual([
       { key: 'validation', status: 'succeeded' }
@@ -365,14 +373,14 @@ describe('backfillChatPublishSource', () => {
         throw new Error('write interrupted');
       });
     try {
-      await expect(backfillChatPublishSource(context)).rejects.toThrow('write interrupted');
+      await expect(runSmallBatch(context)).rejects.toThrow('write interrupted');
     } finally {
       write.mockRestore();
     }
     expect(context.saveCheckpoint.mock.calls.at(-1)?.[0]).toMatchObject({ chats: { scanned: 2 } });
     expect(failures()).toEqual([]);
     expect(await MongoChat.countDocuments({ 'publishSource.type': 'api' })).toBe(3);
-    expect(await backfillChatPublishSource(context)).toEqual({
+    expect(await runSmallBatch(context)).toEqual({
       chats: 4,
       chatLogs: 0,
       missingChannelIds: 4
@@ -383,12 +391,12 @@ describe('backfillChatPublishSource', () => {
   it('历史错误也按批重试，不逐条提交写入', async () => {
     for (let i = 0; i < 3; i++) await seed({ teamId: null });
     const { context, failures } = createContext();
-    await expect(backfillChatPublishSource(context)).rejects.toThrow('require repair');
+    await expect(runSmallBatch(context)).rejects.toThrow('require repair');
     expect(failures()).toHaveLength(3);
     await MongoChat.collection.updateMany({}, { $set: { teamId: oid() } });
     const write = vi.spyOn(MongoChat.collection, 'bulkWrite');
     try {
-      expect(await backfillChatPublishSource(context)).toEqual({
+      expect(await runSmallBatch(context)).toEqual({
         chats: 3,
         chatLogs: 0,
         missingChannelIds: 3
@@ -449,9 +457,7 @@ describe('backfillChatPublishSource', () => {
       const logWrites = vi.spyOn(MongoAppChatLog.collection, 'bulkWrite');
       const chatCount = vi.spyOn(MongoChat.collection, 'countDocuments');
       const logCount = vi.spyOn(MongoAppChatLog.collection, 'countDocuments');
-      await expect(backfillChatPublishSource(state.context)).rejects.toThrow(
-        'connection timed out'
-      );
+      await expect(runSmallBatch(state.context)).rejects.toThrow('connection timed out');
       const savedValidation = state.checkpoint()?.validation;
       if (interruption === 'checkpoint') {
         expect(savedValidation).toBeUndefined();
@@ -469,7 +475,7 @@ describe('backfillChatPublishSource', () => {
       });
       const chatReads = vi.spyOn(MongoChat.collection, 'find');
       const logReads = vi.spyOn(MongoAppChatLog.collection, 'find');
-      expect(await backfillChatPublishSource(state.context)).toEqual({
+      expect(await runSmallBatch(state.context)).toEqual({
         chats: 3,
         chatLogs: 3,
         missingChannelIds: 6
@@ -488,6 +494,10 @@ describe('backfillChatPublishSource', () => {
           }
           if (interruption === 'chatLogs') return String(logs[1]._id);
         })();
+        if (interruption === 'chatLogs' && stage === 'chats') {
+          expect(validationReads).toHaveLength(0);
+          continue;
+        }
         expect(validationReads[0][0]).toMatchObject({
           _id: {
             $lte: stage === 'chats' ? chats[2]._id : logs[2]._id,
@@ -528,7 +538,7 @@ describe('backfillChatPublishSource', () => {
       chats: { endId, lastId: endId, scanned: 4, total: 4 },
       chatLogs: { endId: null, lastId: null, scanned: 0 }
     });
-    await expect(backfillChatPublishSource(state.context)).rejects.toThrow('valid publish source');
+    await expect(runSmallBatch(state.context)).rejects.toThrow('valid publish source');
     expect(state.failures()).toEqual([
       expect.objectContaining({
         stageKey: 'validation',
@@ -548,7 +558,7 @@ describe('backfillChatPublishSource', () => {
       }
       return find(...args);
     });
-    await expect(backfillChatPublishSource(state.context)).rejects.toThrow('connection timed out');
+    await expect(runSmallBatch(state.context)).rejects.toThrow('connection timed out');
     expect(state.failures()).toEqual(previousFailures);
     unavailable.mockRestore();
 
@@ -556,7 +566,7 @@ describe('backfillChatPublishSource', () => {
       { _id: records[2]._id },
       { $set: { publishSource: { type: 'unknown' } } }
     );
-    expect(await backfillChatPublishSource(state.context)).toEqual({
+    expect(await runSmallBatch(state.context)).toEqual({
       chats: 4,
       chatLogs: 0,
       missingChannelIds: 2
@@ -587,7 +597,7 @@ describe('backfillChatPublishSource', () => {
         }
       }
     });
-    await expect(backfillChatPublishSource(context)).rejects.toThrow(
+    await expect(runSmallBatch(context)).rejects.toThrow(
       mode === 'lease' ? 'lease lost' : 'runner stopped'
     );
     expect(checkpoint()).toMatchObject({
@@ -598,5 +608,58 @@ describe('backfillChatPublishSource', () => {
         ([progress]) => progress.key === 'validation' && progress.status === 'succeeded'
       )
     ).toBe(false);
+  });
+
+  it('默认流水线启用预取、单次范围读取与外链缓存，健康批次不写空失败快照', async () => {
+    const teamId = oid();
+    const appId = oid();
+    const channel = await MongoOutLink.create({
+      teamId,
+      appId,
+      tmbId: oid(),
+      type: 'share',
+      shareId: 'pipe-share',
+      name: '官网'
+    });
+    // systemMigrationBatchSize = 2 => backfillBatchSize = 30，写入 35 条触发完整预取两页。
+    const chats = [];
+    for (let i = 0; i < 35; i++) {
+      chats.push(
+        await seed({
+          chatId: `pipe-${i}`,
+          teamId,
+          appId,
+          source: i % 2 === 0 ? 'share' : 'api',
+          ...(i % 2 === 0 ? { shareId: 'pipe-share' } : {})
+        })
+      );
+    }
+    const { context, checkpoint } = createContext();
+    const chatFind = vi.spyOn(MongoChat.collection, 'find');
+    const outlinkFind = vi.spyOn(MongoOutLink, 'find');
+    try {
+      expect(await backfillChatPublishSource(context)).toEqual({
+        chats: 35,
+        chatLogs: 0,
+        missingChannelIds: 17
+      });
+      // 健康批次全程不调用 reportFailedRecords。
+      expect(context.reportFailedRecords).not.toHaveBeenCalled();
+      // 主扫描 2 页单次直读 + validation 1 页直读 = 3 次 find（无任何 $in 二次回表）。
+      expect(chatFind).toHaveBeenCalledTimes(3);
+      // 两页共 18 条 shareId='pipe-share' 仅查 1 次 outlinks。
+      expect(outlinkFind).toHaveBeenCalledTimes(1);
+      expect(checkpoint()).toMatchObject({
+        chats: { scanned: 35, total: 35 },
+        validation: { chats: { scanned: 35, missingChannelIds: 17 } }
+      });
+      expect((await MongoChat.collection.findOne({ _id: chats[0]._id }))?.publishSource).toEqual({
+        type: 'share',
+        id: channel._id
+      });
+    } finally {
+      chatFind.mockRestore();
+      outlinkFind.mockRestore();
+    }
   });
 });

@@ -11,7 +11,8 @@ import {
   SystemMigrationFailedRecordsSchema,
   SystemMigrationFailureInputSchema,
   SystemMigrationProgressInputSchema,
-  SystemMigrationResultDataSchema
+  SystemMigrationResultDataSchema,
+  type SystemMigrationFailedRecord
 } from '@fastgpt/global/migration/schema';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
@@ -230,6 +231,10 @@ export const createSystemMigrationRunner = ({
     const abortController = new AbortController();
     activeAbortControllers.add(abortController);
     let currentCheckpoint = claimedState.checkpoint;
+    // 记录最近一次确认已同步到持久层的失败快照摘要，避免全量无异常批次重复触发空事务。
+    let lastSavedFailedRecordsKey: string | undefined;
+    const serializeFailedRecords = (records: SystemMigrationFailedRecord[]) =>
+      JSON.stringify(records);
     const progressStepKeys = new Set(migration.progressSteps.map((step) => step.key));
     const progressState = new Map(
       (claimedState.progress ?? []).map((progress) => [progress.key, progress])
@@ -286,12 +291,22 @@ export const createSystemMigrationRunner = ({
       signal: abortController.signal,
       getCheckpoint: async (schema) =>
         currentCheckpoint === undefined ? undefined : schema.parse(currentCheckpoint),
-      getFailedRecords: () => store.getFailedRecords(migration.id),
+      getFailedRecords: async () => {
+        const records = SystemMigrationFailedRecordsSchema.parse(
+          await store.getFailedRecords(migration.id)
+        );
+        lastSavedFailedRecordsKey = serializeFailedRecords(records);
+        return records;
+      },
       reportFailedRecords: async (input) => {
+        if (abortController.signal.aborted) throw new SystemMigrationLeaseLostError();
         const failedRecords = parseFailedRecordSnapshot(input);
+        const nextKey = serializeFailedRecords(failedRecords);
+        if (lastSavedFailedRecordsKey === nextKey) return;
         await runFencedMutation(() =>
           store.saveFailedRecords({ migrationId: migration.id, runId, failedRecords })
         );
+        lastSavedFailedRecordsKey = nextKey;
       },
       saveCheckpoint: async (checkpoint) => {
         assertMigrationCheckpointSize(checkpoint);
