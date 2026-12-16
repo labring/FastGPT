@@ -1,20 +1,42 @@
 import z from 'zod';
 import type { mongo } from 'mongoose';
+import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
+import {
+  dropManagedMongoIndexIfExists,
+  hasMatchingMongoIndex,
+  syncMongoCollectionIndexes,
+  type ExpectedMongoIndexOptions
+} from '@fastgpt/dal/db/mongo/indexSync';
+import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { DatasetDataIndexStatusEnum as Status } from '@fastgpt/global/core/dataset/data/constants';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
-import { Types, connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
+import {
+  Schema,
+  Types,
+  connectionMongo,
+  type ClientSession,
+  type Mongoose
+} from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
+import { serviceEnv } from '@fastgpt/service/env';
 import { systemMigrationBatchSize } from '@/migration/constants';
+import type { SystemMigrationLogger } from '@/migration/registry';
 import { trainingMigrationError as errorMessage } from './errors';
 import { MongoIdSchema, type Scope } from './records';
 
 const taskSnapshotName = 'migration_20261125_dataset_training_tasks';
 const dataSnapshotName = 'migration_20261125_dataset_training_data';
 const unmigratedLegacyTask = { documentTrainingMigrationId: { $exists: false } };
+export const TEMP_REBUILDING_INDEX_NAME = 'fg_dataset_data_mig_rebuilding_v1';
+const tempRebuildingIndexKey = { rebuilding: 1, _id: 1 } as const;
+const tempRebuildingIndexOptions = {
+  partialFilterExpression: { rebuilding: true }
+} as const;
+const rebuildingSortIndexThreshold = 1_000;
 
 export const sourceStages = ['legacyTasks', 'remainingData'] as const;
 export type SourceStage = (typeof sourceStages)[number];
@@ -115,6 +137,151 @@ export const getMigrationDb = () => {
   const db = connection.db;
   if (!db) throw new Error(errorMessage('mongoUnavailable'));
   return connection.getClient().db(db.databaseName, { readPreference: 'primary' });
+};
+
+const runWithDdlClient = async <T>(execute: (client: Mongoose) => Promise<T>): Promise<T> => {
+  const url = process.env.MONGODB_URI?.trim() || serviceEnv.MONGODB_URI?.trim();
+  if (!url) {
+    return execute(connectionMongo);
+  }
+  return withMongoDdlConnection({
+    url,
+    dbName: getMigrationDb().databaseName,
+    execute
+  });
+};
+
+const createTempRebuildingIndexCollection = () =>
+  defineMongoCollection({
+    name: DatasetDataCollectionName,
+    datasource: 'main',
+    schema: new Schema({}, { autoIndex: false }),
+    indexes: [
+      {
+        key: tempRebuildingIndexKey,
+        options: {
+          name: TEMP_REBUILDING_INDEX_NAME,
+          ...tempRebuildingIndexOptions
+        }
+      }
+    ]
+  });
+
+type RebuildingIndexCandidate = {
+  key: Record<string, 1>;
+  options: ExpectedMongoIndexOptions;
+};
+
+const coveredRebuildingIndexCandidates: ReadonlyArray<RebuildingIndexCandidate> = [
+  { key: tempRebuildingIndexKey, options: tempRebuildingIndexOptions },
+  { key: tempRebuildingIndexKey, options: {} }
+];
+
+const legacyRebuildingIndexCandidates: ReadonlyArray<RebuildingIndexCandidate> = [
+  { key: { rebuilding: 1, teamId: 1, datasetId: 1 }, options: tempRebuildingIndexOptions },
+  { key: { rebuilding: 1, teamId: 1, datasetId: 1 }, options: {} },
+  { key: { rebuilding: 1 }, options: tempRebuildingIndexOptions },
+  { key: { rebuilding: 1 }, options: {} }
+];
+
+const hasAnyMatchingDatasetDataIndex = async (
+  candidates: ReadonlyArray<RebuildingIndexCandidate>
+): Promise<boolean> => {
+  for (const candidate of candidates) {
+    if (
+      await hasMatchingMongoIndex({
+        client: connectionMongo,
+        collectionName: DatasetDataCollectionName,
+        key: candidate.key,
+        options: candidate.options
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * 在空库检测、快照定界和封存复制前，确保 `dataset_datas` 具备可用于 `{ rebuilding: true }`
+ * 扫描的索引，避免因 4.18.0 前置清理已删旧索引或全新大库无索引导致 60 秒快照事务全表扫描超时。
+ *
+ * - 空集合或已有可用局部/覆盖索引时零开销跳过；
+ * - 仍保留旧 `rebuilding_1_teamId_1_datasetId_1` 且待迁行不超过阈值时直接复用；
+ * - 仅在缺失索引或待迁行规模较大时，通过独立无超时 DDL 连接补建临时部分索引。
+ */
+export const ensureRebuildingQueryIndex = async ({
+  logger,
+  max285Retries = 120,
+  retryDelayMs = 5_000
+}: {
+  logger?: Pick<SystemMigrationLogger, 'info' | 'warn' | 'error'>;
+  max285Retries?: number;
+  retryDelayMs?: number;
+} = {}) => {
+  const collection = getMigrationDb().collection(DatasetDataCollectionName);
+  const hasAnyDoc = await collection.findOne({}, { projection: { _id: 1 } });
+  if (!hasAnyDoc) return;
+
+  if (await hasAnyMatchingDatasetDataIndex(coveredRebuildingIndexCandidates)) return;
+
+  if (await hasAnyMatchingDatasetDataIndex(legacyRebuildingIndexCandidates)) {
+    const rebuildingCount = await collection.countDocuments({ rebuilding: true });
+    if (rebuildingCount <= rebuildingSortIndexThreshold) return;
+  }
+
+  const report = await runWithDdlClient((client) =>
+    syncMongoCollectionIndexes({
+      client,
+      collections: [createTempRebuildingIndexCollection()],
+      max285Retries,
+      retryDelayMs,
+      logger
+    })
+  );
+  if (report.errors.length > 0 || report.optionDriftWarnings.length > 0) {
+    const failures = [
+      ...report.errors.map((item) => `${item.indexName}: ${item.error}`),
+      ...report.optionDriftWarnings.map((item) => `${item.indexName}: ${item.reason}`)
+    ];
+    throw new Error(`Failed to ensure temporary rebuilding index: ${failures.join('; ')}`);
+  }
+};
+
+/** 仅清理本次迁移创建的临时部分索引，保留既有历史索引与客户自建索引。 */
+export const cleanupTemporaryRebuildingIndex = async ({
+  logger
+}: {
+  logger?: Pick<SystemMigrationLogger, 'warn'>;
+} = {}) => {
+  try {
+    const exists = await getMigrationDb()
+      .collection(DatasetDataCollectionName)
+      .listIndexes()
+      .toArray()
+      .then((indexes) => indexes.some((index) => index.name === TEMP_REBUILDING_INDEX_NAME))
+      .catch((error) => {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 26) {
+          return false;
+        }
+        throw error;
+      });
+    if (!exists) return;
+
+    await dropManagedMongoIndexIfExists({
+      client: connectionMongo,
+      collectionName: DatasetDataCollectionName,
+      indexName: TEMP_REBUILDING_INDEX_NAME,
+      expectedKey: tempRebuildingIndexKey,
+      expectedOptions: tempRebuildingIndexOptions,
+      apply: true
+    });
+  } catch (error) {
+    logger?.warn('Failed to clean up temporary rebuilding index after sealing snapshot', {
+      indexName: TEMP_REBUILDING_INDEX_NAME,
+      error
+    });
+  }
 };
 
 export const getSnapshot = (stage: SourceStage) =>

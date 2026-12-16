@@ -11,7 +11,12 @@ import {
   trainingMigrationError
 } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/errors';
 import { getMigrationUsageId } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/billing';
-import { CheckpointSchema } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot';
+import {
+  CheckpointSchema,
+  TEMP_REBUILDING_INDEX_NAME,
+  cleanupTemporaryRebuildingIndex,
+  ensureRebuildingQueryIndex
+} from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 
@@ -1463,5 +1468,193 @@ describe('文档级训练存量迁移', () => {
       [6, hexLikeVlmModel]
     ]);
     expect(legacyItems.every((item) => item.modelId === undefined)).toBe(true);
+  });
+
+  it('缺少 rebuilding 索引时通过 DDL 补建临时部分索引，并在封存后清理', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({
+      _id: id(1),
+      ...scope,
+      q: 'Saved text',
+      indexes: [{ dataId: 'saved-vector', text: 'Saved text', type: 'default' }],
+      rebuilding: true
+    });
+
+    const context = createContext();
+    const baseSave = context.saveCheckpoint.getMockImplementation();
+    if (!baseSave) throw new Error('Test checkpoint writer unavailable');
+
+    let indexDuringPreflight: string[] = [];
+    context.saveCheckpoint.mockImplementation(async (checkpoint) => {
+      await baseSave(checkpoint);
+      if (checkpoint.sealed === false) {
+        indexDuringPreflight = (await data.listIndexes().toArray()).map((item) => item.name);
+      }
+    });
+
+    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+      candidateData: 1,
+      data: 1
+    });
+    expect(indexDuringPreflight).toContain(TEMP_REBUILDING_INDEX_NAME);
+    expect((await data.listIndexes().toArray()).map((item) => item.name)).not.toContain(
+      TEMP_REBUILDING_INDEX_NAME
+    );
+  });
+
+  it('非空集合缺少 rebuilding 索引且无待迁数据时仍先建临时部分索引供空源探测并在返回前清理', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({
+      _id: id(2),
+      ...scope,
+      q: 'Already indexed text',
+      indexes: [{ dataId: 'saved-vector-2', text: 'Already indexed text', type: 'default' }],
+      indexStatus: 'indexed'
+    });
+
+    const createIndexSpy = vi.spyOn(mongo.Collection.prototype, 'createIndex');
+    try {
+      expect(await migrateDatasetDocumentTraining(createContext())).toMatchObject({
+        legacyTasks: 0,
+        candidateData: 0,
+        documents: 0
+      });
+      expect(createIndexSpy).toHaveBeenCalledWith(
+        { rebuilding: 1, _id: 1 },
+        expect.objectContaining({
+          name: TEMP_REBUILDING_INDEX_NAME,
+          partialFilterExpression: { rebuilding: true }
+        })
+      );
+    } finally {
+      createIndexSpy.mockRestore();
+    }
+    expect((await data.listIndexes().toArray()).map((item) => item.name)).not.toContain(
+      TEMP_REBUILDING_INDEX_NAME
+    );
+  });
+
+  it('已有可用旧 rebuilding 索引时不重复建索引并原样保留', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({
+      _id: id(1),
+      ...scope,
+      q: 'Rebuild with legacy index',
+      indexes: [{ dataId: 'saved-vector', text: 'Rebuild with legacy index', type: 'default' }],
+      rebuilding: true
+    });
+
+    await data.createIndex(
+      { rebuilding: 1, teamId: 1, datasetId: 1 },
+      { name: 'rebuilding_1_teamId_1_datasetId_1' }
+    );
+    const createIndexSpy = vi.spyOn(mongo.Collection.prototype, 'createIndex');
+    try {
+      const context = createContext();
+      const baseSave = context.saveCheckpoint.getMockImplementation();
+      if (!baseSave) throw new Error('Test checkpoint writer unavailable');
+
+      let preflightIndexes: string[] = [];
+      context.saveCheckpoint.mockImplementation(async (checkpoint) => {
+        await baseSave(checkpoint);
+        if (checkpoint.sealed === false) {
+          preflightIndexes = (await data.listIndexes().toArray()).map((item) => item.name);
+        }
+      });
+
+      expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+        candidateData: 1,
+        data: 1
+      });
+      expect(createIndexSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ name: TEMP_REBUILDING_INDEX_NAME })
+      );
+      expect(preflightIndexes).not.toContain(TEMP_REBUILDING_INDEX_NAME);
+      expect((await data.listIndexes().toArray()).map((item) => item.name)).toContain(
+        'rebuilding_1_teamId_1_datasetId_1'
+      );
+    } finally {
+      createIndexSpy.mockRestore();
+      await data.dropIndex('rebuilding_1_teamId_1_datasetId_1').catch(() => undefined);
+    }
+  });
+
+  it('已有等价部分 rebuilding 索引时不重复建索引并原样保留', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({
+      _id: id(2),
+      ...scope,
+      q: 'Rebuild with partial index',
+      indexes: [{ dataId: 'saved-vector-2', text: 'Rebuild with partial index', type: 'default' }],
+      rebuilding: true
+    });
+    await data.createIndex(
+      { rebuilding: 1, _id: 1 },
+      { name: 'tmp_rebuilding_1__id_1', partialFilterExpression: { rebuilding: true } }
+    );
+    const createIndexSpy = vi.spyOn(mongo.Collection.prototype, 'createIndex');
+    try {
+      const context = createContext();
+      const baseSave = context.saveCheckpoint.getMockImplementation();
+      if (!baseSave) throw new Error('Test checkpoint writer unavailable');
+
+      let preflightIndexes: string[] = [];
+      context.saveCheckpoint.mockImplementation(async (checkpoint) => {
+        await baseSave(checkpoint);
+        if (checkpoint.sealed === false) {
+          preflightIndexes = (await data.listIndexes().toArray()).map((item) => item.name);
+        }
+      });
+
+      expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+        candidateData: 1,
+        data: 1
+      });
+      expect(createIndexSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ name: TEMP_REBUILDING_INDEX_NAME })
+      );
+      expect(preflightIndexes).not.toContain(TEMP_REBUILDING_INDEX_NAME);
+      expect((await data.listIndexes().toArray()).map((item) => item.name)).toContain(
+        'tmp_rebuilding_1__id_1'
+      );
+    } finally {
+      createIndexSpy.mockRestore();
+      await data.dropIndex('tmp_rebuilding_1__id_1').catch(() => undefined);
+    }
+  });
+
+  it('仅有旧索引且待迁 rebuilding 行超过阈值时补建并清理临时覆盖索引', async () => {
+    const data = getDb().collection('dataset_datas');
+    await data.insertMany(
+      Array.from({ length: 1_001 }, (_, index) => ({
+        _id: id(index + 1),
+        ...scope,
+        rebuilding: true
+      }))
+    );
+    await data.createIndex(
+      { rebuilding: 1, teamId: 1, datasetId: 1 },
+      { name: 'rebuilding_1_teamId_1_datasetId_1' }
+    );
+    try {
+      await ensureRebuildingQueryIndex();
+      expect((await data.listIndexes().toArray()).map((item) => item.name)).toContain(
+        TEMP_REBUILDING_INDEX_NAME
+      );
+
+      await cleanupTemporaryRebuildingIndex();
+      const remainingIndexes = (await data.listIndexes().toArray()).map((item) => item.name);
+      expect(remainingIndexes).not.toContain(TEMP_REBUILDING_INDEX_NAME);
+      expect(remainingIndexes).toContain('rebuilding_1_teamId_1_datasetId_1');
+    } finally {
+      await data.dropIndex(TEMP_REBUILDING_INDEX_NAME).catch(() => undefined);
+      await data.dropIndex('rebuilding_1_teamId_1_datasetId_1').catch(() => undefined);
+    }
   });
 });

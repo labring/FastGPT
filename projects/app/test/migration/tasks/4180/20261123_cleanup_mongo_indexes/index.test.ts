@@ -838,7 +838,7 @@ describe('20261123_cleanup_mongo_indexes', () => {
     });
 
     try {
-      // 阶段 A：MONGO_DEPRECATE_INDEX=false 下按真实启动生命周期运行 -> 保留全部 7 条旧索引，进入可重试态并输出明细
+      // 阶段 A：MONGO_DEPRECATE_INDEX=false 下按真实启动生命周期运行 -> 保留全部 6 条应清理旧索引与 dataset_datas 旧重建索引，进入可重试态并输出明细
       process.env.MONGO_DEPRECATE_INDEX = 'false';
       await runner.start();
       await runner.waitForBlockingMigrations();
@@ -855,9 +855,10 @@ describe('20261123_cleanup_mongo_indexes', () => {
         stageKey: 'cleanup',
         migrations: e2eRegistry
       });
-      expect(deferredRecords.failedRecords).toHaveLength(7);
+      expect(deferredRecords.failedRecords).toHaveLength(6);
       expect(await listIndexNames('chats')).toContain('appId_1_updateTime_-1');
       expect(await listIndexNames('systemConfigs')).toContain('runtime_scope_type_unique');
+      expect(await listIndexNames('dataset_datas')).toContain('rebuilding_1_teamId_1_datasetId_1');
 
       // 阶段 B：开启开关并经管理服务重试 -> 后台延迟补建 chats 替代索引 -> 自动轮询跟踪并在就绪后删除
       process.env.MONGO_DEPRECATE_INDEX = 'true';
@@ -886,8 +887,8 @@ describe('20261123_cleanup_mongo_indexes', () => {
           key: 'system_migration:migrations.20261123_cleanup_mongo_indexes.result',
           params: {
             totalCount: LEGACY_DEPRECATED_MONGO_INDEXES.length,
-            droppedCount: 7,
-            missingCount: LEGACY_DEPRECATED_MONGO_INDEXES.length - 8,
+            droppedCount: 6,
+            missingCount: LEGACY_DEPRECATED_MONGO_INDEXES.length - 7,
             skippedCount: 1
           }
         }
@@ -898,13 +899,11 @@ describe('20261123_cleanup_mongo_indexes', () => {
         })
       ).toBe(0);
 
-      // 所有 7 条旧索引已删除
+      // 6 条退役旧索引已删除；dataset_datas.rebuilding_1_teamId_1_datasetId_1 因 4.18.0 手动迁移仍依赖而保留
       expect(await listIndexNames('chats')).not.toContain('appId_1_updateTime_-1');
       expect(await listIndexNames('chats')).not.toContain('chatGenerateStatus_1_updateTime_1');
       expect(await listIndexNames('systemConfigs')).not.toContain('runtime_scope_type_unique');
-      expect(await listIndexNames('dataset_datas')).not.toContain(
-        'rebuilding_1_teamId_1_datasetId_1'
-      );
+      expect(await listIndexNames('dataset_datas')).toContain('rebuilding_1_teamId_1_datasetId_1');
       expect(await listIndexNames('model_status_probe_records')).not.toContain('testedAt_1');
       expect(await listIndexNames('team_members')).not.toContain('userId_1');
       expect(await listIndexNames('app_chat_logs', 'log')).not.toContain(

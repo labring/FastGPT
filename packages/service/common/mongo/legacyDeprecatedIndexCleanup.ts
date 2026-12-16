@@ -27,11 +27,15 @@ export type LegacyDeprecatedMongoIndexEntry = {
 };
 
 /**
- * 历史上曾登记在 11 个旧版 Schema 中的 18 条废弃 Mongo 索引显式一次性清理清单。
+ * 历史上曾登记在 10 个旧版 Schema 中的 17 条废弃 Mongo 索引显式一次性清理清单。
  *
- * 原则收敛后，所有 `schema.ts` 严禁再保留 `deprecated: true` 永久墓碑；既有 18 条历史废弃索引
+ * 原则收敛后，所有 `schema.ts` 严禁再保留 `deprecated: true` 永久墓碑；既有 17 条历史废弃索引
  * 统一收口到此一次性清理目录中，仅通过显式运维/一次性迁移调用按 `name + key + 完整 options`
  * 精确匹配删除，并在删除前校验声明的 `requiredIndexes` 已就绪，100% 保护客户 DBA 自建索引与线上查询性能。
+ *
+ * 注意：`dataset_datas.rebuilding_1_teamId_1_datasetId_1` 因 4.18.0 手动迁移任务
+ * `20261125_migrate_dataset_document_training` 仍需按 `{ rebuilding: true }` 扫描存量分块，
+ * 遵循两版本 Expand-Contract 收缩原则不在本版本后台自动清理中删除，留待后续大版本清理。
  */
 export const LEGACY_DEPRECATED_MONGO_INDEXES: readonly LegacyDeprecatedMongoIndexEntry[] = [
   {
@@ -62,15 +66,6 @@ export const LEGACY_DEPRECATED_MONGO_INDEXES: readonly LegacyDeprecatedMongoInde
     },
     requiredIndexes: [{ key: { type: 1 }, options: {} }],
     reason: 'Retired runtime scope partial unique index after config scope migration'
-  },
-  {
-    collectionName: 'dataset_datas',
-    datasource: 'main',
-    indexName: 'rebuilding_1_teamId_1_datasetId_1',
-    key: { rebuilding: 1, teamId: 1, datasetId: 1 },
-    options: {},
-    requiredIndexes: [{ key: { indexStatus: 1, teamId: 1, datasetId: 1 }, options: {} }],
-    reason: 'Replaced by indexStatus_1_teamId_1_datasetId_1'
   },
   {
     collectionName: 'chats',
