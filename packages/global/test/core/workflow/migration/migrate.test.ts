@@ -548,7 +548,26 @@ describe('旧工作流的变量清空', () => {
     ).toEqual([emptyReference]);
   });
 
-  it('只在旧元组格式下恢复缺少的模式，校验目标和上游输出', () => {
+  it('4.14.6 保留文件引用，已删除的来源也交给引用校验', () => {
+    const rows = [
+      { ...legacyRow('files', 'arrayString'), value: [VARIABLE_NODE_ID, 'uploads'] },
+      { ...text, value: [VARIABLE_NODE_ID, 'deleted'] }
+    ];
+    const input = workflow(rows);
+    input.chatConfig.variables.push({
+      key: 'uploads',
+      label: 'Uploads',
+      type: 'file',
+      description: '',
+      valueType: 'arrayString'
+    });
+    const migrated = migrateWorkflowToCurrent(input, { sourceVersion: '4.14.6' });
+    expect(migrated.nodes[0].inputs[0].value).toEqual(
+      rows.map((row) => ({ ...row, renderType: 'reference' }))
+    );
+  });
+
+  it('4.14.6 按元组恢复缺失的模式，保留失效和不可达的引用供诊断', () => {
     const city = { variable: text.variable, valueType: 'string' };
     const rows = [
       { ...city, value: ['', '北京'] },
@@ -580,8 +599,8 @@ describe('旧工作流的变量清空', () => {
     const migrated = migrateWorkflowToCurrent(graph, { sourceVersion: '4.14.6' });
     expect(migrated.nodes[0].inputs[0].value).toEqual([
       { ...rows[0], renderType: 'input' },
-      { ...rows[1], renderType: 'reference' },
-      ...rows.slice(2)
+      ...rows.slice(1, 4).map((row) => ({ ...row, renderType: 'reference' })),
+      rows[4]
     ]);
     const plain = migrateWorkflowToCurrent(graph);
     expect(migrated.nodes.slice(1)).toEqual(plain.nodes.slice(1));

@@ -1,10 +1,6 @@
 import { mergeWorkflowSystemVariables } from '../../../../common/workflow/editor/variables';
 import { isPlainRecord } from '../../../../common/system/utils';
-import {
-  areWorkflowValueTypesCompatible,
-  getWorkflowReferenceSourceNodes,
-  isWorkflowReferenceItem
-} from '../../../../common/workflow/reference';
+import { isWorkflowReferenceItem } from '../../../../common/workflow/reference';
 import {
   NodeInputKeyEnum,
   VARIABLE_NODE_ID,
@@ -28,7 +24,7 @@ export const migrateLegacyVariableUpdates = (
 
   const nodes = new Map(workflow.nodes.map((node) => [node.nodeId, node]));
   const variables = mergeWorkflowSystemVariables(workflow.chatConfig.variables ?? []);
-  const resolveType = ([id, key]: [string, string]) => {
+  const resolveClearTargetType = ([id, key]: [string, string]) => {
     if (id !== VARIABLE_NODE_ID)
       return nodes.get(id)?.outputs.find((output) => output.id === key)?.valueType;
     const variable = variables.find((item) => item.key === key);
@@ -42,17 +38,8 @@ export const migrateLegacyVariableUpdates = (
     if (node.flowNodeType !== FlowNodeTypeEnum.variableUpdate) continue;
     const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.updateList);
     if (!Array.isArray(input?.value)) continue;
-    const sources = useTuple
-      ? getWorkflowReferenceSourceNodes({
-          nodeId: node.nodeId,
-          getNodeById: (id) => nodes.get(id),
-          edges: workflow.edges
-        })
-      : [];
     input.value = input.value.map((row: unknown) => {
       if (!isPlainRecord(row) || !isWorkflowReferenceItem(row.variable)) return row;
-      const target = resolveType(row.variable);
-      if (!target) return row;
       const { value, renderType, valueType, numberOperator, arrayMode, booleanMode, ...rest } = row;
       if (
         booleanMode !== undefined ||
@@ -61,26 +48,17 @@ export const migrateLegacyVariableUpdates = (
       )
         return row;
 
-      // 4.14.6 由元组决定来源，即使保存的模式相反。仅恢复可解析、类型兼容且可达的引用。
-      // 4.15.0 保留声明的模式。两版都不推断残缺元组或未选引用。
+      // 4.14.6 只按首项识别单选和多选引用。有效性由引用校验判断，失效时也不能写入来源键名。
+      // 4.15.0 按保存的模式取值。文件和密码的清空限制只适用于手填目标。
       if (useTuple && Array.isArray(value) && value[0]) {
-        if (renderType === FlowNodeInputTypeEnum.reference) return row;
-        const references = isWorkflowReferenceItem(value) ? [value] : value;
-        for (const reference of references) {
-          if (!isWorkflowReferenceItem(reference)) return row;
-          const actual = resolveType(reference);
-          if (!actual || !areWorkflowValueTypesCompatible({ actual, expected: target })) return row;
-          if (
-            reference[0] !== VARIABLE_NODE_ID &&
-            !sources.some((source) => source.nodeId === reference[0])
-          )
-            return row;
-        }
         return { ...row, renderType: FlowNodeInputTypeEnum.reference };
       }
+      const manual = renderType === FlowNodeInputTypeEnum.input;
+      if (!useTuple && !manual) return row;
+      const target = resolveClearTargetType(row.variable);
+      if (!target) return row;
       const base = { ...rest, renderType: FlowNodeInputTypeEnum.input };
       const text = { ...base, valueType: WorkflowIOValueTypeEnum.string, value: ['', ''] };
-      const manual = renderType === FlowNodeInputTypeEnum.input;
 
       // 旧版手填文本丢失整个 value 与显式 null、未选引用分开处理。
       if (
@@ -92,7 +70,6 @@ export const migrateLegacyVariableUpdates = (
       )
         return text;
 
-      if (!useTuple && !manual) return row;
       if (!Array.isArray(value) || value.length !== 2 || value[0] !== '') return row;
       if (value[1] !== '') {
         // 旧全局数组会再次按声明解析 JSON。字符串目标和节点输出不能按外观改写。
