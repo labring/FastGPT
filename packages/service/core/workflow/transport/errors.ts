@@ -1,11 +1,32 @@
 import type { WorkflowTransportErrorPayload } from '@fastgpt/dal/redis/workflow/stream';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
 export type WorkflowServiceUnavailableReason =
   | 'queue_timeout'
   | 'redis_memory_pressure'
   | 'stream_truncated'
   | 'enqueue_indeterminate';
+
+/** 按工作流调度 503 原因映射静态注册的 i18n 文案 key（`error.message` 保留英文诊断信息供日志记录）。 */
+export const WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES: Record<
+  WorkflowServiceUnavailableReason,
+  string
+> = {
+  queue_timeout: i18nT('common:api_error.workflow_queue_timeout'),
+  redis_memory_pressure: i18nT('common:api_error.workflow_service_busy'),
+  stream_truncated: i18nT('common:api_error.workflow_stream_truncated'),
+  enqueue_indeterminate: i18nT('common:api_error.workflow_enqueue_indeterminate')
+};
+
+/** 观察者超时且未落库答案时的静态 i18n 中断提示 key。 */
+export const WORKFLOW_INTERRUPTED_I18N_MESSAGE = i18nT('common:api_error.workflow_interrupted');
+
+/** 返回面向终端用户的静态 i18n 文案 key（由 `jsonRes` / `getSseErrorResponse` 按请求语言翻译）。 */
+export const getWorkflowServiceUnavailableI18nMessage = (
+  reason: WorkflowServiceUnavailableReason
+): string =>
+  WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES[reason] ?? i18nT('common:api_error.request_failed');
 
 /**
  * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时、流式 Redis 内存水位超限、流截断或入队应答未知）。
@@ -81,7 +102,7 @@ export const isWorkflowTransportError = (error: unknown): error is WorkflowTrans
 /** 根据 Worker 脱敏错误载荷重建可被 `processError`/`jsonRes`/`sseErrRes` 原样保真消费的错误对象。 */
 export const createErrorFromWorkflowTransportPayload = (
   payload?: WorkflowTransportErrorPayload,
-  fallbackMessage = 'Workflow execution failed'
+  fallbackMessage: string = i18nT('common:api_error.request_failed')
 ): Error => {
   if (!payload) {
     return new Error(fallbackMessage);

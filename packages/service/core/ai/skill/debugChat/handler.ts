@@ -392,9 +392,7 @@ export async function runSkillDebugChat({
         roundState.finalized = true;
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
-          ctx.writeStreamError(
-            createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
-          );
+          ctx.writeStreamError(createErrorFromWorkflowTransportPayload(terminal.error));
           return;
         }
         if (terminal.truncated) {

@@ -67,6 +67,7 @@ import type { WorkflowStreamSubscribeOptions } from '@fastgpt/service/core/workf
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import {
   createErrorFromWorkflowTransportPayload,
+  getWorkflowServiceUnavailableI18nMessage,
   WorkflowServiceUnavailableError
 } from '@fastgpt/service/core/workflow/transport/errors';
 import { runWorkflowViaTransport } from '@fastgpt/service/core/workflow/transport/httpRunner';
@@ -1005,7 +1006,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
       code: 503,
       httpStatus: 503,
       statusText: 'serviceUnavailable',
-      message: 'Queue wait timed out',
+      message: getWorkflowServiceUnavailableI18nMessage('queue_timeout'),
       data: { reason: 'queue_timeout' }
     });
 

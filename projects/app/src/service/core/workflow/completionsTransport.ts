@@ -34,6 +34,7 @@ import {
 import type { WorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
+  WORKFLOW_INTERRUPTED_I18N_MESSAGE,
   WorkflowServiceUnavailableError
 } from '@fastgpt/service/core/workflow/transport/errors';
 import {
@@ -435,9 +436,7 @@ export const runAppChatCompletionsViaTransport = async ({
       if (stream) {
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
-          ctx?.writeStreamError(
-            createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
-          );
+          ctx?.writeStreamError(createErrorFromWorkflowTransportPayload(terminal.error));
           return;
         }
         if (terminal.truncated) {
@@ -466,7 +465,7 @@ export const runAppChatCompletionsViaTransport = async ({
           } else {
             if (!result) {
               ctx?.writeStreamError(
-                resultFetchError ?? new Error('Workflow result payload expired or unavailable')
+                resultFetchError ?? new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
               );
               return;
             }
@@ -567,7 +566,7 @@ export const runAppChatCompletionsViaTransport = async ({
 
       jsonRes(res, {
         code: 500,
-        error: new Error('Workflow execution interrupted unexpectedly')
+        error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
       });
     }
   });

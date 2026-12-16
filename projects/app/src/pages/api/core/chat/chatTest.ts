@@ -418,9 +418,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         roundFinalized = true;
         const ctx = await ensureStreamContext();
         if (terminal.status === 'error') {
-          ctx.writeStreamError(
-            createErrorFromWorkflowTransportPayload(terminal.error, 'Workflow failed')
-          );
+          ctx.writeStreamError(createErrorFromWorkflowTransportPayload(terminal.error));
           return;
         }
         if (terminal.truncated) {

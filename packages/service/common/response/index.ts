@@ -25,6 +25,7 @@ import { getModelErrorRetryable } from '@fastgpt/global/common/error/model';
 import { FASTGPT_ERROR_RETRYABLE_HEADER } from '@fastgpt/global/common/system/constants';
 import { translateApiMessage } from '../i18n/request';
 import {
+  getWorkflowServiceUnavailableI18nMessage,
   isWorkflowServiceUnavailableError,
   isWorkflowTransportError
 } from '../../core/workflow/transport/errors';
@@ -110,17 +111,17 @@ export function processError(params: {
 
   // 0. 优先处理工作流调度 503 过载保护与跨进程已脱敏结构化错误（不重复刷 ERROR 级系统日志）
   if (isWorkflowServiceUnavailableError(error)) {
-    const safeMessage = replaceSensitiveText(error.message);
+    const diagnosticMessage = replaceSensitiveText(error.message);
     logger.warn('Workflow service unavailable', {
       url,
       code: error.code,
       reason: error.reason,
-      message: safeMessage
+      message: diagnosticMessage
     });
     return {
       code: error.code,
       statusText: error.statusText,
-      message: safeMessage,
+      message: getWorkflowServiceUnavailableI18nMessage(error.reason),
       data: { reason: error.reason },
       httpStatus: error.httpStatus
     };

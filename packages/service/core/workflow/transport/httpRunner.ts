@@ -30,7 +30,11 @@ import {
 import type { WorkflowStreamResponseContext } from '../dispatch/context/streamResponse';
 import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
-import { isWorkflowServiceUnavailableError, WorkflowServiceUnavailableError } from './errors';
+import {
+  isWorkflowServiceUnavailableError,
+  WORKFLOW_INTERRUPTED_I18N_MESSAGE,
+  WorkflowServiceUnavailableError
+} from './errors';
 import { getWorkflowRunTransport, type WorkflowRunTransport } from './index';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
@@ -186,7 +190,7 @@ export const writeZombieTimeoutStreamError = ({
     );
     return;
   }
-  ctx?.writeStreamError(new Error('Workflow execution interrupted unexpectedly'));
+  ctx?.writeStreamError(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
 };
 
 /** 传输编排所需的最小 HTTP 请求事件接口（`NodeHttpRequest` / `NextApiRequest` 天然满足）。 */
@@ -908,7 +912,7 @@ export const resolveZombieTimeoutRound = async ({
       sourceId,
       chatId,
       responseChatItemId,
-      error: new Error('Workflow execution interrupted unexpectedly')
+      error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
     }).catch((error) => {
       logger.warn('Failed to mark orphaned prepared round failed after zombie timeout', {
         sourceType,
