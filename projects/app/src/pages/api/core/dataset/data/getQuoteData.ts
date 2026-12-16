@@ -3,7 +3,10 @@ import {
   authChatTargetCrud,
   resolveOptionalAppApiKeyChatTarget
 } from '@fastgpt/service/core/chat/auth';
-import { authCollectionInChat } from '@/service/support/permission/auth/chat';
+import {
+  authCollectionInChat,
+  getCitedQuoteKeysInChatItem
+} from '@/service/support/permission/auth/chat';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -56,11 +59,33 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       });
       const resolvedSourceId = authRes.sourceId;
 
+      if (!authRes.showCite) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
+      }
+
+      const citedScope = !authRes.showFullText
+        ? await getCitedQuoteKeysInChatItem({
+            sourceType,
+            sourceId: resolvedSourceId,
+            chatId,
+            chatItemDataId: body.chatItemDataId
+          })
+        : undefined;
+      if (citedScope && !citedScope.allowedDataIds.has(String(dataId))) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
+      }
+
       const datasetData = await injectRepo(DatasetDataRepoToken).findQuoteDetailById({
         id: String(dataId)
       });
       if (!datasetData) {
         return Promise.reject(new UserError(i18nT('common:data_not_found')));
+      }
+      if (
+        citedScope &&
+        !citedScope.allowedKeys.has(`${String(datasetData.collectionId)}:${String(dataId)}`)
+      ) {
+        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
       }
 
       const [collection] = await Promise.all([
@@ -76,9 +101,6 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteDataResponse> {
       ]);
       if (!collection) {
         return Promise.reject(new UserError('Can not find the collection'));
-      }
-      if (!authRes.showCite) {
-        return Promise.reject(new UserError(ChatErrEnum.unAuthChat));
       }
 
       return {

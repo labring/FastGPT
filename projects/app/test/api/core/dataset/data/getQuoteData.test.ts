@@ -103,6 +103,7 @@ describe('GetQuoteDataBodySchema', () => {
  */
 const authChatTargetCrudMock = vi.fn();
 const authCollectionInChatMock = vi.fn();
+const getCitedQuoteKeysInChatItemMock = vi.fn();
 const authDatasetDataMock = vi.fn();
 const findByIdDatasetDataMock = vi.fn();
 const findByIdCollectionMock = vi.fn();
@@ -114,7 +115,8 @@ vi.mock('@fastgpt/service/core/chat/auth', async (importOriginal) => ({
 }));
 
 vi.mock('@/service/support/permission/auth/chat', () => ({
-  authCollectionInChat: (props: any) => authCollectionInChatMock(props)
+  authCollectionInChat: (props: any) => authCollectionInChatMock(props),
+  getCitedQuoteKeysInChatItem: (props: any) => getCitedQuoteKeysInChatItemMock(props)
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -183,7 +185,11 @@ describe('getQuoteData handler', () => {
       imageId: undefined
     });
     findByIdCollectionMock.mockResolvedValue(makeCollection());
-    authChatTargetCrudMock.mockResolvedValue({ sourceId: VALID_APP_ID, showCite: true });
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: true
+    });
     authCollectionInChatMock.mockResolvedValue(undefined);
 
     const res = await Call(handler, {
@@ -226,16 +232,12 @@ describe('getQuoteData handler', () => {
     });
   });
 
-  it('chat mode: rejects when showCite is false', async () => {
-    findByIdDatasetDataMock.mockResolvedValue({
-      _id: VALID_ID,
-      collectionId: 'col_1',
-      q: 'Q',
-      a: 'A'
+  it('chat mode: rejects when showCite is false before querying dataset data', async () => {
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: false,
+      showFullText: false
     });
-    findByIdCollectionMock.mockResolvedValue(makeCollection());
-    authChatTargetCrudMock.mockResolvedValue({ sourceId: VALID_APP_ID, showCite: false });
-    authCollectionInChatMock.mockResolvedValue(undefined);
 
     const res = await Call(handler, {
       body: {
@@ -248,11 +250,74 @@ describe('getQuoteData handler', () => {
 
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
+    expect(findByIdDatasetDataMock).not.toHaveBeenCalled();
+  });
+
+  it('chat mode: rejects uncited chunk when showFullText is false without querying dataset data', async () => {
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: false
+    });
+    getCitedQuoteKeysInChatItemMock.mockResolvedValue({
+      allowedKeys: new Set(['col_1:68ad85a7463006c963799a99']),
+      allowedDataIds: new Set(['68ad85a7463006c963799a99'])
+    });
+
+    const res = await Call(handler, {
+      body: {
+        id: VALID_ID,
+        appId: VALID_APP_ID,
+        chatId: 'chat_123',
+        chatItemDataId: 'item_456'
+      }
+    });
+
+    expect(res.code).toBe(500);
+    expect(res.error).toBeDefined();
+    expect(findByIdDatasetDataMock).not.toHaveBeenCalled();
+  });
+
+  it('chat mode: allows cited chunk when showFullText is false', async () => {
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: false
+    });
+    getCitedQuoteKeysInChatItemMock.mockResolvedValue({
+      allowedKeys: new Set([`col_1:${VALID_ID}`]),
+      allowedDataIds: new Set([VALID_ID])
+    });
+    findByIdDatasetDataMock.mockResolvedValue({
+      _id: VALID_ID,
+      collectionId: 'col_1',
+      q: 'Cited Q',
+      a: 'Cited A',
+      imageId: undefined
+    });
+    findByIdCollectionMock.mockResolvedValue(makeCollection());
+    authCollectionInChatMock.mockResolvedValue(undefined);
+
+    const res = await Call(handler, {
+      body: {
+        id: VALID_ID,
+        appId: VALID_APP_ID,
+        chatId: 'chat_123',
+        chatItemDataId: 'item_456'
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data?.q).toBe('Cited Q');
   });
 
   it('chat mode: rejects when dataset data not found', async () => {
     findByIdDatasetDataMock.mockResolvedValue(null);
-    authChatTargetCrudMock.mockResolvedValue({ sourceId: VALID_APP_ID, showCite: true });
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: true
+    });
 
     const res = await Call(handler, {
       body: {
@@ -275,7 +340,11 @@ describe('getQuoteData handler', () => {
       a: 'A'
     });
     findByIdCollectionMock.mockResolvedValue(null);
-    authChatTargetCrudMock.mockResolvedValue({ sourceId: VALID_APP_ID, showCite: true });
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: true
+    });
     authCollectionInChatMock.mockResolvedValue(undefined);
 
     const res = await Call(handler, {

@@ -1,5 +1,8 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { authCollectionInChat } from '@/service/support/permission/auth/chat';
+import {
+  assertCitedQuotesInChatItem,
+  authCollectionInChat
+} from '@/service/support/permission/auth/chat';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { processChatTimeFilter } from '@/service/core/chat/utils';
@@ -65,6 +68,18 @@ async function handler(req: ApiRequestProps): Promise<GetQuoteResponseType> {
     collectionIdList.some((id) => !isValidEntityId(String(id)))
   ) {
     throw new Error('Invalid datasetDataId or collectionId');
+  }
+
+  // 未授权查看全文时，只允许读取当前消息实际引用的分片，阻止遍历同文档其他分片 ID。
+  if (!authRes.showFullText) {
+    await assertCitedQuotesInChatItem({
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId: chatId!,
+      chatItemDataId,
+      collectionIds: collectionIdList.map(String),
+      datasetDataIds: datasetDataIdList.map(String)
+    });
   }
 
   const list = await injectRepo(DatasetDataRepoToken).findQuoteItemsByIds({
