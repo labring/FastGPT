@@ -33,6 +33,7 @@ import {
   assertWorkflowInputWithinTransportLimit,
   toTransportUserContent
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
+import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
@@ -680,7 +681,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         status: 'error',
         error: expect.objectContaining({
           code: 500,
-          message: 'Workflow run input payload expired or missing'
+          message: getWorkflowServiceUnavailableI18nMessage('queue_timeout')
         })
       })
     );

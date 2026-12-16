@@ -504,9 +504,7 @@ export const runWorkflowViaTransport = async ({
       }
       if (cancelledBeforeStart) {
         await transport.deleteInput(runId).catch(() => undefined);
-        await cancelUnstartedWithLeaseFence(
-          new Error('Client disconnected before workflow started')
-        );
+        await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
       }
     }
 
@@ -558,7 +556,7 @@ export const runWorkflowViaTransport = async ({
 
   // 入队前检查：若入口层 tracker 已捕获到客户端在 auth/preChatRound 期间主动断连，v1 在持租围栏内回滚并释租退场不入队。
   if (isV1AbortOnDisconnect && !isProcessDraining() && abortTracker?.isClientAborted()) {
-    await cancelUnstartedWithLeaseFence(new Error('Client disconnected before workflow started'));
+    await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
     detachListeners();
     return { kind: 'disconnected', cancelledBeforeStart: true };
   }

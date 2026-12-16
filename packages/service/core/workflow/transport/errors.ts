@@ -38,6 +38,8 @@ export class WorkflowServiceUnavailableError extends Error {
   readonly httpStatus = 503;
   readonly statusText = 'serviceUnavailable';
   readonly reason: WorkflowServiceUnavailableReason;
+  /** 面向终端用户的静态 i18n 文案 key：同时被 `getErrText`（`failChatRound` 落库）与 `processError`（HTTP/SSE 出口）复用；`message` 保留英文诊断信息供日志。 */
+  readonly displayMessage: string;
 
   constructor({
     reason,
@@ -51,6 +53,7 @@ export class WorkflowServiceUnavailableError extends Error {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'WorkflowServiceUnavailableError';
     this.reason = reason;
+    this.displayMessage = getWorkflowServiceUnavailableI18nMessage(reason);
   }
 }
 

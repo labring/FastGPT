@@ -66,6 +66,7 @@ import {
   registerWorkflowLoopbackExecutor,
   type WorkflowRealtimeLoopbackExecutor
 } from '@fastgpt/service/core/workflow/transport';
+import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   buildShutdownInterruptedFields,
   loadWorkerPersistedHistories,
@@ -763,7 +764,7 @@ export const processWorkflowRealtimeJob = async (job: {
         code: 500,
         httpStatus: 500,
         statusText: 'error',
-        message: 'Workflow run input payload expired or missing'
+        message: getWorkflowServiceUnavailableI18nMessage('queue_timeout')
       }
     });
     return;

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
 import { LocaleList } from '@fastgpt/global/common/i18n/type';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
-import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
   WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES,
@@ -157,6 +157,8 @@ describe('createApiI18n and translateApiMessage', () => {
         reason: 'enqueue_indeterminate',
         message: 'Internal worker claim diagnostic'
       });
+      expect(getErrText(indetErr)).toBe(indetErr.displayMessage);
+      expect(indetErr.message).toBe('Internal worker claim diagnostic');
       jsonRes(zhHttp.res, { code: 503, error: indetErr });
       expect(zhHttp.res.status).toHaveBeenLastCalledWith(503);
       expect(zhHttp.res.json).toHaveBeenLastCalledWith(
@@ -171,7 +173,7 @@ describe('createApiI18n and translateApiMessage', () => {
         message: 'Internal stream tail diagnostic'
       });
       expect(JSON.parse(getSseErrorResponse(truncErr, zhHttp.res).data).message).toContain(
-        '刷新查看已保存的结果'
+        '请刷新查看结果'
       );
       expect(
         JSON.parse(

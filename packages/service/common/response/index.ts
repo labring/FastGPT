@@ -121,7 +121,7 @@ export function processError(params: {
     return {
       code: error.code,
       statusText: error.statusText,
-      message: getWorkflowServiceUnavailableI18nMessage(error.reason),
+      message: error.displayMessage || getWorkflowServiceUnavailableI18nMessage(error.reason),
       data: { reason: error.reason },
       httpStatus: error.httpStatus
     };

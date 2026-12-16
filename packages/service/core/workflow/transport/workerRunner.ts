@@ -34,6 +34,7 @@ import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import type { WorkflowStreamWriter } from '../stream/writer';
+import { WorkflowServiceUnavailableError } from './errors';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -225,7 +226,10 @@ export const runRealtimeWorkerLifecycle = async ({
                 sourceId,
                 chatId: input.chatId,
                 responseChatItemId: input.responseChatItemId,
-                error: new Error('Workflow generation lease expired before worker started')
+                error: new WorkflowServiceUnavailableError({
+                  reason: 'queue_timeout',
+                  message: 'Workflow generation lease expired before worker started'
+                })
               }).catch((cleanupErr) => {
                 logger.warn('Failed to fail orphaned prepared chat round after lease miss', {
                   runId: input.runId,

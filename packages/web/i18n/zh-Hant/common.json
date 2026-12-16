@@ -1466,7 +1466,7 @@
   "api_error.resume_requires_sse": "目前對話仍在生成，請攜帶 Accept: text/event-stream 重試 /api/core/chat/resume。",
   "api_error.workflow_queue_timeout": "目前排隊人數較多，請求等待逾時，請稍後重試",
   "api_error.workflow_service_busy": "系統目前負載較高，請稍後重試",
-  "api_error.workflow_stream_truncated": "輸出串流提前中斷，請重新整理查看已儲存的結果",
+  "api_error.workflow_stream_truncated": "輸出串流提前中斷。如已開啟歷史記錄，請重新整理查看結果",
   "api_error.workflow_enqueue_indeterminate": "請求提交結果暫未確認，請先確認執行狀態後再決定是否重試，避免重複提交",
   "api_error.workflow_interrupted": "執行意外中斷，請重新整理查看狀態或重試",
   "puzzle_captcha_title": "安全驗證",

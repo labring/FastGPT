@@ -24,6 +24,11 @@ import {
   type PrepareChatRoundParams,
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
+import {
+  getWorkflowServiceUnavailableI18nMessage,
+  WorkflowServiceUnavailableError
+} from '@fastgpt/service/core/workflow/transport/errors';
+import { settleUnstartedPreparedRound } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatItemDocs,
@@ -1599,6 +1604,28 @@ describe('prepare chat round', () => {
         data: { value: [{ text: { content: 'retried-answer' } }] }
       });
       expect(finalizedId).toBeTruthy();
+
+      // 3. Normal persisted round queue timeout stores static i18n key (not raw English diagnostic) in DB errorMsg.
+      await settleUnstartedPreparedRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        responseChatItemId: roundB.responseChatItemId,
+        preparedRound: roundB,
+        error: new WorkflowServiceUnavailableError({
+          reason: 'queue_timeout',
+          message: 'Workflow queue wait timed out. Please retry later.'
+        })
+      });
+      const failedRoundBAi = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId: roundB.responseChatItemId,
+        obj: ChatRoleEnum.AI
+      });
+      expect(failedRoundBAi?.obj === ChatRoleEnum.AI && failedRoundBAi.errorMsg).toBe(
+        getWorkflowServiceUnavailableI18nMessage('queue_timeout')
+      );
     } finally {
       await roundB.releaseGenerationLease?.();
     }
