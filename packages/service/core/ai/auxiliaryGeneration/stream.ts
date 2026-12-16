@@ -1,10 +1,9 @@
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { STREAM_RESUME_REQUEST_HEADER } from '@fastgpt/global/core/chat/constants';
 import { getSseErrorResponse } from '../../../common/response';
 import { createSseStreamContext } from '../../../common/response/sse';
-import { getStreamResumeMirror, startStreamResumeMirrorKeepAlive } from '../../chat/resume';
+import { createDirectWorkflowStreamBridge } from '../../workflow/stream/directBridge';
 import { createChatCompletionDeltaResponse } from '@fastgpt/global/core/ai/llm/utils';
 
 export type AuxiliaryGenerationStreamWriter = (params: {
@@ -20,6 +19,8 @@ type CreateAuxiliaryGenerationStreamParams = {
   sourceId: string;
   chatId: string;
   generationToken?: string;
+  runId?: string;
+  epoch?: number;
   enableStreamResume?: boolean;
 };
 
@@ -32,10 +33,11 @@ export type AuxiliaryGenerationStreamContext = {
 };
 
 /**
- * 初始化辅助生成 SSE 响应。
+ * 初始化辅助生成 SSE 响应并复用共享 `createDirectWorkflowStreamBridge` 接入统一流式续传通道：
  *
- * 这里只处理通用 SSE 协议、心跳和 chat stream resume mirror，不引入 workflow writer。
- * 调用方需要显式写入 answer/interactive/config 等业务事件。
+ * - 校验 `x-fastgpt-stream-resume` 请求头、生成租约 `(runId, epoch, token)` 与流式 Redis 内存水位；
+ * - 降级时仅写入绑定轮次 `token` 的 `unavailable` 标记防跨轮污染，健康建流时写入 `wf:stream:{runId}:{epoch}`；
+ * - 错误统一经 `serializeWorkflowTransportError` 保真脱敏，供 `/api/core/chat/resume` 经 `WorkflowStreamMux` 续传。
  */
 export const createAuxiliaryGenerationStream = async ({
   req,
@@ -45,24 +47,26 @@ export const createAuxiliaryGenerationStream = async ({
   sourceId,
   chatId,
   generationToken,
+  runId,
+  epoch,
   enableStreamResume = true
 }: CreateAuxiliaryGenerationStreamParams): Promise<AuxiliaryGenerationStreamContext> => {
-  const mirror =
-    enableStreamResume !== false
-      ? await getStreamResumeMirror({
-          resumeRequestHeaderValue: req.headers?.[STREAM_RESUME_REQUEST_HEADER],
-          generationToken,
-          teamId,
-          sourceType,
-          sourceId,
-          chatId
-        })
-      : undefined;
-  const stopMirrorKeepAlive = startStreamResumeMirrorKeepAlive(mirror);
+  const directBridge = await createDirectWorkflowStreamBridge({
+    req,
+    teamId,
+    sourceType,
+    sourceId,
+    chatId,
+    generationToken,
+    runId,
+    epoch,
+    enableStreamResume,
+    markUnavailableWhenDisabled: true,
+    defaultDoneEvent: AuxiliaryGenerationEventEnum.answer
+  });
 
   const sseContext = createSseStreamContext({
     res,
-    streamResumeMirror: mirror,
     heartbeat: {
       write: (writer) => {
         writer({
@@ -72,41 +76,57 @@ export const createAuxiliaryGenerationStream = async ({
       }
     }
   });
+
   const write: AuxiliaryGenerationStreamWriter = ({ event, data }) => {
     const payload = typeof data === 'string' ? data : JSON.stringify(data);
     sseContext.write({ event, data: payload });
+    directBridge?.writeSse({ event, data: payload });
   };
+
+  let flushPromise: Promise<void> | undefined;
 
   return {
     write,
     writeError(error) {
       const { data } = getSseErrorResponse(error, res);
-      write({
+      sseContext.write({
         event: AuxiliaryGenerationEventEnum.error,
         data
       });
-      stopMirrorKeepAlive();
+      directBridge?.writeError(error);
     },
     writeDone() {
-      write({
-        event: AuxiliaryGenerationEventEnum.answer,
-        data: createChatCompletionDeltaResponse({
+      const stopPayload = JSON.stringify(
+        createChatCompletionDeltaResponse({
           text: null,
           finishReason: 'stop'
         })
+      );
+      sseContext.write({
+        event: AuxiliaryGenerationEventEnum.answer,
+        data: stopPayload
       });
-      write({
+      sseContext.write({
         event: AuxiliaryGenerationEventEnum.answer,
         data: '[DONE]'
       });
-      stopMirrorKeepAlive();
+      directBridge?.writeControlSse({
+        event: AuxiliaryGenerationEventEnum.answer,
+        data: stopPayload
+      });
+      directBridge?.markCompleted(AuxiliaryGenerationEventEnum.answer);
     },
     async flushResume() {
-      stopMirrorKeepAlive();
-      await sseContext.flushResume();
+      flushPromise ??= (async () => {
+        if (directBridge) {
+          await directBridge.flush();
+        }
+        await sseContext.flushResume();
+      })();
+      await flushPromise;
     },
     cleanup() {
-      stopMirrorKeepAlive();
+      directBridge?.dispose();
       sseContext.cleanup();
     }
   };

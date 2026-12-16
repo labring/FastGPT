@@ -1,0 +1,301 @@
+import {
+  workflowRunPayloadStore,
+  type WorkflowRunInputPayload,
+  type WorkflowRunResultPayload
+} from '@fastgpt/dal/redis/workflow/runPayload';
+import type {
+  WorkflowStreamTerminalPayload,
+  WorkflowTransportErrorPayload
+} from '@fastgpt/dal/redis/workflow/stream';
+import { isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  ChatGenerateStatusEnum,
+  NO_RECORD_CHAT_ID,
+  type ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import type { HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
+import { concatHistories } from '@fastgpt/global/core/chat/utils';
+import { getLogger, LogCategories } from '../../../common/logger';
+import { processError } from '../../../common/response';
+import {
+  getWorkflowShutdownSignal,
+  WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR,
+  WORKFLOW_SHUTDOWN_STOP_REASON
+} from '../../../common/system/abort';
+import { runWithTraceCarrier } from '../../../common/tracing/client';
+import { getChatItems } from '../../chat/controller';
+import {
+  getChatGenerationLeaseState,
+  takeoverChatGenerationLease,
+  type WorkerChatGenerationLeaseHandle
+} from '../../chat/generationLease';
+import { failChatRound } from '../../chat/saveChat';
+import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
+import type { WorkflowStreamWriter } from '../stream/writer';
+
+const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/**
+ * 统一将 Worker 侧抛出的任意异常经 `processError` 脱敏并序列化为结构化跨进程错误载荷，
+ * 保留 `UserConfigError(400)` / `UserError` / 已知 `ERROR_RESPONSE` 业务码，避免落盘 Redis 或跨进程后泄露内部 URL 或退化为 500。
+ */
+export const serializeWorkflowTransportError = (error: unknown): WorkflowTransportErrorPayload => {
+  const processed = processError({ error });
+  return {
+    code: processed.code,
+    httpStatus: processed.httpStatus,
+    statusText: processed.statusText,
+    message: processed.message,
+    isUserError: error instanceof UserError || isUserConfigError(error),
+    ...(processed.data !== undefined ? { data: processed.data } : {}),
+    ...(processed.zodError !== undefined ? { zodError: processed.zodError } : {})
+  };
+};
+
+/** 构造停机中断时的统一落库 metadata 与 runtimeSummary，保证所有实时 Worker 口径一致。 */
+export const buildShutdownInterruptedFields = ({
+  stopped,
+  metadata,
+  workflowRuntimeSummary
+}: {
+  stopped?: boolean;
+  metadata?: Record<string, unknown>;
+  workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
+}): {
+  interruptedByShutdown: boolean;
+  metadata: Record<string, unknown> | undefined;
+  workflowRuntimeSummary: WorkflowRuntimeSummaryType | undefined;
+} => {
+  const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+  if (!interruptedByShutdown) {
+    return {
+      interruptedByShutdown: false,
+      metadata,
+      workflowRuntimeSummary
+    };
+  }
+  const baseSummary: WorkflowRuntimeSummaryType = workflowRuntimeSummary ?? {
+    responseIds: [],
+    finishedNodeIds: [],
+    errorCount: 0,
+    hasLoopRunBreak: false,
+    hasToolStop: false,
+    hasNestedEnd: false,
+    citeCollectionIds: [],
+    llmInputTokens: 0,
+    llmOutputTokens: 0
+  };
+  return {
+    interruptedByShutdown: true,
+    metadata: {
+      ...(metadata ?? {}),
+      terminationStatus: 'interrupted',
+      terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON
+    },
+    workflowRuntimeSummary: {
+      ...baseSummary,
+      errorText: baseSummary.errorText || WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR
+    }
+  };
+};
+
+/**
+ * Worker 侧统一从数据库重建持久化历史消息并与入参附加历史拼接（`appChat`、`appTest`、`skillDebug` 共用）。
+ *
+ * 严格守住两条边界：
+ * 1. `historyLimit === 0` 表示 Agent/ToolCall 全量恢复模式（`getChatItems` 依赖 `offset: 0, limit: 0` 开启 `includeInternalContext`），
+ *    严禁 `+ 2` 变成 `limit: 2` 截断历史；
+ * 2. 仅当 `shouldFinalizePreparedRound === true`（`preChatRound` 新插入了本轮空白占位）时剔除 `dataId === responseChatItemId`；
+ *    `submit` 交互续跑（`shouldFinalizePreparedRound === false`）复用暂停轮 `dataId`，必须完整保留暂停轮消息与附件登记。
+ */
+export const loadWorkerPersistedHistories = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  responseChatItemId,
+  historyLimit,
+  shouldFinalizePreparedRound,
+  field,
+  extraMessages = []
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  responseChatItemId: string;
+  historyLimit: number;
+  shouldFinalizePreparedRound: boolean;
+  field: 'obj value memories' | 'obj value memories nodeOutputs';
+  extraMessages?: HistoricalChatItemType[];
+}): Promise<HistoricalChatItemType[]> => {
+  if (!chatId || chatId === NO_RECORD_CHAT_ID) {
+    return extraMessages;
+  }
+
+  const queryLimit =
+    historyLimit === 0 ? 0 : shouldFinalizePreparedRound ? historyLimit + 2 : historyLimit;
+  const { histories: rawHistories } = await getChatItems({
+    sourceType,
+    sourceId,
+    chatId,
+    offset: 0,
+    limit: queryLimit,
+    field
+  });
+
+  const withoutPreparedPlaceholder = shouldFinalizePreparedRound
+    ? rawHistories.filter((item) => item.dataId !== responseChatItemId)
+    : rawHistories;
+  const dbHistories =
+    historyLimit > 0 ? withoutPreparedPlaceholder.slice(-historyLimit) : withoutPreparedPlaceholder;
+  return concatHistories(dbHistories, extraMessages);
+};
+
+export type RealtimeWorkerLifecycleResult = {
+  /** 业务回调在提交完 DB 终态并准备写终态帧前返回的终止帧载荷。 */
+  terminalPayload: WorkflowStreamTerminalPayload;
+  /** 可选：在释放租约后、写入终止帧前发出的收尾控制帧（如 `answerStop`）。 */
+  writeBeforeTerminal?: () => void;
+  /** 可选：终止帧落盘后执行的非关键后置回调（如计费累加、外链回调推送）。 */
+  afterFinish?: () => Promise<void> | void;
+};
+
+/**
+ * 共享实时工作流 Worker 生命周期执行器（被 `appChat`、`appTest`、`skillDebug` 统一复用）。
+ *
+ * 严格守住以下跨进程不变量：
+ * 1. `runWithTraceCarrier` 恢复上游 W3C Trace；
+ * 2. `takeoverChatGenerationLease` 纳入 `try/catch/finally`：
+ *    - CAS 接管返回 `acquired: false` 且当前无新活跃租约持有者时，对预创建的未收尾空占位幂等执行 `failChatRound`，避免排队 >60s 留下孤儿空消息；
+ *    - `takeover` 抛错同样进入统一失败收尾并清 `wf:input`；
+ * 3. `emitStarted()` → 执行业务内核（内含 `fence()` 与 DB 提交） → 释租 → `writeBeforeTerminal` → `writer.finish()` → `afterFinish`；
+ * 4. 任一阶段异常统一 `markProfileError` → `writer.fence()` → `failChatRound` → 经 `processError` 脱敏序列化写入 `wf:result`（非流式）与 `terminal.error` → 释租 → `finally` 清理 `wf:input`。
+ */
+export const runRealtimeWorkerLifecycle = async ({
+  input,
+  sourceType,
+  sourceId,
+  writer,
+  setResult,
+  execute,
+  onCleanupBeforeError
+}: {
+  input: WorkflowRunInputPayload;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  writer: WorkflowStreamWriter;
+  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  execute: (params: {
+    leaseLostSignal: AbortSignal;
+    markFinalized: () => void;
+  }) => Promise<RealtimeWorkerLifecycleResult>;
+  onCleanupBeforeError?: () => void;
+}): Promise<void> => {
+  return runWithTraceCarrier(input.requestContext, async () => {
+    const leaseLostController = new AbortController();
+    let workerLease: WorkerChatGenerationLeaseHandle | undefined;
+    let finalized = false;
+
+    try {
+      if (input.lease) {
+        workerLease = await takeoverChatGenerationLease({
+          sourceType: input.lease.sourceType,
+          sourceId: input.lease.sourceId,
+          chatId: input.lease.chatId,
+          expectedValue: input.lease.expectedValue,
+          recovery: input.lease.recovery,
+          runId: input.runId,
+          epoch: input.epoch,
+          onLeaseLost: () => leaseLostController.abort('lease_lost')
+        });
+
+        if (!workerLease.acquired) {
+          // 若租约因排队拥塞 >60s 过期且当前无新轮次接管，幂等收敛已预创建的空白 AI 占位，避免 DB 残留空记录。
+          if (input.shouldPersistChatRound && input.shouldFinalizePreparedRound) {
+            const currentLease = await getChatGenerationLeaseState({
+              sourceType: input.lease.sourceType,
+              sourceId: input.lease.sourceId,
+              chatId: input.lease.chatId,
+              fallbackOnError: true
+            });
+            if (currentLease.status !== ChatGenerateStatusEnum.generating) {
+              await failChatRound({
+                sourceType,
+                sourceId,
+                chatId: input.chatId,
+                responseChatItemId: input.responseChatItemId,
+                error: new Error('Workflow generation lease expired before worker started')
+              }).catch((cleanupErr) => {
+                logger.warn('Failed to fail orphaned prepared chat round after lease miss', {
+                  runId: input.runId,
+                  chatId: input.chatId,
+                  error: cleanupErr
+                });
+              });
+            }
+          }
+          writer.dispose();
+          return;
+        }
+      }
+
+      await writer.emitStarted();
+
+      const outcome = await execute({
+        leaseLostSignal: leaseLostController.signal,
+        markFinalized: () => {
+          finalized = true;
+        }
+      });
+
+      // 终态落库后先释放生成租约，避免客户端在收到终止帧瞬间发起下一轮命中 409。
+      await workerLease?.release();
+
+      // 写入 answerStop 等终态前控制帧，再写入终止帧并将流 TTL 缩至 30s。
+      outcome.writeBeforeTerminal?.();
+      await writer.finish(outcome.terminalPayload);
+
+      await outcome.afterFinish?.();
+    } catch (error) {
+      onCleanupBeforeError?.();
+      await writer.fence();
+
+      let effectiveError: unknown = error;
+      if (!finalized && input.shouldPersistChatRound && input.shouldFinalizePreparedRound) {
+        try {
+          await failChatRound({
+            sourceType,
+            sourceId,
+            chatId: input.chatId,
+            responseChatItemId: input.responseChatItemId,
+            error
+          });
+        } catch (persistenceError) {
+          effectiveError = persistenceError;
+        }
+      }
+
+      const serializedError = serializeWorkflowTransportError(effectiveError);
+      if (!input.stream) {
+        await setResult({
+          runId: input.runId,
+          epoch: input.epoch,
+          status: 'error',
+          error: serializedError,
+          errorMessage: serializedError.message,
+          errorCode: serializedError.code,
+          errorData: serializedError.data
+        }).catch(() => undefined);
+      }
+
+      await workerLease?.release();
+      await writer.finish({
+        status: 'error',
+        error: serializedError,
+        hasResultPayload: !input.stream
+      });
+    } finally {
+      await workerLease?.release();
+      await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+    }
+  });
+};

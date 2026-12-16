@@ -180,6 +180,7 @@ describe('prepare chat round', () => {
       expect(result.responseChatItemId).toBe('generated-round-data-id');
       expect(result.shouldPersistChatRound).toBe(true);
       expect(result.shouldFinalizePreparedRound).toBe(true);
+      expect(typeof result.releaseGenerationLeaseIfOwned).toBe('function');
       expect(params.userContent.dataId).toBe('generated-round-data-id');
 
       const chatItems = await findChatItemDocs({ appId: testAppId, chatId: result.chatId });
@@ -208,7 +209,13 @@ describe('prepare chat round', () => {
         chatId: NO_RECORD_CHAT_ID,
         responseChatItemId: 'client-response-data-id',
         shouldPersistChatRound: false,
-        shouldFinalizePreparedRound: false
+        shouldFinalizePreparedRound: false,
+        runId: expect.any(String),
+        epoch: 1,
+        entryModerationChecked: {
+          queryChecked: true,
+          variablesChecked: false
+        }
       });
       expect(await countChatDocs({ appId: testAppId })).toBe(0);
       expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
@@ -228,7 +235,13 @@ describe('prepare chat round', () => {
       .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
       .mockImplementationOnce(async function (this: ChatGenerationLeaseCache, input) {
         const acquired = await originalAcquire.call(this, input);
-        if (acquired.acquired) await setAgentRuntimeStop(input.params);
+        if (acquired.acquired) {
+          await setAgentRuntimeStop({
+            sourceType: preModerationParams.sourceType,
+            sourceId: input.params.sourceId,
+            chatId: input.params.chatId
+          });
+        }
         return acquired;
       });
     try {

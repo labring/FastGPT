@@ -901,4 +901,59 @@ server.listen(0, '127.0.0.1', () => {
     ]);
     expect(new Set(timeline.slice(5))).toEqual(new Set(['redis_closed', 'db_closed']));
   });
+
+  it('closes configured streamRedisRuntime in Stage B2 default shutdown resources', async () => {
+    const dalRuntimeMod = await loadDalRuntime();
+    const [redisRuntimeMod, mongoMod] = await Promise.all([
+      import('@fastgpt/dal/redis/runtime'),
+      import('@fastgpt/service/common/mongo')
+    ]);
+    const {
+      configureStreamRedisRuntime,
+      getConfiguredStreamRedisRuntime,
+      closeStreamRedisRuntime
+    } = redisRuntimeMod;
+
+    // 防止默认停机回调断开共享测试 Mongo 连接池，确保不影响 suite 级 afterAll 清理。
+    vi.spyOn(mongoMod.connectionMongo, 'disconnect').mockResolvedValue(undefined);
+    vi.spyOn(mongoMod.connectionLogMongo, 'disconnect').mockResolvedValue(undefined);
+
+    const quit = vi.fn(async () => 'OK' as const);
+    const disconnect = vi.fn();
+    const fakeClient: Pick<
+      import('@fastgpt/dal/redis/runtime').RedisClient,
+      'status' | 'options' | 'on' | 'quit' | 'disconnect'
+    > = {
+      status: 'ready',
+      options: {},
+      on: vi.fn(),
+      quit,
+      disconnect
+    };
+
+    try {
+      const streamRuntime = configureStreamRedisRuntime({
+        redisUrl: 'redis://stream-shutdown-test:6379/2',
+        clientFactory: () => fakeClient as import('@fastgpt/dal/redis/runtime').RedisClient
+      });
+      streamRuntime.getCommandConnection();
+      expect(getConfiguredStreamRedisRuntime()).toBe(streamRuntime);
+
+      const { processRef, emit, exited } = createProcessMock();
+      dalRuntimeMod.registerDalRuntimeShutdown({
+        processRef,
+        signals: ['SIGTERM'],
+        drainWorkflowWorkers: async () => undefined,
+        closeBullMQRuntime: async () => undefined
+      });
+
+      emit('SIGTERM');
+      await expect(exited).resolves.toBe(0);
+
+      expect(getConfiguredStreamRedisRuntime()).toBeUndefined();
+      expect(quit).toHaveBeenCalledTimes(1);
+    } finally {
+      await closeStreamRedisRuntime();
+    }
+  });
 });

@@ -3,6 +3,8 @@ import { setMaxListeners } from 'node:events';
 export const STOPPED_TOOL_RESPONSE_TEXT = 'Tool execution was stopped by user.';
 export const LEAF_STOP_GRACE_MS = 1000;
 export const WORKFLOW_SHUTDOWN_STOP_REASON = 'shutdown';
+export const WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR =
+  'Workflow execution interrupted by server shutdown';
 
 const WORKFLOW_SHUTDOWN_STOP_SYMBOL = Symbol.for('@fastgpt/service/workflow-shutdown-stop');
 

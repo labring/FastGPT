@@ -9,7 +9,7 @@ import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal
 import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { getConfiguredRedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq';
 import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from '@fastgpt/dal/redis/bullmq/options';
-import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { closeRedisRuntime, closeStreamRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '../../env';
 import { getLogger, LogCategories } from '../logger';
 import { createDbRuntimeMetrics } from '../metrics/db';
@@ -146,6 +146,7 @@ const closeDbAndMongoResources = async (): Promise<void> => {
 };
 
 const DEFAULT_DAL_CLOSE_RESOURCES: readonly CloseResource[] = [
+  closeStreamRedisRuntime,
   closeRedisRuntime,
   closeDbAndMongoResources
 ];

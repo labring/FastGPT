@@ -52,24 +52,39 @@ export const markEntryModerationChecked = (params: {
   });
 };
 
+export type EntryModerationCheckedState = {
+  queryChecked: boolean;
+  variablesChecked: boolean;
+};
+
 /**
- * 消费一次性的入口已审标记；若 preChatRound 未传入 variables，允许 dispatchWorkFlow 仅补审 variables。
+ * 消费一次性的入口已审标记；支持直接传入跨进程透传的 `entryModerationChecked`（取代仅限本进程的 Map），
+ * 若未显式传入则兼容回退读取进程内一次性 Map。
  */
 export const consumeEntryModerationChecked = (params: {
   chatId?: string;
   responseChatItemId?: string;
-}): { queryChecked: boolean; variablesChecked: boolean } => {
+  entryModerationChecked?: EntryModerationCheckedState;
+}): EntryModerationCheckedState => {
   const key = buildEntryRoundKey(params);
-  if (!key) return { queryChecked: false, variablesChecked: false };
-  const state = entryCheckedRounds.get(key);
-  if (state === undefined) return { queryChecked: false, variablesChecked: false };
-  entryCheckedRounds.delete(key);
-  if (state.expiresAt <= Date.now()) {
+  const inProcessState = key ? entryCheckedRounds.get(key) : undefined;
+  if (key && inProcessState !== undefined) {
+    entryCheckedRounds.delete(key);
+  }
+
+  if (params.entryModerationChecked) {
+    return {
+      queryChecked: Boolean(params.entryModerationChecked.queryChecked),
+      variablesChecked: Boolean(params.entryModerationChecked.variablesChecked)
+    };
+  }
+
+  if (!inProcessState || inProcessState.expiresAt <= Date.now()) {
     return { queryChecked: false, variablesChecked: false };
   }
   return {
     queryChecked: true,
-    variablesChecked: state.variablesChecked
+    variablesChecked: inProcessState.variablesChecked
   };
 };
 

@@ -1,0 +1,615 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type {
+  WorkflowRunInputPayload,
+  WorkflowRunResultPayload
+} from '@fastgpt/dal/redis/workflow/runPayload';
+import type {
+  ParsedWorkflowStreamEntry,
+  WorkflowStreamSseItem,
+  WorkflowStreamTerminalPayload
+} from '@fastgpt/dal/redis/workflow/stream';
+import {
+  ChatGenerateStatusEnum,
+  ChatRoleEnum,
+  type ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import type { HistoricalAIChatItemType } from '@fastgpt/global/core/chat/type';
+import { isProcessDraining } from '../../../common/db/dalRuntime';
+import { getLogger, LogCategories } from '../../../common/logger';
+import { getChatItems } from '../../chat/controller';
+import { getChatGenerationLeaseState } from '../../chat/generationLease';
+import { failChatRound } from '../../chat/saveChat';
+import { setAgentRuntimeStop } from '../../chat/stop';
+import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
+import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
+import { WorkflowServiceUnavailableError } from './errors';
+import { getWorkflowRunTransport, type WorkflowRunTransport } from './index';
+
+const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/** 排队等待超时默认 SLO（15s）：超时且任务尚未被 Worker 认领时移出队列并返回 HTTP 503。 */
+export const WORKFLOW_QUEUE_WAIT_TIMEOUT_MS = 15_000;
+
+/** 传输编排所需的最小 HTTP 请求事件接口（`NodeHttpRequest` / `NextApiRequest` 天然满足）。 */
+export type WorkflowTransportHttpRequest = {
+  aborted?: boolean;
+  socket?: {
+    on?: (event: string, listener: (...args: any[]) => void) => unknown;
+    off?: (event: string, listener: (...args: any[]) => void) => unknown;
+  } | null;
+  on?: (event: string, listener: (...args: any[]) => void) => unknown;
+  off?: (event: string, listener: (...args: any[]) => void) => unknown;
+};
+
+/** 传输编排所需的最小 HTTP 响应背压与连接关闭接口（`NodeHttpResponse` / `NextApiResponse` 天然满足）。 */
+export type WorkflowTransportHttpResponse = {
+  closed?: boolean;
+  destroyed?: boolean;
+  errored?: Error | null;
+  writableEnded?: boolean;
+  writableFinished?: boolean;
+  writableNeedDrain?: boolean;
+  on?: (event: string, listener: (...args: any[]) => void) => unknown;
+  once?: (event: string, listener: (...args: any[]) => void) => unknown;
+  off?: (event: string, listener: (...args: any[]) => void) => unknown;
+};
+
+export type WorkflowClientAbortTracker = ReturnType<typeof createClientAbortTracker>;
+
+export type RunWorkflowViaTransportParams = {
+  input: WorkflowRunInputPayload;
+  transport?: WorkflowRunTransport;
+  stream: boolean;
+  req: WorkflowTransportHttpRequest;
+  res: WorkflowTransportHttpResponse;
+  canReadModerationRecords: boolean;
+  queueTimeoutMs?: number;
+  observerIdleTimeoutMs?: number;
+  /** `/v1/chat/completions` 开启：客户端主动断连且非服务端停机时取消排队任务或写入 stop 信号（护栏 ④）。 */
+  isV1AbortOnDisconnect?: boolean;
+  /** 可选由入口层同步创建的统一断连追踪器（复用 `createClientAbortTracker` 捕获前置异步期断连并屏蔽服务端错误）。 */
+  clientAbortTracker?: WorkflowClientAbortTracker;
+  /** `v1` 断连写入 stop 信号的目标（无持久化 v1 使用 `NO_RECORD_HISTORIES:{runId}` 防互杀）。 */
+  stopSignalTarget?: {
+    sourceType: ChatSourceTypeEnum;
+    sourceId: string;
+    chatId: string;
+  };
+  /** 持久化会话租约定位信息，供观察者防假死护栏 ③ 核对本轮 `runId` / `roundToken` 租约是否仍存活。 */
+  leaseTarget?: {
+    sourceType: ChatSourceTypeEnum;
+    sourceId: string;
+    chatId: string;
+    /** 本轮生成租约 token，供非流式（租约不暴露 runId）请求精确核对本轮存活态。 */
+    roundToken?: string;
+  };
+  /** 入队成功后调用：停止 HTTP 侧续租定时器，将租约续租与释放权正式移交 Worker。 */
+  handoffLease?: () => void;
+  /**
+   * 入队后但在 Worker 开跑前触发取消（护栏 ① 排队超时或护栏 ④ v1 提前断连）时 CAS 释放本端初始租约。
+   * 返回 `true` 表示确实释放了己方初始租约（Worker 未曾接管）；返回 `false` 时外层不得回退 `leaseHandedOff`。
+   */
+  releaseLeaseIfCancelled?: () => Promise<boolean | void>;
+  /** 收到开跑确认帧（`kind: 'started'`）时触发，用于此时才初始化 SSE 响应头（确保 503 可正常返回）。 */
+  onStarted?: () => Promise<void> | void;
+  /** 收到流式 SSE 事件项时写入响应；返回 `false` 表示 socket 背压，仅暂停当前订阅者直至 `drain`。 */
+  writeSseItem?: (item: WorkflowStreamSseItem) => boolean | void;
+  /** 收到终态帧后的收尾回调（如补发 `flowResponses`、`[DONE]` 或回读 `wf:result` 输出 JSON）。 */
+  onTerminal?: (params: {
+    terminal: WorkflowStreamTerminalPayload;
+    result?: WorkflowRunResultPayload;
+    resultFetchError?: unknown;
+  }) => Promise<void> | void;
+  /** 观察者超时且确认失租、完成最终补拉后仍无终止帧时的兜底处理（护栏 ③）。 */
+  onZombieTimeout?: () => Promise<void> | void;
+};
+
+export type RunWorkflowViaTransportOutcome =
+  | {
+      kind: 'terminal';
+      terminal: WorkflowStreamTerminalPayload;
+      result?: WorkflowRunResultPayload;
+      resultFetchError?: unknown;
+    }
+  | { kind: 'zombie' }
+  | { kind: 'disconnected'; cancelledBeforeStart: boolean };
+
+/**
+ * 统一 HTTP 入口到 `WorkflowRunTransport` 的调度与流消费编排器，集中落地 4 条线上护栏：
+ *
+ * 1. 排队超时（15s）：原子 `removePendingJob()` 仅移除等待态任务；成功移除则清理 `wf:input`、CAS 释租并抛 503；
+ *    若已被 Worker 认领或已完结则无缝继续消费流；
+ * 2. 流式 Redis 内存水位：在 `BullMQWorkflowRunTransport.enqueue()` 内校验超限即抛 503；
+ * 3. 观察者防假死（65s）：持久化请求以 `fallbackOnError: false` 查租约（瞬态错下轮重试），无持久化请求经
+ *    `transport.isRunAlive` 查队列 Job 存活态，确认失活后经 Mux 无竞态最终补拉仍无终止帧再触发回查/报错；
+ * 4. `v1` 主动断连（且 `!isProcessDraining()`）：未开跑原子 `removePendingJob()` + CAS 释租；已开跑写隔离 stop 信号。
+ */
+export const runWorkflowViaTransport = async ({
+  input,
+  transport = getWorkflowRunTransport(),
+  stream,
+  req,
+  res,
+  canReadModerationRecords,
+  queueTimeoutMs = WORKFLOW_QUEUE_WAIT_TIMEOUT_MS,
+  observerIdleTimeoutMs = WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
+  isV1AbortOnDisconnect = false,
+  clientAbortTracker,
+  stopSignalTarget,
+  leaseTarget,
+  handoffLease,
+  releaseLeaseIfCancelled,
+  onStarted,
+  writeSseItem,
+  onTerminal,
+  onZombieTimeout
+}: RunWorkflowViaTransportParams): Promise<RunWorkflowViaTransportOutcome> => {
+  const { runId, epoch } = input;
+  // 捕获 HTTP 请求侧 AsyncLocalStorage 快照（含 withRequestProfile / i18n / tracing）：
+  // 生产进程单例 WorkflowStreamMux 的 Redis 事件循环与 Loopback 隔离执行器均脱离请求 ALS，
+  // 必须在回调入口切回请求上下文，避免 markProfileError / 翻译 / 链路上下文丢失。
+  const runInRequestContext = AsyncLocalStorage.snapshot();
+  const deferred = Promise.withResolvers<RunWorkflowViaTransportOutcome>();
+  // 预先挂载空 catch 防止在 `subscribeStream` 挂起期间 `queueTimer` 提前 reject 触发 UnhandledPromiseRejection。
+  deferred.promise.catch(() => undefined);
+
+  let settled = false;
+  let hasStarted = false;
+  let enqueueInFlight = false;
+  let disconnectedDuringEnqueue = false;
+  let startedPromise: Promise<void> | undefined;
+  let queueTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainListenerAttached = false;
+  let pendingPause = false;
+  let subscription: Awaited<ReturnType<WorkflowRunTransport['subscribeStream']>> | undefined;
+  let frameChain: Promise<void> = Promise.resolve();
+
+  // 统一复用 `createClientAbortTracker`（当入口未传入且 req/res 支持事件监听时内部兜底创建），
+  // 自动处理 `req.aborted` 快照与服务端 socket/response error 屏蔽，避免与既有 clientAbort 契约分叉。
+  const ownsAbortTracker =
+    !clientAbortTracker && typeof req.on === 'function' && typeof res.on === 'function';
+  const abortTracker: WorkflowClientAbortTracker | undefined =
+    clientAbortTracker ??
+    (ownsAbortTracker
+      ? createClientAbortTracker({
+          req: req as Parameters<typeof createClientAbortTracker>[0]['req'],
+          res: res as Parameters<typeof createClientAbortTracker>[0]['res']
+        })
+      : undefined);
+
+  const clearQueueTimer = () => {
+    if (queueTimer !== undefined) {
+      clearTimeout(queueTimer);
+      queueTimer = undefined;
+    }
+  };
+
+  const handleDrain = () => {
+    drainListenerAttached = false;
+    pendingPause = false;
+    subscription?.resume();
+  };
+
+  const detachListeners = () => {
+    clearQueueTimer();
+    if (drainListenerAttached && typeof res.off === 'function') {
+      res.off('drain', handleDrain);
+      drainListenerAttached = false;
+    }
+    if (abortTracker) {
+      abortTracker.stopSignal.removeEventListener('abort', handleClientDisconnect);
+      if (ownsAbortTracker) {
+        abortTracker.cleanup();
+      }
+    } else {
+      if (typeof req.off === 'function') {
+        req.off('aborted', handleClientDisconnect);
+      }
+      if (typeof res.off === 'function') {
+        res.off('close', handleClientDisconnect);
+      }
+    }
+  };
+
+  const finishWith = async (action: () => void): Promise<void> => {
+    if (settled) return;
+    settled = true;
+    detachListeners();
+    await subscription?.unsubscribe().catch((error) => {
+      logger.warn('Failed to unsubscribe workflow stream subscription', {
+        runId,
+        epoch,
+        error
+      });
+    });
+    action();
+  };
+
+  const ensureStartedInitialized = () => {
+    if (!hasStarted) {
+      hasStarted = true;
+      clearQueueTimer();
+    }
+    startedPromise ??= Promise.resolve().then(() => onStarted?.());
+    return startedPromise;
+  };
+
+  const cancelOrStopEnqueuedV1Run = async (): Promise<boolean> => {
+    let cancelledBeforeStart = false;
+    if (!hasStarted) {
+      try {
+        cancelledBeforeStart = await transport.removePendingJob({ runId, epoch });
+      } catch (error) {
+        logger.warn('Failed to remove pending v1 job on client disconnect', {
+          runId,
+          epoch,
+          error
+        });
+      }
+      if (cancelledBeforeStart) {
+        await transport.deleteInput(runId).catch(() => undefined);
+        await releaseLeaseIfCancelled?.().catch(() => undefined);
+      }
+    }
+
+    if (!cancelledBeforeStart && stopSignalTarget) {
+      await setAgentRuntimeStop(stopSignalTarget).catch((error) => {
+        logger.warn('Failed to set stop signal on v1 client disconnect', {
+          runId,
+          epoch,
+          error
+        });
+      });
+    }
+
+    return cancelledBeforeStart;
+  };
+
+  const handleClientDisconnect = () => {
+    if (settled || res.writableEnded) return;
+
+    // `transport.enqueue` 飞行期（如正在写 `wf:input` 尚未落进 BullMQ）暂存断连事件，
+    // 待 `enqueue` 落定后立刻执行原子移除或移交，避免抢在入队前调 `removePendingJob` 误返 false。
+    if (enqueueInFlight) {
+      disconnectedDuringEnqueue = true;
+      return;
+    }
+
+    // 非 v1 入口（v2 / chatTest / skillDebug）：客户端断连仅退订本地 Mux，Worker 继续后台跑完供 /resume 续传。
+    if (!isV1AbortOnDisconnect) {
+      void finishWith(() =>
+        deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
+      );
+      return;
+    }
+
+    // 服务端停机排空期间导致的连接断开绝不误杀 Worker 在途任务，让 Worker 正常完成落库。
+    if (isProcessDraining()) {
+      void finishWith(() =>
+        deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
+      );
+      return;
+    }
+
+    // 护栏 ④：v1 客户端主动断连
+    void (async () => {
+      const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
+      await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
+    })();
+  };
+
+  // 入队前检查：若入口层 tracker 已捕获到客户端在 auth/preChatRound 期间主动断连，v1 直接释租退场不入队。
+  if (isV1AbortOnDisconnect && !isProcessDraining() && abortTracker?.isClientAborted()) {
+    await releaseLeaseIfCancelled?.().catch(() => undefined);
+    detachListeners();
+    return { kind: 'disconnected', cancelledBeforeStart: true };
+  }
+
+  if (abortTracker) {
+    abortTracker.stopSignal.addEventListener('abort', handleClientDisconnect, { once: true });
+  } else {
+    if (typeof req.on === 'function') {
+      req.on('aborted', handleClientDisconnect);
+    }
+    if (typeof res.on === 'function') {
+      res.on('close', handleClientDisconnect);
+    }
+  }
+
+  // 1. 先经 Transport 入队（含护栏 ② 流式 Redis 内存水位检测、URL 剥离与 Zod 校验），成功后再移交租约。
+  enqueueInFlight = true;
+  try {
+    await transport.enqueue({ input });
+  } catch (error) {
+    enqueueInFlight = false;
+    detachListeners();
+    throw error;
+  }
+  enqueueInFlight = false;
+
+  // 若在 `enqueue` 飞行期客户端断连，按入口语义立刻收尾，绝不启动 `queueTimer` 或多余 `subscribeStream`。
+  if (disconnectedDuringEnqueue || (isV1AbortOnDisconnect && abortTracker?.isClientAborted())) {
+    if (!isV1AbortOnDisconnect || isProcessDraining()) {
+      handoffLease?.();
+      await finishWith(() =>
+        deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
+      );
+      return deferred.promise;
+    }
+    const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
+    if (!cancelledBeforeStart) {
+      // 未能抢在开跑前移除任务，说明 Worker 已接管或即将执行，交出 HTTP 侧续租心跳由 Worker 兜底收尾。
+      handoffLease?.();
+    }
+    await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
+    return deferred.promise;
+  }
+
+  handoffLease?.();
+
+  if (settled) {
+    return deferred.promise;
+  }
+
+  // 2. 启动护栏 ① 排队超时定时器（仅在未收到开跑确认帧前生效）。
+  if (queueTimeoutMs > 0 && Number.isFinite(queueTimeoutMs)) {
+    queueTimer = setTimeout(() => {
+      if (settled || hasStarted) return;
+      void (async () => {
+        let removed = false;
+        try {
+          removed = await transport.removePendingJob({ runId, epoch });
+        } catch (error) {
+          logger.warn('Queue timeout removePendingJob check failed; keeping stream open', {
+            runId,
+            epoch,
+            error
+          });
+          return;
+        }
+        if (settled || hasStarted) return;
+        if (removed) {
+          await transport.deleteInput(runId).catch(() => undefined);
+          await releaseLeaseIfCancelled?.().catch(() => undefined);
+          await finishWith(() =>
+            deferred.reject(
+              new WorkflowServiceUnavailableError({
+                reason: 'queue_timeout',
+                message: 'Workflow queue wait timed out. Please retry later.'
+              })
+            )
+          );
+        }
+        // removed === false 说明 Worker 已认领、正在执行或已完结，继续无缝消费流。
+      })();
+    }, queueTimeoutMs);
+    queueTimer.unref?.();
+  }
+
+  const processFrameSequentially = (frame: ParsedWorkflowStreamEntry): boolean => {
+    if (settled) return true;
+
+    const runStep = async () => {
+      if (settled) return;
+
+      if (frame.kind === 'started') {
+        await ensureStartedInitialized();
+        return;
+      }
+
+      if (frame.kind === 'sse') {
+        await ensureStartedInitialized();
+        if (settled || !stream || !writeSseItem) return;
+        for (const item of frame.payload.items) {
+          if (settled || res.closed || res.writableEnded || res.destroyed) return;
+          const ok = writeSseItem(item);
+          const needDrain = ok === false || res.writableNeedDrain === true;
+          if (needDrain) {
+            if (subscription) {
+              subscription.pause();
+            } else {
+              pendingPause = true;
+            }
+            if (!drainListenerAttached && typeof res.once === 'function') {
+              drainListenerAttached = true;
+              res.once('drain', handleDrain);
+            }
+          }
+        }
+        return;
+      }
+
+      if (frame.kind === 'terminal') {
+        clearQueueTimer();
+        hasStarted = true;
+        let result: WorkflowRunResultPayload | undefined;
+        let resultFetchError: unknown;
+        if (frame.payload.hasResultPayload) {
+          try {
+            result = await transport.getResult(runId);
+          } catch (error) {
+            resultFetchError = error;
+            logger.warn('Failed to load workflow result payload from Redis', {
+              runId,
+              epoch,
+              error
+            });
+          }
+        }
+
+        await onTerminal?.({
+          terminal: frame.payload,
+          result,
+          resultFetchError
+        });
+        await finishWith(() =>
+          deferred.resolve({
+            kind: 'terminal',
+            terminal: frame.payload,
+            result,
+            resultFetchError
+          })
+        );
+      }
+    };
+
+    // 串行消费帧回调，保证 started 初始化完成后才写出首条 SSE 及终态补发，并始终运行于 HTTP 请求 ALS 内。
+    frameChain = frameChain
+      .then(() => runInRequestContext(runStep))
+      .catch((error) => {
+        void finishWith(() => deferred.reject(error));
+      });
+
+    return true;
+  };
+
+  try {
+    const sub = await transport.subscribeStream({
+      runId,
+      epoch,
+      canReadModerationRecords,
+      idleTimeoutMs: observerIdleTimeoutMs,
+      onSubscription: (handle) => {
+        subscription = handle;
+        if (pendingPause) {
+          pendingPause = false;
+          handle.pause();
+        }
+      },
+      checkLeaseAlive: leaseTarget
+        ? async () => {
+            // 严禁 fallbackOnError: true：单次 Redis 读超时必须抛给 Mux checkSubscriberZombie 捕获留待下轮重试。
+            const state = await getChatGenerationLeaseState({
+              sourceType: leaseTarget.sourceType,
+              sourceId: leaseTarget.sourceId,
+              chatId: leaseTarget.chatId,
+              fallbackOnError: false
+            });
+            if (state.status !== ChatGenerateStatusEnum.generating) {
+              return false;
+            }
+            if (state.runId !== undefined) {
+              return state.runId === runId;
+            }
+            if (leaseTarget.roundToken !== undefined) {
+              return state.token === leaseTarget.roundToken;
+            }
+            return true;
+          }
+        : () => transport.isRunAlive({ runId, epoch }),
+      onFrame: (frame) => processFrameSequentially(frame),
+      onZombieTimeout: async () => {
+        if (settled) return;
+        await runInRequestContext(() => Promise.resolve(onZombieTimeout?.()));
+        await finishWith(() => deferred.resolve({ kind: 'zombie' }));
+      },
+      onOverflow: () => {
+        void finishWith(() =>
+          deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
+        );
+      },
+      onError: (error) => {
+        void finishWith(() => deferred.reject(error));
+      }
+    });
+
+    // 若在等待 `subscribeStream` 完成期间已断连或排队超时（settled === true），立即退订防 Mux 桶与 1s 轮询永久泄漏。
+    if (settled) {
+      if (subscription !== sub) {
+        await sub.unsubscribe().catch((error) => {
+          logger.warn('Failed to clean up late workflow stream subscription after settle', {
+            runId,
+            epoch,
+            error
+          });
+        });
+      }
+      return deferred.promise;
+    }
+
+    subscription = sub;
+    if (pendingPause) {
+      pendingPause = false;
+      sub.pause();
+    }
+  } catch (error) {
+    if (settled) {
+      return deferred.promise;
+    }
+    detachListeners();
+    throw error;
+  }
+
+  return deferred.promise;
+};
+
+/**
+ * 观察者防假死超时（护栏 ③）后的权威终态裁决（四入口共用）：
+ * - 先回查权威 `chat_items`：若本轮 AI 记录已定稿（含内容或 `errorMsg`），按已提交终态返回，绝不误报 500；
+ * - 若仍为未收尾空白占位且 `shouldFinalizePreparedRound` 为真，条件式调用 `failChatRound` 收敛占位后返回失败。
+ */
+export const resolveZombieTimeoutRound = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  responseChatItemId,
+  shouldPersistChatRound,
+  shouldFinalizePreparedRound
+}: {
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  responseChatItemId: string;
+  shouldPersistChatRound: boolean;
+  shouldFinalizePreparedRound: boolean;
+}): Promise<{ status: 'committed'; aiItem: HistoricalAIChatItemType } | { status: 'failed' }> => {
+  if (!shouldPersistChatRound) {
+    return { status: 'failed' };
+  }
+
+  try {
+    const { histories } = await getChatItems({
+      sourceType,
+      sourceId,
+      chatId,
+      offset: 0,
+      limit: 10,
+      field: 'obj value memories customFeedbacks errorMsg'
+    });
+    const matched = histories.find(
+      (item): item is HistoricalAIChatItemType =>
+        item.obj === ChatRoleEnum.AI && item.dataId === responseChatItemId
+    );
+    if (matched && (matched.value.length > 0 || Boolean(matched.errorMsg))) {
+      return { status: 'committed', aiItem: matched };
+    }
+  } catch (error) {
+    logger.warn('Failed to query authoritative DB state during zombie timeout recovery', {
+      sourceType,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      error
+    });
+  }
+
+  if (shouldFinalizePreparedRound) {
+    await failChatRound({
+      sourceType,
+      sourceId,
+      chatId,
+      responseChatItemId,
+      error: new Error('Workflow execution interrupted unexpectedly')
+    }).catch((error) => {
+      logger.warn('Failed to mark orphaned prepared round failed after zombie timeout', {
+        sourceType,
+        sourceId,
+        chatId,
+        responseChatItemId,
+        error
+      });
+    });
+  }
+
+  return { status: 'failed' };
+};
