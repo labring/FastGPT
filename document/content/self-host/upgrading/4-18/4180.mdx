@@ -48,7 +48,7 @@ import { Alert } from '@/components/docs/Alert';
 - **MongoDB 默认版本与初始化升级**：`main` Compose 模板默认 MongoDB 升级为 `8.3.17`（`x86_64` CPU 需满足 MongoDB 8.x 指令集要求），初始化与健康检查统一改用 `mongosh` 检查副本集可写主节点就绪后再放行依赖服务，并完善停机信号转发。
 - **PostgreSQL 默认版本与持久化路径升级**：`main` Compose 模板默认 PG 向量库升级为 `pgvector/pgvector:0.8.7-pg18`，`fastgpt-aiproxy-pg` 改为标准 `postgres:18.7`（国内源统一切换至 `docker.m.daocloud.io`），两者的数据卷挂载路径同步调整为 `/var/lib/postgresql` 以适配 PostgreSQL 18 布局；该调整仅面向全新部署，已有 PG 15 数据卷不可直接挂载。
 - **插件服务独立数据库与回调地址**：Docker Compose 模板为 `fastgpt-plugin` 将 `MONGODB_URI` 指向独立的 `fastgpt-plugin` 数据库、显式设置 `MONGO_MAX_LINK=100`（避免与主库集合混用），补齐 `FASTGPT_BASE_URL=http://fastgpt-app:3000` 并增加对 `fastgpt-mongo` 健康检查的依赖。自定义部署应填写插件容器可访问的主服务地址；若插件容器日志出现反向上传文件 `401`，优先核对该地址，修正后重建插件容器并重试工具。已有部署替换模板前应核对原插件库，保留已使用的独立库连接；若需切换数据库，先备份并迁移既有插件数据。
-- **Agent Sandbox 服务与健康检查调整**：Compose 模板中的 OpenSandbox Server 升级至 `release-1.2.1`，并预置 `host.docker.internal:host-gateway` 映射使服务可访问沙盒对宿主机发布的端口（使用该主机名的自定义 Compose 部署需将此映射加入 `fastgpt-opensandbox-server` 的 `extra_hosts`）；`fastgpt-agent-sandbox-proxy` 新增 `FASTGPT_APP_REQUEST_TIMEOUT_SECS=60`。`fastgpt-code-sandbox`、`fastgpt-opensandbox-server` 与 `fastgpt-volume-manager` 健康检查改用内置 `node` / `python` 执行，并移除仓库静态清单 `deploy/k8s/volume-manager.yaml`（K8s 卷管理配置参见 [OpenSandbox 配置](/self-host/config/sandbox/opensandbox)）。
+- **Agent Sandbox 服务与健康检查调整**：Compose 模板中的 OpenSandbox Server 升级至 `release-1.3.0`，并预置 `host.docker.internal:host-gateway` 映射使服务可访问沙盒对宿主机发布的端口（使用该主机名的自定义 Compose 部署需将此映射加入 `fastgpt-opensandbox-server` 的 `extra_hosts`）；`fastgpt-agent-sandbox-proxy` 新增 `FASTGPT_APP_REQUEST_TIMEOUT_SECS=60`。`fastgpt-code-sandbox`、`fastgpt-opensandbox-server` 与 `fastgpt-volume-manager` 健康检查改用内置 `node` / `python` 执行，并移除仓库静态清单 `deploy/k8s/volume-manager.yaml`。
 
 ## 升级指南
 
@@ -99,7 +99,7 @@ import { Alert } from '@/components/docs/Alert';
   - fastgpt-agent-sandbox（含自定义派生镜像）、fastgpt-agent-sandbox-root 镜像 tag: v0.5.0
   - fastgpt-agent-sandbox-proxy 镜像 tag: v0.5.0
   - fastgpt-agent-volume-manager 镜像 tag: v0.5.0
-  - opensandbox/server、opensandbox/execd、opensandbox/egress 镜像 tag: release-1.2.1
+  - opensandbox/server、opensandbox/execd、opensandbox/egress 镜像 tag: release-1.3.0
 
 ### 3. 向量库全文检索无感迁移
 
@@ -374,7 +374,7 @@ import { Alert } from '@/components/docs/Alert';
 ### 基础设施与安全升级
 
 1. 更新 npm 和 Rust 依赖以修复安全问题，主应用的 Next.js 升至 `16.4.6`，共享 HTTP 客户端的 Axios 升至 `1.21.1`，文档站使用 Next.js `15.5.29` 和 Mermaid `10.9.8`。Mongoose 升至 `8.24.8`，插件 SDK 升至 `1.2.0-beta.4` 并适配插件流式响应类型。主应用还将 `i18next` 升至 `26.3.4`，并按既有浏览器目标转译。
-2. Agent Sandbox 统一升级至 OpenSandbox（服务端 `1.2.1`、SDK `1.3.0`），持久卷挂载至 `/home/sandbox`（工作区 `/home/sandbox/workspace`），默认容器系统更新为 Debian 13 并内置 `fastgpt-ide-agent`，冷归档与技能包格式升级为 `.tar.zst`（兼容读取旧 `.zip` 技能包），非活跃沙盒冷归档定时巡检改为每小时串行执行。同持久卷支持静默换镜像，不再需要单独检查和触发技能运行态升级；Docker 运行时通过在受检写前读取一次 Redis 软限制状态实现写入拦截（省去对沙盒容器的同步探测），超限时在终端进入只读自救模式便于清理空间，并与 Kubernetes 动态扩容共用写入及保活触发的 10 秒延迟去重磁盘巡检队列。
+2. Agent Sandbox 统一升级至 OpenSandbox（服务端与 SDK 均为 `1.3.0`），持久卷挂载至 `/home/sandbox`（工作区 `/home/sandbox/workspace`），默认容器系统更新为 Debian 13 并内置 `fastgpt-ide-agent`，冷归档与技能包格式升级为 `.tar.zst`（兼容读取旧 `.zip` 技能包），非活跃沙盒冷归档定时巡检改为每小时串行执行。同持久卷支持静默换镜像，不再需要单独检查和触发技能运行态升级；Docker 运行时通过在受检写前读取一次 Redis 软限制状态实现写入拦截（省去对沙盒容器的同步探测），超限时在终端进入只读自救模式便于清理空间，并与 Kubernetes 动态扩容共用写入及保活触发的 10 秒延迟去重磁盘巡检队列。
 3. MCP 客户端、代码沙箱 HTTP 请求（JS / Python）与商业版网站爬虫支持通过出站代理（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，含 HTTP、HTTPS 及 SOCKS5 协议）连接，经代理出网时的域名解析与内网访问控制由代理层负责，`NO_PROXY` 匹配或直连的目标保留本地地址固定与逐跳 SSRF 校验；Agent Sandbox 亦可在管理后台子服务配置虚拟机出网代理与 Docker 模式 OpenSandbox Egress 上游代理（对新建或重启沙盒生效）。
 
 ### 工程构建、文档与研发工具
