@@ -113,6 +113,9 @@ describe('marketplace web api', () => {
 
     await expect(getToolTags()).resolves.toBe(tags);
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 });

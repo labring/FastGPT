@@ -91,6 +91,7 @@ export const AdminPluginManifestDetailSchema = z.object({
   size: z.number(),
   downloadObjectKey: z.string(),
   downloadUrl: z.string(),
+  engines: PluginEnginesSchema.optional(),
   readmeUrl: z.string().optional(),
   readmeUrls: z.record(z.string(), z.string()).optional(),
   createTime: z.string(),

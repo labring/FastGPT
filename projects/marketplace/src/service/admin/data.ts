@@ -291,6 +291,7 @@ export const getAdminPluginDetail = async ({
       size: manifest.size,
       downloadObjectKey: manifest.downloadObjectKey,
       downloadUrl: manifest.downloadUrl,
+      ...(manifest.engines?.pluginServer ? { engines: manifest.engines } : {}),
       readmeUrl: manifest.readmeUrl,
       readmeUrls:
         normalizedReadmeUrls && Object.keys(normalizedReadmeUrls).length > 0
