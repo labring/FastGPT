@@ -1,6 +1,11 @@
 import { MongoDatasetCollection } from '../../collection/schema';
 import { readFromSecondary } from '../../../../common/mongo/utils';
+import { getLogger, LogCategories } from '../../../../common/logger';
 import { computeFilterIntersection } from '../utils';
+
+const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+// 远高于系统允许的最大目录深度上限（20），既不截断历史深层目录，又防止异常脏数据无限查询。
+const MAX_FOLDER_EXPAND_DEPTH = 32;
 
 type CollectionMetadataMatch = {
   createTime?: { $gte?: string; $lte?: string };
@@ -9,7 +14,8 @@ type CollectionMetadataMatch = {
 
 /**
  * 将文件或文件夹 ID 展开为真正可召回的非文件夹 Collection ID。
- * 查询始终受 teamId + datasetIds 限制，防止跨知识库展开。
+ * 查询始终受 teamId + datasetIds 限制，防止跨知识库展开；
+ * 迭代展开并记录已访问目录，防止历史脏 parentId 成环导致无限查库。
  */
 export const expandCollectionIds = async ({
   teamId,
@@ -23,39 +29,58 @@ export const expandCollectionIds = async ({
   if (!parentCollectionIds) return;
   if (parentCollectionIds.length === 0) return [];
 
-  const collections = await MongoDatasetCollection.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds },
-      _id: { $in: parentCollectionIds }
-    },
-    '_id type',
-    { ...readFromSecondary }
-  ).lean();
+  const resultIds = new Set<string>();
+  const visitedFolderIds = new Set<string>();
+  let frontier = [...new Set(parentCollectionIds.map(String))];
+  let depth = 0;
 
-  const resultIds = new Set(
-    collections.filter((item) => item.type !== 'folder').map((item) => String(item._id))
-  );
-  const folderIds = collections
-    .filter((item) => item.type === 'folder')
-    .map((item) => String(item._id));
+  while (frontier.length > 0) {
+    const collections = await MongoDatasetCollection.find(
+      { teamId, datasetId: { $in: datasetIds }, _id: { $in: frontier } },
+      '_id type',
+      { ...readFromSecondary }
+    ).lean();
 
-  if (folderIds.length > 0) {
-    const children = await MongoDatasetCollection.find(
-      {
+    const nextFolderIds: string[] = [];
+    for (const item of collections) {
+      const id = String(item._id);
+      if (item.type !== 'folder') {
+        resultIds.add(id);
+        continue;
+      }
+      if (!visitedFolderIds.has(id)) {
+        visitedFolderIds.add(id);
+        nextFolderIds.push(id);
+      }
+    }
+
+    if (nextFolderIds.length === 0) {
+      break;
+    }
+
+    if (depth >= MAX_FOLDER_EXPAND_DEPTH) {
+      logger.warn('Dataset collection folder expansion reached max depth; stopping traversal', {
         teamId,
-        datasetId: { $in: datasetIds },
-        parentId: { $in: folderIds }
-      },
+        datasetIds,
+        depth,
+        pendingFolderCount: nextFolderIds.length
+      });
+      break;
+    }
+
+    const children = await MongoDatasetCollection.find(
+      { teamId, datasetId: { $in: datasetIds }, parentId: { $in: nextFolderIds } },
       '_id',
       { ...readFromSecondary }
     ).lean();
-    const childIds = await expandCollectionIds({
-      teamId,
-      datasetIds,
-      parentCollectionIds: children.map((item) => String(item._id))
-    });
-    childIds?.forEach((id) => resultIds.add(id));
+    frontier = [
+      ...new Set(
+        children
+          .map((item) => String(item._id))
+          .filter((id) => !visitedFolderIds.has(id) && !resultIds.has(id))
+      )
+    ];
+    depth += 1;
   }
 
   return [...resultIds];
