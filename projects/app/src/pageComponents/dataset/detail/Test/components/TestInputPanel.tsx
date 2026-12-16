@@ -19,6 +19,7 @@ const TestInputPanel = ({
   onSubmit,
   queryImageRefs,
   register,
+  showSearchConfig = true,
   showSearchTestImageEntry,
   uploadingImageCount
 }: {
@@ -32,6 +33,7 @@ const TestInputPanel = ({
   onSubmit: () => void;
   queryImageRefs: SearchTestImageRef[];
   register: UseFormRegister<SearchTestFormType>;
+  showSearchConfig?: boolean;
   showSearchTestImageEntry: boolean;
   uploadingImageCount: number;
 }) => {
@@ -49,15 +51,17 @@ const TestInputPanel = ({
         <Box flex={1} fontWeight={500} color={'myGray.900'}>
           {t('common:core.dataset.test.input_title')}
         </Box>
-        <Button
-          variant={'whitePrimary'}
-          leftIcon={<MyIcon name={'common/settingLight'} w={'14px'} />}
-          size={'sm'}
-          fontWeight={500}
-          onClick={onOpenSelectMode}
-        >
-          {t('common:core.dataset.test.search_config')}
-        </Button>
+        {showSearchConfig && (
+          <Button
+            variant={'whitePrimary'}
+            leftIcon={<MyIcon name={'common/settingLight'} w={'14px'} />}
+            size={'sm'}
+            fontWeight={500}
+            onClick={onOpenSelectMode}
+          >
+            {t('common:core.dataset.test.search_config')}
+          </Button>
+        )}
       </Flex>
 
       <Box

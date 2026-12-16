@@ -48,8 +48,14 @@ export function MarkdownCodeRenderer(props: any) {
 }
 
 export function MarkdownLinkRenderer(props: any) {
-  const { showAnimation, chatAuthData, allowedCitationIds, onOpenCiteModal, onSendQuestion } =
-    useContext(MarkdownRendererRuntimeContext);
+  const {
+    showAnimation,
+    chatAuthData,
+    allowedCitationIds,
+    externalQuoteMap,
+    onOpenCiteModal,
+    onSendQuestion
+  } = useContext(MarkdownRendererRuntimeContext);
 
   return (
     <A
@@ -57,6 +63,7 @@ export function MarkdownLinkRenderer(props: any) {
       showAnimation={showAnimation}
       chatAuthData={chatAuthData}
       allowedCitationIds={allowedCitationIds}
+      externalQuoteMap={externalQuoteMap}
       onOpenCiteModal={onOpenCiteModal}
       onSendQuestion={onSendQuestion}
     />

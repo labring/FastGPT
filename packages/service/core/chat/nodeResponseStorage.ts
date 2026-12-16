@@ -88,7 +88,16 @@ const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => ({
   sourceName: quote.sourceName,
   score: quote.score,
   // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
-  ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {})
+  ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {}),
+  // 第三方只读知识库在本地无 MongoDatasetData 记录，刷新页面后需依赖快照展示只读引用预览。
+  ...(quote.isExternalDataset
+    ? {
+        isExternalDataset: true,
+        ...(quote.sourceUrl ? { sourceUrl: quote.sourceUrl } : {}),
+        ...(typeof quote.q === 'string' ? { q: quote.q } : {}),
+        ...(quote.metadata ? { metadata: quote.metadata } : {})
+      }
+    : {})
 });
 
 /**

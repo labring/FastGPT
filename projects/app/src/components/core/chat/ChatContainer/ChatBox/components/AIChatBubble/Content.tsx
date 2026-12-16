@@ -22,6 +22,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
     isLastChild,
     isChatting,
     allowedCitationIds,
+    externalQuoteMap,
     onOpenCiteModal
   } = props;
   const showRunningStatus = useContextSelector(ChatItemContext, (v) => v.showRunningStatus);
@@ -91,6 +92,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
           isChatting={isChatting}
           onOpenCiteModal={onOpenCiteModal}
           allowedCitationIds={allowedCitationIds}
+          externalQuoteMap={externalQuoteMap}
           wrapProcessing={true}
           showFoldableProcessing={false}
           showStandaloneProcessing={hasStandaloneProcessing}

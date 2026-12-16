@@ -328,5 +328,6 @@
   "view_citations": "View Citations",
   "sandbox_connection_closed": "Sandbox connection closed",
   "sandbox_invalid_file_name": "Invalid file name",
-  "processing_parallel_tools": "Running {{count}} tools in parallel"
+  "processing_parallel_tools": "Running {{count}} tools in parallel",
+  "external_dataset_no_full_text_tip": "External knowledge bases do not support viewing full documents"
 }

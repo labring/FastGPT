@@ -2,6 +2,7 @@ import type { AppResource } from '@fastgpt/global/core/app/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelHandle } from '../ai/model/catalog/handle';
 import { findDatasetIndexModelReferences } from './entity';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type {
   EmbeddingModelDataType,
@@ -127,6 +128,8 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   const datasets = await findDatasetIndexModelReferences({ datasetIds, teamId, tx });
 
   datasets.forEach((dataset) => {
+    // 第三方只读知识库无本地向量索引模型，跳过 embedding 校验。
+    if (dataset.type === DatasetTypeEnum.externalDataset) return;
     embeddingModels.set(
       String(dataset._id),
       modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {

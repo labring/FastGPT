@@ -13,7 +13,7 @@
   "dependencies": {
     "@apidevtools/swagger-parser": "^10.1.0",
     "@bany/curl-to-json": "^1.2.8",
-    "@fastgpt-plugin/sdk-client": "catalog:",
+    "@fastgpt-plugin/sdk-client": "file:../../../fastgpt-plugin/.local-packs/fastgpt-plugin-sdk-client-1.2.0-beta.4.tgz",
     "ajv": "catalog:",
     "archiver": "^8.0.0",
     "axios": "catalog:",

@@ -5,7 +5,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -21,6 +21,7 @@ import { createLLMResponse } from '../../../../../../ai/llm/request';
 import { getTeamModelHandle } from '../../../../../../ai/model/catalog/service';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
+import { searchExternalDatasetCore } from '../../../../../../dataset/search/externalDataset';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
 import { getDatasetSearchVlmModel } from '../../../../../../dataset/search/vlm';
 import { filterDatasetsByTmbId } from '../../../../../../dataset/utils';
@@ -265,29 +266,35 @@ export const dispatchAgentDatasetSearch = async ({
       datasetIds,
       tmbId
     });
+    const isExternalDataset = dataset?.type === DatasetTypeEnum.externalDataset;
     const modelHandle = await getTeamModelHandle({ teamId: effectiveAppTeamId });
-    const vectorModel = modelHandle.getModelData(
-      {
-        modelId: dataset?.vectorModelId,
-        model: dataset?.vectorModel
-      },
-      { type: 'embedding' }
-    );
-    const vlmModelData = await getDatasetSearchVlmModel({
-      teamId: effectiveAppTeamId,
-      datasetIds,
-      modelHandle
-    });
-    const rerankModelData = datasetParams.usingReRank
-      ? await loadWorkflowModelResource({
-          appTeamId: effectiveAppTeamId,
-          userInfo,
-          modelId: datasetParams.rerankModelId,
-          type: 'rerank',
-          fallbackToDefault: true,
+    const vectorModel = isExternalDataset
+      ? undefined
+      : modelHandle.getModelData(
+          {
+            modelId: dataset?.vectorModelId,
+            model: dataset?.vectorModel
+          },
+          { type: 'embedding' }
+        );
+    const vlmModelData = isExternalDataset
+      ? undefined
+      : await getDatasetSearchVlmModel({
+          teamId: effectiveAppTeamId,
+          datasetIds,
           modelHandle
-        })
-      : undefined;
+        });
+    const rerankModelData =
+      !isExternalDataset && datasetParams.usingReRank
+        ? await loadWorkflowModelResource({
+            appTeamId: effectiveAppTeamId,
+            userInfo,
+            modelId: datasetParams.rerankModelId,
+            type: 'rerank',
+            fallbackToDefault: true,
+            modelHandle
+          })
+        : undefined;
     const extensionModelData = datasetParams.datasetSearchUsingExtensionQuery
       ? await loadWorkflowModelResource({
           appTeamId: effectiveAppTeamId,
@@ -298,35 +305,9 @@ export const dispatchAgentDatasetSearch = async ({
         })
       : undefined;
 
-    const searchData: DefaultSearchDatasetDataProps = {
-      histories: [],
-      teamId,
-      textQueries,
-      imageQueries,
-      // 原始问题只参与同义词映射装饰（不参与召回/重排），理由见 userQuery 注释。
-      rawQueries: userQuery ? [userQuery] : undefined,
-      model: vectorModel,
-      vlmModel: vlmModelData,
-      similarity: datasetParams.similarity ?? 0.4,
-      limit: datasetParams.limit || 5000,
-      datasetIds,
-      searchMode: datasetParams.searchMode,
-      embeddingWeight: datasetParams.embeddingWeight,
-      usingReRank: datasetParams.usingReRank,
-      rerankModel: rerankModelData,
-      rerankWeight: datasetParams.rerankWeight ?? 0.5,
-      rerankCandidateNum: datasetParams.rerankCandidateNum,
-      datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
-      datasetSearchExtensionModel: extensionModelData,
-      datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
-      collectionFilterMatch: formatCollectionFilterMatchParam({
-        value: datasetParams.collectionFilterMatch
-      }),
-      readableCollectionIdList,
-      metadataFilterEnabled: isProVersion(),
-      userKey,
-      stopSignal
-    };
+    const collectionFilterMatch = formatCollectionFilterMatchParam({
+      value: datasetParams.collectionFilterMatch
+    });
     // retrievalResults：重排前的候选快照，由检索层在 usingReRank 成立且
     // RETRIEVAL_RESULTS_LIMIT > 0 时产出；此处只透出，不参与后续选块与提示词拼装。
     const {
@@ -338,7 +319,52 @@ export const dispatchAgentDatasetSearch = async ({
       queryExtensionResult,
       imageCaptionResult,
       retrievalResults
-    } = await defaultSearchDatasetData(searchData);
+    } = isExternalDataset
+      ? await searchExternalDatasetCore({
+          dataset,
+          teamId,
+          tmbId,
+          textQueries,
+          imageQueries,
+          // 第三方知识库由上游平台自身管理检索阈值与过滤策略，避免透传原生默认 similarity=0.4 或历史 filter
+          similarity: undefined,
+          limit: datasetParams.limit || 5000,
+          collectionFilterMatch: undefined,
+          strictImageGate: false,
+          histories: [],
+          userKey,
+          datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
+          datasetSearchExtensionModel: extensionModelData,
+          datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
+          stopSignal
+        })
+      : await defaultSearchDatasetData({
+          histories: [],
+          teamId,
+          textQueries,
+          imageQueries,
+          // 原始问题只参与同义词映射装饰（不参与召回/重排），理由见 userQuery 注释。
+          rawQueries: userQuery ? [userQuery] : undefined,
+          model: vectorModel!,
+          vlmModel: vlmModelData,
+          similarity: datasetParams.similarity ?? 0.4,
+          limit: datasetParams.limit || 5000,
+          datasetIds,
+          searchMode: datasetParams.searchMode,
+          embeddingWeight: datasetParams.embeddingWeight,
+          usingReRank: datasetParams.usingReRank,
+          rerankModel: rerankModelData,
+          rerankWeight: datasetParams.rerankWeight ?? 0.5,
+          rerankCandidateNum: datasetParams.rerankCandidateNum,
+          datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
+          datasetSearchExtensionModel: extensionModelData,
+          datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
+          collectionFilterMatch,
+          readableCollectionIdList,
+          metadataFilterEnabled: isProVersion(),
+          userKey,
+          stopSignal
+        });
     if (!stopSignal?.aborted) {
       pushTrack.datasetSearch({ datasetIds, teamId });
     }
@@ -382,17 +408,19 @@ export const dispatchAgentDatasetSearch = async ({
           })
         );
 
-        const { totalPoints: embeddingPoints } = formatModelChars2Points({
-          model: vectorModel,
-          inputTokens: queryExtensionResult.embeddingTokens
-        });
-        usages.push({
-          totalPoints: embeddingPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: vectorModel.modelId,
-          inputTokens: queryExtensionResult.embeddingTokens,
-          outputTokens: 0
-        });
+        if (vectorModel && queryExtensionResult.embeddingTokens > 0) {
+          const { totalPoints: embeddingPoints } = formatModelChars2Points({
+            model: vectorModel,
+            inputTokens: queryExtensionResult.embeddingTokens
+          });
+          usages.push({
+            totalPoints: embeddingPoints,
+            moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
+            modelId: vectorModel.modelId,
+            inputTokens: queryExtensionResult.embeddingTokens,
+            outputTokens: 0
+          });
+        }
       }
 
       if (imageCaptionResult) {
@@ -428,16 +456,18 @@ export const dispatchAgentDatasetSearch = async ({
 
     {
       // 2. Search vector
-      const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
-        model: vectorModel,
-        inputTokens: embeddingTokens
-      });
-      usages.push({
-        totalPoints: embeddingTotalPoints,
-        moduleName: i18nT('account_usage:dataset_search'),
-        modelId: vectorModel.modelId,
-        inputTokens: embeddingTokens
-      });
+      if (vectorModel) {
+        const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
+          model: vectorModel,
+          inputTokens: embeddingTokens
+        });
+        usages.push({
+          totalPoints: embeddingTotalPoints,
+          moduleName: i18nT('account_usage:dataset_search'),
+          modelId: vectorModel.modelId,
+          inputTokens: embeddingTokens
+        });
+      }
       // 3. Rerank
       if (searchUsingReRank) {
         const { totalPoints: reRankTotalPoints } = formatModelChars2Points({
@@ -510,19 +540,19 @@ export const dispatchAgentDatasetSearch = async ({
       totalPoints:
         usages.reduce((sum, usage) => sum + usage.totalPoints, 0) - childrenResponsePoints,
       datasetQueries: [...textQueries, ...imageQueries],
-      embeddingModel: vectorModel.name,
+      embeddingModel: vectorModel?.name,
       embeddingTokens,
-      similarity: usingSimilarityFilter ? searchData.similarity : undefined,
-      limit: searchData.limit,
-      searchMode: searchData.searchMode,
+      similarity: usingSimilarityFilter ? (datasetParams.similarity ?? 0.4) : undefined,
+      limit: datasetParams.limit || 5000,
+      searchMode: datasetParams.searchMode,
       embeddingWeight:
-        searchData.searchMode === DatasetSearchModeEnum.mixedRecall
-          ? searchData.embeddingWeight
+        datasetParams.searchMode === DatasetSearchModeEnum.mixedRecall
+          ? datasetParams.embeddingWeight
           : undefined,
       // Rerank
       ...(searchUsingReRank && {
         rerankModel: rerankModelData?.name,
-        rerankWeight: searchData.rerankWeight,
+        rerankWeight: datasetParams.rerankWeight ?? 0.5,
         reRankInputTokens
       }),
       searchUsingReRank,

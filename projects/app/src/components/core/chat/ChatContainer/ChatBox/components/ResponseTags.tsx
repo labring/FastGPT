@@ -22,7 +22,9 @@ export type CitationRenderItem = {
   key: string;
   displayText: string;
   icon?: string;
-  onClick: () => any;
+  disabled?: boolean;
+  tooltip?: string;
+  onClick?: () => any;
 };
 
 const WholeResponseModal = dynamic(() => import('../../../components/WholeResponseModal'));
@@ -120,7 +122,10 @@ const CitationListCard = React.memo(function CitationListCard({
 
             <Flex mt={'4px'} flexWrap={'wrap'} gap={'4px'}>
               {items.map((item) => (
-                <MyTooltip key={item.key} label={t('common:core.chat.quote.Read Quote')}>
+                <MyTooltip
+                  key={item.key}
+                  label={item.tooltip ?? t('common:core.chat.quote.Read Quote')}
+                >
                   <Flex
                     alignItems={'center'}
                     minW={0}
@@ -130,15 +135,19 @@ const CitationListCard = React.memo(function CitationListCard({
                     py={'6px'}
                     borderRadius={'8px'}
                     bg={'myGray.50'}
-                    color={'myGray.900'}
+                    color={item.disabled ? 'myGray.600' : 'myGray.900'}
                     fontSize={'14px'}
                     lineHeight={'20px'}
-                    cursor={'pointer'}
-                    _hover={{ bg: 'myGray.100' }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      item.onClick?.();
-                    }}
+                    cursor={item.disabled ? 'default' : 'pointer'}
+                    _hover={item.disabled ? undefined : { bg: 'myGray.100' }}
+                    onClick={
+                      item.disabled || !item.onClick
+                        ? undefined
+                        : (e) => {
+                            e.stopPropagation();
+                            item.onClick?.();
+                          }
+                    }
                   >
                     <MyIcon name={item.icon as any} mr={2} flexShrink={0} w={'14px'} />
                     <Box className={'textEllipsis'} minW={0}>
@@ -256,14 +265,21 @@ const ResponseTags = ({
             ? 'core/dataset/imageFill'
             : getSourceNameIcon({ sourceId: item.sourceId, sourceName: item.sourceName }) ||
               'core/chat/quoteFill',
-        onClick: () => {
-          onOpenCiteModal({
-            collectionId: item.collectionId,
-            sourceId: item.sourceId,
-            sourceName: item.sourceName,
-            datasetId: item.datasetId
-          });
-        }
+        ...(item.isExternalDataset
+          ? {
+              disabled: true,
+              tooltip: t('chat:external_dataset_no_full_text_tip')
+            }
+          : {
+              onClick: () => {
+                onOpenCiteModal({
+                  collectionId: item.collectionId,
+                  sourceId: item.sourceId,
+                  sourceName: item.sourceName,
+                  datasetId: item.datasetId
+                });
+              }
+            })
       }));
 
     // Link citations

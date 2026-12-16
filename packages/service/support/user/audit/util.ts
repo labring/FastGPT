@@ -91,6 +91,7 @@ export function getI18nDatasetType(type: DatasetTypeEnum | string): string {
   if (type === DatasetTypeEnum.feishu) return i18nT('account_team:dataset.feishu_dataset');
   if (type === DatasetTypeEnum.yuque) return i18nT('account_team:dataset.yuque_dataset');
   if (type === DatasetTypeEnum.dingtalk) return i18nT('account_team:dataset.dingtalk_dataset');
+  if (type === DatasetTypeEnum.externalDataset) return i18nT('dataset:external_dataset');
   return i18nT('common:UnKnow');
 }
 

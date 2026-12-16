@@ -178,8 +178,33 @@ const INCOMPLETE_OBJECT_ID_CITE_REG = /^[\[【][a-f0-9]{0,24}$/;
 const INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG = /^[\[【][a-f0-9]{24}[\]】](?:\([^\)]*)?$/;
 const INCOMPLETE_LITERAL_ID_CITE_REG = /^[\[【](?:i|id|id[\]】](?:\((?:C|CI|CIT|CITE)?)?)?$/;
 
+/** 判断片段是否仍可能补全为外部知识库非 ObjectId 引用 `[chunkId](CITE|QUOTE)`。 */
+const isIncompleteExternalDatasetCite = (tail: string, maxCiteBufferLength: number): boolean => {
+  if (!tail || tail.length >= maxCiteBufferLength) return false;
+  const openChar = tail[0];
+  if (openChar !== '[' && openChar !== '【') return false;
+
+  const closeIdx = tail.search(/[\]】]/);
+  if (closeIdx === -1) {
+    return !/[\s()[\]【】]/.test(tail.slice(1));
+  }
+
+  const innerId = tail.slice(1, closeIdx);
+  if (!innerId || /[\s()[\]【】]/.test(innerId)) return false;
+
+  const afterClose = tail.slice(closeIdx + 1);
+  if (afterClose === '') return true;
+  if (!afterClose.startsWith('(')) return false;
+
+  const parenBody = afterClose.slice(1);
+  if (parenBody.includes(')')) return false;
+
+  const upperBody = parenBody.toUpperCase();
+  return 'CITE'.startsWith(upperBody) || 'QUOTE'.startsWith(upperBody);
+};
+
 /**
- * 返回文本末尾仍可能补全为知识库引用（`[24位hex](CITE)` 或 `[id](CITE)`）的最早候选起点；
+ * 返回文本末尾仍可能补全为知识库引用（`[24位hex](CITE)`、`[id](CITE)` 或外部知识库 `[chunkId](CITE|QUOTE)`）的最早候选起点；
  * 无候选时返回 -1。长度上限从该候选起点计算，避免前面已闭合的普通括号（如 `【资料】`）挤占缓冲空间。
  */
 const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: number): number => {
@@ -192,7 +217,8 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
       tail.length < maxCiteBufferLength &&
       (INCOMPLETE_OBJECT_ID_CITE_REG.test(tail) ||
         INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG.test(tail) ||
-        INCOMPLETE_LITERAL_ID_CITE_REG.test(tail))
+        INCOMPLETE_LITERAL_ID_CITE_REG.test(tail) ||
+        isIncompleteExternalDatasetCite(tail, maxCiteBufferLength))
     ) {
       return i;
     }
@@ -201,12 +227,12 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
 };
 
 /**
- * 流式知识库引用（`[objectId](CITE)`）过滤器，供普通流与 prompt 工具流在可见正文阶段共用。
+ * 流式知识库引用（`[objectId](CITE)` / 外部知识库 `[chunkId](CITE|QUOTE)`）过滤器，供普通流与 prompt 工具流在可见正文阶段共用。
  * 每次先过滤并输出已确定的普通文本与完整引用，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
   let citeBuffer = '';
-  const maxCiteBufferLength = 32; // [Object](CITE)总长度为32
+  const maxCiteBufferLength = 80; // 覆盖 24 位 ObjectId、36 位 UUID 及常见外部知识库分块 ID + ](CITE|QUOTE)
 
   const feed = ({
     text,

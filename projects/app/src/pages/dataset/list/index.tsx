@@ -214,6 +214,12 @@ const Dataset = () => {
                             onClick: () => onSelectDatasetType(DatasetTypeEnum.websiteDataset)
                           },
                           {
+                            icon: 'core/dataset/pluginDatasetColor',
+                            label: t('dataset:external_dataset'),
+                            description: t('dataset:external_dataset_desc'),
+                            onClick: () => onSelectDatasetType(DatasetTypeEnum.externalDataset)
+                          },
+                          {
                             icon: 'core/dataset/otherDataset',
                             label: t('dataset:other_dataset'),
                             description: t('dataset:external_other_dataset_desc'),

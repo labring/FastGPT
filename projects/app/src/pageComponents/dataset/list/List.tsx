@@ -169,7 +169,8 @@ function List() {
     [DatasetTypeEnum.apiDataset]: t('common:core.dataset.Delete Confirm'),
     [DatasetTypeEnum.feishu]: t('common:core.dataset.Delete Confirm'),
     [DatasetTypeEnum.yuque]: t('common:core.dataset.Delete Confirm'),
-    [DatasetTypeEnum.dingtalk]: t('common:core.dataset.Delete Confirm')
+    [DatasetTypeEnum.dingtalk]: t('common:core.dataset.Delete Confirm'),
+    [DatasetTypeEnum.externalDataset]: t('common:core.dataset.Delete Confirm')
   });
 
   const { openConfirm, ConfirmModal } = useConfirm({
@@ -228,7 +229,8 @@ function List() {
             router.push({
               pathname: '/dataset/detail',
               query: {
-                datasetId: dataset._id
+                datasetId: dataset._id,
+                ...(dataset.type === DatasetTypeEnum.externalDataset ? { currentTab: 'test' } : {})
               }
             });
           }
@@ -408,7 +410,8 @@ function List() {
                             : [])
                         ]
                       },
-                      ...(dataset.type !== DatasetTypeEnum.folder
+                      ...(dataset.type !== DatasetTypeEnum.folder &&
+                      dataset.type !== DatasetTypeEnum.externalDataset
                         ? [
                             {
                               children: [

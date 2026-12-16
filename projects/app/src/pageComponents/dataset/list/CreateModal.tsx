@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
@@ -21,6 +21,7 @@ import { useTranslation } from 'next-i18next';
 import { useRouter } from 'next/router';
 import { useForm } from 'react-hook-form';
 import ApiDatasetForm from '../ApiDatasetForm';
+import ExternalDatasetForm from '../ExternalDatasetForm';
 
 export type CreateDatasetType =
   | DatasetTypeEnum.dataset
@@ -28,7 +29,8 @@ export type CreateDatasetType =
   | DatasetTypeEnum.websiteDataset
   | DatasetTypeEnum.feishu
   | DatasetTypeEnum.yuque
-  | DatasetTypeEnum.dingtalk;
+  | DatasetTypeEnum.dingtalk
+  | DatasetTypeEnum.externalDataset;
 
 const CreateModal = ({
   onClose,
@@ -55,7 +57,9 @@ const CreateModal = ({
     }
   });
   const { register, setValue, handleSubmit, watch } = form;
+  const isExternalDataset = type === DatasetTypeEnum.externalDataset;
   useEffect(() => {
+    if (isExternalDataset) return;
     let active = true;
     Promise.all([
       getModelDefault({ modelType: ModelTypeEnum.embedding, excludeHidden: true }),
@@ -73,32 +77,45 @@ const CreateModal = ({
     return () => {
       active = false;
     };
-  }, [form, setValue]);
+  }, [form, isExternalDataset, setValue]);
   const avatar = watch('avatar');
   const vectorModelId = watch('vectorModelId');
   const agentModelId = watch('agentModelId');
   const vlmModelId = watch('vlmModelId');
+  const externalDatasetConfig = watch('externalDatasetConfig');
   const showApiDatasetForm =
     type === DatasetTypeEnum.apiDataset ||
     type === DatasetTypeEnum.feishu ||
     type === DatasetTypeEnum.yuque ||
     type === DatasetTypeEnum.dingtalk;
 
+  const hasCustomAvatarRef = useRef(false);
   const { Component: AvatarUploader, handleFileSelectorOpen: handleAvatarSelectorOpen } =
     useUploadAvatar(getUploadAvatarPresignedUrl, {
       onSuccess: (avatar: string) => {
+        hasCustomAvatarRef.current = true;
         setValue('avatar', avatar);
       }
     });
 
   /* create a new kb and router to it */
   const { runAsync: onclickCreate, loading: creating } = useRequest(
-    async (data: CreateDatasetBody) => await postCreateDataset(data),
+    async (data: CreateDatasetBody) => {
+      if (isExternalDataset) {
+        const { vectorModelId: _v, agentModelId: _a, vlmModelId: _vlm, ...externalPayload } = data;
+        return await postCreateDataset(externalPayload);
+      }
+      return await postCreateDataset(data);
+    },
     {
       successToast: t('common:create_success'),
       errorToast: t('common:create_failed'),
       onSuccess(id) {
-        router.push(`/dataset/detail?datasetId=${id}`);
+        router.push(
+          isExternalDataset
+            ? `/dataset/detail?datasetId=${id}&currentTab=test`
+            : `/dataset/detail?datasetId=${id}`
+        );
       }
     }
   );
@@ -174,99 +191,122 @@ const CreateModal = ({
             </Flex>
           </Box>
 
-          <Flex
-            w={'100%'}
-            alignItems={['flex-start', 'center']}
-            justify={'space-between'}
-            flexDir={['column', 'row']}
-          >
-            <HStack
-              spacing={1}
-              alignItems={'center'}
-              flex={['', '0 0 110px']}
-              fontSize={'sm'}
-              color={'myGray.900'}
-              fontWeight={500}
-              pb={['12px', '0']}
-            >
-              <FormLabel required>{t('common:core.ai.model.Vector Model')}</FormLabel>
-              <QuestionTip label={t('common:core.dataset.embedding model tip')} />
-            </HStack>
-            <Box w={['100%', '300px']}>
-              <AIModelSelector
-                modelType={ModelTypeEnum.embedding}
-                excludeHidden
-                w={['100%', '300px']}
-                value={vectorModelId}
-                onChange={(e) => {
-                  setValue('vectorModelId' as const, e, { shouldDirty: true });
-                }}
-              />
-            </Box>
-          </Flex>
+          {!isExternalDataset && (
+            <>
+              <Flex
+                w={'100%'}
+                alignItems={['flex-start', 'center']}
+                justify={'space-between'}
+                flexDir={['column', 'row']}
+              >
+                <HStack
+                  spacing={1}
+                  alignItems={'center'}
+                  flex={['', '0 0 110px']}
+                  fontSize={'sm'}
+                  color={'myGray.900'}
+                  fontWeight={500}
+                  pb={['12px', '0']}
+                >
+                  <FormLabel required>{t('common:core.ai.model.Vector Model')}</FormLabel>
+                  <QuestionTip label={t('common:core.dataset.embedding model tip')} />
+                </HStack>
+                <Box w={['100%', '300px']}>
+                  <AIModelSelector
+                    modelType={ModelTypeEnum.embedding}
+                    excludeHidden
+                    w={['100%', '300px']}
+                    value={vectorModelId}
+                    onChange={(e) => {
+                      setValue('vectorModelId' as const, e, { shouldDirty: true });
+                    }}
+                  />
+                </Box>
+              </Flex>
 
-          <Flex
-            w={'100%'}
-            alignItems={['flex-start', 'center']}
-            justify={'space-between'}
-            flexDir={['column', 'row']}
-          >
-            <HStack
-              spacing={1}
-              flex={['', '0 0 110px']}
-              fontSize={'sm'}
-              color={'myGray.900'}
-              fontWeight={500}
-              pb={['12px', '0']}
-            >
-              <FormLabel required>{t('common:core.ai.model.Dataset Agent Model')}</FormLabel>
-              <QuestionTip label={t('dataset:file_model_function_tip')} />
-            </HStack>
-            <Box w={['100%', '300px']}>
-              <AIModelSelector
-                modelType={ModelTypeEnum.llm}
-                w={['100%', '300px']}
-                value={agentModelId}
-                onChange={(e) => {
-                  setValue('agentModelId', e, { shouldDirty: true });
-                }}
-              />
-            </Box>
-          </Flex>
+              <Flex
+                w={'100%'}
+                alignItems={['flex-start', 'center']}
+                justify={'space-between'}
+                flexDir={['column', 'row']}
+              >
+                <HStack
+                  spacing={1}
+                  flex={['', '0 0 110px']}
+                  fontSize={'sm'}
+                  color={'myGray.900'}
+                  fontWeight={500}
+                  pb={['12px', '0']}
+                >
+                  <FormLabel required>{t('common:core.ai.model.Dataset Agent Model')}</FormLabel>
+                  <QuestionTip label={t('dataset:file_model_function_tip')} />
+                </HStack>
+                <Box w={['100%', '300px']}>
+                  <AIModelSelector
+                    modelType={ModelTypeEnum.llm}
+                    w={['100%', '300px']}
+                    value={agentModelId}
+                    onChange={(e) => {
+                      setValue('agentModelId', e, { shouldDirty: true });
+                    }}
+                  />
+                </Box>
+              </Flex>
 
-          <Flex
-            w={'100%'}
-            alignItems={['flex-start', 'center']}
-            justify={'space-between'}
-            flexDir={['column', 'row']}
-          >
-            <HStack
-              spacing={1}
-              alignItems={'center'}
-              flex={['', '0 0 110px']}
-              fontSize={'sm'}
-              color={'myGray.900'}
-              fontWeight={500}
-              pb={['12px', '0']}
-            >
-              <Box>{t('dataset:vllm_model')}</Box>
-              <QuestionTip label={t('dataset:vllm_model_tip')} />
-            </HStack>
-            <Box w={['100%', '300px']}>
-              <AIModelSelector
-                modelType={ModelTypeEnum.llm}
-                w={['100%', '300px']}
-                value={vlmModelId ?? ''}
-                canBeUnset
-                unsetLabel={t('common:not_set')}
-                vision
-                onChange={(e) => {
-                  setValue('vlmModelId', e, { shouldDirty: true });
-                }}
-              />
-            </Box>
-          </Flex>
+              <Flex
+                w={'100%'}
+                alignItems={['flex-start', 'center']}
+                justify={'space-between'}
+                flexDir={['column', 'row']}
+              >
+                <HStack
+                  spacing={1}
+                  alignItems={'center'}
+                  flex={['', '0 0 110px']}
+                  fontSize={'sm'}
+                  color={'myGray.900'}
+                  fontWeight={500}
+                  pb={['12px', '0']}
+                >
+                  <Box>{t('dataset:vllm_model')}</Box>
+                  <QuestionTip label={t('dataset:vllm_model_tip')} />
+                </HStack>
+                <Box w={['100%', '300px']}>
+                  <AIModelSelector
+                    modelType={ModelTypeEnum.llm}
+                    w={['100%', '300px']}
+                    value={vlmModelId ?? ''}
+                    canBeUnset
+                    unsetLabel={t('common:not_set')}
+                    vision
+                    onChange={(e) => {
+                      setValue('vlmModelId', e, { shouldDirty: true });
+                    }}
+                  />
+                </Box>
+              </Flex>
+            </>
+          )}
         </Flex>
+
+        {isExternalDataset && (
+          <Box mt={4} w={'100%'}>
+            <ExternalDatasetForm
+              value={externalDatasetConfig}
+              onChange={(next) => setValue('externalDatasetConfig', next, { shouldDirty: true })}
+              onSuggestName={(suggested) => {
+                if (!form.getValues('name')) {
+                  setValue('name', suggested.slice(0, 30), { shouldDirty: true });
+                }
+              }}
+              onSuggestAvatar={(icon) => {
+                if (!hasCustomAvatarRef.current) {
+                  setValue('avatar', icon);
+                }
+              }}
+            />
+          </Box>
+        )}
 
         {showApiDatasetForm && (
           <Box

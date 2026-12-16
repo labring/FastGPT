@@ -143,6 +143,50 @@ export const sangforFileParseConfigSchema = z
   .meta({ description: '外部文档解析配置' });
 export type IultmzhFileParseConfigType = z.infer<typeof sangforFileParseConfigSchema>;
 
+/* ===== External Dataset (Plugin-based Read-only KB) ===== */
+export const ExternalDatasetConfigSchema = z
+  .object({
+    pluginId: z.string().min(1).meta({ description: '第三方知识库插件 ID' }),
+    source: z.string().optional().meta({ description: '插件来源，默认 system' }),
+    remoteDatasetId: z
+      .string()
+      .optional()
+      .meta({ description: '远端平台知识库 ID（支持 listDatasets 的插件）' }),
+    remoteDatasetName: z.string().optional().meta({ description: '远端平台知识库名称（仅展示）' }),
+    secrets: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件实例配置（密文字段入库加密、接口返回脱敏）' })
+  })
+  .meta({ description: '第三方只读知识库插件配置' });
+export type ExternalDatasetConfigType = z.infer<typeof ExternalDatasetConfigSchema>;
+
+export const ExternalDatasetRuntimeMetaSchema = z
+  .object({
+    available: z.boolean().meta({ description: '绑定插件当前是否处于激活可用状态' }),
+    reason: z.string().optional().meta({ description: '不可用原因说明' }),
+    pluginName: z.any().optional().meta({ description: '插件多语言名称' }),
+    pluginAvatar: z.string().optional().meta({ description: '插件图标 URL' }),
+    secretSchema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件单层配置 Schema' }),
+    inputSchema: z
+      .record(z.string(), z.any())
+      .optional()
+      .meta({ description: '插件检索参数能力 Schema' }),
+    supportedEvents: z
+      .array(
+        strictEnum(['search', 'validate', 'listDatasets'] as const, {
+          reason: 'external dataset plugin supported runtime events contract'
+        })
+      )
+      .optional()
+      .meta({ description: '插件声明支持的运行时事件集合' })
+  })
+  .meta({ description: '第三方知识库关联插件的实时元信息' });
+export type ExternalDatasetRuntimeMetaType = z.infer<typeof ExternalDatasetRuntimeMetaSchema>;
+
 /* ===== Dataset ===== */
 export const DatasetSchema = z
   .object({
@@ -190,6 +234,9 @@ export const DatasetSchema = z
       .meta({ description: '外部文档解析配置' }),
 
     apiDatasetServer: ApiDatasetServerSchema.optional().meta({ description: 'API 服务器配置' }),
+    externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+      description: '第三方只读知识库插件配置'
+    }),
 
     deleteTime: z.coerce.date().nullish().meta({ description: '删除时间' }),
 
@@ -543,6 +590,9 @@ export const DatasetItemSchema = DatasetSchema.omit({
     description: 'AI 模型；模型已删除时为空，已停用模型仍返回展示数据'
   }),
   vlmModel: LLMModelDataSchema.optional().meta({ description: '视觉语言模型' }),
+  externalDatasetMeta: ExternalDatasetRuntimeMetaSchema.optional().meta({
+    description: '第三方知识库关联插件的实时可用状态与能力声明'
+  }),
   permission: PermissionSchema
 });
 export type DatasetItemType = z.infer<typeof DatasetItemSchema>;
@@ -691,6 +741,14 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   metadata: true
 })
   .extend({
+    id: z
+      .string()
+      .min(1)
+      .meta({ description: '数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）' }),
+    collectionId: z
+      .string()
+      .min(1)
+      .meta({ description: '集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）' }),
     score: z.array(SearchScoreItemSchema).meta({ description: '评分列表' }),
     metadata: z.record(z.string(), z.any()).optional().meta({ description: '自定义元数据' }),
     // 重排前的召回序列位置（0 起步），供调用方对比召回与重排；未参与文本召回的条目不写入。
@@ -698,7 +756,12 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
     synonymMappings: z
       .record(z.string(), z.string())
       .optional()
-      .meta({ description: '分块或用户问题中出现的原词到标准词映射' })
+      .meta({ description: '分块或用户问题中出现的原词到标准词映射' }),
+    sourceUrl: z.string().optional().meta({ description: '外部知识库原文链接（安全 http/https）' }),
+    isExternalDataset: z
+      .boolean()
+      .optional()
+      .meta({ description: '是否来自第三方只读知识库（本地无分块记录）' })
   })
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
@@ -716,9 +779,13 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   collectionId: true,
   sourceId: true,
   sourceName: true,
+  sourceUrl: true,
+  isExternalDataset: true,
   retrievalRank: true
 })
   .extend({
+    q: z.string().optional().meta({ description: '外部知识库只读引用正文快照' }),
+    metadata: z.record(z.string(), z.any()).optional().meta({ description: '引用扩展元数据' }),
     score: SearchDataResponseQuoteScoreSchema
   })
   .meta({ description: '搜索数据引用响应项（精简）' });

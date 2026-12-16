@@ -35,12 +35,12 @@ import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
 
-type SelectableDatasetListItem = DatasetListItemType & {
-  vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
-};
+const isExternalDatasetItem = (item: Pick<DatasetListItemType, 'type'>) =>
+  item.type === DatasetTypeEnum.externalDataset;
 
-const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatasetListItem =>
-  item.type !== DatasetTypeEnum.folder && item.vectorModel?.isActive === true;
+const isSelectableDataset = (item: DatasetListItemType): boolean =>
+  item.type !== DatasetTypeEnum.folder &&
+  (isExternalDatasetItem(item) || item.vectorModel?.isActive === true);
 
 // Dataset selection modal component
 export const DatasetSelectModal = ({
@@ -96,7 +96,12 @@ export const DatasetSelectModal = ({
   const { datasets, paths } = data;
 
   // The vector model of the first selected dataset
-  const activeVectorModelId = availableSelectedDatasets[0]?.vectorModel?.modelId;
+  const hasSelectedExternalDataset = availableSelectedDatasets.some(
+    (dataset) => dataset.type === DatasetTypeEnum.externalDataset
+  );
+  const activeVectorModelId = hasSelectedExternalDataset
+    ? undefined
+    : availableSelectedDatasets[0]?.vectorModel?.modelId;
 
   // Check if a dataset is selected
   const isDatasetSelected = useCallback(
@@ -106,15 +111,25 @@ export const DatasetSelectModal = ({
     [availableSelectedDatasets]
   );
 
-  // Check if a dataset is disabled (vector model mismatch)
+  // Check if a dataset is disabled (OD-1: externalDataset cannot be mixed with any other dataset; native datasets share vectorModel)
   const isDatasetDisabled = (item: DatasetListItemType) => {
     if (!isSelectableDataset(item)) return true;
-    return !!activeVectorModelId && activeVectorModelId !== item.vectorModel.modelId;
+    if (isDatasetSelected(item._id)) return false;
+    if (hasSelectedExternalDataset) return true;
+    if (isExternalDatasetItem(item)) return availableSelectedDatasets.length > 0;
+    return !!activeVectorModelId && activeVectorModelId !== item.vectorModel?.modelId;
   };
 
-  // Cache compatible datasets by vector model to avoid repeated filtering
+  // Cache compatible datasets by vector model to avoid repeated filtering (externalDataset cannot bulk-select)
   const compatibleDatasetsByModel = useMemo(() => {
-    const visibleDatasets = datasets.filter(isSelectableDataset);
+    if (hasSelectedExternalDataset) return [];
+    const visibleDatasets = datasets.filter(
+      (
+        item
+      ): item is DatasetListItemType & {
+        vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
+      } => isSelectableDataset(item) && !isExternalDatasetItem(item) && Boolean(item.vectorModel)
+    );
 
     const targetModelId = activeVectorModelId ?? visibleDatasets[0]?.vectorModel?.modelId;
     if (!targetModelId) {
@@ -122,7 +137,7 @@ export const DatasetSelectModal = ({
     }
 
     return visibleDatasets.filter((item) => item.vectorModel.modelId === targetModelId);
-  }, [datasets, activeVectorModelId]);
+  }, [datasets, activeVectorModelId, hasSelectedExternalDataset]);
 
   // Check if all compatible datasets are selected
   const isAllSelected = useMemo(() => {
@@ -149,7 +164,10 @@ export const DatasetSelectModal = ({
       if (isDatasetDisabled(item)) {
         return toast({
           status: 'warning',
-          title: t('app:dataset.Select_dataset_model_tip')
+          title:
+            hasSelectedExternalDataset || isExternalDatasetItem(item)
+              ? t('dataset:external_dataset_no_mix')
+              : t('app:dataset.Select_dataset_model_tip')
         });
       }
       setSelectedDatasets((prev) => [
@@ -158,7 +176,8 @@ export const DatasetSelectModal = ({
           datasetId: item._id,
           avatar: item.avatar,
           name: item.name,
-          vectorModel: item.vectorModel
+          type: item.type,
+          vectorModel: item.vectorModel ?? { model: '' }
         }
       ]);
     } else {
@@ -377,10 +396,12 @@ export const DatasetSelectModal = ({
                             >
                               {item.type === DatasetTypeEnum.folder ? (
                                 <>{t('common:Folder')}</>
+                              ) : item.type === DatasetTypeEnum.externalDataset ? (
+                                <>{t('dataset:external_dataset')}</>
                               ) : (
                                 <>
                                   {t('app:Index')}:{' '}
-                                  {isSelectableDataset(item) ? (
+                                  {isSelectableDataset(item) && item.vectorModel ? (
                                     item.vectorModel.name
                                   ) : (
                                     <Box as="span" color="red.500" fontWeight="500">
@@ -408,6 +429,9 @@ export const DatasetSelectModal = ({
                     <Flex mt={3} px={4} justify="space-between" align="center">
                       <Checkbox
                         isChecked={isAllSelected}
+                        isDisabled={
+                          hasSelectedExternalDataset || compatibleDatasetsByModel.length === 0
+                        }
                         onChange={(e) => {
                           if (e.target.checked) {
                             const compatibleDatasets = compatibleDatasetsByModel.filter(
@@ -417,6 +441,7 @@ export const DatasetSelectModal = ({
                               datasetId: item._id,
                               avatar: item.avatar,
                               name: item.name,
+                              type: item.type,
                               vectorModel: item.vectorModel
                             }));
                             setSelectedDatasets((prev) => [...prev, ...newSelections]);

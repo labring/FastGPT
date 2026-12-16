@@ -16,6 +16,7 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
+import { prepareExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -67,6 +68,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       websiteConfig,
       externalReadUrl,
       apiDatasetServer,
+      externalDatasetConfig: incomingExternalDatasetConfig,
       autoSync,
       syncAll,
       sangforFileParseConfig,
@@ -99,6 +101,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     websiteConfig !== undefined ||
     externalReadUrl !== undefined ||
     apiDatasetServer !== undefined ||
+    incomingExternalDatasetConfig !== undefined ||
     autoSync !== undefined ||
     syncAll !== undefined ||
     sangforFileParseConfig !== undefined ||
@@ -118,9 +121,38 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     per: ManagePermissionVal
   });
 
+  const isExternalDataset = dataset.type === DatasetTypeEnum.externalDataset;
+  if (
+    isExternalDataset &&
+    (agentModelId !== undefined ||
+      agentModel !== undefined ||
+      vlmModelId !== undefined ||
+      vlmModel !== undefined ||
+      websiteConfig !== undefined ||
+      externalReadUrl !== undefined ||
+      apiDatasetServer !== undefined ||
+      autoSync !== undefined ||
+      syncAll !== undefined ||
+      sangforFileParseConfig !== undefined ||
+      rawChunkSettings !== undefined)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   if (typeof syncAll === 'boolean' && !dataset.apiDatasetServer && !apiDatasetServer) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
+  if (incomingExternalDatasetConfig !== undefined && !isExternalDataset) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  const preparedExternalDatasetConfig =
+    incomingExternalDatasetConfig !== undefined
+      ? (
+          await prepareExternalDatasetConfigForSave({
+            incoming: incomingExternalDatasetConfig,
+            existing: dataset.externalDatasetConfig
+          })
+        ).config
+      : undefined;
 
   // Root 可以跨团队管理，模型目录和写入范围都以知识库归属为准。
   const datasetTeamId = String(dataset.teamId);
@@ -354,6 +386,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         // 传空对象等价于恢复全部开关默认值(读取层补全),旧文件已固化的解析结果不受影响
         ...(sangforFileParseConfig !== undefined && { sangforFileParseConfig }),
         ...(hasApiDatasetServerUpdate ? { apiDatasetServerPatch: apiDatasetServer } : {}),
+        ...(preparedExternalDatasetConfig !== undefined
+          ? { externalDatasetConfig: preparedExternalDatasetConfig }
+          : {}),
         updateTime: new Date()
       },
       tx
