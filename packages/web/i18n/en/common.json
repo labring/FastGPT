@@ -128,6 +128,7 @@
   "bill_expired": "Order expired",
   "bill_not_found": "Order does not exist",
   "bill_not_pay_processed": "Non-online orders",
+  "bill_status_changed": "Order status has changed, please refresh to check",
   "button.extra_dataset_size_tip": "You are purchasing [Extra Dataset index capacity]",
   "button.extra_points_tip": "You are purchasing [Extra AI Points]",
   "can_copy_content_tip": "It is not possible to copy automatically using the browser, please manually copy the following content",
