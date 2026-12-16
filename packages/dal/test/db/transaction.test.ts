@@ -78,6 +78,65 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     ]);
   });
 
+  it('isolates failing afterCommit callbacks, logs structured metadata, does not retry committed tx, and rejects post-commit registration', async () => {
+    const events: string[] = [];
+    const errorLogger = vi.fn();
+    let attempt = 0;
+    let committedSession: Parameters<Parameters<typeof runInTransaction>[0]>[0] | undefined;
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: errorLogger
+      },
+      transactionRunner: async ({ execute }) => {
+        attempt += 1;
+        return execute({ txAttempt: attempt });
+      }
+    });
+
+    const hookError = new Error('cache invalidation failed');
+    const output = await runInTransaction(async (tx) => {
+      committedSession = tx;
+      tx.afterCommit(() => {
+        events.push(`hook-a-attempt-${attempt}`);
+      });
+      tx.afterCommit(async () => {
+        events.push(`hook-b-attempt-${attempt}`);
+        throw hookError;
+      });
+      tx.afterCommit(() => {
+        events.push(`hook-c-attempt-${attempt}`);
+        // 事务已提交且会话已关闭，回调中不得再向原 DbSession 注册新的 afterCommit
+        expect(() => tx.afterCommit(() => undefined)).toThrow(DbConfigurationError);
+      });
+
+      if (attempt === 1) {
+        throw new DbTransactionConflictError(new Error('first round conflict'));
+      }
+      return 'committed-value';
+    });
+
+    expect(output).toBe('committed-value');
+    expect(attempt).toBe(2);
+    expect(events).toEqual(['hook-a-attempt-2', 'hook-b-attempt-2', 'hook-c-attempt-2']);
+    expect(errorLogger).toHaveBeenCalledTimes(1);
+    expect(errorLogger).toHaveBeenCalledWith(
+      'Database transaction afterCommit callback failed',
+      expect.objectContaining({
+        sessionId: committedSession?.id,
+        dialect: 'oceanbase',
+        datasource: 'main',
+        error: hookError
+      })
+    );
+    expect(() => committedSession?.afterCommit(() => undefined)).toThrow(DbConfigurationError);
+  });
+
   it('routes log transaction to main pool in shared mode and log pool in separate mode while preserving logical datasource isolation', async () => {
     const seenRunnerDatasources: string[] = [];
     configureDbRuntime({
