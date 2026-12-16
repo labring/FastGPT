@@ -18,7 +18,6 @@ import {
   getTeamPluginSource,
   isDebugToolSource,
   isTeamPluginSource,
-  parseDebugToolSource,
   resolveSystemToolDetailSource,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
@@ -167,6 +166,7 @@ type SelectedToolCandidateIdentity = {
 
 type ToolResourceKeysLookupResult =
   | { status: 'resolved'; keys: string[]; datasetKeys: string[] }
+  | { status: 'unauthorized_debug' }
   | { status: 'unavailable' };
 
 export type SystemToolResourceKeyCache = Map<string, Promise<ToolResourceKeysLookupResult>>;
@@ -262,7 +262,7 @@ const extractSelectResourceKeysFromToolDetail = (
   };
 };
 
-const lookupSystemToolSelectResourceKeys = ({
+const lookupSystemToolSelectResourceKeys = async ({
   identity,
   tmbId,
   cache,
@@ -275,14 +275,16 @@ const lookupSystemToolSelectResourceKeys = ({
 }): Promise<ToolResourceKeysLookupResult> => {
   // 校验并隔离调试工具成员归属在缓存查询前执行，避免共享缓存向非所有者泄露或跳过权限检查。
   if (isDebugToolSource(identity.detailSource)) {
-    if (!tmbId || parseDebugToolSource(identity.detailSource)?.tmbId !== tmbId) {
+    try {
+      await assertDebugToolSourceAccess({
+        tmbId,
+        source: identity.detailSource
+      });
+    } catch (error) {
       if (onToolDetailError === 'throw') {
-        return assertDebugToolSourceAccess({
-          tmbId,
-          source: identity.detailSource
-        }).then(() => ({ status: 'unavailable' as const }));
+        throw error;
       }
-      return Promise.resolve({ status: 'unavailable' });
+      return { status: 'unauthorized_debug' };
     }
   }
 
@@ -326,6 +328,7 @@ const lookupSystemToolSelectResourceKeys = ({
 export type SelectedToolModelKeysResolution = {
   getSelectedToolModelKeys: SelectedToolModelKeysResolver;
   unresolvedToolIds: string[];
+  unverifiedDebugToolIds: string[];
 };
 
 const hasPotentialModelValueInInputs = (
@@ -406,7 +409,8 @@ export const resolveSelectedToolModelKeysResolver = async ({
   if (!Array.isArray(nodes)) {
     return {
       getSelectedToolModelKeys: emptyResolver,
-      unresolvedToolIds: []
+      unresolvedToolIds: [],
+      unverifiedDebugToolIds: []
     };
   }
 
@@ -418,12 +422,14 @@ export const resolveSelectedToolModelKeysResolver = async ({
   if (identities.length === 0) {
     return {
       getSelectedToolModelKeys: emptyResolver,
-      unresolvedToolIds: []
+      unresolvedToolIds: [],
+      unverifiedDebugToolIds: []
     };
   }
 
   const resolvedKeysByIdentity = new Map<string, string[]>();
   const unresolvedToolIds = new Set<string>();
+  const unverifiedDebugToolIds = new Set<string>();
   const uniqueIdentities = new Map<string, SelectedToolCandidateIdentity>();
   for (const identity of identities) {
     const key = getToolCandidateIdentityKey(identity);
@@ -440,6 +446,10 @@ export const resolveSelectedToolModelKeysResolver = async ({
         cache,
         onToolDetailError
       });
+      if (result.status === 'unauthorized_debug') {
+        unverifiedDebugToolIds.add(identity.toolId);
+        return;
+      }
       if (result.status === 'unavailable') {
         unresolvedToolIds.add(identity.toolId);
         return;
@@ -456,7 +466,8 @@ export const resolveSelectedToolModelKeysResolver = async ({
       if (!identity) return [];
       return resolvedKeysByIdentity.get(getToolCandidateIdentityKey(identity)) ?? [];
     },
-    unresolvedToolIds: Array.from(unresolvedToolIds)
+    unresolvedToolIds: Array.from(unresolvedToolIds),
+    unverifiedDebugToolIds: Array.from(unverifiedDebugToolIds)
   };
 };
 
@@ -618,7 +629,7 @@ const inspectSelectedToolResources = async ({
         cache: resourceKeyCache,
         onToolDetailError
       });
-      if (lookupResult.status === 'unavailable') {
+      if (lookupResult.status !== 'resolved') {
         unresolvedToolCandidates.push(candidate);
         return;
       }

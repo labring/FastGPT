@@ -1752,14 +1752,31 @@ describe('prepareAppWorkflowResources', () => {
 
       // Model key resolution: unverified debug tools populate unresolvedToolIds / throw, and shared cache never leaks across members.
       schemaDetailSpy.mockClear();
-      schemaDetailSpy.mockResolvedValue({
-        inputSchema: {
-          type: 'object',
-          properties: {
-            summaryModel: { type: 'string', format: 'modelId' }
+      schemaDetailSpy.mockResolvedValue(
+        SystemToolDetailSchema.parse({
+          id: 'systemTool-kbSearch',
+          version: '1.0.0',
+          status: PluginStatusEnum.Normal,
+          source: 'debug:tmbId:tmb-owner',
+          isToolSet: false,
+          avatar: '',
+          name: { en: 'KB Search' },
+          intro: { en: 'KB Search' },
+          author: 'Test',
+          tags: [],
+          currentCost: 0,
+          systemKeyCost: 0,
+          hasTokenFee: false,
+          hasSystemSecret: false,
+          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              summaryModel: { type: 'string', format: 'modelId' }
+            }
           }
-        }
-      } as any);
+        })
+      );
       const debugModelTool = {
         id: 'systemTool-kbSearch',
         name: 'KB Search',
@@ -1789,7 +1806,8 @@ describe('prepareAppWorkflowResources', () => {
         nodes: debugModelNodes,
         teamId
       });
-      expect(missingMemberResolver.unresolvedToolIds).toEqual(['systemTool-kbSearch']);
+      expect(missingMemberResolver.unresolvedToolIds).toEqual([]);
+      expect(missingMemberResolver.unverifiedDebugToolIds).toEqual(['systemTool-kbSearch']);
       expect(missingMemberResolver.getSelectedToolModelKeys(debugModelTool)).toEqual([]);
       expect(schemaDetailSpy).not.toHaveBeenCalled();
 
@@ -1820,7 +1838,8 @@ describe('prepareAppWorkflowResources', () => {
         tmbId: 'tmb-attacker',
         cache: sharedCache
       });
-      expect(foreignWithWarmCache.unresolvedToolIds).toEqual(['systemTool-kbSearch']);
+      expect(foreignWithWarmCache.unresolvedToolIds).toEqual([]);
+      expect(foreignWithWarmCache.unverifiedDebugToolIds).toEqual(['systemTool-kbSearch']);
       expect(foreignWithWarmCache.getSelectedToolModelKeys(debugModelTool)).toEqual([]);
       await expect(
         resolveSelectedToolModelKeysResolver({

@@ -2552,9 +2552,9 @@ describe('replace team model references', () => {
     expect(getDetailSpy).not.toHaveBeenCalled();
     const afterOther = await readPublished(appId);
     expect(String(afterOther.version._id)).toBe(String(published._id));
-    expect((afterOther.version.nodes[0].inputs[0].value as any)[0].config.summaryModel).toBe(
-      sourceId
-    );
+    expect(afterOther.version.nodes[0].inputs[0].value).toMatchObject([
+      { config: { summaryModel: sourceId } }
+    ]);
     expect(afterOther.version.resources).toEqual([{ type: 'model', id: sourceId }]);
 
     // 调试工具所有者本人执行替换时，节点配置与 resources 快照均更新为目标模型。
@@ -2571,9 +2571,9 @@ describe('replace team model references', () => {
     );
     const afterOwner = await readPublished(appId);
     expect(String(afterOwner.version._id)).not.toBe(String(published._id));
-    expect((afterOwner.version.nodes[0].inputs[0].value as any)[0].config.summaryModel).toBe(
-      activeLlm.modelId
-    );
+    expect(afterOwner.version.nodes[0].inputs[0].value).toMatchObject([
+      { config: { summaryModel: activeLlm.modelId } }
+    ]);
     expect(afterOwner.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
   });
 });

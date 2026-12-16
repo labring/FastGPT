@@ -344,9 +344,9 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
         tmbId: 'tmb-viewer'
       })
     );
-    expect((foreignNodes[0].inputs[0].value as any)[0].pluginData?.error).toBe(
-      'plugin.debug_source_forbidden'
-    );
+    expect(foreignNodes[0].inputs[0].value).toMatchObject([
+      { pluginData: { error: 'plugin.debug_source_forbidden' } }
+    ]);
 
     // 2. 查看者缺失：不传 tmbId，且绝不回退 ownerTmbId
     getClientToolPreviewNodeMock.mockRejectedValueOnce('plugin.debug_tmb_id_required');
@@ -359,9 +359,9 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
     });
     const lastCallArg = getClientToolPreviewNodeMock.mock.lastCall?.[0];
     expect(lastCallArg).not.toHaveProperty('tmbId');
-    expect((noViewerNodes[0].inputs[0].value as any)[0].pluginData?.error).toBe(
-      'plugin.debug_tmb_id_required'
-    );
+    expect(noViewerNodes[0].inputs[0].value).toMatchObject([
+      { pluginData: { error: 'plugin.debug_tmb_id_required' } }
+    ]);
 
     // 3. 查看者即调试工具所有者（即使与 app 所有者不同）：传 viewerTmbId 且正常加载
     getClientToolPreviewNodeMock.mockResolvedValueOnce({
@@ -387,9 +387,10 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
         tmbId: 'tmb-debug-owner'
       })
     );
-    const loadedTool = (ownerNodes[0].inputs[0].value as any)[0];
-    expect(loadedTool.name).toBe('Owner Debug Tool');
-    expect(loadedTool.pluginData?.error).toBeUndefined();
+    expect(ownerNodes[0].inputs[0].value).toMatchObject([{ name: 'Owner Debug Tool' }]);
+    expect(ownerNodes[0].inputs[0].value).not.toMatchObject([
+      { pluginData: { error: expect.anything() } }
+    ]);
   });
 
   it('普通节点不投影 customVariable 输入', async () => {

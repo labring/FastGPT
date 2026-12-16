@@ -920,4 +920,62 @@ describe('existing model reference migration on a MongoDB replica set', () => {
       resources: originalResources
     });
   });
+
+  it('completes cleanly on healthy drafts with an Agent debug tool across initial run and rerun', async () => {
+    const { llm } = await seedDefaults();
+    const getDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
+    const originalNodes: StoreNodeItemType[] = [
+      chatNode(llm),
+      {
+        nodeId: 'agent-debug-healthy',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        outputs: [],
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                id: 'systemTool-weather',
+                source: 'debug:tmbId:tmb-owner',
+                inputs: [{ key: 'city', mode: 'manual' }],
+                config: { city: 'Shanghai', limit: 10 }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    const originalResources = [{ type: 'model' as const, id: llm }];
+    const appId = new Types.ObjectId();
+    const versionId = await addVersion({
+      appId,
+      isPublish: false,
+      nodes: originalNodes,
+      resources: originalResources
+    });
+    const { context, failures } = createContext();
+
+    await expect(cleanupInvalidModelsAndInitIssues(context)).resolves.toEqual({
+      apps: 0,
+      datasets: 0,
+      versions: 1
+    });
+    expect(failures()).toEqual([]);
+
+    const rerun = createContext();
+    await expect(cleanupInvalidModelsAndInitIssues(rerun.context)).resolves.toEqual({
+      apps: 0,
+      datasets: 0,
+      versions: 1
+    });
+    expect(rerun.failures()).toEqual([]);
+    expect(getDetailSpy).not.toHaveBeenCalled();
+    expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
+      nodes: originalNodes,
+      resources: originalResources
+    });
+  });
 });
