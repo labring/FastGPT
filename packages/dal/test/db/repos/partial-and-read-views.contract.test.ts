@@ -5,7 +5,10 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexStatusEnum
+} from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
@@ -187,6 +190,242 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
 
     // 显式直连主库读取路径同样工作
     expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: false })).toBe(true);
+  });
+
+  it('enforces collectionId/collectionIds intersection, stable offset pagination, itemLimit=0/truncation, and error-over-paused precedence', async () => {
+    const repo = injectRepo(DatasetTrainingErrorRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const colA = createEntityId();
+    const colB = createEntityId();
+    const colUnauthorized = createEntityId();
+
+    // colA：同时处于 paused_unpaid 且包含显式分块错误 + rebuildSynonymFailed，共 3 条同 mode+chunkIndex 项用于验翻页稳定排序
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(colA),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Col A.txt',
+        type: DatasetCollectionTypeEnum.file,
+        training: { status: 'paused_unpaid' }
+      }
+    });
+    const chunkIds = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()].sort(
+      (a, b) => a.toHexString().localeCompare(b.toHexString())
+    );
+    // 反向插入两条同 chunkIndex=5 记录（先插较大 _id 的 chunkIds[1]），防止自然插入顺序掩盖 _id 副键排序
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: chunkIds[1],
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colA),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'second error same chunkIndex',
+        q: 'chunk-1',
+        chunkIndex: 5,
+        indexes: []
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: chunkIds[0],
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colA),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'explicit error wins over paused',
+        q: 'chunk-0',
+        chunkIndex: 5,
+        indexes: []
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: chunkIds[2],
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colA),
+        indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed,
+        indexErrorMsg: 'synonym rebuild failed',
+        q: 'chunk-synonym',
+        chunkIndex: 1,
+        indexes: []
+      }
+    });
+
+    // colB：另一授权集合（1 条分块失败）
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(colB),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Col B.txt',
+        type: DatasetCollectionTypeEnum.file
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colB),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'colB error',
+        q: 'chunk-b',
+        chunkIndex: 1,
+        indexes: []
+      }
+    });
+
+    // colUnauthorized：未授权集合（不应出现在授权交集中）
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(colUnauthorized),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Secret.txt',
+        type: DatasetCollectionTypeEnum.file
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colUnauthorized),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'secret error',
+        q: 'chunk-secret',
+        chunkIndex: 1,
+        indexes: []
+      }
+    });
+
+    // 1. collectionId 与 collectionIds 求交：空交集与非法范围统一返回无异常
+    expect(
+      await repo.hasErrors({
+        teamId,
+        datasetId,
+        collectionId: colUnauthorized,
+        collectionIds: [colA, colB]
+      })
+    ).toBe(false);
+    expect(
+      await repo.getItemPage({
+        scope: { teamId, datasetId, collectionId: colUnauthorized, collectionIds: [colA, colB] },
+        offset: 0,
+        limit: 10
+      })
+    ).toEqual({ items: [], total: 0 });
+    expect(
+      await repo.getCollectionPage({
+        scope: { teamId: 'bad-id', datasetId },
+        offset: 0,
+        limit: 10,
+        itemLimit: 5
+      })
+    ).toEqual({ list: [], total: 0 });
+
+    // 2. 合法交集 + 显式错误优先于 pausedStatus + rebuildSynonymFailed 映射 + offset > 0 翻页稳定排序
+    const page1 = await repo.getItemPage({
+      scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
+      offset: 0,
+      limit: 2
+    });
+    const page2 = await repo.getItemPage({
+      scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
+      offset: 2,
+      limit: 2
+    });
+    expect(page1.total).toBe(3);
+    expect(page2.total).toBe(3);
+    // 同排名按 (chunkIndex ASC, _id ASC) 稳定分页：page1 为 [chunkIds[2](chunkIndex=1), chunkIds[0](chunkIndex=5)]，page2 为 [chunkIds[1](chunkIndex=5)]
+    expect(page1.items.map((item) => item._id)).toEqual([
+      chunkIds[2].toHexString(),
+      chunkIds[0].toHexString()
+    ]);
+    expect(page2.items.map((item) => item._id)).toEqual([chunkIds[1].toHexString()]);
+
+    expect(page1.items[0]).toMatchObject({
+      _id: chunkIds[2].toHexString(),
+      mode: TrainingModeEnum.rebuildSynonym,
+      errorMsg: 'synonym rebuild failed'
+    });
+    expect(page1.items[0]?.pausedStatus).toBeUndefined();
+    expect(page1.items[1]).toMatchObject({
+      _id: chunkIds[0].toHexString(),
+      mode: TrainingModeEnum.index,
+      errorMsg: 'explicit error wins over paused'
+    });
+    expect(page1.items[1]?.pausedStatus).toBeUndefined();
+
+    // 3. getCollectionPage：limit <= 0 返回 0，itemLimit = 0 保留集合 total、list 为空，offset > 0 正常翻页，itemLimit 截断预览
+    expect(
+      await repo.getCollectionPage({
+        scope: { teamId, datasetId, collectionIds: [colA, colB] },
+        offset: 0,
+        limit: 0,
+        itemLimit: 5
+      })
+    ).toEqual({ list: [], total: 0 });
+
+    expect(
+      await repo.getCollectionPage({
+        scope: { teamId, datasetId, collectionIds: [colA, colB] },
+        offset: 0,
+        limit: 10,
+        itemLimit: 0
+      })
+    ).toEqual({ list: [], total: 2 });
+
+    const colPage1 = await repo.getCollectionPage({
+      scope: { teamId, datasetId, collectionIds: [colA, colB] },
+      offset: 0,
+      limit: 1,
+      itemLimit: 1
+    });
+    const colPage2 = await repo.getCollectionPage({
+      scope: { teamId, datasetId, collectionIds: [colA, colB] },
+      offset: 1,
+      limit: 1,
+      itemLimit: 1
+    });
+    expect(colPage1.total).toBe(2);
+    expect(colPage2.total).toBe(2);
+    expect(colPage1.list).toHaveLength(1);
+    expect(colPage2.list).toHaveLength(1);
+    expect([colPage1.list[0].collection._id, colPage2.list[0].collection._id].sort()).toEqual(
+      [colA, colB].sort()
+    );
+    const colAEntry = [...colPage1.list, ...colPage2.list].find(
+      (entry) => entry.collection._id === colA
+    );
+    expect(colAEntry?.errorCount).toBe(3);
+    expect(colAEntry?.items).toHaveLength(1);
+    expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
   });
 });
 
