@@ -2084,6 +2084,49 @@ describe('summarizeRuntimeNodeResponses', () => {
     });
   });
 
+  it('deduplicates parent-child errorCount across orders, depth, batches, and inline children', () => {
+    const err = (id: string, extra?: Partial<ChatHistoryItemResType>): ChatHistoryItemResType => ({
+      id,
+      nodeId: id,
+      moduleName: id,
+      moduleType: FlowNodeTypeEnum.agent,
+      errorText: `${id} failed`,
+      ...extra
+    });
+    const [c1, c2, p1] = [err('c1', { parentId: 'p1' }), err('c2', { parentId: 'p1' }), err('p1')];
+    const [gp, mid] = [
+      err('gp', { moduleType: FlowNodeTypeEnum.parallelRun }),
+      err('p1', { parentId: 'gp' })
+    ];
+    const tool = err('t1', { parentId: 'p1', moduleType: FlowNodeTypeEnum.tool });
+    const inline = (children: ChatHistoryItemResType[]) => [
+      err('p1', { childrenResponses: children })
+    ];
+
+    for (const [expected, batch] of [
+      [1, [c1, p1]],
+      [1, [p1, c1]],
+      [1, inline([err('c1')])],
+      [1, [c1, mid, gp]],
+      [1, [gp, c1, mid]],
+      [1, [gp, mid, c1]],
+      [1, [tool, p1]],
+      [2, [c1, c2, p1]],
+      [2, [p1, c1, c2]],
+      [2, [c1, p1, c2]],
+      [2, inline([err('c1'), err('c2')])]
+    ] as const) {
+      expect(summarizeRuntimeNodeResponses(undefined, [...batch]).errorCount).toBe(expected);
+    }
+
+    const afterC1 = summarizeRuntimeNodeResponses(undefined, [c1]);
+    expect(summarizeRuntimeNodeResponses(afterC1, [p1]).errorCount).toBe(1);
+    expect(summarizeRuntimeNodeResponses(afterC1, [c2]).errorCount).toBe(2);
+    expect(
+      summarizeRuntimeNodeResponses(summarizeRuntimeNodeResponses(undefined, [p1]), [c1]).errorCount
+    ).toBe(1);
+  });
+
   it('collects new citations from incremental and nested responses', () => {
     const firstSummary = summarizeRuntimeNodeResponses(undefined, [
       {

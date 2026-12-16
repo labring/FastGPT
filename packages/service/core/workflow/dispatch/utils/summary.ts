@@ -6,8 +6,28 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowRuntimeSummaryType } from '../type';
 import type { NodeSummary, NodeSummaryCollector } from '../../types/runtime';
 
+type RuntimeSummaryParentTracking = {
+  /** 已有具体子响应归属的父响应 ID，避免父响应重复累加兼容字段 childResponseCount。 */
+  concreteChildParentIds: Set<string>;
+  /** 已有未捕获子错误归属的父响应 ID，避免父容器与子步骤对同一失败重复计入 errorCount。 */
+  concreteErrorParentIds: Set<string>;
+  /** 已先作为父容器自身计入 errorCount、待具体子错误接管的父响应 ID。 */
+  countedParentErrorIds: Set<string>;
+};
+
 // parent-child 关系只服务于当前进程内的增量去重，不进入 summary 返回值或持久化协议。
-const concreteChildParentIds = new WeakMap<WorkflowRuntimeSummaryType, Set<string>>();
+const runtimeSummaryParentTracking = new WeakMap<
+  WorkflowRuntimeSummaryType,
+  RuntimeSummaryParentTracking
+>();
+
+const createParentTracking = (
+  source?: RuntimeSummaryParentTracking
+): RuntimeSummaryParentTracking => ({
+  concreteChildParentIds: new Set(source?.concreteChildParentIds),
+  concreteErrorParentIds: new Set(source?.concreteErrorParentIds),
+  countedParentErrorIds: new Set(source?.countedParentErrorIds)
+});
 
 /**
  * 创建 runtime nodeResponse 的轻量汇总对象。
@@ -27,16 +47,16 @@ export const createWorkflowRuntimeSummary = (): WorkflowRuntimeSummaryType => {
     llmInputTokens: 0,
     llmOutputTokens: 0
   };
-  concreteChildParentIds.set(summary, new Set());
+  runtimeSummaryParentTracking.set(summary, createParentTracking());
   return summary;
 };
 
-const getConcreteChildParentIds = (summary: WorkflowRuntimeSummaryType) => {
-  const existing = concreteChildParentIds.get(summary);
+const getParentTracking = (summary: WorkflowRuntimeSummaryType): RuntimeSummaryParentTracking => {
+  const existing = runtimeSummaryParentTracking.get(summary);
   if (existing) return existing;
 
-  const created = new Set<string>();
-  concreteChildParentIds.set(summary, created);
+  const created = createParentTracking();
+  runtimeSummaryParentTracking.set(summary, created);
   return created;
 };
 
@@ -158,12 +178,11 @@ export const summarizeRuntimeNodeResponses = (
         citeCollectionIds: [...currentSummary.citeCollectionIds]
       }
     : createWorkflowRuntimeSummary();
-  const concreteParentIds = getConcreteChildParentIds(initialSummary);
-  if (currentSummary) {
-    getConcreteChildParentIds(currentSummary).forEach((parentId) =>
-      concreteParentIds.add(parentId)
-    );
-  }
+  const parentTracking = createParentTracking(
+    currentSummary ? getParentTracking(currentSummary) : undefined
+  );
+  runtimeSummaryParentTracking.set(initialSummary, parentTracking);
+  const { concreteChildParentIds, concreteErrorParentIds, countedParentErrorIds } = parentTracking;
 
   const responseIdsWithConcreteParent = new Set(
     nodeResponses
@@ -227,11 +246,17 @@ export const summarizeRuntimeNodeResponses = (
     return { inputTokens, outputTokens };
   };
 
-  const addResponseToSummary = (
-    summary: WorkflowRuntimeSummaryType,
-    response: ChatHistoryItemResType,
-    collectTokens = true
-  ) => {
+  const addResponseToSummary = ({
+    summary,
+    response,
+    collectTokens = true,
+    inheritedParentId
+  }: {
+    summary: WorkflowRuntimeSummaryType;
+    response: ChatHistoryItemResType;
+    collectTokens?: boolean;
+    inheritedParentId?: string;
+  }) => {
     // 同一 response id 的后续增量仍可能补充引用，引用集合需要独立于计数去重更新。
     collectCiteCollectionIds(response);
     if (response.id && countedIds.has(response.id)) {
@@ -255,13 +280,38 @@ export const summarizeRuntimeNodeResponses = (
     if (response.nodeId) {
       summary.finishedNodeIds.push(response.nodeId);
     }
+
+    const effectiveParentId = response.parentId ?? inheritedParentId;
+
     // 工具错误属于模型可继续消费的工具结果，只保留在 nodeResponse 详情中。捕获的错误也不计入运行失败。
+    // 父容器与其具体子步骤同时报错时（无论到达顺序或内嵌 childrenResponses），按具体子错误去重计数。
     if (
       !response.errorCaptured &&
       !isToolExecutionResponse(response) &&
       (response.error !== undefined || response.errorText !== undefined)
     ) {
-      summary.errorCount += 1;
+      const hasConcreteChildError = Boolean(response.id && concreteErrorParentIds.has(response.id));
+      const replacedParentCount = Boolean(
+        effectiveParentId && countedParentErrorIds.delete(effectiveParentId)
+      );
+
+      if (effectiveParentId) {
+        concreteErrorParentIds.add(effectiveParentId);
+      }
+
+      if (hasConcreteChildError) {
+        if (replacedParentCount) {
+          summary.errorCount = Math.max(0, summary.errorCount - 1);
+        }
+      } else {
+        if (!replacedParentCount) {
+          summary.errorCount += 1;
+        }
+        if (response.id) {
+          countedParentErrorIds.add(response.id);
+        }
+      }
+
       summary.errorText = getErrText(response.error ?? response.errorText);
     }
     if (response.moduleType === FlowNodeTypeEnum.loopRunBreak) {
@@ -278,17 +328,17 @@ export const summarizeRuntimeNodeResponses = (
       summary.pluginOutput = response.pluginOutput;
     }
     const children = getChildrenResponses(response);
-    if (response.parentId) {
-      concreteParentIds.add(response.parentId);
+    if (effectiveParentId) {
+      concreteChildParentIds.add(effectiveParentId);
     }
     if (response.id && children.length > 0) {
-      concreteParentIds.add(response.id);
+      concreteChildParentIds.add(response.id);
     }
     if (response.id && responseIdsWithConcreteParent.has(response.id)) {
-      concreteParentIds.add(response.id);
+      concreteChildParentIds.add(response.id);
     }
     const hasConcreteChild =
-      children.length > 0 || (response.id ? concreteParentIds.has(response.id) : false);
+      children.length > 0 || (response.id ? concreteChildParentIds.has(response.id) : false);
     // 已有实际 child response 时，父 response 上的 child 汇总只作为兼容字段，不能再重复累加。
     const totalPoints = response.totalPoints || 0;
     const childResponseCount = hasConcreteChild ? 0 : response.childResponseCount || 0;
@@ -296,18 +346,23 @@ export const summarizeRuntimeNodeResponses = (
     summary.childResponseCount = (summary.childResponseCount || 0) + 1 + childResponseCount;
 
     children.forEach((child) => {
-      addResponseToSummary(summary, child, false);
+      addResponseToSummary({
+        summary,
+        response: child,
+        collectTokens: false,
+        inheritedParentId: response.id
+      });
     });
 
     return summary;
   };
 
   const summary = nodeResponses.reduce<WorkflowRuntimeSummaryType>(
-    (summary, response) => addResponseToSummary(summary, response),
+    (summary, response) => addResponseToSummary({ summary, response }),
     initialSummary
   );
   summary.citeCollectionIds = Array.from(citeCollectionIds);
-  concreteChildParentIds.set(summary, concreteParentIds);
+  runtimeSummaryParentTracking.set(summary, parentTracking);
   return summary;
 };
 
@@ -321,7 +376,7 @@ export const updateWorkflowRuntimeSummary = ({
 }) => {
   const nextSummary = summarizeRuntimeNodeResponses(summary, nodeResponses);
   Object.assign(summary, nextSummary);
-  concreteChildParentIds.set(summary, getConcreteChildParentIds(nextSummary));
+  runtimeSummaryParentTracking.set(summary, getParentTracking(nextSummary));
 };
 
 /**

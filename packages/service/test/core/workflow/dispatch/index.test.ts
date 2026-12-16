@@ -24,6 +24,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import {
   dispatchWorkFlow,
   runWorkflow as runWorkflowWithoutContext
@@ -2716,43 +2717,45 @@ describe('Workflow runtime error summary', () => {
     }
   );
 
+  const teamId = '654a4107c32f3bf5f998452f';
+  const tmbId = '65ab7007462ada7dbb899948';
+  const sourceId = '67e0d5535c02d1d5cdede721';
+  const errUser = { username: 'u', teamName: 't', memberName: 'm', contact: '', teamId, tmbId };
+  const errApp = { sourceType: ChatSourceTypeEnum.app, sourceId, name: 'e', teamId, tmbId };
+  const runSingleNodeForErrorNorm = (
+    node: RuntimeNodeItemType,
+    overrides: Partial<Parameters<typeof runWorkflow>[0]> = {}
+  ) =>
+    runWorkflow({
+      apiVersion: 'v2',
+      mode: 'chat',
+      timezone: 'Asia/Shanghai',
+      uid: tmbId,
+      chatId: 'error-norm-chat',
+      responseChatItemId: 'error-norm-resp',
+      stream: false,
+      runningAppInfo: errApp,
+      runningUserInfo: errUser,
+      histories: [],
+      query: [],
+      runtimeNodes: [node],
+      runtimeEdges: [],
+      externalProvider: {},
+      ...overrides
+    });
+
   it('populates errorText when a node returns rawError without responseData', async () => {
     const original = callbackMap[FlowNodeTypeEnum.textEditor];
-    const node = createNode('raw-only-node', FlowNodeTypeEnum.textEditor);
-    node.isEntry = true;
+    const node = { ...createNode('raw-only-node', FlowNodeTypeEnum.textEditor), isEntry: true };
     callbackMap[FlowNodeTypeEnum.textEditor] = vi.fn(async () => ({
       rawError: new Error('Agent runtime crashed'),
       error: { system_error_text: 'Agent runtime crashed' }
     }));
-    const publish = vi.fn(async (items: any[]) => items.map((item) => item.response));
-
+    const publish = vi.fn(async (items: WorkflowNodeResponse.WorkflowNodeResponseInput[]) =>
+      items.map((item) => item.response)
+    );
     try {
-      const result = await runWorkflow({
-        apiVersion: 'v2',
-        mode: 'chat',
-        runningAppInfo: {
-          id: '67e0d5535c02d1d5cdede721',
-          name: 'raw error only fallback',
-          teamId: '654a4107c32f3bf5f998452f',
-          tmbId: '65ab7007462ada7dbb899948'
-        },
-        runningUserInfo: {
-          teamId: '654a4107c32f3bf5f998452f',
-          tmbId: '65ab7007462ada7dbb899948'
-        },
-        histories: [],
-        query: [],
-        chatConfig: {},
-        runtimeNodes: [node],
-        runtimeEdges: [],
-        variableContext: createTestVariableContext(),
-        externalProvider: {},
-        workflowDispatchDeep: 0,
-        maxRunTimes: 10,
-        checkIsStopping: () => false,
-        nodeResponseSink: { publish }
-      } as any);
-
+      const result = await runSingleNodeForErrorNorm(node, { nodeResponseSink: { publish } });
       expect(result.workflowRuntimeSummary).toMatchObject({
         errorCount: 1,
         errorText: 'Agent runtime crashed'
@@ -2768,6 +2771,38 @@ describe('Workflow runtime error summary', () => {
       expect(publish.mock.calls[0][0][0].response.error).toBeUndefined();
     } finally {
       callbackMap[FlowNodeTypeEnum.textEditor] = original;
+    }
+  });
+
+  it('skips empty toolRes shell on isToolCall moderation after a current-layer error response', async () => {
+    const original = callbackMap[FlowNodeTypeEnum.agent];
+    const node = { ...createNode('sub-flat-agent', FlowNodeTypeEnum.agent), isEntry: true };
+    const publish = vi.fn(async (items: WorkflowNodeResponse.WorkflowNodeResponseInput[]) =>
+      items.map((i) => i.response)
+    );
+    const msg = MODERATION_BLOCKED_ERROR_MESSAGE;
+    const response = {
+      id: 'master-mod',
+      nodeId: 'sub-flat-agent-main',
+      moduleName: 'chat:master_agent_call',
+      moduleType: FlowNodeTypeEnum.agent,
+      errorText: msg
+    };
+    callbackMap[FlowNodeTypeEnum.agent] = vi.fn(async () => {
+      await getWorkflowContext().nodeResponseSink.publish([{ response }]);
+      return { rawError: new UserError(msg), error: { [NodeOutputKeyEnum.errorText]: msg } };
+    });
+    try {
+      const res = await runSingleNodeForErrorNorm(node, {
+        isToolCall: true,
+        nodeResponseSink: { hasOutput: true, publish }
+      });
+      expect(res[DispatchNodeResponseKeyEnum.toolResponse]).toBe(MODERATION_BLOCKED_REPLACE_TEXT);
+      expect(res.workflowRuntimeSummary.hasModerationBlock).toBe(true);
+      const out = publish.mock.calls.flatMap(([i]) => i.map((x) => x.response));
+      expect(out).toMatchObject([{ id: 'master-mod', errorText: msg }]);
+    } finally {
+      callbackMap[FlowNodeTypeEnum.agent] = original;
     }
   });
 
@@ -2788,31 +2823,7 @@ describe('Workflow runtime error summary', () => {
       warn.mockClear();
 
       try {
-        const result = await runWorkflow({
-          apiVersion: 'v2',
-          mode: 'chat',
-          runningAppInfo: {
-            id: '67e0d5535c02d1d5cdede721',
-            name: 'node response error type',
-            teamId: '654a4107c32f3bf5f998452f',
-            tmbId: '65ab7007462ada7dbb899948'
-          },
-          runningUserInfo: {
-            teamId: '654a4107c32f3bf5f998452f',
-            tmbId: '65ab7007462ada7dbb899948'
-          },
-          histories: [],
-          query: [],
-          chatConfig: {},
-          runtimeNodes: [node],
-          runtimeEdges: [],
-          variableContext: createTestVariableContext(),
-          externalProvider: {},
-          workflowDispatchDeep: 0,
-          maxRunTimes: 10,
-          checkIsStopping: () => false,
-          nodeResponseSink: { publish }
-        } as any);
+        const result = await runSingleNodeForErrorNorm(node, { nodeResponseSink: { publish } });
 
         expect(result.workflowRuntimeSummary).toMatchObject({
           errorCount: 1,
@@ -2848,31 +2859,7 @@ describe('Workflow runtime error summary', () => {
     warn.mockClear();
 
     try {
-      const result = await runWorkflow({
-        apiVersion: 'v2',
-        mode: 'chat',
-        runningAppInfo: {
-          id: '67e0d5535c02d1d5cdede721',
-          name: 'tool error summary',
-          teamId: '654a4107c32f3bf5f998452f',
-          tmbId: '65ab7007462ada7dbb899948'
-        },
-        runningUserInfo: {
-          teamId: '654a4107c32f3bf5f998452f',
-          tmbId: '65ab7007462ada7dbb899948'
-        },
-        histories: [],
-        query: [],
-        chatConfig: {},
-        runtimeNodes: [node],
-        isToolCall,
-        runtimeEdges: [],
-        variableContext: createTestVariableContext(),
-        externalProvider: {},
-        workflowDispatchDeep: 0,
-        maxRunTimes: 10,
-        checkIsStopping: () => false
-      } as any);
+      const result = await runSingleNodeForErrorNorm(node, { isToolCall });
 
       expect(result.workflowRuntimeSummary).toMatchObject({
         errorCount: isToolCall ? 0 : 1

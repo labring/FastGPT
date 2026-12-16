@@ -76,6 +76,7 @@ import {
   runWithContext,
   type WorkflowRuntimeControl
 } from './context';
+import { createWorkflowNodeResponseActivity } from './context/nodeResponse';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
@@ -1048,7 +1049,9 @@ export class WorkflowQueue {
             parentStreamResponse(eventParams);
           }
         : undefined;
+      const nodeResponseActivity = createWorkflowNodeResponseActivity();
       const gatedNodeResponseSink = workflowContext.nodeResponseSink.getChildContext({
+        activity: nodeResponseActivity,
         isBlocked: () => nodeDetached || this.closed
       });
       // 为节点派生独立断点作用域：仅允许本轮显式恢复的 mid_node 节点读取旧断点，
@@ -1109,7 +1112,7 @@ export class WorkflowQueue {
       // run module
       const collectedModerationRecords: NodeModerationRecordType[] = [];
       let detachedByStopGrace = false;
-      const dispatchRes: NodeResponseType = await (async () => {
+      const dispatchRes: NodeResponseType = await (async (): Promise<NodeResponseType> => {
         if (callbackMap[node.flowNodeType]) {
           const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
           const errorHandleId = getHandleId({
@@ -1151,10 +1154,12 @@ export class WorkflowQueue {
             }
             const result = raceResult.value;
             // 原始异常缺少故障详情时补展示文本；错误分支的数据不参与异常判定。
+            // 若节点未返回外层 responseData 且已在当前层发布可见错误响应（如平铺对话 Agent 的主模型调用失败），不再重复合成空壳节点响应。
             if (
               Object.hasOwn(result, 'rawError') &&
               result.responseData?.error === undefined &&
-              result.responseData?.errorText === undefined
+              result.responseData?.errorText === undefined &&
+              (result.responseData !== undefined || !nodeResponseActivity.hasPublishedErrorResponse)
             ) {
               result.responseData = {
                 ...result.responseData,
@@ -1224,11 +1229,15 @@ export class WorkflowQueue {
             return {
               rawError: error,
               error: { [NodeOutputKeyEnum.errorText]: errorText },
-              [DispatchNodeResponseKeyEnum.nodeResponse]: {
-                // 列表预览投影与分享树裁剪只保留轻量的 errorText，调度层统一写 errorText，不再写历史兼容字段 error。
-                errorText,
-                ...(node.catchError ? { errorCaptured: true } : {})
-              },
+              ...(!nodeResponseActivity.hasPublishedErrorResponse
+                ? {
+                    [DispatchNodeResponseKeyEnum.nodeResponse]: {
+                      // 列表预览投影与分享树裁剪只保留轻量的 errorText，调度层统一写 errorText，不再写历史兼容字段 error。
+                      errorText,
+                      ...(node.catchError ? { errorCaptured: true } : {})
+                    }
+                  }
+                : {}),
               [DispatchNodeResponseKeyEnum.skipHandleId]: skipHandleId
             };
           }
@@ -1325,9 +1334,16 @@ export class WorkflowQueue {
           dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] = undefined;
-          dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] = sanitizeModeratedToolNodeResponse(
-            (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
-          );
+          // 当前层已发布可见错误响应且无外层 nodeResponse 时，不额外虚构空壳 toolRes 响应。
+          if (
+            preCheckNodeResponse !== undefined ||
+            !nodeResponseActivity.hasPublishedErrorResponse
+          ) {
+            dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] =
+              sanitizeModeratedToolNodeResponse(
+                (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
+              );
+          }
           nodeSummary.mergeNodeSummary({
             hasModerationBlock: true,
             hasToolResultModerated: true
@@ -1440,8 +1456,6 @@ export class WorkflowQueue {
       });
       const currentNodeError =
         formatCurrentNodeResponse?.errorText ?? formatCurrentNodeResponse?.error;
-      // 仅本轮原始异常参与分类；展示文本不用于重建用户错误身份。
-      const isUserConfigFailure = isUserConfigError(dispatchRes.rawError);
 
       // Queue 只合并 callback 主动贡献的增量；所有 nodeResponse
       // 均交给当前 workflow 的 sink scope 统一提取 summary。
@@ -1471,7 +1485,7 @@ export class WorkflowQueue {
       if (
         dispatchRes.data &&
         !dispatchRes.error &&
-        currentNodeError === undefined &&
+        stepStatus === 'ok' &&
         !this.isStopping(workflowContext)
       ) {
         node.outputs.forEach((item) => {
@@ -1495,17 +1509,17 @@ export class WorkflowQueue {
         usage: nodeUsage
       });
 
-      // Error
-      if (currentNodeError !== undefined) {
-        if (stepSpan && !isUserConfigFailure) {
+      // 与指标共用 stepStatus 三态口径：系统异常记 ERROR，正常记 OK，user_error 保持 UNSET 避免污染告警。
+      if (stepSpan) {
+        if (stepStatus === 'error') {
           stepSpan.setAttribute('fastgpt.workflow.step.error', true);
           stepSpan.setStatus({
             code: SpanStatusCode.ERROR,
-            message: String(currentNodeError)
+            message: String(currentNodeError ?? preModerationErrorCandidate)
           });
+        } else if (stepStatus === 'ok') {
+          stepSpan.setStatus({ code: SpanStatusCode.OK });
         }
-      } else if (stepSpan) {
-        stepSpan.setStatus({ code: SpanStatusCode.OK });
       }
 
       // 统一日志只读取节点返回的原始 Error；responseData 的文本仅用于展示和流程控制。
