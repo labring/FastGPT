@@ -81,6 +81,45 @@ const ToolDetailBody = ({
         {`by ${author}`}
       </Box>
 
+      {parentTool?.engines?.pluginServer && (
+        <Flex mt={3} gap={1.5} alignItems={'center'} flexWrap={'wrap'}>
+          <Box fontWeight={'medium'} fontSize={'13px'} color={'myGray.900'}>
+            {t('app:toolkit_plugin_server_requirement')}
+          </Box>
+          <Box
+            px={2}
+            py={0.5}
+            borderRadius={'6px'}
+            fontSize={'12px'}
+            fontFamily={'mono'}
+            bg={parentTool.compatible === false ? 'orange.50' : 'myGray.100'}
+            color={parentTool.compatible === false ? 'orange.700' : 'myGray.700'}
+            border={'1px solid'}
+            borderColor={parentTool.compatible === false ? 'orange.200' : 'myGray.200'}
+          >
+            {parentTool.engines.pluginServer}
+          </Box>
+          {parentTool.compatible === false && (
+            <Box fontSize={'12px'} color={'orange.600'}>
+              {t('app:toolkit_incompatible_version_tip', {
+                version: parentTool.engines.pluginServer
+              })}
+            </Box>
+          )}
+        </Flex>
+      )}
+
+      {parentTool?.compatible !== false &&
+        parentTool?.latestVersion &&
+        parentTool?.version &&
+        parentTool.latestVersion !== parentTool.version && (
+          <Box mt={2} fontSize={'12px'} color={'myGray.500'}>
+            {t('app:toolkit_newer_version_requires_upgrade', {
+              version: parentTool.latestVersion
+            })}
+          </Box>
+        )}
+
       {actions && <Box mt={3}>{actions}</Box>}
 
       {showPoint && (

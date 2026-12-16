@@ -1,6 +1,7 @@
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
-import { type ToolListItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { PluginEnginesType, ToolListItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -26,6 +27,10 @@ export type ToolListItem = Omit<ToolListItemType, 'type'> & {
   downloadUrl: string;
   toolId: string;
   source?: string;
+  engines?: PluginEnginesType;
+  compatible?: boolean;
+  isLatestVersion?: boolean;
+  latestVersion?: string;
 };
 
 export type ToolListResponse = PaginationResponse<ToolListItem>;
@@ -54,8 +59,9 @@ async function handler(
   });
   const { pageSize, offset } = parsePaginationRequest(req);
   const { searchKey, tags, source, type = 'tool' } = body;
+  const client = resolveMarketplaceClientCompatibility(req);
 
-  const data = await getToolList({ type });
+  const data = await getToolList({ type, client });
   const filteredData = data.filter((item) => {
     if (item.parentId) {
       return false;

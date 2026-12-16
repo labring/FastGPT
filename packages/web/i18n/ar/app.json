@@ -683,5 +683,9 @@
   "chat_agent_config_apply": "تطبيق الإعداد",
   "chat_agent_config_applied": "تم تطبيق الإعداد بنجاح",
   "chat_agent_config_expired": "انتهت صلاحية الإعداد",
-  "switched_to_published_version": "تم التبديل إلى الإصدار المنشور حاليًا."
+  "switched_to_published_version": "تم التبديل إلى الإصدار المنشور حاليًا.",
+  "toolkit_incompatible_badge": "يتطلب الترقية",
+  "toolkit_incompatible_version_tip": "يتطلب خادم الإضافات {{version}}",
+  "toolkit_plugin_server_requirement": "خادم الإضافات",
+  "toolkit_newer_version_requires_upgrade": "يتطلب أحدث إصدار v{{version}} ترقية خادم الإضافات"
 }

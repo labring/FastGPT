@@ -4,6 +4,7 @@ import {
   MarketplacePluginTypeReadSchema,
   MarketplacePluginTypeStrictSchema
 } from '@fastgpt/global/core/plugin/marketplace/type';
+import { PluginEnginesSchema } from '@fastgpt/global/sdk/fastgpt-plugin';
 
 export const AdminDownloadDailyPointSchema = z.object({
   date: z.string(),
@@ -16,6 +17,7 @@ export const AdminPluginVersionSummarySchema = z.object({
   etag: z.string(),
   source: z.string(),
   filename: z.string().optional(),
+  engines: PluginEnginesSchema.optional(),
   createTime: z.string(),
   updateTime: z.string()
 });

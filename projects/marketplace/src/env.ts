@@ -21,6 +21,7 @@ export const marketplaceEnv = createEnv({
 
     AUTH_TOKEN: OptionalTokenSchema,
     COMMUNITY_AUTH_TOKEN: OptionalTokenSchema,
+    MARKETPLACE_LEGACY_PLUGIN_VERSION: z.string().trim().min(1).default('1.3.2'),
     MONGODB_URI: z.string().optional().default(''),
     DB_MAX_LINK: IntSchema.default(20),
 

@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
+  isValidPluginServerVersionRange,
   parsePkg,
+  PluginEnginesSchema,
   type ParsedPkgFile,
   type ToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
@@ -22,6 +24,15 @@ import {
   uploadPkgToS3
 } from '../s3';
 import { refreshToolList } from './data';
+
+export class MarketplaceInvalidEnginesError extends Error {
+  readonly status = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'MarketplaceInvalidEnginesError';
+  }
+}
 
 const streamToBuffer = async (stream: Readable) => {
   const chunks: Buffer[] = [];
@@ -110,6 +121,20 @@ export const uploadMarketplacePkg = async ({
   }
 
   const tool = parsedPkg.info as ToolDetailType;
+  const parsedEngines = tool.engines
+    ? PluginEnginesSchema.safeParse(tool.engines)
+    : ({ success: true, data: undefined } as const);
+  if (!parsedEngines.success) {
+    throw new MarketplaceInvalidEnginesError('Invalid plugin engines metadata');
+  }
+  const pluginServerRange = parsedEngines.data?.pluginServer;
+  if (pluginServerRange && !isValidPluginServerVersionRange(pluginServerRange)) {
+    throw new MarketplaceInvalidEnginesError(
+      `Invalid engines.pluginServer semver range: ${pluginServerRange}`
+    );
+  }
+  const normalizedEngines = pluginServerRange ? { pluginServer: pluginServerRange } : undefined;
+
   const pkgFilename = getPkgFilename({
     pluginId: tool.pluginId,
     version: tool.version,
@@ -131,6 +156,7 @@ export const uploadMarketplacePkg = async ({
     etag: tool.etag,
     source,
     publishId,
+    ...(normalizedEngines ? { engines: normalizedEngines } : {}),
     tool,
     downloadObjectKey: pkgObjectKey,
     downloadUrl,

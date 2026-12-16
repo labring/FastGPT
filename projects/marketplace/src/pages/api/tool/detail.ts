@@ -1,3 +1,4 @@
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolDetails } from '@/service/tool/data';
 import { getPkgdownloadURL, getReadmeURL } from '@/service/s3';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
@@ -25,7 +26,13 @@ async function handler(
     querySchema: GetMarketplaceToolDetailQuerySchema
   });
 
-  const { tools, packageTool, parentToolId } = await getToolDetails({ toolId, version, type });
+  const client = resolveMarketplaceClientCompatibility(req);
+  const { tools, packageTool, parentToolId } = await getToolDetails({
+    toolId,
+    version,
+    type,
+    client
+  });
 
   if (tools.length < 1) {
     res.status(404);

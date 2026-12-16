@@ -7,6 +7,7 @@ import type {
   JSONSchemaOutputType
 } from '@fastgpt/global/core/app/jsonschema';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
+import type { PluginEnginesType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type {
   FlowNodeInputItemType,
   FlowNodeOutputItemType,
@@ -16,6 +17,8 @@ import type {
 export type ToolDetailVersionType = {
   version: string;
   versionDescription?: PluginTextType;
+  engines?: PluginEnginesType;
+  compatible?: boolean;
 };
 
 export type ToolDetailExtendedType = {
@@ -48,6 +51,10 @@ export type ToolDetailExtendedType = {
   readmeUrl?: string;
   readmeUrls?: Partial<Record<localeType, string>>;
   userGuide?: string | null;
+  engines?: PluginEnginesType;
+  compatible?: boolean;
+  isLatestVersion?: boolean;
+  latestVersion?: string;
   versionList: {
     inputs: FlowNodeInputItemType[];
     outputs: FlowNodeOutputItemType[];

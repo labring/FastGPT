@@ -183,6 +183,7 @@ const VersionsTable = ({
             <Tr>
               <Th textTransform={'none'}>{t('marketplace:admin_version_number_col')}</Th>
               <Th textTransform={'none'}>{t('marketplace:admin_source_col')}</Th>
+              <Th textTransform={'none'}>Plugin Server</Th>
               <Th textTransform={'none'}>ETag</Th>
               <Th textTransform={'none'}>{t('marketplace:admin_version_updated_col')}</Th>
               <Th textTransform={'none'} isNumeric>
@@ -220,6 +221,15 @@ const VersionsTable = ({
                     >
                       {ver.source}
                     </MyTag>
+                  </Td>
+                  <Td whiteSpace={'nowrap'}>
+                    {ver.engines?.pluginServer ? (
+                      <Code fontSize={'xs'}>{ver.engines.pluginServer}</Code>
+                    ) : (
+                      <Text fontSize={'xs'} color={'myGray.400'}>
+                        *
+                      </Text>
+                    )}
                   </Td>
                   <Td maxW={'180px'}>
                     <Flex alignItems={'center'} gap={1}>

@@ -5,6 +5,7 @@ import {
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
 import { getPkgdownloadURL } from '@/service/s3';
 import { increaseDownloadCount } from '@/service/downloadCount';
@@ -43,23 +44,53 @@ async function handler(
     throw new Error('toolId or toolIds is required');
   }
 
-  const filterTools = toolIds && toolIds.length > 0 ? toolIds : toolId ? [toolId] : [];
-  const toolList =
-    toolId && version
-      ? await getToolList({ ...(type ? { type } : {}), toolId: toolId.split('/')[0], version })
-      : await (type ? getToolList({ type }) : getToolList());
-  const tools = toolList.filter((item) => filterTools.includes(item.toolId));
+  const client = resolveMarketplaceClientCompatibility(req);
 
-  if (toolId && version && tools.length === 0) {
-    throw new Error('tool not found');
+  if (toolId) {
+    const toolList = version
+      ? await getToolList({
+          ...(type ? { type } : {}),
+          toolId: toolId.split('/')[0],
+          version,
+          client
+        })
+      : await getToolList({ ...(type ? { type } : {}), client });
+    const matched = toolList.find((item) => item.toolId === toolId);
+
+    if (matched?.compatible === false) {
+      res.status(400).json({
+        code: 400,
+        message: 'tool version is not compatible with current plugin server'
+      });
+      return '';
+    }
+
+    if (!matched) {
+      if (version || client.mode !== 'all') {
+        throw new Error('tool not found');
+      }
+      return getPkgdownloadURL(toolId);
+    }
+
+    await increaseDownloadCount(matched.toolId, matched.type ?? type ?? 'tool');
+    return matched.downloadUrl || getPkgdownloadURL(toolId);
   }
 
-  for await (const tool of tools) {
+  const requestedToolIds = toolIds ?? [];
+  const toolList = await getToolList({ ...(type ? { type } : {}), client });
+  const toolMap = new Map(toolList.map((item) => [item.toolId, item]));
+  const resolvedTools = requestedToolIds.map((requestedId) => {
+    const matched = toolMap.get(requestedId);
+    if (!matched || matched.compatible === false) {
+      throw new Error(`No compatible version found for tool: ${requestedId}`);
+    }
+    return matched;
+  });
+
+  for await (const tool of resolvedTools) {
     await increaseDownloadCount(tool.toolId, tool.type ?? type ?? 'tool');
   }
 
-  return toolId
-    ? tools[0]?.downloadUrl || getPkgdownloadURL(toolId)
-    : Array.from(tools.map((tool) => tool.downloadUrl || getPkgdownloadURL(tool.toolId)));
+  return resolvedTools.map((tool) => tool.downloadUrl || getPkgdownloadURL(tool.toolId));
 }
 export default NextAPI(handler);
