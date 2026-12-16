@@ -583,3 +583,7 @@ export const htmlTemplate = `<!DOCTYPE html>
   <body>{{CHAT_CONTENT}}</body>
 </html>
 `;
+
+/** 替换导出模板占位符；回调形式避免聊天正文中的 `$&`/`$'`/`$\`` 被当作替换模式。 */
+export const renderChatHistoryHtml = (content: string) =>
+  htmlTemplate.replace('{{CHAT_CONTENT}}', () => content);

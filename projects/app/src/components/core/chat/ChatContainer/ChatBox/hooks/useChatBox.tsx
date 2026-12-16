@@ -1,7 +1,7 @@
 import { type ExportChatType } from '@/types/chat';
 import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { useCallback } from 'react';
-import { htmlTemplate } from '@/web/core/chat/constants';
+import { renderChatHistoryHtml } from '@/web/core/chat/constants';
 import { fileDownload } from '@/web/common/file/utils';
 import { useTranslation } from 'next-i18next';
 export const useChatBox = () => {
@@ -35,7 +35,7 @@ export const useChatBox = () => {
           </div>`;
         });
 
-        const html = htmlTemplate.replace('{{CHAT_CONTENT}}', dom.join('\n'));
+        const html = renderChatHistoryHtml(dom.join('\n'));
         return html;
       };
 
@@ -87,7 +87,7 @@ ${JSON.stringify(item.tool, null, 2)}
           const html = getHistoryHtml();
 
           html &&
-            // @ts-ignore
+            // @ts-expect-error html2pdf is loaded from a global script
             html2pdf(html, {
               margin: 0,
               filename: `${t('chat:chat_history')}.pdf`
