@@ -6,6 +6,8 @@ import { isHttpUrl } from '@fastgpt/global/common/string/url';
 import { StorageVendorSchema } from '@fastgpt/global/common/system/config/schemas/storage';
 import { LogLevelSchema, StorageCosProtocolSchema } from '@fastgpt/global/common/system/env';
 
+export const DEFAULT_MARKETPLACE_LEGACY_PLUGIN_VERSION = '1.3.2';
+
 // 将仅包含空白字符的令牌环境变量归一为 undefined，确保 AUTH_TOKEN / COMMUNITY_AUTH_TOKEN 严格 fail-closed。
 const OptionalTokenSchema = z
   .string()
@@ -21,7 +23,11 @@ export const marketplaceEnv = createEnv({
 
     AUTH_TOKEN: OptionalTokenSchema,
     COMMUNITY_AUTH_TOKEN: OptionalTokenSchema,
-    MARKETPLACE_LEGACY_PLUGIN_VERSION: z.string().trim().min(1).default('1.3.2'),
+    MARKETPLACE_LEGACY_PLUGIN_VERSION: z
+      .string()
+      .trim()
+      .min(1)
+      .default(DEFAULT_MARKETPLACE_LEGACY_PLUGIN_VERSION),
     MONGODB_URI: z.string().optional().default(''),
     DB_MAX_LINK: IntSchema.default(20),
 

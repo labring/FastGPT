@@ -10,7 +10,6 @@ import {
   MarketplaceOfficialSource,
   MarketplaceToolsResponseSchema,
   type MarketplaceSourceFilterType,
-  type MarketplaceToolListItemType,
   type MarketplaceToolsResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -22,9 +21,6 @@ export type ToolListBody = PaginationProps<{
   source?: MarketplaceSourceFilterType;
   type?: 'tool' | 'moderation';
 }>;
-
-export type ToolListItem = MarketplaceToolListItemType;
-export type ToolListResponse = MarketplaceToolsResponseType;
 
 const getToolTags = (item: { tags?: readonly string[] | null }): readonly string[] =>
   Array.isArray(item.tags) ? item.tags : [];
@@ -43,7 +39,7 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
 async function handler(
   req: ApiRequestProps<ToolListBody, ToolListQuery>,
   res: ApiResponseType<any>
-): Promise<ToolListResponse> {
+): Promise<MarketplaceToolsResponseType> {
   const { body } = parseApiInput({
     req,
     bodySchema: GetMarketplaceToolsBodySchema

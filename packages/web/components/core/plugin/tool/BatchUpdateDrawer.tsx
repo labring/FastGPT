@@ -32,6 +32,11 @@ import {
   type ToolDetailFetchResponse,
   type ToolDetailVersionType
 } from './ToolDetail';
+import {
+  buildToolVersionMenuItems,
+  getIncompatibleVersionTip,
+  hasIncompatibleLatestVersion
+} from './ToolDetail/compatibility';
 
 type ViewMode = 'list' | 'detail';
 
@@ -146,16 +151,15 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     parentTool?.compatible === false || activeVersionMeta?.compatible === false;
   const activeRequiredServerRange =
     parentTool?.engines?.pluginServer ?? activeVersionMeta?.engines?.pluginServer;
-  const activeIncompatibleTip =
-    isActiveVersionIncompatible && activeRequiredServerRange
-      ? t('app:toolkit_incompatible_version_tip', { version: activeRequiredServerRange })
-      : undefined;
-  const hasIncompatibleLatestVersion = Boolean(
-    parentTool?.latestVersion &&
-      toolVersions.some(
-        (item) => item.version === parentTool.latestVersion && item.compatible === false
-      )
-  );
+  const activeIncompatibleTip = getIncompatibleVersionTip({
+    isIncompatible: isActiveVersionIncompatible,
+    requiredRange: activeRequiredServerRange,
+    t
+  });
+  const showIncompatibleLatestVersionTip = hasIncompatibleLatestVersion({
+    latestVersion: parentTool?.latestVersion,
+    versions: toolVersions
+  });
 
   const handleClose = useCallback(() => {
     setViewMode('list');
@@ -296,38 +300,11 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                   }
                   menuList={[
                     {
-                      children: toolVersions.map((item) => {
-                        const itemIncompatible = item.compatible === false;
-                        const itemTip =
-                          itemIncompatible && item.engines?.pluginServer
-                            ? t('app:toolkit_incompatible_version_tip', {
-                                version: item.engines.pluginServer
-                              })
-                            : undefined;
-                        return {
-                          label:
-                            itemIncompatible && itemTip ? (
-                              <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
-                                <Box>{item.version}</Box>
-                                <Box fontSize={'11px'} color={'myGray.500'} flexShrink={0}>
-                                  {itemTip}
-                                </Box>
-                              </Flex>
-                            ) : (
-                              item.version
-                            ),
-                          description:
-                            !itemIncompatible && item.engines?.pluginServer
-                              ? `${t('app:toolkit_plugin_server_requirement')} ${item.engines.pluginServer}`
-                              : undefined,
-                          disabled: itemIncompatible,
-                          disabledTip: itemTip,
-                          isActive: item.version === activeVersion,
-                          onClick: () => {
-                            if (itemIncompatible) return;
-                            setSelectedVersion(item.version);
-                          }
-                        };
+                      children: buildToolVersionMenuItems({
+                        versions: toolVersions,
+                        activeVersion,
+                        t,
+                        onSelect: (version) => setSelectedVersion(version)
                       })
                     }
                   ]}
@@ -491,7 +468,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
               isToolSet={isToolSet}
               subTools={subTools}
               readmeContent={readmeContent}
-              showNewerVersionUpgradeTip={hasIncompatibleLatestVersion}
+              showNewerVersionUpgradeTip={showIncompatibleLatestVersionTip}
               actions={
                 <Flex gap={2}>
                   <MyTooltip label={activeIncompatibleTip}>
@@ -501,9 +478,9 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                       variant="primary"
                       isLoading={isUpdatingSingle || isSelectedToolUpdating || loadingDetail}
                       isDisabled={isSelectedToolDeleting || isActiveVersionIncompatible}
-                      onClick={() => {
+                      onClick={async () => {
                         if (isActiveVersionIncompatible) return;
-                        void handleUpdateSingle();
+                        await handleUpdateSingle();
                       }}
                     >
                       {t('app:custom_plugin_update')}

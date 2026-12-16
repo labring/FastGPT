@@ -29,6 +29,11 @@ import {
   type ToolDetailFetchResponse,
   type ToolDetailVersionType
 } from './ToolDetail';
+import {
+  buildToolVersionMenuItems,
+  getIncompatibleVersionTip,
+  hasIncompatibleLatestVersion
+} from './ToolDetail/compatibility';
 import { getInitialToolDetailVersion, isToolVersionInstalled } from './utils';
 
 const ToolDetailHeaderSkeleton = () => (
@@ -189,17 +194,21 @@ const ToolDetailDrawer = ({
     installedVersions: installedToolVersions?.map((item) => item.version),
     installedVersion
   });
+  const currentVersionMeta = toolVersions.find((item) => item.version === currentVersion);
   const isCurrentVersionIncompatible =
     !isDownload &&
     (parentTool?.compatible === false ||
+      currentVersionMeta?.compatible === false ||
       (parentTool?.compatible === undefined && selectedTool.compatible === false));
   const requiredPluginServerRange =
-    parentTool?.engines?.pluginServer ?? selectedTool.engines?.pluginServer;
-  const incompatibleTip = isCurrentVersionIncompatible
-    ? t('app:toolkit_incompatible_version_tip', {
-        version: requiredPluginServerRange || ''
-      })
-    : undefined;
+    parentTool?.engines?.pluginServer ??
+    currentVersionMeta?.engines?.pluginServer ??
+    selectedTool.engines?.pluginServer;
+  const incompatibleTip = getIncompatibleVersionTip({
+    isIncompatible: isCurrentVersionIncompatible,
+    requiredRange: requiredPluginServerRange,
+    t
+  });
   const latestCompatibleVersion =
     toolVersions.find((item) => item.compatible !== false)?.version ??
     toolVersions[0]?.version ??
@@ -209,9 +218,9 @@ const ToolDetailDrawer = ({
     !!isInstalled &&
     !!onUpdate &&
     mode !== 'marketplace' &&
-    !isCurrentVersionIncompatible &&
-    isLatestVersionSelected &&
-    (!!selectedTool.update || (!!installedVersion && installedVersion !== currentVersion));
+    (isCurrentVersionIncompatible ||
+      (isLatestVersionSelected &&
+        (!!selectedTool.update || (!!installedVersion && installedVersion !== currentVersion))));
   const showInstallButton = showActionButton && !isCurrentVersionInstalled && !hasUpdateButton;
   const showUninstallButton =
     (mode === 'admin' || mode === 'team') && !!isInstalled && !!onDelete && !showInstallButton;
@@ -254,43 +263,19 @@ const ToolDetailDrawer = ({
                     }
                     menuList={[
                       {
-                        children: toolVersions.map((item) => {
-                          const itemIncompatible = !isDownload && item.compatible === false;
-                          const itemTip =
-                            itemIncompatible && item.engines?.pluginServer
-                              ? t('app:toolkit_incompatible_version_tip', {
-                                  version: item.engines.pluginServer
-                                })
-                              : undefined;
-                          return {
-                            label:
-                              itemIncompatible && itemTip ? (
-                                <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
-                                  <Box>{item.version}</Box>
-                                  <Box fontSize={'11px'} color={'myGray.500'} flexShrink={0}>
-                                    {itemTip}
-                                  </Box>
-                                </Flex>
-                              ) : (
-                                item.version
-                              ),
-                            description:
-                              !itemIncompatible && item.engines?.pluginServer
-                                ? `${t('app:toolkit_plugin_server_requirement')} ${item.engines.pluginServer}`
-                                : undefined,
-                            disabled: itemIncompatible,
-                            disabledTip: itemTip,
-                            isActive: item.version === currentVersion,
-                            onClick: () => {
-                              if (itemIncompatible) return;
-                              setVersionSelection({
-                                toolId: selectedTool.id,
-                                sourceVersion: selectedTool.version,
-                                selectedVersion: item.version
-                              });
-                              onVersionChange?.(item.version);
-                            }
-                          };
+                        children: buildToolVersionMenuItems({
+                          versions: toolVersions,
+                          activeVersion: currentVersion,
+                          disableIncompatible: !isDownload,
+                          t,
+                          onSelect: (version) => {
+                            setVersionSelection({
+                              toolId: selectedTool.id,
+                              sourceVersion: selectedTool.version,
+                              selectedVersion: version
+                            });
+                            onVersionChange?.(version);
+                          }
                         })
                       }
                     ]}
@@ -328,13 +313,10 @@ const ToolDetailDrawer = ({
               showPoint={showPoint}
               showNewerVersionUpgradeTip={
                 !isDownload &&
-                Boolean(
-                  parentTool?.latestVersion &&
-                    toolVersions.some(
-                      (item) =>
-                        item.version === parentTool.latestVersion && item.compatible === false
-                    )
-                )
+                hasIncompatibleLatestVersion({
+                  latestVersion: parentTool?.latestVersion,
+                  versions: toolVersions
+                })
               }
               systemTitle={systemTitle}
               activationAction={renderActivationAction?.({
@@ -373,20 +355,24 @@ const ToolDetailDrawer = ({
                       </MyTooltip>
                     )}
                     {hasUpdateButton && (
-                      <Button
-                        variant="primary"
-                        flex={'1 1 0'}
-                        minW={0}
-                        isLoading={isUpdating || loadingDetail}
-                        onClick={async () => {
-                          await onUpdate?.(currentVersion);
-                          if (onFetchInstalledVersions) {
-                            await fetchInstalledToolVersions(selectedTool.id);
-                          }
-                        }}
-                      >
-                        {t('app:custom_plugin_update')}
-                      </Button>
+                      <MyTooltip label={incompatibleTip}>
+                        <Button
+                          variant="primary"
+                          flex={'1 1 0'}
+                          minW={0}
+                          isLoading={isUpdating || loadingDetail}
+                          isDisabled={isCurrentVersionIncompatible}
+                          onClick={async () => {
+                            if (isCurrentVersionIncompatible) return;
+                            await onUpdate?.(currentVersion);
+                            if (onFetchInstalledVersions) {
+                              await fetchInstalledToolVersions(selectedTool.id);
+                            }
+                          }}
+                        >
+                          {t('app:custom_plugin_update')}
+                        </Button>
+                      </MyTooltip>
                     )}
                     {showUninstallButton && (
                       <Button

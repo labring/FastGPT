@@ -1,8 +1,11 @@
-import type { ToolListBody, ToolListResponse } from '@/pages/api/tool/list';
+import type { ToolListBody } from '@/pages/api/tool/list';
 import type { ToolDetailResponse } from '@/pages/api/tool/detail';
-import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
-import { MARKETPLACE_PLUGIN_VERSION_HEADER } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import {
+  MARKETPLACE_PLUGIN_VERSION_HEADER,
+  type GetMarketplaceToolVersionsResponseType,
+  type MarketplaceToolsResponseType
+} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
 const PUBLIC_MARKETPLACE_HEADERS = {
   [MARKETPLACE_PLUGIN_VERSION_HEADER]: '*'
@@ -17,7 +20,7 @@ export const getMarketplaceTools = async (body: ToolListBody) => {
       ...PUBLIC_MARKETPLACE_HEADERS
     }
   }).then((res) => res.json());
-  return res.data as ToolListResponse;
+  return res.data as MarketplaceToolsResponseType;
 };
 
 export const getMarketplaceToolDetail = async ({
@@ -60,7 +63,7 @@ export const getMarketplaceToolVersions = async (
     method: 'GET',
     headers: PUBLIC_MARKETPLACE_HEADERS
   }).then((res) => res.json());
-  return res.data as ToolVersionListResponse;
+  return res.data as GetMarketplaceToolVersionsResponseType;
 };
 
 export const getToolTags = async () => {
