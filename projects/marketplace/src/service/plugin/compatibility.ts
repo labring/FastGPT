@@ -20,10 +20,6 @@ type RequestWithHeaders = {
   headers?: Record<string, string | string[] | undefined>;
 };
 
-const getLegacyBaselineVersion = (): string =>
-  normalizePluginServerVersion(marketplaceEnv.MARKETPLACE_LEGACY_PLUGIN_VERSION) ??
-  FALLBACK_LEGACY_PLUGIN_VERSION;
-
 /**
  * 解析请求头 `x-fastgpt-plugin-version` 为三态兼容上下文：
  * - `*`：官网公开浏览，返回全量最新版本；
@@ -33,6 +29,10 @@ const getLegacyBaselineVersion = (): string =>
 export const resolveMarketplaceClientCompatibility = (
   req?: RequestWithHeaders
 ): MarketplaceClientVersionContext => {
+  const getLegacyBaselineVersion = (): string =>
+    normalizePluginServerVersion(marketplaceEnv.MARKETPLACE_LEGACY_PLUGIN_VERSION) ??
+    FALLBACK_LEGACY_PLUGIN_VERSION;
+
   const rawHeader = req?.headers?.[MARKETPLACE_PLUGIN_VERSION_HEADER];
   const rawValue = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim();
   const legacyVersion = getLegacyBaselineVersion();
@@ -57,6 +57,9 @@ export const resolveMarketplaceClientCompatibility = (
   return { mode: 'legacy', serverVersion: legacyVersion };
 };
 
+/**
+ * 判断单条市场索引记录是否兼容当前客户端版本上下文（`all` 模式下恒兼容）。
+ */
 export const isMarketplaceIndexCompatible = ({
   engines,
   client

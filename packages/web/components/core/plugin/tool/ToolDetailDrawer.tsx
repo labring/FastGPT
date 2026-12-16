@@ -326,6 +326,16 @@ const ToolDetailDrawer = ({
               readmeContent={readmeContent}
               loadingReadme={loadingReadme}
               showPoint={showPoint}
+              showNewerVersionUpgradeTip={
+                !isDownload &&
+                Boolean(
+                  parentTool?.latestVersion &&
+                    toolVersions.some(
+                      (item) =>
+                        item.version === parentTool.latestVersion && item.compatible === false
+                    )
+                )
+              }
               systemTitle={systemTitle}
               activationAction={renderActivationAction?.({
                 parentTool,

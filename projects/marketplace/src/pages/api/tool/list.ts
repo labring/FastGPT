@@ -1,7 +1,6 @@
 import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
-import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
-import type { PluginEnginesType, ToolListItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { PaginationProps } from '@fastgpt/global/openapi/api';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -9,7 +8,10 @@ import { getPkgdownloadURL } from '@/service/s3';
 import {
   GetMarketplaceToolsBodySchema,
   MarketplaceOfficialSource,
-  type MarketplaceSourceFilterType
+  MarketplaceToolsResponseSchema,
+  type MarketplaceSourceFilterType,
+  type MarketplaceToolListItemType,
+  type MarketplaceToolsResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -21,19 +23,8 @@ export type ToolListBody = PaginationProps<{
   type?: 'tool' | 'moderation';
 }>;
 
-export type ToolListItem = Omit<ToolListItemType, 'type'> & {
-  type?: 'tool' | 'moderation';
-  downloadCount: number;
-  downloadUrl: string;
-  toolId: string;
-  source?: string;
-  engines?: PluginEnginesType;
-  compatible?: boolean;
-  isLatestVersion?: boolean;
-  latestVersion?: string;
-};
-
-export type ToolListResponse = PaginationResponse<ToolListItem>;
+export type ToolListItem = MarketplaceToolListItemType;
+export type ToolListResponse = MarketplaceToolsResponseType;
 
 const getToolTags = (item: { tags?: readonly string[] | null }): readonly string[] =>
   Array.isArray(item.tags) ? item.tags : [];
@@ -80,7 +71,7 @@ async function handler(
     return true;
   });
 
-  return {
+  return MarketplaceToolsResponseSchema.parse({
     list: filteredData.slice(offset, offset + pageSize).map((item) => ({
       ...item,
       hasSecret: hasSecretSchemaProperties(item.secretSchema),
@@ -88,7 +79,7 @@ async function handler(
       downloadUrl: item.downloadUrl || getPkgdownloadURL(item.toolId)
     })),
     total: filteredData.length
-  };
+  });
 }
 
 export default NextAPI(handler);

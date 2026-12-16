@@ -5,8 +5,7 @@ import {
   isValidPluginServerVersionRange,
   parsePkg,
   PluginEnginesSchema,
-  type ParsedPkgFile,
-  type ToolDetailType
+  type ParsedPkgFile
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
   MarketplaceOfficialSource,
@@ -115,12 +114,11 @@ export const uploadMarketplacePkg = async ({
     throw new Error(formatPkgParseError(parseError || 'Parse pkg failed'));
   }
 
-  const pluginType = (parsedPkg.info as { type?: string }).type;
+  const tool = parsedPkg.info;
+  const pluginType: string = tool.type;
   if (pluginType !== 'tool' && pluginType !== 'moderation') {
     throw new Error(`Unsupported plugin type: ${pluginType}`);
   }
-
-  const tool = parsedPkg.info as ToolDetailType;
   const parsedEngines = tool.engines
     ? PluginEnginesSchema.safeParse(tool.engines)
     : ({ success: true, data: undefined } as const);

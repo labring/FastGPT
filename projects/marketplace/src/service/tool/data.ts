@@ -200,17 +200,12 @@ export const getToolVersionList = async ({
   const groups = groupSortedIndexesByPlugin(indexes);
 
   return groups.flatMap((sortedIndexes) => {
-    const target =
-      client.mode === 'all'
-        ? sortedIndexes[0]
-        : sortedIndexes.find((index) =>
-            isMarketplaceIndexCompatible({ engines: index.engines, client })
-          );
-
-    if (!target) {
+    const selected = selectMarketplacePluginIndex({ sortedIndexes, client });
+    if (!selected || !selected.compatible) {
       return [];
     }
 
+    const { index: target } = selected;
     return [
       {
         toolId: target.pluginId,
@@ -260,24 +255,25 @@ export const getToolList = async ({
     latestVersion: string;
   };
 
-  let selectedItems: SelectedRecord[];
-  if (version) {
-    selectedItems = evaluateIndexesForClient({
-      indexes,
-      client,
-      includeIncompatibleInLegacy
-    }).map(({ index, compatible }) => ({
-      index,
-      compatible,
-      isLatestVersion: true,
-      latestVersion: index.version
-    }));
-  } else {
-    selectedItems = groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
+  const selectedItems: SelectedRecord[] = (() => {
+    if (version) {
+      return evaluateIndexesForClient({
+        indexes,
+        client,
+        includeIncompatibleInLegacy
+      }).map(({ index, compatible }) => ({
+        index,
+        compatible,
+        isLatestVersion: true,
+        latestVersion: index.version
+      }));
+    }
+
+    return groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
       const selected = selectMarketplacePluginIndex({ sortedIndexes, client });
       return selected ? [selected] : [];
     });
-  }
+  })();
 
   if (selectedItems.length === 0) return [];
 
@@ -340,18 +336,19 @@ export const getToolDetails = async ({
     compatible: boolean;
   };
 
-  let candidates: DetailCandidate[];
-  if (version) {
-    const matched = sortedIndexes.filter((index) => index.version === version);
-    candidates = evaluateIndexesForClient({ indexes: matched, client });
-  } else {
+  const candidates: DetailCandidate[] = (() => {
+    if (version) {
+      const matched = sortedIndexes.filter((index) => index.version === version);
+      return evaluateIndexesForClient({ indexes: matched, client });
+    }
+
     const evaluated = evaluateIndexesForClient({ indexes: sortedIndexes, client });
     // 兼容版本优先；versioned 下若无兼容版本（含仅存在于不兼容新版本的子工具）回退最新不兼容版本。
-    candidates = [
+    return [
       ...evaluated.filter((item) => item.compatible),
       ...evaluated.filter((item) => !item.compatible)
     ];
-  }
+  })();
 
   if (candidates.length === 0) {
     return { tools: [], packageTool: undefined, parentToolId };
