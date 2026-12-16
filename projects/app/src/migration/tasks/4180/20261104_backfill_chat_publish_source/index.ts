@@ -8,9 +8,13 @@ import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import {
   backfillPublishSourceBatch,
+  backfillPublishSourceRecords,
+  createPublishSourceOutLinkCache,
   getPublishSourceMigrationModel,
+  readPublishSourceBackfillBatch,
   readPublishSourceValidationBatch,
-  type PublishSourceMigrationStage
+  type PublishSourceMigrationStage,
+  type PublishSourceRawRecord
 } from './service';
 
 const CursorSchema = z.object({
@@ -32,6 +36,23 @@ const CheckpointSchema = z.object({
     .optional()
 });
 
+const DEFAULT_MAX_BACKFILL_BATCH_SIZE = 2_000;
+const DEFAULT_MAX_VALIDATION_BATCH_SIZE = 10_000;
+const DEFAULT_WRITE_CHUNK_SIZE = 500;
+const DEFAULT_PROGRESS_REPORT_INTERVAL_MS = 2_000;
+
+export type BackfillChatPublishSourceOptions = {
+  backfillBatchSize?: number;
+  validationBatchSize?: number;
+  writeChunkSize?: number;
+  writeConcurrency?: Partial<Record<PublishSourceMigrationStage, number>>;
+  progressReportIntervalMs?: number;
+  prefetch?: boolean;
+};
+
+const formatFailureMessage = (error: unknown) =>
+  error instanceof Error ? error.message.slice(0, 500) : 'Invalid legacy source';
+
 /**
  * 独立后台分批断点回填，先重试历史失败项，再按两库各自的固定 _id 上界扫描。
  * 每条条件写入可重放；完整错误快照先于 checkpoint 保存，避免跳过坏数据后永久遗漏。
@@ -40,7 +61,31 @@ const CheckpointSchema = z.object({
  * 完成校验按 _id 分批读取最小来源字段，同一遍扫描完成两项统计；校验游标与累计值一起保存。
  * 校验失败批次不推进断点，修复后重读该批；数据库异常同样保留此前已完成的校验进度。
  */
-export const backfillChatPublishSource = async (context: SystemMigrationContext) => {
+export const backfillChatPublishSource = async (
+  context: SystemMigrationContext,
+  options?: BackfillChatPublishSourceOptions
+) => {
+  const backfillBatchSize = Math.max(
+    1,
+    options?.backfillBatchSize ??
+      Math.min(DEFAULT_MAX_BACKFILL_BATCH_SIZE, systemMigrationBatchSize * 15)
+  );
+  const validationBatchSize = Math.max(
+    1,
+    options?.validationBatchSize ??
+      Math.min(DEFAULT_MAX_VALIDATION_BATCH_SIZE, systemMigrationBatchSize * 35)
+  );
+  const writeChunkSize = Math.max(1, options?.writeChunkSize ?? DEFAULT_WRITE_CHUNK_SIZE);
+  const writeConcurrency: Record<PublishSourceMigrationStage, number> = {
+    chats: Math.max(1, options?.writeConcurrency?.chats ?? 2),
+    chatLogs: Math.max(1, options?.writeConcurrency?.chatLogs ?? 4)
+  };
+  const progressReportIntervalMs = Math.max(
+    0,
+    options?.progressReportIntervalMs ?? DEFAULT_PROGRESS_REPORT_INTERVAL_MS
+  );
+  const prefetch = options?.prefetch ?? true;
+
   const stages = ['chats', 'chatLogs'] as const;
   await context.reportProgress({ key: 'chats', status: SystemMigrationStatusEnum.running });
   let checkpoint = await context.getCheckpoint(CheckpointSchema);
@@ -79,22 +124,33 @@ export const backfillChatPublishSource = async (context: SystemMigrationContext)
       failures.set(`${failure.stageKey}:${failure.data.id}`, failure);
     }
   }
+  const outLinkCache = createPublishSourceOutLinkCache();
 
-  /** 只保存必要 ID 与原因；达到错误上界即中止，避免一次扫描积累无界错误列表。 */
-  const processBatch = async (stage: PublishSourceMigrationStage, ids: string[]) => {
-    context.signal.throwIfAborted();
-    await context.assertActive();
-    const batchFailures = await backfillPublishSourceBatch({ stage, ids });
-    for (const id of ids) failures.delete(`${stage}:${id}`);
-    for (const [id, error] of batchFailures) {
-      failures.set(`${stage}:${id}`, {
-        stageKey: stage,
-        data: { id },
-        reason: {
-          message: error instanceof Error ? error.message.slice(0, 500) : 'Invalid legacy source'
+  const applyBatchFailures = (
+    stage: PublishSourceMigrationStage,
+    ids: string[],
+    batchFailures: Map<string, unknown>
+  ): boolean => {
+    let changed = false;
+    for (const id of ids) {
+      const key = `${stage}:${id}`;
+      const error = batchFailures.get(id);
+      if (error === undefined) {
+        if (failures.delete(key)) changed = true;
+      } else {
+        const message = formatFailureMessage(error);
+        const existing = failures.get(key);
+        if (!existing || existing.reason.message !== message) {
+          failures.set(key, {
+            stageKey: stage,
+            data: { id },
+            reason: { message }
+          });
+          changed = true;
         }
-      });
+      }
     }
+    return changed;
   };
 
   for (const stage of stages) {
@@ -108,57 +164,107 @@ export const backfillChatPublishSource = async (context: SystemMigrationContext)
     const retryIds = [...failures.values()]
       .filter((item) => item.stageKey === stage)
       .map((failure) => String(failure.data.id));
-    for (let offset = 0; offset < retryIds.length; offset += systemMigrationBatchSize) {
-      await processBatch(stage, retryIds.slice(offset, offset + systemMigrationBatchSize));
-      await context.reportFailedRecords([...failures.values(), ...validationFailures]);
-    }
-    await context.reportFailedRecords([...failures.values(), ...validationFailures]);
-    while (checkpoint[stage].endId) {
+    for (let offset = 0; offset < retryIds.length; offset += backfillBatchSize) {
       context.signal.throwIfAborted();
       await context.assertActive();
-      const cursor = checkpoint[stage];
-      const records = await getPublishSourceMigrationModel(stage)
-        .find(
-          {
-            _id: {
-              $lte: new Types.ObjectId(cursor.endId!),
-              ...(cursor.lastId ? { $gt: new Types.ObjectId(cursor.lastId) } : {})
-            }
-          },
-          { projection: { _id: 1 } }
-        )
-        .sort({ _id: 1 })
-        .limit(systemMigrationBatchSize)
-        .toArray();
-      if (!records.length) break;
-      await processBatch(
+      const batchIds = retryIds.slice(offset, offset + backfillBatchSize);
+      const batchFailures = await backfillPublishSourceBatch({
         stage,
-        records.map((record) => String(record._id))
-      );
-      if (failures.size >= systemMigrationBatchSize * 10) {
-        await context.fail({
-          message: 'Too many invalid legacy sources; repair reported records before retrying',
-          failedRecords: [...failures.values(), ...validationFailures]
-        });
-      }
-      // 失败快照在断点之前持久化，提交后中断时重扫该批仍保持正确。
-      await context.reportFailedRecords([...failures.values(), ...validationFailures]);
-      checkpoint[stage] = {
-        ...cursor,
-        lastId: String(records.at(-1)!._id),
-        scanned: cursor.scanned + records.length
-      };
-      if (stage === 'chats') {
-        // 兼容扫描期间插入上界内记录，避免进度超过总量而被框架拒绝。
-        checkpoint.chats.total = Math.max(checkpoint.chats.total ?? 0, checkpoint.chats.scanned);
-      }
-      await context.saveCheckpoint(checkpoint);
-      await context.reportProgress({
-        key: stage,
-        status: SystemMigrationStatusEnum.running,
-        current: checkpoint[stage].scanned,
-        ...(stage === 'chats' ? { total: checkpoint.chats.total } : {})
+        ids: batchIds,
+        writeChunkSize,
+        writeConcurrency: writeConcurrency[stage],
+        signal: context.signal
       });
+      context.signal.throwIfAborted();
+      if (applyBatchFailures(stage, batchIds, batchFailures)) {
+        await context.reportFailedRecords([...failures.values(), ...validationFailures]);
+      }
+    }
+
+    let lastProgressReportAt = Date.now();
+    const initialCursor = checkpoint[stage];
+    let hasMore = Boolean(initialCursor.endId && initialCursor.lastId !== initialCursor.endId);
+    let nextBatchPromise: Promise<PublishSourceRawRecord[]> | null = null;
+
+    try {
+      while (hasMore) {
+        context.signal.throwIfAborted();
+        await context.assertActive();
+        const cursor = checkpoint[stage];
+        const rawRecords = await (nextBatchPromise ??
+          readPublishSourceBackfillBatch({
+            stage,
+            endId: cursor.endId!,
+            lastId: cursor.lastId,
+            limit: backfillBatchSize,
+            signal: context.signal
+          }));
+        nextBatchPromise = null;
+        context.signal.throwIfAborted();
+        if (!rawRecords.length) break;
+
+        const batchIds = rawRecords.map((record) => String(record._id));
+        const nextLastId = batchIds.at(-1)!;
+        hasMore = rawRecords.length === backfillBatchSize && nextLastId !== cursor.endId;
+        // 满批且未抵达上界时并行预取下一批只读数据，与当前批散写交叠执行。
+        if (prefetch && hasMore) {
+          nextBatchPromise = readPublishSourceBackfillBatch({
+            stage,
+            endId: cursor.endId!,
+            lastId: nextLastId,
+            limit: backfillBatchSize,
+            signal: context.signal
+          });
+          nextBatchPromise.catch(() => {});
+        }
+
+        const batchFailures = await backfillPublishSourceRecords({
+          stage,
+          rawRecords,
+          outLinkCache: stage === 'chats' ? outLinkCache : undefined,
+          writeChunkSize,
+          writeConcurrency: writeConcurrency[stage],
+          signal: context.signal
+        });
+        context.signal.throwIfAborted();
+        const failuresChanged = applyBatchFailures(stage, batchIds, batchFailures);
+
+        if (failures.size >= systemMigrationBatchSize * 10) {
+          await context.fail({
+            message: 'Too many invalid legacy sources; repair reported records before retrying',
+            failedRecords: [...failures.values(), ...validationFailures]
+          });
+        }
+        // 仅当失败集合变化时再同步错误快照，且必须在推进 checkpoint 前落盘，避免空跑分布式事务。
+        if (failuresChanged) {
+          await context.reportFailedRecords([...failures.values(), ...validationFailures]);
+        }
+        checkpoint[stage] = {
+          ...cursor,
+          lastId: nextLastId,
+          scanned: cursor.scanned + rawRecords.length
+        };
+        if (stage === 'chats') {
+          // 兼容扫描期间插入上界内记录，避免进度超过总量而被框架拒绝。
+          checkpoint.chats.total = Math.max(checkpoint.chats.total ?? 0, checkpoint.chats.scanned);
+        }
+        await context.saveCheckpoint(checkpoint);
+        const now = Date.now();
+        if (
+          progressReportIntervalMs === 0 ||
+          now - lastProgressReportAt >= progressReportIntervalMs
+        ) {
+          await context.reportProgress({
+            key: stage,
+            status: SystemMigrationStatusEnum.running,
+            current: checkpoint[stage].scanned,
+            ...(stage === 'chats' ? { total: checkpoint.chats.total } : {})
+          });
+          lastProgressReportAt = now;
+        }
+      }
+    } finally {
+      await nextBatchPromise?.catch(() => {});
     }
     if (stage === 'chats' && checkpoint.chats.total !== checkpoint.chats.scanned) {
       // 扫描范围已经耗尽，校准执行期间物理删除记录造成的总量偏差。
@@ -190,41 +296,72 @@ export const backfillChatPublishSource = async (context: SystemMigrationContext)
   });
   for (const stage of stages) {
     const endId = checkpoint[stage].endId;
-    while (endId) {
-      context.signal.throwIfAborted();
-      await context.assertActive();
-      const cursor = validation[stage];
-      const batch = await readPublishSourceValidationBatch({
-        stage,
-        endId,
-        lastId: cursor.lastId,
-        limit: systemMigrationBatchSize
-      });
-      if (!batch.scanned) break;
+    let lastProgressReportAt = Date.now();
+    let hasMore = Boolean(endId && validation[stage].lastId !== endId);
+    let nextBatchPromise: ReturnType<typeof readPublishSourceValidationBatch> | null = null;
 
-      const invalid: SystemMigrationFailedRecord[] = batch.invalidIds.map((id) => ({
-        stageKey: 'validation',
-        data: { collection: stage, id },
-        reason: { message: 'Publish source type is missing or invalid; repair before retrying' }
-      }));
-      if (invalid.length) {
-        // 整批校验通过才保存累计值，失败重试不会漏检或重复计数。
-        await context.fail({
-          message: `${stage} contains records without a valid publish source`,
-          failedRecords: invalid
-        });
+    try {
+      while (hasMore) {
+        context.signal.throwIfAborted();
+        await context.assertActive();
+        const cursor = validation[stage];
+        const batch = await (nextBatchPromise ??
+          readPublishSourceValidationBatch({
+            stage,
+            endId: endId!,
+            lastId: cursor.lastId,
+            limit: validationBatchSize,
+            signal: context.signal
+          }));
+        nextBatchPromise = null;
+        context.signal.throwIfAborted();
+        if (!batch.scanned) break;
+
+        hasMore = batch.scanned === validationBatchSize && batch.lastId !== endId;
+        if (prefetch && hasMore) {
+          nextBatchPromise = readPublishSourceValidationBatch({
+            stage,
+            endId: endId!,
+            lastId: batch.lastId,
+            limit: validationBatchSize,
+            signal: context.signal
+          });
+          nextBatchPromise.catch(() => {});
+        }
+
+        const invalid: SystemMigrationFailedRecord[] = batch.invalidIds.map((id) => ({
+          stageKey: 'validation',
+          data: { collection: stage, id },
+          reason: { message: 'Publish source type is missing or invalid; repair before retrying' }
+        }));
+        if (invalid.length) {
+          // 整批校验通过才保存累计值，失败重试不会漏检或重复计数。
+          await context.fail({
+            message: `${stage} contains records without a valid publish source`,
+            failedRecords: invalid
+          });
+        }
+        validation[stage] = {
+          lastId: batch.lastId,
+          scanned: cursor.scanned + batch.scanned,
+          missingChannelIds: cursor.missingChannelIds + batch.missingChannelIds
+        };
+        await context.saveCheckpoint(checkpoint);
+        const now = Date.now();
+        if (
+          progressReportIntervalMs === 0 ||
+          now - lastProgressReportAt >= progressReportIntervalMs
+        ) {
+          await context.reportProgress({
+            key: 'validation',
+            status: SystemMigrationStatusEnum.running,
+            current: validation.chats.scanned + validation.chatLogs.scanned
+          });
+          lastProgressReportAt = now;
+        }
       }
-      validation[stage] = {
-        lastId: batch.lastId,
-        scanned: cursor.scanned + batch.scanned,
-        missingChannelIds: cursor.missingChannelIds + batch.missingChannelIds
-      };
-      await context.saveCheckpoint(checkpoint);
-      await context.reportProgress({
-        key: 'validation',
-        status: SystemMigrationStatusEnum.running,
-        current: validation.chats.scanned + validation.chatLogs.scanned
-      });
+    } finally {
+      await nextBatchPromise?.catch(() => {});
     }
     // 当前集合复核完成后再清除旧校验错误；失败批次已重读，物理删除也视为问题已消失。
     const remaining = validationFailures.filter((failure) => failure.data.collection !== stage);

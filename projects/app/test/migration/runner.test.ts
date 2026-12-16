@@ -1490,4 +1490,51 @@ describe('system migration runner', () => {
       await runner.tick();
     }
   });
+
+  it('skips redundant saveFailedRecords writes when the failure snapshot is unchanged', async () => {
+    const saveFailedRecords = vi.fn(saveMigrationFailedRecords);
+    const failure = {
+      stageKey: 'migrating',
+      data: { id: 'record-1' },
+      reason: { message: 'bad record' }
+    };
+    const migration: SystemMigration = {
+      ...createMigration('20260903_runner_dedup_failures', async (context) => {
+        expect(await context.getFailedRecords()).toEqual([]);
+        await context.reportFailedRecords([]);
+        await context.reportFailedRecords([]);
+        await context.reportFailedRecords([failure]);
+        await context.reportFailedRecords([failure]);
+        await context.reportFailedRecords([]);
+        await context.reportFailedRecords([]);
+        await context.reportProgress({
+          key: 'migrating',
+          status: SystemMigrationStatusEnum.succeeded
+        });
+      }),
+      progressSteps: [{ key: 'migrating', labelKey: 'system_migration:migrating' }]
+    };
+    const runner = createSystemMigrationRunner({
+      migrations: [migration],
+      store: createStore({ saveFailedRecords }),
+      timing: { scanIntervalMs: 10_000 },
+      logger
+    });
+
+    try {
+      await runner.start();
+      await runner.tick();
+      expect(await MongoSystemMigrationState.findById(migration.id).lean()).toMatchObject({
+        status: SystemMigrationStatusEnum.succeeded
+      });
+      expect(saveFailedRecords).toHaveBeenCalledTimes(2);
+      expect(saveFailedRecords.mock.calls.map(([input]) => input.failedRecords)).toEqual([
+        [failure],
+        []
+      ]);
+    } finally {
+      runner.stop();
+      await runner.tick();
+    }
+  });
 });
