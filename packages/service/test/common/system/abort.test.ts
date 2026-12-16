@@ -1,13 +1,21 @@
-import { describe, expect, it, vi } from 'vitest';
+import { getMaxListeners } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  WORKFLOW_SHUTDOWN_STOP_REASON,
   createPollingAbortSignal,
   createStopChildSchedulerTracker,
+  getWorkflowShutdownSignal,
   isStopRequested,
   raceWithAbortSignal,
-  raceWithLeafStopGrace
+  raceWithLeafStopGrace,
+  resetWorkflowShutdownStop,
+  triggerWorkflowShutdownStop
 } from '@fastgpt/service/common/system/abort';
 
 describe('common/system/abort', () => {
+  afterEach(() => {
+    resetWorkflowShutdownStop();
+  });
   it('only arms leaf grace timer when childSchedulerTracker is idle', async () => {
     vi.useFakeTimers();
     try {
@@ -76,5 +84,37 @@ describe('common/system/abort', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('manages process-wide workflow shutdown signal idempotently and supports reset', () => {
+    const signal = getWorkflowShutdownSignal();
+    expect(getWorkflowShutdownSignal()).toBe(signal);
+    expect(signal.aborted).toBe(false);
+    expect(getMaxListeners(signal)).toBe(0);
+
+    const onAbort = vi.fn();
+    signal.addEventListener('abort', onAbort);
+
+    triggerWorkflowShutdownStop();
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(WORKFLOW_SHUTDOWN_STOP_REASON);
+    expect(signal.reason).toBe('shutdown');
+    expect(onAbort).toHaveBeenCalledTimes(1);
+
+    // 幂等触发：已中止后再次调用不会覆盖首次 reason，也不会重复派发 abort 事件。
+    triggerWorkflowShutdownStop('another-reason');
+    expect(signal.reason).toBe('shutdown');
+    expect(onAbort).toHaveBeenCalledTimes(1);
+
+    // 重置后返回全新未中止信号，并支持自定义停止原因。
+    resetWorkflowShutdownStop();
+    const freshSignal = getWorkflowShutdownSignal();
+    expect(freshSignal).not.toBe(signal);
+    expect(freshSignal.aborted).toBe(false);
+    expect(getMaxListeners(freshSignal)).toBe(0);
+
+    triggerWorkflowShutdownStop('custom-shutdown');
+    expect(freshSignal.aborted).toBe(true);
+    expect(freshSignal.reason).toBe('custom-shutdown');
   });
 });
