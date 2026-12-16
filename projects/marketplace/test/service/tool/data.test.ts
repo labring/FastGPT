@@ -336,6 +336,43 @@ describe('marketplace tool data service', () => {
     });
   });
 
+  it('can surface incompatible version in legacy mode when includeIncompatibleInLegacy is true', async () => {
+    const indexV2 = createIndex({
+      pluginId: 'tool-a',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+    repoMocks.listToolIndexes.mockResolvedValue([indexV2]);
+    repoMocks.getToolManifest.mockResolvedValue(
+      createManifest({
+        pluginId: 'tool-a',
+        version: '2.0.0',
+        engines: { pluginServer: '>=1.4.0' }
+      })
+    );
+
+    const { getToolList } = await import('../../../src/service/tool/data');
+    const hidden = await getToolList({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
+    expect(hidden).toEqual([]);
+
+    const exposed = await getToolList({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(exposed).toHaveLength(1);
+    expect(exposed[0]).toMatchObject({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      compatible: false
+    });
+  });
+
   it('refreshes list by invalidating repo cache', async () => {
     const { refreshToolList } = await import('../../../src/service/tool/data');
     await refreshToolList();

@@ -31,6 +31,26 @@ export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
 
 const DEFAULT_CLIENT_CONTEXT: MarketplaceClientVersionContext = { mode: 'all' };
 
+/**
+ * 计算单条版本索引在当前客户端下的兼容性，并决定是否对 legacy 隐藏不兼容项。
+ */
+const evaluateIndexesForClient = ({
+  indexes,
+  client,
+  includeIncompatibleInLegacy = false
+}: {
+  indexes: MarketplaceToolIndexSchemaType[];
+  client: MarketplaceClientVersionContext;
+  includeIncompatibleInLegacy?: boolean;
+}) =>
+  indexes.flatMap((index) => {
+    const compatible = isMarketplaceIndexCompatible({ engines: index.engines, client });
+    if (client.mode === 'legacy' && !compatible && !includeIncompatibleInLegacy) {
+      return [];
+    }
+    return [{ index, compatible }];
+  });
+
 const groupSortedIndexesByPlugin = (indexes: MarketplaceToolIndexSchemaType[]) => {
   const grouped = new Map<string, MarketplaceToolIndexSchemaType[]>();
   for (const index of indexes) {
@@ -166,23 +186,14 @@ export const getToolVersionList = async ({
       return compareVersions(b.version, a.version);
     });
 
-    return sorted.flatMap((record) => {
-      const compatible = isMarketplaceIndexCompatible({ engines: record.engines, client });
-      if (client.mode === 'legacy' && !compatible) {
-        return [];
-      }
-
-      return [
-        {
-          toolId: record.pluginId,
-          version: record.version,
-          etag: record.etag,
-          type: record.type,
-          ...(record.engines?.pluginServer ? { engines: record.engines } : {}),
-          compatible
-        }
-      ];
-    });
+    return evaluateIndexesForClient({ indexes: sorted, client }).map(({ index: record, compatible }) => ({
+      toolId: record.pluginId,
+      version: record.version,
+      etag: record.etag,
+      type: record.type,
+      ...(record.engines?.pluginServer ? { engines: record.engines } : {}),
+      compatible
+    }));
   }
 
   const indexes = await pluginRepo.listCachedToolIndexes(type ?? 'tool');
@@ -221,12 +232,14 @@ export const getToolList = async ({
   type,
   toolId,
   version,
-  client = DEFAULT_CLIENT_CONTEXT
+  client = DEFAULT_CLIENT_CONTEXT,
+  includeIncompatibleInLegacy = false
 }: {
   type?: 'tool' | 'moderation';
   toolId?: string;
   version?: string;
   client?: MarketplaceClientVersionContext;
+  includeIncompatibleInLegacy?: boolean;
 } = {}): Promise<MarketplaceToolListDataItem[]> => {
   const targetType = type ?? 'tool';
   const indexes =
@@ -249,20 +262,16 @@ export const getToolList = async ({
 
   let selectedItems: SelectedRecord[];
   if (version) {
-    selectedItems = indexes.flatMap((index) => {
-      const compatible = isMarketplaceIndexCompatible({ engines: index.engines, client });
-      if (client.mode === 'legacy' && !compatible) {
-        return [];
-      }
-      return [
-        {
-          index,
-          compatible,
-          isLatestVersion: true,
-          latestVersion: index.version
-        }
-      ];
-    });
+    selectedItems = evaluateIndexesForClient({
+      indexes,
+      client,
+      includeIncompatibleInLegacy
+    }).map(({ index, compatible }) => ({
+      index,
+      compatible,
+      isLatestVersion: true,
+      latestVersion: index.version
+    }));
   } else {
     selectedItems = groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
       const selected = selectMarketplacePluginIndex({ sortedIndexes, client });
@@ -334,30 +343,14 @@ export const getToolDetails = async ({
   let candidates: DetailCandidate[];
   if (version) {
     const matched = sortedIndexes.filter((index) => index.version === version);
-    candidates = matched.flatMap((index) => {
-      const compatible = isMarketplaceIndexCompatible({ engines: index.engines, client });
-      if (client.mode === 'legacy' && !compatible) {
-        return [];
-      }
-      return [{ index, compatible }];
-    });
-  } else if (client.mode === 'all') {
-    candidates = sortedIndexes.map((index) => ({ index, compatible: true }));
+    candidates = evaluateIndexesForClient({ indexes: matched, client });
   } else {
-    const compatibleCandidates: DetailCandidate[] = [];
-    const incompatibleCandidates: DetailCandidate[] = [];
-    for (const index of sortedIndexes) {
-      if (isMarketplaceIndexCompatible({ engines: index.engines, client })) {
-        compatibleCandidates.push({ index, compatible: true });
-      } else {
-        incompatibleCandidates.push({ index, compatible: false });
-      }
-    }
-    // legacy 仅允许兼容版本；versioned 优先匹配兼容版本，均未命中（含仅存在于不兼容新版本的子工具）时回退最新不兼容版本。
-    candidates =
-      client.mode === 'legacy'
-        ? compatibleCandidates
-        : [...compatibleCandidates, ...incompatibleCandidates];
+    const evaluated = evaluateIndexesForClient({ indexes: sortedIndexes, client });
+    // 兼容版本优先；versioned 下若无兼容版本（含仅存在于不兼容新版本的子工具）回退最新不兼容版本。
+    candidates = [
+      ...evaluated.filter((item) => item.compatible),
+      ...evaluated.filter((item) => !item.compatible)
+    ];
   }
 
   if (candidates.length === 0) {

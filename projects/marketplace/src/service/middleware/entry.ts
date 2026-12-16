@@ -5,6 +5,16 @@ import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.API);
 
+export class MarketplaceHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'MarketplaceHttpError';
+    this.statusCode = statusCode;
+  }
+}
+
 export type NextApiHandler<T = any> = (
   req: ApiRequestProps,
   res: NextApiResponse<T>
@@ -46,6 +56,16 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
         });
       }
     } catch (error) {
+      if (error instanceof MarketplaceHttpError) {
+        if (!res.writableFinished) {
+          res.status(error.statusCode).json({
+            code: error.statusCode,
+            message: error.message
+          });
+        }
+        return;
+      }
+
       if (getZodParseErrorInputSource(error)) {
         if (!res.writableFinished) {
           res.status(400).json({

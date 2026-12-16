@@ -1,7 +1,4 @@
-import {
-  normalizePluginServerVersion,
-  type PluginServiceFeaturesType
-} from '@fastgpt/global/sdk/fastgpt-plugin';
+import { normalizePluginServerVersion } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { serviceEnv } from '../../env';
 import { pluginClient } from './index';
 
@@ -52,10 +49,15 @@ export const getPluginServerVersion = async (): Promise<string | undefined> => {
 
   const requestPromise = (async () => {
     try {
-      const features = (await pluginClient.getPluginServiceFeatures({
+      const features = await pluginClient.getPluginServiceFeatures({
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-      })) as PluginServiceFeaturesType;
-      const normalized = normalizePluginServerVersion(features?.version);
+      });
+      const rawVersion =
+        features && typeof features === 'object' && 'version' in features
+          ? features.version
+          : undefined;
+      const normalized =
+        typeof rawVersion === 'string' ? normalizePluginServerVersion(rawVersion) : undefined;
       cachedVersion = {
         baseUrl,
         version: normalized,

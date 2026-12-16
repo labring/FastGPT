@@ -263,12 +263,21 @@ const ToolDetailDrawer = ({
                                 })
                               : undefined;
                           return {
-                            label: item.version,
-                            description: item.engines?.pluginServer
-                              ? itemIncompatible
-                                ? itemTip
-                                : `plugin-server ${item.engines.pluginServer}`
-                              : undefined,
+                            label:
+                              itemIncompatible && itemTip ? (
+                                <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
+                                  <Box>{item.version}</Box>
+                                  <Box fontSize={'11px'} color={'myGray.500'} flexShrink={0}>
+                                    {itemTip}
+                                  </Box>
+                                </Flex>
+                              ) : (
+                                item.version
+                              ),
+                            description:
+                              !itemIncompatible && item.engines?.pluginServer
+                                ? `${t('app:toolkit_plugin_server_requirement')} ${item.engines.pluginServer}`
+                                : undefined,
                             disabled: itemIncompatible,
                             disabledTip: itemTip,
                             isActive: item.version === currentVersion,

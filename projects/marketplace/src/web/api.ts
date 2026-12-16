@@ -64,7 +64,10 @@ export const getMarketplaceToolVersions = async (
 };
 
 export const getToolTags = async () => {
-  const res = await fetch('api/tool/tags', { method: 'GET' }).then((res) => res.json());
+  const res = await fetch('api/tool/tags', {
+    method: 'GET',
+    headers: PUBLIC_MARKETPLACE_HEADERS
+  }).then((res) => res.json());
   return res.data as Array<SystemPluginToolTagType>;
 };
 

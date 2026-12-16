@@ -4,7 +4,7 @@ import {
   GetMarketplaceDownloadUrlsBodySchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { NextAPI } from '@/service/middleware/entry';
+import { MarketplaceHttpError, NextAPI } from '@/service/middleware/entry';
 import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
 import { getPkgdownloadURL } from '@/service/s3';
@@ -41,7 +41,7 @@ async function handler(
   const { toolId, version, type } = query;
   const { toolIds } = body;
   if (!toolId && !toolIds) {
-    throw new Error('toolId or toolIds is required');
+    throw new MarketplaceHttpError(400, 'toolId or toolIds is required');
   }
 
   const client = resolveMarketplaceClientCompatibility(req);
@@ -52,22 +52,22 @@ async function handler(
           ...(type ? { type } : {}),
           toolId: toolId.split('/')[0],
           version,
-          client
+          client,
+          includeIncompatibleInLegacy: true
         })
       : await getToolList({ ...(type ? { type } : {}), client });
     const matched = toolList.find((item) => item.toolId === toolId);
 
     if (matched?.compatible === false) {
-      res.status(400).json({
-        code: 400,
-        message: 'tool version is not compatible with current plugin server'
-      });
-      return '';
+      throw new MarketplaceHttpError(
+        400,
+        'tool version is not compatible with current plugin server'
+      );
     }
 
     if (!matched) {
       if (version || client.mode !== 'all') {
-        throw new Error('tool not found');
+        throw new MarketplaceHttpError(404, 'tool not found');
       }
       return getPkgdownloadURL(toolId);
     }
@@ -82,7 +82,7 @@ async function handler(
   const resolvedTools = requestedToolIds.map((requestedId) => {
     const matched = toolMap.get(requestedId);
     if (!matched || matched.compatible === false) {
-      throw new Error(`No compatible version found for tool: ${requestedId}`);
+      throw new MarketplaceHttpError(400, `No compatible version found for tool: ${requestedId}`);
     }
     return matched;
   });

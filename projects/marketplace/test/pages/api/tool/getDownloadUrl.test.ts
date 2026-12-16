@@ -81,7 +81,8 @@ describe('/api/tool/getDownloadUrl', () => {
     expect(dataMocks.getToolList).toHaveBeenCalledWith({
       toolId: 'tool-a',
       version: '2.0.0',
-      client: { mode: 'legacy', serverVersion: '1.3.2' }
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
     });
     expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledWith('tool-a', 'tool');
     expect(res.body).toEqual({
@@ -113,7 +114,8 @@ describe('/api/tool/getDownloadUrl', () => {
     expect(dataMocks.getToolList).toHaveBeenCalledWith({
       toolId: 'tool-a',
       version: '2.0.0',
-      client: { mode: 'legacy', serverVersion: '1.3.2' }
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
     });
     expect(res.body).toEqual({
       code: 200,
@@ -121,7 +123,7 @@ describe('/api/tool/getDownloadUrl', () => {
     });
   });
 
-  it('rejects missing versioned tool instead of falling back to latest URL', async () => {
+  it('rejects missing versioned tool with 404 instead of falling back to latest URL', async () => {
     dataMocks.getToolList.mockResolvedValue([]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
@@ -136,14 +138,14 @@ describe('/api/tool/getDownloadUrl', () => {
     );
 
     expect(s3Mocks.getPkgdownloadURL).not.toHaveBeenCalled();
-    expect(res.statusCode).toBe(500);
+    expect(res.statusCode).toBe(404);
     expect(res.body).toEqual({
-      code: 500,
+      code: 404,
       message: 'tool not found'
     });
   });
 
-  it('rejects missing tool in legacy mode and allows fallback only in wildcard public mode', async () => {
+  it('rejects missing tool in legacy mode with 404 and allows fallback only in wildcard public mode', async () => {
     dataMocks.getToolList.mockResolvedValue([]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
@@ -156,9 +158,9 @@ describe('/api/tool/getDownloadUrl', () => {
       } as any,
       legacyRes as any
     );
-    expect(legacyRes.statusCode).toBe(500);
+    expect(legacyRes.statusCode).toBe(404);
     expect(legacyRes.body).toEqual({
-      code: 500,
+      code: 404,
       message: 'tool not found'
     });
 
@@ -178,7 +180,7 @@ describe('/api/tool/getDownloadUrl', () => {
     });
   });
 
-  it('rejects incompatible single tool download with 400', async () => {
+  it('rejects incompatible single tool download with 400 in both versioned and legacy modes', async () => {
     dataMocks.getToolList.mockResolvedValue([
       {
         toolId: 'tool-a',
@@ -189,7 +191,7 @@ describe('/api/tool/getDownloadUrl', () => {
     ]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
-    const res = createResponse();
+    const versionedRes = createResponse();
     await handler(
       {
         method: 'GET',
@@ -197,10 +199,26 @@ describe('/api/tool/getDownloadUrl', () => {
         query: { toolId: 'tool-a', version: '2.0.0' },
         body: {}
       } as any,
-      res as any
+      versionedRes as any
     );
+    expect(versionedRes.statusCode).toBe(400);
 
-    expect(res.statusCode).toBe(400);
+    const legacyRes = createResponse();
+    await handler(
+      {
+        method: 'GET',
+        query: { toolId: 'tool-a', version: '2.0.0' },
+        body: {}
+      } as any,
+      legacyRes as any
+    );
+    expect(dataMocks.getToolList).toHaveBeenLastCalledWith({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
+    });
+    expect(legacyRes.statusCode).toBe(400);
     expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
   });
 
@@ -239,9 +257,9 @@ describe('/api/tool/getDownloadUrl', () => {
       } as any,
       failRes as any
     );
-    expect(failRes.statusCode).toBe(500);
+    expect(failRes.statusCode).toBe(400);
     expect(failRes.body).toMatchObject({
-      code: 500,
+      code: 400,
       message: expect.stringContaining('tool-c')
     });
   });
@@ -271,7 +289,8 @@ describe('/api/tool/getDownloadUrl', () => {
       toolId: 'mod-a',
       version: '1.0.0',
       type: 'moderation',
-      client: { mode: 'legacy', serverVersion: '1.3.2' }
+      client: { mode: 'legacy', serverVersion: '1.3.2' },
+      includeIncompatibleInLegacy: true
     });
     expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledWith('mod-a', 'moderation');
     expect(res.statusCode).toBe(200);
