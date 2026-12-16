@@ -2,6 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
+import { bullMQ, QueueNames } from '@fastgpt/dal/redis/bullmq';
+import { workflowQueueOptions, workflowWorkerOptions } from '@fastgpt/dal/redis/bullmq/options';
+import {
+  buildWorkflowScheduleJobId,
+  WORKFLOW_ASYNC_DEFAULT_CONCURRENCY,
+  WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+  workflowAsyncMQService
+} from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
@@ -25,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   preChatRound: vi.fn(),
   finalizeChatRound: vi.fn(),
   failChatRound: vi.fn(),
+  releaseGenerationLease: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   createChatUsageRecord: vi.fn(),
   getWorkflowEntryNodeIds: vi.fn(),
@@ -97,7 +106,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-import { getScheduleTriggerApp } from '@/service/core/app/utils';
+import { getScheduleTriggerApp, runScheduledTriggerApp } from '@/service/core/app/utils';
+import {
+  initWorkflowAsyncWorker,
+  processWorkflowAsyncJob
+} from '@/service/core/workflow/asyncWorker';
+
+const DEFAULT_DUE_TIME = new Date('2026-06-07T00:00:00.000Z');
 
 const createBaseAppDoc = (overrides: Record<string, unknown> = {}) => {
   const teamId = new Types.ObjectId();
@@ -110,7 +125,7 @@ const createBaseAppDoc = (overrides: Record<string, unknown> = {}) => {
     type: AppTypeEnum.workflow,
     version: 'v2',
     publishedVersionId: new Types.ObjectId(),
-    scheduledTriggerNextTime: new Date('2026-06-07T00:00:00.000Z'),
+    scheduledTriggerNextTime: DEFAULT_DUE_TIME,
     scheduledTriggerConfig: {
       cronString: '* * * * *',
       timezone: 'Asia/Shanghai',
@@ -120,10 +135,32 @@ const createBaseAppDoc = (overrides: Record<string, unknown> = {}) => {
   };
 };
 
-describe('getScheduleTriggerApp', () => {
+const createBaseDispatchResult = (overrides: Record<string, unknown> = {}) => ({
+  assistantResponses: [{ text: { content: 'ok' } }],
+  durationSeconds: 1.2,
+  system_memories: { memory: 'value' },
+  customFeedbacks: ['feedback-id'],
+  workflowRuntimeSummary: {
+    responseIds: [],
+    finishedNodeIds: [],
+    citeCollectionIds: [],
+    errorCount: 0,
+    totalPoints: 0,
+    hasLoopRunBreak: false,
+    hasToolStop: false,
+    hasNestedEnd: false,
+    llmInputTokens: 0,
+    llmOutputTokens: 0
+  },
+  ...overrides
+});
+
+describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
   let defaultAppId: Types.ObjectId;
+  let mockQueue: ReturnType<typeof workflowAsyncMQService.getQueue>;
 
   beforeEach(async () => {
+    mockQueue = workflowAsyncMQService.getQueue();
     vi.clearAllMocks();
     resetDalRepoOverrides(appRepoOverrides);
     await deleteAppDocs({});
@@ -144,113 +181,45 @@ describe('getScheduleTriggerApp', () => {
     mocks.storeEdges2RuntimeEdges.mockReturnValue([]);
     mocks.createChatUsageRecord.mockResolvedValue('usage-id');
     mocks.getRunningUserInfoByTmbId.mockResolvedValue({ tmbId: 'tmb-id', teamId: 'team-id' });
-    mocks.dispatchWorkFlow.mockResolvedValue({
-      assistantResponses: [{ text: { content: 'ok' } }],
-      durationSeconds: 1.2,
-      system_memories: { memory: 'value' },
-      customFeedbacks: ['feedback-id'],
-      workflowRuntimeSummary: {
-        responseIds: [],
-        finishedNodeIds: [],
-        citeCollectionIds: [],
-        errorCount: 0,
-        totalPoints: 0,
-        hasLoopRunBreak: false,
-        hasToolStop: false,
-        hasNestedEnd: false,
-        llmInputTokens: 0,
-        llmOutputTokens: 0
-      }
-    });
+    mocks.dispatchWorkFlow.mockResolvedValue(createBaseDispatchResult());
+    mocks.releaseGenerationLease.mockResolvedValue(undefined);
     mocks.preChatRound.mockResolvedValue({
       chatId: 'prepared-chat-id',
       responseChatItemId: 'prepared-response-id',
       shouldPersistChatRound: true,
-      shouldFinalizePreparedRound: true
+      shouldFinalizePreparedRound: true,
+      releaseGenerationLease: mocks.releaseGenerationLease
     });
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
   });
 
-  it('saves scheduled trigger AI content with the dispatch responseChatItemId', async () => {
-    await getScheduleTriggerApp();
+  it('claims the due slot atomically across concurrent multi-replica scans and enqueues exactly once', async () => {
+    await Promise.all([getScheduleTriggerApp(), getScheduleTriggerApp(), getScheduleTriggerApp()]);
 
-    expect(mocks.preChatRound).toHaveBeenCalledTimes(1);
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
-    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    const appId = String(defaultAppId);
+    const slotTime = DEFAULT_DUE_TIME.getTime();
+    const expectedJobId = buildWorkflowScheduleJobId({ appId, slotTime });
+    expect(expectedJobId).toBe(`workflow-schedule-${appId}-${slotTime}`);
 
-    const dispatchInput = mocks.dispatchWorkFlow.mock.calls[0][0];
-    const saveInput = mocks.finalizeChatRound.mock.calls[0][0];
-
-    expect(dispatchInput).toMatchObject({
-      chatId: 'prepared-chat-id',
-      responseChatItemId: 'prepared-response-id'
-    });
-    expect(saveInput.aiContent).toMatchObject({
-      obj: ChatRoleEnum.AI,
-      dataId: 'prepared-response-id',
-      value: [{ text: { content: 'ok' } }],
-      memories: { memory: 'value' },
-      customFeedbacks: ['feedback-id']
-    });
-    expect(saveInput).toMatchObject({
-      chatId: dispatchInput.chatId,
-      source: ChatSourceEnum.cronJob,
-      workflowRuntimeSummary: {
-        responseIds: [],
-        finishedNodeIds: [],
-        citeCollectionIds: [],
-        errorCount: 0,
-        totalPoints: 0,
-        hasLoopRunBreak: false,
-        hasToolStop: false,
-        hasNestedEnd: false,
-        llmInputTokens: 0,
-        llmOutputTokens: 0
+    expect(bullMQ.getQueue).toHaveBeenCalledWith(QueueNames.workflowAsync, workflowQueueOptions);
+    expect(mockQueue.add).toHaveBeenCalledTimes(1);
+    expect(mockQueue.add).toHaveBeenCalledWith(
+      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+      {
+        kind: 'scheduleTrigger',
+        appId,
+        slotTime
+      },
+      {
+        jobId: expectedJobId
       }
-    });
+    );
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     const updatedApp = await findAppById(defaultAppId);
     expect(updatedApp?.scheduledTriggerNextTime).toBeInstanceOf(Date);
     expect(updatedApp!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
-  });
-
-  it('marks the prepared scheduled trigger round as failed when workflow dispatch rejects', async () => {
-    const error = new Error('dispatch failed');
-    mocks.dispatchWorkFlow.mockRejectedValue(error);
-
-    await getScheduleTriggerApp();
-
-    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
-    expect(mocks.loggerError).toHaveBeenCalledWith(
-      'Schedule trigger workflow run failed',
-      expect.objectContaining({ error })
-    );
-    expect(mocks.failChatRound).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(defaultAppId),
-      chatId: 'prepared-chat-id',
-      responseChatItemId: 'prepared-response-id',
-      error
-    });
-  });
-
-  it('logs expected business quota failures at info level instead of error', async () => {
-    mocks.dispatchWorkFlow.mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
-
-    await getScheduleTriggerApp();
-
-    expect(mocks.loggerError).not.toHaveBeenCalled();
-    expect(mocks.loggerInfo).toHaveBeenCalledWith(
-      'Schedule trigger workflow run failed',
-      expect.objectContaining({
-        error: TeamErrEnum.aiPointsNotEnough,
-        appId: String(defaultAppId)
-      })
-    );
-    expect(mocks.failChatRound).toHaveBeenCalledWith(
-      expect.objectContaining({ error: TeamErrEnum.aiPointsNotEnough })
-    );
   });
 
   it('unsets invalid non-string/missing-timezone records on first scan without aborting sibling valid apps or logging defaultPrompt', async () => {
@@ -289,7 +258,20 @@ describe('getScheduleTriggerApp', () => {
 
     await getScheduleTriggerApp();
 
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mockQueue.add).toHaveBeenCalledTimes(1);
+    expect(mockQueue.add).toHaveBeenCalledWith(
+      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+      {
+        kind: 'scheduleTrigger',
+        appId: String(validApp._id),
+        slotTime: dueTime.getTime()
+      },
+      {
+        jobId: `workflow-schedule-${String(validApp._id)}-${dueTime.getTime()}`
+      }
+    );
+
     const [storedNumeric, storedMissing, storedValid] = await Promise.all([
       findOneAppDoc({ _id: numericTimezoneApp._id }),
       findOneAppDoc({ _id: missingTimezoneApp._id }),
@@ -312,13 +294,13 @@ describe('getScheduleTriggerApp', () => {
     );
     expect(JSON.stringify(mocks.loggerError.mock.calls)).not.toContain('sensitive');
 
-    // 第二次扫描不应再命中已被摘除的坏记录。
+    // 第二次扫描不应再命中已被摘除的坏记录或已推进时间槽的兄弟应用。
     await getScheduleTriggerApp();
     expect(mocks.loggerError).toHaveBeenCalledTimes(2);
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mockQueue.add).toHaveBeenCalledTimes(1);
   });
 
-  it('does not overwrite a concurrently republished schedule on cleanup or post-run writeback', async () => {
+  it('does not overwrite a concurrently republished schedule or enqueue stale slots when CAS fails', async () => {
     await deleteAppDocs({});
     const staleDueTime = new Date('2026-06-07T00:00:00.000Z');
     const republishedNextTime = new Date('2099-06-09T00:00:00.000Z');
@@ -367,42 +349,24 @@ describe('getScheduleTriggerApp', () => {
           }
         });
       }
-      return origUpdateScheduledTriggerNextTime(params);
-    });
-
-    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
-      await updateOneAppDoc({
-        filter: { _id: validApp._id },
-        update: {
-          $set: {
-            publishedVersionId: validNewVersionId,
-            scheduledTriggerConfig: {
-              cronString: '0 9 * * *',
-              timezone: 'UTC',
-              defaultPrompt: ''
-            },
-            scheduledTriggerNextTime: republishedNextTime
+      // 在合法应用 CAS 抢槽落库前模拟并发重新发布新计划。
+      if (params.appId === String(validApp._id) && params.nextTime !== null) {
+        await updateOneAppDoc({
+          filter: { _id: validApp._id },
+          update: {
+            $set: {
+              publishedVersionId: validNewVersionId,
+              scheduledTriggerConfig: {
+                cronString: '0 9 * * *',
+                timezone: 'UTC',
+                defaultPrompt: ''
+              },
+              scheduledTriggerNextTime: republishedNextTime
+            }
           }
-        }
-      });
-      return {
-        assistantResponses: [{ text: { content: 'ok' } }],
-        durationSeconds: 1.2,
-        system_memories: {},
-        customFeedbacks: [],
-        workflowRuntimeSummary: {
-          responseIds: [],
-          finishedNodeIds: [],
-          citeCollectionIds: [],
-          errorCount: 0,
-          totalPoints: 0,
-          hasLoopRunBreak: false,
-          hasToolStop: false,
-          hasNestedEnd: false,
-          llmInputTokens: 0,
-          llmOutputTokens: 0
-        }
-      };
+        });
+      }
+      return origUpdateScheduledTriggerNextTime(params);
     });
 
     try {
@@ -410,6 +374,8 @@ describe('getScheduleTriggerApp', () => {
     } finally {
       resetDalRepoOverrides(appRepoOverrides);
     }
+
+    expect(mockQueue.add).not.toHaveBeenCalled();
 
     const [afterInvalid, afterValid] = await Promise.all([
       findAppById(invalidApp._id),
@@ -419,5 +385,343 @@ describe('getScheduleTriggerApp', () => {
     expect(afterInvalid?.scheduledTriggerNextTime).toEqual(republishedNextTime);
     expect(afterValid?.publishedVersionId?.toString()).toBe(validNewVersionId.toString());
     expect(afterValid?.scheduledTriggerNextTime).toEqual(republishedNextTime);
+  });
+
+  it('logs and skips the current slot without rolling back nextTime or aborting sibling apps when enqueue fails after CAS', async () => {
+    await deleteAppDocs({});
+    const dueTime = new Date('2026-06-07T00:00:00.000Z');
+    const failingApp = createBaseAppDoc({
+      name: 'Failing Enqueue App',
+      scheduledTriggerNextTime: dueTime
+    });
+    const siblingApp = createBaseAppDoc({
+      name: 'Healthy Sibling App',
+      scheduledTriggerNextTime: dueTime
+    });
+    await connectionMongo.connection
+      .collection(APP_COLLECTION_NAME)
+      .insertMany([failingApp, siblingApp]);
+
+    const enqueueError = new Error('redis connection refused');
+    const mockAdd = vi.mocked(mockQueue.add);
+    const defaultAddImpl = mockAdd.getMockImplementation();
+    expect(defaultAddImpl).toBeTypeOf('function');
+    mockAdd.mockImplementation(async (name, data, opts) => {
+      if (data.appId === String(failingApp._id)) {
+        throw enqueueError;
+      }
+      return defaultAddImpl!(name, data, opts);
+    });
+
+    try {
+      await getScheduleTriggerApp();
+
+      expect(mocks.loggerError).toHaveBeenCalledWith(
+        'Schedule trigger enqueue failed, skipping current slot',
+        expect.objectContaining({
+          error: enqueueError,
+          appId: String(failingApp._id),
+          appName: 'Failing Enqueue App',
+          slotTime: dueTime.getTime()
+        })
+      );
+
+      expect(mockQueue.add).toHaveBeenCalledWith(
+        WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+        {
+          kind: 'scheduleTrigger',
+          appId: String(siblingApp._id),
+          slotTime: dueTime.getTime()
+        },
+        {
+          jobId: `workflow-schedule-${String(siblingApp._id)}-${dueTime.getTime()}`
+        }
+      );
+    } finally {
+      mockAdd.mockImplementation(defaultAddImpl!);
+    }
+
+    const [afterFailing, afterSibling] = await Promise.all([
+      findAppById(failingApp._id),
+      findAppById(siblingApp._id)
+    ]);
+    // 宁漏不重：CAS 推进成功后入队失败不回滚 nextTime，兄弟应用不受影响。
+    expect(afterFailing?.scheduledTriggerNextTime).toBeInstanceOf(Date);
+    expect(afterFailing!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
+    expect(afterSibling?.scheduledTriggerNextTime).toBeInstanceOf(Date);
+    expect(afterSibling!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('runScheduledTriggerApp saves AI content, releases lease, and does not rewrite scheduledTriggerNextTime', async () => {
+    const updateNextTimeSpy = vi.fn().mockResolvedValue(true);
+    appRepoOverrides.updateScheduledTriggerNextTime = updateNextTimeSpy;
+
+    await runScheduledTriggerApp({
+      appId: String(defaultAppId),
+      slotTime: DEFAULT_DUE_TIME.getTime()
+    });
+
+    expect(mocks.preChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.preChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: String(defaultAppId),
+        source: ChatSourceEnum.cronJob,
+        resolveInteractiveCheckpoint: false
+      })
+    );
+    expect(mocks.createChatUsageRecord).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(updateNextTimeSpy).not.toHaveBeenCalled();
+
+    const dispatchInput = mocks.dispatchWorkFlow.mock.calls[0][0];
+    const saveInput = mocks.finalizeChatRound.mock.calls[0][0];
+
+    expect(dispatchInput).toMatchObject({
+      chatId: 'prepared-chat-id',
+      responseChatItemId: 'prepared-response-id'
+    });
+    expect(saveInput.aiContent).toMatchObject({
+      obj: ChatRoleEnum.AI,
+      dataId: 'prepared-response-id',
+      value: [{ text: { content: 'ok' } }],
+      memories: { memory: 'value' },
+      customFeedbacks: ['feedback-id']
+    });
+    expect(saveInput).toMatchObject({
+      chatId: dispatchInput.chatId,
+      source: ChatSourceEnum.cronJob,
+      workflowRuntimeSummary: createBaseDispatchResult().workflowRuntimeSummary
+    });
+    expect('stopped' in saveInput).toBe(false);
+
+    const appAfterRun = await findAppById(defaultAppId);
+    expect(appAfterRun?.scheduledTriggerNextTime).toEqual(DEFAULT_DUE_TIME);
+  });
+
+  it('runScheduledTriggerApp forwards stopped: true to finalizeChatRound when dispatch stops early', async () => {
+    mocks.dispatchWorkFlow.mockResolvedValueOnce(createBaseDispatchResult({ stopped: true }));
+
+    await runScheduledTriggerApp({
+      appId: String(defaultAppId),
+      slotTime: DEFAULT_DUE_TIME.getTime()
+    });
+
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound.mock.calls[0][0]).toMatchObject({
+      stopped: true
+    });
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('runScheduledTriggerApp skips safely when the app is deleted or scheduledTriggerConfig is disabled', async () => {
+    const deletedApp = createBaseAppDoc({
+      name: 'Deleted App',
+      deleteTime: new Date('2026-06-08T00:00:00.000Z')
+    });
+    const disabledApp = createBaseAppDoc({
+      name: 'Disabled App',
+      scheduledTriggerConfig: undefined
+    });
+    await connectionMongo.connection
+      .collection(APP_COLLECTION_NAME)
+      .insertMany([deletedApp, disabledApp]);
+
+    await runScheduledTriggerApp({
+      appId: String(deletedApp._id),
+      slotTime: DEFAULT_DUE_TIME.getTime()
+    });
+    await runScheduledTriggerApp({
+      appId: String(disabledApp._id),
+      slotTime: DEFAULT_DUE_TIME.getTime()
+    });
+    await runScheduledTriggerApp({
+      appId: String(new Types.ObjectId()),
+      slotTime: DEFAULT_DUE_TIME.getTime()
+    });
+
+    expect(mocks.getAppLatestVersion).not.toHaveBeenCalled();
+    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.loggerInfo).toHaveBeenCalledTimes(3);
+  });
+
+  it('runScheduledTriggerApp does not retry dispatchWorkFlow, marks round failed, releases lease, skips nextTime update, and rethrows', async () => {
+    const updateNextTimeSpy = vi.fn().mockResolvedValue(true);
+    appRepoOverrides.updateScheduledTriggerNextTime = updateNextTimeSpy;
+
+    const dispatchError = new Error('dispatch failed');
+    mocks.dispatchWorkFlow.mockRejectedValue(dispatchError);
+    const slotTime = DEFAULT_DUE_TIME.getTime();
+
+    await expect(
+      runScheduledTriggerApp({
+        appId: String(defaultAppId),
+        slotTime
+      })
+    ).rejects.toBe(dispatchError);
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.createChatUsageRecord).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.failChatRound).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: String(defaultAppId),
+      chatId: 'prepared-chat-id',
+      responseChatItemId: 'prepared-response-id',
+      error: dispatchError
+    });
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(updateNextTimeSpy).not.toHaveBeenCalled();
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'Schedule trigger workflow run failed',
+      expect.objectContaining({
+        error: dispatchError,
+        appId: String(defaultAppId),
+        slotTime
+      })
+    );
+
+    const appAfterFailure = await findAppById(defaultAppId);
+    expect(appAfterFailure?.scheduledTriggerNextTime).toEqual(DEFAULT_DUE_TIME);
+  });
+
+  it('runScheduledTriggerApp does not retry non-idempotent createChatUsageRecord writes', async () => {
+    const usageError = new Error('usage write failed');
+    mocks.createChatUsageRecord.mockRejectedValueOnce(usageError);
+
+    await expect(
+      runScheduledTriggerApp({
+        appId: String(defaultAppId),
+        slotTime: DEFAULT_DUE_TIME.getTime()
+      })
+    ).rejects.toBe(usageError);
+
+    expect(mocks.createChatUsageRecord).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('runScheduledTriggerApp preserves the primary dispatch error even if failChatRound and lease release reject', async () => {
+    const dispatchError = new Error('primary dispatch failure');
+    const failRoundError = new Error('failChatRound db failure');
+    const releaseError = new Error('lease release failure');
+    mocks.dispatchWorkFlow.mockRejectedValueOnce(dispatchError);
+    mocks.failChatRound.mockRejectedValueOnce(failRoundError);
+    mocks.releaseGenerationLease.mockRejectedValueOnce(releaseError);
+
+    await expect(
+      runScheduledTriggerApp({
+        appId: String(defaultAppId),
+        slotTime: DEFAULT_DUE_TIME.getTime()
+      })
+    ).rejects.toBe(dispatchError);
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'Schedule trigger failChatRound failed',
+      expect.objectContaining({ error: failRoundError })
+    );
+    expect(mocks.loggerError).toHaveBeenCalledWith(
+      'Schedule trigger release generation lease failed',
+      expect.objectContaining({ error: releaseError })
+    );
+  });
+
+  it('processWorkflowAsyncJob runs scheduled trigger once and propagates dispatch failure without retry', async () => {
+    const updateNextTimeSpy = vi.fn().mockResolvedValue(true);
+    appRepoOverrides.updateScheduledTriggerNextTime = updateNextTimeSpy;
+
+    const slotTime = DEFAULT_DUE_TIME.getTime();
+    const job = {
+      id: buildWorkflowScheduleJobId({ appId: String(defaultAppId), slotTime }),
+      data: {
+        kind: 'scheduleTrigger' as const,
+        appId: String(defaultAppId),
+        slotTime
+      }
+    };
+
+    await processWorkflowAsyncJob(job);
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(updateNextTimeSpy).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const dispatchError = new Error('worker dispatch failed');
+    mocks.dispatchWorkFlow.mockRejectedValue(dispatchError);
+
+    await expect(processWorkflowAsyncJob(job)).rejects.toBe(dispatchError);
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(updateNextTimeSpy).not.toHaveBeenCalled();
+  });
+
+  it('initWorkflowAsyncWorker registers QueueNames.workflowAsync with workflowWorkerOptions, default concurrency 10, and idempotent failed listener', () => {
+    const workerFirst = initWorkflowAsyncWorker();
+    const workerSecond = initWorkflowAsyncWorker();
+
+    expect(workerFirst).toBe(workerSecond);
+    expect(bullMQ.getWorker).toHaveBeenCalledTimes(2);
+    expect(bullMQ.getWorker).toHaveBeenNthCalledWith(
+      1,
+      QueueNames.workflowAsync,
+      processWorkflowAsyncJob,
+      {
+        ...workflowWorkerOptions,
+        concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
+      }
+    );
+    expect(WORKFLOW_ASYNC_DEFAULT_CONCURRENCY).toBe(10);
+    expect(workflowWorkerOptions).toMatchObject({
+      maxStalledCount: 0,
+      lockDuration: 120_000
+    });
+
+    const offMock = vi.mocked(workerFirst.off);
+    const onMock = vi.mocked(workerFirst.on);
+    expect(offMock).toHaveBeenCalledTimes(2);
+    expect(onMock).toHaveBeenCalledTimes(2);
+
+    const [offEventFirst, offHandlerFirst] = offMock.mock.calls[0];
+    const [onEventFirst, onHandlerFirst] = onMock.mock.calls[0];
+    const [offEventSecond, offHandlerSecond] = offMock.mock.calls[1];
+    const [onEventSecond, onHandlerSecond] = onMock.mock.calls[1];
+
+    expect(offEventFirst).toBe('failed');
+    expect(onEventFirst).toBe('failed');
+    expect(offEventSecond).toBe('failed');
+    expect(onEventSecond).toBe('failed');
+    expect(offHandlerFirst).toBe(onHandlerFirst);
+    expect(offHandlerSecond).toBe(onHandlerFirst);
+    expect(onHandlerSecond).toBe(onHandlerFirst);
+    expect(offMock.mock.invocationCallOrder[0]).toBeLessThan(onMock.mock.invocationCallOrder[0]);
+    expect(offMock.mock.invocationCallOrder[1]).toBeLessThan(onMock.mock.invocationCallOrder[1]);
+
+    const jobError = new Error('boom');
+    Reflect.apply(onHandlerFirst, undefined, [
+      {
+        id: 'workflow-schedule-app1-123',
+        data: { kind: 'scheduleTrigger', appId: 'app1', slotTime: 123 }
+      },
+      jobError
+    ]);
+
+    expect(mocks.loggerError).toHaveBeenCalledWith('Workflow async job failed', {
+      jobId: 'workflow-schedule-app1-123',
+      kind: 'scheduleTrigger',
+      appId: 'app1',
+      slotTime: 123,
+      error: jobError
+    });
   });
 });
