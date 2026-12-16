@@ -70,8 +70,16 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
   };
   if (!checkpoint?.sealed) {
     await context.reportProgress({ key: 'preflight', status: Status.running });
-    await ensureRebuildingQueryIndex({ logger: context.logger });
+    await ensureRebuildingQueryIndex({
+      logger: context.logger,
+      signal: context.signal,
+      assertActive
+    });
     await assertActive();
+  } else {
+    // 若上次在 sealed=true 持久化后退出或卸载失败，续跑时先幂等清理残留临时索引，不重复建索引。
+    await assertActive();
+    await cleanupTemporaryRebuildingIndex({ logger: context.logger });
   }
   if (!checkpoint && failedRecords.length === 0 && !(await hasLegacySources())) {
     await cleanupTemporaryRebuildingIndex({ logger: context.logger });

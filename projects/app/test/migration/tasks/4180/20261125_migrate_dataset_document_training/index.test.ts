@@ -1657,4 +1657,112 @@ describe('文档级训练存量迁移', () => {
       await data.dropIndex('rebuilding_1_teamId_1_datasetId_1').catch(() => undefined);
     }
   });
+
+  it('临时索引仍在后台构建中时等待 queryPlanner 就绪，支持超时报错与中止取消', async () => {
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({ _id: id(10), ...scope, rebuilding: true });
+    await data.createIndex(
+      { rebuilding: 1, _id: 1 },
+      { name: TEMP_REBUILDING_INDEX_NAME, partialFilterExpression: { rebuilding: true } }
+    );
+
+    let buildingExplainCalls = 0;
+    let unblockAfterCalls = Number.POSITIVE_INFINITY;
+    const originalExplain = mongo.FindCursor.prototype.explain;
+    const explainSpy = vi.spyOn(mongo.FindCursor.prototype, 'explain').mockImplementation(function (
+      this: mongo.FindCursor,
+      ...args
+    ) {
+      if (buildingExplainCalls < unblockAfterCalls) {
+        buildingExplainCalls += 1;
+        const err = new Error('hint provided does not correspond to an existing index') as Error & {
+          code?: number;
+        };
+        err.code = 2;
+        return Promise.reject(err);
+      }
+      return originalExplain.apply(this, args);
+    });
+
+    try {
+      // 1. 持续构建中超时后抛可重试错误，不放行扫描。
+      await expect(
+        ensureRebuildingQueryIndex({ readyPollIntervalMs: 10, readyWaitTimeoutMs: 25 })
+      ).rejects.toThrow('Timed out waiting for temporary rebuilding index');
+
+      // 2. 等待期间收到取消信号立即中止。
+      const controller = new AbortController();
+      const abortPromise = ensureRebuildingQueryIndex({
+        signal: controller.signal,
+        readyPollIntervalMs: 5_000,
+        readyWaitTimeoutMs: 10_000
+      });
+      setTimeout(() => controller.abort(new Error('runner stopped')), 20);
+      await expect(abortPromise).rejects.toThrow('runner stopped');
+
+      // 3. 轮询期间构建完成后立即通过。
+      buildingExplainCalls = 0;
+      unblockAfterCalls = 3;
+      await expect(
+        ensureRebuildingQueryIndex({ readyPollIntervalMs: 15, readyWaitTimeoutMs: 2_000 })
+      ).resolves.toBeUndefined();
+      expect(buildingExplainCalls).toBe(3);
+    } finally {
+      explainSpy.mockRestore();
+      await data.dropIndex(TEMP_REBUILDING_INDEX_NAME).catch(() => undefined);
+    }
+  });
+
+  it('封存 sealed=true 持久化后进程中断，续跑时不重复建索引并补清残留临时索引', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    await data.insertOne({
+      _id: id(11),
+      ...scope,
+      q: 'Rebuild interrupted after seal',
+      indexes: [
+        { dataId: 'saved-vector-11', text: 'Rebuild interrupted after seal', type: 'default' }
+      ],
+      rebuilding: true
+    });
+
+    const context = createContext();
+    const baseSave = context.saveCheckpoint.getMockImplementation();
+    if (!baseSave) throw new Error('Test checkpoint writer unavailable');
+
+    let interruptedAfterSeal = false;
+    context.saveCheckpoint.mockImplementation(async (checkpoint) => {
+      await baseSave(checkpoint);
+      if (checkpoint.sealed === true && !interruptedAfterSeal) {
+        interruptedAfterSeal = true;
+        throw new Error('process exited right after sealing');
+      }
+    });
+
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      'process exited right after sealing'
+    );
+    expect((await data.listIndexes().toArray()).map((item) => item.name)).toContain(
+      TEMP_REBUILDING_INDEX_NAME
+    );
+
+    context.saveCheckpoint.mockImplementation(baseSave);
+    const createIndexSpy = vi.spyOn(mongo.Collection.prototype, 'createIndex');
+    try {
+      expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+        candidateData: 1,
+        data: 1
+      });
+      expect(createIndexSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ name: TEMP_REBUILDING_INDEX_NAME })
+      );
+      expect((await data.listIndexes().toArray()).map((item) => item.name)).not.toContain(
+        TEMP_REBUILDING_INDEX_NAME
+      );
+    } finally {
+      createIndexSpy.mockRestore();
+      await data.dropIndex(TEMP_REBUILDING_INDEX_NAME).catch(() => undefined);
+    }
+  });
 });

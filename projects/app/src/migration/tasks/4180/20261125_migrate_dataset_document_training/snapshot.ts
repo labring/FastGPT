@@ -24,6 +24,10 @@ import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collecti
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { systemMigrationBatchSize } from '@/migration/constants';
+import {
+  DEFAULT_PREREQUISITE_POLL_INTERVAL_MS,
+  DEFAULT_PREREQUISITE_WAIT_TIMEOUT_MS
+} from '@/migration/mongoIndexCleanup';
 import type { SystemMigrationLogger } from '@/migration/registry';
 import { trainingMigrationError as errorMessage } from './errors';
 import { MongoIdSchema, type Scope } from './records';
@@ -202,22 +206,55 @@ const hasAnyMatchingDatasetDataIndex = async (
   return false;
 };
 
+const waitAbortable = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const abortError = () =>
+      signal?.reason ?? new Error('Migration aborted while waiting for temporary rebuilding index');
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    if (milliseconds <= 0) {
+      resolve();
+      return;
+    }
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, milliseconds);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
 /**
  * 在空库检测、快照定界和封存复制前，确保 `dataset_datas` 具备可用于 `{ rebuilding: true }`
  * 扫描的索引，避免因 4.18.0 前置清理已删旧索引或全新大库无索引导致 60 秒快照事务全表扫描超时。
  *
  * - 空集合或已有可用局部/覆盖索引时零开销跳过；
  * - 仍保留旧 `rebuilding_1_teamId_1_datasetId_1` 且待迁行不超过阈值时直接复用；
- * - 仅在缺失索引或待迁行规模较大时，通过独立无超时 DDL 连接补建临时部分索引。
+ * - 仅在缺失索引或待迁行规模较大时，通过独立无超时 DDL 连接补建临时部分索引，
+ *   并在同步后复核 queryPlanner 可用性，未就绪时有界等待并响应取消。
  */
 export const ensureRebuildingQueryIndex = async ({
   logger,
+  signal,
+  assertActive,
   max285Retries = 120,
-  retryDelayMs = 5_000
+  retryDelayMs = DEFAULT_PREREQUISITE_POLL_INTERVAL_MS,
+  readyPollIntervalMs = DEFAULT_PREREQUISITE_POLL_INTERVAL_MS,
+  readyWaitTimeoutMs = DEFAULT_PREREQUISITE_WAIT_TIMEOUT_MS
 }: {
   logger?: Pick<SystemMigrationLogger, 'info' | 'warn' | 'error'>;
+  signal?: AbortSignal;
+  assertActive?: () => Promise<void>;
   max285Retries?: number;
   retryDelayMs?: number;
+  readyPollIntervalMs?: number;
+  readyWaitTimeoutMs?: number;
 } = {}) => {
   const collection = getMigrationDb().collection(DatasetDataCollectionName);
   const hasAnyDoc = await collection.findOne({}, { projection: { _id: 1 } });
@@ -226,9 +263,16 @@ export const ensureRebuildingQueryIndex = async ({
   if (await hasAnyMatchingDatasetDataIndex(coveredRebuildingIndexCandidates)) return;
 
   if (await hasAnyMatchingDatasetDataIndex(legacyRebuildingIndexCandidates)) {
-    const rebuildingCount = await collection.countDocuments({ rebuilding: true });
+    // 只需判断是否超过阈值，避免在普通连接上统计全部待迁行。
+    const rebuildingCount = await collection.countDocuments(
+      { rebuilding: true },
+      { limit: rebuildingSortIndexThreshold + 1 }
+    );
     if (rebuildingCount <= rebuildingSortIndexThreshold) return;
   }
+
+  signal?.throwIfAborted();
+  await assertActive?.();
 
   const report = await runWithDdlClient((client) =>
     syncMongoCollectionIndexes({
@@ -245,6 +289,21 @@ export const ensureRebuildingQueryIndex = async ({
       ...report.optionDriftWarnings.map((item) => `${item.indexName}: ${item.reason}`)
     ];
     throw new Error(`Failed to ensure temporary rebuilding index: ${failures.join('; ')}`);
+  }
+
+  // 构建中的索引会出现在 listIndexes 目录中导致 sync 返回 skippedExisting；
+  // 必须通过 queryPlanner 复核可用后再放行快照扫描，未就绪时有界等待并响应取消。
+  const deadline = Date.now() + readyWaitTimeoutMs;
+  while (!(await hasAnyMatchingDatasetDataIndex(coveredRebuildingIndexCandidates))) {
+    signal?.throwIfAborted();
+    await assertActive?.();
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `Timed out waiting for temporary rebuilding index ${TEMP_REBUILDING_INDEX_NAME} to become usable; retry after index build completes`
+      );
+    }
+    await waitAbortable(Math.min(readyPollIntervalMs, remainingMs), signal);
   }
 };
 
