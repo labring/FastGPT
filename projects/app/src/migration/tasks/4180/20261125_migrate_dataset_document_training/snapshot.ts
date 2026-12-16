@@ -8,6 +8,7 @@ import {
   type ExpectedMongoIndexOptions
 } from '@fastgpt/dal/db/mongo/indexSync';
 import { withMongoDdlConnection } from '@fastgpt/dal/db/mongo/runtime';
+import { delayWithSignal } from '@fastgpt/global/common/system/utils';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { DatasetDataIndexStatusEnum as Status } from '@fastgpt/global/core/dataset/data/constants';
@@ -206,30 +207,6 @@ const hasAnyMatchingDatasetDataIndex = async (
   return false;
 };
 
-const waitAbortable = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const abortError = () =>
-      signal?.reason ?? new Error('Migration aborted while waiting for temporary rebuilding index');
-    if (signal?.aborted) {
-      reject(abortError());
-      return;
-    }
-    if (milliseconds <= 0) {
-      resolve();
-      return;
-    }
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortError());
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, milliseconds);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-
 /**
  * 在空库检测、快照定界和封存复制前，确保 `dataset_datas` 具备可用于 `{ rebuilding: true }`
  * 扫描的索引，避免因 4.18.0 前置清理已删旧索引或全新大库无索引导致 60 秒快照事务全表扫描超时。
@@ -303,7 +280,7 @@ export const ensureRebuildingQueryIndex = async ({
         `Timed out waiting for temporary rebuilding index ${TEMP_REBUILDING_INDEX_NAME} to become usable; retry after index build completes`
       );
     }
-    await waitAbortable(Math.min(readyPollIntervalMs, remainingMs), signal);
+    await delayWithSignal(Math.min(readyPollIntervalMs, remainingMs), signal);
   }
 };
 

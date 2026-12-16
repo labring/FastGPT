@@ -1690,15 +1690,48 @@ describe('文档级训练存量迁移', () => {
         ensureRebuildingQueryIndex({ readyPollIntervalMs: 10, readyWaitTimeoutMs: 25 })
       ).rejects.toThrow('Timed out waiting for temporary rebuilding index');
 
-      // 2. 等待期间收到取消信号立即中止。
+      // 2. 用可控时钟确认进入轮询等待后触发取消，不推进时钟即拒绝且不再二次探测。
       const controller = new AbortController();
+      let assertActiveCalls = 0;
+      let markEnteredWait!: () => void;
+      const enteredWait = new Promise<void>((resolve) => {
+        markEnteredWait = resolve;
+      });
       const abortPromise = ensureRebuildingQueryIndex({
         signal: controller.signal,
+        assertActive: async () => {
+          assertActiveCalls += 1;
+          if (assertActiveCalls === 2) {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            markEnteredWait();
+          }
+        },
         readyPollIntervalMs: 5_000,
         readyWaitTimeoutMs: 10_000
       });
-      setTimeout(() => controller.abort(new Error('runner stopped')), 20);
-      await expect(abortPromise).rejects.toThrow('runner stopped');
+      try {
+        await enteredWait;
+        for (let i = 0; i < 10 && vi.getTimerCount() === 0; i++) {
+          await Promise.resolve();
+        }
+        expect(vi.getTimerCount()).toBe(1);
+        const probesBeforeAbort = buildingExplainCalls;
+
+        controller.abort(new Error('runner stopped'));
+        const outcome = await Promise.race([
+          abortPromise.then(
+            () => 'resolved',
+            (error) => error
+          ),
+          new Promise((resolve) => setImmediate(() => resolve('still-pending')))
+        ]);
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toBe('runner stopped');
+        expect(vi.getTimerCount()).toBe(0);
+        expect(buildingExplainCalls).toBe(probesBeforeAbort);
+      } finally {
+        vi.useRealTimers();
+      }
 
       // 3. 轮询期间构建完成后立即通过。
       buildingExplainCalls = 0;
