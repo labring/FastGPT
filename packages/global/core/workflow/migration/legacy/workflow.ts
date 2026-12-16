@@ -6,15 +6,30 @@ import {
   migrateLegacyWorkflowToolInputDefaultMode
 } from './input';
 import { migrateSystemConfigToChatConfig } from './systemConfig';
-import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../node/constant';
-import { NodeInputKeyEnum, NodeOutputKeyEnum, WorkflowIOValueTypeEnum } from '../../constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum,
+  FlowNodeTypeEnum,
+  workflowSystemVariables
+} from '../../node/constant';
+import {
+  NodeInputKeyEnum,
+  NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
+  WorkflowIOValueTypeEnum
+} from '../../constants';
 import { StoreSecretValueTypeSchema } from '../../../../common/secret/type';
 import { migrateSecretStoreToCurrent, migrateWorkflowSecretValues } from '../secret';
 import { getElseIFLabel } from '../../../../common/workflow/condition';
 import {
   getHandleId,
+  getWorkflowReferenceSourceNodes,
+  isWorkflowReferenceEdgeValid,
+  isWorkflowErrorBranchReachable,
+  isWorkflowReferenceItem,
   isValidReferenceValueFormat,
-  nodeInputIsReference
+  nodeInputIsReference,
+  filterSelectableWorkflowNodeOutputs
 } from '../../../../common/workflow/reference';
 
 // 这些旧插件没有持久化 catchError，但当前运行时需要显式开启错误分支。
@@ -122,14 +137,22 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       ) {
         // 旧 Dataset Search 复用了 userChatInput；当前使用数组输入，展示 label 由画布 hydration 从模板补齐。
         const isReferenceValue = isValidReferenceValueFormat(input.value);
+        // 改名时保留通用迁移已确认的工具默认来源。已有搜索词、默认值或引用仍按原规则迁移。
+        const useAgentDefault =
+          input.selectedType === FlowNodeInputTypeEnum.agentGenerated &&
+          input.defaultToAgentGenerated === true &&
+          input.defaultValue === undefined &&
+          (input.value === undefined || (Array.isArray(input.value) && input.value.length === 0));
         return {
           ...input,
           key: NodeInputKeyEnum.datasetSearchInput,
           value: isReferenceValue ? [input.value] : input.value,
           valueType: WorkflowIOValueTypeEnum.arrayString,
-          selectedType: isReferenceValue
-            ? FlowNodeInputTypeEnum.reference
-            : FlowNodeInputTypeEnum.input
+          selectedType: useAgentDefault
+            ? FlowNodeInputTypeEnum.agentGenerated
+            : isReferenceValue
+              ? FlowNodeInputTypeEnum.reference
+              : FlowNodeInputTypeEnum.input
         };
       }
 
@@ -194,6 +217,99 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       });
   });
 
+  // 分支端口和异常边已确定，普通输出和异常输出共用同一组有效入边。
+  const buildReferenceGraph = () => {
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    const parentByNodeId = new Map<string, string>();
+    const incoming = new Map<string, typeof edges>();
+    for (const node of nodes) {
+      if (node.parentNodeId) parentByNodeId.set(node.nodeId, node.parentNodeId);
+    }
+    for (const edge of edges) {
+      if (
+        !isWorkflowReferenceEdgeValid({
+          source: byId.get(edge.source),
+          target: byId.get(edge.target),
+          sourceHandle: edge.sourceHandle
+        })
+      )
+        continue;
+      const list = incoming.get(edge.target) ?? [];
+      list.push(edge);
+      incoming.set(edge.target, list);
+    }
+    return { byId, parentByNodeId, getIncomingEdges: (id: string) => incoming.get(id) ?? [] };
+  };
+  let referenceGraph: ReturnType<typeof buildReferenceGraph> | undefined;
+
+  /** 4.14.11 以前按元组首项区分手填和引用。仅为已声明的字符串变量恢复无歧义的来源。 */
+  const migrateVariableUpdates = (nodeId: string, updates: unknown[]) => {
+    let sources: CanonicalWorkflowData['nodes'] | undefined;
+    return updates.map((item: unknown) => {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        'renderType' in item ||
+        !('valueType' in item) ||
+        item.valueType !== WorkflowIOValueTypeEnum.string ||
+        !('variable' in item) ||
+        !isWorkflowReferenceItem(item.variable) ||
+        item.variable[0] !== VARIABLE_NODE_ID ||
+        !('value' in item) ||
+        !Array.isArray(item.value) ||
+        item.value.length !== 2
+      ) {
+        return item;
+      }
+
+      const [, key] = item.variable;
+      // 编辑器和运行时由系统变量覆盖同名应用变量，不能依据被覆盖的声明推断赋值模式。
+      if (workflowSystemVariables.some((variable) => variable.key === key)) return item;
+      const variables = workflow.chatConfig.variables?.filter((variable) => variable.key === key);
+      if (variables?.length !== 1 || variables[0].valueType !== item.valueType) return item;
+
+      const [sourceId, outputId] = item.value;
+      if (sourceId === '' && typeof outputId === 'string' && outputId !== '') {
+        return { ...item, renderType: FlowNodeInputTypeEnum.input };
+      }
+      if (!isWorkflowReferenceItem(item.value)) return item;
+
+      // 仅旧引用需要遍历图。沿用编辑器的可见范围，跳过失效端口和类型不明的输出。
+      const graph = (referenceGraph ??= buildReferenceGraph());
+      if (graph.byId.size !== nodes.length) return item;
+      sources ??= getWorkflowReferenceSourceNodes({
+        nodeId,
+        getNodeById: (id) => graph.byId.get(id),
+        getIncomingEdges: graph.getIncomingEdges
+      });
+      const source = sources.find((source) => source.nodeId === sourceId);
+      if (!source) return item;
+      const outputs = source.outputs.filter((output) => output.id === outputId);
+      if (outputs.length !== 1 || outputs[0].valueType !== item.valueType) return item;
+      if (!filterSelectableWorkflowNodeOutputs({ outputs, catchError: source.catchError }).length)
+        return item;
+      if (
+        outputs[0].type === FlowNodeOutputTypeEnum.error &&
+        !isWorkflowErrorBranchReachable({
+          sourceNodeId: source.nodeId,
+          targetNodeId: nodeId,
+          parentByNodeId: graph.parentByNodeId,
+          getIncomingEdges: graph.getIncomingEdges
+        })
+      )
+        return item;
+      return { ...item, renderType: FlowNodeInputTypeEnum.reference };
+    });
+  };
+
+  for (const node of nodes) {
+    if (node.flowNodeType !== FlowNodeTypeEnum.variableUpdate) continue;
+    for (const input of node.inputs) {
+      if (input.key === NodeInputKeyEnum.updateList && Array.isArray(input.value)) {
+        input.value = migrateVariableUpdates(node.nodeId, input.value);
+      }
+    }
+  }
   return { ...workflow, nodes, edges };
 };
 /**
