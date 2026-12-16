@@ -7,7 +7,7 @@
 - 当前基线结论：
   1. Step 0 4 项现网隐患已全部修复（连接级 `autoIndex: false`、复合 `text` 索引 `_fts/_ftsx` 精确匹配、`MONGO_DEPRECATE_INDEX` 门控与独立 `withMongoDdlConnection` 无 60s 超时 DDL 连接）；
   2. `@fastgpt/dal/db/mongo/indexSync.ts` 已落地**启动期只增补建**（`syncMongoCollectionIndexes`：全候选 `name + key + options` 双向等价比对防受限索引掩盖、Error `285` 退避重试、支持动态条件索引与可选 `collMod` TTL 原地更新）、**只读巡检**（`inspectMongoIndexes`）与**显式一次性安全清理**（`dropManagedMongoIndexIfExists`）；
-  3. 历史旧版 Schema 中的 **18 条** `deprecated: true` 废弃索引已全部清零并收口至 `packages/service/common/mongo/legacyDeprecatedIndexCleanup.ts` 显式一次性清理目录（`LEGACY_DEPRECATED_MONGO_INDEXES`）。后续**严禁**在任何业务 `schema.ts` 中新增 `deprecated: true`，所有新增 Mongo 索引统一使用 `fg_<table_short>_<purpose>[_vN]` 命名（<= 63B），客户自建与存量未带前缀索引 100% 保留。
+  3. 历史旧版 Schema 中的 `deprecated: true` 废弃索引已全部清零，除仍在 4.18.0 手动迁移中查询的 `dataset_datas.rebuilding_1_teamId_1_datasetId_1` 按两版本 Expand-Contract 留待后续版本清理外，其余 **17 条** 废弃索引统一收口至 `packages/service/common/mongo/legacyDeprecatedIndexCleanup.ts` 显式一次性清理目录（`LEGACY_DEPRECATED_MONGO_INDEXES`）。后续**严禁**在任何业务 `schema.ts` 中新增 `deprecated: true`，所有新增 Mongo 索引统一使用 `fg_<table_short>_<purpose>[_vN]` 命名（<= 63B），客户自建与存量未带前缀索引 100% 保留。
   4. 新增 DAL Mongo 集合（`coreMongoCollections`）在 `connectMongo` 成功后通过 `withMongoDdlConnection`（`socketTimeoutMS: 0`）后台只增补建；存量尚未迁入 DAL 的旧 `getMongoModel` / `getMongoLogModel` 维持既有 `MongoIndexManager` 路径，随后续业务域迁入 DAL 自然收敛。
 
 ## 问题与根因
@@ -36,7 +36,7 @@
 - `syncMongoCollectionIndexes` 与 `inspectMongoIndexes` 对同 key 的全部现网候选索引逐一比对完整定义（`unique`、`sparse`、`expireAfterSeconds`、`partialFilterExpression`、归一化 `collation`、`weights`、`default_language`、`language_override` 与 `_fts`/`_ftsx` 文本骨架），防止受限的 partial/unique 索引掩盖全量索引缺失。
 
 ### 3. 显式一次性历史索引退役与运维操作条件
-- 历史上原登记于旧版 Schema 的 **18 条** 废弃索引（如 `chats.appId_1_updateTime_-1`、`chats.chatGenerateStatus_1_updateTime_1`、`agent_sandbox_instances_v2.*` 等）统一收口至 [legacyDeprecatedIndexCleanup.ts](../../../packages/service/common/mongo/legacyDeprecatedIndexCleanup.ts) 的 `LEGACY_DEPRECATED_MONGO_INDEXES`。
+- 历史上待由 4.18.0 自动清理的 **17 条** 废弃索引（如 `chats.appId_1_updateTime_-1`、`chats.chatGenerateStatus_1_updateTime_1`、`agent_sandbox_instances_v2.*` 等）统一收口至 [legacyDeprecatedIndexCleanup.ts](../../../packages/service/common/mongo/legacyDeprecatedIndexCleanup.ts) 的 `LEGACY_DEPRECATED_MONGO_INDEXES`；因 4.18.0 手动迁移 `20261125_migrate_dataset_document_training` 仍会按 `{ rebuilding: true }` 查询 `dataset_datas`，`rebuilding_1_teamId_1_datasetId_1` 不纳入同版本后台自动清理。
 - **绝对不在应用启动索引同步热路径自动删除索引**；所有版本的废弃 Mongo 索引删除统一收口至系统升级迁移框架（`projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/`，复用 `createMongoIndexCleanupMigration`；v4.18.0 为 `20261123_cleanup_mongo_indexes`，`independent: true` 后台集群互斥只执行一次）：
   1. 凡存在替代索引的退役项必须声明 `requiredIndexes`；当旧索引存在时，迁移通过 `hasMatchingMongoIndex`（结合 `indexes()` 与 `queryPlanner` `explain` 确认 `winningPlan` 实际命中目标索引，排除构建中、`hidden: true` 及被索引过滤器降级的候选）持续轮询等待所有替代索引提交可用后才执行删除，超时仍未就绪则保守保留旧索引并失败待重试；
   2. 清理器按 **`name + key + 完整显式历史 options`** 严格匹配；若客户库中同名索引带有意外的 `unique`、`sparse`、`partialFilterExpression`、`expireAfterSeconds` 或 `collation`，一律返回 `skipped_mismatch` 并保守保留；

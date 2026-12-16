@@ -20,8 +20,10 @@ import {
 } from './service';
 import {
   CheckpointSchema,
+  cleanupTemporaryRebuildingIndex,
   copySnapshotBatch,
   countSnapshot,
+  ensureRebuildingQueryIndex,
   getInitialCheckpoint,
   getSnapshot,
   hasLegacySources,
@@ -60,7 +62,27 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     !checkpoint &&
     ((await getSnapshot('legacyTasks').findOne({}, { projection: { _id: 1 } })) ||
       (await getSnapshot('remainingData').findOne({}, { projection: { _id: 1 } })));
-  if (!checkpoint && !hasSnapshot && failedRecords.length === 0 && !(await hasLegacySources())) {
+  if (hasSnapshot) await context.fail({ message: errorMessage('snapshotWithoutCheckpoint') });
+
+  const assertActive = async () => {
+    context.signal.throwIfAborted();
+    await context.assertActive();
+  };
+  if (!checkpoint?.sealed) {
+    await context.reportProgress({ key: 'preflight', status: Status.running });
+    await ensureRebuildingQueryIndex({
+      logger: context.logger,
+      signal: context.signal,
+      assertActive
+    });
+    await assertActive();
+  } else {
+    // 若上次在 sealed=true 持久化后退出或卸载失败，续跑时先幂等清理残留临时索引，不重复建索引。
+    await assertActive();
+    await cleanupTemporaryRebuildingIndex({ logger: context.logger });
+  }
+  if (!checkpoint && failedRecords.length === 0 && !(await hasLegacySources())) {
+    await cleanupTemporaryRebuildingIndex({ logger: context.logger });
     for (const key of stages) {
       await context.reportProgress({ key, status: Status.running, current: 0, total: 0 });
       await context.reportProgress({ key, status: Status.succeeded, current: 0, total: 0 });
@@ -68,16 +90,11 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     return emptyResult();
   }
 
-  if (!checkpoint?.prepared) {
+  if (checkpoint?.sealed && !checkpoint.prepared) {
     await context.reportProgress({ key: 'preflight', status: Status.running });
   }
-  if (hasSnapshot) await context.fail({ message: errorMessage('snapshotWithoutCheckpoint') });
 
   const progress = checkpoint ?? (await getInitialCheckpoint());
-  const assertActive = async () => {
-    context.signal.throwIfAborted();
-    await context.assertActive();
-  };
   if (!checkpoint) {
     await assertActive();
     await context.saveCheckpoint(progress);
@@ -315,6 +332,7 @@ const sealSnapshots = async ({ context, progress, assertActive }: Run) => {
   await assertActive();
   progress.sealed = true;
   await context.saveCheckpoint(progress);
+  await cleanupTemporaryRebuildingIndex({ logger: context.logger });
 };
 
 const failureKey = ({ stageKey, data }: SystemMigrationFailedRecord) =>
