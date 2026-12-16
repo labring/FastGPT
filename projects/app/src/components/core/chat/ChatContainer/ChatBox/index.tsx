@@ -7,7 +7,6 @@ import React, {
   useEffect,
   useLayoutEffect
 } from 'react';
-import Script from 'next/script';
 import { Box, type BoxProps } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import type { MarkChatReadBodyType } from '@fastgpt/global/openapi/core/chat/history/api';
@@ -38,7 +37,6 @@ import dynamic from 'next/dynamic';
 import { type StreamResponseType } from '@/web/common/api/fetch';
 import { useContextSelector } from 'use-context-selector';
 import { useCreation, useDebounceEffect, useMemoizedFn } from 'ahooks';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -760,7 +758,6 @@ const ChatBox = ({
           position={'relative'}
           {...props}
         >
-          <Script src={getWebReqUrl('/js/html2pdf.bundle.min.js')} strategy="lazyOnload"></Script>
           {/* chat box container */}
           {isHomeRender ? (
             <MyBox

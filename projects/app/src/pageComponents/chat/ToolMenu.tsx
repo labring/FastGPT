@@ -120,11 +120,6 @@ const ToolMenu = ({
                     }
                   ]
                 : []),
-              // {
-              //   icon: 'core/app/appApiLight',
-              //   label: `HTML ${t('common:Export')}`,
-              //   onClick: () => onExportChat({ type: 'html', history })
-              // },
               ...(history.length > 0
                 ? [
                     {
@@ -143,11 +138,6 @@ const ToolMenu = ({
                   setSandboxExists(false);
                 }
               }
-              // {
-              //   icon: 'core/chat/export/pdf',
-              //   label: `PDF ${t('common:Export')}`,
-              //   onClick: () => onExportChat({ type: 'pdf', history })
-              // }
             ]
           }
         ]}

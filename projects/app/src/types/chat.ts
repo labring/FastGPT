@@ -1,1 +1,1 @@
-export type ExportChatType = 'md' | 'pdf' | 'html';
+export type ExportChatType = 'md';
