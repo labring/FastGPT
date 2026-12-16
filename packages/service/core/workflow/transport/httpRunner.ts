@@ -17,7 +17,7 @@ import {
   ChatRoleEnum,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type { HistoricalAIChatItemType } from '@fastgpt/global/core/chat/type';
+import type { HistoricalAIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isProcessDraining } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getChatGenerationLeaseState } from '../../chat/generationLease';
@@ -27,9 +27,10 @@ import {
   rollbackUnstartedQueryInteractiveRound,
   type PreChatRoundResult
 } from '../../chat/utils/prepare';
+import type { WorkflowStreamResponseContext } from '../dispatch/context/streamResponse';
 import { createClientAbortTracker } from '../dispatch/utils/clientAbort';
 import { WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS } from '../stream/mux';
-import { WorkflowServiceUnavailableError } from './errors';
+import { isWorkflowServiceUnavailableError, WorkflowServiceUnavailableError } from './errors';
 import { getWorkflowRunTransport, type WorkflowRunTransport } from './index';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
@@ -51,13 +52,28 @@ export const assertWorkflowInputWithinTransportLimit = (
 };
 
 /**
+ * 构造跨进程传输用 `userContent`：工作流工具（`isPlugin`）的文本表单载荷已完整携带在
+ * `pluginInputVariables` 中，此处剥离序列化大文本仅保留已校验附件项，由 Worker 侧无损还原，
+ * 避免大文本工具请求在预检与 `wf:input` 中重复计入两次而超过 12 MiB 上限。
+ */
+export const toTransportUserContent = (
+  userContent: UserChatItemType & { dataId?: string },
+  isPlugin: boolean
+): UserChatItemType & { dataId?: string } =>
+  isPlugin
+    ? {
+        ...userContent,
+        value: userContent.value.filter((item) => !item.text)
+      }
+    : userContent;
+
+/**
  * 统一构造 HTTP 入口移交/取消生成租约的 CAS 回调（被 `completionsTransport`、`chatTest`、`skill/debugChat` 共用）。
  */
 export const createTransportLeaseCallbacks = ({
   preparedRound,
   leaseValue,
-  setLeaseHandedOff,
-  onCancelledByHttp
+  setLeaseHandedOff
 }: {
   preparedRound: Pick<
     PreChatRoundResult,
@@ -65,7 +81,6 @@ export const createTransportLeaseCallbacks = ({
   >;
   leaseValue?: string;
   setLeaseHandedOff: (handedOff: boolean) => void;
-  onCancelledByHttp?: () => void;
 }) => ({
   handoffLease: () => {
     if (leaseValue && preparedRound.handoffGenerationLease) {
@@ -81,7 +96,6 @@ export const createTransportLeaseCallbacks = ({
         : (await preparedRound.releaseGenerationLease?.(), true);
     if (released) {
       setLeaseHandedOff(false);
-      onCancelledByHttp?.();
     }
     return released;
   }
@@ -112,14 +126,18 @@ export const settleUnstartedPreparedRound = async ({
   }
 
   if (preparedRound.activeCheckpoint && preparedRound.answeringInterrupt) {
-    const rolledBack = await rollbackUnstartedQueryInteractiveRound({
-      sourceType,
-      sourceId,
-      chatId,
-      responseChatItemId,
-      activeCheckpoint: preparedRound.activeCheckpoint,
-      answeringInterrupt: preparedRound.answeringInterrupt
-    }).catch((rollbackError) => {
+    try {
+      await rollbackUnstartedQueryInteractiveRound({
+        sourceType,
+        sourceId,
+        chatId,
+        responseChatItemId,
+        activeCheckpoint: preparedRound.activeCheckpoint,
+        answeringInterrupt: preparedRound.answeringInterrupt
+      });
+      // 若守卫返回 false 说明占位已非本轮未开跑尾部（如已被 Worker 写入或已有新轮次），严禁再盲目 failChatRound。
+      return;
+    } catch (rollbackError) {
       logger.warn(
         'Failed to rollback unstarted query interactive round; falling back to failChatRound',
         {
@@ -130,10 +148,6 @@ export const settleUnstartedPreparedRound = async ({
           error: rollbackError
         }
       );
-      return false;
-    });
-    if (rolledBack) {
-      return;
     }
   }
 
@@ -144,6 +158,35 @@ export const settleUnstartedPreparedRound = async ({
     responseChatItemId,
     error
   });
+};
+
+/**
+ * 流式 HTTP 原连接观察者超时（护栏 ③）统一收尾：
+ * 未收到终止帧即缺乏流完整性证明——即使 DB 已落库答案，原 SSE 连接也绝不可伪发 `[DONE]`，
+ * 须明确输出流截断错误引导客户端刷新/恢复完整持久化结果，杜绝尾帧丢失静默成功。
+ */
+export const writeZombieTimeoutStreamError = ({
+  ctx,
+  recovery
+}: {
+  ctx?: Pick<WorkflowStreamResponseContext, 'writeStreamError'>;
+  recovery: Awaited<ReturnType<typeof resolveZombieTimeoutRound>>;
+}): void => {
+  if (recovery.status === 'committed') {
+    if (recovery.aiItem.errorMsg) {
+      ctx?.writeStreamError(new Error(recovery.aiItem.errorMsg));
+      return;
+    }
+    ctx?.writeStreamError(
+      new WorkflowServiceUnavailableError({
+        reason: 'stream_truncated',
+        message:
+          'Workflow stream ended before completion frame; please refresh to load the saved result.'
+      })
+    );
+    return;
+  }
+  ctx?.writeStreamError(new Error('Workflow execution interrupted unexpectedly'));
 };
 
 /** 传输编排所需的最小 HTTP 请求事件接口（`NodeHttpRequest` / `NextApiRequest` 天然满足）。 */
@@ -202,6 +245,11 @@ export type RunWorkflowViaTransportParams = {
   /** 入队成功后调用：停止 HTTP 侧续租定时器，将租约续租与释放权正式移交 Worker。 */
   handoffLease?: () => void;
   /**
+   * 确认任务未开跑且本端仍持有生成租约时，在释租之前执行的 DB 回滚/收口回调（如 `settleUnstartedPreparedRound`）。
+   * 严格先完成 DB 事务再释放生成租约，彻底防止释租后新轮次并发抢跑与旧轮次迟到回滚交错。
+   */
+  onCancelUnstartedRound?: (error: unknown) => Promise<void> | void;
+  /**
    * 入队后但在 Worker 开跑前触发取消（护栏 ① 排队超时或护栏 ④ v1 提前断连）时 CAS 释放本端初始租约。
    * 返回 `true` 表示确实释放了己方初始租约（Worker 未曾接管）；返回 `false` 时外层不得回退 `leaseHandedOff`。
    */
@@ -254,6 +302,7 @@ export const runWorkflowViaTransport = async ({
   stopSignalTarget,
   leaseTarget,
   handoffLease,
+  onCancelUnstartedRound,
   releaseLeaseIfCancelled,
   onStarted,
   writeSseItem,
@@ -385,6 +434,58 @@ export const runWorkflowViaTransport = async ({
     return startedPromise;
   };
 
+  let cancelSettlementPromise: Promise<boolean> | undefined;
+  /**
+   * 持租围栏内的统一未开跑取消收口：
+   * 先确认当前 Redis 生成租约仍归本 HTTP 轮次（token 匹配）→ 执行 DB 回滚/收口 → 最后才 CAS 释租，
+   * 保证 B 轮在回滚提交前无法拿到租约，且 A 轮一旦失租绝不触碰 DB。
+   */
+  const cancelUnstartedWithLeaseFence = (reasonError: unknown): Promise<boolean> => {
+    cancelSettlementPromise ??= (async () => {
+      let stillOwnsLease = true;
+      if (leaseTarget?.roundToken) {
+        try {
+          const state = await getChatGenerationLeaseState({
+            sourceType: leaseTarget.sourceType,
+            sourceId: leaseTarget.sourceId,
+            chatId: leaseTarget.chatId,
+            fallbackOnError: false
+          });
+          stillOwnsLease =
+            state.status === ChatGenerateStatusEnum.generating &&
+            state.token === leaseTarget.roundToken;
+        } catch (error) {
+          logger.warn('Failed to verify HTTP lease ownership before unstarted round rollback', {
+            runId,
+            epoch,
+            error
+          });
+          stillOwnsLease = false;
+        }
+      }
+
+      if (!stillOwnsLease) {
+        // 核验发现租约已不归属本轮或无法核验：停止 HTTP 本地续租，绝不回滚 DB 或释租。
+        handoffLease?.();
+        return false;
+      }
+
+      try {
+        await onCancelUnstartedRound?.(reasonError);
+      } catch (rollbackError) {
+        logger.warn('Failed to settle unstarted round inside lease fence', {
+          runId,
+          epoch,
+          error: rollbackError
+        });
+      } finally {
+        await releaseLeaseIfCancelled?.().catch(() => undefined);
+      }
+      return true;
+    })();
+    return cancelSettlementPromise;
+  };
+
   const cancelOrStopEnqueuedV1Run = async (): Promise<boolean> => {
     let cancelledBeforeStart = false;
     if (!hasStarted) {
@@ -399,7 +500,9 @@ export const runWorkflowViaTransport = async ({
       }
       if (cancelledBeforeStart) {
         await transport.deleteInput(runId).catch(() => undefined);
-        await releaseLeaseIfCancelled?.().catch(() => undefined);
+        await cancelUnstartedWithLeaseFence(
+          new Error('Client disconnected before workflow started')
+        );
       }
     }
 
@@ -449,9 +552,9 @@ export const runWorkflowViaTransport = async ({
     })();
   };
 
-  // 入队前检查：若入口层 tracker 已捕获到客户端在 auth/preChatRound 期间主动断连，v1 直接释租退场不入队。
+  // 入队前检查：若入口层 tracker 已捕获到客户端在 auth/preChatRound 期间主动断连，v1 在持租围栏内回滚并释租退场不入队。
   if (isV1AbortOnDisconnect && !isProcessDraining() && abortTracker?.isClientAborted()) {
-    await releaseLeaseIfCancelled?.().catch(() => undefined);
+    await cancelUnstartedWithLeaseFence(new Error('Client disconnected before workflow started'));
     detachListeners();
     return { kind: 'disconnected', cancelledBeforeStart: true };
   }
@@ -473,6 +576,12 @@ export const runWorkflowViaTransport = async ({
     await transport.enqueue({ input });
   } catch (error) {
     enqueueInFlight = false;
+    if (isWorkflowServiceUnavailableError(error) && error.reason === 'enqueue_indeterminate') {
+      // 入队应答丢失且任务可能已被 Worker 接管（或无法核验）：停止 HTTP 本地续租，绝不删租约、绝不回滚 DB。
+      handoffLease?.();
+    } else {
+      await cancelUnstartedWithLeaseFence(error);
+    }
     detachListeners();
     throw error;
   }
@@ -520,16 +629,13 @@ export const runWorkflowViaTransport = async ({
         }
         if (settled || hasStarted) return;
         if (removed) {
+          const timeoutError = new WorkflowServiceUnavailableError({
+            reason: 'queue_timeout',
+            message: 'Workflow queue wait timed out. Please retry later.'
+          });
           await transport.deleteInput(runId).catch(() => undefined);
-          await releaseLeaseIfCancelled?.().catch(() => undefined);
-          await finishWith(() =>
-            deferred.reject(
-              new WorkflowServiceUnavailableError({
-                reason: 'queue_timeout',
-                message: 'Workflow queue wait timed out. Please retry later.'
-              })
-            )
-          );
+          await cancelUnstartedWithLeaseFence(timeoutError);
+          await finishWith(() => deferred.reject(timeoutError));
         }
         // removed === false 说明 Worker 已认领、正在执行或已完结，继续无缝消费流。
       })();

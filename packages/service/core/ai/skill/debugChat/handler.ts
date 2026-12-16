@@ -51,7 +51,8 @@ import {
   createTransportLeaseCallbacks,
   resolveZombieTimeoutRound,
   runWorkflowViaTransport,
-  settleUnstartedPreparedRound
+  settleUnstartedPreparedRound,
+  writeZombieTimeoutStreamError
 } from '../../../workflow/transport/httpRunner';
 import { getRunningSkillEditSandbox } from '../../sandbox/application/skillEdit/runtime';
 import { ensureSkillDebugLoopbackRegistered } from './worker';
@@ -352,14 +353,15 @@ export async function runSkillDebugChat({
       req,
       res: targetRes,
       canReadModerationRecords: true,
-      leaseTarget: preparedRound.shouldPersistChatRound
-        ? {
-            sourceType: ChatSourceTypeEnum.skillEdit,
-            sourceId: skillId,
-            chatId: runningChatId,
-            roundToken: preparedRound.generationToken
-          }
-        : undefined,
+      leaseTarget:
+        preparedRound.shouldPersistChatRound && leaseValue
+          ? {
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: skillId,
+              chatId: runningChatId,
+              roundToken: preparedRound.generationToken
+            }
+          : undefined,
       ...createTransportLeaseCallbacks({
         preparedRound,
         leaseValue,
@@ -367,6 +369,17 @@ export async function runSkillDebugChat({
           leaseHandedOff = handedOff;
         }
       }),
+      onCancelUnstartedRound: async (cancelError) => {
+        roundState.finalized = true;
+        await settleUnstartedPreparedRound({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          chatId: runningChatId,
+          responseChatItemId: finalResponseChatItemId,
+          preparedRound,
+          error: cancelError
+        });
+      },
       onStarted: async () => {
         await ensureStreamContext();
       },
@@ -410,15 +423,7 @@ export async function runSkillDebugChat({
           shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
         });
         const ctx = await ensureStreamContext();
-        if (recovery.status === 'committed') {
-          if (recovery.aiItem.errorMsg) {
-            ctx.writeStreamError(new Error(recovery.aiItem.errorMsg));
-            return;
-          }
-          ctx.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
-          return;
-        }
-        ctx.writeStreamError(new Error('Workflow execution interrupted unexpectedly'));
+        writeZombieTimeoutStreamError({ ctx, recovery });
       }
     });
   } catch (err: any) {

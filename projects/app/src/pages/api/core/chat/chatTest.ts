@@ -53,7 +53,9 @@ import {
   createTransportLeaseCallbacks,
   resolveZombieTimeoutRound,
   runWorkflowViaTransport,
-  settleUnstartedPreparedRound
+  settleUnstartedPreparedRound,
+  toTransportUserContent,
+  writeZombieTimeoutStreamError
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
@@ -215,7 +217,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     assertWorkflowInputWithinTransportLimit(
       {
-        userContent: workflowUserQuestion,
+        userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
         variables: runtimeVariables,
         ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
         extraMessages: chatMessages,
@@ -335,7 +337,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authorizedFiles,
       maxFileAmount,
       maxBytesPerFile,
-      userContent: workflowUserQuestion,
+      userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
       ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
       historyLimit: limit,
       appId: runningSourceId,
@@ -377,14 +379,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       res,
       canReadModerationRecords: true,
       isV1AbortOnDisconnect: false,
-      leaseTarget: preparedRound.shouldPersistChatRound
-        ? {
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: runningSourceId,
-            chatId: runningChatId,
-            roundToken: preparedRound.generationToken
-          }
-        : undefined,
+      leaseTarget:
+        preparedRound.shouldPersistChatRound && leaseValue
+          ? {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: runningSourceId,
+              chatId: runningChatId,
+              roundToken: preparedRound.generationToken
+            }
+          : undefined,
       ...createTransportLeaseCallbacks({
         preparedRound,
         leaseValue,
@@ -392,6 +395,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           leaseHandedOff = handedOff;
         }
       }),
+      onCancelUnstartedRound: async (cancelError) => {
+        roundFinalized = true;
+        await settleUnstartedPreparedRound({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: runningSourceId,
+          chatId: runningChatId,
+          responseChatItemId,
+          preparedRound,
+          error: cancelError
+        });
+      },
       onStarted: async () => {
         await ensureStreamContext();
       },
@@ -435,15 +449,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
         });
         const ctx = await ensureStreamContext();
-        if (recovery.status === 'committed') {
-          if (recovery.aiItem.errorMsg) {
-            ctx.writeStreamError(new Error(recovery.aiItem.errorMsg));
-            return;
-          }
-          ctx.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
-          return;
-        }
-        ctx.writeStreamError(new Error('Workflow execution interrupted unexpectedly'));
+        writeZombieTimeoutStreamError({ ctx, recovery });
       }
     });
   } catch (err: any) {

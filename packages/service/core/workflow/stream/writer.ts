@@ -207,8 +207,9 @@ export class WorkflowStreamWriter {
    */
   private enqueueWrite(task: () => Promise<void>): Promise<void> {
     const next = this.writeQueue.then(task).catch((error) => {
-      // 任何流帧写入失败均标记截断，防止读者把缺失中间帧的 SSE 流误判为完整成功；仍不向上抛错阻断 DB 落盘。
+      // 任何流帧写入失败均标记截断，并重置 TTL 刷新时间戳确保后续首次成功写入补设 EXPIRE；仍不向上抛错阻断 DB 落盘。
       this.truncated = true;
+      this.lastTtlTouchAt = 0;
       logger.warn('Workflow stream write failed', {
         runId: this.runId,
         epoch: this.epoch,

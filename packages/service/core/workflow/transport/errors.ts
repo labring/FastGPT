@@ -4,10 +4,11 @@ import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 export type WorkflowServiceUnavailableReason =
   | 'queue_timeout'
   | 'redis_memory_pressure'
-  | 'stream_truncated';
+  | 'stream_truncated'
+  | 'enqueue_indeterminate';
 
 /**
- * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时或流式 Redis 内存水位超限）。
+ * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时、流式 Redis 内存水位超限、流截断或入队应答未知）。
  *
  * 携带 `httpStatus = 503` 与结构化 `reason`，供 `processError` 与 HTTP 入口按过载告警处理并返回标准 503。
  */
@@ -17,8 +18,16 @@ export class WorkflowServiceUnavailableError extends Error {
   readonly statusText = 'serviceUnavailable';
   readonly reason: WorkflowServiceUnavailableReason;
 
-  constructor({ reason, message }: { reason: WorkflowServiceUnavailableReason; message: string }) {
-    super(message);
+  constructor({
+    reason,
+    message,
+    cause
+  }: {
+    reason: WorkflowServiceUnavailableReason;
+    message: string;
+    cause?: unknown;
+  }) {
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'WorkflowServiceUnavailableError';
     this.reason = reason;
   }

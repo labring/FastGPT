@@ -24,6 +24,7 @@ import {
   type WorkflowStreamSubscription
 } from '../stream/mux';
 import { WorkflowStreamWriter } from '../stream/writer';
+import { WorkflowServiceUnavailableError } from './errors';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 /** 在模块初始化期捕获空 AsyncLocalStorage 快照，供 Loopback 执行器切断 HTTP 请求上下文泄漏，真实模拟跨进程隔离。 */
@@ -120,7 +121,9 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
   private readonly mqService: Pick<
     WorkflowRealtimeMQService,
     'enqueueRun' | 'removePendingJob' | 'isJobAlive'
-  >;
+  > & {
+    hasJob?: WorkflowRealtimeMQService['hasJob'];
+  };
   private readonly payloadStore: Pick<
     WorkflowRunPayloadStore,
     'setInput' | 'deleteInput' | 'getResult'
@@ -134,7 +137,12 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     getMux = getWorkflowStreamMux,
     checkMemoryHealthy = () => assertWorkflowStreamRedisMemoryHealthy()
   }: {
-    mqService?: Pick<WorkflowRealtimeMQService, 'enqueueRun' | 'removePendingJob' | 'isJobAlive'>;
+    mqService?: Pick<
+      WorkflowRealtimeMQService,
+      'enqueueRun' | 'removePendingJob' | 'isJobAlive'
+    > & {
+      hasJob?: WorkflowRealtimeMQService['hasJob'];
+    };
     payloadStore?: Pick<WorkflowRunPayloadStore, 'setInput' | 'deleteInput' | 'getResult'>;
     getMux?: () => Pick<WorkflowStreamMux, 'subscribe'>;
     checkMemoryHealthy?: () => Promise<void>;
@@ -157,8 +165,36 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
         kind: parsedInput.kind
       });
     } catch (error) {
-      await this.payloadStore.deleteInput(parsedInput.runId).catch(() => undefined);
-      throw error;
+      // 入队应答丢失属于“结果未知”：先通过 removePendingJob + hasJob 核验任务是否确实未启动。
+      // 仅确认未入队或已原子移出等待态时才清理 wf:input；否则保留载荷并抛结果未知错误，防误删运行中任务输入。
+      let confirmedNotStarted = false;
+      try {
+        const removed = await this.mqService.removePendingJob({
+          runId: parsedInput.runId,
+          epoch: parsedInput.epoch
+        });
+        if (removed) {
+          confirmedNotStarted = true;
+        } else if (this.mqService.hasJob) {
+          confirmedNotStarted = !(await this.mqService.hasJob({
+            runId: parsedInput.runId,
+            epoch: parsedInput.epoch
+          }));
+        }
+      } catch {
+        confirmedNotStarted = false;
+      }
+
+      if (confirmedNotStarted) {
+        await this.payloadStore.deleteInput(parsedInput.runId).catch(() => undefined);
+        throw error;
+      }
+      throw new WorkflowServiceUnavailableError({
+        reason: 'enqueue_indeterminate',
+        message:
+          'Workflow enqueue outcome is indeterminate; worker may have already claimed the run',
+        cause: error
+      });
     }
   }
 

@@ -28,9 +28,11 @@ import {
   WorkflowRealtimeMQService,
   type WorkflowRealtimeMQBinding
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
   getWorkflowRunInputKey,
   getWorkflowRunResultKey,
+  resolveWorkflowRunQuery,
   WORKFLOW_RUN_INPUT_TTL_SECONDS,
   WORKFLOW_RUN_RESULT_TTL_SECONDS,
   WorkflowRunInputPayloadSchema,
@@ -82,8 +84,11 @@ const createValidAppChatInput = (
   ],
   maxFileAmount: 10,
   maxBytesPerFile: 10 * 1024 * 1024,
-  userContent: 'hello',
-  query: [{ type: 'text', text: { content: 'hello' } }],
+  userContent: {
+    obj: ChatRoleEnum.Human,
+    value: [{ text: { content: 'hello' } }]
+  },
+  query: [{ text: { content: 'hello' } }],
   historyLimit: 6,
   apiVersion: 'v2',
   appId: 'app-1',
@@ -291,8 +296,13 @@ describe('WorkflowRunPayloadStore', () => {
 
   it('enforces max payload byte cap and rejects malformed stored JSON', async () => {
     const oversized = createValidAppChatInput({
-      userContent: 'x'.repeat(10 * 1024)
+      userContent: {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'x'.repeat(10 * 1024) } }]
+      },
+      query: undefined
     });
+    expect(resolveWorkflowRunQuery(oversized)).toEqual(oversized.userContent.value);
     await expect(store.setInput(oversized)).rejects.toBeInstanceOf(RedisInvalidArgumentError);
 
     kv.set(getWorkflowRunInputKey('corrupt-json'), { value: '{broken' });
@@ -356,6 +366,7 @@ describe('WorkflowStreamStore and RedisCacheAdapter stream/pubsub extensions', (
     expect(streamId).toBe('1700000000000-0');
     expect(evalScript).toHaveBeenCalledWith(
       expect.objectContaining({
+        script: expect.stringContaining('TTL'),
         keys: [getWorkflowStreamKey({ runId: 'run-9', epoch: 1 })],
         args: [
           1,

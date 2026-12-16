@@ -124,8 +124,11 @@ const createAppChatInput = (
   authorizedFiles: [],
   maxFileAmount: 5,
   maxBytesPerFile: 1024 * 1024,
-  userContent: 'hello',
-  query: [{ type: 'text', text: { content: 'hello' } }],
+  userContent: {
+    obj: ChatRoleEnum.Human,
+    value: [{ text: { content: 'hello' } }]
+  },
+  query: [{ text: { content: 'hello' } }],
   historyLimit: 6,
   apiVersion: 'v1',
   appId: 'app-1',
@@ -1314,8 +1317,11 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
 
   it('resolveZombieTimeoutRound uses findByDataId safely on DB error/missing, rejects onZombieTimeout throw & onGap, and enforces 12MiB input limit', async () => {
     const saveChatMod = await import('@fastgpt/service/core/chat/saveChat');
-    const { assertWorkflowInputWithinTransportLimit, resolveZombieTimeoutRound } =
-      await import('@fastgpt/service/core/workflow/transport/httpRunner');
+    const {
+      assertWorkflowInputWithinTransportLimit,
+      resolveZombieTimeoutRound,
+      writeZombieTimeoutStreamError
+    } = await import('@fastgpt/service/core/workflow/transport/httpRunner');
 
     const findByDataId = vi.fn();
     dalRepoOverrides.chatItem.findByDataId = findByDataId;
@@ -1346,33 +1352,148 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
     expect(await resolveZombieTimeoutRound(zombieParams)).toEqual({ status: 'failed' });
     expect(failSpy).toHaveBeenCalledTimes(1);
 
-    // 2. onGap rejects with stream_truncated and onZombieTimeout throw rejects cleanly
-    const makeTriggerTransport = (trigger: (opts: WorkflowStreamSubscribeOptions) => void) =>
+    // 1b. writeZombieTimeoutStreamError emits stream_truncated instead of [DONE] when DB committed without terminal frame
+    const streamErrors: unknown[] = [];
+    writeZombieTimeoutStreamError({
+      ctx: { writeStreamError: (e) => streamErrors.push(e) },
+      recovery: {
+        status: 'committed',
+        aiItem: { dataId: 'resp-z', obj: ChatRoleEnum.AI, value: [{ text: { content: 'answer' } }] }
+      }
+    });
+    expect(streamErrors[0]).toMatchObject({ reason: 'stream_truncated' });
+
+    const makeTransport = (opts?: {
+      mq?: Partial<
+        NonNullable<
+          NonNullable<ConstructorParameters<typeof BullMQWorkflowRunTransport>[0]>['mqService']
+        >
+      >;
+      deleteInput?: (runId: string) => Promise<boolean>;
+      trigger?: (s: WorkflowStreamSubscribeOptions) => void;
+    }) =>
       new BullMQWorkflowRunTransport({
         mqService: {
           enqueueRun: vi.fn().mockResolvedValue({ id: 'j1' }),
           removePendingJob: vi.fn().mockResolvedValue(false),
-          isJobAlive: vi.fn().mockResolvedValue(false)
+          isJobAlive: vi.fn().mockResolvedValue(false),
+          hasJob: vi.fn().mockResolvedValue(false),
+          ...opts?.mq
         },
         payloadStore: {
           setInput: vi.fn().mockResolvedValue(undefined),
-          deleteInput: vi.fn().mockResolvedValue(true),
+          deleteInput: opts?.deleteInput ?? vi.fn().mockResolvedValue(true),
           getResult: vi.fn().mockResolvedValue(undefined)
         },
         getMux: () => ({
-          subscribe: vi.fn(async (opts: WorkflowStreamSubscribeOptions) => {
+          subscribe: vi.fn(async (s: WorkflowStreamSubscribeOptions) => {
             const handle = {
               pause: vi.fn(),
               resume: vi.fn(),
               unsubscribe: vi.fn().mockResolvedValue(undefined)
             };
-            opts.onSubscription?.(handle);
-            queueMicrotask(() => trigger(opts));
+            s.onSubscription?.(handle);
+            if (opts?.trigger) queueMicrotask(() => opts.trigger!(s));
             return handle;
           })
         }),
         checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
       });
+
+    // 1c. Lease-fenced cancel runs rollback BEFORE releaseLease; indeterminate enqueue returns 503 & preserves wf:input + lease
+    const order: string[] = [];
+    vi.spyOn(generationLeaseMod, 'getChatGenerationLeaseState').mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'tok-owned'
+    });
+    await expect(
+      runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-fence-order' }),
+        transport: makeTransport({ mq: { removePendingJob: vi.fn().mockResolvedValue(true) } }),
+        stream: true,
+        queueTimeoutMs: 5,
+        ...createMockReqRes(),
+        canReadModerationRecords: false,
+        leaseTarget: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-1',
+          chatId: 'chat-1',
+          roundToken: 'tok-owned'
+        },
+        onCancelUnstartedRound: async () => {
+          order.push('rollback');
+        },
+        releaseLeaseIfCancelled: async () => {
+          order.push('release');
+          return true;
+        }
+      })
+    ).rejects.toMatchObject({ reason: 'queue_timeout' });
+    expect(order).toEqual(['rollback', 'release']);
+
+    vi.spyOn(generationLeaseMod, 'getChatGenerationLeaseState').mockResolvedValueOnce({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'tok-round-b'
+    });
+    const [handoffLost, rollbackLost, releaseLost] = [
+      vi.fn(),
+      vi.fn(),
+      vi.fn().mockResolvedValue(true)
+    ];
+    await expect(
+      runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-fence-lost' }),
+        transport: makeTransport({
+          mq: { enqueueRun: vi.fn().mockRejectedValue(new Error('boom')) }
+        }),
+        stream: true,
+        ...createMockReqRes(),
+        canReadModerationRecords: false,
+        leaseTarget: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-1',
+          chatId: 'chat-1',
+          roundToken: 'tok-round-a'
+        },
+        handoffLease: handoffLost,
+        onCancelUnstartedRound: rollbackLost,
+        releaseLeaseIfCancelled: releaseLost
+      })
+    ).rejects.toThrow('boom');
+    expect(handoffLost).toHaveBeenCalledTimes(1);
+    expect(rollbackLost).not.toHaveBeenCalled();
+    expect(releaseLost).not.toHaveBeenCalled();
+
+    const [delIndet, handoffIndet, rollbackIndet] = [
+      vi.fn().mockResolvedValue(true),
+      vi.fn(),
+      vi.fn()
+    ];
+    await expect(
+      runWorkflowViaTransport({
+        input: createAppChatInput({ runId: 'run-indet-ack' }),
+        transport: makeTransport({
+          mq: {
+            enqueueRun: vi.fn().mockRejectedValue(new Error('socket closed after write')),
+            isJobAlive: vi.fn().mockResolvedValue(true),
+            hasJob: vi.fn().mockResolvedValue(true)
+          },
+          deleteInput: delIndet
+        }),
+        stream: true,
+        ...createMockReqRes(),
+        canReadModerationRecords: false,
+        handoffLease: handoffIndet,
+        onCancelUnstartedRound: rollbackIndet
+      })
+    ).rejects.toMatchObject({ code: 503, reason: 'enqueue_indeterminate' });
+    expect(delIndet).not.toHaveBeenCalled();
+    expect(handoffIndet).toHaveBeenCalledTimes(1);
+    expect(rollbackIndet).not.toHaveBeenCalled();
+
+    // 2. onGap rejects with stream_truncated and onZombieTimeout throw rejects cleanly
+    const makeTriggerTransport = (trigger: (opts: WorkflowStreamSubscribeOptions) => void) =>
+      makeTransport({ trigger });
 
     await expect(
       runWorkflowViaTransport({

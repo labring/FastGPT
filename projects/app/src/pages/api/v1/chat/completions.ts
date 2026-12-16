@@ -53,7 +53,8 @@ import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transpor
 import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   assertWorkflowInputWithinTransportLimit,
-  settleUnstartedPreparedRound
+  settleUnstartedPreparedRound,
+  toTransportUserContent
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 
 import { getWorkflowDatasetCiteRetention } from '@/service/core/workflow/nodeResponse';
@@ -293,7 +294,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     assertWorkflowInputWithinTransportLimit(
       {
-        userContent: workflowUserQuestion,
+        userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
         variables: runtimeVariables,
         ...(isPlugin ? { pluginInputVariables: entryVariables } : {}),
         extraMessages: chatId === NO_RECORD_CHAT_ID ? newHistories : chatMessages,

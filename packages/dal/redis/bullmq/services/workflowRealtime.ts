@@ -181,6 +181,12 @@ export class WorkflowRealtimeMQService {
     const state = await job.getState();
     return ALIVE_JOB_STATES.has(state);
   }
+
+  /** 检查实时任务记录是否存在于 BullMQ（含等待/运行/已完成/已失败态），供入队应答丢失后的安全归属核验。 */
+  async hasJob({ runId, epoch }: { runId: string; epoch: number }): Promise<boolean> {
+    const jobId = buildWorkflowRealtimeJobId({ runId, epoch });
+    return Boolean(await this.getQueue().getJob(jobId));
+  }
 }
 
 export const workflowRealtimeMQService = new WorkflowRealtimeMQService();

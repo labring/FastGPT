@@ -3,6 +3,11 @@ import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatGeneratingConflictDataSchema } from '@fastgpt/global/core/chat/error';
 import {
+  UserChatItemSchema,
+  UserChatItemValueItemSchema,
+  type UserChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
+import {
   createRedisLogicalKey,
   redisCacheAdapter,
   RedisInvalidArgumentError,
@@ -94,6 +99,12 @@ export const WorkflowRunAuthPolicySchema = z.object({
 });
 export type WorkflowRunAuthPolicy = z.infer<typeof WorkflowRunAuthPolicySchema>;
 
+/** 跨进程工作流运行的用户消息契约（复用全局 `UserChatItemSchema` 并保留持久化 `dataId`）。 */
+export const WorkflowRunUserContentSchema = UserChatItemSchema.extend({
+  dataId: z.string().optional()
+});
+export type WorkflowRunUserContent = z.infer<typeof WorkflowRunUserContentSchema>;
+
 const workflowRunInputCommonFields = {
   runId: z.string().min(1),
   epoch: z.number().int().positive(),
@@ -119,9 +130,9 @@ const workflowRunInputCommonFields = {
   authorizedFiles: z.array(AuthorizedFileManifestItemSchema),
   maxFileAmount: z.number().int().nonnegative(),
   maxBytesPerFile: z.number().int().positive(),
-  userContent: z.unknown(),
-  /** 可选覆盖 query；缺省时 Worker 直接复用 `userContent.value`，避免双份大文本导致载荷膨胀翻倍。 */
-  query: z.array(z.unknown()).optional(),
+  userContent: WorkflowRunUserContentSchema,
+  /** 可选覆盖 query；缺省时统一由 `resolveWorkflowRunQuery` 从 `userContent.value` 推导，避免双份大文本导致载荷膨胀翻倍。 */
+  query: z.array(UserChatItemValueItemSchema).optional(),
   extraMessages: z.array(z.unknown()).optional(),
   historyLimit: z.number().int().nonnegative()
 };
@@ -199,6 +210,11 @@ export const WorkflowRunInputPayloadSchema = z.discriminatedUnion('kind', [
   WorkflowSkillDebugRunInputSchema
 ]);
 export type WorkflowRunInputPayload = z.infer<typeof WorkflowRunInputPayloadSchema>;
+
+/** 统一解析跨进程运行载荷中的有效 query（优先显式 `query` 兼容滚动升级旧载荷，否则回读已校验的 `userContent.value`）。 */
+export const resolveWorkflowRunQuery = (
+  input: Pick<WorkflowRunInputPayload, 'userContent' | 'query'>
+): UserChatItemValueItemType[] => input.query ?? input.userContent.value;
 
 const WorkflowRunResultStatusSchema = strictEnum(['completed', 'stopped', 'error'], {
   reason: '实时工作流运行结果终态严格限于 completed / stopped / error'

@@ -1,7 +1,8 @@
-import type {
-  WorkflowRunInputPayload,
-  WorkflowRunResultPayload,
-  WorkflowSkillDebugRunInput
+import {
+  resolveWorkflowRunQuery,
+  type WorkflowRunInputPayload,
+  type WorkflowRunResultPayload,
+  type WorkflowSkillDebugRunInput
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -11,12 +12,7 @@ import {
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
-import type {
-  AIChatItemType,
-  HistoricalChatItemType,
-  UserChatItemType,
-  UserChatItemValueItemType
-} from '@fastgpt/global/core/chat/type';
+import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import { removeEmptyUserInput } from '@fastgpt/global/core/chat/utils';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
@@ -124,8 +120,7 @@ export const executeSkillDebugRealtimeRun = async ({
         onWrite: (item) => writer.writeSse(item)
       });
 
-      const effectiveQuery = (input.query ??
-        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
+      const effectiveQuery = resolveWorkflowRunQuery(input);
 
       const {
         flatNodeResponses,
@@ -259,7 +254,7 @@ export const executeSkillDebugRealtimeRun = async ({
         appChatConfig: {},
         variables: {},
         source: ChatSourceEnum.test,
-        userContent: input.userContent as UserChatItemType,
+        userContent: input.userContent,
         aiContent: aiResponse,
         durationSeconds,
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,

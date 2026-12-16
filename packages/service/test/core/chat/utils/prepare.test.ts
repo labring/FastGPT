@@ -1553,12 +1553,54 @@ describe('prepare chat round', () => {
       'int-q-2'
     ]);
 
-    // Retry with the exact original interruptId succeeds instead of throwing WORKFLOW_INTERRUPT_EXPIRED_ERROR
-    const retry = await preChatRound(roundInput('retry-round-ok'));
+    // 1. Verbatim retry with the EXACT SAME interruptId AND responseChatItemId succeeds
+    const retry = await preChatRound(roundInput('unstarted-round-503'));
+    await retry.releaseGenerationLease?.();
+    expect(retry.answeringInterrupt?.interruptId).toBe('int-q-1');
+    expect(retry.responseChatItemId).toBe('unstarted-round-503');
+
+    // 2. Round isolation: while `retry` is STILL generating, once Round B pre-writes to the same chat,
+    // late rollback of `retry` MUST be blocked by the latest-round guard (leaving checkpoint deleted).
+    const roundB = await preChatRound(
+      createPreChatRoundParams(
+        {
+          chatId,
+          responseChatItemId: 'round-b-id',
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'B' } }] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      )
+    );
     try {
-      expect(retry.answeringInterrupt?.interruptId).toBe('int-q-1');
+      expect(
+        await rollbackUnstartedQueryInteractiveRound({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId,
+          responseChatItemId: retry.responseChatItemId,
+          activeCheckpoint: retry.activeCheckpoint!,
+          answeringInterrupt: retry.answeringInterrupt!
+        })
+      ).toBe(false);
+      expect(
+        await chatCheckpointService.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId
+        })
+      ).toBeNull();
+      // And finalizing the verbatim-retried responseChatItemId updates the live item cleanly.
+      const finalizedId = await injectRepo(ChatItemRepoToken).finalizePreparedItem({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        dataId: retry.responseChatItemId,
+        obj: ChatRoleEnum.AI,
+        data: { value: [{ text: { content: 'retried-answer' } }] }
+      });
+      expect(finalizedId).toBeTruthy();
     } finally {
-      await retry.releaseGenerationLease?.();
+      await roundB.releaseGenerationLease?.();
     }
   });
 });

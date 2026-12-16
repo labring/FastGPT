@@ -33,6 +33,8 @@ local id = redis.call("XADD", KEYS[1], "*", "seq", ARGV[1], "kind", ARGV[2], "pa
 local ttl = tonumber(ARGV[4])
 if ttl and ttl > 0 then
   redis.call("EXPIRE", KEYS[1], ttl)
+elseif redis.call("TTL", KEYS[1]) == -1 then
+  redis.call("EXPIRE", KEYS[1], ${WORKFLOW_STREAM_ACTIVE_TTL_SECONDS})
 end
 redis.call("PUBLISH", ARGV[5], ARGV[6])
 return id

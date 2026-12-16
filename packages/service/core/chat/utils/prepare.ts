@@ -414,7 +414,10 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
   let rolledBack = false;
   await runInTransaction(
     async (tx) => {
-      // 安全守卫：仅当预创建的 AI 占位仍完全空白且会话尚未产生新断点时才执行回滚，防止覆盖已开跑/新轮次。
+      // 安全守卫（串行事务读）：
+      // 1. 预创建的 AI 占位仍完全空白（未开跑）；
+      // 2. 会话尚未产生新断点；
+      // 3. 当前会话最新未删除消息仍为本轮 responseChatItemId（防后续 B 轮普通预写启动后被迟到回滚干扰）。
       const aiPlaceholder = await chatItemRepo.findByDataId({
         ...chatSource,
         chatId,
@@ -428,20 +431,49 @@ export const rollbackUnstartedQueryInteractiveRound = async ({
         chatId,
         tx
       });
+      const [latestActiveItem] = await chatItemRepo.listByChat({
+        ...chatSource,
+        chatId,
+        includeDeleted: false,
+        fields: ['dataId'],
+        sortDirection: 'desc',
+        limit: 1,
+        tx
+      });
       const value = Array.isArray(aiPlaceholder?.value) ? aiPlaceholder.value : [];
       if (
         !aiPlaceholder ||
         value.length > 0 ||
         Boolean(aiPlaceholder.errorMsg) ||
-        existingCheckpoint
+        existingCheckpoint ||
+        latestActiveItem?.dataId !== responseChatItemId
       ) {
         return;
       }
 
+      // 将确认未开跑的 Human/AI 占位原位改名至归档 dataId 后再软删，释放原始 responseChatItemId 供客户端原样重试
+      // （确保 findExistingDataId 与 finalizePreparedItem 均只命中新重试记录，同时保留正常消息防重保护）。
+      const archivedDataId = `__cancelled_${responseChatItemId}_${getNanoid(8)}`;
+      await chatItemRepo.finalizePreparedItem({
+        ...chatSource,
+        chatId,
+        dataId: responseChatItemId,
+        obj: ChatRoleEnum.Human,
+        data: { dataId: archivedDataId },
+        tx
+      });
+      await chatItemRepo.finalizePreparedItem({
+        ...chatSource,
+        chatId,
+        dataId: responseChatItemId,
+        obj: ChatRoleEnum.AI,
+        data: { dataId: archivedDataId },
+        tx
+      });
       await chatItemRepo.softDeleteByDataIds({
         ...chatSource,
         chatId,
-        dataIds: [responseChatItemId],
+        dataIds: [archivedDataId],
         tx
       });
 

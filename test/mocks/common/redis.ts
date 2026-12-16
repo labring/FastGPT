@@ -298,6 +298,8 @@ const createRedisStorage = () => {
         const ttlSec = Number(argv[3]);
         if (Number.isFinite(ttlSec) && ttlSec > 0) {
           expiryMap.set(key, Date.now() + ttlSec * 1000);
+        } else if (!expiryMap.has(key)) {
+          expiryMap.set(key, Date.now() + 300 * 1000);
         }
         const channel = String(argv[4]);
         const message = String(argv[5]);

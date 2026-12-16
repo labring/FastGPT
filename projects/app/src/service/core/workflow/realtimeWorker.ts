@@ -3,11 +3,13 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { workflowRealtimeMQService } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
 import {
+  resolveWorkflowRunQuery,
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput,
   type WorkflowAppTestRunInput,
   type WorkflowRunInputPayload,
-  type WorkflowRunResultPayload
+  type WorkflowRunResultPayload,
+  type WorkflowRunUserContent
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
@@ -20,12 +22,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
-import type {
-  AIChatItemType,
-  HistoricalChatItemType,
-  UserChatItemType,
-  UserChatItemValueItemType
-} from '@fastgpt/global/core/chat/type';
+import type { AIChatItemType, HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import {
   removeEmptyUserInput,
   stripModerationRecordsFromNodeResponses
@@ -37,6 +34,7 @@ import {
   getWorkflowEntryNodeIds,
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -45,7 +43,10 @@ import { getUsageSourceByAuthType } from '@fastgpt/global/support/wallet/usage/t
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { executeSkillDebugRealtimeRun } from '@fastgpt/service/core/ai/skill/debugChat/worker';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
-import { updateWorkflowToolInputByVariables } from '@fastgpt/service/core/app/tool/workflowTool/utils';
+import {
+  serverGetWorkflowToolRunUserQuery,
+  updateWorkflowToolInputByVariables
+} from '@fastgpt/service/core/app/tool/workflowTool/utils';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
 import {
   finalizeChatRound,
@@ -80,6 +81,37 @@ import {
 } from './nodeResponse';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/**
+ * 为工作流工具（`isPlugin`）按单份 `pluginInputVariables` 无损还原完整 `userContent`（保留已校验附件项），
+ * 兼容滚动升级期已携带序列化文本的旧载荷，避免大文本工具输入在 Redis 传输中重复占用两倍体积。
+ */
+const resolveWorkerUserContent = ({
+  isPlugin,
+  nodes,
+  input
+}: {
+  isPlugin: boolean;
+  nodes: StoreNodeItemType[];
+  input: Pick<
+    WorkflowAppChatRunInput | WorkflowAppTestRunInput,
+    'userContent' | 'pluginInputVariables' | 'variables'
+  >;
+}): WorkflowRunUserContent => {
+  if (!isPlugin || input.userContent.value.some((item) => item.text?.content !== undefined)) {
+    return input.userContent;
+  }
+  const reconstructed = serverGetWorkflowToolRunUserQuery({
+    pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
+    variables: input.pluginInputVariables ?? input.variables,
+    files: []
+  });
+  return {
+    ...input.userContent,
+    // 与 runtimePrompt2ChatsValue 一致：文件项在前，序列化工具表单文本在后
+    value: [...input.userContent.value, ...reconstructed.value]
+  };
+};
 
 /**
  * 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。
@@ -145,6 +177,11 @@ export const executeAppChatRealtimeRun = async ({
 
       const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
       const isPlugin = app.type === AppTypeEnum.workflowTool;
+      const effectiveUserContent = resolveWorkerUserContent({ isPlugin, nodes, input });
+      const effectiveQuery = resolveWorkflowRunQuery({
+        userContent: effectiveUserContent,
+        query: input.query
+      });
 
       let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
       let runtimeVariables: Record<string, any> = { ...input.variables };
@@ -179,7 +216,7 @@ export const executeAppChatRealtimeRun = async ({
               ...chatSource,
               chatId: input.chatId,
               teamId: input.teamId,
-              userContent: input.userContent as UserChatItemType,
+              userContent: effectiveUserContent,
               shouldGenerateTitle: true,
               fixedTitle: input.fixedTitle,
               locale: input.requestContext.lang as localeType | undefined
@@ -216,9 +253,6 @@ export const executeAppChatRealtimeRun = async ({
       const needFlowResponsesInMemory =
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
-
-      const effectiveQuery = (input.query ??
-        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
 
       const {
         flowUsages,
@@ -330,7 +364,7 @@ export const executeAppChatRealtimeRun = async ({
         source: input.source as `${ChatSourceEnum}`,
         publishSource: input.publishSource as ChatPublishSourceType | undefined,
         sourceName: input.sourceName,
-        userContent: input.userContent as UserChatItemType,
+        userContent: effectiveUserContent,
         aiContent: aiResponse,
         metadata: shutdownFields.metadata,
         systemMetadata: {
@@ -495,6 +529,11 @@ export const executeAppTestRealtimeRun = async ({
       const chatConfig = input.chatConfig as AppChatConfigType;
       const resources = input.resources as AppResourcesType;
       const isPlugin = app.type === AppTypeEnum.workflowTool;
+      const effectiveUserContent = resolveWorkerUserContent({ isPlugin, nodes, input });
+      const effectiveQuery = resolveWorkflowRunQuery({
+        userContent: effectiveUserContent,
+        query: input.query
+      });
 
       let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
       let runtimeVariables: Record<string, any> = { ...input.variables };
@@ -533,9 +572,6 @@ export const executeAppTestRealtimeRun = async ({
             }
           : undefined
       );
-
-      const effectiveQuery = (input.query ??
-        (input.userContent as UserChatItemType).value) as UserChatItemValueItemType[];
 
       const {
         assistantResponses,
@@ -629,7 +665,7 @@ export const executeAppTestRealtimeRun = async ({
         variables: newVariables,
         source: ChatSourceEnum.test,
         sourceName: input.appName || '',
-        userContent: input.userContent as UserChatItemType,
+        userContent: effectiveUserContent,
         aiContent: aiResponse,
         durationSeconds,
         systemMetadata: {

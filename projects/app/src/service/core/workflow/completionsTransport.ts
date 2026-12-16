@@ -20,7 +20,6 @@ import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/cons
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 import { jsonRes } from '@fastgpt/service/common/response';
@@ -42,14 +41,14 @@ import {
   resolveZombieTimeoutRound,
   runWorkflowViaTransport,
   settleUnstartedPreparedRound,
+  toTransportUserContent,
+  writeZombieTimeoutStreamError,
   type WorkflowClientAbortTracker
 } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
 import { filterWorkflowFinalResponseData } from './nodeResponse';
-
-const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
 
 export type RunAppChatCompletionsViaTransportParams = {
   apiVersion: 'v1' | 'v2';
@@ -245,7 +244,7 @@ export const runAppChatCompletionsViaTransport = async ({
     authorizedFiles,
     maxFileAmount,
     maxBytesPerFile,
-    userContent: workflowUserQuestion,
+    userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
     ...(!preparedRound.shouldPersistChatRound
       ? { extraMessages: newHistories }
       : chatMessages.length > 0
@@ -379,9 +378,7 @@ export const runAppChatCompletionsViaTransport = async ({
     };
   };
 
-  let leaseCancelledByHttp = false;
-
-  const outcome = await runWorkflowViaTransport({
+  await runWorkflowViaTransport({
     input: runInput,
     transport,
     stream,
@@ -398,21 +395,29 @@ export const runAppChatCompletionsViaTransport = async ({
           }
         }
       : {}),
-    leaseTarget: preparedRound.shouldPersistChatRound
-      ? {
-          ...chatSource,
-          chatId: saveChatId,
-          roundToken: preparedRound.generationToken
-        }
-      : undefined,
+    leaseTarget:
+      preparedRound.shouldPersistChatRound && leaseValue
+        ? {
+            ...chatSource,
+            chatId: saveChatId,
+            roundToken: preparedRound.generationToken
+          }
+        : undefined,
     ...createTransportLeaseCallbacks({
       preparedRound,
       leaseValue,
-      setLeaseHandedOff,
-      onCancelledByHttp: () => {
-        leaseCancelledByHttp = true;
-      }
+      setLeaseHandedOff
     }),
+    onCancelUnstartedRound: async (cancelError) => {
+      markRoundFinalized();
+      await settleUnstartedPreparedRound({
+        ...chatSource,
+        chatId: saveChatId,
+        responseChatItemId: finalResponseChatItemId,
+        preparedRound,
+        error: cancelError
+      });
+    },
     onStarted: async () => {
       await ensureStreamContext();
     },
@@ -535,38 +540,13 @@ export const runAppChatCompletionsViaTransport = async ({
         shouldFinalizePreparedRound: preparedRound.shouldFinalizePreparedRound
       });
 
-      if (recovery.status === 'committed') {
-        if (stream) {
-          const ctx = await ensureStreamContext();
-          if (recovery.aiItem.errorMsg) {
-            ctx?.writeStreamError(new Error(recovery.aiItem.errorMsg));
-            return;
-          }
-          if (apiVersion === 'v1' && detail) {
-            const rawFlowResponses = await getChatItemResponseData({
-              ...chatSource,
-              chatId: saveChatId,
-              chatItemDataId: finalResponseChatItemId
-            });
-            const feResponseData = filterWorkflowFinalResponseData({
-              responseData: rawFlowResponses,
-              canReadModerationRecords,
-              responseAllData,
-              responseDetail: showCite
-            });
-            ctx?.responseWrite(
-              workflowSseEvent.raw({
-                event: SseResponseEventEnum.flowResponses,
-                data: JSON.stringify(feResponseData)
-              })
-            );
-          }
-          ctx?.responseWrite(
-            workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
-          );
-          return;
-        }
+      if (stream) {
+        const ctx = await ensureStreamContext();
+        writeZombieTimeoutStreamError({ ctx, recovery });
+        return;
+      }
 
+      if (recovery.status === 'committed') {
         if (recovery.aiItem.errorMsg && recovery.aiItem.value.length === 0) {
           jsonRes(res, { code: 500, error: new Error(recovery.aiItem.errorMsg) });
           return;
@@ -585,35 +565,10 @@ export const runAppChatCompletionsViaTransport = async ({
         return;
       }
 
-      if (stream) {
-        const ctx = await ensureStreamContext();
-        ctx?.writeStreamError(new Error('Workflow execution interrupted unexpectedly'));
-      } else {
-        jsonRes(res, {
-          code: 500,
-          error: new Error('Workflow execution interrupted unexpectedly')
-        });
-      }
+      jsonRes(res, {
+        code: 500,
+        error: new Error('Workflow execution interrupted unexpectedly')
+      });
     }
   });
-
-  // 仅当原子 removePendingJob 返回 true 且 CAS 确认释租由 HTTP 完成（或无租约）时才收口，绝不覆写 Worker 已接管轮次。
-  if (
-    apiVersion === 'v1' &&
-    outcome.kind === 'disconnected' &&
-    outcome.cancelledBeforeStart &&
-    (!leaseValue || leaseCancelledByHttp) &&
-    preparedRound.shouldPersistChatRound &&
-    preparedRound.shouldFinalizePreparedRound
-  ) {
-    await settleUnstartedPreparedRound({
-      ...chatSource,
-      chatId: saveChatId,
-      responseChatItemId: finalResponseChatItemId,
-      preparedRound,
-      error: new Error('Client disconnected before workflow started')
-    }).catch((error) => {
-      logger.warn('Failed to settle cancelled v1 round', { error });
-    });
-  }
 };

@@ -576,10 +576,12 @@ describe('WorkflowStreamMux', () => {
 
     const errStore = createInMemoryWorkflowStreamStore();
     const origAppend = errStore.appendFrameAndNotify.bind(errStore);
+    const seenTtls: (number | undefined)[] = [];
     let calls = 0;
-    errStore.appendFrameAndNotify = vi.fn(async (p) =>
-      ++calls === 2 ? Promise.reject(new Error('redis write blip')) : origAppend(p)
-    );
+    errStore.appendFrameAndNotify = vi.fn(async (p) => {
+      seenTtls.push(p.ttlSeconds);
+      return ++calls === 1 ? Promise.reject(new Error('started write blip')) : origAppend(p);
+    });
     const errWriter = new WorkflowStreamWriter({
       runId: 'run-err-trunc',
       epoch: 1,
@@ -593,6 +595,8 @@ describe('WorkflowStreamMux', () => {
       await errStore.rangeEntries({ runId: 'run-err-trunc', epoch: 1, start: '-', count: 50 })
     ).at(-1);
     expect(errTerm?.kind === 'terminal' && errTerm.payload.truncated).toBe(true);
+    // After started write fails, the very next successful write re-passes active TTL > 0
+    expect(seenTtls[1]).toBeGreaterThan(0);
 
     const gapStore = createInMemoryWorkflowStreamStore();
     await gapStore.appendFrameAndNotify({

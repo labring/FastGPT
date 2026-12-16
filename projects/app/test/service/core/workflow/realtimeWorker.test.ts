@@ -8,6 +8,7 @@ import {
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import {
+  ChatFileTypeEnum,
   ChatGenerateStatusEnum,
   ChatRoleEnum,
   ChatSourceEnum,
@@ -20,10 +21,24 @@ import {
   triggerWorkflowShutdownStop,
   WORKFLOW_SHUTDOWN_STOP_REASON
 } from '@fastgpt/service/common/system/abort';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import { serverGetWorkflowToolRunUserQuery } from '@fastgpt/service/core/app/tool/workflowTool/utils';
+import {
+  assertWorkflowInputWithinTransportLimit,
+  toTransportUserContent
+} from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
 import { buildWorkflowRunStopSignalChatId } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById']>>>;
 
 const mocks = vi.hoisted(() => ({
   findAppById: vi.fn<AppRepository['findById']>(),
@@ -133,8 +148,8 @@ const createInput = (
   authorizedFiles: [],
   maxFileAmount: 5,
   maxBytesPerFile: 1024 * 1024,
-  userContent: { obj: ChatRoleEnum.Human, value: [{ type: 'text', text: { content: 'hi' } }] },
-  query: [{ type: 'text', text: { content: 'hi' } }],
+  userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'hi' } }] },
+  query: [{ text: { content: 'hi' } }],
   historyLimit: 6,
   apiVersion: 'v1',
   appId: 'app-1',
@@ -158,7 +173,6 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.clearAllMocks();
     resetWorkflowShutdownStop();
     mocks.appOverrides.findById = mocks.findAppById;
-    type AppFindByIdResult = NonNullable<Awaited<ReturnType<AppRepository['findById']>>>;
     const mockApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
       _id: 'app-1',
       name: 'Test App',
@@ -234,7 +248,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     }
     expect(observed).toEqual([true, false]);
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({ query: [{ type: 'text', text: { content: 'hi' } }] })
+      expect.objectContaining({ query: [{ text: { content: 'hi' } }] })
     );
   });
 
@@ -778,5 +792,97 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     expect(
       resumeHistories.filter((h: { dataId?: string }) => h.dataId === 'paused-round-id')
     ).toHaveLength(2);
+  });
+
+  it('deduplicates 7 MiB workflowTool inputs in transport and reconstructs full userContent + files on Worker', async () => {
+    const bigText = 'x'.repeat(7 * 1024 * 1024);
+    const pluginInputs: FlowNodeInputItemType[] = [
+      {
+        key: 'content',
+        label: 'content',
+        valueType: WorkflowIOValueTypeEnum.string,
+        renderTypeList: [FlowNodeInputTypeEnum.textarea]
+      }
+    ];
+    const pluginNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'plugin-in',
+        name: 'PluginInput',
+        flowNodeType: FlowNodeTypeEnum.pluginInput,
+        inputs: pluginInputs,
+        outputs: []
+      }
+    ];
+    const fullUserContent = serverGetWorkflowToolRunUserQuery({
+      pluginInputs,
+      variables: { content: bigText },
+      files: [
+        { type: ChatFileTypeEnum.file, name: 'spec.pdf', url: 'https://example.com/spec.pdf' }
+      ]
+    });
+    const transportUserContent = toTransportUserContent(fullUserContent, true);
+    expect(() =>
+      assertWorkflowInputWithinTransportLimit(
+        { userContent: transportUserContent, pluginInputVariables: { content: bigText } },
+        'tool.preCheck'
+      )
+    ).not.toThrow();
+
+    const toolApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
+      _id: 'app-tool-1',
+      name: 'Big Tool',
+      type: AppTypeEnum.workflowTool,
+      teamId: 'team-1',
+      tmbId: 'tmb-owner'
+    };
+    mocks.findAppById.mockResolvedValueOnce(toolApp as AppFindByIdResult);
+    mocks.getAppVersionById.mockResolvedValueOnce({
+      versionId: 'ver-tool-1',
+      nodes: pluginNodes,
+      edges: [],
+      chatConfig: {},
+      resources: []
+    });
+    mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
+      acquired: true,
+      leaseValue: 'wl-tool',
+      release: vi.fn().mockResolvedValue(undefined)
+    });
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [],
+      assistantResponses: [{ type: 'text', text: { content: 'tool-done' } }],
+      newVariables: {},
+      durationSeconds: 0.2,
+      flatNodeResponses: []
+    });
+
+    await executeAppChatRealtimeRun({
+      input: createInput({
+        runId: 'run-tool-7mb',
+        appId: 'app-tool-1',
+        userContent: transportUserContent,
+        query: undefined,
+        pluginInputVariables: { content: bigText },
+        shouldGenerateTitle: false
+      }),
+      writer: new WorkflowStreamWriter({ runId: 'run-tool-7mb', epoch: 1, onLocalFrame: () => {} }),
+      setResult: vi.fn(async () => {})
+    });
+
+    const dispatchedQuery = mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.query ?? [];
+    expect(dispatchedQuery[0]?.file?.name).toBe('spec.pdf');
+    expect(dispatchedQuery[1]?.text?.content).toContain('x'.repeat(1024));
+    expect(mocks.finalizeChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userContent: expect.objectContaining({
+          value: [
+            expect.objectContaining({ file: expect.objectContaining({ name: 'spec.pdf' }) }),
+            expect.objectContaining({
+              text: expect.objectContaining({ content: expect.stringContaining('x'.repeat(1024)) })
+            })
+          ]
+        })
+      })
+    );
   });
 });
