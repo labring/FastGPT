@@ -62,6 +62,7 @@ import type {
 import type { FlowNodeInputItemType } from '../../../../core/workflow/type/io';
 import type { WorkflowCheckIssue } from '../../../../core/workflow/type/node';
 import type { IfElseListItemType } from '../../../../core/workflow/template/system/ifElse/type';
+import { mergeWorkflowSystemVariables } from '../variables';
 import { isVariableUpdateInputMissing } from '../../variableUpdate';
 import type { TUpdateListItem } from '../../../../core/workflow/template/system/variableUpdate/type';
 import type { DocumentReadApi, NodeRecord, ReferenceReadApi } from './types';
@@ -750,6 +751,7 @@ export const collectNodeIssues = (
         addUpdateIssue({ field: 'variable', code: 'required_input_empty' });
         addUpdateIssue({ field: 'value', code: 'required_input_empty' });
       } else {
+        const variables = mergeWorkflowSystemVariables(current.chatConfig.variables ?? []);
         updateList.forEach((item, index) => {
           const variableCode = pickReferenceIssueCode(
             reference.getValueStatuses({ value: item.variable, targetNodeId: nodeId })
@@ -778,7 +780,7 @@ export const collectNodeIssues = (
               : undefined;
           const variable =
             item.variable?.[0] === VARIABLE_NODE_ID
-              ? current.chatConfig.variables?.find(({ key }) => key === item.variable?.[1])
+              ? variables.find(({ key }) => key === item.variable?.[1])
               : undefined;
           const missing =
             item.renderType === FlowNodeInputTypeEnum.reference

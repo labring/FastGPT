@@ -498,6 +498,47 @@ describe('旧工作流的变量清空', () => {
     }
   );
 
+  it.each(['4.14.6', '4.15.0'])('按 %s 的来源规则处理模式与元组不一致的赋值', (sourceVersion) => {
+    const reference = { ...text, value: [VARIABLE_NODE_ID, 'flex'] };
+    const literal = { ...emptyReference, value: ['', 'hello'] };
+    const multiple = {
+      ...legacyRow('files', 'arrayString'),
+      value: [text.variable, [VARIABLE_NODE_ID, 'userId']]
+    };
+    const rows = [reference, literal, multiple];
+    const migrated = migrateWorkflowToCurrent(workflow(rows), { sourceVersion });
+    expect(migrated.nodes[0].inputs[0].value).toEqual(
+      sourceVersion === '4.14.6'
+        ? [
+            { ...reference, renderType: 'reference' },
+            { ...literal, renderType: 'input' },
+            { ...multiple, renderType: 'reference' }
+          ]
+        : rows
+    );
+  });
+
+  it('4.14.6 导入按系统声明解析目标和引用来源，优先于同名应用变量', () => {
+    const userId = [VARIABLE_NODE_ID, 'userId'];
+    const input = workflow([
+      { ...emptyReference, variable: userId },
+      { ...text, value: userId }
+    ]);
+    input.chatConfig.variables.push({
+      key: 'userId',
+      label: 'ID',
+      type: 'internal',
+      description: '',
+      valueType: 'number'
+    });
+    const migrated = migrateWorkflowForEditor(input, { sourceVersion: '4.14.6' });
+    expect(migrated.nodes[0].inputs[0].value).toEqual([
+      { ...text, variable: userId },
+      { ...text, renderType: 'reference', value: userId }
+    ]);
+    expect(migrated.chatConfig.variables).toMatchObject(input.chatConfig.variables);
+  });
+
   it('普通草稿和按 renderType 执行的空引用保留诊断', () => {
     const rows = [emptyReference, missing, { ...count, valueType: 'number', numberOperator: '=' }];
     expect(migrateStoreWorkflow(workflow(rows)).nodes[0].inputs[0].value).toEqual(rows);

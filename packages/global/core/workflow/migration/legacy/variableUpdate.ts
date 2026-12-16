@@ -1,3 +1,4 @@
+import { mergeWorkflowSystemVariables } from '../../../../common/workflow/editor/variables';
 import { isPlainRecord } from '../../../../common/system/utils';
 import {
   areWorkflowValueTypesCompatible,
@@ -26,13 +27,11 @@ export const migrateLegacyVariableUpdates = (
   if (!isLegacyVariableUpdateVersion(sourceVersion)) return;
 
   const nodes = new Map(workflow.nodes.map((node) => [node.nodeId, node]));
-  const variables = new Map(
-    workflow.chatConfig.variables?.map((variable) => [variable.key, variable])
-  );
+  const variables = mergeWorkflowSystemVariables(workflow.chatConfig.variables ?? []);
   const resolveType = ([id, key]: [string, string]) => {
     if (id !== VARIABLE_NODE_ID)
       return nodes.get(id)?.outputs.find((output) => output.id === key)?.valueType;
-    const variable = variables.get(key);
+    const variable = variables.find((item) => item.key === key);
     if (variable?.type === VariableInputEnum.password || variable?.type === VariableInputEnum.file)
       return;
     return variable?.valueType;
@@ -43,6 +42,13 @@ export const migrateLegacyVariableUpdates = (
     if (node.flowNodeType !== FlowNodeTypeEnum.variableUpdate) continue;
     const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.updateList);
     if (!Array.isArray(input?.value)) continue;
+    const sources = useTuple
+      ? getWorkflowReferenceSourceNodes({
+          nodeId: node.nodeId,
+          getNodeById: (id) => nodes.get(id),
+          edges: workflow.edges
+        })
+      : [];
     input.value = input.value.map((row: unknown) => {
       if (!isPlainRecord(row) || !isWorkflowReferenceItem(row.variable)) return row;
       const target = resolveType(row.variable);
@@ -55,19 +61,21 @@ export const migrateLegacyVariableUpdates = (
       )
         return row;
 
-      // W32 只恢复可确定的旧赋值模式，保留已配置的引用。
-      if (useTuple && renderType === undefined && isWorkflowReferenceItem(value)) {
-        const actual = resolveType(value);
-        if (!actual || !areWorkflowValueTypesCompatible({ actual, expected: target })) return row;
-        if (
-          value[0] !== VARIABLE_NODE_ID &&
-          !getWorkflowReferenceSourceNodes({
-            nodeId: node.nodeId,
-            getNodeById: (id) => nodes.get(id),
-            edges: workflow.edges
-          }).some((source) => source.nodeId === value[0])
-        )
-          return row;
+      // 4.14.6 由元组决定来源，即使保存的模式相反。仅恢复可解析、类型兼容且可达的引用。
+      // 4.15.0 保留声明的模式。两版都不推断残缺元组或未选引用。
+      if (useTuple && Array.isArray(value) && value[0]) {
+        if (renderType === FlowNodeInputTypeEnum.reference) return row;
+        const references = isWorkflowReferenceItem(value) ? [value] : value;
+        for (const reference of references) {
+          if (!isWorkflowReferenceItem(reference)) return row;
+          const actual = resolveType(reference);
+          if (!actual || !areWorkflowValueTypesCompatible({ actual, expected: target })) return row;
+          if (
+            reference[0] !== VARIABLE_NODE_ID &&
+            !sources.some((source) => source.nodeId === reference[0])
+          )
+            return row;
+        }
         return { ...row, renderType: FlowNodeInputTypeEnum.reference };
       }
       const base = { ...rest, renderType: FlowNodeInputTypeEnum.input };
@@ -84,11 +92,11 @@ export const migrateLegacyVariableUpdates = (
       )
         return text;
 
+      if (!useTuple && !manual) return row;
       if (!Array.isArray(value) || value.length !== 2 || value[0] !== '') return row;
       if (value[1] !== '') {
         // 旧全局数组会再次按声明解析 JSON。字符串目标和节点输出不能按外观改写。
         if (
-          (manual || (useTuple && renderType === undefined)) &&
           value[1] === '[]' &&
           row.variable[0] === VARIABLE_NODE_ID &&
           target.startsWith('array') &&
@@ -96,15 +104,11 @@ export const migrateLegacyVariableUpdates = (
         ) {
           return { ...base, valueType: target, arrayMode: 'clear' };
         }
-        if (useTuple && renderType === undefined && value[1] !== null && value[1] !== undefined) {
+        if (!manual && value[1] !== null && value[1] !== undefined) {
           return { ...row, renderType: FlowNodeInputTypeEnum.input };
         }
         return row;
       }
-
-      const tupleInput =
-        useTuple && (renderType === undefined || renderType === FlowNodeInputTypeEnum.reference);
-      if (!manual && !tupleInput) return row;
 
       if (
         (target === WorkflowIOValueTypeEnum.string || target === WorkflowIOValueTypeEnum.any) &&

@@ -11,7 +11,10 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { useContextSelector } from 'use-context-selector';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  workflowSystemVariables
+} from '@fastgpt/global/core/workflow/node/constant';
 import Container from '../../components/Container';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { SmallAddIcon } from '@chakra-ui/icons';
@@ -120,6 +123,9 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
           return { inputType: InputTypeEnum.input };
         }
         if (value[0] === VARIABLE_NODE_ID) {
+          if (workflowSystemVariables.some(({ key }) => key === value[1])) {
+            return { inputType: InputTypeEnum.input };
+          }
           const variableList = chatConfig.variables || [];
           const variable = variableList.find((item) => item.key === value[1]);
           if (variable) {
@@ -164,6 +170,10 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
         chatConfig
       });
 
+      const optionalText = isOptionalVariableUpdateText(updateItem, {
+        valueType,
+        type: variableType
+      });
       const applyPatch = (patch: Partial<TUpdateListItem>) => {
         onUpdateList((current) =>
           current.map((update, i) => (i === index ? { ...update, ...patch } : update))
@@ -204,12 +214,7 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
 
           {/* 值 */}
           <Flex mt={4} className="nodrag" cursor={'default'} alignItems={'center'}>
-            <FormLabel
-              required={
-                !isOptionalVariableUpdateText(updateItem, { valueType, type: variableType })
-              }
-              color={'myGray.600'}
-            >
+            <FormLabel required={!optionalText} color={'myGray.600'}>
               {t('common:value')}
             </FormLabel>
             <Box ml={2}>
@@ -247,7 +252,7 @@ const NodeVariableUpdate = ({ data, selected }: CanvasNodeProps) => {
               valueType={valueType}
               stringInputType={inputType}
               stringFormParams={formParams}
-              value={updateItem.value}
+              value={optionalText && updateItem.value?.[1] === null ? undefined : updateItem.value}
               renderType={updateItem.renderType}
               numberOperator={updateItem.numberOperator}
               booleanMode={updateItem.booleanMode}

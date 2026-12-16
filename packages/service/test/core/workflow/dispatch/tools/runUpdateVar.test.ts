@@ -18,6 +18,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
 type AnyProps = Parameters<typeof dispatchUpdateVariable>[0];
@@ -137,6 +138,19 @@ it.each([undefined, null, ''])('手填字符串缺值 %s 时写入空串，保�
     ])
   );
   expect(variables).toEqual({ text: '', source: null, copy: null });
+});
+
+it('手填系统字符串不带类型和值时，下一行立即读到空串', async () => {
+  const props = buildProps({}, [
+    { variable: ref('userId'), renderType: FlowNodeInputTypeEnum.input },
+    { variable: ref('copy'), renderType: FlowNodeInputTypeEnum.reference, value: ref('userId') }
+  ]);
+  const variableContext = await WorkflowVariableState.create(props);
+  expect(variableContext.get('userId')).toBe(props.uid);
+  const result = await dispatchUpdateVariable({ ...props, variableContext });
+  expect(result).toMatchObject({ responseData: { updateVarResult: ['', ''] } });
+  expect(variableContext.get('userId')).toBe('');
+  expect(variableContext.get('copy')).toBe('');
 });
 
 it('显式清空跳过残留操作数，下一行引用立即读取清空结果', async () => {

@@ -13,6 +13,7 @@ import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runti
 import { type TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
 import { ReferenceValueTypeSchema } from '@fastgpt/global/core/workflow/type/io';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
+import { mergeWorkflowSystemVariables } from '@fastgpt/global/common/workflow/editor/variables';
 import { isOptionalVariableUpdateText } from '@fastgpt/global/common/workflow/variableUpdate';
 import { isValidReferenceValue } from '@fastgpt/global/common/workflow/reference';
 
@@ -73,6 +74,7 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
   const { updateList } = params;
   const nodeIds = Array.from(runtimeNodesMap.keys());
+  const variables = mergeWorkflowSystemVariables(props.chatConfig?.variables ?? []);
 
   // 顺序执行：同一节点多条 update 依次写入，后一条读到前一条的新值
   const result: unknown[] = [];
@@ -124,7 +126,7 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
         if (val === undefined || val === null) {
           const target =
             varNodeId === VARIABLE_NODE_ID
-              ? props.chatConfig?.variables?.find(({ key }) => key === varKey)
+              ? variables.find(({ key }) => key === varKey)
               : runtimeNodesMap.get(varNodeId)?.outputs.find(({ id }) => id === varKey);
           if (isOptionalVariableUpdateText(item, target ?? { valueType: item.valueType }))
             return '';
