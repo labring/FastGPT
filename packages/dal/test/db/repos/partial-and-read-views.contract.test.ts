@@ -217,22 +217,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     const chunkIds = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()].sort(
       (a, b) => a.toHexString().localeCompare(b.toHexString())
     );
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
-        _id: chunkIds[0],
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colA),
-        indexStatus: DatasetDataIndexStageEnum.index,
-        indexError: true,
-        indexErrorMsg: 'explicit error wins over paused',
-        q: 'chunk-0',
-        chunkIndex: 5,
-        indexes: []
-      }
-    });
+    // 反向插入两条同 chunkIndex=5 记录（先插较大 _id 的 chunkIds[1]），防止自然插入顺序掩盖 _id 副键排序
     await harness.insertRawRow({
       collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
       doc: {
@@ -245,6 +230,22 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
         indexError: true,
         indexErrorMsg: 'second error same chunkIndex',
         q: 'chunk-1',
+        chunkIndex: 5,
+        indexes: []
+      }
+    });
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+      doc: {
+        _id: chunkIds[0],
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(colA),
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'explicit error wins over paused',
+        q: 'chunk-0',
         chunkIndex: 5,
         indexes: []
       }
@@ -361,25 +362,25 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     });
     expect(page1.total).toBe(3);
     expect(page2.total).toBe(3);
-    const combined = [...page1.items, ...page2.items];
-    expect(combined).toHaveLength(3);
-    expect(new Set(combined.map((item) => item._id)).size).toBe(3);
-
-    // 两条 index 模式同 chunkIndex=5 项按 _id 升序稳定排列，且显式 errorMsg 优先于 pausedStatus
-    const indexItems = combined.filter((item) => item.mode === TrainingModeEnum.index);
-    expect(indexItems.map((item) => item._id)).toEqual([
-      chunkIds[0].toHexString(),
-      chunkIds[1].toHexString()
+    // 同排名按 (chunkIndex ASC, _id ASC) 稳定分页：page1 为 [chunkIds[2](chunkIndex=1), chunkIds[0](chunkIndex=5)]，page2 为 [chunkIds[1](chunkIndex=5)]
+    expect(page1.items.map((item) => item._id)).toEqual([
+      chunkIds[2].toHexString(),
+      chunkIds[0].toHexString()
     ]);
-    expect(indexItems[0]?.errorMsg).toBe('explicit error wins over paused');
-    expect(indexItems[0]?.pausedStatus).toBeUndefined();
+    expect(page2.items.map((item) => item._id)).toEqual([chunkIds[1].toHexString()]);
 
-    const synonymItem = combined.find((item) => item.mode === TrainingModeEnum.rebuildSynonym);
-    expect(synonymItem).toMatchObject({
+    expect(page1.items[0]).toMatchObject({
       _id: chunkIds[2].toHexString(),
+      mode: TrainingModeEnum.rebuildSynonym,
       errorMsg: 'synonym rebuild failed'
     });
-    expect(synonymItem?.pausedStatus).toBeUndefined();
+    expect(page1.items[0]?.pausedStatus).toBeUndefined();
+    expect(page1.items[1]).toMatchObject({
+      _id: chunkIds[0].toHexString(),
+      mode: TrainingModeEnum.index,
+      errorMsg: 'explicit error wins over paused'
+    });
+    expect(page1.items[1]?.pausedStatus).toBeUndefined();
 
     // 3. getCollectionPage：limit <= 0 返回 0，itemLimit = 0 保留集合 total、list 为空，offset > 0 正常翻页，itemLimit 截断预览
     expect(
@@ -424,6 +425,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     );
     expect(colAEntry?.errorCount).toBe(3);
     expect(colAEntry?.items).toHaveLength(1);
+    expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
   });
 });
 
