@@ -3,12 +3,9 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CollectionQuoteReader from '@/pageComponents/chat/ChatQuoteList/CollectionQuoteReader';
-import {
-  ChatItemContext,
+import ChatItemContextProvider, {
   type GetCollectionQuoteDataProps
 } from '@/web/core/chat/context/chatItemContext';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import type { MenuItemData } from '@fastgpt/web/components/common/MyMenu';
 
@@ -19,8 +16,7 @@ const mocks = vi.hoisted(() => ({
   getCollectionQuote: vi.fn(),
   handleRead: vi.fn(),
   getCollectionSourceAndOpen: vi.fn(),
-  userInfo: { _id: 'user-1' } as { _id: string } | null,
-  lastMenuList: [] as MenuItemData[]
+  userInfo: { _id: 'user-1' } as { _id: string } | null
 }));
 
 vi.mock('next/router', () => ({
@@ -55,22 +51,27 @@ vi.mock('@/web/core/dataset/hooks/readCollectionSource', () => ({
 }));
 
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: (fn: (...args: any[]) => Promise<any>, options?: { manual?: boolean }) => {
+  useRequest: (
+    fn: (...args: any[]) => Promise<any>,
+    options?: { manual?: boolean; refreshDeps?: unknown[] }
+  ) => {
     const [data, setData] = React.useState<any>(undefined);
-    const runAsync = React.useCallback(
-      async (...args: any[]) => {
-        const res = await fn(...args);
-        setData(res);
-        return res;
-      },
-      [fn]
-    );
+    const fnRef = React.useRef(fn);
+    React.useEffect(() => {
+      fnRef.current = fn;
+    });
+    const runAsync = React.useCallback(async (...args: any[]) => {
+      const res = await fnRef.current(...args);
+      setData(res);
+      return res;
+    }, []);
+    const refreshKey = JSON.stringify(options?.refreshDeps ?? []);
 
     React.useEffect(() => {
-      if (!options?.manual) {
+      if (options?.manual === false) {
         void runAsync();
       }
-    }, [options?.manual, runAsync]);
+    }, [options?.manual, refreshKey, runAsync]);
 
     return { data, loading: false, runAsync };
   }
@@ -105,9 +106,8 @@ vi.mock('@fastgpt/web/components/common/MyBox', () => ({
     React.createElement('div', {}, children)
 }));
 vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
-  default: ({ Button, menuList }: { Button: React.ReactNode; menuList: MenuItemData[] }) => {
-    mocks.lastMenuList = menuList;
-    return React.createElement(
+  default: ({ Button, menuList }: { Button: React.ReactNode; menuList: MenuItemData[] }) =>
+    React.createElement(
       'div',
       { 'data-testid': 'source-action-menu' },
       Button,
@@ -125,8 +125,7 @@ vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
           )
         )
       )
-    );
-  }
+    )
 }));
 vi.mock('@/pageComponents/chat/ChatQuoteList/NavButton', () => ({ default: () => null }));
 vi.mock('@/pageComponents/chat/ChatQuoteList/CollectionQuoteItem', () => ({
@@ -142,35 +141,6 @@ describe('CollectionQuoteReader source action menu', () => {
   let dom: JSDOM;
   let container: HTMLDivElement;
   let root: Root;
-
-  type ChatItemValue = React.ComponentProps<typeof ChatItemContext.Provider>['value'];
-
-  const createChatItemContextValue = (canDownloadSource: boolean): ChatItemValue => ({
-    showRouteToDatasetDetail: true,
-    canDownloadSource,
-    isShowCite: true,
-    isShowFullText: true,
-    showRunningStatus: false,
-    showSkillReferences: false,
-    showWholeResponse: false,
-    ChatBoxRef: null,
-    variablesForm: {} as ChatItemValue['variablesForm'],
-    pluginRunTab: PluginRunBoxTabEnum.input,
-    setPluginRunTab: () => {},
-    resetVariables: () => {},
-    clearChatRecords: () => {},
-    chatBoxData: {
-      appId: 'app-1',
-      chatId: 'chat-1',
-      app: { name: 'Knowledge Agent', type: AppTypeEnum.chatAgent, pluginInputs: [] }
-    },
-    setChatBoxData: () => {},
-    isPlugin: false,
-    setCiteModalData: () => {},
-    isVariableVisible: false,
-    setIsVariableVisible: () => {},
-    resetUIState: () => {}
-  });
 
   const baseMetadata: GetCollectionQuoteDataProps = {
     appId: 'app-1',
@@ -192,21 +162,23 @@ describe('CollectionQuoteReader source action menu', () => {
     rawSearch?: SearchDataResponseQuoteListItemType[];
     canDownloadSource?: boolean;
   }) => {
-    const contextValue = createChatItemContextValue(canDownloadSource);
-    /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，显式传入以满足类型约束。 */
+    const providerProps: Parameters<typeof ChatItemContextProvider>[0] = {
+      showRouteToDatasetDetail: true,
+      canDownloadSource,
+      isShowCite: true,
+      isShowFullText: true,
+      showRunningStatus: false,
+      showSkillReferences: false,
+      showWholeResponse: false,
+      children: React.createElement(CollectionQuoteReader, {
+        rawSearch,
+        metadata,
+        onClose: vi.fn()
+      })
+    };
     await act(async () => {
-      root.render(
-        React.createElement(ChatItemContext.Provider, {
-          value: contextValue,
-          children: React.createElement(CollectionQuoteReader, {
-            rawSearch,
-            metadata,
-            onClose: vi.fn()
-          })
-        })
-      );
+      root.render(React.createElement(ChatItemContextProvider, providerProps));
     });
-    /* eslint-enable react/no-children-prop */
   };
 
   const getMenuLabels = () =>
@@ -214,7 +186,6 @@ describe('CollectionQuoteReader source action menu', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.lastMenuList = [];
     mocks.userInfo = { _id: 'user-1' };
     mocks.getDatasetPermission.mockResolvedValue({
       permission: { hasReadPer: true, hasWritePer: false }
@@ -227,7 +198,7 @@ describe('CollectionQuoteReader source action menu', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('navigator', dom.window.navigator);
-    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -265,11 +236,14 @@ describe('CollectionQuoteReader source action menu', () => {
     });
 
     expect(getMenuLabels()).toEqual(['chat:download_chunks', 'chat:go_to_dataset']);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+    expect(mocks.routerPush).toHaveBeenCalledTimes(0);
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
     await act(async () => {
       buttons[0].click();
     });
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
     expect(mocks.downloadFetch).toHaveBeenCalledWith({
       url: '/api/core/dataset/collection/export',
       filename: 'data.xlsx',
@@ -284,6 +258,7 @@ describe('CollectionQuoteReader source action menu', () => {
     await act(async () => {
       buttons[1].click();
     });
+    expect(mocks.routerPush).toHaveBeenCalledTimes(1);
     expect(mocks.routerPush).toHaveBeenCalledWith(
       '/dataset/detail?datasetId=ds-1&currentTab=dataCard&collectionId=col-virtual'
     );
@@ -315,6 +290,8 @@ describe('CollectionQuoteReader source action menu', () => {
       'chat:read_raw_source',
       'chat:go_to_dataset'
     ]);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+    expect(mocks.handleRead).toHaveBeenCalledTimes(0);
 
     const readButton = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
@@ -379,6 +356,24 @@ describe('CollectionQuoteReader source action menu', () => {
     });
 
     expect(getMenuLabels()).toEqual(['chat:download_chunks']);
+    expect(mocks.getDatasetPermission).toHaveBeenCalledTimes(0);
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(0);
+
+    const downloadButton = container.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    await act(async () => {
+      downloadButton?.click();
+    });
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch).toHaveBeenCalledWith({
+      url: '/api/core/dataset/collection/export',
+      filename: 'data.xlsx',
+      body: {
+        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual'
+      }
+    });
   });
 
   it('does not render the source action menu when canDownloadSource is false', async () => {
