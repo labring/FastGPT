@@ -187,7 +187,11 @@ export class UsageMongoRepository
     // 保留基线原生 `$inc` 原子更新语义（非数值字段维持 MongoDB 原生 TypeMismatch 错误，不隐式强转）。
     const update: mongo.UpdateFilter<mongo.Document> = {
       $inc: incFields,
-      ...(parsed.touchTime ? { $currentDate: { time: true } } : {})
+      ...(parsed.occurredAt
+        ? { $max: { time: parsed.occurredAt } }
+        : parsed.touchTime
+          ? { $currentDate: { time: true } }
+          : {})
     };
 
     return {

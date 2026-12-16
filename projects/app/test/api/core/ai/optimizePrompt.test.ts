@@ -51,8 +51,8 @@ vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
   formatModelChars2Points: mocks.formatModelChars2Points
 }));
 
-vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({
-  createUsage: vi.fn()
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
+  submitNewUsage: vi.fn()
 }));
 
 import handler from '@/pages/api/core/ai/optimizePrompt';

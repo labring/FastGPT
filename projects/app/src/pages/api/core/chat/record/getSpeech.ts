@@ -122,7 +122,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       onSuccess: async ({ model, buffer, usage }) => {
         try {
           /* bill */
-          pushAudioSpeechUsage({
+          await pushAudioSpeechUsage({
             model,
             usage: getTTSBillableUsage({
               pricing: model.pricing,

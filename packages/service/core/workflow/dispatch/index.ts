@@ -571,6 +571,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               }
             });
 
+            await workflowQueue.flushUsage();
             const isStoppingNow = isStopRequested({
               stopSignal: bridgedSignal,
               checkIsStopping: context.checkIsStopping

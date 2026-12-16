@@ -26,7 +26,8 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { createUsage, pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
+import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { buildDatasetSearchUsageItems } from './search';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -302,7 +303,7 @@ export const searchDatasetForInvoke = ({
             return;
           }
 
-          await createUsage({
+          await submitNewUsage({
             teamId: session.teamId,
             tmbId: session.tmbId,
             appName: toolName,

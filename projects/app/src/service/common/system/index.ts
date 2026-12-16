@@ -4,17 +4,6 @@ import { defaultTemplateTypes } from '@fastgpt/web/core/workflow/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
 import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
-import {
-  postConcatUsage,
-  postCreateUsage,
-  postPushUsageItems
-} from '@fastgpt/service/thirdProvider/fastgptPro/api';
-import type {
-  PushUsageItemsProps,
-  ConcatUsageProps,
-  CreateUsageProps
-} from '@fastgpt/global/support/wallet/usage/api';
-import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { appEnv } from '@/env';
 import { pluginTagList } from '@fastgpt/global/sdk/fastgpt-plugin';
@@ -25,26 +14,6 @@ import { systemInstanceConfig } from '@fastgpt/service/common/system/systemInsta
 
 const logger = getLogger(LogCategories.SYSTEM);
 const pluginFeaturesProbeTimeoutMs = 3000;
-/* Init global variables */
-export function initGlobalVariables() {
-  function initPlusRequest() {
-    global.createUsageHandler = function createUsageHandler(data: CreateUsageProps) {
-      if (!isProVersion()) return;
-      return postCreateUsage(data);
-    };
-    global.concatUsageHandler = function concatUsageHandler(data: ConcatUsageProps) {
-      if (!isProVersion()) return;
-      return postConcatUsage(data);
-    };
-    global.pushUsageItemsHandler = function pushUsageItemsHandler(data: PushUsageItemsProps) {
-      if (!isProVersion()) return;
-      return postPushUsageItems(data);
-    };
-  }
-
-  initPlusRequest();
-}
-
 /* Init system data(Need to connected db). It only needs to run once */
 export async function getInitConfig() {
   const getSystemVersion = async () => {

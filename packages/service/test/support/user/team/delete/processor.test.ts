@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
+  hasPending: vi.fn<() => Promise<boolean>>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
   countApps: vi.fn<AppRepository['count']>(),
   countDatasets: vi.fn<DatasetRepository['count']>(),
@@ -107,6 +108,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'TeamDiscountCouponRepository') {
         return { deleteByTeam: mocks.deleteTeamDiscountCouponByTeam };
       }
+      if (token.name === 'UsageTaskRepository') return { hasPending: mocks.hasPending };
       if (token.name === 'TeamSubscriptionRepository') {
         return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
@@ -152,9 +154,18 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
+    mocks.hasPending.mockResolvedValue(false);
     mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
+  });
+
+  it('retains the subscription while team usage is pending', async () => {
+    mocks.hasPending.mockResolvedValueOnce(true);
+    await expect(teamDeleteProcessor(createJob(0))).rejects.toThrow(
+      'Team resources are still being deleted'
+    );
+    expect(mocks.deleteTeamSubscriptionByTeam).not.toHaveBeenCalled();
   });
 
   it('silently retries expected resource deletion lag before the final attempt', async () => {

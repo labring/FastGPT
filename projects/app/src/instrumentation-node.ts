@@ -20,7 +20,7 @@ export async function registerNodeInstrumentation() {
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { ensureDefaultInstanceConfigInitialized },
-      { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
+      { getInitConfig, initSystemPluginTags, initAppTemplateTypes },
       { initVectorStore },
       { initSystemUser },
       { startCron },
@@ -91,11 +91,6 @@ export async function registerNodeInstrumentation() {
     await runInitializationStep({
       step: 'system-start-callback',
       action: () => systemStartCb(),
-      logger
-    });
-    await runInitializationStep({
-      step: 'init-global-variables',
-      action: () => initGlobalVariables(),
       logger
     });
 

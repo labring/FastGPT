@@ -84,7 +84,7 @@ export const runAuxiliaryGeneration = async <T>({
         isRoot,
         lang
       }
-    });
+    }).finally(usageContext.flush);
 
     return {
       ...result,

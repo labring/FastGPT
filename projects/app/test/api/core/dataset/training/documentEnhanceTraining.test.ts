@@ -85,10 +85,7 @@ it.skipIf(!redisUrl).each([
   const previousLicense = license.data;
   const previousCommercialService = frontendContext.commercialService;
   setTestLicenseActive(true);
-  const originalConcatUsage = global.concatUsageHandler;
-  const concatUsage = vi.fn<typeof global.concatUsageHandler>().mockResolvedValue(undefined);
-  global.concatUsageHandler = concatUsage;
-
+  frontendContext.commercialService = true;
   try {
     const { root, collection, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
@@ -276,13 +273,20 @@ it.skipIf(!redisUrl).each([
         ])
       });
       expect(trained?.indexes).toHaveLength(2);
-      await vi.waitFor(() => {
-        expect(concatUsage).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            usageId: String(bills[0]._id),
-            itemType: UsageItemTypeEnum.training_vector
-          })
-        );
+      await vi.waitFor(async () => {
+        const pending = await connectionMongo.connection
+          .db!.collection('usage_tasks')
+          .find({ 'payload.usageId': String(bills[0]._id) })
+          .toArray();
+        if (enhancement === 'expiredLicense') {
+          expect(pending).toHaveLength(0);
+          return;
+        }
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.payload).toMatchObject({
+          detailMode: 'aggregate',
+          items: [{ itemType: UsageItemTypeEnum.training_vector }]
+        });
       });
       return;
     }
@@ -313,19 +317,21 @@ it.skipIf(!redisUrl).each([
         })
       ])
     });
-    await vi.waitFor(() => {
-      expect(concatUsage).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          usageId: String(bills[0]._id),
-          itemType: UsageItemTypeEnum.training_vector
-        })
-      );
+    await vi.waitFor(async () => {
+      const pending = await connectionMongo.connection
+        .db!.collection('usage_tasks')
+        .find({ 'payload.usageId': String(bills[0]._id) })
+        .toArray();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.payload).toMatchObject({
+        detailMode: 'aggregate',
+        items: [{ itemType: UsageItemTypeEnum.training_vector }]
+      });
     });
   } finally {
     try {
       await redis.close();
     } finally {
-      global.concatUsageHandler = originalConcatUsage;
       license.data = previousLicense;
       frontendContext.commercialService = previousCommercialService;
     }

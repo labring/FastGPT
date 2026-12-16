@@ -288,14 +288,14 @@ export const IncrementUsagePointsWriteSchema = z.object({
   /** 为 `true` 时同步递增账单版本号（即使 `totalPointsDelta === 0` 也持有文档写锁以串行化训练明细补齐）。 */
   bumpVersion: z.boolean().optional().default(false),
   /** 是否刷新账单更新时间 `time`（默认 `true`；仅补齐预建训练明细时传 `false` 保持原时间戳）。 */
+  occurredAt: PersistedDateSchema.optional(),
   touchTime: z.boolean().optional().default(true)
 });
 export type IncrementUsagePointsWriteInput = z.input<typeof IncrementUsagePointsWriteSchema>;
 
 /**
  * 批量账单积分累加写契约：
- * - 传入 `teamId` 时按 `(teamId, _id)` 匹配（对齐 `persistConcatBillBatch` 基线）；
- * - 省略 `teamId` 时按 `_id` 匹配（对齐 `pushUsageItemsTimer` 基线，避免在结构迁移中单边改变父账单匹配口径）。
+ * 用量结算按团队和账单同时匹配。省略团队只用于兼容原有仓储调用。
  */
 export const BulkIncrementUsagePointsWriteSchema = IncrementUsagePointsWriteSchema.extend({
   teamId: EntityIdStringSchema.optional()

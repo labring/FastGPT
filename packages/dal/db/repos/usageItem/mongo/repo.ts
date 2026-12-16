@@ -101,7 +101,7 @@ export class UsageItemMongoRepository
 
     if (parsed.upsertName !== undefined) {
       setStage.name = { $ifNull: ['$name', { $literal: parsed.upsertName }] };
-      setStage.time = { $ifNull: ['$time', '$$NOW'] };
+      setStage.time = { $ifNull: ['$time', parsed.occurredAt ?? '$$NOW'] };
     }
     if (parsed.inputTokensDelta !== undefined) {
       setStage.inputTokens = { $add: [{ $ifNull: ['$inputTokens', 0] }, parsed.inputTokensDelta] };
@@ -260,10 +260,10 @@ export class UsageItemMongoRepository
   async bulkIncrement({
     items,
     tx
-  }: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions): Promise<void> {
+  }: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     if (items.length === 0) {
-      return;
+      return 0;
     }
 
     const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = items.map((item) => ({
@@ -271,13 +271,16 @@ export class UsageItemMongoRepository
     }));
     const ordered = this.isInActiveTransaction(txOpts);
 
+    let count = 0;
     for (const chunk of this.chunkBatch(operations, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
-      await this.withUniqueConflict(() =>
+      const result = await this.withUniqueConflict(() =>
         this.model.collection.bulkWrite(chunk, {
           ...txOpts,
           ordered
         })
       );
+      count += result.matchedCount + result.upsertedCount;
     }
+    return count;
   }
 }

@@ -54,7 +54,8 @@ import {
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { createUsage, pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
+import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
@@ -164,7 +165,7 @@ const extractAccumulatedFromCompletion = (completion: UpstreamChatCompletion) =>
  * 反向模型调用实时计费结算：
  * 1. 优先使用上游返回的 prompt_tokens / completion_tokens；缺失或流提前中断时回退到 countGptMessagesTokens 估算实际收发 Token；
  * 2. 通过 formatModelChars2Points 计算积分（用户自定义 OpenAI Key 场景积分记为 0）；
- * 3. 解析发起调用的工具名称作为 moduleName，存在 usageId 时调用 pushChatItemUsage 追加明细，无 usageId 且非调试工具时兜底调用 createUsage；
+ * 3. 解析发起调用的工具名称作为 moduleName，存在 usageId 时调用 pushChatItemUsage 追加明细，无 usageId 且非调试工具时登记独立用量；
  * 4. 内部吞掉任何非预期异常并记录错误日志，确保绝不阻断 JSON 返回或 SSE res.end()。
  */
 export const settleInvokeModelUsage = async (
@@ -266,7 +267,7 @@ export const settleInvokeModelUsage = async (
       return;
     }
 
-    await createUsage({
+    await submitNewUsage({
       teamId: context.session.teamId,
       tmbId: context.session.tmbId,
       appName: moduleName,

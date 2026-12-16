@@ -1,3 +1,4 @@
+import { newUsageEvent } from '@fastgpt/service/support/wallet/usage/submit';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { randomUUID } from 'node:crypto';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -83,7 +84,7 @@ import {
 } from '@/service/core/dataset/queues/datasetParse';
 import { generateDatasetQa } from '@/service/core/dataset/queues/generateQA';
 import { getIndexTrainingBaseIndexes } from '@/service/core/dataset/queues/indexInput';
-import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.EMBEDDING);
 const trainingPageSize = 128;
@@ -297,6 +298,7 @@ async function processParse(context: DocumentTrainingContext) {
       prepared && prepared.trainingMode !== TrainingModeEnum.qa
         ? await getSynonymVersion(context)
         : undefined;
+    const event = newUsageEvent();
     const committed = await writeWhileOwned(ownership, async (tx) => {
       const parseUpdate = prepared?.collectionUpdate;
       const parseCollectionUpdate = parseUpdate
@@ -358,10 +360,11 @@ async function processParse(context: DocumentTrainingContext) {
           tx
         );
       }
+      if (prepared?.paragraphUsage)
+        await pushLLMTrainingUsage(prepared.paragraphUsage, { event, tx });
       return true;
     });
     if (!committed) return false;
-    if (prepared?.paragraphUsage) await pushLLMTrainingUsage(prepared.paragraphUsage);
     if (prepared?.collectionUpdate.name) collection.name = prepared.collectionUpdate.name;
   }
   return Boolean(await stillOwnsRun(ownership));
@@ -413,7 +416,8 @@ async function processQa(context: DocumentTrainingContext) {
     if (!generated) return;
 
     const synonymVersion = await getSynonymVersion(context);
-    const committed = await writeWhileOwned(ownership, async (tx) => {
+    const event = newUsageEvent();
+    await writeWhileOwned(ownership, async (tx) => {
       const deletedCount = await datasetQaTrainingService.deleteOne({
         id: String(item._id),
         teamId: String(scope.teamId),
@@ -436,17 +440,18 @@ async function processQa(context: DocumentTrainingContext) {
         },
         tx
       );
+      await pushLLMTrainingUsage(
+        {
+          teamId,
+          model: generated.model,
+          ...generated.usage,
+          usageId,
+          type: UsageItemTypeEnum.training_qa
+        },
+        { event, tx }
+      );
       return true;
     });
-    if (committed) {
-      await pushLLMTrainingUsage({
-        teamId,
-        model: generated.model,
-        ...generated.usage,
-        usageId,
-        type: UsageItemTypeEnum.training_qa
-      });
-    }
   };
 
   return processItems(context, { items: qaItems, processItem });
@@ -620,7 +625,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
-    const indexed = await runItem(context, {
+    await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
         : rebuildModel
@@ -631,6 +636,13 @@ async function processIndexes(context: DocumentTrainingContext) {
         const modelHandle = await getTeamModelHandle({ teamId });
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
+        });
+        const recordUsage = createVectorUsageRecorder({
+          teamId,
+          tmbId: String(item.tmbId),
+          model,
+          usageId,
+          includeZero: true
         });
         const commit = async (write: (tx: DbSession) => Promise<void>) => {
           const committed = await writeWhileOwned(ownership, async (tx) => {
@@ -654,13 +666,13 @@ async function processIndexes(context: DocumentTrainingContext) {
           if (!committed) throw new DocumentTrainingRunLostError();
         };
         if (rebuildModel || diffSynonym) {
-          const { tokens } = await rebuildDatasetDataIndexes({
+          return rebuildDatasetDataIndexes({
+            recordUsage,
             dataId: String(item._id),
             model,
             diffSynonym,
             commit
           });
-          return { model, tokens };
         }
         const indexes = await getIndexTrainingBaseIndexes({
           teamId,
@@ -668,7 +680,8 @@ async function processIndexes(context: DocumentTrainingContext) {
           collection,
           indexes: item.draftIndexes
         });
-        const { tokens } = await updateDatasetDataByIndexes({
+        return updateDatasetDataByIndexes({
+          recordUsage,
           dataId: String(item._id),
           q: item.q,
           a: item.a,
@@ -681,19 +694,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           indexPrefix: collection.indexPrefixTitle ? `# ${collection.name}` : undefined,
           commit
         });
-        return { model, tokens };
       },
       markFailed
     });
-    if (indexed) {
-      pushGenerateVectorUsage({
-        teamId,
-        tmbId: String(item.tmbId),
-        inputTokens: indexed.tokens,
-        model: indexed.model,
-        usageId
-      });
-    }
   };
 
   const result = await processItems(context, {

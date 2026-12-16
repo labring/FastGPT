@@ -14,7 +14,7 @@ import {
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
-import { createUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -83,7 +83,7 @@ export const searchDatasetForApi = ({
       onUsage: async ({ items }) => {
         if (items.length === 0) return;
         const { list, totalPoints } = buildDatasetSearchUsageItems(items);
-        await createUsage({
+        await submitNewUsage({
           teamId: auth.teamId,
           tmbId: auth.tmbId,
           appName: usageAppName,

@@ -10,7 +10,6 @@ import {
   enableTestMongoIndexReadiness,
   ensureTestMongoIndexes
 } from '@fastgpt/dal/db/testing';
-import { initGlobalVariables } from '@/service/common/system';
 import { afterAll, beforeAll, beforeEach, inject, onTestFinished, vi } from 'vitest';
 import setupModels from './setupModels';
 import { clean } from './datas/users';
@@ -51,7 +50,6 @@ beforeAll(async () => {
   // 启用共享的测试态索引就绪契约：立即同步已加载模型，并为用例内延迟注册的模型挂入首次操作前等待屏障。
   await enableTestMongoIndexReadiness(uniqueMongoClients);
 
-  initGlobalVariables();
   global.agentUserTmbIds = new Set();
   global.systemInstanceConfig = resolveSystemInstanceConfig();
   getSystemConfigRuntimeState().frontendContext = {};

@@ -1,3 +1,5 @@
+import * as system from '@fastgpt/service/common/system/constants';
+import { usageSettlementMQService } from '@fastgpt/dal/redis/bullmq/services/usageSettlement';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -31,6 +33,10 @@ it.each(['retry', 'abort', 'unknown'])(
       datasetId: scope.datasetId,
       vectorModelId: '68ad85a7463006c963799a69'
     });
+    vi.spyOn(system, 'isProVersion').mockReturnValue(true);
+    const wake = vi
+      .spyOn(usageSettlementMQService, 'enqueue')
+      .mockResolvedValue({} as Awaited<ReturnType<typeof usageSettlementMQService.enqueue>>);
     mockVectorInsert.mockClear();
     mockVectorDelete.mockClear();
     const runtime = getDbRuntime('mongo');
@@ -61,6 +67,18 @@ it.each(['retry', 'abort', 'unknown'])(
     expect(res.code === 200).toBe(outcome === 'retry');
     expect(mockVectorInsert).toHaveBeenCalledTimes(1);
     expect(attempts).toBe(outcome === 'retry' ? 2 : 1);
+    const usageTasks = await connectionMongo.connection
+      .collection('usage_tasks')
+      .find({ teamId: String(scope.teamId) })
+      .toArray();
+    expect(usageTasks).toHaveLength(outcome === 'abort' ? 0 : 1);
+    if (outcome !== 'abort')
+      expect(usageTasks[0]?.payload).toMatchObject({
+        detailMode: 'create',
+        usage: { source: 'fastgpt' }
+      });
+    if (outcome === 'retry') expect(wake).toHaveBeenCalledExactlyOnceWith(String(scope.teamId));
+    if (outcome === 'abort') expect(wake).not.toHaveBeenCalled();
     const tasks = await connectionMongo.connection
       .collection('vector_tasks')
       .find({ collectionId: scope.collectionId })

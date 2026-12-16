@@ -1,6 +1,5 @@
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { createChatUsageRecord, pushChatItemUsage } from '../../../support/wallet/usage/controller';
-import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import { createChatUsageRecord, createUsageSink } from '../../../support/wallet/usage/controller';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 
@@ -46,14 +45,6 @@ export const createAuxiliaryGenerationUsage = async ({
     source: usageSource
   });
 
-  return {
-    usageId,
-    pushUsage(usages: ChatNodeUsageType[]) {
-      pushChatItemUsage({
-        teamId,
-        usageId,
-        nodeUsages: usages
-      });
-    }
-  };
+  const sink = createUsageSink(teamId, usageId);
+  return { usageId, pushUsage: sink.push, flush: sink.flush };
 };
