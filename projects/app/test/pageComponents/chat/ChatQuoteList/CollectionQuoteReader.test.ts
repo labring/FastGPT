@@ -1,0 +1,395 @@
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import CollectionQuoteReader from '@/pageComponents/chat/ChatQuoteList/CollectionQuoteReader';
+import {
+  ChatItemContext,
+  type GetCollectionQuoteDataProps
+} from '@/web/core/chat/context/chatItemContext';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import type { MenuItemData } from '@fastgpt/web/components/common/MyMenu';
+
+const mocks = vi.hoisted(() => ({
+  routerPush: vi.fn(),
+  downloadFetch: vi.fn(),
+  getDatasetPermission: vi.fn(),
+  getCollectionQuote: vi.fn(),
+  handleRead: vi.fn(),
+  getCollectionSourceAndOpen: vi.fn(),
+  userInfo: { _id: 'user-1' } as { _id: string } | null,
+  lastMenuList: [] as MenuItemData[]
+}));
+
+vi.mock('next/router', () => ({
+  useRouter: () => ({ push: mocks.routerPush })
+}));
+
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key })
+}));
+
+vi.mock('@/web/common/system/utils', () => ({
+  downloadFetch: mocks.downloadFetch
+}));
+
+vi.mock('@/web/core/dataset/api', () => ({
+  getDatasetPermission: mocks.getDatasetPermission
+}));
+
+vi.mock('@/web/core/chat/record/api', () => ({
+  getCollectionQuote: mocks.getCollectionQuote
+}));
+
+vi.mock('@/web/support/user/useUserStore', () => ({
+  useUserStore: () => ({ userInfo: mocks.userInfo })
+}));
+
+vi.mock('@/web/core/dataset/hooks/readCollectionSource', () => ({
+  getCollectionSourceAndOpen: (...args: unknown[]) => {
+    mocks.getCollectionSourceAndOpen(...args);
+    return mocks.handleRead;
+  }
+}));
+
+vi.mock('@fastgpt/web/hooks/useRequest', () => ({
+  useRequest: (fn: (...args: any[]) => Promise<any>, options?: { manual?: boolean }) => {
+    const [data, setData] = React.useState<any>(undefined);
+    const runAsync = React.useCallback(
+      async (...args: any[]) => {
+        const res = await fn(...args);
+        setData(res);
+        return res;
+      },
+      [fn]
+    );
+
+    React.useEffect(() => {
+      if (!options?.manual) {
+        void runAsync();
+      }
+    }, [options?.manual, runAsync]);
+
+    return { data, loading: false, runAsync };
+  }
+}));
+
+vi.mock('@fastgpt/web/hooks/useLinkedScroll', () => ({
+  useLinkedScroll: () => ({
+    dataList: [
+      {
+        _id: 'quote-1',
+        q: '测试分块内容',
+        a: '',
+        updated: false
+      }
+    ],
+    isLoading: false,
+    isInitialLoading: false,
+    ScrollData: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('div', {}, children),
+    itemRefs: { current: new Map() },
+    loadInitData: vi.fn()
+  })
+}));
+
+vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon/button', () => ({
+  default: ({ onClick, icon }: { onClick?: () => void; icon: string }) =>
+    React.createElement('button', { type: 'button', 'data-icon': icon, onClick })
+}));
+vi.mock('@fastgpt/web/components/common/MyBox', () => ({
+  default: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', {}, children)
+}));
+vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
+  default: ({ Button, menuList }: { Button: React.ReactNode; menuList: MenuItemData[] }) => {
+    mocks.lastMenuList = menuList;
+    return React.createElement(
+      'div',
+      { 'data-testid': 'source-action-menu' },
+      Button,
+      menuList.flatMap((group) =>
+        group.children.map((item, idx) =>
+          React.createElement(
+            'button',
+            {
+              key: `${String(item.label)}-${idx}`,
+              type: 'button',
+              role: 'menuitem',
+              onClick: item.onClick
+            },
+            item.label
+          )
+        )
+      )
+    );
+  }
+}));
+vi.mock('@/pageComponents/chat/ChatQuoteList/NavButton', () => ({ default: () => null }));
+vi.mock('@/pageComponents/chat/ChatQuoteList/CollectionQuoteItem', () => ({
+  default: () => React.createElement('div', { 'data-testid': 'quote-item' })
+}));
+vi.mock('@chakra-ui/react', () => ({
+  Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', {}, children),
+  Flex: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
+    React.createElement('div', { onClick }, children)
+}));
+
+describe('CollectionQuoteReader source action menu', () => {
+  let dom: JSDOM;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  type ChatItemValue = React.ComponentProps<typeof ChatItemContext.Provider>['value'];
+
+  const createChatItemContextValue = (canDownloadSource: boolean): ChatItemValue => ({
+    showRouteToDatasetDetail: true,
+    canDownloadSource,
+    isShowCite: true,
+    isShowFullText: true,
+    showRunningStatus: false,
+    showSkillReferences: false,
+    showWholeResponse: false,
+    ChatBoxRef: null,
+    variablesForm: {} as ChatItemValue['variablesForm'],
+    pluginRunTab: PluginRunBoxTabEnum.input,
+    setPluginRunTab: () => {},
+    resetVariables: () => {},
+    clearChatRecords: () => {},
+    chatBoxData: {
+      appId: 'app-1',
+      chatId: 'chat-1',
+      app: { name: 'Knowledge Agent', type: AppTypeEnum.chatAgent, pluginInputs: [] }
+    },
+    setChatBoxData: () => {},
+    isPlugin: false,
+    setCiteModalData: () => {},
+    isVariableVisible: false,
+    setIsVariableVisible: () => {},
+    resetUIState: () => {}
+  });
+
+  const baseMetadata: GetCollectionQuoteDataProps = {
+    appId: 'app-1',
+    chatId: 'chat-1',
+    chatItemDataId: 'msg-1',
+    collectionId: 'col-virtual',
+    datasetId: 'ds-1',
+    sourceId: '',
+    sourceName: '测试报错',
+    quoteId: 'quote-1'
+  };
+
+  const renderReader = async ({
+    metadata = baseMetadata,
+    rawSearch = [],
+    canDownloadSource = true
+  }: {
+    metadata?: GetCollectionQuoteDataProps;
+    rawSearch?: SearchDataResponseQuoteListItemType[];
+    canDownloadSource?: boolean;
+  }) => {
+    const contextValue = createChatItemContextValue(canDownloadSource);
+    /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，显式传入以满足类型约束。 */
+    await act(async () => {
+      root.render(
+        React.createElement(ChatItemContext.Provider, {
+          value: contextValue,
+          children: React.createElement(CollectionQuoteReader, {
+            rawSearch,
+            metadata,
+            onClose: vi.fn()
+          })
+        })
+      );
+    });
+    /* eslint-enable react/no-children-prop */
+  };
+
+  const getMenuLabels = () =>
+    Array.from(container.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.lastMenuList = [];
+    mocks.userInfo = { _id: 'user-1' };
+    mocks.getDatasetPermission.mockResolvedValue({
+      permission: { hasReadPer: true, hasWritePer: false }
+    });
+    mocks.downloadFetch.mockResolvedValue(undefined);
+    mocks.handleRead.mockResolvedValue(undefined);
+
+    dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('navigator', dom.window.navigator);
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    vi.unstubAllGlobals();
+  });
+
+  it('hides read_raw_source for blank dataset quotes while keeping download and go_to_dataset actions', async () => {
+    await renderReader({
+      metadata: baseMetadata,
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-virtual',
+          datasetId: 'ds-1',
+          sourceName: '测试报错',
+          chunkIndex: 0,
+          score: []
+        },
+        {
+          id: 'quote-other',
+          collectionId: 'col-file-other',
+          datasetId: 'ds-1',
+          sourceId: 'dataset/ds-1/other.pdf',
+          sourceName: 'other.pdf',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual(['chat:download_chunks', 'chat:go_to_dataset']);
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    await act(async () => {
+      buttons[0].click();
+    });
+    expect(mocks.downloadFetch).toHaveBeenCalledWith({
+      url: '/api/core/dataset/collection/export',
+      filename: 'data.xlsx',
+      body: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual'
+      }
+    });
+
+    await act(async () => {
+      buttons[1].click();
+    });
+    expect(mocks.routerPush).toHaveBeenCalledWith(
+      '/dataset/detail?datasetId=ds-1&currentTab=dataCard&collectionId=col-virtual'
+    );
+  });
+
+  it('shows read_raw_source when collection metadata has a sourceId and triggers open source', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        collectionId: 'col-file',
+        sourceId: 'dataset/ds-1/manual.pdf',
+        sourceName: 'manual.pdf'
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-file',
+          datasetId: 'ds-1',
+          sourceId: 'dataset/ds-1/manual.pdf',
+          sourceName: 'manual.pdf',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual([
+      'chat:download_chunks',
+      'chat:read_raw_source',
+      'chat:go_to_dataset'
+    ]);
+
+    const readButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    ).find((el) => el.textContent === 'chat:read_raw_source');
+    await act(async () => {
+      readButton?.click();
+    });
+    expect(mocks.handleRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows read_raw_source when rawSearch item of the same collection has a sourceId', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        collectionId: 'col-link',
+        sourceId: '',
+        sourceName: 'docs'
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-link',
+          datasetId: 'ds-1',
+          sourceId: 'https://example.com/docs',
+          sourceName: 'docs',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual([
+      'chat:download_chunks',
+      'chat:read_raw_source',
+      'chat:go_to_dataset'
+    ]);
+  });
+
+  it('keeps the menu with download_chunks only when visitor has no dataset permission and no raw source', async () => {
+    mocks.userInfo = null;
+    await renderReader({
+      metadata: {
+        chatId: 'chat-1',
+        chatItemDataId: 'msg-1',
+        collectionId: 'col-virtual',
+        datasetId: 'ds-1',
+        sourceId: '',
+        sourceName: '测试报错',
+        quoteId: 'quote-1',
+        outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' }
+      },
+      rawSearch: [
+        {
+          id: 'quote-1',
+          collectionId: 'col-virtual',
+          datasetId: 'ds-1',
+          sourceName: '测试报错',
+          chunkIndex: 0,
+          score: []
+        }
+      ]
+    });
+
+    expect(getMenuLabels()).toEqual(['chat:download_chunks']);
+  });
+
+  it('does not render the source action menu when canDownloadSource is false', async () => {
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        sourceId: 'dataset/ds-1/manual.pdf'
+      },
+      canDownloadSource: false
+    });
+
+    expect(container.querySelector('[data-testid="source-action-menu"]')).toBeNull();
+  });
+});
