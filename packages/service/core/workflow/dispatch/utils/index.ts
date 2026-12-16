@@ -614,7 +614,8 @@ export const rewriteRuntimeWorkFlow = async ({
         if (systemToolId) {
           const children = await getSystemToolRunTimeNodeFromSystemToolset({
             toolSetNode,
-            teamId
+            teamId,
+            tmbId
           });
           children.forEach((node) => {
             const runtimeNode = initToolSetChildNode(node);

@@ -397,6 +397,43 @@ describe('beforeUpdateAppFormat', () => {
     });
   });
 
+  it('保存 Agent 嵌套调试工具配置时把 tmbId 传给预览接口', async () => {
+    mocks.getClientToolPreviewNode.mockResolvedValueOnce({ inputs: [] });
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'agent-debug-tool',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-weather',
+                source: 'debug:tmbId:tmb-1',
+                config: {}
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    await beforeUpdateAppFormat({ nodes, teamId: 'team-1', tmbId: 'tmb-1' });
+
+    expect(mocks.getClientToolPreviewNode).toHaveBeenCalledWith({
+      appId: 'systemTool-weather',
+      versionId: undefined,
+      source: 'debug:tmbId:tmb-1',
+      lang: 'en',
+      teamId: 'team-1',
+      tmbId: 'tmb-1'
+    });
+  });
+
   it.each([FlowNodeTypeEnum.datasetSearchNode, FlowNodeTypeEnum.agent])(
     '保存 %s 知识库选择项时仅保留 datasetId',
     async (flowNodeType) => {

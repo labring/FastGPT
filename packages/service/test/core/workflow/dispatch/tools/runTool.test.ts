@@ -1518,4 +1518,46 @@ describe('parseToolId', () => {
       }
     ]);
   });
+
+  it('blocks foreign debug:tmbId:* system tools while allowing the debug owner', async () => {
+    getSystemToolRuntimeMock.mockClear();
+    runToolStreamMock.mockClear();
+
+    const foreignRes = await dispatchRunTool(
+      createRunToolProps({
+        systemTool: {
+          toolId: 'systemTool-debugSearch',
+          source: 'debug:tmbId:victim-tmb'
+        }
+      })
+    );
+    expect(foreignRes.error).toBeDefined();
+    expect(getSystemToolRuntimeMock).not.toHaveBeenCalled();
+    expect(runToolStreamMock).not.toHaveBeenCalled();
+
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'debugSearch',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: { ok: true } });
+
+    const ownerProps = createRunToolProps({
+      systemTool: {
+        toolId: 'systemTool-debugSearch',
+        source: 'debug:tmbId:caller-without-toolset-permission'
+      }
+    });
+    const ownerRes = await dispatchRunTool(ownerProps);
+    expect(ownerRes.error).toBeUndefined();
+    expect(getSystemToolRuntimeMock).toHaveBeenCalledWith({
+      pluginId: 'systemTool-debugSearch',
+      source: 'debug:tmbId:caller-without-toolset-permission',
+      version: undefined
+    });
+    expect(runToolStreamMock).toHaveBeenCalledTimes(1);
+  });
 });

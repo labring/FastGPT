@@ -15,6 +15,8 @@ const deletedPluginErrorList = new Set([
   'plugin.team_source_forbidden',
   'plugin.team_id_required',
   'plugin.team_source_install_failed',
+  'plugin.debug_source_forbidden',
+  'plugin.debug_tmb_id_required',
   'plugin.version_required'
 ]);
 

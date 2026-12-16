@@ -171,7 +171,8 @@ export async function rewriteAppWorkflowToDetail({
         versionId,
         lang: metadataLocale ?? 'en',
         source,
-        teamId
+        teamId,
+        ...(viewerTmbId ? { tmbId: viewerTmbId } : {})
       });
 
       return {

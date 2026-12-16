@@ -39,9 +39,10 @@ async function handler(
   }
   const previewSource =
     isDebugToolSource(source) || isTeamPluginSource(source) ? source : undefined;
-  const teamId = isTeamPluginSource(source)
-    ? (await authCert({ req, authToken: true })).teamId
-    : undefined;
+  const authInfo =
+    isTeamPluginSource(source) || isDebugToolSource(source)
+      ? await authCert({ req, authToken: true })
+      : undefined;
 
   return GetPreviewNodeResponseSchema.parse(
     await getClientToolPreviewNode({
@@ -50,7 +51,8 @@ async function handler(
       getLatestVersion,
       lang: lang ?? getLocale(req),
       source: previewSource,
-      ...(teamId ? { teamId } : {})
+      ...(isTeamPluginSource(source) && authInfo?.teamId ? { teamId: authInfo.teamId } : {}),
+      ...(isDebugToolSource(source) && authInfo?.tmbId ? { tmbId: authInfo.tmbId } : {})
     })
   );
 }

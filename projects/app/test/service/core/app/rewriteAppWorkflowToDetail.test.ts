@@ -301,6 +301,98 @@ describe('rewriteAppWorkflowToDetail - current workflow tool inputs', () => {
     });
   });
 
+  it('passes only viewerTmbId (never ownerTmbId) when previewing debug tools and blocks unauthorized or missing viewer', async () => {
+    const createDebugNodes = (source: string): StoreNodeItemType[] => [
+      {
+        nodeId: 'agent-debug-1',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected tools',
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-weather',
+                metadataLocale: 'en',
+                source,
+                config: {}
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    // 1. 查看者与所有者不同：仅传 viewerTmbId，不回退 ownerTmbId
+    getClientToolPreviewNodeMock.mockRejectedValueOnce('plugin.debug_source_forbidden');
+    const foreignNodes = createDebugNodes('debug:tmbId:tmb-owner');
+    await rewriteAppWorkflowToDetail({
+      nodes: foreignNodes,
+      teamId: 'team-1',
+      ownerTmbId: 'tmb-owner',
+      viewerTmbId: 'tmb-viewer',
+      isRoot: false
+    });
+    expect(getClientToolPreviewNodeMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appId: 'systemTool-weather',
+        source: 'debug:tmbId:tmb-owner',
+        teamId: 'team-1',
+        tmbId: 'tmb-viewer'
+      })
+    );
+    expect(foreignNodes[0].inputs[0].value).toMatchObject([
+      { pluginData: { error: 'plugin.debug_source_forbidden' } }
+    ]);
+
+    // 2. 查看者缺失：不传 tmbId，且绝不回退 ownerTmbId
+    getClientToolPreviewNodeMock.mockRejectedValueOnce('plugin.debug_tmb_id_required');
+    const noViewerNodes = createDebugNodes('debug:tmbId:tmb-owner');
+    await rewriteAppWorkflowToDetail({
+      nodes: noViewerNodes,
+      teamId: 'team-1',
+      ownerTmbId: 'tmb-owner',
+      isRoot: false
+    });
+    const lastCallArg = getClientToolPreviewNodeMock.mock.lastCall?.[0];
+    expect(lastCallArg).not.toHaveProperty('tmbId');
+    expect(noViewerNodes[0].inputs[0].value).toMatchObject([
+      { pluginData: { error: 'plugin.debug_tmb_id_required' } }
+    ]);
+
+    // 3. 查看者即调试工具所有者（即使与 app 所有者不同）：传 viewerTmbId 且正常加载
+    getClientToolPreviewNodeMock.mockResolvedValueOnce({
+      pluginId: 'systemTool-weather',
+      name: 'Owner Debug Tool',
+      avatar: 'tool-avatar',
+      inputs: [],
+      outputs: []
+    });
+    const ownerNodes = createDebugNodes('debug:tmbId:tmb-debug-owner');
+    await rewriteAppWorkflowToDetail({
+      nodes: ownerNodes,
+      teamId: 'team-1',
+      ownerTmbId: 'tmb-app-owner',
+      viewerTmbId: 'tmb-debug-owner',
+      isRoot: false
+    });
+    expect(getClientToolPreviewNodeMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appId: 'systemTool-weather',
+        source: 'debug:tmbId:tmb-debug-owner',
+        teamId: 'team-1',
+        tmbId: 'tmb-debug-owner'
+      })
+    );
+    expect(ownerNodes[0].inputs[0].value).toMatchObject([{ name: 'Owner Debug Tool' }]);
+    expect(ownerNodes[0].inputs[0].value).not.toMatchObject([
+      { pluginData: { error: expect.anything() } }
+    ]);
+  });
+
   it('普通节点不投影 customVariable 输入', async () => {
     const input = {
       key: 'externalVariable',

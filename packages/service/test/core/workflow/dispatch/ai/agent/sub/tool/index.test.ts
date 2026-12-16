@@ -1143,4 +1143,47 @@ describe('dispatchTool runtime toolset auth', () => {
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
     expect(payload.authorizedDatasetIds).toBeUndefined();
   });
+
+  it('blocks foreign debug:tmbId:* system tools while allowing the debug owner', async () => {
+    getSystemToolRuntimeMock.mockClear();
+    runToolStreamMock.mockClear();
+
+    const foreignResult = await dispatchTool(
+      createDispatchToolProps({
+        systemTool: {
+          toolId: 'systemTool-debugWeather',
+          source: 'debug:tmbId:victim-tmb'
+        }
+      })
+    );
+    expect(foreignResult.errorMessage).toBeDefined();
+    expect(getSystemToolRuntimeMock).not.toHaveBeenCalled();
+    expect(runToolStreamMock).not.toHaveBeenCalled();
+
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'debugWeather',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: { ok: true } });
+
+    const ownerResult = await dispatchTool(
+      createDispatchToolProps({
+        systemTool: {
+          toolId: 'systemTool-debugWeather',
+          source: 'debug:tmbId:caller-tmb'
+        }
+      })
+    );
+    expect(ownerResult.errorMessage).toBeUndefined();
+    expect(getSystemToolRuntimeMock).toHaveBeenCalledWith({
+      pluginId: 'systemTool-debugWeather',
+      source: 'debug:tmbId:caller-tmb',
+      version: undefined
+    });
+    expect(runToolStreamMock).toHaveBeenCalledTimes(1);
+  });
 });

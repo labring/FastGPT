@@ -2472,4 +2472,108 @@ describe('replace team model references', () => {
       )
     ).rejects.toThrow(PublishedAppVersionConflictError);
   });
+
+  it('replaces Agent debug tool model bindings for the debug owner and preserves snapshot when another member runs replacement', async () => {
+    const owner = await getUser('debug-tool-replace-owner');
+    const otherMember = await getUser('debug-tool-replace-other', owner.teamId);
+    actor = { teamId: owner.teamId, tmbId: owner.tmbId, isRoot: owner.isRoot };
+    const { activeLlm, disabledLlm } = createModels();
+    const sourceId = disabledLlm.modelId;
+    const debugSource = `debug:tmbId:${owner.tmbId}`;
+    const getDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
+    getDetailSpy.mockResolvedValue(
+      SystemToolDetailSchema.parse({
+        id: 'systemTool-summary',
+        version: '1.0.0',
+        status: PluginStatusEnum.Normal,
+        source: debugSource,
+        isToolSet: false,
+        avatar: '',
+        name: { en: 'Debug Summary Tool' },
+        intro: { en: 'Debug Summary tool' },
+        author: 'FastGPT',
+        tags: [],
+        currentCost: 0,
+        systemKeyCost: 0,
+        hasTokenFee: false,
+        hasSystemSecret: false,
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            summaryModel: {
+              type: 'string',
+              format: 'modelId'
+            }
+          }
+        }
+      })
+    );
+
+    const { appId, published } = await createPublishedApp({
+      nodes: [
+        {
+          nodeId: 'agent',
+          name: 'Agent',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: [
+                {
+                  id: 'systemTool-summary',
+                  source: debugSource,
+                  inputs: [{ key: 'summaryModel', mode: 'manual' }],
+                  config: { summaryModel: sourceId }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      modelIds: [sourceId]
+    });
+
+    // 非调试工具所有者的团队管理员执行替换时，不得查询调试工具，且不得清空或损坏原发布版本与资源快照。
+    const otherResult = await replaceTeamModelReferences(
+      { teamId: otherMember.teamId, tmbId: otherMember.tmbId, isRoot: true },
+      {
+        mode: 'disabled',
+        replacements: [{ sourceModelId: sourceId, targetModelId: activeLlm.modelId }]
+      }
+    );
+    expect(otherResult).toEqual({
+      completed: false,
+      error: expect.any(String)
+    });
+    expect(getDetailSpy).not.toHaveBeenCalled();
+    const afterOther = await readPublished(appId);
+    expect(String(afterOther.version._id)).toBe(String(published._id));
+    expect(afterOther.version.nodes[0].inputs[0].value).toMatchObject([
+      { config: { summaryModel: sourceId } }
+    ]);
+    expect(afterOther.version.resources).toEqual([{ type: 'model', id: sourceId }]);
+
+    // 调试工具所有者本人执行替换时，节点配置与 resources 快照均更新为目标模型。
+    const ownerResult = await replaceTeamModelReferences(actor, {
+      mode: 'disabled',
+      replacements: [{ sourceModelId: sourceId, targetModelId: activeLlm.modelId }]
+    });
+    expect(ownerResult).toEqual({ completed: true });
+    expect(getDetailSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'systemTool-summary',
+        source: debugSource
+      })
+    );
+    const afterOwner = await readPublished(appId);
+    expect(String(afterOwner.version._id)).not.toBe(String(published._id));
+    expect(afterOwner.version.nodes[0].inputs[0].value).toMatchObject([
+      { config: { summaryModel: activeLlm.modelId } }
+    ]);
+    expect(afterOwner.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
 });

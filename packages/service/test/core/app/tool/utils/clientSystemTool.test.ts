@@ -458,7 +458,8 @@ describe('getClientSystemToolPreviewNode', () => {
       pluginId: 'systemTool-weather',
       versionId: '',
       lang: 'en',
-      source: 'debug:tmbId:tmb-1'
+      source: 'debug:tmbId:tmb-1',
+      tmbId: 'tmb-1'
     });
 
     expect(mocks.getSystemToolDetail).toHaveBeenCalledWith({
@@ -548,7 +549,8 @@ describe('getClientSystemToolPreviewNode', () => {
       pluginId: 'systemTool-search',
       versionId: '',
       lang: 'en',
-      source: 'debug:tmbId:tmb-1'
+      source: 'debug:tmbId:tmb-1',
+      tmbId: 'tmb-1'
     });
 
     expect(result.source).toBe('debug:tmbId:tmb-1');
@@ -556,6 +558,27 @@ describe('getClientSystemToolPreviewNode', () => {
       toolId: 'systemTool-search',
       source: 'debug:tmbId:tmb-1'
     });
+  });
+
+  it('rejects debug source system tool preview for missing or mismatched tmbId', async () => {
+    await expect(
+      getClientSystemToolPreviewNode({
+        pluginId: 'systemTool-weather',
+        lang: 'en',
+        source: 'debug:tmbId:tmb-1'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+
+    await expect(
+      getClientSystemToolPreviewNode({
+        pluginId: 'systemTool-weather',
+        lang: 'en',
+        source: 'debug:tmbId:tmb-1',
+        tmbId: 'tmb-2'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    expect(mocks.getSystemToolDetail).not.toHaveBeenCalled();
   });
 
   it('returns plugin module preview for commercial workflow tools', async () => {

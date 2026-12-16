@@ -12,6 +12,7 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '@fastgpt/service/core/plugin/teamPluginPolicy';
@@ -33,7 +34,10 @@ async function handler(
   });
   const lang = getLocale(req);
 
-  const { teamId } = await authCert({ req, authToken: true });
+  const { teamId, tmbId } = await authCert({ req, authToken: true });
+  if (isDebugToolSource(source)) {
+    await assertDebugToolSourceAccess({ tmbId, source });
+  }
   if (isTeamPluginSource(source)) {
     await assertTeamPluginSourceAccess({
       teamId,

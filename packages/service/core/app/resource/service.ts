@@ -16,6 +16,7 @@ import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/
 import {
   getAgentToolSource,
   getTeamPluginSource,
+  isDebugToolSource,
   isTeamPluginSource,
   resolveSystemToolDetailSource,
   splitCombineToolId
@@ -44,6 +45,7 @@ import {
   getAppResourcesOutsideTeam
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
+import { assertDebugToolSourceAccess } from '../../plugin/teamPluginPolicy';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
@@ -164,6 +166,7 @@ type SelectedToolCandidateIdentity = {
 
 type ToolResourceKeysLookupResult =
   | { status: 'resolved'; keys: string[]; datasetKeys: string[] }
+  | { status: 'unauthorized_debug' }
   | { status: 'unavailable' };
 
 export type SystemToolResourceKeyCache = Map<string, Promise<ToolResourceKeysLookupResult>>;
@@ -259,15 +262,32 @@ const extractSelectResourceKeysFromToolDetail = (
   };
 };
 
-const lookupSystemToolSelectResourceKeys = ({
+const lookupSystemToolSelectResourceKeys = async ({
   identity,
+  tmbId,
   cache,
   onToolDetailError = 'ignore'
 }: {
   identity: SelectedToolCandidateIdentity;
+  tmbId?: string;
   cache: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<ToolResourceKeysLookupResult> => {
+  // 校验并隔离调试工具成员归属在缓存查询前执行，避免共享缓存向非所有者泄露或跳过权限检查。
+  if (isDebugToolSource(identity.detailSource)) {
+    try {
+      await assertDebugToolSourceAccess({
+        tmbId,
+        source: identity.detailSource
+      });
+    } catch (error) {
+      if (onToolDetailError === 'throw') {
+        throw error;
+      }
+      return { status: 'unauthorized_debug' };
+    }
+  }
+
   const cacheKey = getToolCandidateIdentityKey(identity);
   let pending = cache.get(cacheKey);
   if (!pending) {
@@ -308,6 +328,7 @@ const lookupSystemToolSelectResourceKeys = ({
 export type SelectedToolModelKeysResolution = {
   getSelectedToolModelKeys: SelectedToolModelKeysResolver;
   unresolvedToolIds: string[];
+  unverifiedDebugToolIds: string[];
 };
 
 const hasPotentialModelValueInInputs = (
@@ -373,12 +394,14 @@ const collectToolIdentitiesForModelKeyResolution = ({
 export const resolveSelectedToolModelKeysResolver = async ({
   nodes,
   teamId,
+  tmbId,
   cache = createSystemToolResourceKeyCache(),
   onToolDetailError = 'ignore',
   ...candidateOptions
 }: {
   nodes?: unknown;
   teamId?: string;
+  tmbId?: string;
   cache?: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
 } & ModelCandidateOptions): Promise<SelectedToolModelKeysResolution> => {
@@ -386,7 +409,8 @@ export const resolveSelectedToolModelKeysResolver = async ({
   if (!Array.isArray(nodes)) {
     return {
       getSelectedToolModelKeys: emptyResolver,
-      unresolvedToolIds: []
+      unresolvedToolIds: [],
+      unverifiedDebugToolIds: []
     };
   }
 
@@ -398,12 +422,14 @@ export const resolveSelectedToolModelKeysResolver = async ({
   if (identities.length === 0) {
     return {
       getSelectedToolModelKeys: emptyResolver,
-      unresolvedToolIds: []
+      unresolvedToolIds: [],
+      unverifiedDebugToolIds: []
     };
   }
 
   const resolvedKeysByIdentity = new Map<string, string[]>();
   const unresolvedToolIds = new Set<string>();
+  const unverifiedDebugToolIds = new Set<string>();
   const uniqueIdentities = new Map<string, SelectedToolCandidateIdentity>();
   for (const identity of identities) {
     const key = getToolCandidateIdentityKey(identity);
@@ -416,9 +442,14 @@ export const resolveSelectedToolModelKeysResolver = async ({
     Array.from(uniqueIdentities.entries()).map(async ([cacheKey, identity]) => {
       const result = await lookupSystemToolSelectResourceKeys({
         identity,
+        tmbId,
         cache,
         onToolDetailError
       });
+      if (result.status === 'unauthorized_debug') {
+        unverifiedDebugToolIds.add(identity.toolId);
+        return;
+      }
       if (result.status === 'unavailable') {
         unresolvedToolIds.add(identity.toolId);
         return;
@@ -435,7 +466,8 @@ export const resolveSelectedToolModelKeysResolver = async ({
       if (!identity) return [];
       return resolvedKeysByIdentity.get(getToolCandidateIdentityKey(identity)) ?? [];
     },
-    unresolvedToolIds: Array.from(unresolvedToolIds)
+    unresolvedToolIds: Array.from(unresolvedToolIds),
+    unverifiedDebugToolIds: Array.from(unverifiedDebugToolIds)
   };
 };
 
@@ -557,6 +589,7 @@ const collectManualToolResourceConfigEntries = ({
 const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -564,6 +597,7 @@ const inspectSelectedToolResources = async ({
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   /** 为 true 时将解析后的稳定 modelId 写回 `selectedTools[*].config`，保证工作流与快照一致。 */
@@ -591,10 +625,11 @@ const inspectSelectedToolResources = async ({
     candidates.map(async (candidate) => {
       const lookupResult = await lookupSystemToolSelectResourceKeys({
         identity: candidate,
+        tmbId,
         cache: resourceKeyCache,
         onToolDetailError
       });
-      if (lookupResult.status === 'unavailable') {
+      if (lookupResult.status !== 'resolved') {
         unresolvedToolCandidates.push(candidate);
         return;
       }
@@ -655,17 +690,20 @@ const inspectSelectedToolResources = async ({
 export const extractSelectedToolResources = async ({
   nodes = [],
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore'
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectSelectedToolResources({
     nodes,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError
   });
@@ -680,6 +718,7 @@ export const inspectAppResourcesWithToolModels = async ({
   nodes = [],
   chatConfig,
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -688,6 +727,7 @@ export const inspectAppResourcesWithToolModels = async ({
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
@@ -698,6 +738,7 @@ export const inspectAppResourcesWithToolModels = async ({
     await inspectSelectedToolResources({
       nodes,
       teamId,
+      tmbId,
       modelHandle,
       onToolDetailError,
       normalizeToolModelConfig,
@@ -717,6 +758,7 @@ export const extractAppResourcesWithToolModels = async ({
   nodes = [],
   chatConfig,
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -725,6 +767,7 @@ export const extractAppResourcesWithToolModels = async ({
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
@@ -734,6 +777,7 @@ export const extractAppResourcesWithToolModels = async ({
     nodes,
     chatConfig,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError,
     normalizeToolModelConfig,
@@ -1113,6 +1157,7 @@ export const prepareAppWorkflowResources = async ({
     nodes,
     chatConfig,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError: 'throw',
     normalizeToolModelConfig: true

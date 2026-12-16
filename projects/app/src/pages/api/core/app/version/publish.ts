@@ -117,13 +117,15 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   });
   await beforeUpdateAppFormat({
     nodes: normalizedWorkflow.nodes,
-    teamId
+    teamId,
+    tmbId
   });
   const { resources: extracted, unresolvedToolCandidates } =
     await inspectAppResourcesWithToolModels({
       nodes: normalizedWorkflow.nodes,
       chatConfig: normalizedWorkflow.chatConfig,
       teamId,
+      tmbId,
       modelHandle,
       // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
       onToolDetailError: isPublish ? 'throw' : 'ignore',

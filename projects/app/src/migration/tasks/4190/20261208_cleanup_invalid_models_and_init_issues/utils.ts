@@ -3,13 +3,14 @@ import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/mod
 import { type ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import {
   getStaticModelReference,
   type createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
 import {
-  extractAppResourcesWithToolModels,
+  inspectAppResourcesWithToolModels,
   resolveSelectedToolModelKeysResolver,
   type SystemToolResourceKeyCache
 } from '@fastgpt/service/core/app/resource/service';
@@ -88,7 +89,7 @@ export const rewriteVersionModelReferences = async ({
   const normalized = normalize(version);
   const nodes = cloneDeep(version.nodes);
   const chatConfig = cloneDeep(version.chatConfig);
-  const { getSelectedToolModelKeys, unresolvedToolIds } =
+  const { getSelectedToolModelKeys, unresolvedToolIds, unverifiedDebugToolIds } =
     await resolveSelectedToolModelKeysResolver({
       nodes,
       teamId,
@@ -154,17 +155,34 @@ export const rewriteVersionModelReferences = async ({
     (modelId) => !lookup.byId.has(modelId)
   );
   if (!nodesChanged && !chatChanged && !staleResources && version.resources) return {};
+  // 未发生模型变更且资源快照完整的版本直接跳过；仅当版本确实需要重算且存在未校验调试工具时再报错阻断。
+  if (unverifiedDebugToolIds.length) {
+    throw new MigrationRecordError(errorMessage('unresolvedToolModelSlots'));
+  }
 
   // 持久化只改模型字段。提取使用规范化副本，以识别旧版工具 inputs 与系统配置节点中的模型。
   const snapshot =
     nodesChanged || chatChanged ? normalize({ ...version, nodes, chatConfig }) : normalized;
-  const extracted = await extractAppResourcesWithToolModels({
-    nodes: snapshot.nodes,
-    chatConfig: snapshot.chatConfig,
-    teamId,
-    onToolDetailError: 'ignore',
-    resourceKeyCache: toolModelKeyCache
-  });
+  const { resources: extracted, unresolvedToolCandidates } =
+    await inspectAppResourcesWithToolModels({
+      nodes: snapshot.nodes,
+      chatConfig: snapshot.chatConfig,
+      teamId,
+      onToolDetailError: 'ignore',
+      resourceKeyCache: toolModelKeyCache
+    });
+  if (
+    unresolvedToolCandidates.length > 0 &&
+    (!version.resources ||
+      unresolvedToolCandidates.some((candidate) =>
+        Object.entries(candidate.config).some(
+          ([key, value]) =>
+            key !== NodeInputKeyEnum.systemInputConfig && Boolean(extractStaticModelId(value))
+        )
+      ))
+  ) {
+    throw new MigrationRecordError(errorMessage('unresolvedToolModelSlots'));
+  }
   if (getAppResourceModelIds(extracted).some((modelId) => !lookup.byId.has(modelId))) {
     throw new MigrationRecordError(errorMessage('missingWorkflowResourceModel'));
   }

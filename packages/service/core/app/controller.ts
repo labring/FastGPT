@@ -75,10 +75,12 @@ const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
  */
 export const beforeUpdateAppFormat = async ({
   nodes,
-  teamId
+  teamId,
+  tmbId
 }: {
   nodes?: StoreNodeItemType[];
   teamId?: string;
+  tmbId?: string;
 }) => {
   if (!nodes) return;
 
@@ -196,7 +198,8 @@ export const beforeUpdateAppFormat = async ({
               versionId: selectedTool.version,
               source: selectedTool.source,
               lang: selectedTool.metadataLocale ?? 'en',
-              teamId
+              teamId,
+              ...(tmbId ? { tmbId } : {})
             });
             const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
             const configInputs = Object.keys(selectedTool.config)
