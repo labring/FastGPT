@@ -135,5 +135,9 @@
   "migrations.20261025_token_prices_per_million.name": "Migrate system model prices to million units",
   "migrations.20261025_token_prices_per_million.description": "Reads system models once and saves pricing in one batch. Token/TTS rates are multiplied by 1000; STT rates are copied unchanged. Preserves root-level prices and skips valid existing pricing. Team models are free. Runs in the background; fix invalid data and retry after a failure.",
   "migrations.20261025_token_prices_per_million.models": "Update system model prices",
-  "migrations.20261025_token_prices_per_million.result": "Migrated {{migratedCount}} system models to pricing. Original prices and team models remain unchanged."
+  "migrations.20261025_token_prices_per_million.result": "Migrated {{migratedCount}} system models to pricing. Original prices and team models remain unchanged.",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "Restore unsynced legacy app drafts",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "Run manually after all App/Pro nodes have been upgraded, old nodes have exited, and \"Backfill App resource snapshots\" has succeeded. Scans legacy workflow fields on apps and creates an unpublished draft version for apps that had unsynced pre-upgrade edits without post-upgrade changes, leaving published versions untouched.",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "Restoring legacy app drafts",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "Scanned {{scannedCount}} apps and restored {{recoveredCount}} legacy draft versions."
 }

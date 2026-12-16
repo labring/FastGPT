@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SystemMigration } from '@/migration/registry';
 import { systemMigrations, validateSystemMigrationRegistry } from '@/migration/registry';
 
@@ -33,7 +33,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261009_migrate_dataset_rebuild_status',
       '20261009_backfill_agent_sandbox_team_id',
       '20261022_backfill_folder_ancestor_ids',
-      '20261025_token_prices_per_million'
+      '20261025_token_prices_per_million',
+      '20261216_backfill_legacy_app_drafts'
     ]);
     expect(
       systemMigrations.filter((task: SystemMigration) => task.delay).map(({ id }) => id)
@@ -43,7 +44,11 @@ describe('validateSystemMigrationRegistry', () => {
     ]);
     expect(
       systemMigrations.filter((task: SystemMigration) => task.manual).map(({ id }) => id)
-    ).toEqual(['20261008_migrate_chunk_training', '20261009_migrate_dataset_rebuild_status']);
+    ).toEqual([
+      '20261008_migrate_chunk_training',
+      '20261009_migrate_dataset_rebuild_status',
+      '20261216_backfill_legacy_app_drafts'
+    ]);
     expect(
       systemMigrations.find(({ id }) => id === '20261009_migrate_dataset_rebuild_status')
     ).toMatchObject({
@@ -53,9 +58,11 @@ describe('validateSystemMigrationRegistry', () => {
       systemMigrations.filter((task: SystemMigration) => task.blockStartup).map(({ id }) => id)
     ).toEqual(['20260903_migrate_legacy_system_models']);
     expect(systemMigrations.at(-1)).toMatchObject({
-      id: '20261025_token_prices_per_million',
-      version: '4.17.3',
-      progressSteps: [{ key: 'models' }]
+      id: '20261216_backfill_legacy_app_drafts',
+      version: '4.17.9',
+      manual: true,
+      dependsOn: ['20260916_backfill_app_resource_snapshots'],
+      progressSteps: [{ key: 'apps' }]
     });
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
@@ -173,4 +180,25 @@ describe('validateSystemMigrationRegistry', () => {
       );
     }
   );
+
+  it('keeps 20261216_backfill_legacy_app_drafts run callable regardless of module import order', async () => {
+    vi.resetModules();
+    const taskFirst = await import('@/migration/tasks/4179/20261216_backfill_legacy_app_drafts');
+    const registryAfterTask = await import('@/migration/registry');
+    const fromTaskFirst = registryAfterTask.systemMigrations.find(
+      ({ id }) => id === '20261216_backfill_legacy_app_drafts'
+    );
+    expect(typeof taskFirst.backfillLegacyAppDrafts).toBe('function');
+    expect(typeof fromTaskFirst?.run).toBe('function');
+
+    vi.resetModules();
+    const registryFirst = await import('@/migration/registry');
+    const taskAfterRegistry =
+      await import('@/migration/tasks/4179/20261216_backfill_legacy_app_drafts');
+    const fromRegistryFirst = registryFirst.systemMigrations.find(
+      ({ id }) => id === '20261216_backfill_legacy_app_drafts'
+    );
+    expect(typeof taskAfterRegistry.backfillLegacyAppDrafts).toBe('function');
+    expect(typeof fromRegistryFirst?.run).toBe('function');
+  });
 });

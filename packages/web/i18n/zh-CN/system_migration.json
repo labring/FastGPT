@@ -135,5 +135,9 @@
   "migrations.20261025_token_prices_per_million.name": "迁移系统模型价格至百万单位",
   "migrations.20261025_token_prices_per_million.description": "后台一次读取系统模型并批量写入 pricing，Token/TTS 单价乘以 1000，STT 原价复制；保留根级原值，已有合法 pricing 跳过。团队模型不计费，不阻塞启动；失败后修复数据并重试。",
   "migrations.20261025_token_prices_per_million.models": "更新系统模型单价",
-  "migrations.20261025_token_prices_per_million.result": "已迁移 {{migratedCount}} 个系统模型至 pricing，旧价格原值和团队模型保持不变。"
+  "migrations.20261025_token_prices_per_million.result": "已迁移 {{migratedCount}} 个系统模型至 pricing，旧价格原值和团队模型保持不变。",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "恢复历史应用未同步草稿",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "请确认所有 App/Pro 节点已升级且旧版本节点已全部退出，并等待「回填应用资源快照」完成后再手动执行。扫描历史应用的旧工作流字段，为升级前存在未同步草稿且升级后未被编辑的应用补建一条未发布草稿版本，不改动线上发布版本。",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "恢复历史应用草稿",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "已扫描 {{scannedCount}} 个应用，恢复 {{recoveredCount}} 条历史草稿版本。"
 }
