@@ -11,6 +11,7 @@ import {
   UserConfigError
 } from '@fastgpt/global/common/error/utils';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
@@ -216,7 +217,11 @@ describe('ServerConfigError & isServerConfigError', () => {
 describe('isExpectedBusinessError', () => {
   it.each([
     new UserError('链接超出使用限制'),
+    new UserError('每个团队，每 30 分钟仅可导出一次。'),
+    new UserError('The current file extension is "xml".'),
+    new UserError(TeamErrEnum.aiPointsNotEnough),
     new UserConfigError('invalid key'),
+    new UserConfigError(CommonErrEnum.pdfParseFailed),
     { name: 'UserError', message: 'cross-bundle error' },
     TeamErrEnum.aiPointsNotEnough,
     TeamErrEnum.datasetSizeNotEnough,
@@ -231,6 +236,9 @@ describe('isExpectedBusinessError', () => {
 
   it.each([
     new ServerConfigError(ModelErrEnum.unExist, 'Model is disabled'),
+    new UserError(CommonErrEnum.pdfParseFailed),
+    { name: 'UserError', message: CommonErrEnum.pdfParseFailed },
+    new UserError(OutLinkErrEnum.mcpWorkflowFailed),
     new Error('unexpected runtime failure'),
     OutLinkErrEnum.mcpWorkflowFailed,
     new Error(OutLinkErrEnum.mcpWorkflowFailed),
