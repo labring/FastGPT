@@ -1,11 +1,15 @@
 import Redis from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BullMQBinding } from '@fastgpt/dal/redis/bullmq/binding';
-import type { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
+import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { RedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq/runtime';
-import { WorkflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
+import {
+  buildWorkflowScheduleJobId,
+  WorkflowAsyncMQService
+} from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import type { Processor, QueueOptions, WorkerOptions } from '@fastgpt/dal/redis/bullmq/types';
 import { RedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { parseStreamEntries } from '../../../redis/runtime/parse';
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 const describeWithRedis = redisUrl ? describe : describe.skip;
@@ -49,6 +53,11 @@ describeWithRedis('WorkflowAsyncMQService Redis disconnect-replay deduplication'
 
   it('executes a fast job strictly once even when the producer socket drops before reading the add ACK', async () => {
     const targetAppId = '65f000000000000000000001';
+    const targetSlotTime = 1765872000000;
+    const targetJobId = buildWorkflowScheduleJobId({
+      appId: targetAppId,
+      slotTime: targetSlotTime
+    });
     let targetAttempts = 0;
     const warmupDone = Promise.withResolvers<void>();
     const targetCompleted = Promise.withResolvers<void>();
@@ -67,22 +76,34 @@ describeWithRedis('WorkflowAsyncMQService Redis disconnect-replay deduplication'
       throw new Error('Expected standalone ioredis client for socket-drop replay test');
     }
 
-    // 预热 Lua 脚本缓存后暂停生产者读流：Worker 完成消费后断开连接，验证 ioredis 重发 add 不会二次执行。
+    // 预热 Lua 脚本缓存后暂停生产者读流：Worker 完成消费后断开连接，验证 ioredis 重发 add 不会二次建单。
     await service.enqueueScheduleTrigger({ appId: 'warmup', slotTime: 1 });
     await warmupDone.promise;
 
     producerClient.stream.pause();
     const enqueuePromise = service.enqueueScheduleTrigger({
       appId: targetAppId,
-      slotTime: 1765872000000,
+      slotTime: targetSlotTime,
       publishedVersionId: '65f000000000000000000099'
     });
     await targetCompleted.promise;
 
     producerClient.stream.destroy(new Error('simulated disconnect before add ACK'));
     await enqueuePromise;
-    await new Promise((resolve) => setTimeout(resolve, 200));
 
+    // 直接读取隔离队列事件流核对：重发 add 命中的结果已同步写入 Redis，无需固定延时等待。
+    const rawEvents = await producerClient.xrange(
+      `${prefix}:${QueueNames.workflowAsync}:events`,
+      '-',
+      '+'
+    );
+    const targetEvents = parseStreamEntries({ operation: 'XRANGE', rawEntries: rawEvents })
+      .map(({ fields }) => fields)
+      .filter((entry) => entry.jobId === targetJobId || entry.deduplicationId === targetJobId);
+    expect(targetEvents.filter((entry) => entry.event === 'added')).toHaveLength(1);
+    expect(
+      targetEvents.some((entry) => entry.event === 'duplicated' || entry.event === 'deduplicated')
+    ).toBe(true);
     expect(targetAttempts).toBe(1);
   }, 15_000);
 });
