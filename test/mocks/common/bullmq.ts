@@ -17,6 +17,7 @@ vi.mock('@fastgpt/dal/redis/bullmq/binding', async (importOriginal) => {
 
   const mockWorker = {
     close: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn().mockResolvedValue(undefined),
     off: vi.fn().mockReturnThis(),
     on: vi.fn()
   };

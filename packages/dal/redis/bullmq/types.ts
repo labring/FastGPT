@@ -40,6 +40,19 @@ export type WorkerListenerSnapshot = {
   once: boolean;
 };
 
+/** 优雅排空工作流 Worker 的预算、超时中止钩子与收尾宽限配置。 */
+export type DrainWorkflowWorkersOptions = {
+  timeoutMs: number;
+  onTimeout?: () => Promise<void> | void;
+  shutdownGraceMs?: number;
+};
+
+/** 工作流 Worker 优雅排空执行结果。 */
+export type DrainWorkflowWorkersResult = {
+  drainedCount: number;
+  timedOut: boolean;
+};
+
 export type {
   ConnectionOptions,
   Job,
