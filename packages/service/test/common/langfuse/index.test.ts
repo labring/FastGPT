@@ -105,7 +105,7 @@ describe('initLangfuseTracing', () => {
     facade.onStart(originalSpan, 'context');
     expect(mocks.onStart).not.toHaveBeenCalled();
 
-    prepareLangfuseSpan({ 'langfuse.trace.name': 'message' }, 'trace');
+    prepareLangfuseSpan({ 'langfuse.trace.name': 'message' }, { kind: 'trace' });
     facade.onStart(originalSpan, 'context');
     facade.onStart(createMockSpan('span-2', originalSpan.attributes), 'context');
     vi.spyOn(trace, 'getActiveSpan').mockReturnValue(originalSpan);
@@ -171,6 +171,60 @@ describe('initLangfuseTracing', () => {
     expect(mocks.shutdown).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps one root across requests, distinct invocations and nearest exported parents', async () => {
+    mocks.onEnd.mockClear();
+    await initLangfuseTracing();
+    const facade = mocks.processors.at(-1) as {
+      onStart: (span: unknown, context: unknown) => void;
+      onEnd: (span: unknown) => void;
+    };
+    const root = (id: string, run: string, resume: boolean) => {
+      prepareLangfuseSpan(
+        { 'langfuse.trace.name': '设计', 'langfuse.session.id': 'chat' },
+        { kind: 'trace', run: { id: run, resume } }
+      );
+      const span = Object.assign(createMockSpan(id, {}), { parentSpanContext: { spanId: 'http' } });
+      facade.onStart(span, {});
+      return span;
+    };
+    const first = root('first', 'run-1', false);
+    const child = (id: string, parent: string, tracked = true) => {
+      if (tracked) prepareLangfuseSpan({ 'langfuse.observation.metadata.nodeName': '循环体' });
+      const span = Object.assign(createMockSpan(id, {}), { parentSpanContext: { spanId: parent } });
+      facade.onStart(span, {});
+      return span;
+    };
+    const wrapper = child('wrapper', 'first', false);
+    const left = child('left', 'wrapper');
+    const right = child('right', 'wrapper');
+    const nested = child('nested', 'left');
+    [right, nested, left, wrapper, first].forEach((span) => facade.onEnd(span));
+    facade.onEnd(root('resume', 'run-1', true));
+    facade.onEnd(root('second', 'run-2', false));
+    const views = mocks.onEnd.mock.calls.map(
+      ([span]) =>
+        span as {
+          spanContext: () => { traceId: string; spanId: string };
+          parentSpanContext?: { spanId: string };
+          name: string;
+        }
+    );
+    expect(views).toHaveLength(6);
+    const [b, c, a, initial, resumed, next] = views;
+    expect(initial.parentSpanContext).toBeUndefined();
+    expect(next.parentSpanContext).toBeUndefined();
+    expect(next.spanContext().traceId).not.toBe(initial.spanContext().traceId);
+    for (const span of [a, b, resumed]) {
+      expect(span.parentSpanContext?.spanId).toBe(initial.spanContext().spanId);
+      expect(span.spanContext().traceId).toBe(initial.spanContext().traceId);
+    }
+    expect(a.spanContext().spanId).not.toBe(b.spanContext().spanId);
+    expect(c.parentSpanContext?.spanId).toBe(a.spanContext().spanId);
+    expect(c.name).toBe('循环体');
+    expect(first.spanContext().spanId).toBe('first');
+    expect(first.parentSpanContext.spanId).toBe('http');
+  });
+
   it('shares span attributes and refresh state across module instances', async () => {
     const tracingGlobal = globalThis as typeof globalThis & {
       langfuseTracingState?: unknown;
@@ -193,7 +247,7 @@ describe('initLangfuseTracing', () => {
 
       vi.resetModules();
       const second = await import('@fastgpt/service/common/langfuse');
-      second.prepareLangfuseSpan({ 'langfuse.trace.name': 'shared' }, 'trace');
+      second.prepareLangfuseSpan({ 'langfuse.trace.name': 'shared' }, { kind: 'trace' });
       facade.onStart(span, 'context');
       expect(mocks.onStart).toHaveBeenCalledTimes(1);
       expect(

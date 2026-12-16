@@ -472,6 +472,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
     }
 
     const isRootRuntime = isRootWorkflow(runtimeControl);
+    const activeCheckpointContext =
+      data.checkpointContext ?? context.checkpointContext ?? createWorkflowCheckpointContext();
 
     return await observeWorkflowRun({
       attributes: {
@@ -482,11 +484,16 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
         onWorkflowStart({
           isRootRuntime,
           mode: runtimeControl.mode,
+          runId: data.usageId || data.responseChatItemId,
+          resume: activeCheckpointContext.isResuming,
+          scope: activeCheckpointContext.scopePath,
           sessionId: data.chatId ?? '',
           userId: String(data.runningUserInfo.tmbId),
           appId: String(data.runningAppInfo.sourceId),
           appName: data.runningAppInfo.name,
-          input: data.query
+          iterationName: data.traceIteration?.name,
+          responseId: data.traceIteration?.responseId,
+          input: data.traceIteration ? data.traceIteration.input : data.query
         });
         return withActiveSpan(
           {
@@ -528,10 +535,6 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               item.isEntry = false;
             });
 
-            const activeCheckpointContext =
-              data.checkpointContext ??
-              context.checkpointContext ??
-              createWorkflowCheckpointContext();
             const priorDagCursor =
               runtimeControl.mode === 'debug' ? undefined : activeCheckpointContext.readDagCursor();
 
@@ -591,6 +594,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             onWorkflowEnd({
               isRootRuntime,
               mode: runtimeControl.mode,
+              failed: Boolean(
+                workflowRuntimeSummary.errorCount || workflowRuntimeSummary.errorText
+              ),
+              toolResponse: workflowQueue.toolRunResponse,
               output: workflowQueue.chatAssistantResponse
             });
 

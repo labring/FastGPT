@@ -1,12 +1,23 @@
 import { serviceEnv } from '../../env';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { trace, type AttributeValue } from '@opentelemetry/api';
+import { createHash } from 'node:crypto';
+import { trace, type AttributeValue, type SpanContext } from '@opentelemetry/api';
 import { addSpanProcessor, type SpanProcessor } from '@fastgpt-sdk/otel/tracing';
 
 type RuntimeConfig = { secretKey: string; publicKey: string; baseUrl?: string };
 /** trace：根 workflow span，承载 trace 级属性；observation：节点 span，承载 observation 级属性。 */
 type LangfuseSpanKind = 'trace' | 'observation';
+type WorkflowRun = { id?: string; resume: boolean };
+type SpanView = {
+  originalId: string;
+  attributes: Record<string, AttributeValue>;
+  kind: LangfuseSpanKind;
+  context: SpanContext;
+  parent?: SpanContext;
+  name?: string;
+};
 type PendingLangfuseSpan = {
+  run?: WorkflowRun;
   attributes: Record<string, AttributeValue>;
   consumed: boolean;
   kind: LangfuseSpanKind;
@@ -18,8 +29,8 @@ type LangfuseTracingState = {
   // 仅在 OTel 已启用后创建 processor，未配置完整 ENV 时不创建客户端。
   initialized: boolean;
   initialAttributesStorage: AsyncLocalStorage<PendingLangfuseSpan>;
-  spanAttributes: Map<string, Record<string, AttributeValue>>;
-  spanKinds: Map<string, LangfuseSpanKind>;
+  // 以原始 OTel ID 跟踪活动调用。未导出的中间 span 只继承最近的工作流祖先。
+  spans: Map<string, SpanView>;
 };
 
 // instrumentation 与 API 路由会编出两份模块实例，模块级变量互不可见。
@@ -32,9 +43,11 @@ const langfuseTracingState: LangfuseTracingState = (langfuseTracingGlobal.langfu
   pending: null,
   initialized: false,
   initialAttributesStorage: new AsyncLocalStorage(),
-  spanAttributes: new Map(),
-  spanKinds: new Map()
+  spans: new Map()
 });
+
+// Next 开发服务热更新时可能仍持有旧版的全局对象，旧字段不能导致工作流中断。
+langfuseTracingState.spans ??= new Map();
 
 type ProcessorSpan = Parameters<SpanProcessor['onStart']>[0];
 type ProcessorReadableSpan = Parameters<SpanProcessor['onEnd']>[0];
@@ -42,10 +55,13 @@ type ProcessorReadableSpan = Parameters<SpanProcessor['onEnd']>[0];
 /** 为 Langfuse processor 创建私有属性视图，不修改其他 OTEL processor 读取的原始 span。 */
 const createLangfuseSpanView = <T extends ProcessorSpan | ProcessorReadableSpan>(
   span: T,
-  attributes: Record<string, AttributeValue>
+  { attributes, context, parent, name }: SpanView
 ): T =>
   new Proxy(span, {
     get(target, property) {
+      if (property === 'spanContext') return () => context;
+      if (property === 'parentSpanContext') return parent;
+      if (property === 'name' && name) return name;
       if (property === 'attributes') {
         return { ...target.attributes, ...attributes };
       }
@@ -71,27 +87,67 @@ const createLangfuseSpanView = <T extends ProcessorSpan | ProcessorReadableSpan>
 
 const facade: SpanProcessor = {
   onStart(span, parentContext) {
-    const pendingSpan = langfuseTracingState.initialAttributesStorage.getStore();
-    if (!langfuseTracingState.current || !pendingSpan || pendingSpan.consumed) return;
-
-    pendingSpan.consumed = true;
-    const privateAttributes = { ...pendingSpan.attributes };
-    const spanId = span.spanContext().spanId;
-    langfuseTracingState.spanAttributes.set(spanId, privateAttributes);
-    langfuseTracingState.spanKinds.set(spanId, pendingSpan.kind);
-    langfuseTracingState.current.onStart(
-      createLangfuseSpanView(span, privateAttributes),
-      parentContext
-    );
+    const { current, spans, initialAttributesStorage } = langfuseTracingState;
+    if (!current) return;
+    const pending = initialAttributesStorage.getStore();
+    const original = span.spanContext();
+    const ancestor = span.parentSpanContext && spans.get(span.parentSpanContext.spanId);
+    if (!pending || pending.consumed) {
+      // 例如工具调用中的通用 OTEL span，不能让它成为 Langfuse 中不存在的父节点。
+      if (ancestor) spans.set(original.spanId, ancestor);
+      return;
+    }
+    pending.consumed = true;
+    const { kind, run } = pending;
+    const attributes = { ...pending.attributes };
+    const context = { ...original };
+    let parent: SpanContext | undefined;
+    let name: string | undefined;
+    if (kind === 'trace') {
+      // 交互断点可能在另一请求、另一实例上恢复。首次调用是唯一的根，续跑只追加子 span。
+      if (run?.id) {
+        const key = [
+          attributes['langfuse.trace.metadata.app_id'],
+          attributes['langfuse.session.id'],
+          run.id
+        ];
+        const hash = createHash('sha256').update(JSON.stringify(key)).digest('hex');
+        context.traceId = hash.slice(0, 32);
+        const rootId = hash.slice(32, 48);
+        if (run.resume) {
+          parent = { ...context, spanId: rootId };
+          name = '继续执行';
+        } else {
+          context.spanId = rootId;
+        }
+      }
+    } else {
+      if (!ancestor) return;
+      parent = ancestor.context;
+      context.traceId = parent.traceId;
+      for (const key of ['langfuse.trace.name', 'langfuse.session.id', 'langfuse.user.id']) {
+        const value = ancestor.attributes[key];
+        if (value !== undefined) attributes[key] = value;
+      }
+      const label =
+        attributes['langfuse.observation.metadata.nodeName'] ??
+        attributes['langfuse.observation.metadata.appName'];
+      if (typeof label === 'string') name = label;
+    }
+    const view = { originalId: original.spanId, attributes, kind, context, parent, name };
+    spans.set(original.spanId, view);
+    current.onStart(createLangfuseSpanView(span, view), parentContext);
+    // 续跑时父请求已经结束，SDK 仅凭活动 span 会把它再次标为应用根。
+    if (parent) delete attributes['langfuse.internal.is_app_root'];
   },
   onEnd(span) {
+    const { spans, current } = langfuseTracingState;
     const spanId = span.spanContext().spanId;
-    const privateAttributes = langfuseTracingState.spanAttributes.get(spanId);
-    if (!langfuseTracingState.current || !privateAttributes) return;
-
-    langfuseTracingState.spanAttributes.delete(spanId);
-    langfuseTracingState.spanKinds.delete(spanId);
-    langfuseTracingState.current.onEnd(createLangfuseSpanView(span, privateAttributes));
+    const view = spans.get(spanId);
+    if (!view) return;
+    spans.delete(spanId);
+    if (!current || view.originalId !== spanId) return;
+    current.onEnd(createLangfuseSpanView(span, view));
   },
   forceFlush() {
     return langfuseTracingState.current?.forceFlush() ?? Promise.resolve();
@@ -101,8 +157,7 @@ const facade: SpanProcessor = {
     langfuseTracingState.current = null;
     langfuseTracingState.hash = '';
     langfuseTracingState.initialized = false;
-    langfuseTracingState.spanAttributes.clear();
-    langfuseTracingState.spanKinds.clear();
+    langfuseTracingState.spans.clear();
     await processor?.shutdown();
   }
 };
@@ -114,38 +169,29 @@ const facade: SpanProcessor = {
  */
 export const prepareLangfuseSpan = (
   attributes?: Record<string, AttributeValue>,
-  kind: LangfuseSpanKind = 'observation'
+  { kind, run }: { kind: LangfuseSpanKind; run?: WorkflowRun } = { kind: 'observation' }
 ) => {
   langfuseTracingState.initialAttributesStorage.enterWith({
     attributes: attributes ?? {},
     consumed: !attributes,
+    run,
     kind
   });
 };
 
-const getActiveLangfuseSpanId = (kind: LangfuseSpanKind) => {
-  const spanId = trace.getActiveSpan()?.spanContext().spanId;
-  if (!spanId) return;
-  // 只允许写入由对应 prepareLangfuseSpan 标记的 span，避免污染父 span 或未托管的 span。
-  if (langfuseTracingState.spanKinds.get(spanId) !== kind) return;
-  return spanId;
+/** 只允许更新当前工作流自行创建的 span，通用 OTEL span 不接收业务数据。 */
+const updateActive = (kind: LangfuseSpanKind, attributes: Record<string, AttributeValue>) => {
+  const id = trace.getActiveSpan()?.spanContext().spanId;
+  if (!id) return;
+  const view = langfuseTracingState.spans.get(id);
+  if (view?.kind === kind && view.originalId === id) Object.assign(view.attributes, attributes);
 };
 
-/** 更新当前 active 节点 span 的 Langfuse 私有属性，不写入通用 OTEL span。 */
-export const setActiveLangfuseAttributes = (attributes: Record<string, AttributeValue>) => {
-  const spanId = getActiveLangfuseSpanId('observation');
-  if (!spanId) return;
+export const setActiveLangfuseAttributes = (attributes: Record<string, AttributeValue>) =>
+  updateActive('observation', attributes);
 
-  Object.assign(langfuseTracingState.spanAttributes.get(spanId) ?? {}, attributes);
-};
-
-/** 更新当前 active 根 trace span 的 Langfuse 私有属性（如最终输出）。 */
-export const setActiveLangfuseTraceAttributes = (attributes: Record<string, AttributeValue>) => {
-  const spanId = getActiveLangfuseSpanId('trace');
-  if (!spanId) return;
-
-  Object.assign(langfuseTracingState.spanAttributes.get(spanId) ?? {}, attributes);
-};
+export const setActiveLangfuseTraceAttributes = (attributes: Record<string, AttributeValue>) =>
+  updateActive('trace', attributes);
 
 const value = (v?: string) => v?.trim() || undefined;
 

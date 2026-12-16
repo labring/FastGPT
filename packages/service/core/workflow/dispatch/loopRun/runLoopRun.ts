@@ -270,6 +270,11 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
         histories: iterationHistories,
         checkpointContext: bodyCheckpointContext,
         nodeResponseParentId: iterationResponseId,
+        traceIteration: {
+          name: '循环 ' + iteration,
+          input: currentItem,
+          responseId: iterationResponseId
+        },
         runtimeNodes: isolatedNodes,
         runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(isolatedEdges))
       })
