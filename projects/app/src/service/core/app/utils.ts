@@ -36,13 +36,12 @@ import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/ut
 import { createChatUsageRecord } from '@fastgpt/service/support/wallet/usage/controller';
 import {
   getWorkflowShutdownSignal,
+  WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR,
   WORKFLOW_SHUTDOWN_STOP_REASON
 } from '@fastgpt/service/common/system/abort';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 
 const logger = getLogger(LogCategories.MODULE.APP);
-const SCHEDULE_TRIGGER_SHUTDOWN_INTERRUPTED_ERROR =
-  'Workflow execution interrupted by server shutdown';
 
 /**
  * 扫描到期定时触发应用，先通过原子 CAS 抢占时间槽推进 `scheduledTriggerNextTime`，
@@ -359,7 +358,7 @@ export const runScheduledTriggerApp = async ({
     await saveChatRound({
       error:
         workflowRuntimeSummary?.errorText ||
-        (interruptedByShutdown ? SCHEDULE_TRIGGER_SHUTDOWN_INTERRUPTED_ERROR : undefined),
+        (interruptedByShutdown ? WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR : undefined),
       durationSeconds,
       assistantResponses,
       system_memories,

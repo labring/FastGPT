@@ -507,25 +507,25 @@ export const ChatStepMemoDomainReadSchema = z.object({
 
 ### 阶段一 — PR 2：`WorkflowStreamMux` 生产级流通道 + 在线实时对话进 `workflowRealtime`
 
-- [ ] **可选流式 Redis 支撑**：
-  - [ ] 在 `packages/service/env.ts` 新增可选 `STREAM_REDIS_URL`。
-  - [ ] 在 `packages/dal/redis/runtime/` 支持独立 `streamRedisRuntime`（未配置复用默认 `redisRuntime`，纳入停机阶段 B 释放）。
-- [ ] **跨进程安全上下文与载荷**：
-  - [ ] 在 `packages/dal/redis/` 定义 `wf:input:{runId}`（`EX 600`）与 `wf:result:{runId}`（`EX 60`）Zod 校验读写封装（走 `createRedisLogicalKey`）。
-  - [ ] 在 `packages/service/core/workflow/dispatch/context/file.ts` 实现 `exportAuthorizedManifest()` / `fromAuthorizedManifest()`（仅存 `objectKey` 与外链元数据，懒签发 URL）。
-  - [ ] 改造 `packages/service/core/plugin/moderation/entry.ts` 支持从入参接收 `entryModerationChecked` 替代进程内 `Map`；透传 `traceparent` / `lang` / `requestOrigin` / `originIp`。
-  - [ ] 升级 `packages/service/core/chat/generationLease.ts`：载荷支持可选 `runId`/`epoch`、移交 Worker 通过 `updateToken` CAS 接管、仅 CAS 明确失租才中止本地执行。
-- [ ] **生产级流通道 `WorkflowStreamMux`**：
-  - [ ] 实现写侧 `WorkflowStreamWriter`：25–30ms 微批合帧 + 单次 Lua（`XADD wf:stream:{runId}:{epoch}` + `EXPIRE` + `PUBLISH wf:notify:{runId}`）+ 自适应节流 + 终态收尾收缩 `EXPIRE 30s`（读者永不 `DEL`）。
-  - [ ] 实现读侧进程单例 `WorkflowStreamMux`：共享 Pub/Sub 按 `runId` 精确订阅 + 批量非阻塞 `XREAD` + 订阅前 `XRANGE` 追平 + 1s 兜底补拉 + 单订阅者背压 + 动态裁剪 `moderationRecords`。
-  - [ ] 将首轮标题生成移交 Worker 写入流；`flowResponses` 终态查 DB / `wf:result:{runId}` 补发。
-- [ ] **入口接入与 4 条线上护栏**：
-  - [ ] 抽象 `WorkflowRunTransport`（生产 BullMQ + 单测默认 Vitest Loopback 空桩）。
-  - [ ] 接入 `/v1/chat/completions`、`/v2/chat/completions`、`chatTest.ts`、`skill/debugChat.ts`、`auxiliaryGeneration/stream.ts` 与 `/api/core/chat/resume`；保持 `debug.ts` 本机直跑。
-  - [ ] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（含 `maxmemory=0` 兜底绝对阈值）503 拒新、观察者假死超时收敛、v1 客户端主动断连即停。
-  - [ ] 在 `projects/app/src/service/common/bullmq/index.ts` 注册 `initWorkflowRealtimeWorker()`；清理旧 `resume.ts` 镜像双写逻辑。
-- [ ] **测试验证**：
-  - [ ] 覆盖 `WorkflowStreamMux`（首帧追平、微批合帧、多标签页并发读、慢消费者隔离、权限裁剪、门铃丢包 1s 兜底）、租约交接、4 条护栏及全量现有对话单测。
+- [x] **可选流式 Redis 支撑**：
+  - [x] 在 `packages/service/env.ts` 新增可选 `STREAM_REDIS_URL`。
+  - [x] 在 `packages/dal/redis/runtime/` 支持独立 `streamRedisRuntime`（未配置复用默认 `redisRuntime`，纳入停机阶段 B 释放）。
+- [x] **跨进程安全上下文与载荷**：
+  - [x] 在 `packages/dal/redis/` 定义 `wf:input:{runId}`（`EX 600`）与 `wf:result:{runId}`（`EX 60`）Zod 校验读写封装（走 `createRedisLogicalKey`）。
+  - [x] 在 `packages/service/core/workflow/dispatch/context/file.ts` 实现 `exportAuthorizedManifest()` / `fromAuthorizedManifest()`（仅存 `objectKey` 与外链元数据，懒签发 URL）。
+  - [x] 改造 `packages/service/core/plugin/moderation/entry.ts` 支持从入参接收 `entryModerationChecked` 替代进程内 `Map`；透传 `traceparent` / `lang` / `requestOrigin` / `originIp`。
+  - [x] 升级 `packages/service/core/chat/generationLease.ts`：载荷支持可选 `runId`/`epoch`、移交 Worker 通过 `updateToken` CAS 接管、仅 CAS 明确失租才中止本地执行。
+- [x] **生产级流通道 `WorkflowStreamMux`**：
+  - [x] 实现写侧 `WorkflowStreamWriter`：25–30ms 微批合帧 + 单次 Lua（`XADD wf:stream:{runId}:{epoch}` + `EXPIRE` + `PUBLISH wf:notify:{runId}`）+ 自适应节流 + 终态收尾收缩 `EXPIRE 30s`（读者永不 `DEL`）。
+  - [x] 实现读侧进程单例 `WorkflowStreamMux`：共享 Pub/Sub 按 `runId` 精确订阅 + 批量非阻塞 `XREAD` + 订阅前 `XRANGE` 追平 + 1s 兜底补拉 + 单订阅者背压 + 动态裁剪 `moderationRecords`。
+  - [x] 将首轮标题生成移交 Worker 写入流；`flowResponses` 终态查 DB / `wf:result:{runId}` 补发。
+- [x] **入口接入与 4 条线上护栏**：
+  - [x] 抽象 `WorkflowRunTransport`（生产 BullMQ + 单测默认 Vitest Loopback 空桩）。
+  - [x] 接入 `/v1/chat/completions`、`/v2/chat/completions`、`chatTest.ts`、`skill/debugChat.ts`、`auxiliaryGeneration/stream.ts` 与 `/api/core/chat/resume`；保持 `debug.ts` 本机直跑。
+  - [x] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（含 `maxmemory=0` 兜底绝对阈值）503 拒新、观察者假死超时收敛、v1 客户端主动断连即停。
+  - [x] 在 `projects/app/src/service/common/bullmq/index.ts` 注册 `initWorkflowRealtimeWorker()`；清理旧 `resume.ts` 镜像双写逻辑。
+- [x] **测试验证**：
+  - [x] 覆盖 `WorkflowStreamMux`（首帧追平、微批合帧、多标签页并发读、慢消费者隔离、权限裁剪、门铃丢包 1s 兜底）、租约交接、4 条护栏及全量现有对话单测。
 
 ### 阶段二：节点级备忘续跑 + 防重扣闭环 + `pro/admin` 商业渠道接入
 

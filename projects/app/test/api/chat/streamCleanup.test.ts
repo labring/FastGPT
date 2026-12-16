@@ -1,3 +1,5 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { AppReadSchema, type AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +16,11 @@ const mocks = vi.hoisted(() => ({
   flushResume: vi.fn(),
   titleSend: vi.fn(),
   titleClose: vi.fn(),
-  releaseGenerationLease: vi.fn()
+  syncGeneratedChatTitleFromUserContent: vi.fn(),
+  releaseGenerationLease: vi.fn(),
+  appOverrides: {
+    findById: vi.fn<AppRepository['findById']>()
+  } satisfies Partial<AppRepository>
 }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
@@ -31,15 +37,30 @@ vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
   teamFrequencyLimit: vi.fn(async () => true)
 }));
-vi.mock('@fastgpt/service/core/app/version/controller', () => ({
-  getAppLatestVersion: vi.fn(async () => ({
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AppRepository',
+    overrides: mocks.appOverrides
+  });
+});
+vi.mock('@fastgpt/service/core/app/version/controller', () => {
+  const version = {
     versionId: 'version-1',
     nodes: [],
     edges: [],
     chatConfig: {},
     resources: []
-  }))
-}));
+  };
+  return {
+    getAppLatestVersion: vi.fn(async () => version),
+    getAppVersionById: vi.fn(async () => version)
+  };
+});
 vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/utils/fileLimits')>()),
   getWorkflowFileLimits: vi.fn(async () => ({ maxFileAmount: 5, maxBytesPerFile: 1024 }))
@@ -59,7 +80,9 @@ vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
   dispatchWorkFlow: mocks.dispatchWorkFlow
 }));
-vi.mock('@fastgpt/service/core/chat/title', () => ({
+vi.mock('@fastgpt/service/core/chat/title', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/title')>()),
+  syncGeneratedChatTitleFromUserContent: mocks.syncGeneratedChatTitleFromUserContent,
   createGeneratedChatTitleSender: () => ({
     start: vi.fn(async () => undefined),
     send: mocks.titleSend,
@@ -128,12 +151,28 @@ describe.each([
   };
 
   beforeEach(() => {
-    Object.values(mocks).forEach((mock) => mock.mockReset());
+    Object.entries(mocks).forEach(([key, mock]) => {
+      if (key === 'appOverrides') {
+        mocks.appOverrides.findById.mockReset();
+        return;
+      }
+      if (typeof mock === 'function' && 'mockReset' in mock) {
+        mock.mockReset();
+      }
+    });
+    const app = AppReadSchema.parse({
+      _id: appId,
+      name: 'Chat',
+      type: AppTypeEnum.workflow,
+      teamId: '67f4c91c79a4d61b1f116b2b',
+      tmbId: '67f4c91c79a4d61b1f116b2c'
+    });
+    mocks.appOverrides.findById.mockResolvedValue(app);
     mocks.authChatCompletionHeaderRequest.mockResolvedValue({
       teamId: '67f4c91c79a4d61b1f116b2b',
       tmbId: '67f4c91c79a4d61b1f116b2c',
       authType: 'apikey',
-      app: { _id: appId, name: 'Chat', type: AppTypeEnum.workflow }
+      app
     });
     mocks.preChatRound.mockResolvedValue({ ...preparedRound });
     mocks.dispatchWorkFlow.mockResolvedValue({
@@ -182,7 +221,9 @@ describe.each([
     const { response, result } = runRequest();
     await result;
 
-    expect(mocks.writeStreamError).toHaveBeenCalledWith(error);
+    expect(mocks.writeStreamError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: error.message })
+    );
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
     expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
@@ -209,7 +250,7 @@ describe.each([
       await result;
 
       expect(mocks.titleSend).not.toHaveBeenCalled();
-      expect(mocks.titleClose).toHaveBeenCalledOnce();
+      expect(mocks.syncGeneratedChatTitleFromUserContent).not.toHaveBeenCalled();
       expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
       expectCallOrder(
         mocks.responseWrite.mock.invocationCallOrder.at(-1)!,
@@ -231,9 +272,12 @@ describe.each([
     mocks.failChatRound.mockRejectedValueOnce(persistenceError);
 
     const { response, result } = runRequest();
-    await expect(result).rejects.toBe(persistenceError);
+    await result;
 
     expect(mocks.failChatRound).toHaveBeenCalledOnce();
+    expect(mocks.writeStreamError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: persistenceError.message })
+    );
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
   });

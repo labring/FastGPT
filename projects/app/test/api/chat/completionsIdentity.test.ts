@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
@@ -242,4 +243,35 @@ describe.each([
       }
     }
   );
+});
+
+describe('v1 completions socket listener cleanup on 400 parse errors', () => {
+  it('does not leak req.socket error listeners across repeated 400 parseApiInput failures on a Keep-Alive socket', async () => {
+    const sharedSocket = new EventEmitter();
+    for (let i = 0; i < 12; i++) {
+      const req = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        headers: {},
+        socket: sharedSocket,
+        body: {
+          // Invalid: messages must be array → fails parseApiInput before try block
+          messages: 'not-an-array'
+        }
+      });
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        status: vi.fn(function (this: { statusCode: number }, code: number) {
+          this.statusCode = code;
+          return this;
+        }),
+        json: vi.fn(),
+        setHeader: vi.fn(),
+        end: vi.fn()
+      });
+
+      await Reflect.apply(v1, undefined, [req, res]);
+    }
+
+    expect(sharedSocket.listenerCount('error')).toBe(0);
+  });
 });

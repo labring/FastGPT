@@ -18,10 +18,12 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import {
+  SseResponseEventEnum,
   StreamResumeCompletedEvent,
   StreamResumePhaseEnum,
   StreamResumePhaseEvent,
-  StreamResumeUnavailableEvent
+  StreamResumeUnavailableEvent,
+  StreamResumeUnavailableReasonEnum
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
   getStreamResumeTtlSeconds,
@@ -30,6 +32,15 @@ import {
   getStreamResumeActiveState,
   getStreamResumeUnavailableState
 } from '@fastgpt/service/core/chat/resume';
+import type { WorkflowStreamTerminalPayload } from '@fastgpt/dal/redis/workflow/stream';
+import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import {
+  getWorkflowStreamMux,
+  WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS
+} from '@fastgpt/service/core/workflow/stream/mux';
+import { createErrorFromWorkflowTransportPayload } from '@fastgpt/service/core/workflow/transport/errors';
+import { sseErrRes } from '@fastgpt/service/common/response';
+import { filterWorkflowFinalResponseData } from '@/service/core/workflow/nodeResponse';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
@@ -56,9 +67,10 @@ const resumeGeneratingRequiresSseMessage = i18nT('common:api_error.resume_requir
 const isResponseClosed = (res: NextApiResponse) =>
   !!(res.closed || res.writableEnded || res.destroyed);
 
-const writeSseEvent = (res: NextApiResponse, event: string, data: string) => {
-  if (isResponseClosed(res)) return;
-  res.write(`event: ${event}\ndata: ${data}\n\n`);
+const writeSseEvent = (res: NextApiResponse, event: string | undefined, data: string): boolean => {
+  if (isResponseClosed(res)) return true;
+  const chunk = event ? `event: ${event}\ndata: ${data}\n\n` : `data: ${data}\n\n`;
+  return res.write(chunk) !== false;
 };
 
 const writeSseComment = (res: NextApiResponse, comment: string) => {
@@ -74,11 +86,17 @@ const getResumePollIntervalMs = (elapsedMs: number) =>
       : resumeUnavailablePollIntervalMs;
 
 const isInitialRoundEnded = (
-  leaseState: { status: ChatGenerateStatusEnum; token?: string },
-  initialLeaseToken?: string
-) =>
-  leaseState.status !== ChatGenerateStatusEnum.generating ||
-  Boolean(initialLeaseToken && leaseState.token !== initialLeaseToken);
+  leaseState: { status: ChatGenerateStatusEnum; token?: string; runId?: string },
+  expected: { token?: string; runId?: string }
+) => {
+  if (leaseState.status !== ChatGenerateStatusEnum.generating) return true;
+  // 新版租约携带 runId：Worker 通过 updateToken CAS 接管租约时会换发 token 但保持 runId 不变，
+  // 因此优先按 runId 判定是否换轮，避免误判为 roundChanged。
+  if (expected.runId) {
+    return leaseState.runId !== expected.runId;
+  }
+  return Boolean(expected.token && leaseState.token !== expected.token);
+};
 
 const writeResumeUnavailable = (
   res: NextApiResponse,
@@ -135,9 +153,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const resolvedSourceId = authRes.sourceId;
 
   const readLeaseState = () =>
-    // 恢复沿用默认空闲降级：读取异常可能提前结束当前连接，后台任务仍可继续执行。
-    // Redis 恢复正常且原任务 lease 仍有效时，后续发送会被 chatIsGenerating 拦截；
-    // 启用自动恢复的客户端会保留输入、刷新记录并重新恢复原任务。持续 Redis 故障仍按降级处理。
     getChatGenerationLeaseState({
       sourceType,
       sourceId: resolvedSourceId,
@@ -274,7 +289,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   };
 
   await assertChatExists();
-  const { status: chatGenerateStatus, token: leaseToken } = await readLeaseState();
+  const initialLease = await readLeaseState();
+  const {
+    status: chatGenerateStatus,
+    token: leaseToken,
+    runId,
+    epoch,
+    streamResumeEnabled
+  } = initialLease;
 
   // Chat has been completed, no need to catch up history items and resume stream
   if (chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
@@ -303,6 +325,283 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   initSseResponse(res);
 
+  // 合并收口非流式（stream=false）与不可续流（unavailableState）的等待释租回读路径：
+  // 统一具名解绑 req.off('close')，超时且未关闭时写出 [DONE] 并必调 res.end() 防止 SSE 连接永久悬空。
+  const waitLeaseReleaseAndComplete = async ({
+    expected,
+    unavailableState,
+    pollIntervalMs
+  }: {
+    expected: { token?: string; runId?: string };
+    unavailableState?: Awaited<ReturnType<typeof getStreamResumeUnavailableState>>;
+    pollIntervalMs?: number;
+  }) => {
+    const onClose = () => {
+      res.end();
+    };
+    req.on('close', onClose);
+    try {
+      writeSseEvent(res, StreamResumePhaseEvent, StreamResumePhaseEnum.catchup);
+      if (unavailableState) {
+        writeResumeUnavailable(res, unavailableState);
+      }
+      const completed = await pollUntil({
+        ...(pollIntervalMs !== undefined
+          ? { getIntervalMs: () => pollIntervalMs, immediatePing: true }
+          : {}),
+        check: async () =>
+          isInitialRoundEnded(await readLeaseState(), expected) ? true : undefined
+      });
+      if (!isResponseClosed(res)) {
+        if (completed) {
+          await writeCompletedChatAndDone();
+        } else {
+          writeSseEvent(res, 'done', '[DONE]');
+        }
+        res.end();
+      }
+    } finally {
+      req.off?.('close', onClose);
+    }
+  };
+
+  // 非流式（stream=false）生成租约：不订阅空流，直接等待本轮租约释放后回读完整持久化记录推送。
+  if (streamResumeEnabled === false) {
+    await waitLeaseReleaseAndComplete({ expected: { token: leaseToken } });
+    return;
+  }
+
+  // 新版实时流路径：租约携带 runId 时先核对是否标记不可续流（如辅助生成降级），再订阅进程单例 WorkflowStreamMux。
+  if (runId) {
+    const unavailableState = await getStreamResumeUnavailableState({
+      teamId,
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId
+    });
+    // 严格校验 token 匹配（与传统分支 resume.ts:560 对齐）：避免无 token 的陈旧标记污染新轮次。
+    if (unavailableState && (!leaseToken || unavailableState.token === leaseToken)) {
+      await waitLeaseReleaseAndComplete({
+        expected: { runId, token: leaseToken },
+        unavailableState,
+        pollIntervalMs: resumeUnavailablePollIntervalMs
+      });
+      return;
+    }
+
+    writeSseEvent(res, StreamResumePhaseEvent, StreamResumePhaseEnum.catchup);
+
+    const streamEpoch = epoch ?? 1;
+    const finished = Promise.withResolvers<'terminal' | 'zombie' | 'overflow' | 'closed'>();
+    let settled = false;
+    let drainAttached = false;
+    let pendingDrainResume = false;
+    let terminalPayload: WorkflowStreamTerminalPayload | undefined;
+    let subscription:
+      | Awaited<ReturnType<ReturnType<typeof getWorkflowStreamMux>['subscribe']>>
+      | undefined;
+
+    const handleDrain = () => {
+      drainAttached = false;
+      if (subscription) {
+        subscription.resume();
+      } else {
+        // 兼容未触发 onSubscription 的测试桩：待 subscribe() 返回句柄后立即补调 resume。
+        pendingDrainResume = true;
+      }
+    };
+
+    const attachDrainIfNeeded = () => {
+      if (!drainAttached) {
+        drainAttached = true;
+        res.once('drain', handleDrain);
+      }
+    };
+
+    const resolveOnce = (outcome: 'terminal' | 'zombie' | 'overflow' | 'closed') => {
+      if (settled) return;
+      settled = true;
+      finished.resolve(outcome);
+    };
+
+    const handleReqClose = () => {
+      resolveOnce('closed');
+      void subscription?.unsubscribe().catch(() => undefined);
+      if (!isResponseClosed(res)) {
+        res.end();
+      }
+    };
+    req.on('close', handleReqClose);
+
+    try {
+      const sub = await getWorkflowStreamMux().subscribe({
+        runId,
+        epoch: streamEpoch,
+        canReadModerationRecords,
+        idleTimeoutMs: WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
+        onSubscription: (handle) => {
+          subscription = handle;
+          if (pendingDrainResume) {
+            pendingDrainResume = false;
+            handle.resume();
+          }
+        },
+        checkLeaseAlive: async () => {
+          const current = await getChatGenerationLeaseState({
+            sourceType,
+            sourceId: resolvedSourceId,
+            chatId,
+            fallbackOnError: false
+          });
+          return !isInitialRoundEnded(current, { runId });
+        },
+        onCatchupComplete: ({ reachedTerminal }) => {
+          if (!reachedTerminal && !isResponseClosed(res)) {
+            if (!writeSseEvent(res, StreamResumePhaseEvent, StreamResumePhaseEnum.live)) {
+              attachDrainIfNeeded();
+              return false;
+            }
+          }
+          return true;
+        },
+        onFrame: (frame) => {
+          if (isResponseClosed(res)) {
+            resolveOnce('closed');
+            return true;
+          }
+          if (frame.kind === 'sse') {
+            let backpressured = false;
+            for (const item of frame.payload.items) {
+              if (!writeSseEvent(res, item.event, item.data)) {
+                backpressured = true;
+              }
+            }
+            if (backpressured) {
+              attachDrainIfNeeded();
+              return false;
+            }
+            return true;
+          }
+          if (frame.kind === 'terminal') {
+            terminalPayload = frame.payload;
+            resolveOnce('terminal');
+          }
+          return true;
+        },
+        onZombieTimeout: () => {
+          resolveOnce('zombie');
+        },
+        onOverflow: () => {
+          resolveOnce('overflow');
+        },
+        onError: () => {
+          resolveOnce('zombie');
+        }
+      });
+
+      if (settled) {
+        await sub.unsubscribe().catch(() => undefined);
+      } else {
+        subscription = sub;
+        if (pendingDrainResume) {
+          pendingDrainResume = false;
+          sub.resume();
+        }
+      }
+
+      const outcome = await finished.promise;
+      if (!isResponseClosed(res)) {
+        if (outcome === 'terminal' && terminalPayload) {
+          if (terminalPayload.status === 'error') {
+            // 统一经 sseErrRes / processError / translateApiMessage 脱敏与翻译后输出，严禁向访客裸露原始错误文本。
+            sseErrRes(
+              res,
+              createErrorFromWorkflowTransportPayload(
+                terminalPayload.error,
+                'Workflow execution failed'
+              )
+            );
+          } else {
+            // `/v1` `detail=true` 的 `flowResponses` 不塞入 Redis Stream，终态在此回查 DB 按订阅者权限裁剪补发。
+            if (terminalPayload.shouldBackfillFlowResponses && terminalPayload.responseChatItemId) {
+              const [rawFlowResponses, appType] = await Promise.all([
+                getChatItemResponseData({
+                  sourceType,
+                  sourceId: resolvedSourceId,
+                  chatId,
+                  chatItemDataId: terminalPayload.responseChatItemId
+                }).catch(() => []),
+                sourceType === ChatSourceTypeEnum.app
+                  ? authRes.app
+                    ? Promise.resolve(authRes.app.type)
+                    : injectRepo(AppRepoToken)
+                        .findTypeById({ id: resolvedSourceId })
+                        .catch(() => null)
+                  : Promise.resolve(null)
+              ]);
+              const isPlugin = appType === AppTypeEnum.workflowTool;
+              const feResponseData = filterWorkflowFinalResponseData({
+                responseData: rawFlowResponses,
+                canReadModerationRecords,
+                responseAllData: !isOutLink || isPlugin,
+                responseDetail: showCite
+              });
+              writeSseEvent(
+                res,
+                SseResponseEventEnum.flowResponses,
+                JSON.stringify(feResponseData)
+              );
+            }
+            writeSseEvent(res, terminalPayload.doneEvent || SseResponseEventEnum.answer, '[DONE]');
+          }
+
+          // 终止帧已写出：确认本轮生成租约已释放或换轮后再关连接，防客户端立即续聊撞 409。
+          await pollUntil({
+            check: async () =>
+              isInitialRoundEnded(await readLeaseState(), { runId }) ? true : undefined
+          });
+        } else if (outcome === 'overflow') {
+          // 极端慢客户端实时流背压溢出：不可静默 res.end() 让前端误把半截回答当成完结，
+          // 改为下发不可续流提示并等待本轮释租后回读完整持久化记录推送给前端。
+          writeResumeUnavailable(res, {
+            reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable,
+            ...(leaseToken ? { token: leaseToken } : {})
+          });
+          const completed = await pollUntil({
+            getIntervalMs: () => resumeUnavailablePollIntervalMs,
+            immediatePing: true,
+            check: async () =>
+              isInitialRoundEnded(await readLeaseState(), { runId, token: leaseToken })
+                ? true
+                : undefined
+          });
+          if (!isResponseClosed(res)) {
+            if (completed) {
+              await writeCompletedChatAndDone();
+            } else {
+              writeSseEvent(res, 'done', '[DONE]');
+            }
+          }
+        } else if (outcome === 'zombie') {
+          // 护栏 ③ 兜底：失租且最终补拉仍无终止帧，直接回读持久化记录并结束恢复。
+          await writeCompletedChatAndDone();
+        }
+      }
+    } finally {
+      req.off?.('close', handleReqClose);
+      if (drainAttached) {
+        res.off?.('drain', handleDrain);
+      }
+      await subscription?.unsubscribe().catch(() => undefined);
+    }
+
+    if (!isResponseClosed(res)) {
+      res.end();
+    }
+    return;
+  }
+
+  // ==================== 滚动升级过渡兼容：旧格式 lease（无 runId）只读回退 ====================
   req.on('close', () => {
     res.end();
   });
@@ -337,14 +636,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         return { kind: 'unavailable', state: unavailableState };
       }
 
-      // 读侧严格核对镜像归属与建连时的租约 token 一致，避免未就绪或旧缓存被误回放。
       if (!leaseToken || activeState?.token === leaseToken) {
         return { kind: 'ready' };
       }
     },
     afterDelay: async () => {
-      // 固定初始轮次：租约结束或已切换为新一轮，说明本轮已完成，直接回读持久化结果结束恢复。
-      if (isInitialRoundEnded(await readLeaseState(), leaseToken)) {
+      if (isInitialRoundEnded(await readLeaseState(), { token: leaseToken })) {
         return { kind: 'completed' };
       }
     }
@@ -356,7 +653,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       getIntervalMs: () => resumeUnavailablePollIntervalMs,
       immediatePing: true,
       check: async () => {
-        if (isInitialRoundEnded(await readLeaseState(), leaseToken)) {
+        if (isInitialRoundEnded(await readLeaseState(), { token: leaseToken })) {
           await makeSureTheCompletedChatHasBeenRead();
           return findCompletedChat();
         }
@@ -412,16 +709,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (!isResponseClosed(res)) {
     if (reachedTerminalEvent) {
-      // 同轮终止帧已写入流，等待该轮生成租约释放或换轮后再关闭连接，
-      // 避免客户端按恢复流 HTTP EOF 判定结束后立即续聊命中上一轮租约（409）。
       if (leaseToken) {
         await pollUntil({
           check: async () =>
-            isInitialRoundEnded(await readLeaseState(), leaseToken) ? true : undefined
+            isInitialRoundEnded(await readLeaseState(), { token: leaseToken }) ? true : undefined
         });
       }
-    } else if (roundChanged || isInitialRoundEnded(await readLeaseState(), leaseToken)) {
-      // 进程退出或连接存续期间发生换轮时，不再继续转发异轮流帧，补齐持久化记录并结束本次恢复。
+    } else if (roundChanged || isInitialRoundEnded(await readLeaseState(), { token: leaseToken })) {
       await writeCompletedChatAndDone();
     }
   }
