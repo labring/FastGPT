@@ -249,9 +249,11 @@ export const migrateLegacyWorkflowStructureData = ({
         Array.isArray(input.renderTypeList) &&
         input.renderTypeList.length === 1 &&
         input.renderTypeList[0] === FlowNodeInputTypeEnum.numberInput &&
-        (input.selectedType === undefined ||
-          input.selectedType === FlowNodeInputTypeEnum.numberInput) &&
-        (input.selectedTypeIndex === undefined || input.selectedTypeIndex === 0) &&
+        // 通用迁移会把冲突选择回退为 numberInput 并移除旧下标。再次读取时它不能证明原值是手填。
+        ((input.selectedType === undefined && input.selectedTypeIndex === undefined) ||
+          (input.selectedTypeIndex === 0 &&
+            (input.selectedType === undefined ||
+              input.selectedType === FlowNodeInputTypeEnum.numberInput))) &&
         typeof input.value === 'string'
       ) {
         const count = Number(input.value);

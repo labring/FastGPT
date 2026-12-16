@@ -73,6 +73,22 @@ describe('旧版 V2 工作流输入', () => {
     expect(manual).not.toHaveProperty('renderType');
   });
 
+  it('应用变量与系统变量重名时不推断赋值模式', () => {
+    const variable = [VARIABLE_NODE_ID, 'histories'];
+    const updates = [
+      { ...update, variable, value: ['', '北京'] },
+      { ...update, variable, value: ['start', 'userChatInput'] }
+    ];
+    const data = assignment(updates);
+    data.chatConfig.variables[0].key = 'histories';
+    const stored = roundTrip(data);
+    const options = hydrateWorkflowEditor(stored).getReferenceOptions({ nodeId: 'target' });
+    expect(options).toContainEqual(
+      expect.objectContaining({ reference: variable, sourceType: 'chatHistory' })
+    );
+    expect(stored.nodes[1].inputs[0].value).toEqual(updates);
+  });
+
   it('不推断断开、跨容器、输出失效或类型不符的引用', () => {
     const value = [{ ...update, value: ['start', 'userChatInput'] }];
     const data = assignment(value);
@@ -92,6 +108,53 @@ describe('旧版 V2 工作流输入', () => {
     expect(migrateWorkflowToCurrent({ ...data, edges: [] }).nodes[1].inputs[0].value).toEqual(
       value
     );
+  });
+
+  it.each([
+    { catchError: true, sourceHandle: 'start-source_catch-right', visible: true },
+    { catchError: true, sourceHandle: 'start-source-right', visible: false },
+    { catchError: false, sourceHandle: 'start-source_catch-right', visible: false },
+    { catchError: undefined, sourceHandle: 'start-source-right', visible: true }
+  ])(
+    '按迁移后的异常路径恢复引用 ($catchError, $sourceHandle)',
+    ({ catchError, sourceHandle, visible }) => {
+      const reference = ['start', 'error'];
+      const item = { ...update, value: reference };
+      const data = assignment([item]);
+      Object.assign(data.nodes[0], {
+        flowNodeType: 'httpRequest468',
+        catchError,
+        outputs: [{ key: 'error', type: 'error', valueType: 'string' }]
+      });
+      data.edges = [{ ...edge, sourceHandle }];
+      const stored = roundTrip(data);
+      const editor = hydrateWorkflowEditor(stored);
+      expect(
+        editor
+          .getReferenceOptions({ nodeId: 'target' })
+          .some(({ reference }) => reference[0] === 'start' && reference[1] === 'error')
+      ).toBe(visible);
+      expect(stored.nodes[1].inputs[0].value).toEqual([
+        visible ? { ...item, renderType: 'reference' } : item
+      ]);
+    }
+  );
+
+  it('首次载入就按 IF 的新出口判断上游可见性', () => {
+    const item = { ...update, value: ['start', 'userChatInput'] };
+    const data = assignment([item]);
+    const branch = graph('ifElseNode', {
+      key: 'ifElseList',
+      value: [{ branchId: 'hit', condition: 'AND', list: [] }]
+    }).nodes[1];
+    data.nodes.push({ ...branch, nodeId: 'branch' });
+    data.edges = [
+      { ...edge, target: 'branch', targetHandle: 'branch-target-left' },
+      { ...edge, source: 'branch', sourceHandle: 'branch-source-IF' }
+    ];
+    const stored = roundTrip(data);
+    expect(stored.edges[1].sourceHandle).toBe('branch-source-hit');
+    expect(stored.nodes[1].inputs[0].value).toEqual([{ ...item, renderType: 'reference' }]);
   });
 
   it('只省略表单的空字符串长度上限，保留用户值和其他限制', () => {
@@ -127,6 +190,7 @@ describe('旧版 V2 工作流输入', () => {
     key: 'parallelRunMaxConcurrency',
     renderTypeList: ['numberInput'],
     valueType: 'number',
+    canAgentGenerated: false,
     defaultValue: 5
   };
   it.each([
@@ -141,6 +205,14 @@ describe('旧版 V2 工作流输入', () => {
     );
     expect(stored.nodes[1].inputs[0]).toMatchObject({ value: expected, defaultValue: 5 });
   });
+  it.each([{ selectedType: 'reference' }, { selectedTypeIndex: 2 }])(
+    '重复迁移时不将回退模式当作手填确认 %o',
+    (selection) => {
+      const data = graph('parallelRun', { ...count, ...selection, value: '42' });
+      expect(roundTrip(data).nodes[1].inputs[0].value).toBe('42');
+    }
+  );
+
   it('不转换含义不明确、越界或非手填的数字', () => {
     const inputs = [
       ...['0042', '9007199254740993', 'Infinity', 'false', '', '{{var}}', '0', '1.5'].map(
@@ -150,8 +222,6 @@ describe('旧版 V2 工作流输入', () => {
         { key: 'other' },
         { valueType: undefined },
         { renderTypeList: ['hidden'] },
-        { selectedType: 'reference' },
-        { selectedTypeIndex: 2 },
         { max: 4 },
         { key: 'parallelRunMaxRetryTimes' }
       ].map((overrides) => ({ ...count, value: '42', ...overrides })),
