@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   claimMigrationLease,
   completeMigration,
   ensureMigrationStates,
   failMigration,
+  getEarliestMigrationStateCreatedAt,
   getMigrationFailedRecordCounts,
   getMigrationFailedRecords,
   getMigrationStates,
@@ -602,5 +604,56 @@ describe('system migration entity lease', () => {
     await expect(completeMigration({ migrationId, runId: retryRunId })).resolves.toBe(true);
     await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([]);
     await expect(getMigrationFailedRecordCounts([migrationId])).resolves.toEqual([]);
+  });
+
+  it('queries earliest valid Date createdAt while excluding specified migration IDs', async () => {
+    const tOld = new Date('2026-09-01T00:00:00.000Z');
+    const tMid = new Date('2026-09-20T00:00:00.000Z');
+    const tNew = new Date('2026-11-20T00:00:00.000Z');
+    await connectionMongo.connection.db
+      ?.collection<{
+        _id: string;
+        status: SystemMigrationStatusEnum;
+        createdAt: Date | null;
+        updatedAt: Date;
+      }>(MongoSystemMigrationState.collection.collectionName)
+      .insertMany([
+        {
+          _id: '20260903_excluded',
+          status: SystemMigrationStatusEnum.succeeded,
+          createdAt: tOld,
+          updatedAt: tOld
+        },
+        {
+          _id: '20260916_corrupt',
+          status: SystemMigrationStatusEnum.succeeded,
+          createdAt: null,
+          updatedAt: tMid
+        },
+        {
+          _id: '20260916_target',
+          status: SystemMigrationStatusEnum.succeeded,
+          createdAt: tMid,
+          updatedAt: tMid
+        },
+        {
+          _id: '20261116_later',
+          status: SystemMigrationStatusEnum.succeeded,
+          createdAt: tNew,
+          updatedAt: tNew
+        }
+      ]);
+
+    expect((await getEarliestMigrationStateCreatedAt([]))?.getTime()).toBe(tOld.getTime());
+    expect((await getEarliestMigrationStateCreatedAt(['20260903_excluded']))?.getTime()).toBe(
+      tMid.getTime()
+    );
+    expect(
+      await getEarliestMigrationStateCreatedAt([
+        '20260903_excluded',
+        '20260916_target',
+        '20261116_later'
+      ])
+    ).toBeUndefined();
   });
 });

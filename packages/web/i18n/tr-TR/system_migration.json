@@ -176,5 +176,9 @@
   "migrations.20261125_migrate_dataset_document_training.errors.frozenSourceMissing": "Tekrar deneme sırasında taşıma anlık görüntüsünde {{detail}} kaynak kaydı bulunamadı.",
   "migrations.20261125_migrate_dataset_document_training.errors.incompleteSnapshot": "{{detail}} anlık görüntüsü eksik. Yükseltme öncesi yedekten eksik kayıtları geri yükleyip tekrar dene.",
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "Kayıttaki {{detail}} alanının değeri geçersiz.",
-  "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "Eski dizinleme görevi eksik. Kaydedilen veri parçasıyla tekrar dene."
+  "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "Eski dizinleme görevi eksik. Kaydedilen veri parçasıyla tekrar dene.",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "Eşitlenmemiş eski uygulama taslaklarını kurtar",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "Manuel olarak çalıştırmadan önce tüm App ve varsa Pro düğümlerinin yükseltildiğini ve eski sürüm düğümlerin kapandığını doğrulayın. Mevcut iş akışı uygulamalarını arka planda gruplar halinde tarar ve yükseltme öncesinde sürüm geçmişine eşitlenmemiş eski taslaklar için yayımlanmamış bir taslak sürümü oluşturur; yayımlanmış sürümler ile yükseltme sonrası manuel veya otomatik kaydedilen sürümler değiştirilmez.",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "Eski uygulama taslaklarını tara ve kurtar",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "{{scannedCount}} aday uygulama tarandı ve {{recoveredCount}} eski taslak sürümü kurtarıldı."
 }

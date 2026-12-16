@@ -182,5 +182,9 @@
   "migrations.20261110_migrate_sql_fulltext.result": "Backfilled {{scanned}} records and validated {{validated}} records",
   "migrations.20261110_migrate_sql_fulltext.prepare": "Prepare full-text schema and index",
   "migrations.20261110_migrate_sql_fulltext.scan": "Backfill historical tokenized indexes",
-  "migrations.20261110_migrate_sql_fulltext.validation": "Verify active index coverage"
+  "migrations.20261110_migrate_sql_fulltext.validation": "Verify active index coverage",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "Recover unsynced legacy app drafts",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "Confirm that all App and, if applicable, Pro nodes have been upgraded and legacy nodes have exited before running manually. Scans existing workflow apps in batches in the background and creates an unpublished draft version for legacy drafts that were not synced to version history before the upgrade; published versions and post-upgrade manual or auto-saved versions remain untouched.",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "Scan and recover legacy app drafts",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "Scanned {{scannedCount}} candidate apps and recovered {{recoveredCount}} legacy draft versions."
 }

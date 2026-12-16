@@ -182,5 +182,9 @@
   "migrations.20261110_migrate_sql_fulltext.result": "{{scanned}}개 보충, {{validated}}개 검증",
   "migrations.20261110_migrate_sql_fulltext.prepare": "전문 구조 및 인덱스 준비",
   "migrations.20261110_migrate_sql_fulltext.scan": "기존 토크나이징 인덱스 보충",
-  "migrations.20261110_migrate_sql_fulltext.validation": "유효 인덱스 완전성 검증"
+  "migrations.20261110_migrate_sql_fulltext.validation": "유효 인덱스 완전성 검증",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "동기화되지 않은 이전 앱 초안 복구",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "모든 App 및 Pro(해당하는 경우) 노드의 업그레이드와 이전 버전 노드 종료를 확인한 뒤 수동으로 실행하세요. 백그라운드에서 기존 워크플로 앱을 배치 단위로 스캔하여 업그레이드 전에 버전 기록에 동기화되지 않은 이전 초안에 대해 미게시 초안 버전을 생성합니다. 게시된 버전과 업그레이드 이후의 수동 저장 또는 자동 저장 버전은 변경되지 않습니다.",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "이전 앱 초안 스캔 및 복구",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "후보 앱 {{scannedCount}}개를 스캔하고 이전 초안 버전 {{recoveredCount}}개를 복구했습니다."
 }

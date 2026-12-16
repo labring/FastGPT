@@ -182,5 +182,9 @@
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 条，校验 {{validated}} 条",
   "migrations.20261110_migrate_sql_fulltext.prepare": "准备全文结构与索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填历史分词索引",
-  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性"
+  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性",
+  "migrations.20261216_backfill_legacy_app_drafts.name": "恢复历史未同步的应用草稿",
+  "migrations.20261216_backfill_legacy_app_drafts.description": "请先确认所有 App 与 Pro（如适用）节点均已完成升级且旧版本节点均已下线，再手动执行。后台分批扫描存量工作流应用，为升级前未同步到版本记录的旧草稿补建一条未发布草稿版本；已发布版本、升级后的手动保存或自动保存记录均保持不变。",
+  "migrations.20261216_backfill_legacy_app_drafts.apps": "扫描并恢复历史应用草稿",
+  "migrations.20261216_backfill_legacy_app_drafts.result": "已扫描 {{scannedCount}} 个候选应用，恢复 {{recoveredCount}} 条历史草稿版本。"
 }
