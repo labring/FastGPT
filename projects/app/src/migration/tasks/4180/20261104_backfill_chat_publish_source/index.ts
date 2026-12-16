@@ -172,8 +172,10 @@ export const backfillChatPublishSource = async (
         stage,
         ids: batchIds,
         writeChunkSize,
-        writeConcurrency: writeConcurrency[stage]
+        writeConcurrency: writeConcurrency[stage],
+        signal: context.signal
       });
+      context.signal.throwIfAborted();
       if (applyBatchFailures(stage, batchIds, batchFailures)) {
         await context.reportFailedRecords([...failures.values(), ...validationFailures]);
       }
@@ -194,9 +196,11 @@ export const backfillChatPublishSource = async (
             stage,
             endId: cursor.endId!,
             lastId: cursor.lastId,
-            limit: backfillBatchSize
+            limit: backfillBatchSize,
+            signal: context.signal
           }));
         nextBatchPromise = null;
+        context.signal.throwIfAborted();
         if (!rawRecords.length) break;
 
         const batchIds = rawRecords.map((record) => String(record._id));
@@ -208,7 +212,8 @@ export const backfillChatPublishSource = async (
             stage,
             endId: cursor.endId!,
             lastId: nextLastId,
-            limit: backfillBatchSize
+            limit: backfillBatchSize,
+            signal: context.signal
           });
           nextBatchPromise.catch(() => {});
         }
@@ -218,8 +223,10 @@ export const backfillChatPublishSource = async (
           rawRecords,
           outLinkCache: stage === 'chats' ? outLinkCache : undefined,
           writeChunkSize,
-          writeConcurrency: writeConcurrency[stage]
+          writeConcurrency: writeConcurrency[stage],
+          signal: context.signal
         });
+        context.signal.throwIfAborted();
         const failuresChanged = applyBatchFailures(stage, batchIds, batchFailures);
 
         if (failures.size >= systemMigrationBatchSize * 10) {
@@ -303,9 +310,11 @@ export const backfillChatPublishSource = async (
             stage,
             endId: endId!,
             lastId: cursor.lastId,
-            limit: validationBatchSize
+            limit: validationBatchSize,
+            signal: context.signal
           }));
         nextBatchPromise = null;
+        context.signal.throwIfAborted();
         if (!batch.scanned) break;
 
         hasMore = batch.scanned === validationBatchSize && batch.lastId !== endId;
@@ -314,7 +323,8 @@ export const backfillChatPublishSource = async (
             stage,
             endId: endId!,
             lastId: batch.lastId,
-            limit: validationBatchSize
+            limit: validationBatchSize,
+            signal: context.signal
           });
           nextBatchPromise.catch(() => {});
         }

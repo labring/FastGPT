@@ -102,32 +102,50 @@ const loadOutLinksByShareIds = async ({
   return result;
 };
 
-const runConcurrentChunks = async <T, R>(
-  chunks: T[][],
-  concurrency: number,
-  worker: (chunk: T[]) => Promise<R>
-): Promise<R[]> => {
+const runConcurrentChunks = async <T, R>({
+  chunks,
+  concurrency,
+  signal,
+  worker
+}: {
+  chunks: T[][];
+  concurrency: number;
+  signal?: AbortSignal;
+  worker: (chunk: T[]) => Promise<R>;
+}): Promise<R[]> => {
+  signal?.throwIfAborted();
   if (!chunks.length) return [];
-  if (chunks.length === 1 || concurrency <= 1) {
-    const results: R[] = [];
-    for (const chunk of chunks) {
-      results.push(await worker(chunk));
-    }
-    return results;
-  }
 
   const results = new Array<R>(chunks.length);
   let nextIndex = 0;
-  const workerCount = Math.min(concurrency, chunks.length);
-  await Promise.all(
+  let firstError: unknown;
+  let hasError = false;
+  const shouldStop = () => Boolean(signal?.aborted) || hasError;
+  const workerCount = Math.min(Math.max(1, concurrency), chunks.length);
+
+  // 首错或中止后立即停止领取后续分片，并等全部在途写入排空后再返回，防止旧执行者残留后台写入。
+  await Promise.allSettled(
     Array.from({ length: workerCount }, async () => {
-      while (true) {
+      while (!shouldStop()) {
         const currentIndex = nextIndex++;
-        if (currentIndex >= chunks.length) return;
-        results[currentIndex] = await worker(chunks[currentIndex]);
+        if (currentIndex >= chunks.length || shouldStop()) return;
+        try {
+          results[currentIndex] = await worker(chunks[currentIndex]);
+        } catch (error) {
+          if (!hasError) {
+            firstError = error;
+            hasError = true;
+          }
+          return;
+        }
       }
     })
   );
+
+  signal?.throwIfAborted();
+  if (hasError) {
+    throw firstError;
+  }
   return results;
 };
 
@@ -136,14 +154,17 @@ export const readPublishSourceBackfillBatch = async ({
   stage,
   endId,
   lastId,
-  limit
+  limit,
+  signal
 }: {
   stage: PublishSourceMigrationStage;
   endId: string;
   lastId: string | null;
   limit: number;
+  signal?: AbortSignal;
 }): Promise<PublishSourceRawRecord[]> => {
-  return (await getPublishSourceMigrationModel(stage)
+  signal?.throwIfAborted();
+  const records = (await getPublishSourceMigrationModel(stage)
     .find(
       {
         _id: {
@@ -158,6 +179,8 @@ export const readPublishSourceBackfillBatch = async ({
     .limit(limit)
     .batchSize(limit)
     .toArray()) as PublishSourceRawRecord[];
+  signal?.throwIfAborted();
+  return records;
 };
 
 /**
@@ -172,14 +195,17 @@ export const backfillPublishSourceRecords = async ({
   rawRecords,
   outLinkCache,
   writeChunkSize = DEFAULT_WRITE_CHUNK_SIZE,
-  writeConcurrency = stage === 'chatLogs' ? 4 : 2
+  writeConcurrency = stage === 'chatLogs' ? 4 : 2,
+  signal
 }: {
   stage: PublishSourceMigrationStage;
   rawRecords: PublishSourceRawRecord[];
   outLinkCache?: Map<string, OutLinkCandidate[]>;
   writeChunkSize?: number;
   writeConcurrency?: number;
+  signal?: AbortSignal;
 }) => {
+  signal?.throwIfAborted();
   const collection = getPublishSourceMigrationModel(stage);
   const failures = new Map<string, unknown>();
   if (!rawRecords.length) return failures;
@@ -262,25 +288,29 @@ export const backfillPublishSourceRecords = async ({
 
   // 3. 分片并发提交写入；全部命中不再回读，部分未命中仅核验未全命中的分片。
   if (!operations.length) return failures;
+  signal?.throwIfAborted();
   const resolvedChunkSize = Math.max(1, writeChunkSize);
   const chunks: (typeof operations)[] = [];
   for (let offset = 0; offset < operations.length; offset += resolvedChunkSize) {
     chunks.push(operations.slice(offset, offset + resolvedChunkSize));
   }
 
-  const chunkMissIdLists = await runConcurrentChunks(
+  const chunkMissIdLists = await runConcurrentChunks({
     chunks,
-    Math.max(1, writeConcurrency),
-    async (chunk) => {
+    concurrency: writeConcurrency,
+    signal,
+    worker: async (chunk) => {
+      signal?.throwIfAborted();
       const result = await collection.bulkWrite(chunk, { ordered: false });
       return result.matchedCount === chunk.length
         ? []
         : chunk.map(({ updateOne }) => updateOne.filter._id);
     }
-  );
+  });
   const missedIds = chunkMissIdLists.flat();
   if (!missedIds.length) return failures;
 
+  signal?.throwIfAborted();
   const latest = await collection
     .find({ _id: { $in: missedIds } }, { projection: { publishSource: 1 } })
     .toArray();
@@ -309,13 +339,16 @@ export const backfillPublishSourceBatch = async ({
   stage,
   ids,
   writeChunkSize,
-  writeConcurrency
+  writeConcurrency,
+  signal
 }: {
   stage: PublishSourceMigrationStage;
   ids: string[];
   writeChunkSize?: number;
   writeConcurrency?: number;
+  signal?: AbortSignal;
 }) => {
+  signal?.throwIfAborted();
   const failures = new Map<string, unknown>();
   if (!ids.length) return failures;
 
@@ -326,13 +359,15 @@ export const backfillPublishSourceBatch = async ({
       { projection: publishSourceBackfillProjection }
     )
     .toArray()) as PublishSourceRawRecord[];
+  signal?.throwIfAborted();
 
   // 重试路径不使用运行期 outLinkCache，确保管理员修复通道后立即生效。
   return backfillPublishSourceRecords({
     stage,
     rawRecords,
     writeChunkSize,
-    writeConcurrency
+    writeConcurrency,
+    signal
   });
 };
 
@@ -345,13 +380,16 @@ export const readPublishSourceValidationBatch = async ({
   stage,
   endId,
   lastId,
-  limit
+  limit,
+  signal
 }: {
   stage: PublishSourceMigrationStage;
   endId: string;
   lastId: string | null;
   limit: number;
+  signal?: AbortSignal;
 }) => {
+  signal?.throwIfAborted();
   const records = await getPublishSourceMigrationModel(stage)
     .find(
       {
@@ -367,6 +405,7 @@ export const readPublishSourceValidationBatch = async ({
     .limit(limit)
     .batchSize(limit)
     .toArray();
+  signal?.throwIfAborted();
 
   let missingChannelIds = 0;
   const invalidIds: string[] = [];

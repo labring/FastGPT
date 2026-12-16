@@ -637,6 +637,16 @@ describe('backfillChatPublishSource', () => {
     const { context, checkpoint } = createContext();
     const chatFind = vi.spyOn(MongoChat.collection, 'find');
     const outlinkFind = vi.spyOn(MongoOutLink, 'find');
+    const originalBulk = MongoChat.collection.bulkWrite.bind(MongoChat.collection);
+    let findCallsWhenFirstWriteStarted = 0;
+    const chatWrite = vi
+      .spyOn(MongoChat.collection, 'bulkWrite')
+      .mockImplementation(async (...args) => {
+        if (findCallsWhenFirstWriteStarted === 0) {
+          findCallsWhenFirstWriteStarted = chatFind.mock.calls.length;
+        }
+        return originalBulk(...args);
+      });
     try {
       expect(await backfillChatPublishSource(context)).toEqual({
         chats: 35,
@@ -645,6 +655,8 @@ describe('backfillChatPublishSource', () => {
       });
       // 健康批次全程不调用 reportFailedRecords。
       expect(context.reportFailedRecords).not.toHaveBeenCalled();
+      // 第一批写入尚未结束前即已发出第二页范围预取读；关闭预取时会退化为 1 次而失败。
+      expect(findCallsWhenFirstWriteStarted).toBeGreaterThanOrEqual(2);
       // 主扫描 2 页单次直读 + validation 1 页直读 = 3 次 find（无任何 $in 二次回表）。
       expect(chatFind).toHaveBeenCalledTimes(3);
       // 两页共 18 条 shareId='pipe-share' 仅查 1 次 outlinks。
@@ -658,8 +670,111 @@ describe('backfillChatPublishSource', () => {
         id: channel._id
       });
     } finally {
+      chatWrite.mockRestore();
       chatFind.mockRestore();
       outlinkFind.mockRestore();
     }
+  });
+
+  it('范围读取期间中止或分片写入首错时停止后续写入，排空在途操作且不推进断点', async () => {
+    const seededChats = [];
+    for (let i = 0; i < 5; i++) {
+      seededChats.push(await seed({ chatId: `abort-chunk-${i}` }));
+    }
+
+    // 1. 范围读取期间信号中止，整批不发出任何 bulkWrite 且不保存回填游标。
+    const readAbortState = createContext();
+    const readAbortController = new AbortController();
+    readAbortState.context.signal = readAbortController.signal;
+    const origFind = MongoChat.collection.find.bind(MongoChat.collection);
+    const findSpy = vi.spyOn(MongoChat.collection, 'find').mockImplementation((...args) => {
+      const cursor = origFind(...args);
+      if (Object.hasOwn(args[1]?.projection ?? {}, 'source')) {
+        const origToArray = cursor.toArray.bind(cursor);
+        cursor.toArray = async () => {
+          const rows = await origToArray();
+          readAbortController.abort(new Error('aborted during range read'));
+          return rows;
+        };
+      }
+      return cursor;
+    });
+    const noWriteSpy = vi.spyOn(MongoChat.collection, 'bulkWrite');
+    try {
+      await expect(
+        backfillChatPublishSource(readAbortState.context, {
+          backfillBatchSize: 5,
+          writeChunkSize: 2,
+          writeConcurrency: { chats: 2 },
+          prefetch: false
+        })
+      ).rejects.toThrow('aborted during range read');
+      expect(noWriteSpy).not.toHaveBeenCalled();
+      expect(readAbortState.checkpoint()?.chats.lastId).toBeNull();
+      expect(await MongoChat.countDocuments({ publishSource: { $exists: true } })).toBe(0);
+    } finally {
+      findSpy.mockRestore();
+      noWriteSpy.mockRestore();
+    }
+
+    // 2. 分片并发期间第 1 片抛错、第 2 片挂起，排空后才报错、第 3 片不派发且断点不推进。
+    const chunkState = createContext();
+    let resolveInFlight!: () => void;
+    let markChunk2Entered!: () => void;
+    const chunk2Entered = new Promise<void>((resolve) => {
+      markChunk2Entered = resolve;
+    });
+    const inFlightGate = new Promise<void>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const origBulk = MongoChat.collection.bulkWrite.bind(MongoChat.collection);
+    let bulkCalls = 0;
+    const chunkBulkSpy = vi
+      .spyOn(MongoChat.collection, 'bulkWrite')
+      .mockImplementation(async (ops, options) => {
+        bulkCalls += 1;
+        if (bulkCalls === 1) {
+          await chunk2Entered;
+          throw new Error('chunk 1 write failed');
+        }
+        if (bulkCalls === 2) {
+          markChunk2Entered();
+          await inFlightGate;
+        }
+        return origBulk(ops, options);
+      });
+
+    let settled = false;
+    try {
+      const runPromise = backfillChatPublishSource(chunkState.context, {
+        backfillBatchSize: 5,
+        writeChunkSize: 2,
+        writeConcurrency: { chats: 2 },
+        prefetch: false
+      });
+      const rejection = runPromise.then(
+        () => undefined,
+        (error) => {
+          settled = true;
+          return error;
+        }
+      );
+
+      await chunk2Entered;
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(chunkBulkSpy).toHaveBeenCalledTimes(2);
+
+      resolveInFlight();
+      await expect(runPromise).rejects.toThrow('chunk 1 write failed');
+      expect(await rejection).toBeInstanceOf(Error);
+      expect(chunkBulkSpy).toHaveBeenCalledTimes(2);
+      expect(chunkState.checkpoint()?.chats.lastId).toBeNull();
+      expect(chunkState.checkpoint()?.chats.scanned).toBe(0);
+    } finally {
+      resolveInFlight?.();
+      chunkBulkSpy.mockRestore();
+    }
+    expect(seededChats).toHaveLength(5);
   });
 });

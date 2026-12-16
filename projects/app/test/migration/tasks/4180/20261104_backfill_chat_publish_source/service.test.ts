@@ -434,4 +434,124 @@ describe('backfillPublishSourceBatch', () => {
       chatFind.mockRestore();
     }
   });
+
+  it('分片并发写入在首错或中止后停止派发后续分片，并等待在途分片排空后再报错', async () => {
+    const records = await Promise.all(Array.from({ length: 5 }, () => seed()));
+    const ids = records.map((record) => String(record._id));
+
+    // 场景 1：3 片并发 2，第 2 片挂起在途，第 1 片随后失败，验证不会派发第 3 片且排空后再抛错。
+    let resolveInFlight!: () => void;
+    let markChunk2Entered!: () => void;
+    const chunk2Entered = new Promise<void>((resolve) => {
+      markChunk2Entered = resolve;
+    });
+    const inFlightGate = new Promise<void>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const originalBulk = MongoChat.collection.bulkWrite.bind(MongoChat.collection);
+    let callCount = 0;
+    const bulkSpy = vi
+      .spyOn(MongoChat.collection, 'bulkWrite')
+      .mockImplementation(async (ops, options) => {
+        callCount += 1;
+        if (callCount === 1) {
+          await chunk2Entered;
+          throw new Error('chunk-1 failed');
+        }
+        if (callCount === 2) {
+          markChunk2Entered();
+          await inFlightGate;
+        }
+        return originalBulk(ops, options);
+      });
+
+    let settled = false;
+    try {
+      const pending = backfillPublishSourceBatch({
+        stage: 'chats',
+        ids,
+        writeChunkSize: 2,
+        writeConcurrency: 2
+      });
+      const rejection = pending.then(
+        () => undefined,
+        (error) => {
+          settled = true;
+          return error;
+        }
+      );
+
+      await chunk2Entered;
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(bulkSpy).toHaveBeenCalledTimes(2);
+
+      resolveInFlight();
+      await expect(pending).rejects.toThrow('chunk-1 failed');
+      expect(await rejection).toBeInstanceOf(Error);
+      expect(bulkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resolveInFlight?.();
+      bulkSpy.mockRestore();
+    }
+
+    // 场景 2：重跑路径传入 AbortSignal，第 2 片挂起在途期间第 1 片触发中止，排空后抛中止原因且不派发第 3 片。
+    await MongoChat.collection.updateMany({}, { $unset: { publishSource: '' } });
+    const controller = new AbortController();
+    let resolveAbortInFlight!: () => void;
+    let markAbortChunk2Entered!: () => void;
+    const abortChunk2Entered = new Promise<void>((resolve) => {
+      markAbortChunk2Entered = resolve;
+    });
+    const abortInFlightGate = new Promise<void>((resolve) => {
+      resolveAbortInFlight = resolve;
+    });
+    let abortCallCount = 0;
+    const abortBulkSpy = vi
+      .spyOn(MongoChat.collection, 'bulkWrite')
+      .mockImplementation(async (ops, options) => {
+        abortCallCount += 1;
+        if (abortCallCount === 1) {
+          await abortChunk2Entered;
+          controller.abort(new Error('retry aborted in flight'));
+          return originalBulk(ops, options);
+        }
+        if (abortCallCount === 2) {
+          markAbortChunk2Entered();
+          await abortInFlightGate;
+        }
+        return originalBulk(ops, options);
+      });
+
+    let abortSettled = false;
+    try {
+      const pending = backfillPublishSourceBatch({
+        stage: 'chats',
+        ids,
+        writeChunkSize: 2,
+        writeConcurrency: 2,
+        signal: controller.signal
+      });
+      const rejection = pending.then(
+        () => undefined,
+        (error) => {
+          abortSettled = true;
+          return error;
+        }
+      );
+
+      await abortChunk2Entered;
+      await Promise.resolve();
+      expect(abortSettled).toBe(false);
+      expect(abortBulkSpy).toHaveBeenCalledTimes(2);
+
+      resolveAbortInFlight();
+      await expect(pending).rejects.toThrow('retry aborted in flight');
+      expect(await rejection).toBeInstanceOf(Error);
+      expect(abortBulkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resolveAbortInFlight?.();
+      abortBulkSpy.mockRestore();
+    }
+  });
 });
