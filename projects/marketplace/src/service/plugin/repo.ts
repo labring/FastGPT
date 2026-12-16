@@ -82,8 +82,14 @@ const getSourceFilter = (source: string) => {
   return { source };
 };
 
+type CachedToolIndexEntry = {
+  expiresAt: number;
+  indexes: MarketplaceToolIndexSchemaType[];
+};
+
 declare global {
   var marketplacePluginManifestCache: Map<string, MarketplaceToolManifestSchemaType> | undefined;
+  var marketplacePluginIndexCache: Map<'tool' | 'moderation', CachedToolIndexEntry> | undefined;
   var marketplaceSupersededRevisionCleanupSweeper: ReturnType<typeof setInterval> | undefined;
 }
 
@@ -92,6 +98,13 @@ const getManifestCache = () => {
     global.marketplacePluginManifestCache = new Map();
   }
   return global.marketplacePluginManifestCache;
+};
+
+const getIndexCache = () => {
+  if (!global.marketplacePluginIndexCache) {
+    global.marketplacePluginIndexCache = new Map();
+  }
+  return global.marketplacePluginIndexCache;
 };
 
 const getCacheKey = (
@@ -157,6 +170,26 @@ export class PluginRepo {
     }).lean();
 
     return indexes.map((index) => MarketplaceToolIndexZodSchema.parse(index));
+  }
+
+  /**
+   * 按插件类型缓存全量轻量索引，TTL 严格复用 MARKETPLACE_TOOL_LIST_CACHE_TTL_MS（10 分钟），
+   * 小于同版本覆盖延迟回收窗口 SUPERSEDED_REVISION_CLEANUP_DELAY_MS（11 分钟）。
+   */
+  async listCachedToolIndexes(type: 'tool' | 'moderation' = 'tool') {
+    const cache = getIndexCache();
+    const cached = cache.get(type);
+    const now = Date.now();
+    if (cached && cached.expiresAt > now) {
+      return cached.indexes;
+    }
+
+    const indexes = await this.listToolIndexes({ type });
+    cache.set(type, {
+      expiresAt: now + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+      indexes
+    });
+    return indexes;
   }
 
   /**
@@ -462,6 +495,7 @@ export class PluginRepo {
                   source: { $literal: record.source },
                   filename: { $literal: record.filename },
                   publishId: { $literal: record.publishId },
+                  engines: record.engines?.pluginServer ? { $literal: record.engines } : '$$REMOVE',
                   updateTime: record.updateTime
                 }
               },
@@ -544,6 +578,8 @@ export class PluginRepo {
   }
 
   invalidateToolCache(filter?: { pluginId?: string; version?: string }) {
+    getIndexCache().clear();
+
     if (!filter?.pluginId) {
       getManifestCache().clear();
       return;
@@ -622,6 +658,7 @@ export class PluginRepo {
     }
 
     const tool = parsedPkg.info as ToolDetailType;
+    const engines = tool.engines?.pluginServer ? tool.engines : index.engines;
     return MarketplaceToolManifestZodSchema.parse({
       type: parsedPkg.info.type,
       pluginId: index.pluginId,
@@ -629,6 +666,7 @@ export class PluginRepo {
       etag: index.etag,
       source: getIndexSource(index),
       publishId: index.publishId,
+      ...(engines ? { engines } : {}),
       tool,
       downloadObjectKey: pkgObjectKey,
       downloadUrl: getPkgDownloadURLByKey(pkgObjectKey),

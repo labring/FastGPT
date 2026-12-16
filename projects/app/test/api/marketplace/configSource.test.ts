@@ -36,6 +36,11 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
 });
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
+const versionMocks = vi.hoisted(() => ({
+  getPluginServerVersion: vi.fn<() => Promise<string | undefined>>()
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/version', () => versionMocks);
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authSystemAdmin: async () => ({}),
   authUserPer: async () => ({})
@@ -59,6 +64,7 @@ describe('Marketplace config source', () => {
       marketplaceUrl: 'https://stale.example.com'
     });
     setMarketplaceUrl('https://env.example.com');
+    versionMocks.getPluginServerVersion.mockReset().mockResolvedValue('1.4.0');
     fetchMock.mockReset().mockResolvedValue({ headers: new Headers(), status: 200, body: null });
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -79,6 +85,76 @@ describe('Marketplace config source', () => {
     );
     expect(fetchMock.mock.calls[0][0].url).toBe('https://env.example.com/api/models');
     expect(response.status).toHaveBeenCalledWith(200);
+  });
+
+  const invokeProxy = async ({
+    path,
+    headers
+  }: {
+    path: string[];
+    headers: Record<string, string>;
+  }) => {
+    const server = createServer((req, res) => {
+      const { apiReq, apiRes } = adaptNextApiPair(req, res);
+      apiReq.query = { path };
+      void handler(apiReq, apiRes);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      server.close();
+      throw new Error('Missing server port');
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const req = request(
+          { host: '127.0.0.1', port: address.port, path: '/', method: 'GET', headers },
+          (res) => {
+            res.resume();
+            res.on('end', resolve);
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+
+  it('strips spoofed x-fastgpt-plugin-version header and injects server version for non-admin routes', async () => {
+    versionMocks.getPluginServerVersion.mockResolvedValue('1.4.0-beta1');
+
+    await invokeProxy({
+      path: ['api', 'tool', 'list'],
+      headers: { 'x-fastgpt-plugin-version': '9.9.9' }
+    });
+
+    const forwardedRequest = fetchMock.mock.calls[0][0] as Request;
+    expect(forwardedRequest.headers.get('x-fastgpt-plugin-version')).toBe('1.4.0-beta1');
+  });
+
+  it('omits x-fastgpt-plugin-version when plugin server version is unavailable or for admin paths', async () => {
+    versionMocks.getPluginServerVersion.mockResolvedValue(undefined);
+
+    await invokeProxy({
+      path: ['api', 'tool', 'list'],
+      headers: { 'x-fastgpt-plugin-version': '9.9.9' }
+    });
+    expect(
+      (fetchMock.mock.calls[0][0] as Request).headers.get('x-fastgpt-plugin-version')
+    ).toBeNull();
+
+    versionMocks.getPluginServerVersion.mockResolvedValue('1.4.0');
+
+    await invokeProxy({
+      path: ['api', 'admin', 'plugins'],
+      headers: { 'x-fastgpt-plugin-version': '9.9.9' }
+    });
+    expect(
+      (fetchMock.mock.calls[1][0] as Request).headers.get('x-fastgpt-plugin-version')
+    ).toBeNull();
   });
 });
 

@@ -78,7 +78,11 @@ describe('/api/tool/getDownloadUrl', () => {
       res as any
     );
 
-    expect(dataMocks.getToolList).toHaveBeenCalledWith({ toolId: 'tool-a', version: '2.0.0' });
+    expect(dataMocks.getToolList).toHaveBeenCalledWith({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
     expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledWith('tool-a', 'tool');
     expect(res.body).toEqual({
       code: 200,
@@ -106,7 +110,11 @@ describe('/api/tool/getDownloadUrl', () => {
       res as any
     );
 
-    expect(dataMocks.getToolList).toHaveBeenCalledWith({ toolId: 'tool-a', version: '2.0.0' });
+    expect(dataMocks.getToolList).toHaveBeenCalledWith({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
     expect(res.body).toEqual({
       code: 200,
       data: 'https://cdn.example.com/tool-a/2.0.0.pkg'
@@ -135,32 +143,72 @@ describe('/api/tool/getDownloadUrl', () => {
     });
   });
 
-  it('keeps legacy fallback when no version is requested', async () => {
+  it('rejects missing tool in legacy mode and allows fallback only in wildcard public mode', async () => {
     dataMocks.getToolList.mockResolvedValue([]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
-    const res = createResponse();
+    const legacyRes = createResponse();
     await handler(
       {
         method: 'GET',
         query: { toolId: 'tool-a' },
         body: {}
       } as any,
-      res as any
+      legacyRes as any
     );
+    expect(legacyRes.statusCode).toBe(500);
+    expect(legacyRes.body).toEqual({
+      code: 500,
+      message: 'tool not found'
+    });
 
-    expect(dataMocks.getToolList).toHaveBeenCalledWith();
-    expect(res.body).toEqual({
+    const publicRes = createResponse();
+    await handler(
+      {
+        method: 'GET',
+        headers: { 'x-fastgpt-plugin-version': '*' },
+        query: { toolId: 'tool-a' },
+        body: {}
+      } as any,
+      publicRes as any
+    );
+    expect(publicRes.body).toEqual({
       code: 200,
       data: 'https://fallback.example.com/tool-a.pkg'
     });
   });
 
-  it('returns a URL list and counts downloads for batch requests', async () => {
+  it('rejects incompatible single tool download with 400', async () => {
     dataMocks.getToolList.mockResolvedValue([
-      { toolId: 'tool-a', downloadUrl: 'https://cdn.example.com/tool-a.pkg' },
-      { toolId: 'tool-b' },
-      { toolId: 'tool-c', downloadUrl: 'https://cdn.example.com/tool-c.pkg' }
+      {
+        toolId: 'tool-a',
+        version: '2.0.0',
+        compatible: false,
+        downloadUrl: 'https://cdn.example.com/tool-a/2.0.0.pkg'
+      }
+    ]);
+
+    const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'GET',
+        headers: { 'x-fastgpt-plugin-version': '1.3.2' },
+        query: { toolId: 'tool-a', version: '2.0.0' },
+        body: {}
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
+  });
+
+  it('returns URLs in exact request order for batch requests and fails if any item is incompatible', async () => {
+    dataMocks.getToolList.mockResolvedValue([
+      { toolId: 'tool-a', compatible: true, downloadUrl: 'https://cdn.example.com/tool-a.pkg' },
+      { toolId: 'tool-b', compatible: true },
+      { toolId: 'tool-c', compatible: false, downloadUrl: 'https://cdn.example.com/tool-c.pkg' }
     ]);
 
     const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
@@ -168,8 +216,9 @@ describe('/api/tool/getDownloadUrl', () => {
     await handler(
       {
         method: 'POST',
+        headers: { 'x-fastgpt-plugin-version': '1.4.0' },
         query: {},
-        body: { toolIds: ['tool-a', 'tool-b'] }
+        body: { toolIds: ['tool-b', 'tool-a'] }
       } as any,
       res as any
     );
@@ -177,7 +226,23 @@ describe('/api/tool/getDownloadUrl', () => {
     expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledTimes(2);
     expect(res.body).toEqual({
       code: 200,
-      data: ['https://cdn.example.com/tool-a.pkg', 'https://fallback.example.com/tool-b.pkg']
+      data: ['https://fallback.example.com/tool-b.pkg', 'https://cdn.example.com/tool-a.pkg']
+    });
+
+    const failRes = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { 'x-fastgpt-plugin-version': '1.4.0' },
+        query: {},
+        body: { toolIds: ['tool-a', 'tool-c'] }
+      } as any,
+      failRes as any
+    );
+    expect(failRes.statusCode).toBe(500);
+    expect(failRes.body).toMatchObject({
+      code: 500,
+      message: expect.stringContaining('tool-c')
     });
   });
 
@@ -205,7 +270,8 @@ describe('/api/tool/getDownloadUrl', () => {
     expect(dataMocks.getToolList).toHaveBeenCalledWith({
       toolId: 'mod-a',
       version: '1.0.0',
-      type: 'moderation'
+      type: 'moderation',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
     });
     expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledWith('mod-a', 'moderation');
     expect(res.statusCode).toBe(200);

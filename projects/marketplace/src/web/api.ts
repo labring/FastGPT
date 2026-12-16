@@ -2,12 +2,20 @@ import type { ToolListBody, ToolListResponse } from '@/pages/api/tool/list';
 import type { ToolDetailResponse } from '@/pages/api/tool/detail';
 import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
+import { MARKETPLACE_PLUGIN_VERSION_HEADER } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+
+const PUBLIC_MARKETPLACE_HEADERS = {
+  [MARKETPLACE_PLUGIN_VERSION_HEADER]: '*'
+};
 
 export const getMarketplaceTools = async (body: ToolListBody) => {
   const res = await fetch('api/tool/list', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' }
+    headers: {
+      'Content-Type': 'application/json',
+      ...PUBLIC_MARKETPLACE_HEADERS
+    }
   }).then((res) => res.json());
   return res.data as ToolListResponse;
 };
@@ -29,9 +37,10 @@ export const getMarketplaceToolDetail = async ({
     params.set('type', type);
   }
 
-  const res = await fetch(`api/tool/detail?${params.toString()}`, { method: 'GET' }).then((res) =>
-    res.json()
-  );
+  const res = await fetch(`api/tool/detail?${params.toString()}`, {
+    method: 'GET',
+    headers: PUBLIC_MARKETPLACE_HEADERS
+  }).then((res) => res.json());
   return res.data as ToolDetailResponse;
 };
 
@@ -48,7 +57,8 @@ export const getMarketplaceToolVersions = async (
   }
   const queryString = params.toString();
   const res = await fetch(`api/tool/versions${queryString ? `?${queryString}` : ''}`, {
-    method: 'GET'
+    method: 'GET',
+    headers: PUBLIC_MARKETPLACE_HEADERS
   }).then((res) => res.json());
   return res.data as ToolVersionListResponse;
 };
@@ -75,8 +85,9 @@ export const getDownloadURL = async ({
     params.set('type', type);
   }
 
-  const res = await fetch(`api/tool/getDownloadUrl?${params.toString()}`, { method: 'GET' }).then(
-    (res) => res.json()
-  );
+  const res = await fetch(`api/tool/getDownloadUrl?${params.toString()}`, {
+    method: 'GET',
+    headers: PUBLIC_MARKETPLACE_HEADERS
+  }).then((res) => res.json());
   return res.data as string;
 };

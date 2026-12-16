@@ -1,3 +1,4 @@
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolVersionList } from '@/service/tool/data';
 import {
   GetMarketplaceToolVersionsQuerySchema,
@@ -24,7 +25,8 @@ async function handler(
     querySchema: GetMarketplaceToolVersionsQuerySchema
   });
 
-  return getToolVersionList(toolId, type);
+  const client = resolveMarketplaceClientCompatibility(req);
+  return getToolVersionList({ toolId, type, client });
 }
 
 export default NextAPI(handler);
