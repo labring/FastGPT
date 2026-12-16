@@ -29,6 +29,7 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getOptionalToolInput } from '../utils/toolInput';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
+import { resolveHttpToolExecutionHeaderSecret } from '../../../app/httpTool/url';
 import {
   getWorkflowContext,
   getWorkflowResourceContext,
@@ -172,6 +173,12 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     headerSecret?: StoreSecretValueType | null;
     customHeaders?: string | Record<string, string>;
   }) => {
+    const effectiveHeaderSecret = resolveHttpToolExecutionHeaderSecret({
+      toolHeaderSecret: tool.headerSecret,
+      toolSetHeaderSecret: headerSecret,
+      baseUrl,
+      toolPath: tool.path
+    });
     toolInput = params;
     const httpRace = await raceWithAbortSignal(
       runHTTPTool({
@@ -180,7 +187,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         toolPath: tool.path,
         method: tool.method,
         params,
-        headerSecret: tool.headerSecret || headerSecret,
+        headerSecret: effectiveHeaderSecret,
         customHeaders: customHeaders
           ? typeof customHeaders === 'string'
             ? JSON.parse(customHeaders)

@@ -21,6 +21,7 @@ import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { assertMCPUrlNotInternal, getMCPChildren, MCPClient } from '../../../../../../app/mcp';
 import { getHTTPToolList, runHTTPTool } from '../../../../../../app/http';
+import { resolveHttpToolExecutionHeaderSecret } from '../../../../../../app/httpTool/url';
 import { getAppVersionById } from '../../../../../../app/version/controller';
 import {
   HttpToolSetRuntimeConfigSchema,
@@ -421,6 +422,13 @@ export const dispatchTool = async ({
         return Promise.reject(`HTTP tool ${toolName} not found`);
       }
 
+      const effectiveHeaderSecret = resolveHttpToolExecutionHeaderSecret({
+        toolHeaderSecret: httpTool.headerSecret,
+        toolSetHeaderSecret: headerSecret,
+        baseUrl,
+        toolPath: httpTool.path
+      });
+
       const httpRace = await raceWithAbortSignal(
         runHTTPTool({
           apiSchemaStr: toolSetData?.apiSchemaStr,
@@ -428,7 +436,7 @@ export const dispatchTool = async ({
           toolPath: httpTool.path,
           method: httpTool.method,
           params,
-          headerSecret: httpTool.headerSecret || headerSecret,
+          headerSecret: effectiveHeaderSecret,
           customHeaders: customHeaders
             ? typeof customHeaders === 'string'
               ? JSON.parse(customHeaders)

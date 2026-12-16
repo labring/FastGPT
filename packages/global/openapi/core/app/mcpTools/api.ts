@@ -1,5 +1,6 @@
 import z from 'zod';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { StoreSecretValueTypeApiInputSchema } from '../../../../common/secret/utils';
 import { CreateAppBodyBaseSchema } from '../common/api';
@@ -111,10 +112,12 @@ export type GetMcpChildrenResponseType = z.infer<typeof GetMcpChildrenResponseSc
 export const GetMcpToolsBodySchema = z
   .object({
     url: McpServerUrlSchema,
-    appId: z.string().optional().meta({
+    appId: EntityIdStringSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
       description: '所属应用 ID，用于复用服务端保存的请求头密钥'
     }),
     nodeId: z.string().optional().meta({
+      example: 'node-mcp-1',
       description: '所属节点 ID，用于在工作流调试或配置时定位服务端保存的请求头密钥'
     }),
     headerSecret: StoreSecretValueTypeApiInputSchema.optional().meta({
@@ -140,10 +143,12 @@ export type GetMcpToolsResponseType = z.infer<typeof GetMcpToolsResponseSchema>;
 export const RunMcpToolBodySchema = z
   .object({
     url: McpServerUrlSchema,
-    appId: z.string().optional().meta({
+    appId: EntityIdStringSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
       description: '所属应用 ID，用于复用服务端保存的请求头密钥'
     }),
     nodeId: z.string().optional().meta({
+      example: 'node-mcp-1',
       description: '所属节点 ID，用于在工作流调试或配置时定位服务端保存的请求头密钥'
     }),
     toolName: z.string().meta({

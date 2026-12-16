@@ -157,5 +157,16 @@ describe('standalone toolset debug API compatibility', () => {
     });
     expect(runHttpRes.code).toBeGreaterThanOrEqual(400);
     expect(mocks.runHTTPTool).not.toHaveBeenCalled();
+
+    const invalidAppIdRes = await Call(getMCPTools, {
+      auth,
+      body: {
+        appId: 'not-an-entity-id',
+        url: 'https://203.0.113.10/mcp',
+        headerSecret: { Authorization: { value: 'plain-token' } }
+      }
+    });
+    expect(invalidAppIdRes.code).toBeGreaterThanOrEqual(400);
+    expect(mocks.constructor).not.toHaveBeenCalled();
   });
 });

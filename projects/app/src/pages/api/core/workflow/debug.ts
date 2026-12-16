@@ -80,7 +80,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   await hydrateWorkflowNodeSecrets({
     nodes,
     loadPreviousNodes: async () => (await loadDraftWorkflow()).nodes,
-    onUnmatchedCipher: 'reject'
+    onUnmatchedCipher: 'reject',
+    allowExpandedToolSetFallback: true
   });
 
   const normalizedInterruptId = interruptId?.trim() || undefined;

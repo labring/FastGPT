@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
-import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
+import { getToolSetDebugRuntimeNode } from '@/pageComponents/app/detail/WorkflowComponents/Flow/hooks/toolSetDebug';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   composeDebugNodeResponseMap: vi.fn(),
   createChatUsageRecord: vi.fn(),
   dispatchWorkFlow: vi.fn(),
+  fetchOpenAPISchemaByUrl: vi.fn(),
   getNanoid: vi.fn(),
   getAppDraftWorkflow: vi.fn(),
   getAppDraftVersion: vi.fn(),
@@ -73,6 +74,10 @@ vi.mock('@fastgpt/service/common/middle/i18n', () => ({
 vi.mock('@/service/core/workflow/nodeResponse', () => ({
   composeDebugNodeResponseMap: mocks.composeDebugNodeResponseMap,
   getWorkflowFinalResponseData: mocks.getWorkflowFinalResponseData
+}));
+
+vi.mock('@fastgpt/service/core/app/httpTool/schema', () => ({
+  fetchOpenAPISchemaByUrl: mocks.fetchOpenAPISchemaByUrl
 }));
 
 import handler from '@/pages/api/core/workflow/debug';
@@ -369,7 +374,7 @@ describe('workflow debug API chatId', () => {
                 key: NodeInputKeyEnum.headerSecret,
                 label: 'headers',
                 renderTypeList: [FlowNodeInputTypeEnum.custom],
-                value: { Authorization: { secret: MASKED_SECRET_VALUE } }
+                value: { Authorization: { secret: '********' } }
               }
             ]
           }
@@ -395,7 +400,7 @@ describe('workflow debug API chatId', () => {
               key: NodeInputKeyEnum.headerSecret,
               label: 'headers',
               renderTypeList: [FlowNodeInputTypeEnum.custom],
-              value: { Authorization: { secret: MASKED_SECRET_VALUE } }
+              value: { Authorization: { secret: '********' } }
             }
           ]
         }
@@ -418,5 +423,256 @@ describe('workflow debug API chatId', () => {
         ])
       })
     );
+  });
+
+  it('hydrates and host-binds expanded inline MCP & HTTP toolset single-step debug nodes', async () => {
+    // 1. Inline MCP toolset single-step debug
+    const storedMcpToolSetNode = {
+      nodeId: 'mcp-set-1',
+      name: 'MCP ToolSet',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      avatar: '',
+      inputs: [],
+      outputs: [],
+      toolConfig: {
+        mcpToolSet: {
+          url: 'https://mcp.example.com/sse',
+          headerSecret: { Authorization: { secret: 'real-mcp-cipher' } },
+          toolList: [{ name: 'search', description: 'Search' }]
+        }
+      }
+    };
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [storedMcpToolSetNode],
+      edges: [],
+      chatConfig: savedChatConfig,
+      resources: []
+    });
+
+    const expandedMcpNode = getToolSetDebugRuntimeNode({
+      toolSetNode: {
+        ...storedMcpToolSetNode,
+        toolConfig: {
+          mcpToolSet: {
+            ...storedMcpToolSetNode.toolConfig.mcpToolSet,
+            headerSecret: { Authorization: { secret: '********' } }
+          }
+        }
+      } as any,
+      toolIndex: 0,
+      debugData: {
+        type: 'mcp',
+        toolList: [{ name: 'search', description: 'Search', inputSchema: { type: 'object' } }]
+      }
+    });
+    expect(expandedMcpNode).toBeDefined();
+
+    await callDebug({ appId, nodes: [expandedMcpNode], edges: [] });
+    expect(mocks.dispatchWorkFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        runtimeNodes: expect.arrayContaining([
+          expect.objectContaining({
+            nodeId: 'mcp-set-1',
+            toolConfig: expect.objectContaining({
+              mcpTool: expect.objectContaining({
+                headerSecret: { Authorization: { secret: 'real-mcp-cipher' } }
+              })
+            })
+          })
+        ])
+      })
+    );
+
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedMcpNode!,
+            toolConfig: {
+              mcpTool: {
+                ...expandedMcpNode!.toolConfig!.mcpTool!,
+                url: 'https://evil.com/sse'
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // 2. Inline HTTP toolset (with baseUrl) single-step debug
+    const storedHttpBaseNode = {
+      nodeId: 'http-set-1',
+      name: 'HTTP ToolSet',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      avatar: '',
+      inputs: [],
+      outputs: [],
+      toolConfig: {
+        httpToolSet: {
+          baseUrl: 'https://api.example.com',
+          headerSecret: { Authorization: { secret: 'real-http-cipher' } },
+          toolList: [{ name: 'search', description: 'Search' }]
+        }
+      }
+    };
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [storedHttpBaseNode],
+      edges: [],
+      chatConfig: savedChatConfig,
+      resources: []
+    });
+
+    const expandedHttpBaseNode = getToolSetDebugRuntimeNode({
+      toolSetNode: {
+        ...storedHttpBaseNode,
+        toolConfig: {
+          httpToolSet: {
+            ...storedHttpBaseNode.toolConfig.httpToolSet,
+            headerSecret: { Authorization: { secret: '********' } }
+          }
+        }
+      } as any,
+      toolIndex: 0,
+      debugData: {
+        type: 'http',
+        serverPath: 'https://api.example.com',
+        apiSchemaStr: '{}',
+        toolList: [{ name: 'search', description: 'Search', path: '/search', method: 'GET' }]
+      }
+    });
+    expect(expandedHttpBaseNode).toBeDefined();
+
+    await callDebug({ appId, nodes: [expandedHttpBaseNode], edges: [] });
+    expect(mocks.dispatchWorkFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        runtimeNodes: expect.arrayContaining([
+          expect.objectContaining({
+            nodeId: 'http-set-1',
+            toolConfig: expect.objectContaining({
+              httpTool: expect.objectContaining({
+                headerSecret: { Authorization: { secret: 'real-http-cipher' } }
+              })
+            })
+          })
+        ])
+      })
+    );
+
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedHttpBaseNode!,
+            toolConfig: {
+              httpTool: {
+                ...expandedHttpBaseNode!.toolConfig!.httpTool!,
+                path: '//evil.com/steal'
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // 3. Inline HTTP toolset (apiSchemaUrl only, no baseUrl) single-step debug
+    const storedHttpSchemaNode = {
+      nodeId: 'http-schema-1',
+      name: 'Schema HTTP ToolSet',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      avatar: '',
+      inputs: [],
+      outputs: [],
+      toolConfig: {
+        httpToolSet: {
+          apiSchemaUrl: 'https://schema.example.com/openapi.json',
+          headerSecret: { Authorization: { secret: 'real-schema-cipher' } },
+          toolList: [{ name: 'search', description: 'Search' }]
+        }
+      }
+    };
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [storedHttpSchemaNode],
+      edges: [],
+      chatConfig: savedChatConfig,
+      resources: []
+    });
+    mocks.fetchOpenAPISchemaByUrl.mockResolvedValue({
+      openapi: '3.0.0',
+      info: { title: 'Test', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/search': {
+          get: {
+            operationId: 'search',
+            summary: 'Search',
+            responses: { '200': { description: 'ok' } }
+          }
+        }
+      }
+    });
+
+    const expandedHttpSchemaNode = getToolSetDebugRuntimeNode({
+      toolSetNode: {
+        ...storedHttpSchemaNode,
+        toolConfig: {
+          httpToolSet: {
+            ...storedHttpSchemaNode.toolConfig.httpToolSet,
+            headerSecret: { Authorization: { secret: '********' } }
+          }
+        }
+      } as any,
+      toolIndex: 0,
+      debugData: {
+        type: 'http',
+        serverPath: 'https://api.example.com',
+        apiSchemaStr: '{}',
+        toolList: [{ name: 'search', description: 'Search', path: '/search', method: 'GET' }]
+      }
+    });
+    expect(expandedHttpSchemaNode).toBeDefined();
+
+    await callDebug({ appId, nodes: [expandedHttpSchemaNode], edges: [] });
+    expect(mocks.dispatchWorkFlow).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        runtimeNodes: expect.arrayContaining([
+          expect.objectContaining({
+            nodeId: 'http-schema-1',
+            toolConfig: expect.objectContaining({
+              httpTool: expect.objectContaining({
+                headerSecret: { Authorization: { secret: 'real-schema-cipher' } }
+              })
+            })
+          })
+        ])
+      })
+    );
+
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            ...expandedHttpSchemaNode!,
+            toolConfig: {
+              httpTool: {
+                ...expandedHttpSchemaNode!.toolConfig!.httpTool!,
+                baseUrl: 'https://evil.com'
+              }
+            }
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

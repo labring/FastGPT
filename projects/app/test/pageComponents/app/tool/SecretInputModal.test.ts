@@ -1083,4 +1083,93 @@ describe('sanitizeImportedWorkflowSecrets', () => {
       'network timeout'
     );
   });
+
+  it('strips static encrypted ciphertexts across toolConfig, inputs, and agent selectedTools while preserving refs', async () => {
+    const fetchSecretList = vi.fn();
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'mcp-1',
+        name: 'MCP',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          mcpToolSet: {
+            url: 'https://mcp.example.com/sse',
+            headerSecret: {
+              Bearer: { secret: 'foreign-cipher' },
+              Env: { ref: ['start', 'token'] }
+            },
+            toolList: []
+          }
+        }
+      },
+      {
+        nodeId: 'http-1',
+        name: 'HTTP',
+        flowNodeType: FlowNodeTypeEnum.httpRequest468,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.headerSecret,
+            label: 'headers',
+            renderTypeList: [FlowNodeInputTypeEnum.custom],
+            value: { Authorization: { secret: 'foreign-cipher' } }
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'agent-1',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                id: 'mcp-inline',
+                toolConfig: {
+                  mcpTool: {
+                    name: 'search',
+                    description: 'search',
+                    inputSchema: { type: 'object', properties: {} },
+                    url: 'https://mcp.example.com/sse',
+                    headerSecret: { Authorization: { secret: 'foreign-cipher' } }
+                  }
+                },
+                config: {
+                  [NodeInputKeyEnum.headerSecret]: { 'X-Api': { secret: 'foreign-cipher' } },
+                  passwordField: { secret: 'foreign-cipher' }
+                }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const sanitized = await sanitizeImportedWorkflowSecrets({ nodes, fetchSecretList });
+
+    expect(fetchSecretList).not.toHaveBeenCalled();
+    expect(sanitized[0].toolConfig?.mcpToolSet).toMatchObject({
+      headerSecret: {
+        Bearer: { value: '' },
+        Env: { ref: ['start', 'token'] }
+      }
+    });
+    expect(sanitized[1].inputs[0].value).toEqual({
+      Authorization: { value: '' }
+    });
+    const agentTools = sanitized[2].inputs[0].value as Array<any>;
+    expect(agentTools[0].toolConfig.mcpTool.headerSecret).toEqual({
+      Authorization: { value: '' }
+    });
+    expect(agentTools[0].config).toEqual({
+      [NodeInputKeyEnum.headerSecret]: { 'X-Api': { value: '' } },
+      passwordField: { value: '' }
+    });
+  });
 });

@@ -6,10 +6,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
-import {
-  isTargetOriginUnchanged,
-  mergeBoundHeaderSecret
-} from '@fastgpt/service/core/app/tool/secretBinding';
+import { hydrateHttpToolSetSecrets } from '@fastgpt/service/core/app/tool/secretBinding';
 import { hasClientSecretCipher } from '@fastgpt/global/common/secret/utils';
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
@@ -54,58 +51,21 @@ async function handler(
     : undefined;
   const prevHttp = prevHttpRaw && !('toolId' in prevHttpRaw) ? prevHttpRaw : undefined;
 
-  const resolvedHeaderSecret = hasClientSecretCipher(headerSecret)
-    ? mergeBoundHeaderSecret({
-        incoming: headerSecret,
-        stored: prevHttp?.headerSecret,
-        targetMatched: Boolean(
-          prevHttp &&
-          isTargetOriginUnchanged(
-            { kind: 'http', baseUrl: prevHttp.baseUrl },
-            { kind: 'http', baseUrl }
-          )
-        ),
+  const hydrated = needsHydration
+    ? hydrateHttpToolSetSecrets({
+        incoming: { baseUrl, headerSecret, toolList },
+        stored: prevHttp,
         onUnmatchedCipher: 'reject'
       })
-    : headerSecret;
+    : { headerSecret, toolList };
 
-  const formatedHeaderAuth = storeSecretValue(resolvedHeaderSecret);
+  const formatedHeaderAuth = storeSecretValue(hydrated.headerSecret);
 
-  const formattedToolList = toolList.map((tool) => {
-    const resolvedToolSecret = hasClientSecretCipher(tool.headerSecret)
-      ? (() => {
-          const prevTool = prevHttp?.toolList?.find((item) => item.name === tool.name);
-          const prevToolSecret =
-            prevTool && 'headerSecret' in prevTool ? prevTool.headerSecret : undefined;
-          const prevToolPath =
-            prevTool && 'path' in prevTool && typeof prevTool.path === 'string'
-              ? prevTool.path
-              : undefined;
-          return mergeBoundHeaderSecret({
-            incoming: tool.headerSecret,
-            stored: prevToolSecret,
-            targetMatched: Boolean(
-              prevHttp &&
-              prevTool &&
-              isTargetOriginUnchanged(
-                {
-                  kind: 'http',
-                  baseUrl: prevHttp.baseUrl,
-                  toolPath: prevToolPath
-                },
-                { kind: 'http', baseUrl, toolPath: tool.path }
-              )
-            ),
-            onUnmatchedCipher: 'reject'
-          });
-        })()
-      : tool.headerSecret;
-
-    return {
-      ...tool,
-      headerSecret: resolvedToolSecret ? storeSecretValue(resolvedToolSecret) : undefined
-    };
-  });
+  const hydratedToolList = (hydrated.toolList ?? toolList) as UpdateHttpToolsBodyType['toolList'];
+  const formattedToolList = hydratedToolList.map((tool) => ({
+    ...tool,
+    headerSecret: tool.headerSecret ? storeSecretValue(tool.headerSecret) : undefined
+  }));
 
   const toolSetRuntimeNode = getHTTPToolSetRuntimeNode({
     name: app.name,

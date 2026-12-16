@@ -11,6 +11,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import { hasClientSecretCipher } from '@fastgpt/global/common/secret/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   CreateMcpToolsBodySchema,
@@ -46,7 +47,10 @@ async function handler(
   await assertMCPUrlNotInternal(url);
 
   if (hasClientSecretCipher(headerSecret)) {
-    throw new UserConfigError('新建 MCP 工具集时不允许提交密文凭据，请重新填写密钥');
+    throw new UserConfigError(
+      'Encrypted credentials cannot be submitted when creating a new MCP toolset',
+      i18nT('app:secret_binding_error_create_mcp_cipher')
+    );
   }
 
   const formatedHeaderAuth = storeSecretValue(headerSecret);

@@ -106,6 +106,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
+    let draftNodesPromise: ReturnType<typeof getAppDraftWorkflow> | undefined;
+    const loadPreviousNodes = async () => {
+      if (!draftNodesPromise) {
+        draftNodesPromise = getAppDraftWorkflow(app._id, app);
+      }
+      return (await draftNodesPromise).nodes;
+    };
     const [resources] = await Promise.all([
       prepareAppWorkflowResources({
         appId,
@@ -117,14 +124,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }),
       assertNodesTeamSecretAccess({
         nodes,
-        loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+        loadPreviousNodes,
         teamId: String(app.teamId),
         tmbId
       })
     ]);
     await hydrateWorkflowNodeSecrets({
       nodes,
-      loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
+      loadPreviousNodes,
       onUnmatchedCipher: 'reject'
     });
 

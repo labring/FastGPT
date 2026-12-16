@@ -1,5 +1,4 @@
 import z from 'zod';
-import { MASKED_SECRET_VALUE } from './constants';
 import {
   CompatibleSecretValueSchema,
   SecretValueParseSchema,
@@ -74,20 +73,5 @@ export const hasClientSecretCipher = (store: unknown): boolean => {
 
   return Object.values(store as Record<string, unknown>).some((value) =>
     isClientSecretCipher(value)
-  );
-};
-
-/** 将单个已落库密文替换为固定占位符，避免真实 AES-GCM 密文下发到客户端。 */
-export const maskSecretValue = (value: SecretValueType): SecretValueType => {
-  if ('secret' in value && value.secret !== '') {
-    return { secret: MASKED_SECRET_VALUE };
-  }
-  return value;
-};
-
-/** 将凭据表中的密文字段脱敏为固定占位符，保留 key、空值和环境变量引用结构。 */
-export const maskSecretStore = (store: StoreSecretValueType): StoreSecretValueType => {
-  return Object.fromEntries(
-    Object.entries(store).map(([key, item]) => [key, maskSecretValue(item)])
   );
 };

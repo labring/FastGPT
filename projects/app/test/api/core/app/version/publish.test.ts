@@ -46,7 +46,11 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
-import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import {
+  getAppDraftWorkflow,
+  getAppLatestVersion
+} from '@fastgpt/service/core/app/version/controller';
 import {
   countAppVersionDocs,
   createAppVersionDoc,
@@ -1664,5 +1668,263 @@ describe('publish optional model defaults', () => {
         })
       })
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('publish secret ciphertext binding', () => {
+  const getHttpToolSetHeaderSecret = (
+    workflow: Awaited<ReturnType<typeof getAppLatestVersion>>
+  ): { Authorization?: { secret?: string } } | undefined => {
+    const httpToolSet = workflow.nodes[0]?.toolConfig?.httpToolSet;
+    return httpToolSet && 'headerSecret' in httpToolSet
+      ? (httpToolSet.headerSecret as { Authorization?: { secret?: string } } | undefined)
+      : undefined;
+  };
+
+  const createInlineHttpSchemaNode = ({
+    apiSchemaUrl,
+    headerSecret
+  }: {
+    apiSchemaUrl: string;
+    headerSecret: Record<string, unknown>;
+  }): NonNullable<PublishAppBodyType['nodes']>[number] => ({
+    nodeId: 'inline-http-schema',
+    name: 'Inline HTTP Schema ToolSet',
+    flowNodeType: FlowNodeTypeEnum.toolSet,
+    outputs: [],
+    inputs: [],
+    toolConfig: {
+      httpToolSet: {
+        apiSchemaUrl,
+        headerSecret: headerSecret as any,
+        toolList: [{ name: 'search', description: 'Search' }]
+      }
+    }
+  });
+
+  const createHttpRequestNode = ({
+    nodeId,
+    url,
+    headerSecret
+  }: {
+    nodeId: string;
+    url: string;
+    headerSecret: Record<string, unknown>;
+  }): NonNullable<PublishAppBodyType['nodes']>[number] => ({
+    nodeId,
+    name: 'HTTP Request',
+    flowNodeType: FlowNodeTypeEnum.httpRequest468,
+    outputs: [],
+    inputs: [
+      {
+        key: NodeInputKeyEnum.httpReqUrl,
+        label: 'URL',
+        renderTypeList: [FlowNodeInputTypeEnum.input],
+        value: url
+      },
+      {
+        key: NodeInputKeyEnum.headerSecret,
+        label: 'Header Secret',
+        renderTypeList: [FlowNodeInputTypeEnum.custom],
+        value: headerSecret
+      }
+    ]
+  });
+
+  it('preserves stored encrypted headerSecret for apiSchemaUrl-only inline HTTP toolsets across re-save/publish', async () => {
+    const user = await getUser('publish-inline-http-schema-secret');
+    const app = await insertAppDoc({
+      name: 'Workflow with schema-only inline HTTP toolset',
+      type: AppTypeEnum.workflow,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
+
+    const initialResult = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: false,
+        nodes: [
+          createInlineHttpSchemaNode({
+            apiSchemaUrl: 'https://schema.example.com/openapi.json',
+            headerSecret: { Authorization: { value: 'raw-schema-secret' } }
+          })
+        ]
+      }
+    });
+    expect(initialResult.code, JSON.stringify(initialResult)).toBe(200);
+
+    const savedV1 = await getAppDraftWorkflow(String(app._id));
+    const storedSecret = getHttpToolSetHeaderSecret(savedV1);
+    const storedCipher = storedSecret?.Authorization?.secret;
+    expect(typeof storedCipher === 'string' && storedCipher.length > 0).toBe(true);
+
+    // 1. Re-save draft with client submitting the stored cipher (v4.18.x / current read response shape)
+    const resaveWithCipher = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: false,
+        nodes: [
+          createInlineHttpSchemaNode({
+            apiSchemaUrl: 'https://schema.example.com/openapi.json',
+            headerSecret: { Authorization: { secret: storedCipher } }
+          })
+        ]
+      }
+    });
+    expect(resaveWithCipher.code, JSON.stringify(resaveWithCipher)).toBe(200);
+
+    const savedV2 = await getAppDraftWorkflow(String(app._id));
+    expect(getHttpToolSetHeaderSecret(savedV2)).toEqual({
+      Authorization: { secret: storedCipher }
+    });
+
+    // 2. Publish with client submitting mask '********'
+    const publishWithMask = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: true,
+        nodes: [
+          createInlineHttpSchemaNode({
+            apiSchemaUrl: 'https://schema.example.com/openapi.json',
+            headerSecret: { Authorization: { secret: '********' } }
+          })
+        ]
+      }
+    });
+    expect(publishWithMask.code, JSON.stringify(publishWithMask)).toBe(200);
+
+    const savedV3 = await getAppLatestVersion(String(app._id));
+    expect(getHttpToolSetHeaderSecret(savedV3)).toEqual({
+      Authorization: { secret: storedCipher }
+    });
+  });
+
+  it('rejects host changes carrying cipher/mask with HTTP 400 and leaves latest DB version intact', async () => {
+    const user = await getUser('publish-host-change-reject');
+    const app = await insertAppDoc({
+      name: 'Workflow host change guard',
+      type: AppTypeEnum.workflow,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
+
+    const initialResult = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: true,
+        versionName: 'v1',
+        nodes: [
+          createInlineHttpSchemaNode({
+            apiSchemaUrl: 'https://schema.example.com/openapi.json',
+            headerSecret: { Authorization: { value: 'raw-schema-secret' } }
+          })
+        ]
+      }
+    });
+    expect(initialResult.code, JSON.stringify(initialResult)).toBe(200);
+
+    const countBefore = await countAppVersionDocs({ appId: app._id });
+    const latestBefore = await getAppLatestVersion(String(app._id));
+    const storedCipher = getHttpToolSetHeaderSecret(latestBefore)?.Authorization?.secret;
+    expect(storedCipher).toBeTruthy();
+
+    const rejectedResult = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: true,
+        nodes: [
+          createInlineHttpSchemaNode({
+            apiSchemaUrl: 'https://evil.com/openapi.json',
+            headerSecret: { Authorization: { secret: storedCipher } }
+          })
+        ]
+      }
+    });
+    expect(rejectedResult.error).toBeInstanceOf(UserConfigError);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(countBefore);
+
+    const latestAfter = await getAppLatestVersion(String(app._id));
+    expect(latestAfter.versionId).toBe(latestBefore.versionId);
+    expect(latestAfter.nodes[0]?.toolConfig?.httpToolSet).toMatchObject({
+      apiSchemaUrl: 'https://schema.example.com/openapi.json',
+      headerSecret: { Authorization: { secret: storedCipher } }
+    });
+  });
+
+  it('hydrates secrets from a historical version of the same app when restoring a previously deleted node', async () => {
+    const user = await getUser('publish-historical-restore');
+    const app = await insertAppDoc({
+      name: 'Workflow historical secret restore',
+      type: AppTypeEnum.workflow,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
+
+    // v1: saves http-old bound to https://api.example.com/v1
+    const v1Result = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: true,
+        versionName: 'v1',
+        nodes: [
+          createHttpRequestNode({
+            nodeId: 'http-old',
+            url: 'https://api.example.com/v1',
+            headerSecret: { Authorization: { value: 'historical-secret' } }
+          })
+        ]
+      }
+    });
+    expect(v1Result.code, JSON.stringify(v1Result)).toBe(200);
+    const v1Workflow = await getAppLatestVersion(String(app._id));
+    const v1Cipher = (
+      v1Workflow.nodes[0]?.inputs.find((input) => input.key === NodeInputKeyEnum.headerSecret)
+        ?.value as { Authorization?: { secret?: string } }
+    )?.Authorization?.secret;
+    expect(v1Cipher).toBeTruthy();
+
+    // v2: removes http-old from the latest draft
+    const v2Result = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: false,
+        nodes: []
+      }
+    });
+    expect(v2Result.code, JSON.stringify(v2Result)).toBe(200);
+
+    // v3: restores http-old from historical version onto same origin https://api.example.com/v2
+    const v3Result = await Call<PublishAppBodyType>(handler, {
+      auth: user,
+      query: { appId: String(app._id) },
+      body: {
+        isPublish: true,
+        versionName: 'v3',
+        nodes: [
+          createHttpRequestNode({
+            nodeId: 'http-old',
+            url: 'https://api.example.com/v2',
+            headerSecret: { Authorization: { secret: '********' } }
+          })
+        ]
+      }
+    });
+    expect(v3Result.code, JSON.stringify(v3Result)).toBe(200);
+
+    const v3Workflow = await getAppLatestVersion(String(app._id));
+    expect(
+      v3Workflow.nodes[0]?.inputs.find((input) => input.key === NodeInputKeyEnum.headerSecret)
+        ?.value
+    ).toEqual({
+      Authorization: { secret: v1Cipher }
+    });
   });
 });

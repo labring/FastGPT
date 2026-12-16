@@ -1,4 +1,5 @@
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { hasContextCheckpoint } from '@fastgpt/global/core/chat/utils';
@@ -42,6 +43,7 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 
 import { getHTTPToolList } from '../../../app/http';
 import { fetchOpenAPISchemaByUrl } from '../../../app/httpTool/schema';
+import { extractStaticUrlOrigin, resolveHttpToolTargetOrigin } from '../../../app/httpTool/url';
 import { getWorkflowResourceContext } from '../context';
 import { filterWorkflowToolList } from '../context/resource';
 import { loadWorkflowAppResource } from '../../resource/service';
@@ -691,8 +693,25 @@ export const rewriteRuntimeWorkFlow = async ({
               toolList: parsedToolList,
               summaries: httpToolSet.toolList
             });
+            const effectiveBaseUrl = httpToolSet.baseUrl?.trim() || apiSchema.serverPath;
+            const baseOrigin = extractStaticUrlOrigin(effectiveBaseUrl);
+            const hasCommonSecret = Boolean(
+              httpToolSet.headerSecret && Object.keys(httpToolSet.headerSecret).length > 0
+            );
 
             toolList.forEach((tool, index) => {
+              if (hasCommonSecret && effectiveBaseUrl?.trim()) {
+                const targetOrigin = resolveHttpToolTargetOrigin({
+                  baseUrl: effectiveBaseUrl,
+                  toolPath: tool.path
+                });
+                if (!baseOrigin || !targetOrigin || targetOrigin !== baseOrigin) {
+                  throw new UserConfigError(
+                    'HTTP tool target origin mismatch for common credentials',
+                    i18nT('app:secret_binding_error_reconfigure_required')
+                  );
+                }
+              }
               const runtimeNode = getHTTPToolRuntimeNode({
                 tool,
                 nodeId: getInlineToolSetChildNodeId({ toolSetNodeId: toolSetNode.nodeId, tool }),
@@ -705,7 +724,7 @@ export const rewriteRuntimeWorkFlow = async ({
                 ...runtimeNode.toolConfig,
                 httpTool: {
                   ...toolWithoutHeaderSecret,
-                  baseUrl: httpToolSet.baseUrl?.trim() || apiSchema.serverPath,
+                  baseUrl: effectiveBaseUrl,
                   apiSchemaStr,
                   customHeaders: httpToolSet.customHeaders,
                   headerSecret: httpToolSet.headerSecret ?? undefined

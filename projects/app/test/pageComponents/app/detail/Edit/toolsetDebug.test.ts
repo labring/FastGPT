@@ -97,7 +97,10 @@ describe('toolset debug page schema consumers', () => {
     expect(mocks.fields.find((field) => field.fieldName === 'query')?.required).toBe(true);
     await mocks.run({ query: 'debug' });
     expect(mocks.postHTTP).toHaveBeenCalledWith({
+      appId: 'app-id',
+      apiSchemaStr: undefined,
       baseUrl: 'https://example.com',
+      toolName: 'search',
       toolPath: '/draft',
       method: 'PUT',
       params: { query: 'debug' },
@@ -121,6 +124,7 @@ describe('toolset debug page schema consumers', () => {
     expect(html).toContain('name="count"');
     await mocks.run({ query: 'debug', count: '3' });
     expect(mocks.postMCP).toHaveBeenCalledWith({
+      appId: 'app-id',
       url: 'https://example.com/mcp',
       toolName: 'search',
       params: { query: 'debug', count: 3 },

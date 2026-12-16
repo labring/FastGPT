@@ -1,14 +1,48 @@
 import { cloneDeep } from 'lodash-es';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
+import { isClientSecretCipher } from '@fastgpt/global/common/secret/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { getWorkflowSecretInputKind } from '@fastgpt/global/common/workflow/input';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { ListPluginToolSecretsResponseType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+const stripHeaderSecretCiphers = (store: unknown) => {
+  if (!isPlainRecord(store)) return;
+  for (const [key, val] of Object.entries(store)) {
+    if (isClientSecretCipher(val)) {
+      store[key] = { value: '' };
+    }
+  }
+};
+
+const stripToolConfigStaticCiphers = (toolConfig: unknown) => {
+  if (!isPlainRecord(toolConfig)) return;
+  for (const key of ['mcpToolSet', 'mcpTool', 'httpTool', 'httpToolSet'] as const) {
+    const config = toolConfig[key];
+    if (!isPlainRecord(config)) continue;
+    stripHeaderSecretCiphers(config.headerSecret);
+    if (key === 'httpToolSet' && Array.isArray(config.toolList)) {
+      config.toolList.forEach((tool) => {
+        if (isPlainRecord(tool)) stripHeaderSecretCiphers(tool.headerSecret);
+      });
+    }
+  }
+};
+
+const stripManualConfigStaticCiphers = (value: unknown) => {
+  if (!isPlainRecord(value) || value.type !== SystemToolSecretInputTypeEnum.manual) return;
+  if (!isPlainRecord(value.value)) return;
+  for (const [fieldKey, fieldVal] of Object.entries(value.value)) {
+    if (isClientSecretCipher(fieldVal)) {
+      value.value[fieldKey] = { value: '' };
+    }
+  }
+};
 
 type SecretListFetcher = (params: {
   pluginId: string;
@@ -57,7 +91,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
     version?: string;
     clear: () => void;
   }) => {
-    if (!isRecord(value)) return;
+    if (!isPlainRecord(value)) return;
     if (value.type === SystemToolSecretInputTypeEnum.system) {
       if (isTeamPluginSource(source)) {
         clear();
@@ -82,7 +116,28 @@ export const sanitizeImportedWorkflowSecrets = async ({
   };
 
   for (const node of clonedNodes) {
+    stripToolConfigStaticCiphers(node.toolConfig);
     if (!Array.isArray(node.inputs)) continue;
+
+    for (const input of node.inputs) {
+      if (
+        input.renderTypeList?.includes(FlowNodeInputTypeEnum.password) &&
+        isClientSecretCipher(input.value)
+      ) {
+        input.value = { value: '' };
+        continue;
+      }
+
+      const kind = getWorkflowSecretInputKind({
+        flowNodeType: node.flowNodeType,
+        inputKey: input.key
+      });
+      if (kind === 'headers') {
+        stripHeaderSecretCiphers(input.value);
+      } else if (kind === 'systemConfig') {
+        stripManualConfigStaticCiphers(input.value);
+      }
+    }
 
     // 1. 工具 / 工具集 / 插件节点自身的 system_input_config
     const secretInput = node.inputs.find(
@@ -114,10 +169,15 @@ export const sanitizeImportedWorkflowSecrets = async ({
     );
     if (Array.isArray(selectedToolsInput?.value)) {
       for (const selectedTool of selectedToolsInput.value) {
-        if (!isRecord(selectedTool)) continue;
-        const toolConfig = isRecord(selectedTool.toolConfig) ? selectedTool.toolConfig : undefined;
-        const systemTool = isRecord(toolConfig?.systemTool) ? toolConfig.systemTool : undefined;
-        const systemToolSet = isRecord(toolConfig?.systemToolSet)
+        if (!isPlainRecord(selectedTool)) continue;
+        stripToolConfigStaticCiphers(selectedTool.toolConfig);
+        const toolConfig = isPlainRecord(selectedTool.toolConfig)
+          ? selectedTool.toolConfig
+          : undefined;
+        const systemTool = isPlainRecord(toolConfig?.systemTool)
+          ? toolConfig.systemTool
+          : undefined;
+        const systemToolSet = isPlainRecord(toolConfig?.systemToolSet)
           ? toolConfig.systemToolSet
           : undefined;
         const toolId =
@@ -131,8 +191,19 @@ export const sanitizeImportedWorkflowSecrets = async ({
           (typeof selectedTool.source === 'string' ? selectedTool.source : undefined);
         const version = typeof selectedTool.version === 'string' ? selectedTool.version : undefined;
 
-        if (isRecord(selectedTool.config)) {
+        if (isPlainRecord(selectedTool.config)) {
           const config = selectedTool.config;
+          stripManualConfigStaticCiphers(config[NodeInputKeyEnum.systemInputConfig]);
+          stripHeaderSecretCiphers(config[NodeInputKeyEnum.headerSecret]);
+          for (const [cfgKey, cfgVal] of Object.entries(config)) {
+            if (
+              cfgKey !== NodeInputKeyEnum.systemInputConfig &&
+              cfgKey !== NodeInputKeyEnum.headerSecret &&
+              isClientSecretCipher(cfgVal)
+            ) {
+              config[cfgKey] = { value: '' };
+            }
+          }
           inspectValue({
             value: config[NodeInputKeyEnum.systemInputConfig],
             toolId,
@@ -147,9 +218,10 @@ export const sanitizeImportedWorkflowSecrets = async ({
 
         if (Array.isArray(selectedTool.inputs)) {
           const toolSecretInput = selectedTool.inputs.find(
-            (item) => isRecord(item) && item.key === NodeInputKeyEnum.systemInputConfig
+            (item) => isPlainRecord(item) && item.key === NodeInputKeyEnum.systemInputConfig
           );
-          if (isRecord(toolSecretInput)) {
+          if (isPlainRecord(toolSecretInput)) {
+            stripManualConfigStaticCiphers(toolSecretInput.value);
             inspectValue({
               value: toolSecretInput.value,
               toolId,

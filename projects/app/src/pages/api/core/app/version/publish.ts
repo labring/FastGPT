@@ -120,7 +120,29 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   await hydrateWorkflowNodeSecrets({
     nodes: normalizedWorkflow.nodes,
     loadPreviousNodes: async () => (await getAppDraftWorkflow(app._id, app)).nodes,
-    onUnmatchedCipher: 'strip'
+    loadFallbackNodeSets: async () => {
+      const appVersionRepo = injectRepo(AppVersionRepoToken);
+      const { list } = await appVersionRepo.findPageByAppId({
+        appId: String(app._id),
+        offset: 0,
+        limit: 50
+      });
+      if (list.length === 0) return [];
+      const rows = await appVersionRepo.findNodesByIds({
+        ids: list.map((item) => item._id)
+      });
+      const nodesById = new Map(rows.map((row) => [String(row._id), row.nodes]));
+      return list.flatMap((item) => {
+        const versionNodes = nodesById.get(String(item._id));
+        if (!versionNodes) return [];
+        const { nodes: normalizedNodes } =
+          app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
+            ? normalizeAppWorkflow({ nodes: versionNodes, edges: [] }, app.type)
+            : migrateWorkflowToCurrent({ nodes: versionNodes, edges: [] });
+        return [normalizedNodes];
+      });
+    },
+    onUnmatchedCipher: 'reject'
   });
 
   await beforeUpdateAppFormat({

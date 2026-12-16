@@ -1,5 +1,6 @@
 import z from 'zod';
 import { JsonValueOpenApiMeta, OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { StoreSecretValueTypeApiInputSchema } from '../../../../common/secret/utils';
 import { CreateAppBodyBaseSchema } from '../common/api';
@@ -113,13 +114,16 @@ export type GetApiSchemaByUrlResponseType = z.infer<typeof GetApiSchemaByUrlResp
  * ============================================================================ */
 export const RunHttpToolBodySchema = z
   .object({
-    appId: z.string().optional().meta({
+    appId: EntityIdStringSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
       description: '所属应用 ID，用于复用服务端保存的请求头密钥'
     }),
     nodeId: z.string().optional().meta({
+      example: 'node-http-1',
       description: '所属节点 ID，用于定位工作流中的 HTTP 工具节点'
     }),
     toolName: z.string().optional().meta({
+      example: 'search',
       description: '工具名称，用于定位 HTTP 工具集中单个工具保存的请求头密钥'
     }),
     apiSchemaStr: z.string().optional().meta({

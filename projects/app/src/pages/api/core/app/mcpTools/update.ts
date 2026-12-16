@@ -7,10 +7,7 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
-import {
-  isTargetOriginUnchanged,
-  mergeBoundHeaderSecret
-} from '@fastgpt/service/core/app/tool/secretBinding';
+import { hydrateMcpToolSetHeaderSecret } from '@fastgpt/service/core/app/tool/secretBinding';
 import { hasClientSecretCipher } from '@fastgpt/global/common/secret/utils';
 import { storeSecretValue } from '@fastgpt/service/common/secret/utils';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/app/controller';
@@ -44,15 +41,12 @@ async function handler(
   let resolvedHeaderSecret = headerSecret;
   if (hasClientSecretCipher(headerSecret)) {
     const draftWorkflow = await getAppDraftWorkflow(app._id, app);
-    const prevMcpRaw = draftWorkflow.nodes.find((node) => Boolean(node.toolConfig?.mcpToolSet))
+    const prevMcp = draftWorkflow.nodes.find((node) => Boolean(node.toolConfig?.mcpToolSet))
       ?.toolConfig?.mcpToolSet;
-    const prevMcp = prevMcpRaw && 'url' in prevMcpRaw ? prevMcpRaw : undefined;
-    resolvedHeaderSecret = mergeBoundHeaderSecret({
-      incoming: headerSecret,
-      stored: prevMcp?.headerSecret,
-      targetMatched: Boolean(
-        prevMcp && isTargetOriginUnchanged({ kind: 'mcp', url: prevMcp.url }, { kind: 'mcp', url })
-      ),
+    resolvedHeaderSecret = hydrateMcpToolSetHeaderSecret({
+      incomingUrl: url,
+      incomingHeaderSecret: headerSecret,
+      storedMcpToolSet: prevMcp,
       onUnmatchedCipher: 'reject'
     });
   }

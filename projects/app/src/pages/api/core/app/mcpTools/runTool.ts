@@ -3,6 +3,9 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { assertMCPUrlNotInternal, MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getSecretValue } from '@fastgpt/service/common/secret/utils';
 import { resolveToolTestHeaderSecret } from '@fastgpt/service/core/app/tool/secretBinding';
+import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import {
   RunMcpToolBodySchema,
   RunMcpToolResponseSchema,
@@ -26,8 +29,17 @@ async function handler(req: ApiRequestProps<RunMcpToolBodyType>): Promise<RunMcp
 
   const resolvedHeaderSecret = await resolveToolTestHeaderSecret({
     kind: 'mcp',
-    req,
-    appId,
+    loadStoredNodes: appId
+      ? async () => {
+          const { app } = await authApp({
+            req,
+            authToken: true,
+            appId,
+            per: WritePermissionVal
+          });
+          return (await getAppDraftWorkflow(app._id, app)).nodes;
+        }
+      : undefined,
     nodeId,
     url,
     headerSecret

@@ -4,7 +4,7 @@ import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
-import { MASKED_SECRET_VALUE } from '@fastgpt/global/common/secret/constants';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -296,16 +296,15 @@ describe('chatTest API permission', () => {
       chatConfig: {},
       resources: []
     });
-    const res = { status: vi.fn().mockReturnThis(), end: vi.fn() };
-
-    await handler(
-      buildRequest({
+    const varCtx = createNextHttpContext({
+      body: buildRequest({
         variables: { secretVar: { secret: 'stolen-cipher' } }
-      }) as any,
-      res as any
-    );
+      }).body
+    });
+
+    await handler(varCtx.req, varCtx.res);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(res, expect.any(UserConfigError));
+    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(varCtx.res, expect.any(UserConfigError));
 
     vi.clearAllMocks();
     mocks.getIpFromRequest.mockReturnValue('127.0.0.1');
@@ -317,8 +316,8 @@ describe('chatTest API permission', () => {
     });
     mocks.prepareAppWorkflowResources.mockResolvedValue([]);
 
-    await handler(
-      buildRequest({
+    const movedHostCtx = createNextHttpContext({
+      body: buildRequest({
         nodes: [
           {
             nodeId: 'http-1',
@@ -336,15 +335,16 @@ describe('chatTest API permission', () => {
                 key: NodeInputKeyEnum.headerSecret,
                 label: 'headers',
                 renderTypeList: [FlowNodeInputTypeEnum.custom],
-                value: { Authorization: { secret: MASKED_SECRET_VALUE } }
+                value: { Authorization: { secret: '********' } }
               }
             ]
           }
         ]
-      }) as any,
-      res as any
-    );
+      }).body
+    });
+
+    await handler(movedHostCtx.req, movedHostCtx.res);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(res, expect.any(UserConfigError));
+    expect(mocks.sseErrRes).toHaveBeenLastCalledWith(movedHostCtx.res, expect.any(UserConfigError));
   });
 });
