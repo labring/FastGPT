@@ -34,9 +34,15 @@ import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { prepareWorkflowFileQuery } from '@fastgpt/service/core/workflow/utils/fileLimits';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { createChatUsageRecord } from '@fastgpt/service/support/wallet/usage/controller';
+import {
+  getWorkflowShutdownSignal,
+  WORKFLOW_SHUTDOWN_STOP_REASON
+} from '@fastgpt/service/common/system/abort';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 
 const logger = getLogger(LogCategories.MODULE.APP);
+const SCHEDULE_TRIGGER_SHUTDOWN_INTERRUPTED_ERROR =
+  'Workflow execution interrupted by server shutdown';
 
 /**
  * 扫描到期定时触发应用，先通过原子 CAS 抢占时间槽推进 `scheduledTriggerNextTime`，
@@ -130,7 +136,8 @@ export const getScheduleTriggerApp = async () => {
       try {
         await workflowAsyncMQService.enqueueScheduleTrigger({
           appId: String(app._id),
-          slotTime
+          slotTime,
+          publishedVersionId: app.publishedVersionId
         });
       } catch (error) {
         logger.error('Schedule trigger enqueue failed, skipping current slot', {
@@ -155,20 +162,35 @@ export const getScheduleTriggerApp = async () => {
  */
 export const runScheduledTriggerApp = async ({
   appId,
-  slotTime
+  slotTime,
+  publishedVersionId
 }: {
   appId: string;
   slotTime: number;
+  publishedVersionId?: string;
 }): Promise<void> => {
   const appRepo = injectRepo(AppRepoToken);
 
-  // 1. 实时读取应用最新活跃状态；若入队后应用已删除或定时触发已关闭，记录日志后安全返回。
+  // 1. 实时读取应用最新活跃状态；若入队后应用已删除、定时触发已关闭或已重新发布新版本，记录日志后安全跳过。
   const app = await appRepo.findActiveById({ id: appId });
   if (!app || !app.scheduledTriggerConfig?.cronString?.trim()) {
     logger.info('Schedule trigger app deleted or disabled, skipping run', {
       appId,
       slotTime,
       reason: !app ? 'app_not_found' : 'schedule_disabled'
+    });
+    return;
+  }
+
+  // 在加载版本、创建计费记录与预置会话前校验版本指针，避免排队期间重发布导致旧槽位提前按新配置执行并计费。
+  const currentPublishedVersionId = app.publishedVersionId ?? undefined;
+  const expectedPublishedVersionId = publishedVersionId ?? undefined;
+  if (currentPublishedVersionId !== expectedPublishedVersionId) {
+    logger.info('Schedule trigger app republished after enqueue, skipping stale slot', {
+      appId,
+      slotTime,
+      expectedPublishedVersionId,
+      currentPublishedVersionId
     });
     return;
   }
@@ -241,7 +263,8 @@ export const runScheduledTriggerApp = async ({
     system_memories,
     customFeedbacks,
     workflowRuntimeSummary,
-    stopped
+    stopped,
+    metadata
   }: {
     error?: any;
     durationSeconds?: number;
@@ -250,6 +273,7 @@ export const runScheduledTriggerApp = async ({
     customFeedbacks?: string[];
     workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
     stopped?: boolean;
+    metadata?: Record<string, unknown>;
   }) => {
     if (!preparedRound.shouldFinalizePreparedRound) {
       return;
@@ -276,6 +300,7 @@ export const runScheduledTriggerApp = async ({
       durationSeconds,
       errorMsg: getErrText(error),
       workflowRuntimeSummary,
+      ...(metadata ? { metadata } : {}),
       ...(stopped ? { stopped: true } : {})
     };
 
@@ -328,14 +353,27 @@ export const runScheduledTriggerApp = async ({
       }
     });
 
+    // 服务端停机触发的中止：保留部分输出的同时落库显式中断错误与会话元数据，避免与正常完成混淆。
+    const interruptedByShutdown = Boolean(stopped && getWorkflowShutdownSignal().aborted);
+
     await saveChatRound({
-      error: workflowRuntimeSummary?.errorText,
+      error:
+        workflowRuntimeSummary?.errorText ||
+        (interruptedByShutdown ? SCHEDULE_TRIGGER_SHUTDOWN_INTERRUPTED_ERROR : undefined),
       durationSeconds,
       assistantResponses,
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      stopped
+      stopped,
+      ...(interruptedByShutdown
+        ? {
+            metadata: {
+              terminationStatus: 'interrupted',
+              terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON
+            }
+          }
+        : {})
     });
   } catch (error) {
     const logPayload = {

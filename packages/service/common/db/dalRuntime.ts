@@ -8,6 +8,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
 import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { getConfiguredRedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq';
+import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from '@fastgpt/dal/redis/bullmq/options';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '../../env';
 import { getLogger, LogCategories } from '../logger';
@@ -69,7 +70,7 @@ export type RegisterDalRuntimeShutdownOptions = {
   onWorkflowDrainTimeout?: () => Promise<void> | void;
   /** 阶段 B1 关闭其余非工作流 BullMQ Worker 与 Queue 的钩子；默认调用 `RedisBullMQRuntime.close`。 */
   closeBullMQRuntime?: CloseResource;
-  /** 工作流 Worker 优雅排空预算（毫秒，默认 20_000ms）。 */
+  /** 工作流 Worker 优雅排空预算（毫秒，默认 15_000ms，配合 5s 宽限期与 10s 阶段 B 共享预算控制在 30s 内）。 */
   workflowDrainTimeoutMs?: number;
   /** 工作流排空超预算触发 `shutdown` 信号后的收尾落库宽限期（毫秒，默认 5_000ms）。 */
   workflowShutdownGraceMs?: number;
@@ -97,8 +98,7 @@ type DalShutdownContext = {
 const DAL_SHUTDOWN_CONTEXT_SYMBOL = Symbol.for('@fastgpt/service/dal-runtime-shutdown');
 const DEFAULT_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 const DEFAULT_HOST_DRAIN_TIMEOUT_MS = 15_000;
-const DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS = 20_000;
-const DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS = 5_000;
+const DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS = 15_000;
 const DEFAULT_DAL_CLOSE_TIMEOUT_MS = 10_000;
 
 const defaultDrainWorkflowWorkers: DrainWorkflowWorkersFn = (params) =>
@@ -159,8 +159,11 @@ const waitWithDeadline = async <T>({
   timeoutMs: number;
   onTimeout: () => T;
 }): Promise<T> => {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     return promise;
+  }
+  if (timeoutMs === 0) {
+    return onTimeout();
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -361,7 +364,10 @@ export const registerDalRuntimeShutdown = ({
                 }
                 const drained = await waitWithDeadline({
                   promise: exitGate.requested.then(() => true),
-                  timeoutMs: hostDrainTimeoutMs,
+                  timeoutMs:
+                    Number.isFinite(hostDrainTimeoutMs) && hostDrainTimeoutMs > 0
+                      ? hostDrainTimeoutMs
+                      : -1,
                   onTimeout: () => false
                 });
                 if (!drained) {
@@ -378,12 +384,21 @@ export const registerDalRuntimeShutdown = ({
 
         await Promise.all([workflowDrainPromise, hostDrainPromise]);
 
-        // 2. 阶段 B1：全部工作流 Worker 退出后，先关闭其余非工作流 BullMQ Worker 与 Queue；
-        // 失败或超时记日志并影响最终退出码，但绝不跳过阶段 B2 的底层连接关闭。
+        // 2. 阶段 B1 + B2 共享同一段 `closeTimeoutMs` 总截止时间：
+        // B1 最多占用总关闭预算的一半，防止 B1 卡死耗尽整段预算而挤占 B2 的底层连接释放；
+        // 若 B1 快速完成，B2 自动享有全部剩余预算；失败或超时记日志并影响退出码，绝不跳过 B2。
         type SingleCloseOutcome =
           | { status: 'ok' }
           | { status: 'timeout' }
           | { status: 'error'; error: unknown };
+
+        const hasCloseDeadline = Number.isFinite(closeTimeoutMs) && closeTimeoutMs > 0;
+        const closeDeadlineAt = hasCloseDeadline
+          ? Date.now() + closeTimeoutMs
+          : Number.POSITIVE_INFINITY;
+        const bullmqCloseBudgetMs = hasCloseDeadline
+          ? Math.max(1, Math.floor(closeTimeoutMs / 2))
+          : -1;
 
         const bullmqCloseOutcome = await waitWithDeadline<SingleCloseOutcome>({
           promise: Promise.resolve()
@@ -392,7 +407,7 @@ export const registerDalRuntimeShutdown = ({
               (): SingleCloseOutcome => ({ status: 'ok' }),
               (error): SingleCloseOutcome => ({ status: 'error', error })
             ),
-          timeoutMs: closeTimeoutMs,
+          timeoutMs: bullmqCloseBudgetMs,
           onTimeout: () => ({ status: 'timeout' })
         });
 
@@ -401,7 +416,8 @@ export const registerDalRuntimeShutdown = ({
           bullmqCloseFailed = true;
           logger.error('Timed out closing BullMQ runtime after process shutdown signal', {
             signal,
-            closeTimeoutMs
+            closeTimeoutMs,
+            bullmqCloseBudgetMs
           });
         } else if (bullmqCloseOutcome.status === 'error') {
           bullmqCloseFailed = true;
@@ -411,7 +427,10 @@ export const registerDalRuntimeShutdown = ({
           });
         }
 
-        // 3. 阶段 B2：BullMQ 关闭结束后再并发关闭 Redis 与数据库/Mongo 连接池，单个失败不阻断其余释放。
+        // 3. 阶段 B2：在共享截止时间的剩余预算内并发关闭 Redis 与数据库/Mongo 连接池，单个失败不阻断其余释放。
+        const remainingCloseBudgetMs = hasCloseDeadline
+          ? Math.max(0, closeDeadlineAt - Date.now())
+          : -1;
         const closeOutcome = await waitWithDeadline<{
           timedOut: boolean;
           results: PromiseSettledResult<void>[];
@@ -419,7 +438,7 @@ export const registerDalRuntimeShutdown = ({
           promise: Promise.allSettled(
             closeResources.map((close) => Promise.resolve().then(close))
           ).then((results) => ({ timedOut: false, results })),
-          timeoutMs: closeTimeoutMs,
+          timeoutMs: remainingCloseBudgetMs,
           onTimeout: () => ({ timedOut: true, results: [] })
         });
 
@@ -428,7 +447,8 @@ export const registerDalRuntimeShutdown = ({
           resourcesCloseFailed = true;
           logger.error('Timed out closing DAL runtimes after process shutdown signal', {
             signal,
-            closeTimeoutMs
+            closeTimeoutMs,
+            remainingCloseBudgetMs
           });
         } else {
           const errors = closeOutcome.results.flatMap((result) =>

@@ -5,11 +5,14 @@ import {
   WORKFLOW_QUEUE_NAMES
 } from '@fastgpt/dal/redis/bullmq/names';
 import {
-  defaultRemoveOnComplete,
+  DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS,
   defaultRemoveOnFail,
+  WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS,
+  WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
   WORKFLOW_LOCK_DURATION_MS,
   workflowJobOptions,
   workflowQueueOptions,
+  workflowRemoveOnComplete,
   workflowWorkerOptions
 } from '@fastgpt/dal/redis/bullmq/options';
 import {
@@ -65,9 +68,16 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
 
   it('enforces At-Most-Once workflow job and worker options without silent retries or stall requeue', () => {
     expect(WORKFLOW_LOCK_DURATION_MS).toBe(120_000);
+    expect(DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS).toBe(5_000);
+    expect(WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS).toBe(300);
+    expect(WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS).toBe(10 * 60_000);
+    expect(workflowRemoveOnComplete).toEqual({
+      age: 300,
+      count: 10000
+    });
     expect(workflowJobOptions).toEqual({
       attempts: 1,
-      removeOnComplete: defaultRemoveOnComplete,
+      removeOnComplete: workflowRemoveOnComplete,
       removeOnFail: defaultRemoveOnFail
     });
     expect(workflowJobOptions.backoff).toBeUndefined();
@@ -77,39 +87,49 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
     expect(workflowWorkerOptions).toEqual({
       maxStalledCount: 0,
       lockDuration: 120_000,
-      removeOnComplete: { count: 0 },
+      removeOnComplete: workflowRemoveOnComplete,
       removeOnFail: defaultRemoveOnFail
     });
   });
 
-  it('builds BullMQ-safe schedule trigger jobId and enqueues lightweight schedule trigger jobs', async () => {
+  it('builds BullMQ-safe schedule trigger jobId and enqueues lightweight schedule trigger jobs with deduplication TTL', async () => {
     expect(workflowAsyncMQService).toBeInstanceOf(WorkflowAsyncMQService);
 
     const appId = '65f000000000000000000001';
     const slotTime = 1765872000000;
     const expectedJobId = `workflow-schedule-${appId}-${slotTime}`;
+    const expectedJobOpts = {
+      jobId: expectedJobId,
+      deduplication: { id: expectedJobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
+    };
 
     expect(buildWorkflowScheduleJobId({ appId, slotTime })).toBe(expectedJobId);
     expect(expectedJobId).not.toContain(':');
 
     await expect(
-      workflowAsyncMQService.enqueueScheduleTrigger({ appId, slotTime })
+      workflowAsyncMQService.enqueueScheduleTrigger({
+        appId,
+        slotTime,
+        publishedVersionId: '65f000000000000000000099'
+      })
     ).resolves.toEqual({ id: 'job-1' });
+    await workflowAsyncMQService.enqueueScheduleTrigger({ appId, slotTime });
 
     expect(mocks.runtime.getQueue).toHaveBeenCalledWith(
       QueueNames.workflowAsync,
       workflowQueueOptions
     );
-    expect(mocks.add).toHaveBeenCalledWith(
+    expect(mocks.add).toHaveBeenNthCalledWith(
+      1,
       WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
-      {
-        kind: 'scheduleTrigger',
-        appId,
-        slotTime
-      },
-      {
-        jobId: expectedJobId
-      }
+      { kind: 'scheduleTrigger', appId, slotTime, publishedVersionId: '65f000000000000000000099' },
+      expectedJobOpts
+    );
+    expect(mocks.add).toHaveBeenNthCalledWith(
+      2,
+      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+      { kind: 'scheduleTrigger', appId, slotTime },
+      expectedJobOpts
     );
   });
 
@@ -126,7 +146,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
         concurrency: 10,
         maxStalledCount: 0,
         lockDuration: 120_000,
-        removeOnComplete: { count: 0 },
+        removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })
     );
@@ -140,7 +160,7 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
         concurrency: 4,
         maxStalledCount: 0,
         lockDuration: 180_000,
-        removeOnComplete: { count: 0 },
+        removeOnComplete: workflowRemoveOnComplete,
         removeOnFail: defaultRemoveOnFail
       })
     );

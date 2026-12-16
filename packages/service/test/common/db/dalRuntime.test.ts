@@ -56,9 +56,10 @@ const loadDalRuntime = async () => {
 
 type SignalListener = (signal: NodeJS.Signals) => void;
 
-/** 最小进程替身：记录信号监听器并以 `vi.fn` 捕获 `exit`，供退出编排单测复用。 */
+/** 最小进程替身：记录信号监听器并以 `vi.fn` 捕获 `exit`（附 `exited` Promise），供退出编排单测复用。 */
 const createProcessMock = () => {
   const listeners = new Map<NodeJS.Signals, Set<SignalListener>>();
+  const exitDeferred = Promise.withResolvers<number | undefined>();
   const processRef = {
     on: vi.fn((signal: NodeJS.Signals, listener: SignalListener) => {
       const set = listeners.get(signal) ?? new Set<SignalListener>();
@@ -69,10 +70,13 @@ const createProcessMock = () => {
       listeners.get(signal)?.delete(listener);
     }),
     listeners: vi.fn((signal: NodeJS.Signals) => [...(listeners.get(signal) ?? [])]),
-    exit: vi.fn()
+    exit: vi.fn((code?: number) => {
+      exitDeferred.resolve(code);
+    })
   };
   return {
     processRef,
+    exited: exitDeferred.promise,
     emit: (signal: NodeJS.Signals) => {
       for (const listener of [...(listeners.get(signal) ?? [])]) listener(signal);
     },
@@ -657,7 +661,7 @@ server.listen(0, '127.0.0.1', () => {
     expect(events.indexOf('bullmq_close_done')).toBeLessThan(events.indexOf('db_close'));
   });
 
-  it('continues closing DB/Redis and exits with code 1 when stage B1 BullMQ close fails or times out', async () => {
+  it('continues closing DB/Redis, enforces cumulative Phase B budget, and exits with code 1 when stage B1/B2 fails or times out', async () => {
     const { registerDalRuntimeShutdown } = await loadDalRuntime();
 
     // 1. B1 抛错：记日志、继续执行 B2、退出码为 1。
@@ -673,36 +677,62 @@ server.listen(0, '127.0.0.1', () => {
       closeResources: [dbCloseOnFail]
     });
     failMock.emit('SIGTERM');
-    await flushAsync();
+    await expect(failMock.exited).resolves.toBe(1);
 
     expect(failLogger.error).toHaveBeenCalledWith(
       'BullMQ runtime close failed after process shutdown signal',
       { signal: 'SIGTERM', error: bullmqError }
     );
     expect(dbCloseOnFail).toHaveBeenCalledTimes(1);
-    expect(failMock.processRef.exit).toHaveBeenCalledWith(1);
 
-    // 2. B1 超时：记日志、继续执行 B2、退出码为 1。
-    const timeoutMock = createProcessMock();
-    const timeoutLogger = { info: vi.fn(), error: vi.fn() };
-    const dbCloseOnTimeout = vi.fn(async () => undefined);
-    registerDalRuntimeShutdown({
-      processRef: timeoutMock.processRef,
-      logger: timeoutLogger,
-      signals: ['SIGTERM'],
-      closeBullMQRuntime: () => new Promise<void>(() => {}),
-      closeResources: [dbCloseOnTimeout],
-      closeTimeoutMs: 30
-    });
-    timeoutMock.emit('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    vi.useFakeTimers();
+    try {
+      // 2. B1 卡死：最多占用 closeTimeoutMs 一半，剩余预算仍留给 B2 释放连接并退出 1。
+      const hungB1 = createProcessMock();
+      const hungB1Log = { info: vi.fn(), error: vi.fn() };
+      const dbClosed = vi.fn(() => new Promise<void>((r) => setTimeout(r, 30)));
+      registerDalRuntimeShutdown({
+        processRef: hungB1.processRef,
+        logger: hungB1Log,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: () => new Promise<void>(() => {}),
+        closeResources: [dbClosed],
+        closeTimeoutMs: 100
+      });
+      hungB1.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(dbClosed).toHaveBeenCalledTimes(1);
+      expect(hungB1.processRef.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30);
+      await expect(hungB1.exited).resolves.toBe(1);
+      expect(hungB1Log.error).toHaveBeenCalledWith(
+        'Timed out closing BullMQ runtime after process shutdown signal',
+        { signal: 'SIGTERM', closeTimeoutMs: 100, bullmqCloseBudgetMs: 50 }
+      );
 
-    expect(timeoutLogger.error).toHaveBeenCalledWith(
-      'Timed out closing BullMQ runtime after process shutdown signal',
-      { signal: 'SIGTERM', closeTimeoutMs: 30 }
-    );
-    expect(dbCloseOnTimeout).toHaveBeenCalledTimes(1);
-    expect(timeoutMock.processRef.exit).toHaveBeenCalledWith(1);
+      // 3. B1 + B2 累计超 closeTimeoutMs（40ms + 70ms > 100ms）：在 100ms 准时超时退出 1。
+      const cumulative = createProcessMock();
+      const cumulativeLog = { info: vi.fn(), error: vi.fn() };
+      registerDalRuntimeShutdown({
+        processRef: cumulative.processRef,
+        logger: cumulativeLog,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: () => new Promise<void>((r) => setTimeout(r, 40)),
+        closeResources: [() => new Promise<void>((r) => setTimeout(r, 70))],
+        closeTimeoutMs: 100
+      });
+      cumulative.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(99);
+      expect(cumulative.processRef.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(cumulative.exited).resolves.toBe(1);
+      expect(cumulativeLog.error).toHaveBeenCalledWith(
+        'Timed out closing DAL runtimes after process shutdown signal',
+        { signal: 'SIGTERM', closeTimeoutMs: 100, remainingCloseBudgetMs: 60 }
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('catches sync/async workflow drain errors without skipping stage B close', async () => {
@@ -778,76 +808,83 @@ server.listen(0, '127.0.0.1', () => {
     const { getWorkflowShutdownSignal, raceWithAbortSignal } = abortMod;
     const { createChatStopController } = stopMod;
 
-    const { processRef, emit } = createProcessMock();
+    const { processRef, emit, exited } = createProcessMock();
     const timeline: string[] = [];
     let dbOpen = true;
     let redisOpen = true;
     let persistedWhileDbOpen = false;
     let observedStopReason: unknown;
 
-    registerDalRuntimeShutdown({
-      processRef,
-      signals: ['SIGTERM'],
-      workflowDrainTimeoutMs: 25,
-      workflowShutdownGraceMs: 200,
-      drainWorkflowWorkers: async ({ timeoutMs, onTimeout, shutdownGraceMs }) => {
-        expect(timeoutMs).toBe(25);
-        expect(shutdownGraceMs).toBe(200);
+    vi.useFakeTimers();
+    try {
+      registerDalRuntimeShutdown({
+        processRef,
+        signals: ['SIGTERM'],
+        workflowDrainTimeoutMs: 25,
+        workflowShutdownGraceMs: 200,
+        drainWorkflowWorkers: async ({ timeoutMs, onTimeout, shutdownGraceMs }) => {
+          expect(timeoutMs).toBe(25);
+          expect(shutdownGraceMs).toBe(200);
 
-        const stopController = await createChatStopController({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: 'app-shutdown-test',
-          chatId: 'chat-shutdown-test'
-        });
+          const stopController = await createChatStopController({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'app-shutdown-test',
+            chatId: 'chat-shutdown-test'
+          });
 
-        // 模拟一条长工作流通过 stop.md 的 stopSignal + raceWithAbortSignal 运行并在中断后落库收尾。
-        const inFlightRun = (async () => {
-          try {
-            const outcome = await raceWithAbortSignal(
-              new Promise<string>(() => {}),
-              stopController.stopSignal
-            );
-            expect(outcome).toEqual({ aborted: true });
-            expect(stopController.checkIsStopping()).toBe(true);
-            observedStopReason = stopController.stopSignal.reason;
-            timeline.push('workflow_stop_received');
+          // 模拟一条长工作流通过 stop.md 的 stopSignal + raceWithAbortSignal 运行并在中断后落库收尾。
+          const inFlightRun = (async () => {
+            try {
+              const outcome = await raceWithAbortSignal(
+                new Promise<string>(() => {}),
+                stopController.stopSignal
+              );
+              expect(outcome).toEqual({ aborted: true });
+              expect(stopController.checkIsStopping()).toBe(true);
+              observedStopReason = stopController.stopSignal.reason;
+              timeline.push('workflow_stop_received');
 
-            // 宽限期内模拟落库收尾：此时 DB 与 Redis 必须仍然连通。
-            await new Promise((resolve) => setTimeout(resolve, 15));
-            persistedWhileDbOpen = dbOpen && redisOpen;
-            timeline.push('workflow_persisted_interrupted');
-          } finally {
-            await stopController.cleanup();
-          }
-        })();
+              // 宽限期内模拟落库收尾：此时 DB 与 Redis 必须仍然连通。
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              persistedWhileDbOpen = dbOpen && redisOpen;
+              timeline.push('workflow_persisted_interrupted');
+            } finally {
+              await stopController.cleanup();
+            }
+          })();
 
-        // 模拟排空预算到期，触发默认 onWorkflowDrainTimeout（即 triggerWorkflowShutdownStop）。
-        await new Promise((resolve) => setTimeout(resolve, timeoutMs));
-        timeline.push('drain_timeout_trigger');
-        await onTimeout();
+          // 模拟排空预算到期，触发默认 onWorkflowDrainTimeout（即 triggerWorkflowShutdownStop）。
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          timeline.push('drain_timeout_trigger');
+          await onTimeout();
 
-        await inFlightRun;
-        timeline.push('workflow_drain_finished');
-      },
-      closeBullMQRuntime: async () => {
-        expect(dbOpen).toBe(true);
-        expect(redisOpen).toBe(true);
-        timeline.push('bullmq_closed');
-      },
-      closeResources: [
-        async () => {
-          redisOpen = false;
-          timeline.push('redis_closed');
+          await inFlightRun;
+          timeline.push('workflow_drain_finished');
         },
-        async () => {
-          dbOpen = false;
-          timeline.push('db_closed');
-        }
-      ]
-    });
+        closeBullMQRuntime: async () => {
+          expect(dbOpen).toBe(true);
+          expect(redisOpen).toBe(true);
+          timeline.push('bullmq_closed');
+        },
+        closeResources: [
+          async () => {
+            redisOpen = false;
+            timeline.push('redis_closed');
+          },
+          async () => {
+            dbOpen = false;
+            timeline.push('db_closed');
+          }
+        ]
+      });
 
-    emit('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 120));
+      emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(25);
+      await vi.advanceTimersByTimeAsync(15);
+      await expect(exited).resolves.toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(getWorkflowShutdownSignal().aborted).toBe(true);
     expect(getWorkflowShutdownSignal().reason).toBe('shutdown');
@@ -855,7 +892,6 @@ server.listen(0, '127.0.0.1', () => {
     // 本地 shutdown 停止信号绝不向 Redis 写入用户 Stop 标记。
     expect(redisSetStopSpy).not.toHaveBeenCalled();
     expect(persistedWhileDbOpen).toBe(true);
-    expect(processRef.exit).toHaveBeenCalledWith(0);
     expect(timeline.slice(0, 5)).toEqual([
       'drain_timeout_trigger',
       'workflow_stop_received',

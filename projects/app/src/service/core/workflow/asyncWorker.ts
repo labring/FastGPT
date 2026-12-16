@@ -38,7 +38,8 @@ export const processWorkflowAsyncJob = async (
   if (job.data.kind === 'scheduleTrigger') {
     await runScheduledTriggerApp({
       appId: job.data.appId,
-      slotTime: job.data.slotTime
+      slotTime: job.data.slotTime,
+      publishedVersionId: job.data.publishedVersionId
     });
   }
 };
