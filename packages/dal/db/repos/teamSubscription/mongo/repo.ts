@@ -314,30 +314,6 @@ export class MongoTeamSubscriptionRepository
     return doc !== null;
   }
 
-  async hasExtraPlan({
-    teamId,
-    tx,
-    useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return false;
-    }
-
-    const doc = await this.model
-      .findOne(
-        {
-          teamId: teamOid,
-          type: { $ne: SubTypeEnum.standard }
-        },
-        { _id: 1 },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
-      )
-      .lean();
-    return doc !== null;
-  }
-
   async findAdminPage({
     teamId,
     offset,
