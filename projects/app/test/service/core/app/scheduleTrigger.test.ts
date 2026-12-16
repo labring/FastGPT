@@ -679,6 +679,28 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
 
     const appAfterFailure = await findAppById(defaultAppId);
     expect(appAfterFailure?.scheduledTriggerNextTime).toEqual(DEFAULT_DUE_TIME);
+
+    // 预期业务配额错误降级为 info（不写 error），仍落盘 failChatRound 并上抛结束当前 Job。
+    vi.clearAllMocks();
+    mocks.dispatchWorkFlow.mockRejectedValueOnce(TeamErrEnum.aiPointsNotEnough);
+    await expect(
+      runScheduledTriggerApp({
+        appId: String(defaultAppId),
+        slotTime,
+        publishedVersionId: defaultPublishedVersionId
+      })
+    ).rejects.toBe(TeamErrEnum.aiPointsNotEnough);
+    expect(mocks.loggerError).not.toHaveBeenCalled();
+    expect(mocks.loggerInfo).toHaveBeenCalledWith(
+      'Schedule trigger workflow run failed',
+      expect.objectContaining({
+        error: TeamErrEnum.aiPointsNotEnough,
+        appId: String(defaultAppId)
+      })
+    );
+    expect(mocks.failChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({ error: TeamErrEnum.aiPointsNotEnough })
+    );
   });
 
   it('runScheduledTriggerApp does not retry non-idempotent createChatUsageRecord writes', async () => {
@@ -787,13 +809,11 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(offMock.mock.invocationCallOrder[1]).toBeLessThan(onMock.mock.invocationCallOrder[1]);
 
     const jobError = new Error('boom');
-    Reflect.apply(failedHandler, undefined, [
-      {
-        id: 'workflow-schedule-app1-123',
-        data: { kind: 'scheduleTrigger', appId: 'app1', slotTime: 123 }
-      },
-      jobError
-    ]);
+    const failedJob = {
+      id: 'workflow-schedule-app1-123',
+      data: { kind: 'scheduleTrigger', appId: 'app1', slotTime: 123 }
+    };
+    Reflect.apply(failedHandler, undefined, [failedJob, jobError]);
 
     expect(mocks.loggerError).toHaveBeenCalledWith('Workflow async job failed', {
       jobId: 'workflow-schedule-app1-123',
@@ -801,6 +821,17 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       appId: 'app1',
       slotTime: 123,
       error: jobError
+    });
+
+    mocks.loggerError.mockClear();
+    Reflect.apply(failedHandler, undefined, [failedJob, TeamErrEnum.aiPointsNotEnough]);
+    expect(mocks.loggerError).not.toHaveBeenCalled();
+    expect(mocks.loggerInfo).toHaveBeenCalledWith('Workflow async job failed', {
+      jobId: 'workflow-schedule-app1-123',
+      kind: 'scheduleTrigger',
+      appId: 'app1',
+      slotTime: 123,
+      error: TeamErrEnum.aiPointsNotEnough
     });
   });
 });
