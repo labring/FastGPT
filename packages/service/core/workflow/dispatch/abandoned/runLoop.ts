@@ -65,6 +65,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
   // 子队列会消费并清空 isEntry，并发的旧循环不能共用父图上的入口。
   let isolatedNodes = cloneDeep(runtimeNodes);
   const isolatedEdges = cloneDeep(runtimeEdges);
+  const childIds = new Set(childrenNodeIdList);
   const restoredState = checkpointContext?.readNodeState(LegacyLoopCheckpointStateSchema);
   const resumeIndex = restoredState?.currentIndex;
   const loopMemory = parentContext.memoryContext.fork();
@@ -91,10 +92,14 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     const isResumeIteration =
       Boolean(restoredState) && !hasCompletedResumeIteration && index === resumeIndex;
 
-    // 恢复轮由 body 的 DagCursor 指定入口，不能重跑开始节点。
+    // 外部输出和变量都以本轮开始时的父状态为准，循环体仍使用私有节点。
     isolatedNodes.forEach((node) => {
       node.isEntry = false;
+      if (childIds.has(node.nodeId)) return;
+      const parentNode = props.runtimeNodesMap.get(node.nodeId);
+      if (parentNode) node.outputs = cloneDeep(parentNode.outputs);
     });
+    // 恢复轮由 body 的 DagCursor 指定入口，不能重跑开始节点。
     if (!isResumeIteration) {
       injectNestedStartInputs({ nodes: isolatedNodes, childrenNodeIdList, item, index });
     }

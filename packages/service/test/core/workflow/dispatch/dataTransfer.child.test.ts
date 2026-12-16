@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -13,6 +14,10 @@ import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { codeSandbox } from '@fastgpt/service/thirdProvider/codeSandbox';
+import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
+import { dispatchLoopStart } from '@fastgpt/service/core/workflow/dispatch/loop/runLoopStart';
+import { dispatchUpdateVariable } from '@fastgpt/service/core/workflow/dispatch/tools/runUpdateVar';
+import { createTestVariableContext } from './context/fixtures';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
@@ -423,6 +428,85 @@ describe('child workflow data transfer without mocking runWorkflow', () => {
         responses.filter(({ nodeId }) => nodeId === `start-${index}`).map((r) => r.loopInputValue)
       ).toEqual(items);
     }
+  });
+
+  it('旧循环下一轮同时读取兄弟分支已更新的外部输出和全局变量', async () => {
+    // 让唯一的写入发生在首轮快照之后、第二轮开始之前。
+    const started = Promise.withResolvers<void>();
+    const updated = Promise.withResolvers<void>();
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.nestedStart).mockImplementationOnce(async (props) => {
+      started.resolve();
+      await updated.promise;
+      return dispatchLoopStart(props);
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.variableUpdate).mockImplementationOnce(async (props) => {
+      await started.promise;
+      const result = await dispatchUpdateVariable(props);
+      updated.resolve();
+      return result;
+    });
+
+    const source = graphNode({
+      id: 'source',
+      type: FlowNodeTypeEnum.toolParams,
+      isEntry: true,
+      params: { n: 0 },
+      outputs: ['n']
+    });
+    const update = graphNode({
+      id: 'update',
+      type: FlowNodeTypeEnum.variableUpdate,
+      params: {
+        updateList: [
+          { variable: ['source', 'n'], value: ['', 7], valueType: 'number', renderType: 'input' },
+          {
+            variable: [VARIABLE_NODE_ID, 'done'],
+            value: ['', true],
+            valueType: 'boolean',
+            renderType: 'input'
+          }
+        ]
+      }
+    });
+    const loop = graphNode({
+      id: 'loop',
+      type: FlowNodeTypeEnum.loop,
+      params: {
+        [NodeInputKeyEnum.nestedInputArray]: ['first', 'second'],
+        [NodeInputKeyEnum.childrenNodeIdList]: ['start', 'end']
+      },
+      outputs: [NodeOutputKeyEnum.nestedArrayResult]
+    });
+    const start = graphNode({ id: 'start', type: FlowNodeTypeEnum.nestedStart });
+    const end = graphNode({
+      id: 'end',
+      type: FlowNodeTypeEnum.nestedEnd,
+      inputs: [
+        graphReference({
+          key: NodeInputKeyEnum.nestedEndInput,
+          from: [
+            ['source', 'n'],
+            [VARIABLE_NODE_ID, 'done']
+          ],
+          valueType: WorkflowIOValueTypeEnum.arrayAny
+        })
+      ]
+    });
+    await runGraph({
+      nodes: [source, loop, update, start, end],
+      edges: [
+        graphEdge({ source: 'source', target: 'loop' }),
+        graphEdge({ source: 'source', target: 'update' }),
+        graphEdge({ source: 'start', target: 'end' })
+      ],
+      overrides: { variableContext: createTestVariableContext({ done: false }) }
+    });
+
+    expect(graphValues(source).n).toBe(7);
+    expect(graphValues(loop)[NodeOutputKeyEnum.nestedArrayResult]).toEqual([
+      [0, false],
+      [7, true]
+    ]);
   });
 
   it('stops a loop on a child business failure while preserving partial outputs for the catch branch', async () => {
