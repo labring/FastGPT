@@ -16,10 +16,11 @@ export const usageMetrics = {
   pages: value.optional(),
   count: value.optional()
 };
-const detail = z.strictObject({
+const detail = z.object({
   ...usageMetrics,
   moduleName: z.string().min(1),
   modelId: modelId.optional(),
+  model: z.string().optional(),
   totalTokens: value.optional(),
   itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' }).optional()
 });
@@ -32,18 +33,19 @@ export const TrainingUsageTypeSchema = z.literal([
   Item.training_imageParse
 ]);
 const aggregateItem = z.union([
-  z.strictObject({
+  z.object({
     ...usageMetrics,
     itemType: TrainingUsageTypeSchema,
     modelId
   }),
-  z.strictObject({
+  z.object({
     ...usageMetrics,
+    modelId: z.never().optional(),
     itemType: z.literal([Item.evaluation_generateAnswer, Item.evaluation_answerAccuracy])
   })
 ]);
 const usage = z
-  .strictObject({
+  .object({
     tmbId: EntityIdStringSchema,
     source: strictEnum(UsageSourceEnum, { reason: '消费登记必须能写入主单的已知来源' }).transform(
       (source) => `${source}` as const
@@ -65,22 +67,48 @@ const usage = z
 export const usageEvent = {
   eventId: EntityIdStringSchema,
   teamId: EntityIdStringSchema,
-  occurredAt: z.date()
+  occurredAt: z.date(),
+  totalPoints: z.never().optional(),
+  list: z.never().optional()
 };
 /** eventId 标识一次消费。相同账单上的两次等额调用仍有不同的 eventId。 */
 export const SubmitUsageSchema = z.discriminatedUnion('detailMode', [
-  z.strictObject({ ...usageEvent, detailMode: z.literal('create'), usage }),
-  z.strictObject({
+  z.object({
+    ...usageEvent,
+    detailMode: z.literal('create'),
+    usageId: z.never().optional(),
+    items: z.never().optional(),
+    usage
+  }),
+  z.object({
     ...usageEvent,
     detailMode: z.literal('append'),
+    usage: z.never().optional(),
     usageId: EntityIdStringSchema,
     items: z.tuple([detail], detail)
   }),
-  z.strictObject({
+  z.object({
     ...usageEvent,
     detailMode: z.literal('aggregate'),
+    usage: z.never().optional(),
     usageId: EntityIdStringSchema,
     items: z.tuple([aggregateItem], aggregateItem)
   })
 ]);
 export type SubmitUsageInput = z.infer<typeof SubmitUsageSchema>;
+
+/** 滚动升级期间的内部上报协议。允许历史展示字段及无模型的归集请求。 */
+export const CreateUsageRequestSchema = usage.safeExtend({ teamId: EntityIdStringSchema });
+export const PushUsageItemsRequestSchema = z.object({
+  teamId: EntityIdStringSchema,
+  usageId: EntityIdStringSchema,
+  list: z.array(detail)
+});
+export const ConcatUsageRequestSchema = z.object({
+  ...z.object(usageMetrics).omit({ amount: true }).shape,
+  teamId: EntityIdStringSchema,
+  usageId: z.string(),
+  totalPoints: value,
+  itemType: strictEnum(Item, { reason: '只接受已知计费项' }),
+  modelId: z.string().optional()
+});

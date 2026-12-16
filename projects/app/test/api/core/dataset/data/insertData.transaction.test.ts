@@ -34,9 +34,7 @@ it.each(['retry', 'abort', 'unknown'])(
       vectorModelId: '68ad85a7463006c963799a69'
     });
     vi.spyOn(system, 'isProVersion').mockReturnValue(true);
-    const wake = vi
-      .spyOn(usageSettlementMQService, 'enqueue')
-      .mockResolvedValue({} as Awaited<ReturnType<typeof usageSettlementMQService.enqueue>>);
+    const wake = vi.spyOn(usageSettlementMQService, 'enqueue').mockResolvedValue(undefined);
     mockVectorInsert.mockClear();
     mockVectorDelete.mockClear();
     const runtime = getDbRuntime('mongo');

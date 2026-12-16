@@ -12,5 +12,4 @@ export * from './s3FileDelete';
 export * from './skillCreate';
 export * from './skillDelete';
 export * from './teamDelete';
-export * from './usageSettlement';
 export * from './wechat';

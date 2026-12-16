@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   authTargetModelResource: vi.fn(),
   getTTSModelData: vi.fn(),
   text2Speech: vi.fn(),
+  pushAudioSpeechUsage: vi.fn(),
   jsonRes: vi.fn()
 }));
 
@@ -35,7 +36,9 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
 }));
 vi.mock('@fastgpt/service/core/ai/audio/speech', () => ({ text2Speech: mocks.text2Speech }));
 vi.mock('@fastgpt/service/common/response', () => ({ jsonRes: mocks.jsonRes }));
-vi.mock('@/service/support/wallet/usage/push', () => ({ pushAudioSpeechUsage: vi.fn() }));
+vi.mock('@/service/support/wallet/usage/push', () => ({
+  pushAudioSpeechUsage: mocks.pushAudioSpeechUsage
+}));
 
 import handler from '@/pages/api/core/chat/record/getSpeech';
 
@@ -120,7 +123,7 @@ describe('getSpeech model resource permission', () => {
     expect(mocks.text2Speech).not.toHaveBeenCalled();
   });
 
-  it.each(['stream', 'cached', 'error-before-audio', 'error-after-audio'])(
+  it.each(['stream', 'failed-usage', 'cached', 'error-before-audio', 'error-after-audio'])(
     'declares audio so the API entry never appends default JSON: %s',
     async (scenario) => {
       const { createApiEntry } = await vi.importActual<
@@ -131,6 +134,8 @@ describe('getSpeech model resource permission', () => {
       );
       mocks.jsonRes.mockImplementation(jsonRes);
       mocks.authTargetModelResource.mockResolvedValue(undefined);
+      if (scenario === 'failed-usage')
+        mocks.pushAudioSpeechUsage.mockRejectedValueOnce(new Error('registration failed'));
       const cached = Buffer.from('cached-audio');
       const findBuffer = vi
         .spyOn(ttsBufferService, 'getAudioBuffer')
@@ -159,7 +164,7 @@ describe('getSpeech model resource permission', () => {
         },
         json(body: unknown) {
           this.setHeader('Content-Type', 'application/json');
-          this.end(JSON.stringify(body));
+          res.end(JSON.stringify(body));
         }
       });
       res.on('data', (chunk) => {
@@ -237,7 +242,8 @@ describe('getSpeech model resource permission', () => {
       if (scenario === 'cached') {
         expect(mocks.text2Speech).not.toHaveBeenCalled();
       }
-      if (scenario === 'stream') {
+      if (scenario === 'stream' || scenario === 'failed-usage') {
+        expect(mocks.pushAudioSpeechUsage).toHaveBeenCalledOnce();
         expect(saveBuffer).toHaveBeenCalledTimes(1);
         expect(saveBuffer).toHaveBeenCalledWith({
           bufferId: 'tts-1-voice-id',

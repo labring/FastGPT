@@ -11,14 +11,16 @@ import type { DbSession } from '../../types';
 // 只允许内部旧协议适配器登记无模型训练用量，严格匹配原有明细，不能按当前模型补建。
 export const StoredUsageSchema = z.union([
   SubmitUsageSchema,
-  z.strictObject({
+  z.object({
     ...usageEvent,
+    usage: z.never().optional(),
     usageId: EntityIdStringSchema,
     detailMode: z.literal('aggregate'),
     items: z.tuple([
-      z.strictObject({
+      z.object({
         ...usageMetrics,
         legacy: z.literal(true),
+        modelId: z.never().optional(),
         itemType: TrainingUsageTypeSchema
       })
     ])
@@ -36,7 +38,7 @@ export const PendingUsageSchema = z
 
 export type UsageTaskRepository = {
   register: (input: StoredUsage, tx?: DbSession) => Promise<boolean>;
-  hasPending: (teamId: string) => Promise<boolean>;
+  hasPending: (teamId: string, tx: DbSession) => Promise<boolean>;
   pendingTeams: () => AsyncIterable<string>;
   readBatch: (
     teamId: string,

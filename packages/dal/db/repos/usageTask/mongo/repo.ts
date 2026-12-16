@@ -51,8 +51,10 @@ export class MongoUsageTaskRepository
     return row.status === 'pending';
   }
 
-  async hasPending(teamId: string) {
-    return Boolean(await this.model.exists({ teamId, status: 'pending' }).read('primary'));
+  async hasPending(teamId: string, tx: DbSession) {
+    return Boolean(
+      await this.model.findOne({ teamId, status: 'pending' }, { _id: 1 }, this.txOpts(tx)).lean()
+    );
   }
 
   async *pendingTeams() {
@@ -70,7 +72,11 @@ export class MongoUsageTaskRepository
 
   async readBatch(teamId: string, limit: number, tx: DbSession) {
     const cursor = this.model
-      .find({ teamId, status: 'pending' }, null, this.txOpts(tx))
+      .find(
+        { teamId, status: 'pending' },
+        { _id: 1, teamId: 1, payloadHash: 1, payload: 1 },
+        this.txOpts(tx)
+      )
       .sort({ createdAt: 1, _id: 1 })
       .limit(limit + 1)
       .lean()
@@ -87,7 +93,8 @@ export class MongoUsageTaskRepository
         break;
       }
       const parsed = PendingUsageSchema.safeParse(row);
-      const serialized = parsed.success ? JSON.stringify(parsed.data.payload) : '';
+      // 摘要针对原始落库内容。读取契约可能剔除其他版本写入的扩展字段。
+      const serialized = parsed.success ? JSON.stringify(row.payload) : '';
       if (!parsed.success || digest(serialized) !== parsed.data.payloadHash) {
         invalid.push(String(row._id));
         continue;
