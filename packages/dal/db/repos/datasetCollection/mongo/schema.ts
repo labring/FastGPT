@@ -24,6 +24,8 @@ export type DatasetCollectionParseMongoDoc = {
   status: DatasetCollectionParseStatus;
   errorMsg?: string;
   parseRunId?: string;
+  stagedCount?: number;
+  nextPromoteSeq?: number;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -132,7 +134,9 @@ const CollectionParseMongoSchema = new Schema(
       required: true
     },
     errorMsg: String,
-    parseRunId: String
+    parseRunId: String,
+    stagedCount: Number,
+    nextPromoteSeq: Number
   },
   { _id: false }
 );

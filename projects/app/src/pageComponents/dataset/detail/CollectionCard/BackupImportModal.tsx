@@ -37,7 +37,7 @@ const BackupImportModal = ({
         onFinish();
         onClose();
       },
-      successToast: t('dataset:backup_dataset_success')
+      successToast: t('common:core.dataset.import.import_success')
     }
   );
 

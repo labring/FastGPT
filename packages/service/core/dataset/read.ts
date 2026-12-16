@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import {
   ChunkSettingModeEnum,
   ChunkTriggerConfigTypeEnum,
@@ -31,6 +32,7 @@ import { getTeamFileSizeLimitBytes } from '../../support/permission/fileLimit';
 const datasetCsvColumnTypes = new Set(['q', 'a', 'index', 'indexes', 'metadata']);
 const DATASET_CSV_CANDIDATE_DELIMITERS = [',', ';', '\t', '|'] as const;
 const MAX_CSV_HEADER_SCAN_CHARS = 4096;
+const CSV_STREAM_PARSE_CHUNK_CHARS = 16 * 1024;
 
 /**
  * 解析知识库 CSV 表头，支持新版 q/a/index/metadata 和旧版 q/a/indexes 结构。
@@ -457,6 +459,89 @@ const resolveDatasetBackupHeaderLayout = (header: DatasetBackupRow) => {
   };
 };
 
+type DatasetBackupHeaderLayout = ReturnType<typeof resolveDatasetBackupHeaderLayout>;
+
+const parseDatasetBackupRow = ({
+  row,
+  layout,
+  imageIdList
+}: {
+  row: DatasetBackupRow;
+  layout: DatasetBackupHeaderLayout;
+  imageIdList?: string[];
+}): DatasetBackupChunk | null => {
+  const {
+    headerEntries,
+    qIdx,
+    aIdx,
+    metadataKeys,
+    metadataColumns,
+    isIndexColumn,
+    declaredColumns
+  } = layout;
+  const sparse = !Array.isArray(row);
+  const cellText = (column: number) => (sparse ? row.get(column) : row[column]) ?? '';
+  const indexEntries: [number, string][] = [];
+  for (const [column, value] of row.entries()) {
+    if (isIndexColumn(column)) {
+      const text = value.trim();
+      if (text) indexEntries.push([column, text]);
+    } else if (sparse && !declaredColumns.has(column)) {
+      throw new Error('XLSX dataset import has data in a column without a header');
+    }
+  }
+  const indexes = indexEntries.sort(([a], [b]) => a - b).map(([, value]) => value);
+
+  let metadata: Record<string, unknown> | undefined;
+  for (const { idx, key } of metadataKeys) {
+    const value = cellText(idx).trim();
+    if (value) metadata = { ...metadata, [key]: value };
+  }
+  for (const column of metadataColumns) {
+    const value = cellText(column).trim();
+    if (!value) continue;
+
+    let parsedValue: unknown;
+    try {
+      parsedValue = JSON.parse(value);
+    } catch {}
+    // 固定 metadata 表头没有字段名，非法 JSON 按列序保存原文。
+    metadata =
+      parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
+        ? { ...metadata, ...parsedValue }
+        : { ...metadata, [`metadata_${column - headerEntries[0][0]}`]: value };
+  }
+
+  const q = cellText(qIdx);
+  const a = cellText(aIdx);
+  if (!q && !a) return null;
+
+  return {
+    q,
+    a,
+    indexes,
+    metadata,
+    imageIdList
+  };
+};
+
+const estimateBackupChunkBytes = (chunk: DatasetBackupChunk): number => {
+  let bytes = 256 + Buffer.byteLength(chunk.q, 'utf8') + Buffer.byteLength(chunk.a, 'utf8');
+  if (chunk.indexes) {
+    for (const text of chunk.indexes) {
+      bytes += 32 + Buffer.byteLength(text, 'utf8');
+    }
+  }
+  if (chunk.metadata !== undefined) {
+    try {
+      bytes += Buffer.byteLength(JSON.stringify(chunk.metadata), 'utf8');
+    } catch {
+      bytes += 256;
+    }
+  }
+  return bytes;
+};
+
 /** 将旧 CSV 行或按坐标读取的 XLSX 行映射成同一套问答、索引与元数据。 */
 export const parseDatasetBackupRows = ({
   rows,
@@ -468,60 +553,165 @@ export const parseDatasetBackupRows = ({
   if (rows.length < 2) return [];
 
   const [header, ...data] = rows;
-  const {
-    headerEntries,
-    qIdx,
-    aIdx,
-    metadataKeys,
-    metadataColumns,
-    isIndexColumn,
-    declaredColumns
-  } = resolveDatasetBackupHeaderLayout(header);
+  const layout = resolveDatasetBackupHeaderLayout(header);
+  const chunks: DatasetBackupChunk[] = [];
+  for (const row of data) {
+    const chunk = parseDatasetBackupRow({ row, layout, imageIdList });
+    if (chunk) chunks.push(chunk);
+  }
+  return chunks;
+};
 
-  return data
-    .map((row) => {
-      const sparse = !Array.isArray(row);
-      const cellText = (column: number) => (sparse ? row.get(column) : row[column]) ?? '';
-      const indexEntries: [number, string][] = [];
-      for (const [column, value] of row.entries()) {
-        if (isIndexColumn(column)) {
-          const text = value.trim();
-          if (text) indexEntries.push([column, text]);
-        } else if (sparse && !declaredColumns.has(column)) {
-          throw new Error('XLSX dataset import has data in a column without a header');
-        }
+/**
+ * 以有界分片流逐行解析结构化 CSV 并按「条数 + 字节预算」受控分批回调，
+ * 避免 Worker 一次性展开百万行二维数组与全量 chunk 对象导致数百 MiB 堆内存峰值。
+ */
+export const streamDatasetBackupCsvBatches = async ({
+  rawText,
+  batchSize,
+  maxBatchBytes,
+  imageIdList,
+  onBatch
+}: {
+  rawText: string;
+  batchSize: number;
+  maxBatchBytes?: number;
+  imageIdList?: string[];
+  onBatch: (batch: DatasetBackupChunk[]) => Promise<void>;
+}): Promise<{ totalChunks: number }> => {
+  if (!rawText) {
+    return { totalChunks: 0 };
+  }
+
+  const safeBatchSize = Math.max(1, Math.floor(batchSize));
+  const safeMaxBatchBytes =
+    maxBatchBytes !== undefined && Number.isFinite(maxBatchBytes) && maxBatchBytes > 0
+      ? maxBatchBytes
+      : undefined;
+  const delimiter = detectDatasetCsvDelimiter(rawText);
+  const stream = Readable.from(
+    (function* () {
+      for (let offset = 0; offset < rawText.length; offset += CSV_STREAM_PARSE_CHUNK_CHARS) {
+        yield rawText.slice(offset, offset + CSV_STREAM_PARSE_CHUNK_CHARS);
       }
-      const indexes = indexEntries.sort(([a], [b]) => a - b).map(([, value]) => value);
+    })()
+  );
 
-      let metadata: Record<string, unknown> | undefined;
-      for (const { idx, key } of metadataKeys) {
-        const value = cellText(idx).trim();
-        if (value) metadata = { ...metadata, [key]: value };
-      }
-      for (const column of metadataColumns) {
-        const value = cellText(column).trim();
-        if (!value) continue;
+  let layout: DatasetBackupHeaderLayout | undefined;
+  let currentBatch: DatasetBackupChunk[] = [];
+  let currentBatchBytes = 0;
+  let totalChunks = 0;
+  let aborted = false;
+  let inFlightFlush: Promise<void> = Promise.resolve();
 
-        let parsedValue: unknown;
-        try {
-          parsedValue = JSON.parse(value);
-        } catch {}
-        // 固定 metadata 表头没有字段名，非法 JSON 按列序保存原文。
-        metadata =
-          parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)
-            ? { ...metadata, ...parsedValue }
-            : { ...metadata, [`metadata_${column - headerEntries[0][0]}`]: value };
-      }
-
-      return {
-        q: cellText(qIdx),
-        a: cellText(aIdx),
-        indexes,
-        metadata,
-        imageIdList
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const failStream = (err: unknown, parser?: Papa.Parser) => {
+        if (aborted) return;
+        aborted = true;
+        parser?.abort();
+        stream.destroy();
+        reject(err);
       };
-    })
-    .filter(({ q, a }) => q || a);
+
+      const scheduleFlush = (batch: DatasetBackupChunk[], parser: Papa.Parser) => {
+        parser.pause();
+        inFlightFlush = inFlightFlush
+          .then(async () => {
+            if (aborted) return;
+            await onBatch(batch);
+          })
+          .then(
+            () => {
+              if (!aborted) {
+                parser.resume();
+              }
+            },
+            (err) => failStream(err, parser)
+          );
+      };
+
+      Papa.parse<string[]>(stream, {
+        skipEmptyLines: 'greedy',
+        ...(delimiter ? { delimiter } : {}),
+        step: (result, parser) => {
+          if (aborted) {
+            parser.abort();
+            return;
+          }
+          const row = result.data;
+          if (!layout) {
+            layout = resolveDatasetBackupHeaderLayout(row);
+            return;
+          }
+
+          let chunk: DatasetBackupChunk | null;
+          try {
+            chunk = parseDatasetBackupRow({ row, layout, imageIdList });
+          } catch (err) {
+            failStream(err, parser);
+            return;
+          }
+          if (!chunk) return;
+
+          const chunkBytes = safeMaxBatchBytes !== undefined ? estimateBackupChunkBytes(chunk) : 0;
+          if (
+            safeMaxBatchBytes !== undefined &&
+            currentBatch.length > 0 &&
+            currentBatchBytes + chunkBytes > safeMaxBatchBytes
+          ) {
+            const toFlush = currentBatch;
+            currentBatch = [chunk];
+            currentBatchBytes = chunkBytes;
+            totalChunks += 1;
+            scheduleFlush(toFlush, parser);
+            if (currentBatch.length >= safeBatchSize) {
+              const singleBatch = currentBatch;
+              currentBatch = [];
+              currentBatchBytes = 0;
+              scheduleFlush(singleBatch, parser);
+            }
+            return;
+          }
+
+          currentBatch.push(chunk);
+          currentBatchBytes += chunkBytes;
+          totalChunks += 1;
+
+          if (
+            currentBatch.length >= safeBatchSize ||
+            (safeMaxBatchBytes !== undefined && currentBatchBytes >= safeMaxBatchBytes)
+          ) {
+            const toFlush = currentBatch;
+            currentBatch = [];
+            currentBatchBytes = 0;
+            scheduleFlush(toFlush, parser);
+          }
+        },
+        complete: () => {
+          void inFlightFlush
+            .then(async () => {
+              if (aborted) return;
+              if (currentBatch.length > 0) {
+                const tail = currentBatch;
+                currentBatch = [];
+                currentBatchBytes = 0;
+                await onBatch(tail);
+              }
+              if (!aborted) {
+                resolve();
+              }
+            })
+            .catch((err) => failStream(err));
+        },
+        error: (err) => failStream(err)
+      });
+    });
+  } finally {
+    stream.destroy();
+  }
+
+  return { totalChunks };
 };
 
 export const rawText2Chunks = async ({

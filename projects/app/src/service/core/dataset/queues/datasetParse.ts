@@ -209,6 +209,26 @@ export const prepareDatasetCollectionParse = async ({
     ...sourceReadType
   });
 
+  // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
+  // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
+  if (structured && !importedTable) {
+    return {
+      collectionUpdate: {
+        ...(title && { name: title }),
+        rawTextLength: rawText.length,
+        hashRawText: hashStr(rawText)
+      },
+      trainingMode,
+      streamCsvRawText: rawText,
+      trainingData: undefined,
+      agentModelData,
+      embeddingModelData,
+      vlmModelData,
+      vlmModelConfigured,
+      paragraphUsage: undefined
+    };
+  }
+
   // 3. LLM Pargraph
   const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
     await requestLLMPargraph({
@@ -258,10 +278,11 @@ export const prepareDatasetCollectionParse = async ({
       backupParse: structured
     }));
 
-  // Check dataset limit
+  // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估）
+  const predictedLen = predictDataLimitLength(trainingMode, chunks);
   await checkDatasetIndexLimit({
     teamId,
-    insertLen: Math.round(predictDataLimitLength(trainingMode, chunks) * 0.7)
+    insertLen: structured ? predictedLen : Math.round(predictedLen * 0.7)
   });
 
   const trainingData = chunks.map((item, index) => ({
@@ -280,6 +301,7 @@ export const prepareDatasetCollectionParse = async ({
       ...(importedTable ? {} : { hashRawText: hashStr(resultText) })
     },
     trainingMode,
+    streamCsvRawText: undefined,
     trainingData,
     agentModelData,
     embeddingModelData,

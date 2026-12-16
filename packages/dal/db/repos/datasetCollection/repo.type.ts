@@ -112,7 +112,9 @@ export const DatasetCollectionTrainingReadSchema = z.object({
     z.object({
       status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: optionalNullToUndefined(z.string()),
-      parseRunId: optionalNullToUndefined(z.string().min(1))
+      parseRunId: optionalNullToUndefined(z.string().min(1)),
+      stagedCount: optionalNullToUndefined(z.number().int().positive()),
+      nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative())
     })
   ),
   usageId: EntityIdSchema,
@@ -132,7 +134,9 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
     .object({
       status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: z.string().optional(),
-      parseRunId: z.string().min(1).optional()
+      parseRunId: z.string().min(1).optional(),
+      stagedCount: z.number().int().positive().optional(),
+      nextPromoteSeq: z.number().int().nonnegative().optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
@@ -1215,6 +1219,8 @@ export type DatasetCollectionRepository = {
   ) => Promise<{
     active: boolean;
     parseRunId?: string;
+    stagedCount?: number;
+    nextPromoteSeq?: number;
   } | null>;
   claimTrainingRun: (
     params: { collectionId: string; runId: string } & DbWriteOptions
@@ -1256,6 +1262,7 @@ export type DatasetCollectionRepository = {
       collectionId: string;
       runId: string;
       parseRunId: string;
+      stagedCount: number;
       update?: (
         | { name?: undefined; nameSortKey?: undefined }
         | { name: string; nameSortKey: string }
@@ -1265,11 +1272,22 @@ export type DatasetCollectionRepository = {
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
-  /** 检查指定解析批次是否仍为集合当前已提交指针，供孤儿暂存回收保护已提交数据。 */
-  isTrainingParseRunCommitted: (
+  /** 在每页转正事务内原子推进已连续搬运序号，防止缺页或并发乱序推进。 */
+  advanceTrainingParsePromotion: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      expectedNextSeq: number;
+      nextSeq: number;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 检查指定解析批次是否已提交或仍被活跃执行权持有，供孤儿暂存回收保护已提交与在途写入数据。 */
+  isTrainingParseRunProtected: (
     params: {
       collectionId: string;
       parseRunId: string;
+      trainingRunId?: string;
     } & DbReadOptions
   ) => Promise<boolean>;
   completeTrainingParse: (
@@ -1312,7 +1330,12 @@ export type DatasetCollectionRepository = {
       collectionId: string;
       mode:
         | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
-        | { kind: 'initialize'; usageId: string; activateParse?: boolean };
+        | {
+            kind: 'initialize';
+            usageId: string;
+            activateParse?: boolean;
+            preCommittedParse?: { parseRunId: string; stagedCount: number };
+          };
     } & DbWriteOptions
   ) => Promise<void>;
   bulkUpdateTrainingForRebuild: (

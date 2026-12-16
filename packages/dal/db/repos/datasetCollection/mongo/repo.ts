@@ -312,7 +312,9 @@ const TRAINING_PARSE_STATUS_ONLY_PROJECTION = { _id: 0, 'training.parse.status':
 const TRAINING_PARSE_STATE_PROJECTION = {
   _id: 0,
   'training.parse.status': 1,
-  'training.parse.parseRunId': 1
+  'training.parse.parseRunId': 1,
+  'training.parse.stagedCount': 1,
+  'training.parse.nextPromoteSeq': 1
 } as const;
 const TRAINING_PARSE_TASK_PROJECTION = { _id: 1, teamId: 1, datasetId: 1 } as const;
 const PAUSED_TRAINING_ITEM_PROJECTION = {
@@ -3560,6 +3562,8 @@ export class MongoDatasetCollectionRepository
   } & DbReadOptions): Promise<{
     active: boolean;
     parseRunId?: string;
+    stagedCount?: number;
+    nextPromoteSeq?: number;
   } | null> {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
     const colOid = this.tryOid(collectionId);
@@ -3582,9 +3586,27 @@ export class MongoDatasetCollectionRepository
       active && typeof row.training?.parse?.parseRunId === 'string' && row.training.parse.parseRunId
         ? row.training.parse.parseRunId
         : undefined;
+    const rawStagedCount = row.training?.parse?.stagedCount;
+    const stagedCount =
+      parseRunId !== undefined &&
+      typeof rawStagedCount === 'number' &&
+      Number.isInteger(rawStagedCount) &&
+      rawStagedCount > 0
+        ? rawStagedCount
+        : undefined;
+    const rawNextPromoteSeq = row.training?.parse?.nextPromoteSeq;
+    const nextPromoteSeq =
+      parseRunId !== undefined &&
+      typeof rawNextPromoteSeq === 'number' &&
+      Number.isInteger(rawNextPromoteSeq) &&
+      rawNextPromoteSeq >= 0
+        ? rawNextPromoteSeq
+        : undefined;
     return {
       active,
-      ...(parseRunId !== undefined ? { parseRunId } : {})
+      ...(parseRunId !== undefined ? { parseRunId } : {}),
+      ...(stagedCount !== undefined ? { stagedCount } : {}),
+      ...(nextPromoteSeq !== undefined ? { nextPromoteSeq } : {})
     };
   }
 
@@ -3805,12 +3827,14 @@ export class MongoDatasetCollectionRepository
     collectionId,
     runId,
     parseRunId,
+    stagedCount,
     update,
     tx
   }: {
     collectionId: string;
     runId: string;
     parseRunId: string;
+    stagedCount: number;
     update?: (
       | { name?: undefined; nameSortKey?: undefined }
       | { name: string; nameSortKey: string }
@@ -3821,13 +3845,21 @@ export class MongoDatasetCollectionRepository
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
-    if (colOid === null || !runId || !parseRunId) {
+    if (
+      colOid === null ||
+      !runId ||
+      !parseRunId ||
+      !Number.isInteger(stagedCount) ||
+      stagedCount <= 0
+    ) {
       return false;
     }
 
     const setFields: Record<string, unknown> = {
       ...this.buildParseCollectionUpdateFields(update),
-      'training.parse.parseRunId': parseRunId
+      'training.parse.parseRunId': parseRunId,
+      'training.parse.stagedCount': stagedCount,
+      'training.parse.nextPromoteSeq': 0
     };
 
     const res = await this.model.updateOne(
@@ -3847,13 +3879,67 @@ export class MongoDatasetCollectionRepository
     return res.matchedCount > 0;
   }
 
-  async isTrainingParseRunCommitted({
+  async advanceTrainingParsePromotion({
+    collectionId,
+    runId,
+    parseRunId,
+    expectedNextSeq,
+    nextSeq,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+    expectedNextSeq: number;
+    nextSeq: number;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (
+      colOid === null ||
+      !runId ||
+      !parseRunId ||
+      !Number.isInteger(expectedNextSeq) ||
+      expectedNextSeq < 0 ||
+      !Number.isInteger(nextSeq) ||
+      nextSeq <= expectedNextSeq
+    ) {
+      return false;
+    }
+
+    const filter: FilterQuery<DatasetCollectionMongoDoc> = {
+      _id: colOid,
+      'training.status': 'active',
+      'training.runId': runId,
+      'training.parse.status': 'active',
+      'training.parse.parseRunId': parseRunId,
+      ...(expectedNextSeq === 0
+        ? {
+            $or: [
+              { 'training.parse.nextPromoteSeq': 0 },
+              { 'training.parse.nextPromoteSeq': { $exists: false } }
+            ]
+          }
+        : { 'training.parse.nextPromoteSeq': expectedNextSeq })
+    };
+
+    const res = await this.model.updateOne(
+      filter,
+      { $set: { 'training.parse.nextPromoteSeq': nextSeq } },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async isTrainingParseRunProtected({
     collectionId,
     parseRunId,
+    trainingRunId,
     tx
   }: {
     collectionId: string;
     parseRunId: string;
+    trainingRunId?: string;
   } & DbReadOptions): Promise<boolean> {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
     const colOid = this.tryOid(collectionId);
@@ -3861,11 +3947,24 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
+    // 两类暂存批次受保护：1) 已原子提交的 parseRunId；2) 仍被当前活跃执行权持有的在途写入（防超长任务被孤儿巡检误删）。
+    const orConditions: FilterQuery<DatasetCollectionMongoDoc>[] = [
+      { 'training.parse.parseRunId': parseRunId }
+    ];
+    if (trainingRunId) {
+      orConditions.push({
+        'training.status': 'active',
+        'training.runId': trainingRunId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': { $exists: false }
+      });
+    }
+
     const row = await this.model
       .findOne(
         {
           _id: colOid,
-          'training.parse.parseRunId': parseRunId
+          $or: orConditions
         },
         ID_PROJECTION,
         readOpts
@@ -4086,7 +4185,12 @@ export class MongoDatasetCollectionRepository
     collectionId: string;
     mode:
       | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
-      | { kind: 'initialize'; usageId: string; activateParse?: boolean };
+      | {
+          kind: 'initialize';
+          usageId: string;
+          activateParse?: boolean;
+          preCommittedParse?: { parseRunId: string; stagedCount: number };
+        };
   } & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
@@ -4116,6 +4220,16 @@ export class MongoDatasetCollectionRepository
     }
 
     const validUsageId = EntityIdStringSchema.parse(mode.usageId);
+    const parseState = mode.preCommittedParse
+      ? {
+          status: 'active' as const,
+          parseRunId: mode.preCommittedParse.parseRunId,
+          stagedCount: mode.preCommittedParse.stagedCount,
+          nextPromoteSeq: 0
+        }
+      : mode.activateParse
+        ? { status: 'active' as const }
+        : undefined;
     await this.model.updateOne(
       filter,
       {
@@ -4124,7 +4238,7 @@ export class MongoDatasetCollectionRepository
             status: 'active',
             usageId: validUsageId,
             revision: 1,
-            ...(mode.activateParse ? { parse: { status: 'active' } } : {})
+            ...(parseState ? { parse: parseState } : {})
           }
         }
       },

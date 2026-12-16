@@ -19,6 +19,10 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import { serviceEnv } from '../../../../env';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
+/** 解析结果分页暂存与搬运转正的单页条数上限。 */
+export const DATASET_PARSE_LANDING_PAGE_SIZE = 500;
+/** 解析结果分页暂存与搬运转正的单页 UTF-8 字节预算（4 MiB），防止 QA 等大文本分块单页撑爆 MongoDB 16 MB 事务上限。 */
+export const DATASET_PARSE_LANDING_MAX_BYTES = 4 * 1024 * 1024;
 const PARSE_CHUNK_CLEANUP_BATCH_SIZE = 1000;
 const PARSE_CHUNK_SYNC_CLEANUP_BATCH_LIMIT = 10;
 let orphanParseChunkScanCursor: DatasetParseChunkScanCursor | undefined;
@@ -27,7 +31,69 @@ export type DatasetTrainingRun = { collectionId: string; runId: string };
 export type ActiveDatasetTrainingParseState = {
   active: boolean;
   parseRunId?: string;
+  stagedCount?: number;
+  nextPromoteSeq?: number;
 };
+
+/** 估算单条待暂存分块的 UTF-8 字节大小，供条数 + 字节双控分页复用。 */
+export const estimateDatasetParseChunkBytes = (item: {
+  q?: string;
+  a?: string;
+  imageId?: string;
+  indexes?: ReadonlyArray<{ text: string }>;
+  metadata?: Record<string, unknown>;
+}): number => {
+  let bytes = 256;
+  if (item.q) bytes += Buffer.byteLength(item.q, 'utf8');
+  if (item.a) bytes += Buffer.byteLength(item.a, 'utf8');
+  if (item.imageId) bytes += Buffer.byteLength(item.imageId, 'utf8');
+  if (item.indexes) {
+    for (const idx of item.indexes) {
+      bytes += 32 + Buffer.byteLength(idx.text, 'utf8');
+    }
+  }
+  if (item.metadata !== undefined) {
+    try {
+      bytes += Buffer.byteLength(JSON.stringify(item.metadata), 'utf8');
+    } catch {
+      bytes += 256;
+    }
+  }
+  return bytes;
+};
+
+/** 按条数上限与字节预算切分暂存页（单条超大时仍至少切出 1 条避免死循环）。 */
+export function* iterateDatasetParsePages<
+  T extends {
+    q?: string;
+    a?: string;
+    imageId?: string;
+    indexes?: ReadonlyArray<{ text: string }>;
+    metadata?: Record<string, unknown>;
+  }
+>(
+  items: readonly T[],
+  {
+    maxCount = DATASET_PARSE_LANDING_PAGE_SIZE,
+    maxBytes = DATASET_PARSE_LANDING_MAX_BYTES
+  }: { maxCount?: number; maxBytes?: number } = {}
+): Generator<T[]> {
+  let start = 0;
+  while (start < items.length) {
+    let end = start;
+    let pageBytes = 0;
+    while (end < items.length && end - start < maxCount) {
+      const itemBytes = estimateDatasetParseChunkBytes(items[end]);
+      if (end > start && pageBytes + itemBytes > maxBytes) {
+        break;
+      }
+      pageBytes += itemBytes;
+      end += 1;
+    }
+    yield items.slice(start, end);
+    start = end;
+  }
+}
 
 export type DatasetTrainingIndexWorkItem = DatasetDataTrainingWorkItemDTO;
 
@@ -129,9 +195,9 @@ export const scheduleDatasetParseChunksCleanup = async (
 
 /**
  * 定时巡检并回收超期的孤儿暂存批次：
- * - 逐批核对主库 `dataset_collections.training.parse.parseRunId`，仍处于已提交待转正状态的批次严格保护，
- *   绝不因长期停机或队列积压误删已提交数据；
- * - 仅对未提交、集合已删或解析已结束的孤儿批次执行有界分页删除。
+ * - 逐批核对主库集合状态：已提交 `parseRunId` 或仍被当前活跃执行权 `trainingRunId` 持有的在途写入均严格保护，
+ *   绝不因长期停机、队列积压或超长导入任务误删有效暂存数据；
+ * - 仅对未提交且已失权、集合已删或解析已结束的孤儿批次执行有界分页删除。
  */
 export const cleanupOrphanDatasetParseChunks = async ({
   before,
@@ -163,11 +229,12 @@ export const cleanupOrphanDatasetParseChunks = async ({
     }
     inspectedRuns += 1;
 
-    const committed = await collectionRepo.isTrainingParseRunCommitted({
+    const protectedRun = await collectionRepo.isTrainingParseRunProtected({
       collectionId: candidate.collectionId,
-      parseRunId: candidate.parseRunId
+      parseRunId: candidate.parseRunId,
+      trainingRunId: candidate.trainingRunId
     });
-    if (committed) {
+    if (protectedRun) {
       protectedParseRunIds.push(candidate.parseRunId);
       cursor = candidate.cursor;
       continue;

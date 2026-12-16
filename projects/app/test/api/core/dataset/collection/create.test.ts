@@ -104,6 +104,10 @@ describe('create collection parent checks', () => {
     expect(String(synced?.parentId)).toBe(String(parentId));
     expect(String(synced?._id)).not.toBe(String(file!._id));
     expect(synced?.chunkImagePrefixId).toBe(String(file!._id));
+    const syncedWithTraining = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: String(synced!._id)
+    });
+    expect(syncedWithTraining?.training?.parse).toEqual({ status: 'active' });
 
     // 同父级混合批次也不能复用外部资源的深度校验结果，绕过普通创建限制。
     await expect(

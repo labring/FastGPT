@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { checkCreateResourceParent } from '../../../common/parentFolder/depth';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { assertParentPlanAcyclic } from '../../../common/parentFolder/parentPlan';
@@ -19,7 +20,7 @@ import { createEntityId, type EntityId } from '@fastgpt/global/common/string/ent
 import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion, scheduleScopeVectorDeletion } from '../vectorTask/service';
 import { checkDatasetIndexLimit } from '../../../support/permission/teamLimit';
@@ -57,6 +58,9 @@ import type {
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
 import { getChunkImageCleanupPrefixes, parseChunkImageKey } from '../data/inlineImages/utils';
+import { persistChunkImageReferences } from '../data/inlineImages/entity';
+import { serviceEnv } from '../../../env';
+import { getDatasetSynonymTransformContext } from '../synonym/service';
 import {
   createCollectionPermissionsBatch,
   deleteCollectionPermissions,
@@ -68,8 +72,13 @@ import {
   appendDatasetQaTraining,
   ensureDatasetCollectionTraining
 } from '../training/orchestration';
-import { scheduleDatasetParseChunksCleanup } from '../training/mongo/progress';
+import {
+  cleanupDatasetParseChunksByRun,
+  iterateDatasetParsePages,
+  scheduleDatasetParseChunksCleanup
+} from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
+import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from '../training/utils';
 import { getDatasetImageIndexCapability } from '../utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
@@ -492,6 +501,7 @@ export const createCollectionAndInsertData = async ({
   backupParse = false,
   maxChunks,
   estimatedChunkCount,
+  asyncStaging = false,
   tx,
   modelAuthContext
 }: {
@@ -505,8 +515,14 @@ export const createCollectionAndInsertData = async ({
   backupParse?: boolean;
   /** 同步写入上限（用于已弃用的 V1 模板/备份接口兜底，超出后拒绝并提示迁移至异步 V2 接口）。 */
   maxChunks?: number;
-  /** 异步解析路径可选的预估有效分块数（依据已解析的 `trainingMode` 按 0.7 系数统一折算容量）。 */
+  /** 异步结构化导入（V2 模板/备份）已精确计数的有效分块数，按 100% 与 V1 口径对齐校验容量。 */
   estimatedChunkCount?: number;
+  /**
+   * 对已有正文（如站点整站爬虫 `websiteProcessor`）启用预暂存分页落库：
+   * 先将分块分页写入独立暂存表，再以单条短事务建集合并原子绑定已提交 `parseRunId`，交由文档 Worker 逐页转正，
+   * 避免大页面或 QA 模式撑爆单事务 16 MB 限制，同时保留原始 `hashRawText` 防止重复爬取。
+   */
+  asyncStaging?: boolean;
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
@@ -533,6 +549,7 @@ export const createCollectionAndInsertData = async ({
       a?: string; // answer or custom content
       imageId?: string;
       indexes?: string[];
+      metadata?: Record<string, unknown>;
     }>;
     chunkSize?: number;
     indexSize?: number;
@@ -579,10 +596,10 @@ export const createCollectionAndInsertData = async ({
     );
   }
 
-  // 2. auth limit（异步估算与 Worker 共享同一 trainingMode，避免 Pro 开关差异导致误拒）
+  // 2. auth limit（V2 模板/备份传入精确有效行数，按 100% 与 V1 保持同一准入口径）
   const insertLen =
     estimatedChunkCount !== undefined
-      ? Math.round(predictDataLimitLength(trainingMode, { length: estimatedChunkCount }) * 0.7)
+      ? predictDataLimitLength(trainingMode, { length: estimatedChunkCount })
       : predictDataLimitLength(trainingMode, chunks);
   await checkDatasetIndexLimit({
     teamId,
@@ -595,6 +612,179 @@ export const createCollectionAndInsertData = async ({
     indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
     chunkIndex
   }));
+
+  if (asyncStaging && !needsParse) {
+    if (tx) {
+      throw new DbConfigurationError(
+        'createCollectionAndInsertData asyncStaging cannot be combined with an external transaction'
+      );
+    }
+
+    const isQa = trainingMode === TrainingModeEnum.qa;
+    const indexStatus = isQa ? undefined : datasetDataDocumentTrainingStatusByMode[trainingMode];
+    if (!isQa && !indexStatus) {
+      throw new Error(`Unsupported collection training mode: ${trainingMode}`);
+    }
+
+    const collectionId = createEntityId();
+    const datasetId = String(dataset._id);
+    const scope = { teamId, tmbId, datasetId, collectionId };
+    const models = {
+      vectorModelId: embeddingModelData.modelId!,
+      agentModelId: agentModelData.modelId,
+      vlmModelId: vlmModelData?.modelId
+    };
+
+    const qaChunks = isQa
+      ? filterTrainingDataList({
+          data: formattedData,
+          maxToken: getLLMMaxChunkSize(agentModelData)
+        })
+      : [];
+    const dataChunks = isQa
+      ? []
+      : prepareDatasetIndexTrainingChunks({
+          data: formattedData,
+          indexStatus: indexStatus!,
+          agentModel: agentModelData,
+          vlmModel: vlmModelData,
+          supportImageEmbedding: isImageEmbeddingModel(embeddingModelData)
+        });
+    const stagedCount = isQa ? qaChunks.length : dataChunks.length;
+
+    if (stagedCount > 0) {
+      await persistChunkImageReferences({
+        teamId: String(teamId),
+        datasetId,
+        collectionId,
+        data: isQa ? qaChunks : dataChunks
+      });
+    }
+
+    const parseRunId = randomUUID();
+    const stagedAt = new Date();
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    let writtenStagingCount = 0;
+
+    try {
+      if (stagedCount > 0) {
+        let nextSeq = 0;
+        if (isQa) {
+          for (const page of iterateDatasetParsePages(qaChunks)) {
+            await stagingRepo.createMany({
+              items: page.map((item) => ({
+                _id: createEntityId(),
+                teamId: String(teamId),
+                tmbId: String(tmbId),
+                datasetId,
+                collectionId,
+                parseRunId,
+                target: 'qa' as const,
+                seq: nextSeq++,
+                q: item.q ?? '',
+                ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+                chunkIndex: item.chunkIndex ?? 0,
+                createdAt: stagedAt
+              }))
+            });
+            writtenStagingCount += page.length;
+          }
+        } else {
+          const synonymVersion = serviceEnv.DATASET_SYNONYM_ENABLED
+            ? (await getDatasetSynonymTransformContext({ teamId, datasetId }))?.version
+            : undefined;
+          for (const page of iterateDatasetParsePages(dataChunks)) {
+            await stagingRepo.createMany({
+              items: page.map((item) => {
+                const draftIndexes = item.indexes?.filter(({ text }) => text !== '');
+                return {
+                  _id: createEntityId(),
+                  teamId: String(teamId),
+                  tmbId: String(tmbId),
+                  datasetId,
+                  collectionId,
+                  parseRunId,
+                  target: 'data' as const,
+                  seq: nextSeq++,
+                  q: item.q ?? '',
+                  ...(item.a !== undefined ? { a: item.a } : {}),
+                  ...(item.imageId !== undefined ? { imageId: item.imageId } : {}),
+                  ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+                  chunkIndex: item.chunkIndex ?? 0,
+                  ...(draftIndexes && draftIndexes.length > 0 ? { draftIndexes } : {}),
+                  indexStatus: item.indexStatus ?? indexStatus!,
+                  ...(synonymVersion !== undefined ? { synonymVersion } : {}),
+                  ...(indexSize !== undefined ? { trainingIndexSize: indexSize } : {}),
+                  createdAt: stagedAt
+                };
+              })
+            });
+            writtenStagingCount += page.length;
+          }
+        }
+      }
+
+      await runInTransaction(
+        async (activeTx) => {
+          await createCollections({
+            collections: [
+              {
+                ...formatCreateCollectionParams,
+                _id: collectionId,
+                name: createCollectionParams.name,
+                trainingType,
+                chunkSize,
+                indexSize,
+                hashRawText: rawText ? hashStr(rawText) : undefined,
+                rawTextLength: rawText?.length ?? importedTable?.rawTextLength,
+                training: undefined
+              }
+            ],
+            tx: activeTx
+          });
+
+          if (stagedCount > 0) {
+            await ensureDatasetCollectionTraining(
+              {
+                ...scope,
+                ...models,
+                parse: true,
+                preCommittedParse: { parseRunId, stagedCount }
+              },
+              activeTx
+            );
+          }
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
+    } catch (error) {
+      if (writtenStagingCount > 0 && !isDbTransactionOutcomeUnknownError(error)) {
+        await cleanupDatasetParseChunksByRun({
+          teamId: String(teamId),
+          datasetId,
+          collectionId,
+          parseRunId
+        }).catch((cleanupError) => {
+          logger.warn('Failed to cleanup pre-staged chunks after collection creation failure', {
+            collectionId,
+            parseRunId,
+            writtenStagingCount,
+            error: cleanupError
+          });
+        });
+      }
+      throw error;
+    }
+
+    if (stagedCount > 0) {
+      await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
+    }
+
+    return {
+      collectionId,
+      results: { insertLen: stagedCount }
+    };
+  }
 
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({

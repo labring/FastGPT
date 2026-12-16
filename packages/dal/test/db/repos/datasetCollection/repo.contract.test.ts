@@ -1012,12 +1012,37 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const parseRunId = 'parse-run-1';
     expect(await repo.claimTrainingRun({ collectionId: promotingDoc._id, runId })).not.toBeNull();
 
-    // 提交暂存指针并回写文档元信息；重复提交同一或新 parseRunId 必须拒绝
+    // 在途暂存阶段（尚未提交 parseRunId）：当前活跃 trainingRunId 必须受孤儿巡检保护，失权/错误 runId 不受保护
+    expect(
+      await repo.isTrainingParseRunProtected({
+        collectionId: promotingDoc._id,
+        parseRunId,
+        trainingRunId: runId
+      })
+    ).toBe(true);
+    expect(
+      await repo.isTrainingParseRunProtected({
+        collectionId: promotingDoc._id,
+        parseRunId,
+        trainingRunId: 'stale-run-id'
+      })
+    ).toBe(false);
+
+    // 提交暂存指针、预期总数并回写文档元信息；非法 stagedCount 或重复提交必须拒绝
     expect(
       await repo.commitTrainingParseStaging({
         collectionId: promotingDoc._id,
         runId,
         parseRunId,
+        stagedCount: 0
+      })
+    ).toBe(false);
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: promotingDoc._id,
+        runId,
+        parseRunId,
+        stagedCount: 1200,
         update: {
           name: 'Renamed After Parse',
           nameSortKey: '0:r:1:renamed after parse',
@@ -1030,14 +1055,15 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       await repo.commitTrainingParseStaging({
         collectionId: promotingDoc._id,
         runId,
-        parseRunId: 'parse-run-2'
+        parseRunId: 'parse-run-2',
+        stagedCount: 1200
       })
     ).toBe(false);
     expect(
-      await repo.isTrainingParseRunCommitted({ collectionId: promotingDoc._id, parseRunId })
+      await repo.isTrainingParseRunProtected({ collectionId: promotingDoc._id, parseRunId })
     ).toBe(true);
     expect(
-      await repo.isTrainingParseRunCommitted({
+      await repo.isTrainingParseRunProtected({
         collectionId: promotingDoc._id,
         parseRunId: 'parse-run-other'
       })
@@ -1047,7 +1073,37 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       await repo.findActiveTrainingParseState({ collectionId: promotingDoc._id, runId })
     ).toEqual({
       active: true,
-      parseRunId
+      parseRunId,
+      stagedCount: 1200,
+      nextPromoteSeq: 0
+    });
+
+    // 推进已转正连续序号：匹配 expectedNextSeq 成功，失配或倒退拒绝
+    expect(
+      await repo.advanceTrainingParsePromotion({
+        collectionId: promotingDoc._id,
+        runId,
+        parseRunId,
+        expectedNextSeq: 500,
+        nextSeq: 1000
+      })
+    ).toBe(false);
+    expect(
+      await repo.advanceTrainingParsePromotion({
+        collectionId: promotingDoc._id,
+        runId,
+        parseRunId,
+        expectedNextSeq: 0,
+        nextSeq: 500
+      })
+    ).toBe(true);
+    expect(
+      await repo.findActiveTrainingParseState({ collectionId: promotingDoc._id, runId })
+    ).toEqual({
+      active: true,
+      parseRunId,
+      stagedCount: 1200,
+      nextPromoteSeq: 500
     });
 
     const updatedDoc = await repo.findById({ id: promotingDoc._id, teamId });
@@ -1055,7 +1111,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       name: 'Renamed After Parse',
       rawTextLength: 1024,
       hashRawText: 'hash-1',
-      training: { parse: { status: 'active', parseRunId } }
+      training: { parse: { status: 'active', parseRunId, stagedCount: 1200, nextPromoteSeq: 500 } }
     });
 
     // 已提交搬运转正的文档：禁止 failTrainingParse、禁止 cancelTrainingTask(cancelParse=true)、禁止团队配额暂停误停
@@ -1129,8 +1185,51 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       active: false
     });
     expect(
-      await repo.isTrainingParseRunCommitted({ collectionId: promotingDoc._id, parseRunId })
+      await repo.isTrainingParseRunProtected({
+        collectionId: promotingDoc._id,
+        parseRunId,
+        trainingRunId: runId
+      })
     ).toBe(false);
+
+    // bumpOrInitializeTraining 支持 preCommittedParse（用于网站爬虫预暂存原子建集合）
+    const [preStagedDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Pre-Staged Page',
+          nameSortKey: '0:p:1:pre-staged page'
+        }
+      ]
+    });
+    await repo.bumpOrInitializeTraining({
+      teamId,
+      datasetId,
+      collectionId: preStagedDoc._id,
+      mode: {
+        kind: 'initialize',
+        usageId,
+        activateParse: true,
+        preCommittedParse: { parseRunId: 'pre-staged-run', stagedCount: 42 }
+      }
+    });
+    expect(
+      await repo.claimTrainingRun({ collectionId: preStagedDoc._id, runId: 'run-pre-staged' })
+    ).not.toBeNull();
+    expect(
+      await repo.findActiveTrainingParseState({
+        collectionId: preStagedDoc._id,
+        runId: 'run-pre-staged'
+      })
+    ).toEqual({
+      active: true,
+      parseRunId: 'pre-staged-run',
+      stagedCount: 42,
+      nextPromoteSeq: 0
+    });
   });
 });
 

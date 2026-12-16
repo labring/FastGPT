@@ -35,7 +35,8 @@ import {
   detectDatasetCsvDelimiter,
   rawText2Chunks,
   readDatasetSourceRawText,
-  readFileRawTextByUrl
+  readFileRawTextByUrl,
+  streamDatasetBackupCsvBatches
 } from '@fastgpt/service/core/dataset/read';
 
 describe('readDatasetSourceRawText', () => {
@@ -230,5 +231,55 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
       backupParse: true
     });
     expect(chunks).toEqual([{ q: longValue, a: 'ans', indexes: [] }]);
+  });
+
+  it('streams structured CSV in bounded count and byte batches with exact parity and abort-on-error', async () => {
+    const csv = [
+      '\uFEFFq;a;index;metadata',
+      'Q1;A1;idx1;{"k":"v1"}',
+      ';;;',
+      `Q2;${'X'.repeat(600)};idx2;raw-meta`,
+      'Q3;A3;;',
+      'Q4;A4;idx4;'
+    ].join('\n');
+
+    const streamed: Array<{
+      q: string;
+      a: string;
+      indexes?: string[];
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const batchSizes: number[] = [];
+    const { totalChunks } = await streamDatasetBackupCsvBatches({
+      rawText: csv,
+      batchSize: 2,
+      maxBatchBytes: 700,
+      onBatch: async (batch) => {
+        batchSizes.push(batch.length);
+        streamed.push(...batch);
+      }
+    });
+
+    const expected = await rawText2Chunks({ rawText: csv, backupParse: true });
+    expect(totalChunks).toBe(expected.length);
+    expect(streamed).toEqual(expected);
+    // 第 2 行超过 700B 预算时先冲刷前 1 条，单条超大行本身仍单独成批交付
+    expect(batchSizes).toEqual([1, 1, 2]);
+
+    // 回调抛错时立即中止流并透传错误，不继续触发后续批次
+    let seenBatches = 0;
+    await expect(
+      streamDatasetBackupCsvBatches({
+        rawText: csv,
+        batchSize: 1,
+        onBatch: async () => {
+          seenBatches += 1;
+          if (seenBatches === 2) {
+            throw new Error('Abort on batch 2');
+          }
+        }
+      })
+    ).rejects.toThrow('Abort on batch 2');
+    expect(seenBatches).toBe(2);
   });
 });

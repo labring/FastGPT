@@ -476,11 +476,10 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
           tx
         });
 
-        // Create new collection
+        // Create new collection（对齐 reTrainingCollection：不传 rawText，由解析队列统一走分批暂存与转正，避免大文档单事务超限）
         const created = await createCollectionAndInsertData({
           tx,
           dataset,
-          rawText: rawText,
           createCollectionParams: {
             ...collection,
             chunkImagePrefixId,
@@ -505,12 +504,10 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
       { dialect: 'mongo', timeoutScope: 'commit' }
     );
 
-    if (result.results.insertLen > 0) {
-      await enqueueDatasetTrainingBatch({
-        teamId: collection.teamId,
-        collectionIds: [result.collectionId]
-      });
-    }
+    await enqueueDatasetTrainingBatch({
+      teamId: collection.teamId,
+      collectionIds: [result.collectionId]
+    });
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {

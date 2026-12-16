@@ -90,20 +90,21 @@ export const createPendingDatasetData = async (
   return createdData.map(({ _id }) => String(_id));
 };
 
-/** 在调用方的事务中保存已通过过滤的 QA 原文。 */
+/** 在调用方的事务中保存已通过过滤的 QA 原文（支持保留预生成 _id 供暂存搬运幂等写入）。 */
 export const createQaTrainingData = async (
   {
     scope,
     sourceChunks
   }: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    sourceChunks: PushDataChunkType[];
+    sourceChunks: (PushDataChunkType & { _id?: string })[];
   },
   tx?: DbSession
 ): Promise<number> => {
   if (sourceChunks.length === 0) return 0;
   const inserted = await datasetQaTrainingService.createMany({
-    items: sourceChunks.map(({ q, chunkIndex, metadata }) => ({
+    items: sourceChunks.map(({ _id, q, chunkIndex, metadata }) => ({
+      ...(_id ? { _id: String(_id) } : {}),
       teamId: String(scope.teamId),
       tmbId: String(scope.tmbId),
       datasetId: String(scope.datasetId),
@@ -219,7 +220,11 @@ type DocumentTrainingAdmission = {
 
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
 export const ensureDatasetCollectionTraining = async (
-  input: DocumentTrainingAdmission & { hasWork?: boolean; parse?: boolean },
+  input: DocumentTrainingAdmission & {
+    hasWork?: boolean;
+    parse?: boolean;
+    preCommittedParse?: { parseRunId: string; stagedCount: number };
+  },
   tx?: DbSession
 ): Promise<void> => {
   if (!tx) {
@@ -239,7 +244,8 @@ export const ensureDatasetCollectionTraining = async (
     teamPoints,
     hasDatasetCapacity = false,
     hasWork = true,
-    parse = false
+    parse = false,
+    preCommittedParse
   } = input;
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(teamId);
@@ -324,7 +330,8 @@ export const ensureDatasetCollectionTraining = async (
     mode: {
       kind: 'initialize',
       usageId: String(usageId),
-      activateParse: parse
+      activateParse: parse,
+      ...(preCommittedParse ? { preCommittedParse } : {})
     },
     tx
   });

@@ -9,9 +9,15 @@ import type { DbSession, DbWriteOptions } from '../../types';
 
 export const MAX_DATASET_PARSE_CHUNK_PAGE_SIZE = 1000;
 
-/** 暂存解析分块允许落库的首次索引/增强工作阶段。 */
+/** 暂存解析分块的转正目标表：`data` 写入 `dataset_datas`，`qa` 写入 `dataset_qa_trainings`。 */
+export const DatasetParseChunkTargetSchema = strictEnum(['data', 'qa'] as const, {
+  reason: '暂存解析分块转正目标表必须明确为 data 或 qa，不可静默降级'
+});
+export type DatasetParseChunkTarget = z.infer<typeof DatasetParseChunkTargetSchema>;
+
+/** 暂存解析分块允许落库的首次索引/增强工作阶段（仅 target=data 时必填）。 */
 export const DatasetParseChunkIndexStatusSchema = strictEnum(datasetDataDocumentTrainingStatuses, {
-  reason: '暂存解析分块只承接非 QA 文档的首次索引或增强阶段，不可静默降级'
+  reason: '暂存解析分块写入 dataset_datas 时的首次索引或增强阶段不可静默降级'
 });
 
 const DatasetParseChunkDraftIndexWriteSchema = z.object({
@@ -29,47 +35,72 @@ const DatasetParseChunkDraftIndexReadSchema = z.object({
 });
 
 /** 写入单条解析暂存分块的严格契约。 */
-export const CreateDatasetParseChunkWriteSchema = z.object({
-  _id: EntityIdStringSchema.optional(),
-  teamId: EntityIdStringSchema,
-  tmbId: EntityIdStringSchema,
-  datasetId: EntityIdStringSchema,
-  collectionId: EntityIdStringSchema,
-  parseRunId: z.string().min(1),
-  seq: z.number().int().nonnegative(),
-  q: z.string().optional(),
-  a: z.string().optional(),
-  imageId: z.string().optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  chunkIndex: z.number().int().nonnegative().optional(),
-  draftIndexes: z.array(DatasetParseChunkDraftIndexWriteSchema).optional(),
-  indexStatus: DatasetParseChunkIndexStatusSchema,
-  synonymVersion: z.number().int().nonnegative().optional(),
-  trainingIndexSize: z.number().optional(),
-  createdAt: PersistedDateSchema
-});
+export const CreateDatasetParseChunkWriteSchema = z
+  .object({
+    _id: EntityIdStringSchema.optional(),
+    teamId: EntityIdStringSchema,
+    tmbId: EntityIdStringSchema,
+    datasetId: EntityIdStringSchema,
+    collectionId: EntityIdStringSchema,
+    parseRunId: z.string().min(1),
+    trainingRunId: z.string().min(1).optional(),
+    target: DatasetParseChunkTargetSchema.optional(),
+    seq: z.number().int().nonnegative(),
+    q: z.string().optional(),
+    a: z.string().optional(),
+    imageId: z.string().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    chunkIndex: z.number().int().nonnegative().optional(),
+    draftIndexes: z.array(DatasetParseChunkDraftIndexWriteSchema).optional(),
+    indexStatus: DatasetParseChunkIndexStatusSchema.optional(),
+    synonymVersion: z.number().int().nonnegative().optional(),
+    trainingIndexSize: z.number().optional(),
+    createdAt: PersistedDateSchema
+  })
+  .superRefine((val, ctx) => {
+    const target = val.target ?? 'data';
+    if (target === 'data' && val.indexStatus === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['indexStatus'],
+        message: 'indexStatus is required when target is data'
+      });
+    }
+  });
 export type CreateDatasetParseChunkWriteInput = z.input<typeof CreateDatasetParseChunkWriteSchema>;
 
 /** 搬运转正时读取暂存分块的领域模型。 */
-export const DatasetParseChunkReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  tmbId: EntityIdSchema,
-  datasetId: EntityIdSchema,
-  collectionId: EntityIdSchema,
-  parseRunId: z.string().min(1),
-  seq: nullishToDefault(z.number().int().nonnegative(), 0),
-  q: nullishToDefault(z.string(), ''),
-  a: optionalNullToUndefined(z.string()),
-  imageId: optionalNullToUndefined(z.string()),
-  metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
-  chunkIndex: nullishToDefault(z.number().int().nonnegative(), 0),
-  draftIndexes: optionalNullToUndefined(z.array(DatasetParseChunkDraftIndexReadSchema)),
-  indexStatus: DatasetParseChunkIndexStatusSchema,
-  synonymVersion: optionalNullToUndefined(z.number().int().nonnegative()),
-  trainingIndexSize: optionalNullToUndefined(z.number()),
-  createdAt: PersistedDateSchema
-});
+export const DatasetParseChunkReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    teamId: EntityIdSchema,
+    tmbId: EntityIdSchema,
+    datasetId: EntityIdSchema,
+    collectionId: EntityIdSchema,
+    parseRunId: z.string().min(1),
+    trainingRunId: optionalNullToUndefined(z.string().min(1)),
+    target: nullishToDefault(DatasetParseChunkTargetSchema, 'data'),
+    seq: nullishToDefault(z.number().int().nonnegative(), 0),
+    q: nullishToDefault(z.string(), ''),
+    a: optionalNullToUndefined(z.string()),
+    imageId: optionalNullToUndefined(z.string()),
+    metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
+    chunkIndex: nullishToDefault(z.number().int().nonnegative(), 0),
+    draftIndexes: optionalNullToUndefined(z.array(DatasetParseChunkDraftIndexReadSchema)),
+    indexStatus: optionalNullToUndefined(DatasetParseChunkIndexStatusSchema),
+    synonymVersion: optionalNullToUndefined(z.number().int().nonnegative()),
+    trainingIndexSize: optionalNullToUndefined(z.number()),
+    createdAt: PersistedDateSchema
+  })
+  .superRefine((val, ctx) => {
+    if (val.target === 'data' && val.indexStatus === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['indexStatus'],
+        message: 'indexStatus is required when target is data'
+      });
+    }
+  });
 export type DatasetParseChunkDTO = z.infer<typeof DatasetParseChunkReadSchema>;
 
 export type DatasetParseChunkScanCursor = {
@@ -82,6 +113,7 @@ export type DatasetParseChunkBatchScope = {
   datasetId: string;
   collectionId: string;
   parseRunId: string;
+  trainingRunId?: string;
   cursor: DatasetParseChunkScanCursor;
 };
 
@@ -105,13 +137,14 @@ export type DatasetParseChunkRepository = {
     params: { items: readonly CreateDatasetParseChunkWriteInput[] } & DbWriteOptions
   ) => Promise<number>;
 
-  /** 按 `seq` 升序读取指定提交批次的一页暂存分块，并通过多探 1 条精确判定是否末页。 */
+  /** 按 `seq` 升序读取指定提交批次的一页暂存分块（支持条数与字节预算双控），并通过多探 1 条精确判定是否末页。 */
   listBatchForPromotion: (params: {
     teamId: string;
     datasetId: string;
     collectionId: string;
     parseRunId: string;
     limit: number;
+    maxBytes?: number;
     tx?: DbSession;
   }) => Promise<DatasetParseChunkPromotionBatch>;
 

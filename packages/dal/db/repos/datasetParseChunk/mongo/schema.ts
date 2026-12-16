@@ -3,7 +3,11 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
-import { DatasetParseChunkIndexStatusSchema } from '../repo.type';
+import {
+  DatasetParseChunkIndexStatusSchema,
+  DatasetParseChunkTargetSchema,
+  type DatasetParseChunkTarget
+} from '../repo.type';
 
 export const DatasetParseChunkCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetParseChunks;
 
@@ -19,6 +23,8 @@ export type DatasetParseChunkMongoDoc = {
   datasetId: Types.ObjectId;
   collectionId: Types.ObjectId;
   parseRunId: string;
+  trainingRunId?: string | null;
+  target?: DatasetParseChunkTarget | null;
   seq: number;
   q?: string | null;
   a?: string | null;
@@ -26,7 +32,7 @@ export type DatasetParseChunkMongoDoc = {
   metadata?: Record<string, unknown> | null;
   chunkIndex?: number | null;
   draftIndexes?: DatasetParseChunkDraftIndexMongoDoc[] | null;
-  indexStatus: DatasetDataDocumentTrainingStatus;
+  indexStatus?: DatasetDataDocumentTrainingStatus | null;
   synonymVersion?: number | null;
   trainingIndexSize?: number | null;
   createdAt: Date;
@@ -66,6 +72,12 @@ const DatasetParseChunkMongoSchema = new Schema<DatasetParseChunkMongoDoc>(
       type: String,
       required: true
     },
+    trainingRunId: String,
+    target: {
+      type: String,
+      enum: DatasetParseChunkTargetSchema.options,
+      default: 'data'
+    },
     seq: {
       type: Number,
       required: true
@@ -87,8 +99,7 @@ const DatasetParseChunkMongoSchema = new Schema<DatasetParseChunkMongoDoc>(
     },
     indexStatus: {
       type: String,
-      enum: DatasetParseChunkIndexStatusSchema.options,
-      required: true
+      enum: DatasetParseChunkIndexStatusSchema.options
     },
     synonymVersion: Number,
     trainingIndexSize: Number,

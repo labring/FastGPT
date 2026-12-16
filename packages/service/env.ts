@@ -245,10 +245,6 @@ export const serviceEnv = createEnv({
     DATASET_SYNONYM_ENABLED: BoolSchema.default(false).meta({
       description: '是否启用知识库同义词能力；关闭时不读取同义词配置或执行查询扩展'
     }),
-    DATASET_CHUNK_STAGING_ENABLED: BoolSchema.default(false).meta({
-      description:
-        '是否启用大文件解析分块暂存分页落库（dataset_parse_chunks）；滚动升级混跑旧 Worker 期间须保持 false，待旧消费者全部退出后再开启；回滚前须先置为 false 停止新写入并确认已提交批次全部排空'
-    }),
     DISABLE_APIDATASET_SUPER_ADMIN: BoolSchema.default(false).meta({
       description:
         '是否要求 root / 团队 owner 在 API 文件库（配置了 apiDatasetServer 的知识库）管理侧遵守文件 ACL；不影响普通知识库与检索'

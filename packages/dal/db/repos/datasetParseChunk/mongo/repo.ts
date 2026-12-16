@@ -7,12 +7,14 @@ import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/q
 import { clampQueryLimit, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession, DbWriteOptions } from '../../../types';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
   CreateDatasetParseChunkWriteSchema,
   DatasetParseChunkReadSchema,
   MAX_DATASET_PARSE_CHUNK_PAGE_SIZE,
   type CreateDatasetParseChunkWriteInput,
   type DatasetParseChunkBatchScope,
+  type DatasetParseChunkDTO,
   type DatasetParseChunkDeleteScope,
   type DatasetParseChunkPromotionBatch,
   type DatasetParseChunkRepository,
@@ -27,6 +29,8 @@ const DATASET_PARSE_CHUNK_PROJECTION = {
   datasetId: 1,
   collectionId: 1,
   parseRunId: 1,
+  trainingRunId: 1,
+  target: 1,
   seq: 1,
   q: 1,
   a: 1,
@@ -46,6 +50,7 @@ const BATCH_SCOPE_PROJECTION = {
   datasetId: 1,
   collectionId: 1,
   parseRunId: 1,
+  trainingRunId: 1,
   createdAt: 1
 } as const;
 
@@ -55,8 +60,30 @@ const DatasetParseChunkBatchScopeSchema = z.object({
   datasetId: EntityIdSchema,
   collectionId: EntityIdSchema,
   parseRunId: z.string().min(1),
+  trainingRunId: optionalNullToUndefined(z.string().min(1)),
   createdAt: PersistedDateSchema
 });
+
+/** 估算单条暂存分块转正写入的 UTF-8 字节开销，供转正按字节预算切页，避免大文本 QA 块撑爆单事务上限。 */
+const estimatePromotionChunkBytes = (item: DatasetParseChunkDTO): number => {
+  let bytes = 256;
+  if (item.q) bytes += Buffer.byteLength(item.q, 'utf8');
+  if (item.a) bytes += Buffer.byteLength(item.a, 'utf8');
+  if (item.imageId) bytes += Buffer.byteLength(item.imageId, 'utf8');
+  if (item.draftIndexes) {
+    for (const idx of item.draftIndexes) {
+      bytes += 32 + Buffer.byteLength(idx.text, 'utf8');
+    }
+  }
+  if (item.metadata !== undefined) {
+    try {
+      bytes += Buffer.byteLength(JSON.stringify(item.metadata), 'utf8');
+    } catch {
+      bytes += 256;
+    }
+  }
+  return bytes;
+};
 
 const ID_ONLY_PROJECTION = { _id: 1 } as const;
 const DEFAULT_CLEANUP_BATCH_LIMIT = 500;
@@ -95,12 +122,14 @@ export class MongoDatasetParseChunkRepository
         datasetId: this.oid(parsed.datasetId),
         collectionId: this.oid(parsed.collectionId),
         parseRunId: parsed.parseRunId,
+        target: parsed.target ?? 'data',
         seq: parsed.seq,
         q: parsed.q ?? '',
         chunkIndex: parsed.chunkIndex ?? 0,
-        indexStatus: parsed.indexStatus,
         createdAt: parsed.createdAt,
         ...omitUndefinedFields({
+          trainingRunId: parsed.trainingRunId,
+          indexStatus: parsed.indexStatus,
           a: parsed.a,
           imageId: parsed.imageId,
           metadata: parsed.metadata,
@@ -128,6 +157,7 @@ export class MongoDatasetParseChunkRepository
     collectionId,
     parseRunId,
     limit,
+    maxBytes,
     tx
   }: {
     teamId: string;
@@ -135,6 +165,7 @@ export class MongoDatasetParseChunkRepository
     collectionId: string;
     parseRunId: string;
     limit: number;
+    maxBytes?: number;
     tx?: DbSession;
   }): Promise<DatasetParseChunkPromotionBatch> {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
@@ -149,8 +180,10 @@ export class MongoDatasetParseChunkRepository
       defaultLimit: DEFAULT_CLEANUP_BATCH_LIMIT,
       maxLimit: MAX_DATASET_PARSE_CHUNK_PAGE_SIZE
     });
+    const safeMaxBytes =
+      maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : undefined;
 
-    // 多查 1 条以精确判断当前页是否为末页，避免 500 整倍数时多跑一轮空事务。
+    // 多查 1 条以精确判断当前页是否为末页，避免整页边界时多跑一轮空事务。
     const docs = await this.model
       .find(
         {
@@ -168,12 +201,26 @@ export class MongoDatasetParseChunkRepository
       )
       .lean();
 
-    const hasMore = docs.length > safeLimit;
-    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
+    const candidateCount = Math.min(docs.length, safeLimit);
+    const items: DatasetParseChunkDTO[] = [];
+    let totalBytes = 0;
+
     // 转正读取必须逐行严格校验，禁止 Warn & Skip 静默丢弃损坏行导致缺页仍关闭解析状态。
+    for (let i = 0; i < candidateCount; i += 1) {
+      const parsed = this.parseRow(docs[i]);
+      if (safeMaxBytes !== undefined) {
+        const itemBytes = estimatePromotionChunkBytes(parsed);
+        if (items.length > 0 && totalBytes + itemBytes > safeMaxBytes) {
+          break;
+        }
+        totalBytes += itemBytes;
+      }
+      items.push(parsed);
+    }
+
     return {
-      items: pageDocs.map((doc) => this.parseRow(doc)),
-      hasMore
+      items,
+      hasMore: docs.length > items.length
     };
   }
 
@@ -396,6 +443,7 @@ export class MongoDatasetParseChunkRepository
       datasetId: parsed.datasetId,
       collectionId: parsed.collectionId,
       parseRunId: parsed.parseRunId,
+      ...(parsed.trainingRunId !== undefined ? { trainingRunId: parsed.trainingRunId } : {}),
       cursor: {
         createdAt: parsed.createdAt,
         id: parsed._id

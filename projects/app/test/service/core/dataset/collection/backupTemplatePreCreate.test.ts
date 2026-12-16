@@ -261,8 +261,8 @@ describe('backup / template pre-created data', () => {
     ).toBe(0);
   });
 
-  /** V2 异步估算必须复用解析后的 trainingMode（与 Pro 开关保持与 Worker 一致，避免非 Pro 下按 auto 5x 误拒）。 */
-  it('computes estimatedChunkCount capacity limit consistently with Pro mode for template autoIndexes', async () => {
+  /** V2 异步精确行数按 100% 与 V1 口径对齐，并复用解析后的 trainingMode（避免非 Pro 下按 auto 5x 误拒）。 */
+  it('computes estimatedChunkCount capacity limit at 100% consistently with Pro mode for template autoIndexes', async () => {
     const { dataset } = await createDataset();
     const limitSpy = vi.mocked(teamLimit.checkDatasetIndexLimit);
     const proSpy = vi.spyOn(systemConstants, 'isProVersion');
@@ -284,7 +284,7 @@ describe('backup / template pre-created data', () => {
       });
       expect(limitSpy).toHaveBeenCalledWith({
         teamId: String(dataset.teamId),
-        insertLen: 70
+        insertLen: 100
       });
 
       limitSpy.mockClear();
@@ -304,7 +304,7 @@ describe('backup / template pre-created data', () => {
       });
       expect(limitSpy).toHaveBeenCalledWith({
         teamId: String(dataset.teamId),
-        insertLen: 350
+        insertLen: 500
       });
     } finally {
       proSpy.mockRestore();

@@ -259,7 +259,9 @@ export const DatasetCollectionTrainingSchema = z.object({
     .object({
       status: DatasetCollectionParseStatusSchema,
       errorMsg: z.string().optional(),
-      parseRunId: z.string().min(1).optional()
+      parseRunId: z.string().min(1).optional(),
+      stagedCount: z.number().int().positive().optional(),
+      nextPromoteSeq: z.number().int().nonnegative().optional()
     })
     .optional(),
   usageId: ObjectIdSchema,

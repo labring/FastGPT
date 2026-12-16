@@ -18,14 +18,22 @@ import {
   ChunkSettingModeEnum,
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionTypeEnum,
   ParagraphChunkAIModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
-import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
+import {
+  createCollectionAndInsertData,
+  delCollection
+} from '@fastgpt/service/core/dataset/collection/controller';
+import { getOrCreateChunkImagePrefixId } from '@fastgpt/service/core/dataset/collection/entity';
+import { createChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { cleanupOrphanDatasetParseChunks } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { serviceEnv } from '@fastgpt/service/env';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
@@ -246,7 +254,6 @@ const createStagingTestContext = async ({
 };
 
 describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () => {
-  const originalStagingFlag = serviceEnv.DATASET_CHUNK_STAGING_ENABLED;
   const originalSynonymFlag = serviceEnv.DATASET_SYNONYM_ENABLED;
 
   beforeEach(() => {
@@ -257,7 +264,6 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     repoHooks.onUsageTaskRegister = undefined;
     repoHooks.onAfterRunInTransactionCommit = undefined;
     Object.assign(serviceEnv, {
-      DATASET_CHUNK_STAGING_ENABLED: true,
       DATASET_SYNONYM_ENABLED: false
     });
     mockCountPromptTokens.mockReset();
@@ -277,42 +283,161 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     repoHooks.onUsageTaskRegister = undefined;
     repoHooks.onAfterRunInTransactionCommit = undefined;
     Object.assign(serviceEnv, {
-      DATASET_CHUNK_STAGING_ENABLED: originalStagingFlag,
       DATASET_SYNONYM_ENABLED: originalSynonymFlag
     });
     vi.restoreAllMocks();
   });
 
-  it('defaults DATASET_CHUNK_STAGING_ENABLED to false so rolling upgrades with v4.18.3 workers never see half-promoted batches', async () => {
-    expect(originalStagingFlag).toBe(false);
-
+  it('streams structured CSV directly into 500-row staging batches and promotes exact formal rows', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
-    Object.assign(serviceEnv, { DATASET_CHUNK_STAGING_ENABLED: originalStagingFlag });
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    const csvRows = ['q,a,index'];
+    for (let i = 0; i < 1200; i += 1) {
+      csvRows.push(`"Stream Q #${i}","Stream A #${i}","${i % 10 === 0 ? `s-idx-${i}` : ''}"`);
+    }
+    const rawCsv = csvRows.join('\n');
 
     vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
-      title: 'rolling-upgrade-safe.csv',
-      rawText: '',
-      importedTable: { chunks: buildStructuredChunks(501), rawTextLength: 10_020 }
+      title: 'stream-1200.csv',
+      rawText: rawCsv
     });
     const limitSpy = vi
       .spyOn(teamLimit, 'checkTeamAIPoints')
       .mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
 
-    let stagingWrites = 0;
-    let commitStagingCalls = 0;
+    const pageSizes: number[] = [];
     repoHooks.onStagingCreateMany = async (orig, params) => {
-      stagingWrites += 1;
-      return orig(params);
-    };
-    repoHooks.onCommitTrainingParseStaging = async (orig, params) => {
-      commitStagingCalls += 1;
+      pageSizes.push(params.items.length);
       return orig(params);
     };
 
     try {
-      const { root, createCollection } = await createStagingTestContext();
-      const { collectionId } = await createCollection('rolling-upgrade-safe.csv');
+      const { root, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.backup
+      });
+      const { collectionId } = await createCollection('stream-1200.csv');
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 25_000 }
+      );
+
+      // 流式解析按 500 条分页直接落暂存，共 3 页（500 + 500 + 200），不经全量数组
+      expect(pageSizes).toEqual([500, 500, 200]);
+      const docs = await findDatasetDataDocs({ collectionId });
+      expect(docs).toHaveLength(1200);
+      expect(docs[0]).toMatchObject({ q: 'Stream Q #0', a: 'Stream A #0', chunkIndex: 0 });
+      expect(docs[1199]).toMatchObject({
+        q: 'Stream Q #1199',
+        a: 'Stream A #1199',
+        chunkIndex: 1199
+      });
+      expect(
+        await stagingRepo.deleteBatchByScope({
+          scope: { teamId: String(root.teamId), datasetId, collectionId }
+        })
+      ).toBe(0);
+    } finally {
+      await redis.close();
+      limitSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it('rejects cross-collection managed inline image references before staging with zero formal rows and zero embedding calls', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    mockGetVectors.mockClear();
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.backup
+      });
+      const { collectionId: otherColId } = await createCollection('other-collection.csv');
+      const foreignPrefixId = await getOrCreateChunkImagePrefixId({
+        teamId: String(root.teamId),
+        datasetId,
+        collectionId: otherColId
+      });
+      const foreignImageKey = createChunkImageKey({
+        datasetId,
+        chunkImagePrefixId: foreignPrefixId,
+        filename: 'stolen.png'
+      });
+
+      const badBackupCsv = [
+        'q,a',
+        '"Valid row before bad image","ok"',
+        `"Bad row with foreign image ![img](${foreignImageKey})","bad"`
+      ].join('\n');
+
+      vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+        title: 'foreign-image-backup.csv',
+        rawText: badBackupCsv
+      });
+
+      const { collectionId } = await createCollection('foreign-image-backup.csv');
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+          expect(col?.training?.parse).toMatchObject({
+            status: 'error',
+            errorMsg: expect.stringMatching(/Image does not belong to this collection/)
+          });
+        },
+        { timeout: 15_000 }
+      );
+
+      // 不生成任何正式分块，不残留任何暂存行，不触发任何向量模型调用
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+      expect(
+        await stagingRepo.deleteBatchByScope({
+          scope: { teamId: String(root.teamId), datasetId, collectionId }
+        })
+      ).toBe(0);
+      expect(mockGetVectors).not.toHaveBeenCalled();
+    } finally {
+      await redis.close();
+    }
+  }, 25_000);
+
+  it('stages and promotes QA training chunks into dataset_qa_trainings with page-by-page staging and byte-budget safety', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+      title: 'large-qa.txt',
+      rawText: Array.from(
+        { length: 12 },
+        (_, idx) => `Section ${idx}: ${'QA content '.repeat(30)}`
+      ).join('\n\n')
+    });
+    const limitSpy = vi
+      .spyOn(teamLimit, 'checkTeamAIPoints')
+      .mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+    const stagedTargets: string[] = [];
+    repoHooks.onStagingCreateMany = async (orig, params) => {
+      stagedTargets.push(...params.items.map((item) => item.target ?? 'data'));
+      return orig(params);
+    };
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.qa,
+        chunkSettingMode: ChunkSettingModeEnum.custom
+      });
+      const { collectionId } = await createCollection('large-qa.txt');
 
       await initDatasetTrainingWorker();
       await vi.waitFor(
@@ -323,16 +448,95 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         { timeout: 20_000 }
       );
 
-      // 默认关闭暂存期间绝不写 dataset_parse_chunks 或 parseRunId；单事务整体落库并清掉 parse，旧节点按 active 条件接管不会重复写入
-      expect(stagingWrites).toBe(0);
-      expect(commitStagingCalls).toBe(0);
-      expect(await countDatasetDataDocs({ collectionId })).toBe(501);
+      expect(stagedTargets.length).toBeGreaterThan(0);
+      expect(stagedTargets.every((target) => target === 'qa')).toBe(true);
+      const qaItems = await datasetQaTrainingService.list({
+        teamId: String(root.teamId),
+        datasetId,
+        collectionId,
+        status: 'active'
+      });
+      expect(qaItems.length).toBe(stagedTargets.length);
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
       expect(
-        await colRepo.completeTrainingParse({
-          collectionId,
-          runId: 'legacy-v4-18-3-run'
+        await stagingRepo.deleteBatchByScope({
+          scope: { teamId: String(root.teamId), datasetId, collectionId }
         })
-      ).toBe(false);
+      ).toBe(0);
+    } finally {
+      await redis.close();
+      limitSpy.mockRestore();
+    }
+  }, 25_000);
+
+  it('promotes pre-staged asyncStaging collections (websiteProcessor path) without re-fetching URL while preserving hashRawText', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    const readSpy = vi.spyOn(datasetRead, 'readDatasetSourceRawText');
+    const limitSpy = vi
+      .spyOn(teamLimit, 'checkTeamAIPoints')
+      .mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext();
+      const crawledText = Array.from(
+        { length: 6 },
+        (_, idx) => `Crawled webpage paragraph ${idx}: ${'content '.repeat(25)}`
+      ).join('\n\n');
+
+      const created = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: crawledText,
+        asyncStaging: true,
+        createCollectionParams: {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Crawled Page',
+          rawLink: 'https://example.com/crawled-page'
+        }
+      });
+
+      expect(created.results.insertLen).toBeGreaterThan(0);
+      // 建集合瞬间尚未写入正式表，已原子绑定 hashRawText 与已提交 parseRunId
+      expect(await countDatasetDataDocs({ collectionId: created.collectionId })).toBe(0);
+      const initialCol = await colRepo.findById({
+        id: created.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(initialCol?.hashRawText).toBeTruthy();
+      expect(initialCol?.training?.parse).toMatchObject({
+        status: 'active',
+        parseRunId: expect.any(String),
+        stagedCount: created.results.insertLen,
+        nextPromoteSeq: 0
+      });
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({
+            id: created.collectionId,
+            teamId: String(root.teamId)
+          });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 20_000 }
+      );
+
+      // 全程不重新抓取远端 URL，全部分块转正至正式表且暂存清空
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(await countDatasetDataDocs({ collectionId: created.collectionId })).toBe(
+        created.results.insertLen
+      );
+      expect(
+        await stagingRepo.deleteBatchByScope({
+          scope: { teamId: String(root.teamId), datasetId, collectionId: created.collectionId }
+        })
+      ).toBe(0);
     } finally {
       await redis.close();
       limitSpy.mockRestore();
@@ -674,7 +878,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await colRepo.commitTrainingParseStaging({
         collectionId: promotingColId,
         runId: 'seed-run',
-        parseRunId
+        parseRunId,
+        stagedCount: 600
       });
 
       // 模拟团队容量与积分同时耗尽：pausedColId 在入口触发团队级 paused_capacity，但 promotingColId 仍须完成全部 600 条搬运
@@ -718,30 +923,74 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 25_000);
 
-  it('drains an already-committed parseRunId even when DATASET_CHUNK_STAGING_ENABLED is flipped to false and bypasses staging for new parses', async () => {
+  it('refuses to complete parse when committed parseRunId has missing leading or trailing staged chunks (sequence gap / count mismatch)', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
 
-    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
-      title: 'rollback-toggle.csv',
-      rawText: '',
-      importedTable: { chunks: buildStructuredChunks(15), rawTextLength: 300 }
-    });
-
     try {
       const { root, datasetId, createCollection } = await createStagingTestContext();
-      const { collectionId: preCommittedColId } = await createCollection('pre-committed.csv');
-
-      // 预先写入一个已提交暂存批次（模拟升级回滚前处于搬运中的文档）
-      const parseRunId = 'pre-rollback-run';
+      // 场景 A（复现前序页被删仅剩尾页）：stagedCount=1200，但 seq 0..999 丢失、仅剩 seq 1000..1199
+      const { collectionId: gapColId } = await createCollection('leading-gap.csv');
+      const gapRunId = 'leading-gap-run';
       await stagingRepo.createMany({
-        items: buildStructuredChunks(3).map((chunk, seq) => ({
+        items: buildStructuredChunks(200).map((chunk, idx) => ({
           teamId: String(root.teamId),
           tmbId: String(root.tmbId),
           datasetId,
-          collectionId: preCommittedColId,
-          parseRunId,
+          collectionId: gapColId,
+          parseRunId: gapRunId,
+          seq: 1000 + idx,
+          q: chunk.q,
+          a: chunk.a,
+          chunkIndex: 1000 + idx,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt: new Date()
+        }))
+      });
+      await colRepo.claimTrainingRun({ collectionId: gapColId, runId: 'seed-gap' });
+      await colRepo.commitTrainingParseStaging({
+        collectionId: gapColId,
+        runId: 'seed-gap',
+        parseRunId: gapRunId,
+        stagedCount: 1200
+      });
+
+      const failedErrors: Error[] = [];
+      const gapFailed = Promise.withResolvers<Error>();
+      const worker = await initDatasetTrainingWorker();
+      worker.on('failed', (_job, err) => {
+        failedErrors.push(err);
+        gapFailed.resolve(err);
+      });
+
+      await enqueueDatasetTrainingBatch({
+        teamId: String(root.teamId),
+        collectionIds: [gapColId]
+      });
+
+      const gapErr = await Promise.race([
+        gapFailed.promise,
+        new Promise<Error>((_, reject) =>
+          setTimeout(() => reject(new Error('Timed out waiting for sequence-gap failure')), 15_000)
+        )
+      ]);
+      expect(gapErr.message).toMatch(/sequence gap/);
+      expect(await countDatasetDataDocs({ collectionId: gapColId })).toBe(0);
+      expect(
+        (await colRepo.findById({ id: gapColId, teamId: String(root.teamId) }))?.training?.parse
+      ).toMatchObject({ status: 'active', parseRunId: gapRunId, stagedCount: 1200 });
+
+      // 场景 B（尾页少行）：stagedCount=10，实际仅 seq 0..7（共 8 条）
+      const { collectionId: shortTailColId } = await createCollection('short-tail.csv');
+      const shortRunId = 'short-tail-run';
+      await stagingRepo.createMany({
+        items: buildStructuredChunks(8).map((chunk, seq) => ({
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId: shortTailColId,
+          parseRunId: shortRunId,
           seq,
           q: chunk.q,
           a: chunk.a,
@@ -750,57 +999,37 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           createdAt: new Date()
         }))
       });
-      await colRepo.claimTrainingRun({ collectionId: preCommittedColId, runId: 'seed-run' });
+      await colRepo.claimTrainingRun({ collectionId: shortTailColId, runId: 'seed-tail' });
       await colRepo.commitTrainingParseStaging({
-        collectionId: preCommittedColId,
-        runId: 'seed-run',
-        parseRunId
+        collectionId: shortTailColId,
+        runId: 'seed-tail',
+        parseRunId: shortRunId,
+        stagedCount: 10
       });
 
-      // 关闭开关后创建新文档，同时重新投递已有暂存文档
-      Object.assign(serviceEnv, { DATASET_CHUNK_STAGING_ENABLED: false });
-      let newStagingWrites = 0;
-      repoHooks.onStagingCreateMany = async (orig, params) => {
-        newStagingWrites += 1;
-        return orig(params);
-      };
-      const { collectionId: directColId } = await createCollection('direct-single-tx.csv');
+      const tailFailed = Promise.withResolvers<Error>();
+      worker.on('failed', (job, err) => {
+        if (job?.data.collectionId === shortTailColId) tailFailed.resolve(err);
+      });
       await enqueueDatasetTrainingBatch({
         teamId: String(root.teamId),
-        collectionIds: [preCommittedColId]
+        collectionIds: [shortTailColId]
       });
-
-      await initDatasetTrainingWorker();
-      await vi.waitFor(
-        async () => {
-          const [col1, col2] = await Promise.all([
-            colRepo.findById({ id: preCommittedColId, teamId: String(root.teamId) }),
-            colRepo.findById({ id: directColId, teamId: String(root.teamId) })
-          ]);
-          expect(col1?.training?.parse).toBeUndefined();
-          expect(col2?.training?.parse).toBeUndefined();
-        },
-        { timeout: 15_000 }
-      );
-
-      expect(newStagingWrites).toBe(0);
-      expect(await countDatasetDataDocs({ collectionId: preCommittedColId })).toBe(3);
-      expect(await countDatasetDataDocs({ collectionId: directColId })).toBe(15);
-      expect(
-        (
-          await stagingRepo.listBatchForPromotion({
-            teamId: String(root.teamId),
-            datasetId,
-            collectionId: preCommittedColId,
-            parseRunId,
-            limit: 10
-          })
-        ).items
-      ).toHaveLength(0);
+      const tailErr = await Promise.race([
+        tailFailed.promise,
+        new Promise<Error>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Timed out waiting for count-mismatch failure')),
+            15_000
+          )
+        )
+      ]);
+      expect(tailErr.message).toMatch(/count mismatch/);
+      expect(await countDatasetDataDocs({ collectionId: shortTailColId })).toBe(0);
     } finally {
       await redis.close();
     }
-  }, 25_000);
+  }, 30_000);
 
   it('completes end-to-end promotion and vector indexing through detail status ready', async () => {
     const redis = await openTrainingQueue(redisUrl);
@@ -1096,7 +1325,8 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await colRepo.commitTrainingParseStaging({
         collectionId,
         runId: 'seed-run',
-        parseRunId
+        parseRunId,
+        stagedCount: 10
       });
 
       const failedPromise = Promise.withResolvers<Error>();
@@ -1235,13 +1465,71 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
     await colRepo.commitTrainingParseStaging({
       collectionId: committedColId,
       runId: 'seed-run',
-      parseRunId: 'committed-old-run'
+      parseRunId: 'committed-old-run',
+      stagedCount: 3
+    });
+
+    // 新增：模拟超长在途写入（>24h 且尚未提交 parseRunId，但集合当前仍由该 trainingRunId 活跃持有）
+    const { collectionId: activeInFlightColId } = await createCollection('slow-in-flight-25h.csv');
+    await colRepo.claimTrainingRun({
+      collectionId: activeInFlightColId,
+      runId: 'active-slow-run-25h'
+    });
+    await stagingRepo.createMany({
+      items: buildStructuredChunks(5).map((chunk, seq) => ({
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId,
+        collectionId: activeInFlightColId,
+        parseRunId: 'in-flight-old-run',
+        trainingRunId: 'active-slow-run-25h',
+        seq,
+        q: chunk.q,
+        a: chunk.a,
+        chunkIndex: seq,
+        indexStatus: DatasetDataIndexStageEnum.index as const,
+        createdAt: tenDaysAgo
+      }))
     });
 
     const result = await cleanupOrphanDatasetParseChunks({
       before: new Date(Date.now() - 24 * 3600_000)
     });
-    expect(result).toEqual({ deletedCount: 4, protectedRuns: 1 });
+    expect(result).toEqual({ deletedCount: 4, protectedRuns: 2 });
+
+    // 已提交的 10 天前批次与在途活跃写入的 10 天前批次均完整保留，已失权未提交孤儿全部清除
+    expect(
+      (
+        await stagingRepo.listBatchForPromotion({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: activeInFlightColId,
+          parseRunId: 'in-flight-old-run',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(5);
+
+    // 一旦该在途 Worker 失权被新 runId 接管，再巡检即可安全回收其遗留未提交暂存行
+    await colRepo.claimTrainingRun({
+      collectionId: activeInFlightColId,
+      runId: 'new-takeover-run'
+    });
+    const afterTakeover = await cleanupOrphanDatasetParseChunks({
+      before: new Date(Date.now() - 24 * 3600_000)
+    });
+    expect(afterTakeover.deletedCount).toBe(5);
+    expect(
+      (
+        await stagingRepo.listBatchForPromotion({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: activeInFlightColId,
+          parseRunId: 'in-flight-old-run',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(0);
 
     // 已提交的 10 天前批次必须完整保留，未提交孤儿必须全部清除
     expect(
@@ -1298,7 +1586,8 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
       await colRepo.commitTrainingParseStaging({
         collectionId,
         runId: `seed-run-${i}`,
-        parseRunId
+        parseRunId,
+        stagedCount: 2
       });
     }
 

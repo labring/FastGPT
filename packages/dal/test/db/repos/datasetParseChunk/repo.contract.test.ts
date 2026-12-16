@@ -532,4 +532,146 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       })
     ).rejects.toThrow();
   });
+
+  it('supports target=qa without indexStatus, enforces indexStatus for target=data, preserves trainingRunId, and honors maxBytes pagination', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const oldDate = new Date(Date.now() - 48 * 3600_000);
+
+    // target=data 缺少 indexStatus 必须在写入边界被 Zod 拒绝
+    await expect(
+      repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            parseRunId: 'invalid-data-run',
+            target: 'data',
+            seq: 0,
+            q: 'missing status',
+            createdAt: oldDate
+          }
+        ]
+      })
+    ).rejects.toThrow(/indexStatus/);
+
+    // target=qa 无需 indexStatus，并保留 trainingRunId 供孤儿巡检识别在途批次
+    const qaInserted = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'qa-run-bytes',
+          trainingRunId: 'worker-run-42',
+          target: 'qa',
+          seq: 0,
+          q: 'A'.repeat(2000),
+          chunkIndex: 0,
+          createdAt: oldDate
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'qa-run-bytes',
+          trainingRunId: 'worker-run-42',
+          target: 'qa',
+          seq: 1,
+          q: 'B'.repeat(2000),
+          chunkIndex: 1,
+          createdAt: oldDate
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          parseRunId: 'qa-run-bytes',
+          trainingRunId: 'worker-run-42',
+          target: 'qa',
+          seq: 2,
+          q: 'C'.repeat(6000),
+          chunkIndex: 2,
+          createdAt: oldDate
+        }
+      ]
+    });
+    expect(qaInserted).toBe(3);
+
+    const expired = await repo.findExpiredBatchScope({
+      before: new Date(Date.now() - 24 * 3600_000)
+    });
+    expect(expired).toMatchObject({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      trainingRunId: 'worker-run-42'
+    });
+
+    // maxBytes=3000：第 1 条约 2256B，第 2 条会超预算，因此仅取 1 条且 hasMore=true
+    const page1 = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      limit: 10,
+      maxBytes: 3000
+    });
+    expect(page1.items).toHaveLength(1);
+    expect(page1.items[0]).toMatchObject({
+      target: 'qa',
+      trainingRunId: 'worker-run-42',
+      seq: 0
+    });
+    expect(page1.items[0].indexStatus).toBeUndefined();
+    expect(page1.hasMore).toBe(true);
+
+    await repo.deleteByIds({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      ids: [page1.items[0]._id]
+    });
+
+    // maxBytes=5000：第 2 条约 2256B，第 3 条约 6256B 会超预算 -> 先出第 2 条 (hasMore=true)，再出超单页预算的第 3 条（至少出 1 条，hasMore=false）
+    const page2 = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      limit: 10,
+      maxBytes: 5000
+    });
+    expect(page2.items.map((item) => item.seq)).toEqual([1]);
+    expect(page2.hasMore).toBe(true);
+
+    await repo.deleteByIds({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      ids: [page2.items[0]._id]
+    });
+
+    const page3 = await repo.listBatchForPromotion({
+      teamId,
+      datasetId,
+      collectionId,
+      parseRunId: 'qa-run-bytes',
+      limit: 10,
+      maxBytes: 5000
+    });
+    expect(page3.items.map((item) => item.seq)).toEqual([2]);
+    expect(page3.hasMore).toBe(false);
+  });
 });

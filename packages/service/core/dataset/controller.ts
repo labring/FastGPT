@@ -296,7 +296,7 @@ export async function delDatasetRelevantData(
     });
   }
 
-  // 暂存表可能包含超大解析批次，不塞入删库主事务；提交后按已删集合或已删知识库分页清理，TTL 索引兜底。
+  // 暂存表可能包含超大解析批次，不塞入删库主事务；提交后按已删集合或已删知识库分页清理，由定时孤儿巡检兜底。
   const parseChunkCleanupScope = deleteDataset
     ? { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds }
     : collectionIds.length > 0
