@@ -167,7 +167,7 @@ enum WorkflowIOValueTypeEnum {
 
 [变量更新节点](../../../../packages/global/core/workflow/template/system/variableUpdate/type.ts)按 `updateList` 的行顺序写回，下一行引用立即读到新值。手填行使用 `renderType: "input"`。普通字符串允许留空，省略 `value`、手填值为 `null` 或删空均写入 `""`。数字用 `numberOperator: "clear"` 写入 `null`，数组用 `arrayMode: "clear"` 写入 `[]`。后两种操作省略 `value`。数字等号留空和引用缺少来源仍报未填写。
 
-导入时在 JSON 顶层提供源系统的 `sourceVersion`，或将 `{ sourceVersion: '4.14.6' }` 作为 [migrateWorkflowToCurrent 或 migrateWorkflowForEditor](../../../../packages/global/common/workflow/migration.ts) 的第二个参数。[旧图转换](../../../../packages/global/core/workflow/migration/legacy/variableUpdate.ts)按实际声明或输出类型处理赋值。4.14.6 按元组首项识别来源，4.15.0 按 `renderType` 识别。缺少版本或版本未经确认时保留原行，未知变量先核实并补齐声明再导入。源版本不写入草稿，无需批量更新数据库。
+导入时在 JSON 顶层提供源系统的 `sourceVersion`，或将 `{ sourceVersion: '4.14.6' }` 作为 [migrateWorkflowToCurrent 或 migrateWorkflowForEditor](../../../../packages/global/common/workflow/migration.ts) 的第二个参数。[旧图转换](../../../../packages/global/core/workflow/migration/legacy/variableUpdate.ts)按实际声明或输出类型处理赋值。4.14.6 按元组首项识别来源，4.15.0 按 `renderType` 识别。缺少版本或版本未经确认时，只执行通用 V2 迁移。它会为来源明确的旧字符串赋值补齐缺失的模式，保留已有模式和空赋值。未知变量先核实并补齐声明再导入。源版本不写入草稿，无需批量更新数据库。
 
 滚动升级时先更新所有执行实例，再发布使用数字清空的工作流。旧执行器无法识别新运算符，回滚前应先恢复兼容的工作流版本。`pro` 沿用主仓执行逻辑，无独立格式变更。
 

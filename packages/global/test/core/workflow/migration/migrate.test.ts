@@ -605,7 +605,12 @@ describe('旧工作流的变量清空', () => {
     const plain = migrateWorkflowToCurrent(graph);
     expect(migrated.nodes.slice(1)).toEqual(plain.nodes.slice(1));
     expect(migrated.edges).toEqual(plain.edges);
-    expect(plain.nodes[0].inputs[0].value).toEqual(rows);
+    // 未提供版本时，通用 V2 迁移仅恢复可确定的手填值和有效引用。
+    expect(plain.nodes[0].inputs[0].value).toEqual([
+      { ...rows[0], renderType: 'input' },
+      { ...rows[1], renderType: 'reference' },
+      ...rows.slice(2)
+    ]);
   });
 
   it('全局数组只迁移旧版按声明解析为空数组的文本', () => {
