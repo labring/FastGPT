@@ -115,7 +115,7 @@ flowchart TD
 | `attempts` | `1` | 阶段一 Run 级严格 `At-Most-Once`，禁止静默重放非幂等副作用与重复扣费。 |
 | `maxStalledCount` | `0` | **必填**。BullMQ Worker 默认在 lock 过期后会把 stalled job 自动重新入队，设为 `0` 直接进入 `failed` 终态。 |
 | `lockDuration` | `120_000` (120s) | 防止长耗时节点或短暂事件循环抖动在默认 30s 窗口内被误判 stall。 |
-| `removeOnComplete` | `true` | 沿用 `defaultRemoveOnComplete`，避免已完成 Job 堆积 Redis 内存。 |
+| `removeOnComplete` | `{ age: 300, count: 10000 }` | 短期保留 5 分钟覆盖 ioredis 生产者未收到 `add` ACK 即断线重发窗口，防止同 `jobId` 被二次执行；同时设 `count: 10000` 上限避免 Redis 内存堆积。 |
 | `removeOnFail` | `{ count: 10000 }` | 沿用 `defaultRemoveOnFail`，保留近期失败现场供排查。 |
 | `concurrency` | 独立配置（首版先用模块常量，如 `workflowAsync = 10`、`workflowRealtime = 50`） | 后续如需接入实例动态配置热更新，**必须先将** `packages/global/common/system/config/schemas/performance.ts` 中的 `WorkflowPerformanceConfigSchema` 与 `PerformanceConfigBaseSchema` 从 `z.strictObject` 放宽为 `z.object`，防止滚动升级期间旧 `app`/`pro` Pod 读到新字段抛 `ZodError`。 |
 
@@ -123,18 +123,19 @@ flowchart TD
 
 改造 `projects/app/src/service/common/system/cron.ts` 与 `projects/app/src/service/core/app/utils.ts`：
 
-1. **启动扫描纳入分布式锁**：将 `cron.ts:96` 处无条件裸调用的 `getScheduleTriggerApp()` 纳入 `checkTimerLock({ timerId: TimerIdEnum.scheduleTriggerApp, lockMinuted: 59 })`（或复用独立短锁），消除多副本同时启动引发的重复扫描。
+1. **启动扫描复用同一分布式锁**：将 `cron.ts` 处启动期补扫纳入与整点扫描**同一个** `TimerIdEnum.scheduleTriggerApp` 锁（锁时长取当前小时剩余分钟数 `58 - now.getMinutes()`，临近整点 `<= 0` 时跳过启动补扫），既消除多副本同时启动引发的重复扫描，又在滚动升级窗口内与旧版 59 分钟整点锁严格互斥（避免新旧 Pod 并发重复触发并双扣费），且不阻塞下一整点触发。
 2. **先 CAS 抢占时间槽，再入队**：
    - 扫描侧遍历 `appRepo.listDueScheduledTriggers({ now })`；
    - 对配置非法 Cron/时区的应用沿用现有逻辑将 `scheduledTriggerNextTime` 置 `null`；
    - 计算 `nextTime = parseCronNextTime(app.scheduledTriggerConfig)`，**先调用 `appRepo.updateScheduledTriggerNextTime({ appId, expectedPublishedVersionId, expectedNextTime, nextTime })` 做原子 CAS 抢占**；
    - 仅 CAS 命中的实例向 `QueueNames.workflowAsync` 投递轻量任务：
-     - `job.data = { kind: 'scheduleTrigger', appId: String(app._id), slotTime: expectedNextTime.getTime() }`（< 128B）；
-     - `jobId = workflow-schedule-${app._id}-${expectedNextTime.getTime()}`（使用 `-` 而非 `:`，兼容 BullMQ custom jobId 规范）。
+     - `job.data = { kind: 'scheduleTrigger', appId: String(app._id), slotTime: expectedNextTime.getTime(), publishedVersionId: app.publishedVersionId }`（< 160B）；
+     - `jobId = workflow-schedule-${app._id}-${expectedNextTime.getTime()}`（使用 `-` 而非 `:`，兼容 BullMQ custom jobId 规范），并附带 `deduplication: { id: jobId, ttl: 10 * 60_000 }`，确保高吞吐裁剪完成记录后仍能阻止生产者断线重放。
 3. **Worker 处理器清理**：
-   - 将原 `getScheduleTriggerApp` 单应用执行逻辑抽取为纯服务函数 `runScheduledTriggerApp({ appId, slotTime })` 供 Worker 与单测直接调用；
+   - 将原 `getScheduleTriggerApp` 单应用执行逻辑抽取为纯服务函数 `runScheduledTriggerApp({ appId, slotTime, publishedVersionId })` 供 Worker 与单测直接调用；
+   - 加载版本、创建计费记录与预置会话前校验实时 `app.publishedVersionId` 与入队时一致（排队期间若应用被重新发布则安全跳过旧槽位，防止提前按新配置执行并计费）；
    - **摘除** `app/utils.ts:211` 对 `dispatchWorkFlow` 的危险外层 `retryFn`，以及任务末尾重复更新 `scheduledTriggerNextTime` 的逻辑；
-   - 抛错时走现有 `failChatRound` 落盘失败记录并正常抛出结束当前 Job（因 `attempts: 1` 不再重跑）。
+   - 抛错时走现有 `failChatRound` 落盘失败记录并正常抛出结束当前 Job（因 `attempts: 1` 不再重跑）；若因服务端优雅停机触发本地 `shutdown` 信号中止，则保留部分输出的同时落库 `chatitems.errorMsg` 与 `chats.metadata = { terminationStatus: 'interrupted', terminationReason: 'shutdown' }`。
 4. **明确接受的边界**：若 CAS 推进 `nextTime` 成功但紧随其后的 Redis 入队因网络故障失败，记 `error` 日志并跳过本次时间槽，宁漏不重（避免对非幂等外部工作流双执行）。
 
 ---
@@ -153,14 +154,14 @@ flowchart TD
   │      - 对 workflowRealtime / workflowAsync Worker 调用 worker.pause(true)（本地立即停止拉取新 Job）；
   │      - 标记本进程进入 draining 状态（供 v1 断连处理器区分“客户端主动断连”与“服务端自身停机”，严禁在停机时对 v1 误发用户 Stop）。
   │   2. 并行等待：
-  │      - 宿主框架（Next.js）停接新 HTTP 并排空在途响应（受 hostDrainTimeoutMs 约束）；
-  │      - 工作流 Worker 排空在途 Run（worker.close(false) / 追踪活跃 Run Promise 集合，受 workflowDrainTimeoutMs 约束，默认如 20_000ms，需小于 K8s terminationGracePeriodSeconds）。
+  │      - 宿主框架（Next.js）停接新 HTTP 并排空在途响应（受 hostDrainTimeoutMs 约束，默认 15_000ms）；
+  │      - 工作流 Worker 排空在途 Run（worker.close(false) / 追踪活跃 Run Promise 集合，受 workflowDrainTimeoutMs 约束，默认 15_000ms，配合 5_000ms 收尾宽限期与阶段 B 共享 10_000ms 关闭预算，总上限 ≤ 30s 贴合 Compose/K8s 默认停机宽限）。
   │   3. 若排空预算到期仍有在途 Run 未结束：
   │      - 向本机所有在途 Run 的本地 AbortController 发送 shutdown 停止信号（reason = 'shutdown'）；
-  │      - 复用 stop.md 既有「单信号广播 + 动态叶子 1s 兜底」机制，在约 1~2s 内完成：保留已过审部分输出 → 落库 interrupted 终态 → 释放 generationLease → 向流通道写入终止帧解锁健康 Pod 上的前端；
+  │      - 复用 stop.md 既有「单信号广播 + 动态叶子 1s 兜底」机制，在约 1~2s 内完成：保留已过审部分输出 → 落库 `chatitems.errorMsg` + `chats.metadata` `interrupted` 终态 → 释放 generationLease →（PR 2）向流通道写入终止帧解锁健康 Pod 上的前端；
   │      - （阶段二将在此触发点额外支持“静止点交接重投 `epoch + 1`”）。
   │
-  └─ [阶段 B：释放底层连接]（确保全部 Worker 已退出后再执行）
+  └─ [阶段 B：释放底层连接]（确保全部 Worker 已退出后再执行，B1 + B2 共享同一 closeTimeoutMs 总截止时间）
       4. 关闭其余非工作流 BullMQ Worker 与 Queue 连接；
       5. 关闭 Stream Redis Runtime（若独立配置）；
       6. 关闭主 Redis Runtime 与 Database / MongoDB 连接池；
@@ -453,7 +454,7 @@ export const ChatStepMemoDomainReadSchema = z.object({
 
 | 变更点 | 存量数据与旧 Pod 滚动兼容分析 | 升级 / 回滚动作 |
 | :--- | :--- | :--- |
-| **`QueueNames.workflowAsync` / `workflowRealtime`** | 新增队列名，不干扰存量 12 个 BullMQ 队列；`cron.ts` 仅当新 Pod 扫描入队后由新 Pod Worker 消费。 | 零停机滚动升级；无需修改任何部署 YAML（可选配置 `STREAM_REDIS_URL`）。 |
+| **`QueueNames.workflowAsync` / `workflowRealtime`** | 新增队列名，不干扰存量 12 个 BullMQ 队列；`cron.ts` 启动补扫与整点扫描复用同一 `TimerIdEnum.scheduleTriggerApp` 锁，确保滚动升级窗口内与旧版（无 `workflowAsync` Worker、整点在内存内联跑完才推进 `nextTime`）严格互斥不双跑。 | 零停机滚动升级，无需改部署 YAML；若需全量回滚到无 `workflowAsync` Worker 的旧版本，先等待当前新 Pod 完成 `workflowAsync` 队列消费再摘除最后一台新 Pod（否则仍在队列中的历史定时任务将滞留至再次升回新版本）。 |
 | **`generationLease` 载荷新增 `runId` / `epoch`** | `packages/service/core/chat/generationLease.ts:27` `parseLeaseValue` 已有向后兼容解析，新增字段均设为可选，旧 Pod 仍可正常识别 `token` 与 `recovery`。 | 无需迁移，滚动窗口内新旧 Pod 互不报错。 |
 | **`WorkflowStreamMux` 取代旧 `streamResume`** | 过渡窗口内 `/api/core/chat/resume` 优先按 lease 中的 `runId` 读新流键，若读到旧格式 lease（无 `runId`）则平滑回落旧逻辑，待全集群滚动完毕后移除旧镜像写路径。 | 零中断滚动切换。 |
 | **`performance.ts` 并发配置（如需动态热更新）** | 若需向共享 `system_instance_configs` 增加工作流队列并发度字段，**必须分两步**：先在 N 版将 `z.strictObject` 放宽为 `z.object` 同步发布主仓与 `pro/`，再在 N+1 版写入新字段，避免旧 Pod 抛 `ZodError`。阶段一先用模块常量可完全规避此风险。 | 阶段一零兼容风险。 |

@@ -68,15 +68,34 @@ export const defaultWorkerOptions: Omit<WorkerOptions, 'connection'> = {
 /** 工作流 Worker 锁时长（120s），避免长耗时节点或短暂事件循环抖动在默认 30s 窗口内被误判 stall。 */
 export const WORKFLOW_LOCK_DURATION_MS = 120_000;
 
+/** 工作流优雅停机触发本地 shutdown 信号后的默认收尾落库宽限时间（5s，与服务层共享单一事实源）。 */
+export const DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS = 5_000;
+
+/**
+ * 工作流已完成任务的短期保留时长（5 分钟）：
+ * 防止生产者入队后尚未收到 Redis ACK 即断线、而 Worker 已快速完成并删键，
+ * 导致 ioredis 重连重发未确认 `add` 命令时同一 `jobId` 被二次执行。
+ */
+export const WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS = 300;
+
+/** 工作流定时触发入队去重窗口（10 分钟，高吞吐下即便触发 count 裁剪仍由 TTL 去重键阻止重放）。 */
+export const WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS = 10 * 60_000;
+
+/** 工作流已完成任务统一保留策略（同时兼容 JobsOptions 与 WorkerOptions）。 */
+export const workflowRemoveOnComplete = {
+  age: WORKFLOW_COMPLETED_JOB_RETENTION_AGE_SECONDS,
+  count: DEFAULT_FAILED_JOB_RETENTION_COUNT
+};
+
 /**
  * 工作流 Run 级 Job 选项：
  * - 尝试次数：1（严格 At-Most-Once，禁止静默重放非幂等外部副作用与重复扣费）
- * - 成功完成：立即清理
+ * - 成功完成：短期保留 5 分钟（上限 10000 条）覆盖生产者断线重发窗口，防止同 jobId 被重放
  * - 失败任务：保留 10000 条供排查
  */
 export const workflowJobOptions: JobsOptions = {
   attempts: 1,
-  removeOnComplete: defaultRemoveOnComplete,
+  removeOnComplete: workflowRemoveOnComplete,
   removeOnFail: defaultRemoveOnFail
 };
 
@@ -89,13 +108,11 @@ export const workflowQueueOptions: Omit<QueueOptions, 'connection'> = {
  * 工作流 Worker 选项：
  * - `maxStalledCount: 0`：禁止 BullMQ 在锁过期后把 stalled job 暗中重新入队，直接进入 failed 终态
  * - `lockDuration: 120_000`：延长锁时长避免长节点误判 stall
- * - 成功完成立即移除、失败保留 10000 条
+ * - 成功完成短期保留 5 分钟防断线重发、失败保留 10000 条
  */
 export const workflowWorkerOptions: Omit<WorkerOptions, 'connection'> = {
   maxStalledCount: 0,
   lockDuration: WORKFLOW_LOCK_DURATION_MS,
-  removeOnComplete: {
-    count: 0
-  },
+  removeOnComplete: workflowRemoveOnComplete,
   removeOnFail: defaultRemoveOnFail
 };

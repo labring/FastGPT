@@ -62,14 +62,13 @@ const setVectorCleanupCron = () => {
 
 // Run app timer trigger every hour
 const scheduleTriggerAppCron = () => {
-  const runWithTimerLock = async ({
-    timerId,
-    lockMinuted
-  }: {
-    timerId: string;
-    lockMinuted: number;
-  }) => {
-    if (await checkTimerLock({ timerId, lockMinuted })) {
+  const runWithTimerLock = async (lockMinuted: number) => {
+    if (
+      await checkTimerLock({
+        timerId: TimerIdEnum.scheduleTriggerApp,
+        lockMinuted
+      })
+    ) {
       await getScheduleTriggerApp();
     }
   };
@@ -77,22 +76,20 @@ const scheduleTriggerAppCron = () => {
   setCron({
     time: '0 */1 * * *',
     cb: async () => {
-      await runWithTimerLock({
-        timerId: TimerIdEnum.scheduleTriggerApp,
-        lockMinuted: 59
-      }).catch((error) => {
+      await runWithTimerLock(59).catch((error) => {
         logger.error('Scheduled trigger app scan failed', { error });
       });
     }
   });
 
-  // 启动期补扫使用独立 5 分钟短锁，既避免多副本同时发布引发重复扫描，也不占用 59 分钟整点锁而错过下次整点触发。
-  void runWithTimerLock({
-    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
-    lockMinuted: 5
-  }).catch((error) => {
-    logger.error('Startup scheduled trigger app scan failed', { error });
-  });
+  // 启动期补扫复用同一 `TimerIdEnum.scheduleTriggerApp` 锁，确保滚动升级期间与旧版本 59 分钟整点锁严格互斥；
+  // 锁时长收口到当前小时剩余分钟数（58 - 当前分钟，预留 1 分钟防时钟漂移），临近整点时交由下一次整点触发。
+  const startupLockMinuted = 58 - new Date().getMinutes();
+  if (startupLockMinuted > 0) {
+    void runWithTimerLock(startupLockMinuted).catch((error) => {
+      logger.error('Startup scheduled trigger app scan failed', { error });
+    });
+  }
 };
 
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */

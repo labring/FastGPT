@@ -1,9 +1,10 @@
 import type { EventEmitter } from 'node:events';
+import Redis from 'ioredis';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueueNames } from '../../redis/bullmq/names';
 import type { BullMQRuntimeState } from '../../redis/bullmq/types';
 import { BullMQWorkerManager } from '../../redis/bullmq/worker-manager';
-import { RedisRuntime, type RedisClient } from '../../redis/runtime';
+import { RedisRuntime } from '../../redis/runtime';
 
 type MockWorkerRecord = EventEmitter & {
   readonly name: string;
@@ -68,8 +69,9 @@ const createManager = (state: string = 'running') =>
 
 const createLifecycleManager = (state: BullMQRuntimeState = 'running') => {
   const redisRuntime = new RedisRuntime({ redisUrl: 'redis://localhost' });
-  const stubClient: Pick<RedisClient, never> = {};
-  vi.spyOn(redisRuntime, 'createWorkerConnection').mockReturnValue(stubClient as RedisClient);
+  vi.spyOn(redisRuntime, 'createWorkerConnection').mockImplementation(
+    () => new Redis({ lazyConnect: true })
+  );
   vi.spyOn(redisRuntime, 'releaseConnection').mockResolvedValue(undefined);
 
   const logger = {
@@ -233,7 +235,7 @@ describe('BullMQWorkerManager workflow pause and drain', () => {
     }
   });
 
-  it('isolates individual pause failures and tolerates worker stubs without pause()', async () => {
+  it('isolates individual pause failures across workflow workers', async () => {
     const { manager, logger } = createLifecycleManager();
     const processor = vi.fn(async () => undefined);
 
@@ -250,11 +252,6 @@ describe('BullMQWorkerManager workflow pause and drain', () => {
       error: pauseError
     });
     expect(workflowRealtimeWorker.pause).toHaveBeenCalledWith(true);
-
-    // 无 pause 方法的最小桩不应抛错。
-    const stubManager = createManager();
-    (stubManager as any).workers.set(QueueNames.workflowAsync, createWorkerStub(2));
-    await expect(stubManager.pauseWorkflowWorkers()).resolves.toBe(1);
   });
 
   it('drains workflow workers cleanly with close(false) within budget, reuses in-flight promise, and leaves non-workflow workers for close(true)', async () => {

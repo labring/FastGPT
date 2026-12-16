@@ -27,10 +27,7 @@ vi.mock('@fastgpt/service/common/logger', () => {
 vi.mock('@fastgpt/service/common/system/cron', () => ({ setCron: mocks.setCron }));
 vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
   checkTimerLock: ({ timerId, lockMinuted }: { timerId: string; lockMinuted: number }) => {
-    if (
-      timerId === TimerIdEnum.scheduleTriggerApp ||
-      timerId === `${TimerIdEnum.scheduleTriggerApp}:startup`
-    ) {
+    if (timerId === TimerIdEnum.scheduleTriggerApp) {
       return mocks.scheduleTriggerLock({ timerId, lockMinuted });
     }
     return Promise.resolve(false);
@@ -93,30 +90,41 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
   expect(mocks.s3).not.toHaveBeenCalled();
 });
 
-it('gates startup scheduled trigger scan with a dedicated 5-minute lock and skips when lock is held', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+it('shares TimerIdEnum.scheduleTriggerApp on startup with remaining-hour TTL and skips near the hourly boundary', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date(2026, 5, 7, 10, 15, 0));
   mocks.scheduleTriggerLock.mockResolvedValueOnce(false);
 
   startCron();
   await flushAsyncTasks();
 
+  // 与整点扫描及旧版本共享同一 timerId，锁时长收口到当前小时剩余分钟（58 - 15 = 43）。
   expect(mocks.scheduleTriggerLock).toHaveBeenCalledExactlyOnceWith({
-    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
-    lockMinuted: 5
+    timerId: TimerIdEnum.scheduleTriggerApp,
+    lockMinuted: 43
   });
+  expect(mocks.getScheduleTriggerApp).not.toHaveBeenCalled();
+
+  // 临近整点（>= 58 分）直接跳过启动补扫，避免覆盖下一分钟整点触发。
+  mocks.scheduleTriggerLock.mockClear();
+  vi.setSystemTime(new Date(2026, 5, 7, 10, 58, 0));
+  startCron();
+  await flushAsyncTasks();
+  expect(mocks.scheduleTriggerLock).not.toHaveBeenCalled();
   expect(mocks.getScheduleTriggerApp).not.toHaveBeenCalled();
 });
 
-it('runs startup scheduled trigger scan once when startup lock succeeds and uses 59-minute lock on hourly ticks', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+it('runs startup scheduled trigger scan once when shared lock succeeds and uses 59-minute lock on hourly ticks', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date(2026, 5, 7, 10, 20, 0));
   mocks.scheduleTriggerLock.mockResolvedValueOnce(true);
 
   startCron();
   await flushAsyncTasks();
 
   expect(mocks.scheduleTriggerLock).toHaveBeenCalledExactlyOnceWith({
-    timerId: `${TimerIdEnum.scheduleTriggerApp}:startup`,
-    lockMinuted: 5
+    timerId: TimerIdEnum.scheduleTriggerApp,
+    lockMinuted: 38
   });
   expect(mocks.getScheduleTriggerApp).toHaveBeenCalledTimes(1);
 
@@ -143,7 +151,8 @@ it('runs startup scheduled trigger scan once when startup lock succeeds and uses
 });
 
 it('catches timer lock and scan rejections on startup and hourly ticks without unhandled rejections', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date(2026, 5, 7, 10, 15, 0));
   const unhandledRejections: unknown[] = [];
   const onUnhandledRejection = (reason: unknown) => {
     unhandledRejections.push(reason);

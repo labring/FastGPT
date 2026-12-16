@@ -2,9 +2,10 @@ import { Worker, type Processor, type WorkerOptions } from 'bullmq';
 import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
 import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
-import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS, delay } from './constants';
+import { delay } from './constants';
 import { BullMQLifecycleListeners } from './listeners';
 import { isWorkflowQueueName } from './names';
+import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from './options';
 import type {
   BullMQEventListener,
   BullMQRuntimeState,
@@ -246,7 +247,7 @@ export class BullMQWorkerManager {
   private async pauseWorkerEntries(entries: ReadonlyArray<[string, Worker]>) {
     await Promise.all(
       entries.map(async ([name, worker]) => {
-        if (this.pausedWorkflowWorkers.has(worker) || typeof worker.pause !== 'function') {
+        if (this.pausedWorkflowWorkers.has(worker)) {
           return;
         }
         try {

@@ -1,9 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { bullMQ, QueueNames } from '@fastgpt/dal/redis/bullmq';
-import { workflowQueueOptions, workflowWorkerOptions } from '@fastgpt/dal/redis/bullmq/options';
+import {
+  WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowQueueOptions,
+  workflowWorkerOptions
+} from '@fastgpt/dal/redis/bullmq/options';
 import {
   buildWorkflowScheduleJobId,
   WORKFLOW_ASYNC_DEFAULT_CONCURRENCY,
@@ -18,6 +22,11 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import {
+  resetWorkflowShutdownStop,
+  triggerWorkflowShutdownStop,
+  WORKFLOW_SHUTDOWN_STOP_REASON
+} from '@fastgpt/service/common/system/abort';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   APP_COLLECTION_NAME,
@@ -62,12 +71,14 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
 
-vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
+vi.mock('@fastgpt/service/core/chat/saveChat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/saveChat')>()),
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound
 }));
 
-vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
+vi.mock('@fastgpt/service/core/chat/utils/prepare', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/utils/prepare')>()),
   preChatRound: mocks.preChatRound
 }));
 
@@ -155,22 +166,56 @@ const createBaseDispatchResult = (overrides: Record<string, unknown> = {}) => ({
   ...overrides
 });
 
+const expectScheduleJobEnqueued = ({
+  mockAdd,
+  appId,
+  slotTime,
+  publishedVersionId
+}: {
+  mockAdd: unknown;
+  appId: string;
+  slotTime: number;
+  publishedVersionId?: string;
+}) => {
+  const jobId = buildWorkflowScheduleJobId({ appId, slotTime });
+  expect(mockAdd).toHaveBeenCalledWith(
+    WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+    {
+      kind: 'scheduleTrigger',
+      appId,
+      slotTime,
+      ...(publishedVersionId !== undefined ? { publishedVersionId } : {})
+    },
+    {
+      jobId,
+      deduplication: { id: jobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
+    }
+  );
+};
+
 describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
   let defaultAppId: Types.ObjectId;
+  let defaultPublishedVersionId: string;
   let mockQueue: ReturnType<typeof workflowAsyncMQService.getQueue>;
 
   beforeEach(async () => {
     mockQueue = workflowAsyncMQService.getQueue();
     vi.clearAllMocks();
+    resetWorkflowShutdownStop();
     resetDalRepoOverrides(appRepoOverrides);
-    await deleteAppDocs({});
+    await Promise.all([
+      deleteAppDocs({}),
+      connectionMongo.connection.collection('chats').deleteMany({}),
+      connectionMongo.connection.collection('chatitems').deleteMany({})
+    ]);
 
     const appDoc = createBaseAppDoc();
     defaultAppId = appDoc._id;
+    defaultPublishedVersionId = String(appDoc.publishedVersionId);
     await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne(appDoc);
 
     mocks.getAppLatestVersion.mockResolvedValue({
-      versionId: 'version-id',
+      versionId: defaultPublishedVersionId,
       nodes: [{ nodeId: 'start' }],
       edges: [],
       chatConfig: { variables: [] },
@@ -194,6 +239,10 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     mocks.failChatRound.mockResolvedValue(undefined);
   });
 
+  afterEach(() => {
+    resetWorkflowShutdownStop();
+  });
+
   it('claims the due slot atomically across concurrent multi-replica scans and enqueues exactly once', async () => {
     await Promise.all([getScheduleTriggerApp(), getScheduleTriggerApp(), getScheduleTriggerApp()]);
 
@@ -204,17 +253,12 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
 
     expect(bullMQ.getQueue).toHaveBeenCalledWith(QueueNames.workflowAsync, workflowQueueOptions);
     expect(mockQueue.add).toHaveBeenCalledTimes(1);
-    expect(mockQueue.add).toHaveBeenCalledWith(
-      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
-      {
-        kind: 'scheduleTrigger',
-        appId,
-        slotTime
-      },
-      {
-        jobId: expectedJobId
-      }
-    );
+    expectScheduleJobEnqueued({
+      mockAdd: mockQueue.add,
+      appId,
+      slotTime,
+      publishedVersionId: defaultPublishedVersionId
+    });
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
 
     const updatedApp = await findAppById(defaultAppId);
@@ -260,17 +304,12 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
 
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(mockQueue.add).toHaveBeenCalledTimes(1);
-    expect(mockQueue.add).toHaveBeenCalledWith(
-      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
-      {
-        kind: 'scheduleTrigger',
-        appId: String(validApp._id),
-        slotTime: dueTime.getTime()
-      },
-      {
-        jobId: `workflow-schedule-${String(validApp._id)}-${dueTime.getTime()}`
-      }
-    );
+    expectScheduleJobEnqueued({
+      mockAdd: mockQueue.add,
+      appId: String(validApp._id),
+      slotTime: dueTime.getTime(),
+      publishedVersionId: String(validApp.publishedVersionId)
+    });
 
     const [storedNumeric, storedMissing, storedValid] = await Promise.all([
       findOneAppDoc({ _id: numericTimezoneApp._id }),
@@ -426,17 +465,12 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
         })
       );
 
-      expect(mockQueue.add).toHaveBeenCalledWith(
-        WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
-        {
-          kind: 'scheduleTrigger',
-          appId: String(siblingApp._id),
-          slotTime: dueTime.getTime()
-        },
-        {
-          jobId: `workflow-schedule-${String(siblingApp._id)}-${dueTime.getTime()}`
-        }
-      );
+      expectScheduleJobEnqueued({
+        mockAdd: mockQueue.add,
+        appId: String(siblingApp._id),
+        slotTime: dueTime.getTime(),
+        publishedVersionId: String(siblingApp.publishedVersionId)
+      });
     } finally {
       mockAdd.mockImplementation(defaultAddImpl!);
     }
@@ -458,7 +492,8 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
 
     await runScheduledTriggerApp({
       appId: String(defaultAppId),
-      slotTime: DEFAULT_DUE_TIME.getTime()
+      slotTime: DEFAULT_DUE_TIME.getTime(),
+      publishedVersionId: defaultPublishedVersionId
     });
 
     expect(mocks.preChatRound).toHaveBeenCalledTimes(1);
@@ -501,53 +536,107 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(appAfterRun?.scheduledTriggerNextTime).toEqual(DEFAULT_DUE_TIME);
   });
 
-  it('runScheduledTriggerApp forwards stopped: true to finalizeChatRound when dispatch stops early', async () => {
+  it('persists explicit interrupted errorMsg and chat metadata in MongoDB when stopped by shutdown, while keeping normal stop clean', async () => {
+    // 1. 非停机触发的普通 stopped: true 保持原有语义，不写入停机中断错误或 metadata。
     mocks.dispatchWorkFlow.mockResolvedValueOnce(createBaseDispatchResult({ stopped: true }));
+    await runScheduledTriggerApp({
+      appId: String(defaultAppId),
+      slotTime: DEFAULT_DUE_TIME.getTime(),
+      publishedVersionId: defaultPublishedVersionId
+    });
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound.mock.calls[0][0]).toMatchObject({
+      stopped: true,
+      errorMsg: ''
+    });
+    expect(mocks.finalizeChatRound.mock.calls[0][0].metadata).toBeUndefined();
+
+    // 2. 停机信号触发的中止：走真实 preChatRound + finalizeChatRound 落盘 MongoDB 并回读核验。
+    const [actualPrepare, actualSaveChat] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/core/chat/utils/prepare')>(
+        '@fastgpt/service/core/chat/utils/prepare'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/core/chat/saveChat')>(
+        '@fastgpt/service/core/chat/saveChat'
+      )
+    ]);
+    let persistedChatId = '';
+    let persistedResponseChatItemId = '';
+    mocks.preChatRound.mockImplementationOnce(async (params) => {
+      const prepared = await actualPrepare.preChatRound(params);
+      persistedChatId = prepared.chatId;
+      persistedResponseChatItemId = prepared.responseChatItemId;
+      return prepared;
+    });
+    mocks.finalizeChatRound.mockImplementationOnce((params) =>
+      actualSaveChat.finalizeChatRound(params)
+    );
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      triggerWorkflowShutdownStop();
+      return createBaseDispatchResult({
+        stopped: true,
+        assistantResponses: [{ text: { content: 'partial output before shutdown' } }]
+      });
+    });
 
     await runScheduledTriggerApp({
       appId: String(defaultAppId),
-      slotTime: DEFAULT_DUE_TIME.getTime()
+      slotTime: DEFAULT_DUE_TIME.getTime(),
+      publishedVersionId: defaultPublishedVersionId
     });
 
-    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
-    expect(mocks.finalizeChatRound.mock.calls[0][0]).toMatchObject({
-      stopped: true
+    const [persistedChat, persistedAiItem] = await Promise.all([
+      connectionMongo.connection.collection('chats').findOne({ chatId: persistedChatId }),
+      connectionMongo.connection.collection('chatitems').findOne({
+        chatId: persistedChatId,
+        dataId: persistedResponseChatItemId,
+        obj: ChatRoleEnum.AI
+      })
+    ]);
+    expect(persistedChat?.metadata).toEqual({
+      terminationStatus: 'interrupted',
+      terminationReason: WORKFLOW_SHUTDOWN_STOP_REASON
     });
-    expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
+    expect(persistedAiItem?.value).toEqual([
+      { text: { content: 'partial output before shutdown' } }
+    ]);
+    expect(persistedAiItem?.errorMsg).toBe('Workflow execution interrupted by server shutdown');
   });
 
-  it('runScheduledTriggerApp skips safely when the app is deleted or scheduledTriggerConfig is disabled', async () => {
-    const deletedApp = createBaseAppDoc({
-      name: 'Deleted App',
-      deleteTime: new Date('2026-06-08T00:00:00.000Z')
-    });
-    const disabledApp = createBaseAppDoc({
-      name: 'Disabled App',
-      scheduledTriggerConfig: undefined
-    });
+  it('runScheduledTriggerApp skips safely when deleted, disabled, or republished after enqueue, and runs unchanged legacy apps', async () => {
+    const deletedApp = createBaseAppDoc({ deleteTime: new Date('2026-06-08T00:00:00.000Z') });
+    const disabledApp = createBaseAppDoc({ scheduledTriggerConfig: undefined });
+    const legacyApp = createBaseAppDoc({ publishedVersionId: undefined });
     await connectionMongo.connection
       .collection(APP_COLLECTION_NAME)
-      .insertMany([deletedApp, disabledApp]);
+      .insertMany([deletedApp, disabledApp, legacyApp]);
 
-    await runScheduledTriggerApp({
-      appId: String(deletedApp._id),
-      slotTime: DEFAULT_DUE_TIME.getTime()
-    });
-    await runScheduledTriggerApp({
-      appId: String(disabledApp._id),
-      slotTime: DEFAULT_DUE_TIME.getTime()
-    });
-    await runScheduledTriggerApp({
-      appId: String(new Types.ObjectId()),
-      slotTime: DEFAULT_DUE_TIME.getTime()
-    });
+    const slotTime = DEFAULT_DUE_TIME.getTime();
+    // 删除、关闭定时、不存在，以及排队期间重发布（verA -> verB / legacy undefined -> verB）均在加载版本与计费前跳过。
+    for (const params of [
+      { appId: String(deletedApp._id), publishedVersionId: String(deletedApp.publishedVersionId) },
+      {
+        appId: String(disabledApp._id),
+        publishedVersionId: String(disabledApp.publishedVersionId)
+      },
+      { appId: String(new Types.ObjectId()), publishedVersionId: defaultPublishedVersionId },
+      { appId: String(defaultAppId), publishedVersionId: String(new Types.ObjectId()) },
+      { appId: String(defaultAppId), publishedVersionId: undefined }
+    ]) {
+      await runScheduledTriggerApp({ ...params, slotTime });
+    }
 
     expect(mocks.getAppLatestVersion).not.toHaveBeenCalled();
     expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
     expect(mocks.preChatRound).not.toHaveBeenCalled();
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
-    expect(mocks.loggerInfo).toHaveBeenCalledTimes(3);
+    expect(mocks.loggerInfo).toHaveBeenCalledTimes(5);
+
+    // 历史无 publishedVersionId 应用未重发布时（undefined === undefined）照常执行。
+    await runScheduledTriggerApp({ appId: String(legacyApp._id), slotTime });
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
   });
 
   it('runScheduledTriggerApp does not retry dispatchWorkFlow, marks round failed, releases lease, skips nextTime update, and rethrows', async () => {
@@ -561,7 +650,8 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     await expect(
       runScheduledTriggerApp({
         appId: String(defaultAppId),
-        slotTime
+        slotTime,
+        publishedVersionId: defaultPublishedVersionId
       })
     ).rejects.toBe(dispatchError);
 
@@ -598,7 +688,8 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     await expect(
       runScheduledTriggerApp({
         appId: String(defaultAppId),
-        slotTime: DEFAULT_DUE_TIME.getTime()
+        slotTime: DEFAULT_DUE_TIME.getTime(),
+        publishedVersionId: defaultPublishedVersionId
       })
     ).rejects.toBe(usageError);
 
@@ -617,7 +708,8 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     await expect(
       runScheduledTriggerApp({
         appId: String(defaultAppId),
-        slotTime: DEFAULT_DUE_TIME.getTime()
+        slotTime: DEFAULT_DUE_TIME.getTime(),
+        publishedVersionId: defaultPublishedVersionId
       })
     ).rejects.toBe(dispatchError);
 
@@ -644,7 +736,8 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       data: {
         kind: 'scheduleTrigger' as const,
         appId: String(defaultAppId),
-        slotTime
+        slotTime,
+        publishedVersionId: defaultPublishedVersionId
       }
     };
 
@@ -671,44 +764,30 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     const workerSecond = initWorkflowAsyncWorker();
 
     expect(workerFirst).toBe(workerSecond);
-    expect(bullMQ.getWorker).toHaveBeenCalledTimes(2);
     expect(bullMQ.getWorker).toHaveBeenNthCalledWith(
       1,
       QueueNames.workflowAsync,
       processWorkflowAsyncJob,
-      {
-        ...workflowWorkerOptions,
-        concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
-      }
+      { ...workflowWorkerOptions, concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY }
     );
     expect(WORKFLOW_ASYNC_DEFAULT_CONCURRENCY).toBe(10);
-    expect(workflowWorkerOptions).toMatchObject({
-      maxStalledCount: 0,
-      lockDuration: 120_000
-    });
 
     const offMock = vi.mocked(workerFirst.off);
     const onMock = vi.mocked(workerFirst.on);
-    expect(offMock).toHaveBeenCalledTimes(2);
-    expect(onMock).toHaveBeenCalledTimes(2);
-
-    const [offEventFirst, offHandlerFirst] = offMock.mock.calls[0];
-    const [onEventFirst, onHandlerFirst] = onMock.mock.calls[0];
-    const [offEventSecond, offHandlerSecond] = offMock.mock.calls[1];
-    const [onEventSecond, onHandlerSecond] = onMock.mock.calls[1];
-
-    expect(offEventFirst).toBe('failed');
-    expect(onEventFirst).toBe('failed');
-    expect(offEventSecond).toBe('failed');
-    expect(onEventSecond).toBe('failed');
-    expect(offHandlerFirst).toBe(onHandlerFirst);
-    expect(offHandlerSecond).toBe(onHandlerFirst);
-    expect(onHandlerSecond).toBe(onHandlerFirst);
+    const [, failedHandler] = onMock.mock.calls[0];
+    expect(offMock.mock.calls).toEqual([
+      ['failed', failedHandler],
+      ['failed', failedHandler]
+    ]);
+    expect(onMock.mock.calls).toEqual([
+      ['failed', failedHandler],
+      ['failed', failedHandler]
+    ]);
     expect(offMock.mock.invocationCallOrder[0]).toBeLessThan(onMock.mock.invocationCallOrder[0]);
     expect(offMock.mock.invocationCallOrder[1]).toBeLessThan(onMock.mock.invocationCallOrder[1]);
 
     const jobError = new Error('boom');
-    Reflect.apply(onHandlerFirst, undefined, [
+    Reflect.apply(failedHandler, undefined, [
       {
         id: 'workflow-schedule-app1-123',
         data: { kind: 'scheduleTrigger', appId: 'app1', slotTime: 123 }

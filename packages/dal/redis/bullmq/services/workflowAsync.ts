@@ -1,12 +1,18 @@
 import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
-import { workflowQueueOptions, workflowWorkerOptions } from '../options';
+import {
+  WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS,
+  workflowQueueOptions,
+  workflowWorkerOptions
+} from '../options';
 import type { Job, Processor, Queue, Worker, WorkerOptions } from '../types';
 
 export type WorkflowAsyncScheduleTriggerJobData = {
   kind: 'scheduleTrigger';
   appId: string;
   slotTime: number;
+  /** 扫描抢槽时参与 CAS 的发布版本指针（历史无发布指针的应用为 undefined）。 */
+  publishedVersionId?: string;
 };
 
 export type WorkflowAsyncJobData = WorkflowAsyncScheduleTriggerJobData;
@@ -54,27 +60,38 @@ export class WorkflowAsyncMQService {
   }
 
   /**
-   * 按 `(appId, slotTime)` 投递轻量定时触发工作流任务，通过稳定 `jobId` 保证同一时间槽至多入队一次。
+   * 按 `(appId, slotTime)` 投递轻量定时触发工作流任务：
+   * - 随载荷透传抢槽时的 `publishedVersionId`，供消费者在计费/执行前核对版本是否已变更；
+   * - 同时设置稳定 `jobId` 与带 TTL 的 `deduplication`，即使 Worker 在生产者收到 ACK 前即完成并删键，
+   *   断线重连重发未确认 `add` 命令也不会触发二次执行。
    */
   enqueueScheduleTrigger({
     appId,
-    slotTime
+    slotTime,
+    publishedVersionId
   }: {
     appId: string;
     slotTime: number;
+    publishedVersionId?: string;
   }): Promise<Job<WorkflowAsyncJobData>> {
     const normalizedAppId = String(appId);
+    const jobId = buildWorkflowScheduleJobId({
+      appId: normalizedAppId,
+      slotTime
+    });
     const payload: WorkflowAsyncScheduleTriggerJobData = {
       kind: 'scheduleTrigger',
       appId: normalizedAppId,
-      slotTime
+      slotTime,
+      ...(publishedVersionId !== undefined ? { publishedVersionId } : {})
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME, payload, {
-      jobId: buildWorkflowScheduleJobId({
-        appId: normalizedAppId,
-        slotTime
-      })
+      jobId,
+      deduplication: {
+        id: jobId,
+        ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS
+      }
     });
   }
 }
