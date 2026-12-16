@@ -710,7 +710,7 @@ describe('backfillChatPublishSource', () => {
         })
       ).rejects.toThrow('aborted during range read');
       expect(noWriteSpy).not.toHaveBeenCalled();
-      expect(readAbortState.checkpoint()?.chats.lastId).toBeNull();
+      expect(readAbortState.checkpoint()).toMatchObject({ chats: { lastId: null } });
       expect(await MongoChat.countDocuments({ publishSource: { $exists: true } })).toBe(0);
     } finally {
       findSpy.mockRestore();
@@ -769,8 +769,7 @@ describe('backfillChatPublishSource', () => {
       await expect(runPromise).rejects.toThrow('chunk 1 write failed');
       expect(await rejection).toBeInstanceOf(Error);
       expect(chunkBulkSpy).toHaveBeenCalledTimes(2);
-      expect(chunkState.checkpoint()?.chats.lastId).toBeNull();
-      expect(chunkState.checkpoint()?.chats.scanned).toBe(0);
+      expect(chunkState.checkpoint()).toMatchObject({ chats: { lastId: null, scanned: 0 } });
     } finally {
       resolveInFlight?.();
       chunkBulkSpy.mockRestore();
