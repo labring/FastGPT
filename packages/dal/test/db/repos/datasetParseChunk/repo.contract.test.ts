@@ -1,5 +1,5 @@
 import type { Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetDataIndexStageEnum,
@@ -673,5 +673,89 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
     });
     expect(page3.items.map((item) => item.seq)).toEqual([2]);
     expect(page3.hasMore).toBe(false);
+  });
+
+  it('bounds Mongo wire reads with a small-batch cursor when maxBytes cuts off large QA chunks early', async () => {
+    const repo = injectRepo(DatasetParseChunkRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const parseRunId = 'qa-bounded-wire-read';
+    const createdAt = new Date();
+    const payload64KiB = 'Q'.repeat(65_536);
+
+    const inserted = await repo.createMany({
+      items: Array.from({ length: 501 }, (_, seq) => ({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        parseRunId,
+        target: 'qa' as const,
+        seq,
+        q: payload64KiB,
+        chunkIndex: seq,
+        createdAt
+      }))
+    });
+    expect(inserted).toBe(501);
+
+    const model = getDbRuntime('mongo').bindMongoModel<
+      DatasetParseChunkMongoDoc,
+      Model<DatasetParseChunkMongoDoc>
+    >(datasetParseChunkMongoCollection);
+    const origFind = model.collection.find.bind(model.collection);
+    let capturedBatchSize: number | undefined;
+    let pulledCount = 0;
+    let bufferedAtClose = -1;
+    let cursorClosed = false;
+
+    const findSpy = vi.spyOn(model.collection, 'find').mockImplementation(((
+      filter: unknown,
+      options?: { batchSize?: number }
+    ) => {
+      capturedBatchSize = options?.batchSize;
+      const cursor = origFind(filter as Record<string, unknown>, options);
+      const origNext = cursor.next.bind(cursor);
+      const origClose = cursor.close.bind(cursor);
+      cursor.next = async () => {
+        const doc = await origNext();
+        if (doc !== null) pulledCount += 1;
+        return doc;
+      };
+      cursor.close = async () => {
+        if (!cursorClosed) {
+          cursorClosed = true;
+          bufferedAtClose = cursor.bufferedCount();
+        }
+        return origClose();
+      };
+      return cursor;
+    }) as typeof model.collection.find);
+
+    try {
+      const page = await repo.listBatchForPromotion({
+        teamId,
+        datasetId,
+        collectionId,
+        parseRunId,
+        limit: 500,
+        maxBytes: 4 * 1024 * 1024
+      });
+
+      // 每条 65,536 + 256 = 65,792 字节，4 MiB（4,194,304 字节）预算容纳 63 条 + 1 条溢出探测 = 64 条
+      expect(page.items).toHaveLength(63);
+      expect(page.items[0].seq).toBe(0);
+      expect(page.items[62].seq).toBe(62);
+      expect(page.hasMore).toBe(true);
+      expect(capturedBatchSize).toBe(32);
+      expect(cursorClosed).toBe(true);
+      expect(pulledCount).toBe(64);
+      // 实际从 MongoDB 拉取总量（已消费 + 关闭时剩余缓冲）严格等于 2 个 32 条批次（64 条），而非整页 501 条
+      expect(pulledCount + bufferedAtClose).toBe(64);
+    } finally {
+      findSpy.mockRestore();
+    }
   });
 });

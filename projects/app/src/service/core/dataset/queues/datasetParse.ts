@@ -298,7 +298,8 @@ export const prepareDatasetCollectionParse = async ({
     collectionUpdate: {
       ...(title && { name: title }),
       rawTextLength: importedTable?.rawTextLength ?? resultText.length,
-      ...(importedTable ? {} : { hashRawText: hashStr(resultText) })
+      // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
+      ...(importedTable ? {} : { hashRawText: hashStr(rawText) })
     },
     trainingMode,
     streamCsvRawText: undefined,

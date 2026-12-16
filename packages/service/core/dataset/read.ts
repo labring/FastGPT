@@ -5,6 +5,7 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetSourceReadTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { estimateDatasetChunkPayloadBytes } from '@fastgpt/global/core/dataset/utils';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';
 import { urlsFetch } from '../../common/string/cheerio';
 import { type TextSplitProps } from '../../common/string/textSplitter';
@@ -525,23 +526,6 @@ const parseDatasetBackupRow = ({
   };
 };
 
-const estimateBackupChunkBytes = (chunk: DatasetBackupChunk): number => {
-  let bytes = 256 + Buffer.byteLength(chunk.q, 'utf8') + Buffer.byteLength(chunk.a, 'utf8');
-  if (chunk.indexes) {
-    for (const text of chunk.indexes) {
-      bytes += 32 + Buffer.byteLength(text, 'utf8');
-    }
-  }
-  if (chunk.metadata !== undefined) {
-    try {
-      bytes += Buffer.byteLength(JSON.stringify(chunk.metadata), 'utf8');
-    } catch {
-      bytes += 256;
-    }
-  }
-  return bytes;
-};
-
 /** 将旧 CSV 行或按坐标读取的 XLSX 行映射成同一套问答、索引与元数据。 */
 export const parseDatasetBackupRows = ({
   rows,
@@ -654,7 +638,8 @@ export const streamDatasetBackupCsvBatches = async ({
           }
           if (!chunk) return;
 
-          const chunkBytes = safeMaxBatchBytes !== undefined ? estimateBackupChunkBytes(chunk) : 0;
+          const chunkBytes =
+            safeMaxBatchBytes !== undefined ? estimateDatasetChunkPayloadBytes(chunk) : 0;
           if (
             safeMaxBatchBytes !== undefined &&
             currentBatch.length > 0 &&

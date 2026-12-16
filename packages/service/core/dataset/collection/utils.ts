@@ -3,7 +3,11 @@ import { readChunkImagePrefixIdForRebuild } from './entity';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbTransactionConflictError,
+  isDbTransactionOutcomeUnknownError,
+  isDbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
@@ -33,8 +37,8 @@ import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
-  createCollectionAndInsertData,
   delCollection,
+  preparePreStagedCollection,
   resolveCollectionSubtreeNodeView
 } from './controller';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
@@ -453,61 +457,71 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
   // Check if the original text is the same: skip if same
   const hashRawText = hashStr(rawText);
   if (collection.hashRawText && hashRawText !== collection.hashRawText) {
-    const result = await runInTransaction(
-      async (tx) => {
-        const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
-          teamId: String(collection.teamId),
-          datasetId: String(collection.datasetId),
-          collectionId: String(collection._id),
-          tx
-        });
-        // 同步同样以新 _id 重建 collection：删除前留存权限快照，创建后写回，避免协作者配置丢失。
-        const collaborators = await getCollectionCollaborators({
-          teamId: collection.teamId,
-          collectionId: String(collection._id),
-          tx
-        });
-
-        // Delete old collection
-        await delCollection({
-          collections: [collection],
-          delImg: false,
-          delFile: false,
-          tx
-        });
-
-        // Create new collection（对齐 reTrainingCollection：不传 rawText，由解析队列统一走分批暂存与转正，避免大文档单事务超限）
-        const created = await createCollectionAndInsertData({
-          tx,
-          dataset,
-          createCollectionParams: {
-            ...collection,
-            chunkImagePrefixId,
-            name: title || collection.name,
-            updateTime: new Date(),
-            tags: await collectionTagsToTagLabel({
-              datasetId: collection.datasetId,
-              tags: collection.tags,
-              tx
-            })
-          }
-        });
-
-        await carryOverCollectionPermission({
-          teamId: collection.teamId,
-          collectionId: created.collectionId,
-          collaborators,
-          tx
-        });
-        return created;
-      },
-      { dialect: 'mongo', timeoutScope: 'commit' }
-    );
-
-    await enqueueDatasetTrainingBatch({
-      teamId: collection.teamId,
-      collectionIds: [result.collectionId]
+    // 复用首次抓取的原文在删旧之前完成切块、容量校验与分页暂存：前置失败绝不触碰旧集合，
+    // 替换成功后 Worker 直接转正而不再重复抓取远端源站，同时保留源文 hashRawText 供下轮去重。
+    const tags = await collectionTagsToTagLabel({
+      datasetId: collection.datasetId,
+      tags: collection.tags
     });
+    const staged = await preparePreStagedCollection({
+      dataset,
+      rawText,
+      createCollectionParams: {
+        ...collection,
+        name: title || collection.name,
+        updateTime: new Date(),
+        tags
+      }
+    });
+
+    try {
+      await runInTransaction(
+        async (tx) => {
+          const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
+            teamId: String(collection.teamId),
+            datasetId: String(collection.datasetId),
+            collectionId: String(collection._id),
+            tx
+          });
+          // 同步同样以新 _id 重建 collection：删除前留存权限快照，创建后写回，避免协作者配置丢失。
+          const collaborators = await getCollectionCollaborators({
+            teamId: collection.teamId,
+            collectionId: String(collection._id),
+            tx
+          });
+
+          // Delete old collection
+          await delCollection({
+            collections: [collection],
+            delImg: false,
+            delFile: false,
+            tx
+          });
+
+          await staged.commitInTx(tx, { chunkImagePrefixId });
+
+          await carryOverCollectionPermission({
+            teamId: collection.teamId,
+            collectionId: staged.collectionId,
+            collaborators,
+            tx
+          });
+        },
+        { dialect: 'mongo', timeoutScope: 'commit' }
+      );
+    } catch (error) {
+      if (!isDbTransactionOutcomeUnknownError(error)) {
+        await staged.cleanupStaging();
+      }
+      throw error;
+    }
+
+    if (staged.stagedCount > 0) {
+      await enqueueDatasetTrainingBatch({
+        teamId: collection.teamId,
+        collectionIds: [staged.collectionId]
+      });
+    }
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {

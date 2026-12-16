@@ -32,7 +32,6 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -75,10 +74,11 @@ import {
 import {
   cleanupDatasetParseChunksByRun,
   iterateDatasetParsePages,
-  scheduleDatasetParseChunksCleanup
+  prepareDatasetParseStageBatch,
+  scheduleDatasetParseChunksCleanup,
+  stageDatasetParseChunkBatch
 } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
-import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from '../training/utils';
 import { getDatasetImageIndexCapability } from '../utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
@@ -492,6 +492,231 @@ export const formatCollectionParamsByDataset = async ({
   };
 };
 
+/**
+ * 供已有正文的同步/爬虫路径（`websiteProcessor`、`syncCollection`）共用：
+ * 在打开建集合或删旧换新事务之前先完成切块、容量校验与分页暂存（500 条 / 4 MiB），
+ * 再由调用方在短事务内调用 `commitInTx` 原子建集合并绑定已提交 `parseRunId`；
+ * 任何前置失败均不触碰旧集合，事务失败（非 outcome-unknown）自动回收未提交暂存行。
+ */
+export const preparePreStagedCollection = async ({
+  dataset,
+  rawText,
+  importedTable,
+  imageIds,
+  createCollectionParams,
+  backupParse = false,
+  modelAuthContext
+}: {
+  dataset: DatasetEntityType;
+  rawText?: string;
+  importedTable?: DatasetImportTable;
+  imageIds?: string[];
+  createCollectionParams: CreateOneCollectionParams;
+  modelAuthContext?: DatasetModelAuthContext;
+  backupParse?: boolean;
+}) => {
+  const {
+    agentModelData,
+    embeddingModelData,
+    vlmModelData,
+    formatCreateCollectionParams,
+    trainingType,
+    trainingMode
+  } = await formatCollectionParamsByDataset({ dataset, createCollectionParams, modelAuthContext });
+
+  const teamId = formatCreateCollectionParams.teamId;
+  const tmbId = formatCreateCollectionParams.tmbId;
+
+  const {
+    chunks,
+    chunkSize,
+    indexSize
+  }: {
+    chunks: Array<{
+      q?: string;
+      a?: string;
+      imageId?: string;
+      indexes?: string[];
+      metadata?: Record<string, unknown>;
+    }>;
+    chunkSize?: number;
+    indexSize?: number;
+  } = await (async () => {
+    const { chunkSize, indexSize } = formatCreateCollectionParams;
+    if (importedTable) return { chunks: importedTable.chunks, chunkSize, indexSize };
+    if (rawText) {
+      const parsedChunks = await rawText2Chunks({
+        rawText,
+        chunkTriggerType: formatCreateCollectionParams.chunkTriggerType,
+        chunkTriggerMinSize: formatCreateCollectionParams.chunkTriggerMinSize,
+        chunkSize,
+        paragraphChunkDeep: formatCreateCollectionParams.paragraphChunkDeep,
+        paragraphChunkMinSize: formatCreateCollectionParams.paragraphChunkMinSize,
+        maxSize: getLLMMaxChunkSize(agentModelData),
+        overlapRatio: trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
+        customReg: formatCreateCollectionParams.chunkSplitter
+          ? [formatCreateCollectionParams.chunkSplitter]
+          : [],
+        chunkSettingMode: formatCreateCollectionParams.chunkSettingMode,
+        trainingType,
+        backupParse
+      });
+      return { chunks: parsedChunks, chunkSize, indexSize };
+    }
+    if (imageIds) {
+      return {
+        chunks: imageIds.map((imageId: string) => ({
+          imageId,
+          indexes: []
+        }))
+      };
+    }
+    return { chunks: [], chunkSize, indexSize };
+  })();
+
+  await checkDatasetIndexLimit({
+    teamId,
+    insertLen: predictDataLimitLength(trainingMode, chunks)
+  });
+
+  const isQa = trainingMode === TrainingModeEnum.qa;
+  const indexStatus = isQa ? undefined : datasetDataDocumentTrainingStatusByMode[trainingMode];
+  if (!isQa && !indexStatus) {
+    throw new Error(`Unsupported collection training mode: ${trainingMode}`);
+  }
+
+  const formattedData = chunks.map((item, chunkIndex) => ({
+    ...item,
+    indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
+    chunkIndex
+  }));
+  const stagedItems = prepareDatasetParseStageBatch({
+    data: formattedData,
+    isQa,
+    indexStatus,
+    agentModel: agentModelData,
+    vlmModel: vlmModelData,
+    supportImageEmbedding: isImageEmbeddingModel(embeddingModelData)
+  });
+
+  const collectionId = createEntityId();
+  const datasetId = String(dataset._id);
+  const scope = { teamId, tmbId, datasetId, collectionId };
+  const models = {
+    vectorModelId: embeddingModelData.modelId!,
+    agentModelId: agentModelData.modelId,
+    vlmModelId: vlmModelData?.modelId
+  };
+  const stagedCount = stagedItems.length;
+
+  const parseRunId = randomUUID();
+  const stagedAt = new Date();
+  let writtenStagingCount = 0;
+
+  const cleanupStaging = async () => {
+    if (writtenStagingCount === 0) return;
+    await cleanupDatasetParseChunksByRun({
+      teamId: String(teamId),
+      datasetId,
+      collectionId,
+      parseRunId
+    }).catch((cleanupError) => {
+      logger.warn('Failed to cleanup pre-staged chunks after collection creation failure', {
+        collectionId,
+        parseRunId,
+        writtenStagingCount,
+        error: cleanupError
+      });
+    });
+  };
+
+  if (stagedCount > 0) {
+    try {
+      const synonymVersion =
+        !isQa && serviceEnv.DATASET_SYNONYM_ENABLED
+          ? (await getDatasetSynonymTransformContext({ teamId, datasetId }))?.version
+          : undefined;
+      let nextSeq = 0;
+      for (const page of iterateDatasetParsePages(stagedItems)) {
+        await stageDatasetParseChunkBatch({
+          scope: {
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            datasetId,
+            collectionId
+          },
+          parseRunId,
+          startSeq: nextSeq,
+          stagedAt,
+          isQa,
+          indexStatus,
+          synonymVersion,
+          trainingIndexSize: indexSize,
+          data: page
+        });
+        nextSeq += page.length;
+        writtenStagingCount += page.length;
+      }
+    } catch (error) {
+      await cleanupStaging();
+      throw error;
+    }
+  }
+
+  const commitInTx = async (
+    activeTx: DbSession,
+    overrides?: { chunkImagePrefixId?: string }
+  ): Promise<void> => {
+    await createCollections({
+      collections: [
+        {
+          ...formatCreateCollectionParams,
+          ...(overrides && 'chunkImagePrefixId' in overrides
+            ? { chunkImagePrefixId: overrides.chunkImagePrefixId }
+            : {}),
+          _id: collectionId,
+          name: createCollectionParams.name,
+          trainingType,
+          chunkSize,
+          indexSize,
+          hashRawText: rawText ? hashStr(rawText) : undefined,
+          rawTextLength: rawText?.length ?? importedTable?.rawTextLength,
+          training: undefined
+        }
+      ],
+      tx: activeTx
+    });
+
+    if (stagedCount > 0) {
+      // 在集合创建后同事务校验受管内联图片归属（无受管图片时零 DB 查询），兼容同步重建继承的 chunkImagePrefixId。
+      await persistChunkImageReferences({
+        teamId: String(teamId),
+        datasetId,
+        collectionId,
+        data: stagedItems,
+        tx: activeTx
+      });
+      await ensureDatasetCollectionTraining(
+        {
+          ...scope,
+          ...models,
+          parse: true,
+          preCommittedParse: { parseRunId, stagedCount }
+        },
+        activeTx
+      );
+    }
+  };
+
+  return {
+    collectionId,
+    parseRunId,
+    stagedCount,
+    commitInTx,
+    cleanupStaging
+  };
+};
+
 export const createCollectionAndInsertData = async ({
   dataset,
   rawText,
@@ -526,6 +751,49 @@ export const createCollectionAndInsertData = async ({
 
   tx?: DbSession;
 }): Promise<CreateCollectionWithResultResponseType> => {
+  const needsParse = !rawText && !importedTable && !imageIds;
+  if (asyncStaging && !needsParse) {
+    if (tx) {
+      throw new DbConfigurationError(
+        'createCollectionAndInsertData asyncStaging cannot be combined with an external transaction'
+      );
+    }
+
+    const staged = await preparePreStagedCollection({
+      dataset,
+      rawText,
+      importedTable,
+      imageIds,
+      createCollectionParams,
+      backupParse,
+      modelAuthContext
+    });
+
+    try {
+      await runInTransaction((activeTx) => staged.commitInTx(activeTx), {
+        dialect: 'mongo',
+        timeoutScope: 'commit'
+      });
+    } catch (error) {
+      if (!isDbTransactionOutcomeUnknownError(error)) {
+        await staged.cleanupStaging();
+      }
+      throw error;
+    }
+
+    if (staged.stagedCount > 0) {
+      await enqueueDatasetTrainingBatch({
+        teamId: createCollectionParams.teamId,
+        collectionIds: [staged.collectionId]
+      });
+    }
+
+    return {
+      collectionId: staged.collectionId,
+      results: { insertLen: staged.stagedCount }
+    };
+  }
+
   const {
     agentModelData,
     embeddingModelData,
@@ -606,185 +874,11 @@ export const createCollectionAndInsertData = async ({
     insertLen
   });
 
-  const needsParse = !rawText && !importedTable && !imageIds;
   const formattedData = chunks.map((item, chunkIndex) => ({
     ...item,
     indexes: item.indexes?.map((text) => ({ type: DatasetDataIndexTypeEnum.custom, text })),
     chunkIndex
   }));
-
-  if (asyncStaging && !needsParse) {
-    if (tx) {
-      throw new DbConfigurationError(
-        'createCollectionAndInsertData asyncStaging cannot be combined with an external transaction'
-      );
-    }
-
-    const isQa = trainingMode === TrainingModeEnum.qa;
-    const indexStatus = isQa ? undefined : datasetDataDocumentTrainingStatusByMode[trainingMode];
-    if (!isQa && !indexStatus) {
-      throw new Error(`Unsupported collection training mode: ${trainingMode}`);
-    }
-
-    const collectionId = createEntityId();
-    const datasetId = String(dataset._id);
-    const scope = { teamId, tmbId, datasetId, collectionId };
-    const models = {
-      vectorModelId: embeddingModelData.modelId!,
-      agentModelId: agentModelData.modelId,
-      vlmModelId: vlmModelData?.modelId
-    };
-
-    const qaChunks = isQa
-      ? filterTrainingDataList({
-          data: formattedData,
-          maxToken: getLLMMaxChunkSize(agentModelData)
-        })
-      : [];
-    const dataChunks = isQa
-      ? []
-      : prepareDatasetIndexTrainingChunks({
-          data: formattedData,
-          indexStatus: indexStatus!,
-          agentModel: agentModelData,
-          vlmModel: vlmModelData,
-          supportImageEmbedding: isImageEmbeddingModel(embeddingModelData)
-        });
-    const stagedCount = isQa ? qaChunks.length : dataChunks.length;
-
-    if (stagedCount > 0) {
-      await persistChunkImageReferences({
-        teamId: String(teamId),
-        datasetId,
-        collectionId,
-        data: isQa ? qaChunks : dataChunks
-      });
-    }
-
-    const parseRunId = randomUUID();
-    const stagedAt = new Date();
-    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
-    let writtenStagingCount = 0;
-
-    try {
-      if (stagedCount > 0) {
-        let nextSeq = 0;
-        if (isQa) {
-          for (const page of iterateDatasetParsePages(qaChunks)) {
-            await stagingRepo.createMany({
-              items: page.map((item) => ({
-                _id: createEntityId(),
-                teamId: String(teamId),
-                tmbId: String(tmbId),
-                datasetId,
-                collectionId,
-                parseRunId,
-                target: 'qa' as const,
-                seq: nextSeq++,
-                q: item.q ?? '',
-                ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
-                chunkIndex: item.chunkIndex ?? 0,
-                createdAt: stagedAt
-              }))
-            });
-            writtenStagingCount += page.length;
-          }
-        } else {
-          const synonymVersion = serviceEnv.DATASET_SYNONYM_ENABLED
-            ? (await getDatasetSynonymTransformContext({ teamId, datasetId }))?.version
-            : undefined;
-          for (const page of iterateDatasetParsePages(dataChunks)) {
-            await stagingRepo.createMany({
-              items: page.map((item) => {
-                const draftIndexes = item.indexes?.filter(({ text }) => text !== '');
-                return {
-                  _id: createEntityId(),
-                  teamId: String(teamId),
-                  tmbId: String(tmbId),
-                  datasetId,
-                  collectionId,
-                  parseRunId,
-                  target: 'data' as const,
-                  seq: nextSeq++,
-                  q: item.q ?? '',
-                  ...(item.a !== undefined ? { a: item.a } : {}),
-                  ...(item.imageId !== undefined ? { imageId: item.imageId } : {}),
-                  ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
-                  chunkIndex: item.chunkIndex ?? 0,
-                  ...(draftIndexes && draftIndexes.length > 0 ? { draftIndexes } : {}),
-                  indexStatus: item.indexStatus ?? indexStatus!,
-                  ...(synonymVersion !== undefined ? { synonymVersion } : {}),
-                  ...(indexSize !== undefined ? { trainingIndexSize: indexSize } : {}),
-                  createdAt: stagedAt
-                };
-              })
-            });
-            writtenStagingCount += page.length;
-          }
-        }
-      }
-
-      await runInTransaction(
-        async (activeTx) => {
-          await createCollections({
-            collections: [
-              {
-                ...formatCreateCollectionParams,
-                _id: collectionId,
-                name: createCollectionParams.name,
-                trainingType,
-                chunkSize,
-                indexSize,
-                hashRawText: rawText ? hashStr(rawText) : undefined,
-                rawTextLength: rawText?.length ?? importedTable?.rawTextLength,
-                training: undefined
-              }
-            ],
-            tx: activeTx
-          });
-
-          if (stagedCount > 0) {
-            await ensureDatasetCollectionTraining(
-              {
-                ...scope,
-                ...models,
-                parse: true,
-                preCommittedParse: { parseRunId, stagedCount }
-              },
-              activeTx
-            );
-          }
-        },
-        { dialect: 'mongo', timeoutScope: 'commit' }
-      );
-    } catch (error) {
-      if (writtenStagingCount > 0 && !isDbTransactionOutcomeUnknownError(error)) {
-        await cleanupDatasetParseChunksByRun({
-          teamId: String(teamId),
-          datasetId,
-          collectionId,
-          parseRunId
-        }).catch((cleanupError) => {
-          logger.warn('Failed to cleanup pre-staged chunks after collection creation failure', {
-            collectionId,
-            parseRunId,
-            writtenStagingCount,
-            error: cleanupError
-          });
-        });
-      }
-      throw error;
-    }
-
-    if (stagedCount > 0) {
-      await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
-    }
-
-    return {
-      collectionId,
-      results: { insertLen: stagedCount }
-    };
-  }
 
   const create = async (activeTx: DbSession) => {
     const collection = await createOneCollection({

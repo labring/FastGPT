@@ -8,8 +8,14 @@ import type {
   DatasetParseChunkScanCursor
 } from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
+import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import { estimateDatasetChunkPayloadBytes } from '@fastgpt/global/core/dataset/utils';
+import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type {
   DatasetCollectionSchemaType,
   DatasetCollectionTrainingPausedStatus,
@@ -17,6 +23,7 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { serviceEnv } from '../../../../env';
+import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from '../utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
 /** 解析结果分页暂存与搬运转正的单页条数上限。 */
@@ -33,33 +40,6 @@ export type ActiveDatasetTrainingParseState = {
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
-};
-
-/** 估算单条待暂存分块的 UTF-8 字节大小，供条数 + 字节双控分页复用。 */
-export const estimateDatasetParseChunkBytes = (item: {
-  q?: string;
-  a?: string;
-  imageId?: string;
-  indexes?: ReadonlyArray<{ text: string }>;
-  metadata?: Record<string, unknown>;
-}): number => {
-  let bytes = 256;
-  if (item.q) bytes += Buffer.byteLength(item.q, 'utf8');
-  if (item.a) bytes += Buffer.byteLength(item.a, 'utf8');
-  if (item.imageId) bytes += Buffer.byteLength(item.imageId, 'utf8');
-  if (item.indexes) {
-    for (const idx of item.indexes) {
-      bytes += 32 + Buffer.byteLength(idx.text, 'utf8');
-    }
-  }
-  if (item.metadata !== undefined) {
-    try {
-      bytes += Buffer.byteLength(JSON.stringify(item.metadata), 'utf8');
-    } catch {
-      bytes += 256;
-    }
-  }
-  return bytes;
 };
 
 /** 按条数上限与字节预算切分暂存页（单条超大时仍至少切出 1 条避免死循环）。 */
@@ -83,7 +63,7 @@ export function* iterateDatasetParsePages<
     let end = start;
     let pageBytes = 0;
     while (end < items.length && end - start < maxCount) {
-      const itemBytes = estimateDatasetParseChunkBytes(items[end]);
+      const itemBytes = estimateDatasetChunkPayloadBytes(items[end]);
       if (end > start && pageBytes + itemBytes > maxBytes) {
         break;
       }
@@ -94,6 +74,124 @@ export function* iterateDatasetParsePages<
     start = end;
   }
 }
+
+/**
+ * 统一构造待暂存分块（QA 过滤模型上下文上限，非 QA 归一化索引与图片训练态）；
+ * 由文档 Worker、站点爬虫预暂存与集合同步共用，避免多套暂存分块构造逻辑漂移。
+ */
+export const prepareDatasetParseStageBatch = ({
+  data,
+  isQa,
+  indexStatus,
+  agentModel,
+  vlmModel,
+  vlmModelConfigured,
+  supportImageEmbedding
+}: {
+  data: PushDataChunkType[];
+  isQa: boolean;
+  indexStatus?: DatasetDataDocumentTrainingStatus;
+  agentModel?: LLMModelDataType;
+  vlmModel?: LLMModelDataType;
+  vlmModelConfigured?: boolean;
+  supportImageEmbedding?: boolean;
+}): (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[] => {
+  if (isQa) {
+    return filterTrainingDataList({
+      data,
+      maxToken: agentModel ? getLLMMaxChunkSize(agentModel) : Infinity
+    });
+  }
+  if (!indexStatus) {
+    throw new Error('Missing indexStatus for non-QA dataset parse stage batch');
+  }
+  return prepareDatasetIndexTrainingChunks({
+    data,
+    indexStatus,
+    agentModel,
+    vlmModel,
+    vlmModelConfigured,
+    supportImageEmbedding
+  });
+};
+
+/**
+ * 将一页已准备好的分块（`data` 或 `qa`）写入独立暂存集合 `dataset_parse_chunks`；
+ * 由文档 Worker、站点爬虫预暂存与集合同步共用，避免多处重复拼装暂存行。
+ */
+export const stageDatasetParseChunkBatch = async ({
+  scope,
+  parseRunId,
+  trainingRunId,
+  startSeq,
+  stagedAt,
+  isQa,
+  indexStatus,
+  synonymVersion,
+  trainingIndexSize,
+  data
+}: {
+  scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
+  parseRunId: string;
+  trainingRunId?: string;
+  startSeq: number;
+  stagedAt: Date;
+  isQa: boolean;
+  indexStatus?: DatasetDataDocumentTrainingStatus;
+  synonymVersion?: number;
+  trainingIndexSize?: number;
+  data: readonly (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[];
+}): Promise<number> => {
+  if (data.length === 0) return 0;
+  if (!isQa && !indexStatus) {
+    throw new Error(`Missing indexStatus for non-QA staged parse chunks (${scope.collectionId})`);
+  }
+
+  let seq = startSeq;
+  return injectRepo(DatasetParseChunkRepoToken).createMany({
+    items: data.map((item) => {
+      if (isQa) {
+        return {
+          _id: createEntityId(),
+          teamId: String(scope.teamId),
+          tmbId: String(scope.tmbId),
+          datasetId: String(scope.datasetId),
+          collectionId: String(scope.collectionId),
+          parseRunId,
+          ...(trainingRunId !== undefined ? { trainingRunId } : {}),
+          target: 'qa' as const,
+          seq: seq++,
+          q: item.q ?? '',
+          ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+          chunkIndex: item.chunkIndex ?? 0,
+          createdAt: stagedAt
+        };
+      }
+      const draftIndexes = item.indexes?.filter(({ text }) => text !== '');
+      return {
+        _id: createEntityId(),
+        teamId: String(scope.teamId),
+        tmbId: String(scope.tmbId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId,
+        ...(trainingRunId !== undefined ? { trainingRunId } : {}),
+        target: 'data' as const,
+        seq: seq++,
+        q: item.q ?? '',
+        ...(item.a !== undefined ? { a: item.a } : {}),
+        ...(item.imageId !== undefined ? { imageId: item.imageId } : {}),
+        ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+        chunkIndex: item.chunkIndex ?? 0,
+        ...(draftIndexes && draftIndexes.length > 0 ? { draftIndexes } : {}),
+        indexStatus: item.indexStatus ?? indexStatus!,
+        ...(synonymVersion !== undefined ? { synonymVersion } : {}),
+        ...(trainingIndexSize !== undefined ? { trainingIndexSize } : {}),
+        createdAt: stagedAt
+      };
+    })
+  });
+};
 
 export type DatasetTrainingIndexWorkItem = DatasetDataTrainingWorkItemDTO;
 

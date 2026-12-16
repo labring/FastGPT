@@ -11,7 +11,6 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   datasetTrainingMQService,
   type DatasetTrainingJobData
@@ -34,7 +33,7 @@ import {
   isDatasetDataModelRebuild,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize, getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
+import { getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import type {
   DatasetCollectionSchemaType,
@@ -73,6 +72,8 @@ import {
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
+  prepareDatasetParseStageBatch,
+  stageDatasetParseChunkBatch,
   type ActiveDatasetTrainingParseState,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
@@ -81,10 +82,6 @@ import {
   pauseTeamDatasetTrainingRuns,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
-import {
-  filterTrainingDataList,
-  prepareDatasetIndexTrainingChunks
-} from '@fastgpt/service/core/dataset/training/utils';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   checkDatasetIndexLimit,
@@ -604,8 +601,6 @@ async function processParse(
   if (!isQa && !indexStatus) {
     throw new Error(`Unsupported parse output mode: ${prepared.trainingMode}`);
   }
-  const qaMaxToken =
-    isQa && prepared.agentModelData ? getLLMMaxChunkSize(prepared.agentModelData) : Infinity;
   const supportImageEmbedding = isQa ? false : isImageEmbeddingModel(prepared.embeddingModelData);
   const synonymVersion = isQa ? undefined : await getSynonymVersion(context);
 
@@ -613,7 +608,6 @@ async function processParse(
   // 短事务原子提交 parseRunId、stagedCount 与 usage_tasks 用量事件 -> 同 Worker 逐页搬运转正至目标表。
   const parseRunId = randomUUID();
   const stagedAt = new Date();
-  const datasetParseChunkRepo = injectRepo(DatasetParseChunkRepoToken);
   const paragraphUsageEvent = prepared.paragraphUsage ? newUsageEvent() : undefined;
 
   type StageAndCommitResult =
@@ -657,99 +651,58 @@ async function processParse(
         }
         if (rawBatch.length === 0) return;
 
-        if (isQa) {
-          const qaBatch = filterTrainingDataList({ data: rawBatch, maxToken: qaMaxToken });
-          if (qaBatch.length === 0) return;
-
-          await persistChunkImageReferences({
-            teamId,
-            datasetId: String(scope.datasetId),
-            collectionId: String(scope.collectionId),
-            data: qaBatch
-          });
-
-          await datasetParseChunkRepo.createMany({
-            items: qaBatch.map((item) => ({
-              _id: createEntityId(),
-              teamId: String(scope.teamId),
-              tmbId,
-              datasetId: String(scope.datasetId),
-              collectionId: String(scope.collectionId),
-              parseRunId,
-              trainingRunId: ownership.runId,
-              target: 'qa' as const,
-              seq: nextSeq++,
-              q: item.q ?? '',
-              ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
-              chunkIndex: item.chunkIndex ?? 0,
-              createdAt: stagedAt
-            }))
-          });
-          stagedCount += qaBatch.length;
-          return;
-        }
-
-        const dataBatch = prepareDatasetIndexTrainingChunks({
+        const preparedBatch = prepareDatasetParseStageBatch({
           data: rawBatch,
-          indexStatus: indexStatus!,
+          isQa,
+          indexStatus,
           agentModel: prepared.agentModelData,
           vlmModel: prepared.vlmModelData,
           vlmModelConfigured: prepared.vlmModelConfigured,
           supportImageEmbedding
         });
-        if (dataBatch.length === 0) return;
+        if (preparedBatch.length === 0) return;
 
         // 暂存落库前校验受管内联图片归属，提前拦截跨集合/旧备份无效引用，避免写入正式表后索引阶段死循环失败。
         await persistChunkImageReferences({
           teamId,
           datasetId: String(scope.datasetId),
           collectionId: String(scope.collectionId),
-          data: dataBatch
+          data: preparedBatch
         });
 
-        if (prepared.streamCsvRawText !== undefined) {
-          streamPredictedLimitLen += predictDataLimitLength(prepared.trainingMode, dataBatch);
+        if (!isQa && prepared.streamCsvRawText !== undefined) {
+          streamPredictedLimitLen += predictDataLimitLength(prepared.trainingMode, preparedBatch);
           if (
-            stagedCount + dataBatch.length - lastCapacityCheckedCount >=
+            stagedCount + preparedBatch.length - lastCapacityCheckedCount >=
             STREAM_CSV_CAPACITY_CHECK_INTERVAL
           ) {
             await checkDatasetIndexLimit({
               teamId,
               insertLen: streamPredictedLimitLen
             });
-            lastCapacityCheckedCount = stagedCount + dataBatch.length;
+            lastCapacityCheckedCount = stagedCount + preparedBatch.length;
           }
         }
 
-        await datasetParseChunkRepo.createMany({
-          items: dataBatch.map((item) => {
-            const draftIndexes = item.indexes?.filter(({ text }) => text !== '');
-            return {
-              _id: createEntityId(),
-              teamId: String(scope.teamId),
-              tmbId,
-              datasetId: String(scope.datasetId),
-              collectionId: String(scope.collectionId),
-              parseRunId,
-              trainingRunId: ownership.runId,
-              target: 'data' as const,
-              seq: nextSeq++,
-              q: item.q ?? '',
-              ...(item.a !== undefined ? { a: item.a } : {}),
-              ...(item.imageId !== undefined ? { imageId: item.imageId } : {}),
-              ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
-              chunkIndex: item.chunkIndex ?? 0,
-              ...(draftIndexes && draftIndexes.length > 0 ? { draftIndexes } : {}),
-              indexStatus: item.indexStatus ?? indexStatus!,
-              ...(synonymVersion !== undefined ? { synonymVersion } : {}),
-              ...(collection.indexSize !== undefined
-                ? { trainingIndexSize: collection.indexSize }
-                : {}),
-              createdAt: stagedAt
-            };
-          })
+        await stageDatasetParseChunkBatch({
+          scope: {
+            teamId: String(scope.teamId),
+            tmbId,
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId)
+          },
+          parseRunId,
+          trainingRunId: ownership.runId,
+          startSeq: nextSeq,
+          stagedAt,
+          isQa,
+          indexStatus,
+          synonymVersion,
+          trainingIndexSize: isQa ? undefined : collection.indexSize,
+          data: preparedBatch
         });
-        stagedCount += dataBatch.length;
+        nextSeq += preparedBatch.length;
+        stagedCount += preparedBatch.length;
       };
 
       let stagingCommitted = false;

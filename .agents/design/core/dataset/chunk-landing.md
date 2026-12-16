@@ -38,9 +38,9 @@
 | 路径 | 改造后处理方式 |
 |---|---|
 | `fileId`、`localFile`、`text`、`link`、`apiCollection`/`V2`、`reTrainingCollection`、`createWithFiles`、`templateV2`/`backupV2` | 统一走 `documentWorker.processParse` → 分批暂存（含 QA、流式 CSV、图片校验）→ 逐页转正。 |
-| `syncCollection`（主仓单文档/API 文件同步） | 对齐 `reTrainingCollection`：检测到 `hashRawText` 变化后删旧建新并激活 `parse` 投递队列，消除同步大事务并补齐 AI 分段能力。 |
-| Pro `externalFileUrl`（外部文件链接创建） | 移除 HTTP 内同步 `readDatasetSourceRawText`，校验入口容量后直接建集合投递解析队列。 |
-| Pro `websiteProcessor`（整站爬虫同步） | 保留爬虫抓取的 `item.content` 与 `hashRawText`（不重复爬取），通过 `createCollectionAndInsertData({ asyncStaging: true })` 预暂存分块并在短事务内原子建集合 + 绑定已提交 `parseRunId`，由 Worker 逐页转正。 |
+| `syncCollection`（主仓单文档/API 文件同步） | 复用首次读取到的 `rawText` 与 `hashStr(rawText)`，在删除旧集合前先通过 `preparePreStagedCollection` 完成切块、容量校验与分页暂存，再以单条短事务原子删旧建新、继承 ACL 并绑定已提交 `parseRunId`，由 Worker 直接转正（不重复抓取源站，且任何前置失败均保留旧集合）。 |
+| Pro `externalFileUrl`（外部文件链接创建） | 校验必填非空 `externalFileId`（拒绝无效请求且不建集合），移除 HTTP 内同步 `readDatasetSourceRawText`，鉴权与入口容量预检后直接投递解析队列。 |
+| Pro `websiteProcessor`（整站爬虫同步） | 保留爬虫抓取的 `item.content` 与 `hashRawText`（不重复爬取），通过 `createCollectionAndInsertData({ asyncStaging: true })` 复用 `preparePreStagedCollection` 预暂存并在短事务内原子建集合 + 绑定已提交 `parseRunId`，由 Worker 逐页转正。 |
 | V1 `template`/`backup`（已弃用）、`pushData`（限 200 条）、`images`/`insertImages`、`insertData` | 小规模有界同步路径，V1 硬限 5 万条，保持原接口契约。 |
 
 ### 2.4 关键边界与容错不变量
@@ -63,11 +63,13 @@
 ## 4. 升级与兼容
 
 - `dataset_collections.training.parse` 仅增可选字段（`parseRunId`、`stagedCount`、`nextPromoteSeq`），不改枚举。
-- `dataset_parse_chunks` 启动期异步补建 `fg_dpc_scope_run_seq` 与 `fg_dpc_created_at`，无需停服或存量迁移。
-- **升级注意事项**：由于已移除 `DATASET_CHUNK_STAGING_ENABLED` 并全面启用分批暂存，升级部署时需避免旧版 Worker（v4.18.3 及更早）与新版 Worker 长期混跑消费同一转正中任务（推荐停旧起新或单步滚动快速收敛）。Pro 同步升级配套 PR 即可启用 `externalFileUrl` 异步解析与 `websiteProcessor` 预暂存落库；AI 分段计费直接复用主干 `usage_tasks` 事务外盒。
+- `dataset_parse_chunks` 启动期异步补建 `fg_dpc_scope_run_seq` 与 `fg_dpc_created_at`，无需停服迁移存量业务表。
+- **严禁新旧 `datasetTraining` 消费端混跑**：本版本全面启用独立暂存表且 `syncCollection` / Pro `websiteProcessor` 会在提交前预写入 `training.parse.parseRunId`；而 v4.18.3 及更早版本的 Worker 仅按 `training.parse.status === 'active'` 领取任务并清除整个 `training.parse`，若混跑可能覆盖预暂存内容或重复写入部分转正的批次。
+  - **升级切换顺序**：先停止全部旧版（v4.18.3 及更早）`datasetTraining` 消费端实例并确认退出，再启动新版 App / Worker 与配套 Pro PR（启用 `externalFileUrl` 异步解析与 `websiteProcessor` 预暂存）；AI 分段计费直接复用主干 `usage_tasks` 事务外盒。
+  - **回滚切换顺序**：先停止新版任务写入入口（含 Pro 预暂存生产端），保留新版 Worker 继续消费直至全部在途与已提交 `training.parse.parseRunId` 批次排空（确认库中无 `training.parse.parseRunId` 残留且 `dataset_parse_chunks` 已清空），再启动旧版镜像。
 
 ## 5. 验收与压测清单
 
-- [x] DAL 契约测试：`DatasetParseChunkRepository`（含 `target: 'qa' | 'data'`、`trainingRunId`、`maxBytes` 字节预算分页、OceanBase fail-closed、`DbUniqueConflictError`、损坏行严格报错、`fg_dpc_created_at` 键集游标）与 `DatasetCollectionRepository`（`stagedCount`/`nextPromoteSeq`、`advanceTrainingParsePromotion`、`isTrainingParseRunProtected`、`preCommittedParse`）。
-- [x] 集成测试：流式 CSV 500 条分页暂存、跨集合图片引用暂存前拦截（零正式行/零向量调用）、QA 统一分批暂存与转正、`websiteProcessor` 预暂存 `asyncStaging` 无重抓转正、`syncCollection` 异步重建、24h 在途写入防孤儿误删与失权后回收、头部/尾部缺页 `seq` 连续性与总数拦截、双故障提交/搬运恢复、`usage_tasks` 原子精确一次计费、V1 5 万限制与 V2 100% 容量口径、Pro `externalFileUrl` 与 `websiteProcessor` 单测。
+- [x] DAL 契约测试：`DatasetParseChunkRepository`（含 `target: 'qa' | 'data'`、`trainingRunId`、`maxBytes` 小批量游标有界读取与实际读量校验、OceanBase fail-closed、`DbUniqueConflictError`、损坏行严格报错、`fg_dpc_created_at` 键集游标）与 `DatasetCollectionRepository`（`stagedCount`/`nextPromoteSeq`、`advanceTrainingParsePromotion`、`isTrainingParseRunProtected`、`preCommittedParse`）。
+- [x] 集成测试：流式 CSV 500 条分页暂存、跨集合图片引用暂存前拦截（零正式行/零向量调用）、QA 统一分批暂存与转正、`websiteProcessor` 预暂存 `asyncStaging` 无重抓转正、`syncCollection` 预暂存失败保留旧数据 / 源站不可用不丢新数据 / AI 分段改写后同源连续同步返回 `sameRaw`、旧版 v4.18.3 领取条件交接排空验证、24h 在途写入防孤儿误删与失权后回收、头部/尾部缺页 `seq` 连续性与总数拦截、双故障提交/搬运恢复、`usage_tasks` 原子精确一次计费、V1 5 万限制与 V2 100% 容量口径、Pro `externalFileUrl`（含缺参/空串拒绝）与 `websiteProcessor` 单测。
 - [x] 性能与压测验证：100 万分块真实 MongoDB 8 全链路压测 + 100 万行 4MB CSV Worker 流式解析内存实测。

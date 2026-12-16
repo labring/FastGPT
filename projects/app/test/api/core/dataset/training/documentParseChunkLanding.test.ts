@@ -14,10 +14,12 @@ import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import type { UsageTaskRepository } from '@fastgpt/dal/db/repos/usageTask/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   ChunkSettingModeEnum,
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionSyncResultEnum,
   DatasetCollectionTypeEnum,
   ParagraphChunkAIModeEnum
 } from '@fastgpt/global/core/dataset/constants';
@@ -30,6 +32,8 @@ import {
   delCollection
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { getOrCreateChunkImagePrefixId } from '@fastgpt/service/core/dataset/collection/entity';
+import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { createChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { cleanupOrphanDatasetParseChunks } from '@fastgpt/service/core/dataset/training/mongo/progress';
@@ -1359,6 +1363,293 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await redis.close();
     }
   }, 25_000);
+
+  it('syncCollection preserves old data on pre-staging failure and promotes updated content even if remote source goes down', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      // 先创建带正式分块与源文哈希的旧链接集合
+      const v1Text = 'Original link body version 1';
+      const initial = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: v1Text,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'sync-doc',
+          rawLink: 'https://sync.example.com/doc',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk
+        }
+      });
+      const oldCollection = await colRepo.findById({
+        id: initial.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(oldCollection?.hashRawText).toBe(hashStr(v1Text));
+      expect(await countDatasetDataDocs({ collectionId: initial.collectionId })).toBe(1);
+
+      // 1) 预暂存阶段容量校验失败：旧集合与正式分块必须完整保留，且无残留暂存行
+      const v2Text = 'Updated link body version 2';
+      const readSpy = vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+        title: 'sync-doc-v2',
+        rawText: v2Text
+      });
+      const limitFailSpy = vi
+        .spyOn(teamLimit, 'checkDatasetIndexLimit')
+        .mockRejectedValueOnce(TeamErrEnum.datasetSizeNotEnough);
+
+      await expect(
+        syncCollection({ ...oldCollection!, dataset: DatasetSchema.parse(dataset) })
+      ).rejects.toBe(TeamErrEnum.datasetSizeNotEnough);
+      expect(await colRepo.findById({ id: initial.collectionId })).not.toBeNull();
+      expect(await countDatasetDataDocs({ collectionId: initial.collectionId })).toBe(1);
+      limitFailSpy.mockRestore();
+
+      // 2) 同步成功后远端源站立即宕机：Worker 直接搬运预暂存批次，绝不二次抓取源站
+      const syncResult = await syncCollection({
+        ...oldCollection!,
+        dataset: DatasetSchema.parse(dataset)
+      });
+      expect(syncResult).toBe(DatasetCollectionSyncResultEnum.success);
+      const readCountAfterSync = readSpy.mock.calls.length;
+
+      readSpy.mockRejectedValue(new Error('Remote source unavailable during worker promotion'));
+
+      const collectionsAfterSync = await colRepo.listByDataset({
+        teamId: String(root.teamId),
+        datasetId
+      });
+      expect(collectionsAfterSync).toHaveLength(1);
+      const syncedCollectionId = String(collectionsAfterSync[0]._id);
+      expect(syncedCollectionId).not.toBe(initial.collectionId);
+
+      const prePromoted = await colRepo.findById({
+        id: syncedCollectionId,
+        teamId: String(root.teamId)
+      });
+      expect(prePromoted?.hashRawText).toBe(hashStr(v2Text));
+      expect(prePromoted?.training?.parse).toMatchObject({
+        status: 'active',
+        parseRunId: expect.any(String),
+        stagedCount: 1,
+        nextPromoteSeq: 0
+      });
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({
+            id: syncedCollectionId,
+            teamId: String(root.teamId)
+          });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 20_000 }
+      );
+
+      // Worker 转正期间零次额外回源抓取
+      expect(readSpy).toHaveBeenCalledTimes(readCountAfterSync);
+      const promotedDocs = await findDatasetDataDocs({ collectionId: syncedCollectionId });
+      expect(promotedDocs).toHaveLength(1);
+      expect(promotedDocs[0].q).toContain('Updated link body version 2');
+      expect(
+        (
+          await stagingRepo.listBatchForPromotion({
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId: syncedCollectionId,
+            parseRunId: prePromoted!.training!.parse!.parseRunId!,
+            limit: 10
+          })
+        ).items
+      ).toHaveLength(0);
+
+      // 3) 源站恢复后同源再次同步必须返回 sameRaw，不重复重建
+      readSpy.mockResolvedValue({ title: 'sync-doc-v2', rawText: v2Text });
+      const latestCol = await colRepo.findById({
+        id: syncedCollectionId,
+        teamId: String(root.teamId)
+      });
+      expect(await syncCollection({ ...latestCol!, dataset: DatasetSchema.parse(dataset) })).toBe(
+        DatasetCollectionSyncResultEnum.sameRaw
+      );
+    } finally {
+      await redis.close();
+    }
+  }, 30_000);
+
+  it('AI paragraph rewrite persists source hashRawText so repeated syncCollection returns sameRaw without rebuilding', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const usageTaskRepo = injectRepo(UsageTaskRepoToken);
+
+    const sourceBody = 'Unheaded source article body for AI paragraph title generation.';
+    vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
+    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+      title: 'ai-link-article',
+      rawText: sourceBody
+    });
+    const paragraphApiSpy = vi.spyOn(fastgptProApi, 'postCreateParagraphTitle').mockResolvedValue({
+      resultText: `# Generated Section\n${sourceBody}`,
+      totalInputTokens: 12,
+      totalOutputTokens: 18,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0
+    });
+    const limitSpy = vi
+      .spyOn(teamLimit, 'checkTeamAIPoints')
+      .mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      const created = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'ai-link-article',
+          rawLink: 'https://sync.example.com/ai-article',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          chunkSettingMode: ChunkSettingModeEnum.custom,
+          paragraphChunkAIMode: ParagraphChunkAIModeEnum.force
+        }
+      });
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({
+            id: created.collectionId,
+            teamId: String(root.teamId)
+          });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 20_000 }
+      );
+
+      const parsedCol = await colRepo.findById({
+        id: created.collectionId,
+        teamId: String(root.teamId)
+      });
+      // hashRawText 必须记录源文哈希而非 AI 改写后的 resultText 哈希
+      expect(parsedCol?.hashRawText).toBe(hashStr(sourceBody));
+      expect(parsedCol?.hashRawText).not.toBe(hashStr(`# Generated Section\n${sourceBody}`));
+      expect(paragraphApiSpy).toHaveBeenCalledTimes(1);
+
+      const pendingUsage = await runInTransaction(
+        (tx) => usageTaskRepo.readBatch(String(root.teamId), 10, tx),
+        { repos: [UsageTaskRepoToken] }
+      );
+      expect(pendingUsage.events).toHaveLength(1);
+
+      // 同源连续同步两次均直接命中 sameRaw，不新建集合、不重复调用 AI 分段与计费
+      expect(await syncCollection({ ...parsedCol!, dataset: DatasetSchema.parse(dataset) })).toBe(
+        DatasetCollectionSyncResultEnum.sameRaw
+      );
+      expect(await syncCollection({ ...parsedCol!, dataset: DatasetSchema.parse(dataset) })).toBe(
+        DatasetCollectionSyncResultEnum.sameRaw
+      );
+      expect(paragraphApiSpy).toHaveBeenCalledTimes(1);
+      const afterCols = await colRepo.listByDataset({
+        teamId: String(root.teamId),
+        datasetId
+      });
+      expect(afterCols.map((item) => String(item._id))).toEqual([created.collectionId]);
+    } finally {
+      await redis.close();
+      limitSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it('verifies legacy v4.18.3 claim filter matches pre-committed staging before drain and matches zero after cutover drain', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      const created = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: 'Pre-staged crawler page body for cutover drain verification.',
+        asyncStaging: true,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'cutover-handoff-page',
+          rawLink: 'https://crawler.example.com/cutover',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk
+        }
+      });
+
+      const rawCollections = connectionMongo.connection.db!.collection('dataset_collections');
+      const legacyClaimFilter = {
+        _id: new Types.ObjectId(created.collectionId),
+        'training.status': 'active',
+        'training.parse.status': 'active'
+      };
+      // 排空前：v4.18.3 旧版领取条件会命中该预暂存集合，印证必须按「先停旧消费端再起新生产端」与「回滚先排空」顺序切换
+      expect(await rawCollections.countDocuments(legacyClaimFilter)).toBe(1);
+      const beforeDrain = await colRepo.findById({
+        id: created.collectionId,
+        teamId: String(root.teamId)
+      });
+      const parseRunId = beforeDrain!.training!.parse!.parseRunId!;
+      expect(parseRunId).toBeTruthy();
+
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({
+            id: created.collectionId,
+            teamId: String(root.teamId)
+          });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 20_000 }
+      );
+
+      // 新版 Worker 排空后：旧版领取条件、parseRunId 残留与暂存表均归零，可安全切换回旧版镜像
+      expect(await rawCollections.countDocuments(legacyClaimFilter)).toBe(0);
+      expect(
+        await rawCollections.countDocuments({
+          _id: new Types.ObjectId(created.collectionId),
+          'training.parse.parseRunId': { $exists: true }
+        })
+      ).toBe(0);
+      expect(
+        (
+          await stagingRepo.listBatchForPromotion({
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId: created.collectionId,
+            parseRunId,
+            limit: 10
+          })
+        ).items
+      ).toHaveLength(0);
+      expect(await countDatasetDataDocs({ collectionId: created.collectionId })).toBe(1);
+    } finally {
+      await redis.close();
+    }
+  }, 30_000);
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {

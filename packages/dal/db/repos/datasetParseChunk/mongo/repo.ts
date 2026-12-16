@@ -2,6 +2,7 @@ import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { estimateDatasetChunkPayloadBytes } from '@fastgpt/global/core/dataset/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import { clampQueryLimit, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -64,29 +65,10 @@ const DatasetParseChunkBatchScopeSchema = z.object({
   createdAt: PersistedDateSchema
 });
 
-/** 估算单条暂存分块转正写入的 UTF-8 字节开销，供转正按字节预算切页，避免大文本 QA 块撑爆单事务上限。 */
-const estimatePromotionChunkBytes = (item: DatasetParseChunkDTO): number => {
-  let bytes = 256;
-  if (item.q) bytes += Buffer.byteLength(item.q, 'utf8');
-  if (item.a) bytes += Buffer.byteLength(item.a, 'utf8');
-  if (item.imageId) bytes += Buffer.byteLength(item.imageId, 'utf8');
-  if (item.draftIndexes) {
-    for (const idx of item.draftIndexes) {
-      bytes += 32 + Buffer.byteLength(idx.text, 'utf8');
-    }
-  }
-  if (item.metadata !== undefined) {
-    try {
-      bytes += Buffer.byteLength(JSON.stringify(item.metadata), 'utf8');
-    } catch {
-      bytes += 256;
-    }
-  }
-  return bytes;
-};
-
 const ID_ONLY_PROJECTION = { _id: 1 } as const;
 const DEFAULT_CLEANUP_BATCH_LIMIT = 500;
+/** 按字节预算转正时使用的 Mongo 游标拉取批大小，避免在到达字节预算前将整页 501 条大文本一次性读入内存。 */
+const PROMOTION_CURSOR_BATCH_SIZE = 32;
 
 /** `dataset_parse_chunks` MongoDB 仓储实现（Phase 1A Mongo-first）。 */
 export class MongoDatasetParseChunkRepository
@@ -183,44 +165,73 @@ export class MongoDatasetParseChunkRepository
     const safeMaxBytes =
       maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : undefined;
 
-    // 多查 1 条以精确判断当前页是否为末页，避免整页边界时多跑一轮空事务。
-    const docs = await this.model
-      .find(
-        {
-          teamId: teamOid,
-          datasetId: datasetOid,
-          collectionId: collectionOid,
-          parseRunId
-        },
-        DATASET_PARSE_CHUNK_PROJECTION,
-        {
+    const filter = {
+      teamId: teamOid,
+      datasetId: datasetOid,
+      collectionId: collectionOid,
+      parseRunId
+    };
+
+    // 带字节预算时通过小批量游标流式拉取，到达预算并探明下一条后立即关闭游标，避免大 QA 块触发整页 501 条读放大。
+    if (safeMaxBytes !== undefined) {
+      const batchSize = Math.min(safeLimit + 1, PROMOTION_CURSOR_BATCH_SIZE);
+      const cursor = this.model
+        .find(filter, DATASET_PARSE_CHUNK_PROJECTION, {
           ...readOpts,
           sort: { seq: 1 },
           limit: safeLimit + 1
-        }
-      )
-      .lean();
+        })
+        .lean()
+        .cursor({ batchSize });
 
-    const candidateCount = Math.min(docs.length, safeLimit);
-    const items: DatasetParseChunkDTO[] = [];
-    let totalBytes = 0;
-
-    // 转正读取必须逐行严格校验，禁止 Warn & Skip 静默丢弃损坏行导致缺页仍关闭解析状态。
-    for (let i = 0; i < candidateCount; i += 1) {
-      const parsed = this.parseRow(docs[i]);
-      if (safeMaxBytes !== undefined) {
-        const itemBytes = estimatePromotionChunkBytes(parsed);
-        if (items.length > 0 && totalBytes + itemBytes > safeMaxBytes) {
-          break;
+      const items: DatasetParseChunkDTO[] = [];
+      let totalBytes = 0;
+      let hasMore = false;
+      try {
+        // 转正读取必须逐行严格校验，禁止 Warn & Skip 静默丢弃损坏行导致缺页仍关闭解析状态。
+        // 使用 cursor.next() 逐条拉取而非 Readable async iterator，避免 Node 流 highWaterMark=16 预取触发多余 getMore。
+        while (true) {
+          const doc = await cursor.next();
+          if (!doc) break;
+          if (items.length >= safeLimit) {
+            hasMore = true;
+            break;
+          }
+          const parsed = this.parseRow(doc);
+          const itemBytes = estimateDatasetChunkPayloadBytes({
+            q: parsed.q,
+            a: parsed.a,
+            imageId: parsed.imageId,
+            indexes: parsed.draftIndexes,
+            metadata: parsed.metadata
+          });
+          if (items.length > 0 && totalBytes + itemBytes > safeMaxBytes) {
+            hasMore = true;
+            break;
+          }
+          items.push(parsed);
+          totalBytes += itemBytes;
         }
-        totalBytes += itemBytes;
+      } finally {
+        await cursor.close().catch(() => undefined);
       }
-      items.push(parsed);
+      return { items, hasMore };
     }
 
+    // 无字节预算时直接单次拉取 limit + 1 条精确判断末页。
+    const docs = await this.model
+      .find(filter, DATASET_PARSE_CHUNK_PROJECTION, {
+        ...readOpts,
+        sort: { seq: 1 },
+        limit: safeLimit + 1
+      })
+      .lean();
+
+    const hasMore = docs.length > safeLimit;
+    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
     return {
-      items,
-      hasMore: docs.length > items.length
+      items: pageDocs.map((doc) => this.parseRow(doc)),
+      hasMore
     };
   }
 
