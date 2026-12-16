@@ -399,12 +399,16 @@ describe('beforeUpdateAppFormat', () => {
 
   it('保存 Agent 嵌套调试工具配置时把 tmbId 传给预览接口', async () => {
     mocks.getClientToolPreviewNode.mockResolvedValueOnce({ inputs: [] });
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
+        nodeId: 'agent-debug-tool',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
             value: [
               {
                 id: 'systemTool-weather',
@@ -413,9 +417,10 @@ describe('beforeUpdateAppFormat', () => {
               }
             ]
           }
-        ]
+        ],
+        outputs: []
       }
-    ] as StoreNodeItemType[];
+    ];
 
     await beforeUpdateAppFormat({ nodes, teamId: 'team-1', tmbId: 'tmb-1' });
 

@@ -170,7 +170,7 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
     overrides: Partial<{
       toolId: string;
       source: string;
-      toolList: { toolId: string; name: string; description?: string }[];
+      toolList: { toolId: string; name: string; description: string }[];
       inputs: FlowNodeInputItemType[];
       nodeId: string;
       version: string;
@@ -226,8 +226,11 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
   });
 
   it('uses the localized child intro', async () => {
+    const legacyTool = { toolId: 'child-1', name: '', description: '' };
+    // 兼容历史缺少 description 的工具清单项
+    Reflect.deleteProperty(legacyTool, 'description');
     const toolSetNode = makeToolSetNode({
-      toolList: [{ toolId: 'child-1', name: '', description: undefined }],
+      toolList: [legacyTool],
       metadataLocale: 'zh-CN'
     });
     const inputSchema = {

@@ -669,6 +669,7 @@ export const replacePublishedApp = async ({
     const { getSelectedToolModelKeys } = await resolveSelectedToolModelKeysResolver({
       nodes,
       teamId: actor.teamId,
+      tmbId: actor.tmbId,
       cache: toolModelKeyCache,
       onToolDetailError: 'throw',
       candidateModelIds

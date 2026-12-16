@@ -1,13 +1,15 @@
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
+  createSystemToolResourceKeyCache,
   extractAppResourcesWithToolModels,
   extractSelectedToolResources,
   getAppDraftResourceBaseline,
   inspectAppResourcesWithToolModels,
   prepareAppWorkflowResources,
   authTargetModelResource,
-  resolveAppResourcesByPermission
+  resolveAppResourcesByPermission,
+  resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -1621,40 +1623,120 @@ describe('prepareAppWorkflowResources', () => {
       });
       expect(extractedSingle).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
 
-      // Debug tools from another member (or without tmbId) must not be queried or extracted.
+      // Debug tools from another member (or without tmbId) must not be queried, but must stay unresolved
+      // so degraded draft saves preserve existing bindings and strict/batch paths reject or fail cleanly.
       schemaDetailSpy.mockClear();
-      const debugNodes = [
+      const buildDebugDatasetNodes = (datasets: unknown): StoreNodeItemType[] => [
         {
           nodeId: 'agent-debug-tool',
+          name: 'Agent',
           flowNodeType: FlowNodeTypeEnum.agent,
           inputs: [
             {
               key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
               value: [
                 {
                   id: 'systemTool-kbSearch',
                   name: 'KB Search',
                   source: 'debug:tmbId:tmb-owner',
                   config: {
-                    datasets: String(verifiedDataset._id)
+                    datasets
                   }
                 }
               ]
             }
-          ]
+          ],
+          outputs: []
         }
       ];
+      const debugNodes = buildDebugDatasetNodes(String(verifiedDataset._id));
 
       const foreignExtraction = await inspectAppResourcesWithToolModels({
-        nodes: debugNodes as any,
+        nodes: debugNodes,
         teamId,
         tmbId: 'tmb-attacker'
       });
       expect(foreignExtraction.resources).toEqual([]);
+      expect(foreignExtraction.unresolvedToolCandidates).toHaveLength(1);
+      expect(foreignExtraction.unresolvedToolCandidates[0]).toMatchObject({
+        toolId: 'systemTool-kbSearch',
+        detailSource: 'debug:tmbId:tmb-owner'
+      });
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      const missingMemberExtraction = await inspectAppResourcesWithToolModels({
+        nodes: debugNodes,
+        teamId
+      });
+      expect(missingMemberExtraction.resources).toEqual([]);
+      expect(missingMemberExtraction.unresolvedToolCandidates).toHaveLength(1);
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      await expect(
+        inspectAppResourcesWithToolModels({
+          nodes: debugNodes,
+          teamId,
+          tmbId: 'tmb-attacker',
+          onToolDetailError: 'throw'
+        })
+      ).rejects.toBe('plugin.debug_source_forbidden');
+      await expect(
+        inspectAppResourcesWithToolModels({
+          nodes: debugNodes,
+          teamId,
+          onToolDetailError: 'throw'
+        })
+      ).rejects.toBe('plugin.debug_tmb_id_required');
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      // Collaborator draft save preserves unchanged verified baseline bindings without querying the debug tool.
+      const debugDraftBaseline = {
+        appId: 'app-degraded-debug-ds',
+        nodes: debugNodes,
+        resources: [{ type: 'dataset' as const, id: String(verifiedDataset._id) }]
+      };
+      const preservedDebugDraft = await resolveAppResourcesByPermission({
+        appId: 'app-degraded-debug-ds',
+        extracted: foreignExtraction.resources,
+        unresolvedToolCandidates: foreignExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: debugDraftBaseline
+      });
+      expect(preservedDebugDraft).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      const addedDebugNodes = buildDebugDatasetNodes([
+        String(verifiedDataset._id),
+        String(unverifiedDataset._id)
+      ]);
+      const addedDebugExtraction = await inspectAppResourcesWithToolModels({
+        nodes: addedDebugNodes,
+        teamId,
+        tmbId: 'tmb-attacker'
+      });
+      const addedDebugDraft = await resolveAppResourcesByPermission({
+        appId: 'app-degraded-debug-ds',
+        extracted: addedDebugExtraction.resources,
+        unresolvedToolCandidates: addedDebugExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: {
+          ...debugDraftBaseline,
+          resources: [
+            { type: 'dataset' as const, id: String(verifiedDataset._id) },
+            { type: 'dataset' as const, id: String(unverifiedDataset._id) }
+          ]
+        }
+      });
+      expect(addedDebugDraft).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
       expect(schemaDetailSpy).not.toHaveBeenCalled();
 
       const ownerExtraction = await inspectAppResourcesWithToolModels({
-        nodes: debugNodes as any,
+        nodes: debugNodes,
         teamId,
         tmbId: 'tmb-owner'
       });
@@ -1667,6 +1749,89 @@ describe('prepareAppWorkflowResources', () => {
           source: 'debug:tmbId:tmb-owner'
         })
       );
+
+      // Model key resolution: unverified debug tools populate unresolvedToolIds / throw, and shared cache never leaks across members.
+      schemaDetailSpy.mockClear();
+      schemaDetailSpy.mockResolvedValue({
+        inputSchema: {
+          type: 'object',
+          properties: {
+            summaryModel: { type: 'string', format: 'modelId' }
+          }
+        }
+      } as any);
+      const debugModelTool = {
+        id: 'systemTool-kbSearch',
+        name: 'KB Search',
+        source: 'debug:tmbId:tmb-owner',
+        config: {
+          summaryModel: '507f1f77bcf86cd799439011'
+        }
+      };
+      const debugModelNodes: StoreNodeItemType[] = [
+        {
+          nodeId: 'agent-debug-model',
+          name: 'Agent',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+              value: [debugModelTool]
+            }
+          ],
+          outputs: []
+        }
+      ];
+
+      const missingMemberResolver = await resolveSelectedToolModelKeysResolver({
+        nodes: debugModelNodes,
+        teamId
+      });
+      expect(missingMemberResolver.unresolvedToolIds).toEqual(['systemTool-kbSearch']);
+      expect(missingMemberResolver.getSelectedToolModelKeys(debugModelTool)).toEqual([]);
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      await expect(
+        resolveSelectedToolModelKeysResolver({
+          nodes: debugModelNodes,
+          teamId,
+          tmbId: 'tmb-attacker',
+          onToolDetailError: 'throw'
+        })
+      ).rejects.toBe('plugin.debug_source_forbidden');
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      const sharedCache = createSystemToolResourceKeyCache();
+      const ownerResolver = await resolveSelectedToolModelKeysResolver({
+        nodes: debugModelNodes,
+        teamId,
+        tmbId: 'tmb-owner',
+        cache: sharedCache
+      });
+      expect(ownerResolver.unresolvedToolIds).toEqual([]);
+      expect(ownerResolver.getSelectedToolModelKeys(debugModelTool)).toEqual(['summaryModel']);
+      expect(schemaDetailSpy).toHaveBeenCalledTimes(1);
+
+      const foreignWithWarmCache = await resolveSelectedToolModelKeysResolver({
+        nodes: debugModelNodes,
+        teamId,
+        tmbId: 'tmb-attacker',
+        cache: sharedCache
+      });
+      expect(foreignWithWarmCache.unresolvedToolIds).toEqual(['systemTool-kbSearch']);
+      expect(foreignWithWarmCache.getSelectedToolModelKeys(debugModelTool)).toEqual([]);
+      await expect(
+        resolveSelectedToolModelKeysResolver({
+          nodes: debugModelNodes,
+          teamId,
+          tmbId: 'tmb-attacker',
+          cache: sharedCache,
+          onToolDetailError: 'throw'
+        })
+      ).rejects.toBe('plugin.debug_source_forbidden');
+      expect(schemaDetailSpy).toHaveBeenCalledTimes(1);
     } finally {
       schemaDetailSpy.mockRestore();
     }

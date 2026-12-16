@@ -61,7 +61,7 @@ export async function handler(req: ApiRequestProps<pathBody, pathQuery>): Promis
 
   return GetToolPathResponseSchema.parse(
     await Promise.all(
-      pathToolIds.map((toolId) => getToolPathItem({ toolId, source, teamId, tmbId, lang }))
+      pathToolIds.map((toolId) => getToolPathItem({ toolId, source, teamId, lang }))
     )
   );
 }
@@ -92,13 +92,11 @@ async function getToolPathItem({
   toolId,
   source,
   teamId,
-  tmbId,
   lang
 }: {
   toolId: string;
   source?: string;
   teamId?: string;
-  tmbId?: string;
   lang: ReturnType<typeof getLocale>;
 }): Promise<GetToolPathResponseType[number]> {
   const systemToolRepo = SystemToolRepo.getInstance();
@@ -118,7 +116,8 @@ async function getToolPathItem({
       return source;
     }
 
-    if (isDebugToolSource(source)) return assertDebugToolSourceAccess({ tmbId, source });
+    // handler 入口已统一校验整个请求共用的调试来源归属，这里直接沿用已验来源。
+    if (isDebugToolSource(source)) return source;
     return idSource === AppToolSourceEnum.commercial ? AppToolSourceEnum.commercial : 'system';
   })();
   const tool = await systemToolRepo.getSystemToolDisplayInfo({

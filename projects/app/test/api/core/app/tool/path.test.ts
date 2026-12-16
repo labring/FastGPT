@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Call } from '@test/utils/request';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +24,7 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
   }
 }));
 
-import { handler } from '@/pages/api/core/app/tool/path';
+import pathRoute, { handler } from '@/pages/api/core/app/tool/path';
 
 describe('system tool path handler', () => {
   beforeEach(() => {
@@ -113,41 +114,29 @@ describe('system tool path handler', () => {
 
   it('rejects unauthenticated and cross-member debug toolset path requests', async () => {
     mocks.authCert.mockRejectedValueOnce('unAuthorization');
-    await expect(
-      handler(
-        {
-          query: {
-            sourceId: 'systemTool-debug-toolset/child',
-            source: 'debug:tmbId:tmb-victim',
-            type: 'parent'
-          }
-        } as ApiRequestProps<
-          Record<string, never>,
-          { sourceId: string; source: string; type: 'parent' }
-        >,
-        {} as ApiResponseType<any>
-      )
-    ).rejects.toBe('unAuthorization');
+    const unauthRes = await Call(pathRoute, {
+      query: {
+        sourceId: 'systemTool-debug-toolset/child',
+        source: 'debug:tmbId:tmb-victim',
+        type: 'parent'
+      }
+    });
+    expect(unauthRes.code).toBe(500);
+    expect(unauthRes.error).toBe('unAuthorization');
 
     mocks.authCert.mockResolvedValueOnce({
       teamId: 'team-1',
       tmbId: 'tmb-other'
     });
-    await expect(
-      handler(
-        {
-          query: {
-            sourceId: 'systemTool-debug-toolset/child',
-            source: 'debug:tmbId:tmb-victim',
-            type: 'current'
-          }
-        } as ApiRequestProps<
-          Record<string, never>,
-          { sourceId: string; source: string; type: 'current' }
-        >,
-        {} as ApiResponseType<any>
-      )
-    ).rejects.toBe('plugin.debug_source_forbidden');
+    const forbiddenRes = await Call(pathRoute, {
+      query: {
+        sourceId: 'systemTool-debug-toolset/child',
+        source: 'debug:tmbId:tmb-victim',
+        type: 'current'
+      }
+    });
+    expect(forbiddenRes.code).toBe(500);
+    expect(forbiddenRes.error).toBe('plugin.debug_source_forbidden');
 
     expect(mocks.getSystemToolDisplayInfo).not.toHaveBeenCalled();
   });

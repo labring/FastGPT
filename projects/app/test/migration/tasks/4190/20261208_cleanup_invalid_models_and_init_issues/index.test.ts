@@ -855,4 +855,69 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(dataset?.vectorModelId).toBe(String(embeddingId));
     expect(dataset?.modelIssues).toBeUndefined();
   });
+
+  it('skips and reports unverified Agent debug tool versions instead of dropping debug tool resources during migration', async () => {
+    const { llm } = await seedDefaults();
+    const invalidModelId = modelId();
+    const getDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
+    const originalNodes: StoreNodeItemType[] = [
+      chatNode(invalidModelId),
+      {
+        nodeId: 'agent-debug',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        outputs: [],
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: 'Tools',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: [
+              {
+                id: 'systemTool-summary',
+                source: 'debug:tmbId:tmb-owner',
+                inputs: [{ key: 'summaryModel', mode: 'manual' }],
+                config: { summaryModel: llm }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    const originalResources = [
+      { type: 'model' as const, id: invalidModelId },
+      { type: 'model' as const, id: llm }
+    ];
+    const appId = new Types.ObjectId();
+    const versionId = await addVersion({
+      appId,
+      isPublish: true,
+      nodes: originalNodes,
+      resources: originalResources
+    });
+    const { context, failures } = createContext();
+
+    await expect(cleanupInvalidModelsAndInitIssues(context)).rejects.toThrow(
+      arabicMessages[
+        'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.unresolvedReferences'
+      ]
+    );
+    expect(getDetailSpy).not.toHaveBeenCalled();
+    expect(failures()).toEqual([
+      {
+        stageKey: 'appVersions',
+        data: { target: 'appVersions', id: String(versionId), appId: String(appId) },
+        reason: {
+          message:
+            arabicMessages[
+              'migrations.20261208_cleanup_invalid_models_and_init_issues.errors.unresolvedToolModelSlots'
+            ]
+        }
+      }
+    ]);
+    expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
+      nodes: originalNodes,
+      resources: originalResources
+    });
+  });
 });

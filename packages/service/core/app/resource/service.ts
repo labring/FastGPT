@@ -46,6 +46,7 @@ import {
   getAppResourcesOutsideTeam
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
+import { assertDebugToolSourceAccess } from '../../plugin/teamPluginPolicy';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
 import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
@@ -174,12 +175,10 @@ export const createSystemToolResourceKeyCache = (): SystemToolResourceKeyCache =
 
 const extractSelectedToolIdentity = ({
   tool,
-  teamId,
-  tmbId
+  teamId
 }: {
   tool: Record<string, unknown>;
   teamId?: string;
-  tmbId?: string;
 }): SelectedToolCandidateIdentity | undefined => {
   const rawToolId =
     typeof tool.id === 'string' && tool.id.trim()
@@ -210,12 +209,6 @@ const extractSelectedToolIdentity = ({
     isTeamPluginSource(runtimeSource) &&
     teamId &&
     runtimeSource !== getTeamPluginSource(teamId)
-  ) {
-    return undefined;
-  }
-  if (
-    isDebugToolSource(runtimeSource) &&
-    (!tmbId || parseDebugToolSource(runtimeSource)?.tmbId !== tmbId)
   ) {
     return undefined;
   }
@@ -271,13 +264,28 @@ const extractSelectResourceKeysFromToolDetail = (
 
 const lookupSystemToolSelectResourceKeys = ({
   identity,
+  tmbId,
   cache,
   onToolDetailError = 'ignore'
 }: {
   identity: SelectedToolCandidateIdentity;
+  tmbId?: string;
   cache: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<ToolResourceKeysLookupResult> => {
+  // 校验并隔离调试工具成员归属在缓存查询前执行，避免共享缓存向非所有者泄露或跳过权限检查。
+  if (isDebugToolSource(identity.detailSource)) {
+    if (!tmbId || parseDebugToolSource(identity.detailSource)?.tmbId !== tmbId) {
+      if (onToolDetailError === 'throw') {
+        return assertDebugToolSourceAccess({
+          tmbId,
+          source: identity.detailSource
+        }).then(() => ({ status: 'unavailable' as const }));
+      }
+      return Promise.resolve({ status: 'unavailable' });
+    }
+  }
+
   const cacheKey = getToolCandidateIdentityKey(identity);
   let pending = cache.get(cacheKey);
   if (!pending) {
@@ -338,12 +346,10 @@ const hasPotentialModelValueInInputs = (
 const collectToolIdentitiesForModelKeyResolution = ({
   nodes,
   teamId,
-  tmbId,
   ...options
 }: {
   nodes: unknown[];
   teamId?: string;
-  tmbId?: string;
 } & ModelCandidateOptions): SelectedToolCandidateIdentity[] => {
   const identities: SelectedToolCandidateIdentity[] = [];
 
@@ -367,7 +373,7 @@ const collectToolIdentitiesForModelKeyResolution = ({
         const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs, options);
         if (!hasConfigCandidate && !hasInputCandidate) continue;
 
-        const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
+        const identity = extractSelectedToolIdentity({ tool, teamId });
         if (identity) {
           identities.push(identity);
         }
@@ -407,7 +413,6 @@ export const resolveSelectedToolModelKeysResolver = async ({
   const identities = collectToolIdentitiesForModelKeyResolution({
     nodes,
     teamId,
-    tmbId,
     ...candidateOptions
   });
   if (identities.length === 0) {
@@ -431,6 +436,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
     Array.from(uniqueIdentities.entries()).map(async ([cacheKey, identity]) => {
       const result = await lookupSystemToolSelectResourceKeys({
         identity,
+        tmbId,
         cache,
         onToolDetailError
       });
@@ -446,7 +452,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
   return {
     getSelectedToolModelKeys: (tool: Record<string, unknown>) => {
-      const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
+      const identity = extractSelectedToolIdentity({ tool, teamId });
       if (!identity) return [];
       return resolvedKeysByIdentity.get(getToolCandidateIdentityKey(identity)) ?? [];
     },
@@ -456,12 +462,10 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
 const collectSelectedToolResourceCandidates = ({
   nodes = [],
-  teamId,
-  tmbId
+  teamId
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
-  tmbId?: string;
 }): UnresolvedToolResourceCandidate[] => {
   const candidates: UnresolvedToolResourceCandidate[] = [];
 
@@ -487,7 +491,7 @@ const collectSelectedToolResourceCandidates = ({
           continue;
         }
 
-        const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
+        const identity = extractSelectedToolIdentity({ tool, teamId });
         if (!identity) continue;
 
         candidates.push({
@@ -591,8 +595,7 @@ const inspectSelectedToolResources = async ({
 }): Promise<AppResourcesExtractionResult> => {
   const candidates = collectSelectedToolResourceCandidates({
     nodes,
-    teamId,
-    tmbId
+    teamId
   });
 
   if (candidates.length === 0) {
@@ -611,6 +614,7 @@ const inspectSelectedToolResources = async ({
     candidates.map(async (candidate) => {
       const lookupResult = await lookupSystemToolSelectResourceKeys({
         identity: candidate,
+        tmbId,
         cache: resourceKeyCache,
         onToolDetailError
       });
@@ -782,14 +786,12 @@ const resolvePreservedUnresolvedToolResources = async ({
   draftNodes,
   baseline,
   teamId,
-  tmbId,
   modelHandle
 }: {
   unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
   draftNodes: readonly unknown[];
   baseline: AppResourcesType;
   teamId?: string;
-  tmbId?: string;
   modelHandle?: ModelHandle;
 }): Promise<AppResourcesType> => {
   if (unresolvedToolCandidates.length === 0 || baseline.length === 0) return [];
@@ -806,8 +808,7 @@ const resolvePreservedUnresolvedToolResources = async ({
 
   const draftCandidates = collectSelectedToolResourceCandidates({
     nodes: draftNodes,
-    teamId,
-    tmbId
+    teamId
   });
   if (draftCandidates.length === 0) return [];
 
@@ -1004,7 +1005,6 @@ export const resolveAppResourcesByPermission = async ({
           draftNodes: decodeToolSetNodesFromStorage(resolvedDraft.nodes),
           baseline,
           teamId,
-          tmbId,
           modelHandle
         })
       : [];
