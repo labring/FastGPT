@@ -357,6 +357,74 @@ describe('child workflow data transfer without mocking runWorkflow', () => {
     }
   );
 
+  it('四路旧循环各自执行并按分片顺序汇总一次', async () => {
+    const slices = [['T1', 'T5'], ['T2'], ['T3'], ['T4']];
+    const branches = slices.map((items, index) => {
+      const id = `loop-${index}`;
+      const start = `start-${index}`;
+      const end = `end-${index}`;
+      return {
+        id,
+        nodes: [
+          graphNode({
+            id,
+            type: FlowNodeTypeEnum.loop,
+            params: {
+              [NodeInputKeyEnum.nestedInputArray]: items,
+              [NodeInputKeyEnum.childrenNodeIdList]: [start, end]
+            },
+            outputs: [NodeOutputKeyEnum.nestedArrayResult]
+          }),
+          graphNode({
+            id: start,
+            type: FlowNodeTypeEnum.nestedStart,
+            params: { [NodeInputKeyEnum.nestedStartInput]: undefined },
+            outputs: [NodeOutputKeyEnum.nestedStartInput]
+          }),
+          graphNode({
+            id: end,
+            type: FlowNodeTypeEnum.nestedEnd,
+            inputs: [
+              graphReference({
+                key: NodeInputKeyEnum.nestedEndInput,
+                from: [start, NodeOutputKeyEnum.nestedStartInput]
+              })
+            ]
+          })
+        ],
+        edges: [
+          graphEdge({ source: 'split', target: id }),
+          graphEdge({ source: start, target: end }),
+          graphEdge({ source: id, target: 'join' })
+        ]
+      };
+    });
+    const join = graphNode({
+      id: 'join',
+      type: FlowNodeTypeEnum.toolParams,
+      inputs: branches.map(({ id }) =>
+        graphReference({ key: id, from: [id, NodeOutputKeyEnum.nestedArrayResult] })
+      ),
+      outputs: branches.map(({ id }) => id)
+    });
+    const { responses } = await runGraph({
+      nodes: [
+        graphNode({ id: 'split', type: FlowNodeTypeEnum.toolParams, isEntry: true }),
+        ...branches.flatMap(({ nodes }) => nodes),
+        join
+      ],
+      edges: branches.flatMap(({ edges }) => edges)
+    });
+
+    expect(responses.filter(({ nodeId }) => nodeId === 'join')).toHaveLength(1);
+    expect(Object.values(graphValues(join))).toEqual(slices);
+    for (const [index, items] of slices.entries()) {
+      expect(
+        responses.filter(({ nodeId }) => nodeId === `start-${index}`).map((r) => r.loopInputValue)
+      ).toEqual(items);
+    }
+  });
+
   it('stops a loop on a child business failure while preserving partial outputs for the catch branch', async () => {
     const loadCommercial = mockCommercialWorkflow();
     const stepObservation = vi.spyOn(workflowMetrics, 'observeWorkflowStep');

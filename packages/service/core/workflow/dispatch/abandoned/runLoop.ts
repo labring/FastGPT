@@ -18,7 +18,13 @@ import {
   removeUnfinishedInteractiveHistories
 } from '../utils';
 import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
-import { getWorkflowContext, pushWorkflowCallFrame, runWithContext } from '../context';
+import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
+import {
+  getWorkflowContext,
+  isWorkflowStopping,
+  pushWorkflowCallFrame,
+  runWithContext
+} from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.nestedInputArray]: Array<any>;
@@ -30,12 +36,14 @@ type Response = DispatchNodeResultType<{
 
 const LegacyLoopCheckpointStateSchema = z.object({
   currentIndex: z.number().int().nonnegative(),
-  loopResult: z.array(z.any())
+  loopResult: z.array(z.any()),
+  loopMemories: z.record(z.string(), z.unknown()).optional()
 });
 
+/** 旧循环在私有图上顺序执行，逐轮提交状态，按原输入顺序收集 nestedEnd 输出。 */
 export const dispatchLoop = async (props: Props): Promise<Response> => {
   const parentContext = getWorkflowContext();
-  const { checkIsStopping, checkpointContext } = parentContext;
+  const { checkpointContext } = parentContext;
   const {
     params,
     runtimeEdges,
@@ -54,8 +62,13 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     return Promise.reject(`Input array length cannot be greater than ${maxLength}`);
   }
 
+  // 子队列会消费并清空 isEntry，并发的旧循环不能共用父图上的入口。
+  let isolatedNodes = cloneDeep(runtimeNodes);
+  const isolatedEdges = cloneDeep(runtimeEdges);
   const restoredState = checkpointContext?.readNodeState(LegacyLoopCheckpointStateSchema);
   const resumeIndex = restoredState?.currentIndex;
+  const loopMemory = parentContext.memoryContext.fork();
+  loopMemory.merge(restoredState?.loopMemories);
 
   const outputValueArr = restoredState ? [...restoredState.loopResult] : [];
   const assistantResponses: AIChatItemValueItemType[] = [];
@@ -66,7 +79,7 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
   let index = 0;
 
   for await (const item of loopInputArray) {
-    if (checkIsStopping()) {
+    if (isWorkflowStopping(parentContext)) {
       break;
     }
     // Skip already looped
@@ -78,16 +91,12 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     const isResumeIteration =
       Boolean(restoredState) && !hasCompletedResumeIteration && index === resumeIndex;
 
-    // Init entry
-    if (isResumeIteration) {
-      runtimeNodes.forEach((node) => {
-        node.isEntry = false;
-      });
-    } else {
-      runtimeNodes.forEach((node) => {
-        node.isEntry = false;
-      });
-      injectNestedStartInputs({ nodes: runtimeNodes, childrenNodeIdList, item, index });
+    // 恢复轮由 body 的 DagCursor 指定入口，不能重跑开始节点。
+    isolatedNodes.forEach((node) => {
+      node.isEntry = false;
+    });
+    if (!isResumeIteration) {
+      injectNestedStartInputs({ nodes: isolatedNodes, childrenNodeIdList, item, index });
     }
 
     const currentIterationIndex = index;
@@ -96,8 +105,15 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     const bodyCheckpointContext = checkpointContext?.forkScope('body', {
       bypass: !isResumeIteration
     });
-    // 旧 Loop 保留共享变量兼容行为，仅为每轮执行派生独立的响应统计、容器栈帧与断点作用域。
+    const snapshot = new WorkflowRunStateSnapshot({
+      variableContext: parentContext.variableContext,
+      workflowStreamResponse: parentContext.workflowStreamResponse,
+      nodeOutputs: { sourceNodes: isolatedNodes, targetNodes: runtimeNodes, childrenNodeIdList }
+    });
     const iterationContext = parentContext.getChildContext({
+      variableContext: snapshot.variableContext,
+      workflowStreamResponse: snapshot.workflowStreamResponse,
+      memoryContext: loopMemory.fork(),
       checkpointContext: bodyCheckpointContext,
       runtimeControl: {
         callStack: pushWorkflowCallFrame(parentContext.runtimeControl, { kind: 'container' })
@@ -114,10 +130,13 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
         ...props,
         histories: iterationHistories,
         checkpointContext: bodyCheckpointContext,
-        runtimeNodes,
-        runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(runtimeEdges))
+        runtimeNodes: isolatedNodes,
+        runtimeEdges: cloneDeep(storeEdges2RuntimeEdges(isolatedEdges))
       })
-    );
+    ).catch((error) => {
+      snapshot.discard();
+      throw error;
+    });
     const childSummary = getWorkflowRuntimeSummary(response);
 
     // Concat runtime response
@@ -140,12 +159,27 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
 
     collectResponseFeedbacks(response, customFeedbacks);
 
-    // handle interactive response
+    // 暂停前的写入随断点保留。失败轮仍按旧协议收集结果，但后续轮不能读到未提交的输出。
+    if (
+      response.workflowSuspendResult ||
+      (!childSummary.errorCount && !isWorkflowStopping(parentContext))
+    ) {
+      await snapshot.commit();
+      loopMemory.merge(response[DispatchNodeResponseKeyEnum.memories]);
+    } else {
+      snapshot.discard();
+      if (childSummary.errorCount && index < loopInputArray.length) {
+        isolatedNodes = cloneDeep(runtimeNodes);
+      }
+    }
+
     if (response.workflowSuspendResult) {
       pendingInterrupts = response.workflowSuspendResult.pendingInterrupts;
+      const loopMemories = loopMemory.getDelta();
       checkpointContext?.writeNodeState({
         currentIndex: currentIterationIndex,
-        loopResult: outputValueArr
+        loopResult: outputValueArr,
+        ...(Object.keys(loopMemories).length ? { loopMemories } : {})
       });
       break;
     }
@@ -157,11 +191,13 @@ export const dispatchLoop = async (props: Props): Promise<Response> => {
     }
   }
 
-  if (!pendingInterrupts && !checkIsStopping()) {
+  if (!pendingInterrupts && !isWorkflowStopping(parentContext)) {
     checkpointContext?.clearScope();
   }
 
+  const memories = loopMemory.getDelta();
   return {
+    [DispatchNodeResponseKeyEnum.memories]: Object.keys(memories).length ? memories : undefined,
     data: {
       [NodeOutputKeyEnum.nestedArrayResult]: outputValueArr
     },
