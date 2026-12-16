@@ -1,9 +1,11 @@
 import { it, expect } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
+  createMongoTestHarness,
   assertPhase1APureOceanBaseFailClosed,
   runPhase1AHybridVerification
 } from '@fastgpt/dal/testing';
+import { closeDbRuntime } from '../../../../db/runtime';
 import { injectRepo } from '../../../../db/container';
 import { DbConfigurationError } from '../../../../db/errors';
 import { runInTransaction } from '../../../../db/transaction';
@@ -44,4 +46,20 @@ it('routes registration to Mongo in hybrid mode and rejects foreign sessions', a
       );
     }
   });
+});
+
+it('rejects cached registration and lazy scans once the runtime closes', async () => {
+  const harness = await createMongoTestHarness({ collections: [usageTaskMongoCollection] });
+  try {
+    const repo = injectRepo(UsageTaskRepoToken);
+    const register = repo.register.bind(repo);
+    const pendingTeams = repo.pendingTeams.bind(repo);
+    await register(event);
+    const iterator = pendingTeams()[Symbol.asyncIterator]();
+    await closeDbRuntime();
+    await expect(iterator.next()).rejects.toThrow(DbConfigurationError);
+    await expect(register({ ...event, teamId: '' })).rejects.toThrow(DbConfigurationError);
+  } finally {
+    await harness.close();
+  }
 });

@@ -17,6 +17,7 @@ import {
   ttsBufferService
 } from '@fastgpt/service/common/buffer/tts/service';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getSafeHttpErrorFields } from '@fastgpt/service/common/api/httpError';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { authTargetModelResource } from '@fastgpt/service/core/app/resource/service';
 
@@ -139,7 +140,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
           logger.error('TTS usage registration failed', {
             teamId,
             modelId: model.modelId,
-            errorType: error instanceof Error ? error.name : 'unknown'
+            error: new Error('TTS usage registration failed'),
+            ...getSafeHttpErrorFields({ error, statusSource: 'responseOrDirect' })
           });
         }
         try {
@@ -151,7 +153,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
           logger.warn('TTS buffer save failed', {
             teamId,
             modelId: model.modelId,
-            errorType: error instanceof Error ? error.name : 'unknown'
+            error: new Error('TTS buffer save failed'),
+            ...getSafeHttpErrorFields({ error, statusSource: 'responseOrDirect' })
           });
         }
       },

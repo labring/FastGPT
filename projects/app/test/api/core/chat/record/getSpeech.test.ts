@@ -7,9 +7,20 @@ import { PassThrough } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { ttsBufferService } from '@fastgpt/service/common/buffer/tts/service';
 
-vi.unmock('@fastgpt/service/common/logger');
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: (category: Parameters<typeof actual.getLogger>[0]) =>
+      category === actual.LogCategories.MODULE.WALLET.USAGE
+        ? { error: mocks.logError, warn: mocks.logWarn }
+        : actual.getLogger(category)
+  };
+});
 
 const mocks = vi.hoisted(() => ({
+  logError: vi.fn(),
+  logWarn: vi.fn(),
   authChatTargetCrud: vi.fn(),
   authTargetModelResource: vi.fn(),
   getTTSModelData: vi.fn(),
@@ -135,7 +146,9 @@ describe('getSpeech model resource permission', () => {
       mocks.jsonRes.mockImplementation(jsonRes);
       mocks.authTargetModelResource.mockResolvedValue(undefined);
       if (scenario === 'failed-usage')
-        mocks.pushAudioSpeechUsage.mockRejectedValueOnce(new Error('registration failed'));
+        mocks.pushAudioSpeechUsage.mockRejectedValueOnce(
+          Object.assign(new Error('sensitive payload'), { code: 'ECONNRESET' })
+        );
       const cached = Buffer.from('cached-audio');
       const findBuffer = vi
         .spyOn(ttsBufferService, 'getAudioBuffer')
@@ -244,6 +257,16 @@ describe('getSpeech model resource permission', () => {
       }
       if (scenario === 'stream' || scenario === 'failed-usage') {
         expect(mocks.pushAudioSpeechUsage).toHaveBeenCalledOnce();
+        if (scenario === 'failed-usage') {
+          expect(mocks.logError).toHaveBeenCalledWith(
+            'TTS usage registration failed',
+            expect.objectContaining({ error: expect.any(Error), code: 'ECONNRESET' })
+          );
+          const logged = mocks.logError.mock.calls[0][1].error;
+          expect(logged.stack).toContain('getSpeech');
+          expect(logged.stack).not.toContain('sensitive payload');
+          expect(logged.cause).toBeUndefined();
+        }
         expect(saveBuffer).toHaveBeenCalledTimes(1);
         expect(saveBuffer).toHaveBeenCalledWith({
           bufferId: 'tts-1-voice-id',
