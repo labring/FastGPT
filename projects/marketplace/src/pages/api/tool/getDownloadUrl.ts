@@ -1,7 +1,9 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   GetMarketplaceDownloadUrlQuerySchema,
-  GetMarketplaceDownloadUrlsBodySchema
+  GetMarketplaceDownloadUrlResponseSchema,
+  GetMarketplaceDownloadUrlsBodySchema,
+  GetMarketplaceDownloadUrlsResponseSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { MarketplaceHttpError, NextAPI } from '@/service/middleware/entry';
@@ -36,7 +38,7 @@ async function handler(
             req,
             querySchema: GetMarketplaceDownloadUrlQuerySchema.partial()
           }).query,
-          body: {} as Partial<GetDownloadURLBody>
+          body: { toolIds: undefined }
         };
   const { toolId, version, type } = query;
   const { toolIds } = body;
@@ -69,11 +71,13 @@ async function handler(
       if (version || client.mode !== 'all') {
         throw new MarketplaceHttpError(404, 'tool not found');
       }
-      return getPkgdownloadURL(toolId);
+      return GetMarketplaceDownloadUrlResponseSchema.parse(getPkgdownloadURL(toolId));
     }
 
     await increaseDownloadCount(matched.toolId, matched.type ?? type ?? 'tool');
-    return matched.downloadUrl || getPkgdownloadURL(toolId);
+    return GetMarketplaceDownloadUrlResponseSchema.parse(
+      matched.downloadUrl || getPkgdownloadURL(toolId)
+    );
   }
 
   const requestedToolIds = toolIds ?? [];
@@ -91,6 +95,8 @@ async function handler(
     await increaseDownloadCount(tool.toolId, tool.type ?? type ?? 'tool');
   }
 
-  return resolvedTools.map((tool) => tool.downloadUrl || getPkgdownloadURL(tool.toolId));
+  return GetMarketplaceDownloadUrlsResponseSchema.parse(
+    resolvedTools.map((tool) => tool.downloadUrl || getPkgdownloadURL(tool.toolId))
+  );
 }
 export default NextAPI(handler);

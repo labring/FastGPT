@@ -2,6 +2,7 @@ import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatib
 import { getToolVersionList } from '@/service/tool/data';
 import {
   GetMarketplaceToolVersionsQuerySchema,
+  GetMarketplaceToolVersionsResponseSchema,
   type GetMarketplaceToolVersionsQueryType,
   type GetMarketplaceToolVersionsResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
@@ -26,7 +27,9 @@ async function handler(
   });
 
   const client = resolveMarketplaceClientCompatibility(req);
-  return getToolVersionList({ toolId, type, client });
+  return GetMarketplaceToolVersionsResponseSchema.parse(
+    await getToolVersionList({ toolId, type, client })
+  );
 }
 
 export default NextAPI(handler);

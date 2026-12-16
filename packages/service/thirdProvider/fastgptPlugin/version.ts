@@ -15,6 +15,7 @@ type CachedPluginServerVersion = {
 let cachedVersion: CachedPluginServerVersion | undefined;
 let inflightRequest:
   | {
+      token: symbol;
       baseUrl: string;
       promise: Promise<string | undefined>;
     }
@@ -47,6 +48,7 @@ export const getPluginServerVersion = async (): Promise<string | undefined> => {
     return inflightRequest.promise;
   }
 
+  const requestToken = Symbol('plugin-server-version');
   const requestPromise = (async () => {
     try {
       const features = await pluginClient.getPluginServiceFeatures({
@@ -71,19 +73,18 @@ export const getPluginServerVersion = async (): Promise<string | undefined> => {
         expiresAt: Date.now() + FAILURE_CACHE_TTL_MS
       };
       return undefined;
+    } finally {
+      if (inflightRequest?.token === requestToken) {
+        inflightRequest = undefined;
+      }
     }
   })();
 
   inflightRequest = {
+    token: requestToken,
     baseUrl,
     promise: requestPromise
   };
-
-  void requestPromise.finally(() => {
-    if (inflightRequest?.promise === requestPromise) {
-      inflightRequest = undefined;
-    }
-  });
 
   return requestPromise;
 };

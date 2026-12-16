@@ -19,6 +19,7 @@ type ToolDetailBodyProps = {
   actions?: ReactNode;
   activationAction?: ReactNode;
   showPoint?: boolean;
+  showNewerVersionUpgradeTip?: boolean;
   systemTitle?: string;
 };
 
@@ -35,6 +36,7 @@ const ToolDetailBody = ({
   actions,
   activationAction,
   showPoint = false,
+  showNewerVersionUpgradeTip = false,
   systemTitle
 }: ToolDetailBodyProps) => {
   const { t, i18n } = useTranslation();
@@ -109,7 +111,8 @@ const ToolDetailBody = ({
         </Flex>
       )}
 
-      {parentTool?.compatible !== false &&
+      {showNewerVersionUpgradeTip &&
+        parentTool?.compatible !== false &&
         parentTool?.latestVersion &&
         parentTool?.version &&
         parentTool.latestVersion !== parentTool.version && (
