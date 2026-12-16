@@ -19,6 +19,7 @@ import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '@fastgpt/service/core/plugin/teamPluginPolicy';
@@ -37,9 +38,14 @@ export async function handler(req: ApiRequestProps<pathBody, pathQuery>): Promis
     querySchema: GetToolPathQuerySchema
   });
   const lang = getLocale(req);
-  const { teamId } = isTeamPluginSource(source)
-    ? await authCert({ req, authToken: true })
-    : { teamId: undefined };
+  const { teamId, tmbId } =
+    isTeamPluginSource(source) || isDebugToolSource(source)
+      ? await authCert({ req, authToken: true })
+      : { teamId: undefined, tmbId: undefined };
+
+  if (isDebugToolSource(source)) {
+    await assertDebugToolSourceAccess({ tmbId, source });
+  }
 
   if (!pluginId) return GetToolPathResponseSchema.parse([]);
 
@@ -55,7 +61,7 @@ export async function handler(req: ApiRequestProps<pathBody, pathQuery>): Promis
 
   return GetToolPathResponseSchema.parse(
     await Promise.all(
-      pathToolIds.map((toolId) => getToolPathItem({ toolId, source, teamId, lang }))
+      pathToolIds.map((toolId) => getToolPathItem({ toolId, source, teamId, tmbId, lang }))
     )
   );
 }
@@ -86,11 +92,13 @@ async function getToolPathItem({
   toolId,
   source,
   teamId,
+  tmbId,
   lang
 }: {
   toolId: string;
   source?: string;
   teamId?: string;
+  tmbId?: string;
   lang: ReturnType<typeof getLocale>;
 }): Promise<GetToolPathResponseType[number]> {
   const systemToolRepo = SystemToolRepo.getInstance();
@@ -110,7 +118,7 @@ async function getToolPathItem({
       return source;
     }
 
-    if (isDebugToolSource(source)) return source;
+    if (isDebugToolSource(source)) return assertDebugToolSourceAccess({ tmbId, source });
     return idSource === AppToolSourceEnum.commercial ? AppToolSourceEnum.commercial : 'system';
   })();
   const tool = await systemToolRepo.getSystemToolDisplayInfo({

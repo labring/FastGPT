@@ -561,7 +561,8 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
     mockToolDetail();
 
     const result = await getSystemToolRunTimeNodeFromSystemToolset({
-      toolSetNode
+      toolSetNode,
+      tmbId: 'tmb-1'
     });
 
     expect(mockGetSystemToolDetail).toHaveBeenCalledWith({
@@ -575,5 +576,27 @@ describe('getSystemToolRunTimeNodeFromSystemToolset', () => {
       toolId: 'systemTool-toolset-1/child-1',
       source: 'debug:tmbId:tmb-1'
     });
+  });
+
+  it('should reject debug source from another member or missing tmbId when expanding toolset', async () => {
+    const toolSetNode = makeToolSetNode({
+      source: 'debug:tmbId:tmb-victim',
+      toolList: [{ toolId: 'child-1', name: 'Debug Tool', description: 'Debug Desc' }]
+    });
+
+    await expect(
+      getSystemToolRunTimeNodeFromSystemToolset({
+        toolSetNode
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+
+    await expect(
+      getSystemToolRunTimeNodeFromSystemToolset({
+        toolSetNode,
+        tmbId: 'tmb-attacker'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    expect(mockGetSystemToolDetail).not.toHaveBeenCalled();
   });
 });

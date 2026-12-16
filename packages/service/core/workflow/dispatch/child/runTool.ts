@@ -54,6 +54,7 @@ import { prepareSystemToolInvoke } from '../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getWorkflowAppId } from '../utils/source';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../../plugin/teamPluginPolicy';
@@ -235,6 +236,12 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     source: string;
     toolId: string;
   }) => {
+    if (isDebugToolSource(source)) {
+      return assertDebugToolSourceAccess({
+        tmbId: String(runningUserInfo.tmbId),
+        source
+      });
+    }
     if (!isTeamPluginSource(source)) return source;
 
     await assertTeamPluginSourceAccess({
@@ -274,7 +281,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const toolDetail = await systemToolRepo.getSystemToolDetail({
         pluginId: toolConfig.systemTool.toolId,
-        source: toolSource,
+        source: runtimeToolSource,
         version: tool.version ?? version,
         fallbackLatestVersion: true
       });

@@ -1827,7 +1827,7 @@ describe('getAgentRuntimeTools schema loading', () => {
     });
 
     const tools = await getAgentRuntimeTools({
-      tmbId: 'tmb_1',
+      tmbId: 'tmb-1',
       tools: [
         {
           id: 'systemTool-gpjj5s',
@@ -1879,7 +1879,7 @@ describe('getAgentRuntimeTools schema loading', () => {
     }));
 
     const tools = await getAgentRuntimeTools({
-      tmbId: 'tmb_1',
+      tmbId: 'tmb-1',
       tools: [
         { id: 'systemTool-weather', source: 'system', config: {} },
         { id: 'systemTool-weather', source: 'teamId:team_1', config: {} },
@@ -1902,6 +1902,16 @@ describe('getAgentRuntimeTools schema loading', () => {
       'teamId:team_1',
       'debug:tmbId:tmb-1'
     ]);
+  });
+
+  it('skips foreign debug source tools before reading SystemToolRepo', async () => {
+    const tools = await getAgentRuntimeTools({
+      tmbId: 'tmb-attacker',
+      tools: [{ id: 'systemTool-weather', source: 'debug:tmbId:tmb-victim', config: {} }]
+    });
+
+    expect(tools).toEqual([]);
+    expect(getSystemToolDetailMock).not.toHaveBeenCalled();
   });
 
   it('keeps runtime ids distinct after normalizing plugin ids', async () => {

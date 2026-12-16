@@ -261,6 +261,7 @@ export const getAuthorizedSystemToolTemplateCatalog = async (
           getClientToolPreviewNode({
             appId: item.id,
             teamId: context.teamId,
+            tmbId: context.tmbId,
             source: item.source,
             getLatestVersion: true,
             lang: context.lang

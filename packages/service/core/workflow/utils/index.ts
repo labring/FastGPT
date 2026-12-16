@@ -13,6 +13,7 @@ import {
   isTeamPluginSource
 } from '@fastgpt/global/core/app/tool/utils';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../plugin/teamPluginPolicy';
@@ -46,13 +47,15 @@ export const filterSearchResultsByMaxChars = async (
  */
 export async function getSystemToolRunTimeNodeFromSystemToolset({
   toolSetNode,
-  teamId
+  teamId,
+  tmbId
 }: {
   toolSetNode: Pick<
     RuntimeNodeItemType,
     'toolConfig' | 'inputs' | 'nodeId' | 'version' | 'metadataLocale'
   >;
   teamId?: string;
+  tmbId?: string;
 }): Promise<RuntimeNodeItemType[]> {
   const metadataLocale = toolSetNode.metadataLocale ?? 'en';
   const systemToolId = toolSetNode.toolConfig?.systemToolSet?.toolId;
@@ -65,6 +68,9 @@ export async function getSystemToolRunTimeNodeFromSystemToolset({
     return 'system';
   })();
   const systemToolSource = await (async () => {
+    if (isDebugToolSource(toolConfigSource)) {
+      return assertDebugToolSourceAccess({ tmbId, source: toolConfigSource });
+    }
     if (!isTeamPluginSource(toolConfigSource)) return toolConfigSource;
     if (!teamId) return Promise.reject('plugin.team_id_required');
 

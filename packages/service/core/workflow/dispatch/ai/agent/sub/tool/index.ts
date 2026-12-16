@@ -46,6 +46,7 @@ import {
 } from '../../../../../../../common/system/abort';
 import { getWorkflowAppId } from '../../../../utils/source';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../../../../../plugin/teamPluginPolicy';
@@ -141,6 +142,12 @@ export const dispatchTool = async ({
     source: string;
     toolId: string;
   }) => {
+    if (isDebugToolSource(source)) {
+      return assertDebugToolSourceAccess({
+        tmbId: String(runningUserInfo.tmbId),
+        source
+      });
+    }
     if (!isTeamPluginSource(source)) return source;
 
     await assertTeamPluginSourceAccess({
@@ -180,7 +187,7 @@ export const dispatchTool = async ({
       const toolDetail = systemToolRepo.getSystemToolDetail
         ? await systemToolRepo.getSystemToolDetail({
             pluginId: toolConfig.systemTool.toolId,
-            source: toolSource,
+            source: runtimeToolSource,
             version: tool.version ?? version,
             fallbackLatestVersion: true
           })

@@ -5,11 +5,16 @@ const mocks = vi.hoisted(() => ({
   getLocale: vi.fn(),
   getSystemToolDetail: vi.fn(),
   getSystemToolDisplayInfo: vi.fn(),
-  getInstance: vi.fn()
+  getInstance: vi.fn(),
+  authCert: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/middle/i18n', () => ({
   getLocale: mocks.getLocale
+}));
+
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  authCert: mocks.authCert
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -71,6 +76,10 @@ describe('system tool path handler', () => {
   });
 
   it('uses explicit debug source when resolving debug toolset paths', async () => {
+    mocks.authCert.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: 'tmb-1'
+    });
     mocks.getSystemToolDisplayInfo.mockResolvedValueOnce({
       name: 'Debug Toolset'
     });
@@ -100,6 +109,47 @@ describe('system tool path handler', () => {
       lang: 'en',
       source: 'debug:tmbId:tmb-1'
     });
+  });
+
+  it('rejects unauthenticated and cross-member debug toolset path requests', async () => {
+    mocks.authCert.mockRejectedValueOnce('unAuthorization');
+    await expect(
+      handler(
+        {
+          query: {
+            sourceId: 'systemTool-debug-toolset/child',
+            source: 'debug:tmbId:tmb-victim',
+            type: 'parent'
+          }
+        } as ApiRequestProps<
+          Record<string, never>,
+          { sourceId: string; source: string; type: 'parent' }
+        >,
+        {} as ApiResponseType<any>
+      )
+    ).rejects.toBe('unAuthorization');
+
+    mocks.authCert.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: 'tmb-other'
+    });
+    await expect(
+      handler(
+        {
+          query: {
+            sourceId: 'systemTool-debug-toolset/child',
+            source: 'debug:tmbId:tmb-victim',
+            type: 'current'
+          }
+        } as ApiRequestProps<
+          Record<string, never>,
+          { sourceId: string; source: string; type: 'current' }
+        >,
+        {} as ApiResponseType<any>
+      )
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    expect(mocks.getSystemToolDisplayInfo).not.toHaveBeenCalled();
   });
 
   it.each(['geocode', 'catalog/geocode', '/catalog/geocode'])(

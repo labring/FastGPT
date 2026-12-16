@@ -16,7 +16,9 @@ import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/
 import {
   getAgentToolSource,
   getTeamPluginSource,
+  isDebugToolSource,
   isTeamPluginSource,
+  parseDebugToolSource,
   resolveSystemToolDetailSource,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
@@ -172,10 +174,12 @@ export const createSystemToolResourceKeyCache = (): SystemToolResourceKeyCache =
 
 const extractSelectedToolIdentity = ({
   tool,
-  teamId
+  teamId,
+  tmbId
 }: {
   tool: Record<string, unknown>;
   teamId?: string;
+  tmbId?: string;
 }): SelectedToolCandidateIdentity | undefined => {
   const rawToolId =
     typeof tool.id === 'string' && tool.id.trim()
@@ -206,6 +210,12 @@ const extractSelectedToolIdentity = ({
     isTeamPluginSource(runtimeSource) &&
     teamId &&
     runtimeSource !== getTeamPluginSource(teamId)
+  ) {
+    return undefined;
+  }
+  if (
+    isDebugToolSource(runtimeSource) &&
+    (!tmbId || parseDebugToolSource(runtimeSource)?.tmbId !== tmbId)
   ) {
     return undefined;
   }
@@ -328,10 +338,12 @@ const hasPotentialModelValueInInputs = (
 const collectToolIdentitiesForModelKeyResolution = ({
   nodes,
   teamId,
+  tmbId,
   ...options
 }: {
   nodes: unknown[];
   teamId?: string;
+  tmbId?: string;
 } & ModelCandidateOptions): SelectedToolCandidateIdentity[] => {
   const identities: SelectedToolCandidateIdentity[] = [];
 
@@ -355,7 +367,7 @@ const collectToolIdentitiesForModelKeyResolution = ({
         const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs, options);
         if (!hasConfigCandidate && !hasInputCandidate) continue;
 
-        const identity = extractSelectedToolIdentity({ tool, teamId });
+        const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
         if (identity) {
           identities.push(identity);
         }
@@ -373,12 +385,14 @@ const collectToolIdentitiesForModelKeyResolution = ({
 export const resolveSelectedToolModelKeysResolver = async ({
   nodes,
   teamId,
+  tmbId,
   cache = createSystemToolResourceKeyCache(),
   onToolDetailError = 'ignore',
   ...candidateOptions
 }: {
   nodes?: unknown;
   teamId?: string;
+  tmbId?: string;
   cache?: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
 } & ModelCandidateOptions): Promise<SelectedToolModelKeysResolution> => {
@@ -393,6 +407,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
   const identities = collectToolIdentitiesForModelKeyResolution({
     nodes,
     teamId,
+    tmbId,
     ...candidateOptions
   });
   if (identities.length === 0) {
@@ -431,7 +446,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
   return {
     getSelectedToolModelKeys: (tool: Record<string, unknown>) => {
-      const identity = extractSelectedToolIdentity({ tool, teamId });
+      const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
       if (!identity) return [];
       return resolvedKeysByIdentity.get(getToolCandidateIdentityKey(identity)) ?? [];
     },
@@ -441,10 +456,12 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
 const collectSelectedToolResourceCandidates = ({
   nodes = [],
-  teamId
+  teamId,
+  tmbId
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
+  tmbId?: string;
 }): UnresolvedToolResourceCandidate[] => {
   const candidates: UnresolvedToolResourceCandidate[] = [];
 
@@ -470,7 +487,7 @@ const collectSelectedToolResourceCandidates = ({
           continue;
         }
 
-        const identity = extractSelectedToolIdentity({ tool, teamId });
+        const identity = extractSelectedToolIdentity({ tool, teamId, tmbId });
         if (!identity) continue;
 
         candidates.push({
@@ -557,6 +574,7 @@ const collectManualToolResourceConfigEntries = ({
 const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -564,6 +582,7 @@ const inspectSelectedToolResources = async ({
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   /** 为 true 时将解析后的稳定 modelId 写回 `selectedTools[*].config`，保证工作流与快照一致。 */
@@ -572,7 +591,8 @@ const inspectSelectedToolResources = async ({
 }): Promise<AppResourcesExtractionResult> => {
   const candidates = collectSelectedToolResourceCandidates({
     nodes,
-    teamId
+    teamId,
+    tmbId
   });
 
   if (candidates.length === 0) {
@@ -655,17 +675,20 @@ const inspectSelectedToolResources = async ({
 export const extractSelectedToolResources = async ({
   nodes = [],
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore'
 }: {
   nodes?: readonly unknown[];
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectSelectedToolResources({
     nodes,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError
   });
@@ -680,6 +703,7 @@ export const inspectAppResourcesWithToolModels = async ({
   nodes = [],
   chatConfig,
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -688,6 +712,7 @@ export const inspectAppResourcesWithToolModels = async ({
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
@@ -698,6 +723,7 @@ export const inspectAppResourcesWithToolModels = async ({
     await inspectSelectedToolResources({
       nodes,
       teamId,
+      tmbId,
       modelHandle,
       onToolDetailError,
       normalizeToolModelConfig,
@@ -717,6 +743,7 @@ export const extractAppResourcesWithToolModels = async ({
   nodes = [],
   chatConfig,
   teamId,
+  tmbId,
   modelHandle,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
@@ -725,6 +752,7 @@ export const extractAppResourcesWithToolModels = async ({
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
@@ -734,6 +762,7 @@ export const extractAppResourcesWithToolModels = async ({
     nodes,
     chatConfig,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError,
     normalizeToolModelConfig,
@@ -753,12 +782,14 @@ const resolvePreservedUnresolvedToolResources = async ({
   draftNodes,
   baseline,
   teamId,
+  tmbId,
   modelHandle
 }: {
   unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
   draftNodes: readonly unknown[];
   baseline: AppResourcesType;
   teamId?: string;
+  tmbId?: string;
   modelHandle?: ModelHandle;
 }): Promise<AppResourcesType> => {
   if (unresolvedToolCandidates.length === 0 || baseline.length === 0) return [];
@@ -775,7 +806,8 @@ const resolvePreservedUnresolvedToolResources = async ({
 
   const draftCandidates = collectSelectedToolResourceCandidates({
     nodes: draftNodes,
-    teamId
+    teamId,
+    tmbId
   });
   if (draftCandidates.length === 0) return [];
 
@@ -972,6 +1004,7 @@ export const resolveAppResourcesByPermission = async ({
           draftNodes: decodeToolSetNodesFromStorage(resolvedDraft.nodes),
           baseline,
           teamId,
+          tmbId,
           modelHandle
         })
       : [];
@@ -1113,6 +1146,7 @@ export const prepareAppWorkflowResources = async ({
     nodes,
     chatConfig,
     teamId,
+    tmbId,
     modelHandle,
     onToolDetailError: 'throw',
     normalizeToolModelConfig: true

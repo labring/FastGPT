@@ -190,7 +190,7 @@ const formatAppWorkflowForSave = async ({
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: 'fallback'
   });
-  await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId });
+  await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId, tmbId });
   await assertNodesTeamSecretAccess({
     nodes: workflow.nodes,
     previousNodes,
@@ -285,6 +285,7 @@ export const onCreateApp = async ({
             nodes: workflow.nodes,
             chatConfig: workflow.chatConfig,
             teamId,
+            tmbId,
             modelHandle,
             onToolDetailError: 'ignore',
             normalizeToolModelConfig: true

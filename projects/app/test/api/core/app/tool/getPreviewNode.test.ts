@@ -5,7 +5,8 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 const mocks = vi.hoisted(() => ({
   getClientToolPreviewNode: vi.fn(),
   getLocale: vi.fn(),
-  authApp: vi.fn()
+  authApp: vi.fn(),
+  authCert: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/utils/client', () => ({
@@ -18,6 +19,10 @@ vi.mock('@fastgpt/service/common/middle/i18n', () => ({
 
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authApp: mocks.authApp
+}));
+
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  authCert: mocks.authCert
 }));
 
 import handler from '@/pages/api/core/app/tool/getPreviewNode';
@@ -38,6 +43,11 @@ describe('get preview node handler', () => {
   });
 
   it('passes debug source explicitly without encoding it into appId', async () => {
+    mocks.authCert.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: 'tmb-1'
+    });
+
     const res = await Call(handler, {
       query: {
         appId: 'systemTool-weather',
@@ -47,17 +57,35 @@ describe('get preview node handler', () => {
     });
 
     expect(res.code).toBe(200);
+    expect(mocks.authCert).toHaveBeenCalledTimes(1);
     expect(mocks.getClientToolPreviewNode).toHaveBeenCalledWith({
       appId: 'systemTool-weather',
       versionId: '',
       getLatestVersion: undefined,
       lang: 'zh',
-      source: 'debug:tmbId:tmb-1'
+      source: 'debug:tmbId:tmb-1',
+      tmbId: 'tmb-1'
     });
     expect(res.data).toMatchObject({
       pluginId: 'systemTool-weather',
       source: 'debug:tmbId:tmb-1'
     });
+  });
+
+  it('rejects unauthenticated preview requests for debug sources', async () => {
+    mocks.authCert.mockRejectedValueOnce('unAuthorization');
+
+    const res = await Call(handler, {
+      query: {
+        appId: 'systemTool-weather',
+        versionId: '',
+        source: 'debug:tmbId:tmb-victim'
+      }
+    });
+
+    expect(res.code).toBe(500);
+    expect(res.error).toBe('unAuthorization');
+    expect(mocks.getClientToolPreviewNode).not.toHaveBeenCalled();
   });
 
   it('authorizes parent app id when previewing untyped V2 child tool lookup ids', async () => {

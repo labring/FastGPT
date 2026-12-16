@@ -1620,6 +1620,53 @@ describe('prepareAppWorkflowResources', () => {
         teamId
       });
       expect(extractedSingle).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Debug tools from another member (or without tmbId) must not be queried or extracted.
+      schemaDetailSpy.mockClear();
+      const debugNodes = [
+        {
+          nodeId: 'agent-debug-tool',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              value: [
+                {
+                  id: 'systemTool-kbSearch',
+                  name: 'KB Search',
+                  source: 'debug:tmbId:tmb-owner',
+                  config: {
+                    datasets: String(verifiedDataset._id)
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ];
+
+      const foreignExtraction = await inspectAppResourcesWithToolModels({
+        nodes: debugNodes as any,
+        teamId,
+        tmbId: 'tmb-attacker'
+      });
+      expect(foreignExtraction.resources).toEqual([]);
+      expect(schemaDetailSpy).not.toHaveBeenCalled();
+
+      const ownerExtraction = await inspectAppResourcesWithToolModels({
+        nodes: debugNodes as any,
+        teamId,
+        tmbId: 'tmb-owner'
+      });
+      expect(ownerExtraction.resources).toEqual([
+        { type: 'dataset', id: String(verifiedDataset._id) }
+      ]);
+      expect(schemaDetailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pluginId: 'systemTool-kbSearch',
+          source: 'debug:tmbId:tmb-owner'
+        })
+      );
     } finally {
       schemaDetailSpy.mockRestore();
     }

@@ -67,6 +67,7 @@ import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../..
 import { getWorkflowResourceContext } from '../../../../context';
 import { getTmbInfoByTmbId } from '../../../../../../../support/user/team/controller';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../../../../../plugin/teamPluginPolicy';
@@ -174,6 +175,9 @@ export const getAgentRuntimeTools = async ({
     })();
     const detailSource = await (async () => {
       const resolvedSource = resolveSystemToolDetailSource({ idSource, runtimeSource });
+      if (isDebugToolSource(resolvedSource)) {
+        return assertDebugToolSourceAccess({ tmbId, source: resolvedSource });
+      }
       if (!isTeamPluginSource(resolvedSource)) {
         return resolvedSource;
       }
@@ -744,7 +748,8 @@ export const getAgentRuntimeTools = async ({
                 metadataLocale: toolNode.metadataLocale,
                 version: toolNode.version
               },
-              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined
+              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined,
+              tmbId
             });
 
             return children.map((child) => buildSubApp(child));

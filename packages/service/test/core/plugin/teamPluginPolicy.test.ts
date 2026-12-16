@@ -35,6 +35,7 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 }));
 
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginInstallEnabled,
   assertTeamPluginSourceAccess,
   getTeamPluginPolicy,
@@ -135,6 +136,48 @@ describe('assertTeamPluginSourceAccess', () => {
         pluginId: 'weather'
       })
     ).rejects.toBe('plugin.team_not_installed');
+  });
+});
+
+describe('assertDebugToolSourceAccess', () => {
+  it('allows debug source owned by the current member', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-a',
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).resolves.toBe('debug:tmbId:tmb-a');
+  });
+
+  it('rejects missing or empty tmbId', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: '',
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+  });
+
+  it('rejects debug source owned by another member or malformed source', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-attacker',
+        source: 'debug:tmbId:tmb-victim'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-a',
+        source: 'debug:tmbId:tmb-a:extra'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
   });
 });
 

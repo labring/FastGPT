@@ -6,6 +6,7 @@ import {
   getTeamPluginSource,
   isDebugToolSource,
   isTeamPluginSource,
+  parseDebugToolSource,
   parseTeamPluginSource
 } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -131,6 +132,24 @@ export const assertTeamPluginSourceAccess = async ({
   }
 
   await assertTeamPluginInstalled({ teamId, pluginId, tx, useReadReplica });
+  return source;
+};
+
+/** 校验调试工具 source 属于当前执行成员，防止未认证或跨成员读取/执行他人调试插件。 */
+export const assertDebugToolSourceAccess = async ({
+  tmbId,
+  source
+}: {
+  tmbId?: string;
+  source: string;
+}) => {
+  if (!tmbId) {
+    return Promise.reject('plugin.debug_tmb_id_required');
+  }
+  const parsedSource = parseDebugToolSource(source);
+  if (!parsedSource || parsedSource.tmbId !== tmbId) {
+    return Promise.reject('plugin.debug_source_forbidden');
+  }
   return source;
 };
 
