@@ -26,7 +26,10 @@ const createMockRepo = () => {
 describe('DatasetCollectionTagService (DI unit tests)', () => {
   it('trims, drops empty tags, deduplicates preserving repo order, and forwards tx and useReadReplica', async () => {
     const mocks = createMockRepo();
-    const service = new DatasetCollectionTagService({ datasetCollectionTagRepo: mocks.repo });
+    const service = new DatasetCollectionTagService({
+      datasetCollectionTagRepo: mocks.repo,
+      hasLegacyMongoSource: () => true
+    });
     const teamId = createEntityId();
     const datasetId = createEntityId();
     const fakeTx = createTestDbSession();
@@ -58,7 +61,10 @@ describe('DatasetCollectionTagService (DI unit tests)', () => {
 
   it('forwards deleteByDatasets arguments directly (including empty datasetIds) and returns deletedCount', async () => {
     const mocks = createMockRepo();
-    const service = new DatasetCollectionTagService({ datasetCollectionTagRepo: mocks.repo });
+    const service = new DatasetCollectionTagService({
+      datasetCollectionTagRepo: mocks.repo,
+      hasLegacyMongoSource: () => true
+    });
     const teamId = createEntityId();
     const ds1 = createEntityId();
     const ds2 = createEntityId();
@@ -81,5 +87,39 @@ describe('DatasetCollectionTagService (DI unit tests)', () => {
       datasetIds: [],
       tx: fakeTx
     });
+  });
+
+  it('short-circuits before touching repository or OceanBase tx when hasLegacyMongoSource is false', async () => {
+    const mocks = createMockRepo();
+    const service = new DatasetCollectionTagService({
+      datasetCollectionTagRepo: mocks.repo,
+      hasLegacyMongoSource: () => false
+    });
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const oceanBaseTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+
+    await expect(
+      service.listLegacyTagNames({
+        teamId,
+        datasetId,
+        tx: oceanBaseTx,
+        useReadReplica: true
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      service.deleteByDatasets({
+        teamId,
+        datasetIds: [datasetId],
+        tx: oceanBaseTx
+      })
+    ).resolves.toBe(0);
+
+    expect(mocks.listByDataset).not.toHaveBeenCalled();
+    expect(mocks.deleteByDatasets).not.toHaveBeenCalled();
   });
 });
