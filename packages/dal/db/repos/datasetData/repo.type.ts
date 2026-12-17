@@ -127,10 +127,12 @@ export const TolerantImageDescMapReadSchema = z
     return Object.fromEntries(entries);
   });
 
+// 使用 z.record().optional().catch(undefined) 而非 isPlainRecord，确保顶层 BSON Date / ObjectId
+// 这类非普通对象也与上层 OpenAPI z.record 响应契约一致地归一化为 undefined，同时保留普通对象内嵌日期。
 export const TolerantMetadataReadSchema = z
-  .unknown()
+  .record(z.string(), z.unknown())
   .optional()
-  .transform((val) => (isPlainRecord(val) ? val : undefined));
+  .catch(undefined);
 
 export const DatasetDataDraftIndexReadSchema = z.object({
   type: DatasetDataIndexTypeReadSchema,

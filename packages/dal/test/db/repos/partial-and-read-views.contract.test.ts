@@ -433,7 +433,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
   });
 
-  it('tolerates legacy unknown index types, non-object metadata, and non-string imageDescMap entries identically to DatasetData', async () => {
+  it('tolerates legacy unknown index types, non-plain metadata (scalars, Date, ObjectId), and non-string imageDescMap entries identically to DatasetData', async () => {
     const repo = injectRepo(DatasetTrainingErrorRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -441,7 +441,10 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     const collectionId = createEntityId();
     const unknownIndexChunkId = new Types.ObjectId();
     const scalarMetadataChunkId = new Types.ObjectId();
+    const dateMetadataChunkId = new Types.ObjectId();
+    const oidMetadataChunkId = new Types.ObjectId();
     const mixedImageDescChunkId = new Types.ObjectId();
+    const nestedDate = new Date('2026-01-02T00:00:00.000Z');
 
     await harness.insertRawRow({
       collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
@@ -469,6 +472,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
           indexErrorMsg: 'unknown index type err',
           q: 'chunk-unknown-index',
           chunkIndex: 1,
+          metadata: { source: 'pdf', createdAt: nestedDate },
           indexes: [{ type: 'future_index_type', text: 'future vector text' }]
         }
       }),
@@ -492,6 +496,40 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
       harness.insertRawRow({
         collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
         doc: {
+          _id: dateMetadataChunkId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'bson date metadata err',
+          q: 'chunk-date-metadata',
+          chunkIndex: 3,
+          metadata: new Date('2026-01-01T00:00:00.000Z'),
+          indexes: []
+        }
+      }),
+      harness.insertRawRow({
+        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+        doc: {
+          _id: oidMetadataChunkId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          datasetId: new Types.ObjectId(datasetId),
+          collectionId: new Types.ObjectId(collectionId),
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'bson objectId metadata err',
+          q: 'chunk-oid-metadata',
+          chunkIndex: 4,
+          metadata: new Types.ObjectId(),
+          indexes: []
+        }
+      }),
+      harness.insertRawRow({
+        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+        doc: {
           _id: mixedImageDescChunkId,
           teamId: new Types.ObjectId(teamId),
           tmbId: new Types.ObjectId(tmbId),
@@ -501,7 +539,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
           indexError: true,
           indexErrorMsg: 'mixed imageDescMap err',
           q: 'chunk-mixed-image-desc',
-          chunkIndex: 3,
+          chunkIndex: 5,
           imageDescMap: { img1: 'ok', img2: 123, img3: null },
           indexes: 'legacy-scalar-indexes'
         }
@@ -515,8 +553,8 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
       offset: 0,
       limit: 10
     });
-    expect(itemPage.total).toBe(3);
-    expect(itemPage.items).toHaveLength(3);
+    expect(itemPage.total).toBe(5);
+    expect(itemPage.items).toHaveLength(5);
 
     const unknownIndexItem = itemPage.items.find(
       (item) => item._id === unknownIndexChunkId.toHexString()
@@ -524,11 +562,12 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
     expect(unknownIndexItem?.indexes).toEqual([
       { type: DatasetDataIndexTypeEnum.custom, text: 'future vector text' }
     ]);
+    expect(unknownIndexItem?.dataMetadata).toEqual({ source: 'pdf', createdAt: nestedDate });
 
-    const scalarMetadataItem = itemPage.items.find(
-      (item) => item._id === scalarMetadataChunkId.toHexString()
-    );
-    expect(scalarMetadataItem?.dataMetadata).toBeUndefined();
+    for (const badId of [scalarMetadataChunkId, dateMetadataChunkId, oidMetadataChunkId]) {
+      const badMetaItem = itemPage.items.find((item) => item._id === badId.toHexString());
+      expect(badMetaItem?.dataMetadata).toBeUndefined();
+    }
 
     const mixedImageDescItem = itemPage.items.find(
       (item) => item._id === mixedImageDescChunkId.toHexString()
@@ -540,12 +579,12 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
       scope: { teamId, datasetId },
       offset: 0,
       limit: 10,
-      itemLimit: 5
+      itemLimit: 10
     });
     expect(colPage.total).toBe(1);
     expect(colPage.list).toHaveLength(1);
-    expect(colPage.list[0].errorCount).toBe(3);
-    expect(colPage.list[0].items).toHaveLength(3);
+    expect(colPage.list[0].errorCount).toBe(5);
+    expect(colPage.list[0].items).toHaveLength(5);
 
     // 验证 DAL 归一化结果直接通过对外 OpenAPI 响应契约校验
     expect(
@@ -553,7 +592,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
         total: itemPage.total,
         list: itemPage.items
       }).list
-    ).toHaveLength(3);
+    ).toHaveLength(5);
     expect(
       GetDatasetTrainingErrorResponseSchema.parse({
         total: colPage.total,
@@ -569,7 +608,7 @@ describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
           hasMoreItems: items.length < errorCount
         }))
       }).list[0].items
-    ).toHaveLength(3);
+    ).toHaveLength(5);
   });
 });
 
