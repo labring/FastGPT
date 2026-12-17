@@ -209,7 +209,7 @@ export const prepareDatasetCollectionParse = async ({
         };
       }
       if (collection.type === DatasetCollectionTypeEnum.externalFile) {
-        if (!collection.externalFileUrl) return Promise.reject('externalFileId is missing');
+        if (!collection.externalFileUrl) return Promise.reject('externalFileUrl is missing');
         return {
           type: DatasetSourceReadTypeEnum.externalFile,
           sourceId: collection.externalFileUrl,

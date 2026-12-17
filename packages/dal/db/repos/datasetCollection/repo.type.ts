@@ -118,7 +118,8 @@ export const DatasetCollectionTrainingReadSchema = z.object({
       clearBeforePromote: optionalNullToUndefined(z.boolean()),
       parseRunId: optionalNullToUndefined(z.string().min(1)),
       stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
-      nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative())
+      nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),
+      pendingHashRawText: optionalNullToUndefined(z.string())
     })
   ),
   usageId: EntityIdSchema,
@@ -143,7 +144,8 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
       clearBeforePromote: z.boolean().optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
-      nextPromoteSeq: z.number().int().nonnegative().optional()
+      nextPromoteSeq: z.number().int().nonnegative().optional(),
+      pendingHashRawText: z.string().optional()
     })
     .optional(),
   usageId: EntityIdStringSchema,
@@ -187,6 +189,7 @@ export const DatasetCollectionReadSchema = z.object({
 
   rawTextLength: optionalNullToUndefined(z.number()),
   hashRawText: optionalNullToUndefined(z.string()),
+  parseIncomplete: optionalNullToUndefined(z.boolean()),
 
   metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
   forbid: optionalNullToUndefined(z.boolean()),
@@ -702,6 +705,7 @@ export const CreateDatasetCollectionWriteSchema = z.object({
   externalFileUrl: z.string().optional(),
   rawTextLength: z.number().optional(),
   hashRawText: z.string().optional(),
+  parseIncomplete: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
   forbid: z.boolean().optional(),
   inheritPermission: z.boolean().optional(),
@@ -1262,6 +1266,7 @@ export type DatasetCollectionRepository = {
         parseRunId?: string;
         stagedCount?: number;
         nextPromoteSeq?: number;
+        pendingHashRawText?: string;
       } & DatasetCollectionParsePayload)
     | null
   >;
@@ -1322,13 +1327,22 @@ export type DatasetCollectionRepository = {
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
-  /** 在同步原地更新清空旧分块与旧向量后关闭 `clearBeforePromote` 标记（0 分块时一并关闭 `training.parse`）。 */
+  /** 在清旧阶段首次改动正式表时清除旧版已落地哈希并标记残缺态，避免后续取消或重同步将残缺集合误判为完整版本。 */
+  markTrainingParseFormalMutated: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 在同步原地更新清空旧分块与旧向量后关闭 `clearBeforePromote` 标记（0 分块时一并关闭 `training.parse` 并发布已落地哈希）。 */
   finishTrainingParseClearing: (
     params: {
       collectionId: string;
       runId: string;
       parseRunId: string;
       completeParse?: boolean;
+      hashRawText?: string;
     } & DbWriteOptions
   ) => Promise<boolean>;
   /** 在每页转正事务内原子推进已连续搬运序号，防止缺页或并发乱序推进。 */

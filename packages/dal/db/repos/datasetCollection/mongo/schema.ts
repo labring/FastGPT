@@ -29,6 +29,7 @@ export type DatasetCollectionParseMongoDoc = {
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
+  pendingHashRawText?: string;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -66,6 +67,7 @@ export type DatasetCollectionMongoDoc = {
 
   rawTextLength?: number;
   hashRawText?: string;
+  parseIncomplete?: boolean;
 
   metadata?: Record<string, unknown>;
   deleteTime?: Date;
@@ -142,7 +144,8 @@ const CollectionParseMongoSchema = new Schema(
     clearBeforePromote: Boolean,
     parseRunId: String,
     stagedCount: Number,
-    nextPromoteSeq: Number
+    nextPromoteSeq: Number,
+    pendingHashRawText: String
   },
   { _id: false }
 );
@@ -231,6 +234,7 @@ const DatasetCollectionMongoSchema = new Schema(
 
     rawTextLength: Number,
     hashRawText: String,
+    parseIncomplete: Boolean,
 
     metadata: {
       type: Object,

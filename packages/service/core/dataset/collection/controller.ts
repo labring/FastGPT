@@ -689,7 +689,7 @@ export const createCollectionAndInsertData = async ({
             trainingType,
             chunkSize: formatCreateCollectionParams.chunkSize,
             indexSize: formatCreateCollectionParams.indexSize,
-            // 不提前落盘 hashRawText/rawTextLength，待 Worker 暂存提交成功后再原子写入；
+            // 不提前落盘 hashRawText/rawTextLength，待 Worker 完整转正后再原子发布 hashRawText；
             // 若异步容量/模型校验失败，下次整站爬取可识别未落地并原地重试恢复。
             tx: activeTx
           });

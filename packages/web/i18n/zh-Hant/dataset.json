@@ -55,7 +55,7 @@
   "collection_metadata_custom_pdf_parse": "PDF 增強解析",
   "collection_name": "數據集名稱",
   "collection_sync": "立即同步",
-  "collection_sync_confirm_tip": "確定要開始同步資料嗎？系統會比對最新資料；若內容不同，將建立新集合並刪除舊集合。",
+  "collection_sync_confirm_tip": "確定要開始同步資料嗎？系統會比對最新資料；若內容有變化，將在目前集合內替換並重新訓練分塊（同步期間暫停分塊編輯）。",
   "collection_tags": "集合標籤",
   "core.dataset.tags.array": "選項",
   "core.dataset.tags.date": "日期",

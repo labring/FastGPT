@@ -133,6 +133,7 @@ type CommittedParseState = {
   parseRunId: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
+  pendingHashRawText?: string;
 } & Pick<DatasetCollectionParsePayload, 'clearBeforePromote'>;
 
 const getWorkScope = (
@@ -429,6 +430,7 @@ async function clearExistingCollectionDataForPromotion(
     }
 
     let consecutiveUnknownOutcomes = 0;
+    let markedFormalMutated = false;
 
     for (;;) {
       if (!(await stillOwnsRun(ownership))) return 'stopped';
@@ -444,7 +446,20 @@ async function clearExistingCollectionDataForPromotion(
             tx
           });
           if (qaDeleted > 0) {
-            return { done: false as const, completedParse: false as const };
+            if (!markedFormalMutated) {
+              const marked = await datasetCollectionRepo.markTrainingParseFormalMutated({
+                collectionId: String(ownership.collectionId),
+                runId: ownership.runId,
+                parseRunId,
+                tx
+              });
+              if (!marked) {
+                throw new Error(
+                  `Failed to mark formal mutation during QA clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                );
+              }
+            }
+            return { done: false as const, completedParse: false as const, mutatedFormal: true };
           }
 
           const batch = await datasetDataRepo.listBatchForClearing({
@@ -479,7 +494,20 @@ async function clearExistingCollectionDataForPromotion(
                 `Staged parse clearing delete mismatch for collection ${scope.collectionId} (expected=${batch.length}, deleted=${deletedCount})`
               );
             }
-            return { done: false as const, completedParse: false as const };
+            if (!markedFormalMutated) {
+              const marked = await datasetCollectionRepo.markTrainingParseFormalMutated({
+                collectionId: String(ownership.collectionId),
+                runId: ownership.runId,
+                parseRunId,
+                tx
+              });
+              if (!marked) {
+                throw new Error(
+                  `Failed to mark formal mutation during data clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                );
+              }
+            }
+            return { done: false as const, completedParse: false as const, mutatedFormal: true };
           }
 
           const finished = await datasetCollectionRepo.finishTrainingParseClearing({
@@ -487,6 +515,9 @@ async function clearExistingCollectionDataForPromotion(
             runId: ownership.runId,
             parseRunId,
             completeParse: completeParseOnEmpty,
+            ...(completeParseOnEmpty && committedParse.pendingHashRawText !== undefined
+              ? { hashRawText: committedParse.pendingHashRawText }
+              : {}),
             tx
           });
           if (!finished) {
@@ -494,10 +525,17 @@ async function clearExistingCollectionDataForPromotion(
               `Failed to finish staged parse clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
             );
           }
-          return { done: true as const, completedParse: completeParseOnEmpty };
+          return {
+            done: true as const,
+            completedParse: completeParseOnEmpty,
+            mutatedFormal: false
+          };
         });
 
         if (!step) return 'stopped';
+        if (step.mutatedFormal) {
+          markedFormalMutated = true;
+        }
         consecutiveUnknownOutcomes = 0;
         if (step.done) {
           return step.completedParse ? 'completed_parse' : 'ready_to_promote';
@@ -737,6 +775,9 @@ async function promoteStagedParseChunks(
               collectionId: String(ownership.collectionId),
               runId: ownership.runId,
               expectedParseRunId: parseRunId,
+              ...(committedParse.pendingHashRawText !== undefined
+                ? { update: { hashRawText: committedParse.pendingHashRawText } }
+                : {}),
               tx
             });
             if (!completed) {
@@ -798,7 +839,8 @@ async function processParse(
       parseRunId: parseState.parseRunId,
       stagedCount: parseState.stagedCount,
       nextPromoteSeq: parseState.nextPromoteSeq,
-      clearBeforePromote: parseState.clearBeforePromote
+      clearBeforePromote: parseState.clearBeforePromote,
+      pendingHashRawText: parseState.pendingHashRawText
     });
   }
 
@@ -1142,7 +1184,8 @@ async function processParse(
     parseRunId,
     stagedCount: stageAndCommit.value.stagedCount,
     nextPromoteSeq: 0,
-    clearBeforePromote
+    clearBeforePromote,
+    pendingHashRawText: parseCollectionUpdate?.hashRawText
   });
 }
 

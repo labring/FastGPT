@@ -546,15 +546,26 @@ export const syncCollection = async (
   // 判断是否为“首次异步导入已被 Worker 领取且尚未提交”，此类在途任务不接受周期同步抢断重置，避免白耗 PDF/AI 分段 token。
   const isClaimedInitialParseInProgress = (doc: DatasetCollectionDTO) =>
     !doc.hashRawText &&
+    !doc.parseIncomplete &&
     doc.training?.parse?.status === 'active' &&
     !doc.training.parse.parseRunId &&
     Boolean(doc.training.runId);
 
-  // 判断是否命中已提交完整性失败态（带 parseRunId 且 status=error）：即使新 hash 已写入也必须重建，不可误判 sameRaw。
+  // 判断是否命中已提交完整性失败态（带 parseRunId 且 status=error）：即使存在历史哈希也必须重建，不可误判 sameRaw。
   const isCommittedParseFailed = (doc: DatasetCollectionDTO) =>
     Boolean(doc.training?.parse?.parseRunId && doc.training.parse.status === 'error');
 
-  // 从主库读取当前权威状态（仅以库中 hashRawText 判断正文是否已落地，不回退调用方快照）。
+  // 判重仅认正式表已完整落地的 hashRawText，或当前正在清旧/转正的同正文 active 批次（pendingHashRawText）；
+  // 若已提交 active 批次正在落地其他正文，绝不能命中旧 hashRawText 判 sameRaw，须交由下游返 409。
+  const hasMatchedContent = (doc: DatasetCollectionDTO) => {
+    const parse = doc.training?.parse;
+    if (parse?.parseRunId) {
+      return parse.status === 'active' && parse.pendingHashRawText === hashRawText;
+    }
+    return Boolean(doc.hashRawText && !doc.parseIncomplete && doc.hashRawText === hashRawText);
+  };
+
+  // 从主库读取当前权威状态（仅以库中已落地 hashRawText / 在途 pendingHashRawText 判断，不回退调用方快照）。
   const currentSnapshot = await collectionRepo.findById({ id: collectionId, teamId });
   if (!currentSnapshot) {
     return Promise.reject(DatasetErrEnum.unExistCollection);
@@ -565,12 +576,8 @@ export const syncCollection = async (
     return updateTitleIfChanged(currentSnapshot);
   }
 
-  // 1) 最新正文与已落地正文一致且非已提交失败态：无需重新解析或清旧；若存在未提交过期替换（如 A -> B -> A），原子撤销并回收临时原文。
-  if (
-    currentSnapshot.hashRawText &&
-    currentSnapshot.hashRawText === hashRawText &&
-    !isCommittedParseFailed(currentSnapshot)
-  ) {
+  // 1) 最新正文与已完整落地正文（或在途同正文 active 批次）一致：无需重新解析或清旧；若存在未提交过期替换（如 A -> B -> A），原子撤销并回收临时原文。
+  if (hasMatchedContent(currentSnapshot)) {
     if (
       !currentSnapshot.training?.parse ||
       (currentSnapshot.training.parse.parseRunId &&
@@ -583,7 +590,7 @@ export const syncCollection = async (
       async (tx) => {
         const latest = await collectionRepo.findById({ id: collectionId, teamId, tx });
         if (!latest) throw DatasetErrEnum.unExistCollection;
-        if (latest.hashRawText !== hashRawText || isCommittedParseFailed(latest)) return null;
+        if (!hasMatchedContent(latest)) return null;
         return applyMatchedLandedContent(latest, tx);
       },
       { dialect: 'mongo', timeoutScope: 'commit' }
@@ -630,18 +637,14 @@ export const syncCollection = async (
           await scheduleParseRawTextDeletion({ key: rawTextS3Key, datasetId, tx });
           return { result: await updateTitleIfChanged(latest, tx), needsWakeup: false };
         }
-        // 上传临时正文期间若 Worker 恰好提交了相同正文且非失败态，回收本次临时文件并走统一同正文分支。
-        if (
-          latest.hashRawText &&
-          latest.hashRawText === hashRawText &&
-          !isCommittedParseFailed(latest)
-        ) {
+        // 上传临时正文期间若 Worker 恰好落地或提交了相同正文，回收本次临时文件并走统一同正文分支。
+        if (hasMatchedContent(latest)) {
           await scheduleParseRawTextDeletion({ key: rawTextS3Key, datasetId, tx });
           return applyMatchedLandedContent(latest, tx);
         }
 
         const shouldClearBeforePromote = Boolean(
-          latest.hashRawText || isCommittedParseFailed(latest)
+          latest.hashRawText || latest.parseIncomplete || isCommittedParseFailed(latest)
         );
         await ensureDatasetCollectionTraining(
           {

@@ -1075,8 +1075,13 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       active: true,
       parseRunId,
       stagedCount: 1200,
-      nextPromoteSeq: 0
+      nextPromoteSeq: 0,
+      pendingHashRawText: 'hash-1'
     });
+    // 提交暂存阶段不提前覆写顶层 hashRawText，仅寄存于 training.parse.pendingHashRawText
+    const committedBeforePromote = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(committedBeforePromote?.hashRawText).toBeUndefined();
+    expect(committedBeforePromote?.training?.parse?.pendingHashRawText).toBe('hash-1');
 
     // 推进已转正连续序号：匹配 expectedNextSeq 成功，失配或倒退拒绝
     expect(
@@ -1103,16 +1108,26 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       active: true,
       parseRunId,
       stagedCount: 1200,
-      nextPromoteSeq: 500
+      nextPromoteSeq: 500,
+      pendingHashRawText: 'hash-1'
     });
 
     const updatedDoc = await repo.findById({ id: promotingDoc._id, teamId });
     expect(updatedDoc).toMatchObject({
       name: 'Renamed After Parse',
       rawTextLength: 1024,
-      hashRawText: 'hash-1',
-      training: { parse: { status: 'active', parseRunId, stagedCount: 1200, nextPromoteSeq: 500 } }
+      parseIncomplete: true,
+      training: {
+        parse: {
+          status: 'active',
+          parseRunId,
+          stagedCount: 1200,
+          nextPromoteSeq: 500,
+          pendingHashRawText: 'hash-1'
+        }
+      }
     });
+    expect(updatedDoc?.hashRawText).toBeUndefined();
 
     // 已提交搬运转正的文档：禁止 failTrainingParse、禁止 cancelTrainingTask(cancelParse=true)、禁止团队配额暂停误停
     expect(
@@ -1164,7 +1179,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(true);
 
-    // completeTrainingParse 校验 expectedParseRunId：不匹配拒绝，匹配则关闭 parse
+    // completeTrainingParse 校验 expectedParseRunId：不匹配拒绝，匹配则关闭 parse、发布 hashRawText 并清除 parseIncomplete
     expect(
       await repo.completeTrainingParse({
         collectionId: promotingDoc._id,
@@ -1176,7 +1191,8 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       await repo.completeTrainingParse({
         collectionId: promotingDoc._id,
         runId,
-        expectedParseRunId: parseRunId
+        expectedParseRunId: parseRunId,
+        update: { hashRawText: 'hash-1' }
       })
     ).toBe(true);
     expect(
@@ -1184,6 +1200,9 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     ).toEqual({
       active: false
     });
+    const completedPromotingDoc = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(completedPromotingDoc?.hashRawText).toBe('hash-1');
+    expect(completedPromotingDoc?.parseIncomplete).toBeUndefined();
     expect(
       await repo.isTrainingParseRunProtected({
         collectionId: promotingDoc._id,
@@ -1513,6 +1532,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       parseRunId: 'sync-parse-run',
       stagedCount: 5,
       nextPromoteSeq: 0,
+      pendingHashRawText: 'hash-v2',
       clearBeforePromote: true
     });
     // clearing 期间：bump(pushData)、bump(activateParse)、lockForChunkWrite、advancePromotion、completeParse 全部被原子拒绝

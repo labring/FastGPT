@@ -320,6 +320,37 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
     expect(batches).toHaveLength(0);
   });
 
+  it.each([
+    { label: '0-byte CSV', csv: '' },
+    { label: 'blank-lines-only CSV', csv: '  \n\r\n   \n' }
+  ])('rejects empty $label consistently with upload pre-check', async ({ csv }) => {
+    const batches: unknown[] = [];
+
+    await expect(
+      streamDatasetBackupCsvBatches({
+        rawText: csv,
+        batchSize: 10,
+        onBatch: async (batch) => {
+          batches.push(...batch);
+        }
+      })
+    ).rejects.toThrow('Invalid dataset import content');
+    expect(batches).toHaveLength(0);
+  });
+
+  it('allows header-only CSV with 0 data rows', async () => {
+    const batches: unknown[] = [];
+    const res = await streamDatasetBackupCsvBatches({
+      rawText: 'q,a\n',
+      batchSize: 10,
+      onBatch: async (batch) => {
+        batches.push(...batch);
+      }
+    });
+    expect(res.totalChunks).toBe(0);
+    expect(batches).toHaveLength(0);
+  });
+
   it('preserves legacy custom metadata columns (comma and semicolon) when streaming backup CSV', async () => {
     const commaCsv =
       'q,a,index,Category,SourceURL\nLegacy Q,Legacy A,tag1,docs,https://example.com';

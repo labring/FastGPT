@@ -329,7 +329,8 @@ const TRAINING_PARSE_STATE_PROJECTION = {
   'training.parse.nextPromoteSeq': 1,
   'training.parse.rawTextS3Key': 1,
   'training.parse.pendingName': 1,
-  'training.parse.clearBeforePromote': 1
+  'training.parse.clearBeforePromote': 1,
+  'training.parse.pendingHashRawText': 1
 } as const;
 const TRAINING_PARSE_TASK_PROJECTION = { _id: 1, teamId: 1, datasetId: 1 } as const;
 const PAUSED_TRAINING_ITEM_PROJECTION = {
@@ -3664,11 +3665,16 @@ export class MongoDatasetCollectionRepository
         : undefined;
     const clearBeforePromote =
       active && row.training?.parse?.clearBeforePromote === true ? true : undefined;
+    const pendingHashRawText =
+      parseRunId !== undefined && typeof row.training?.parse?.pendingHashRawText === 'string'
+        ? row.training.parse.pendingHashRawText
+        : undefined;
     return {
       active,
       ...(parseRunId !== undefined ? { parseRunId } : {}),
       ...(stagedCount !== undefined ? { stagedCount } : {}),
       ...(nextPromoteSeq !== undefined ? { nextPromoteSeq } : {}),
+      ...(pendingHashRawText !== undefined ? { pendingHashRawText } : {}),
       ...(rawTextS3Key !== undefined ? { rawTextS3Key } : {}),
       ...(pendingName !== undefined ? { pendingName } : {}),
       ...(clearBeforePromote !== undefined ? { clearBeforePromote } : {})
@@ -3934,11 +3940,17 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
+    // hashRawText 仅代表正式表已完整落地的版本，提交暂存时先寄存于 training.parse.pendingHashRawText，
+    // 直到末页转正或空批清旧完结时才原子发布到集合顶层，避免清旧前失败/取消污染判重基准。
+    const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
     const setFields: Record<string, unknown> = {
-      ...this.buildParseCollectionUpdateFields(update),
+      ...this.buildParseCollectionUpdateFields(nonHashUpdate),
       'training.parse.parseRunId': parseRunId,
       'training.parse.stagedCount': stagedCount,
-      'training.parse.nextPromoteSeq': 0
+      'training.parse.nextPromoteSeq': 0,
+      ...(pendingHashRawText !== undefined
+        ? { 'training.parse.pendingHashRawText': pendingHashRawText }
+        : {})
     };
 
     const res = await this.model.updateOne(
@@ -3964,17 +3976,52 @@ export class MongoDatasetCollectionRepository
     return res.matchedCount > 0;
   }
 
+  async markTrainingParseFormalMutated({
+    collectionId,
+    runId,
+    parseRunId,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (colOid === null || !runId || !parseRunId) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        'training.status': 'active',
+        'training.runId': runId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': parseRunId
+      },
+      {
+        $set: { parseIncomplete: true },
+        $unset: { hashRawText: '' }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
   async finishTrainingParseClearing({
     collectionId,
     runId,
     parseRunId,
     completeParse = false,
+    hashRawText,
     tx
   }: {
     collectionId: string;
     runId: string;
     parseRunId: string;
     completeParse?: boolean;
+    hashRawText?: string;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -3991,12 +4038,17 @@ export class MongoDatasetCollectionRepository
         'training.parse.parseRunId': parseRunId,
         'training.parse.clearBeforePromote': true
       },
-      {
-        $unset: completeParse
-          ? { 'training.parse': '' }
-          : { 'training.parse.clearBeforePromote': '' },
-        $inc: { 'training.revision': 1 }
-      },
+      completeParse
+        ? {
+            ...(hashRawText !== undefined ? { $set: { hashRawText } } : {}),
+            $unset: { 'training.parse': '', parseIncomplete: '' },
+            $inc: { 'training.revision': 1 }
+          }
+        : {
+            $set: { parseIncomplete: true },
+            $unset: { 'training.parse.clearBeforePromote': '', hashRawText: '' },
+            $inc: { 'training.revision': 1 }
+          },
       txOpts
     );
     return res.matchedCount > 0;
@@ -4049,7 +4101,10 @@ export class MongoDatasetCollectionRepository
 
     const res = await this.model.updateOne(
       filter,
-      { $set: { 'training.parse.nextPromoteSeq': nextSeq } },
+      {
+        $set: { 'training.parse.nextPromoteSeq': nextSeq, parseIncomplete: true },
+        $unset: { hashRawText: '' }
+      },
       txOpts
     );
     return res.matchedCount > 0;
@@ -4139,7 +4194,7 @@ export class MongoDatasetCollectionRepository
       },
       {
         ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
-        $unset: { 'training.parse': '' }
+        $unset: { 'training.parse': '', parseIncomplete: '' }
       },
       txOpts
     );

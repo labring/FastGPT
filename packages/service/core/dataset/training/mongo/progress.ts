@@ -95,6 +95,7 @@ export type ActiveDatasetTrainingParseState = {
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
+  pendingHashRawText?: string;
 } & DatasetCollectionParsePayload;
 
 /** 按条数上限与字节预算切分暂存页（单条超大时仍至少切出 1 条避免死循环）。 */

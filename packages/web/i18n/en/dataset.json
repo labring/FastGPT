@@ -55,7 +55,7 @@
   "collection_metadata_custom_pdf_parse": "PDF enhancement analysis",
   "collection_name": "Collection name",
   "collection_sync": "Sync data",
-  "collection_sync_confirm_tip": "Start syncing data? The system compares the latest data and, when content has changed, creates a new Collection and deletes the old one.",
+  "collection_sync_confirm_tip": "Start syncing data? The system compares the latest data and, when content has changed, replaces and retrains the chunks in this Collection (chunk editing is paused during sync).",
   "collection_tags": "Collection Tags",
   "core.dataset.tags.array": "Options",
   "core.dataset.tags.date": "Date",

@@ -55,7 +55,7 @@
   "collection_metadata_custom_pdf_parse": "PDF 고급 분석",
   "collection_name": "컬렉션 이름",
   "collection_sync": "데이터 동기화",
-  "collection_sync_confirm_tip": "데이터 동기화를 시작하시겠습니까? 시스템이 최신 데이터를 가져와 비교합니다. 내용이 다르면 새 컬렉션이 생성되고 기존 컬렉션은 삭제됩니다. 확인해 주세요!",
+  "collection_sync_confirm_tip": "데이터 동기화를 시작하시겠습니까? 시스템이 최신 데이터를 가져와 비교합니다. 내용이 변경되면 현재 컬렉션의 청크를 교체하고 다시 학습합니다(동기화 중에는 청크 편집이 일시 중지됩니다). 확인해 주세요!",
   "collection_tags": "컬렉션 태그",
   "core.dataset.tags.array": "옵션",
   "core.dataset.tags.number": "숫자",

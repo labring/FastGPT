@@ -674,7 +674,7 @@ export const streamDatasetBackupCsvBatches = async ({
   onBatch: (batch: DatasetBackupChunk[]) => Promise<void>;
 }): Promise<{ totalChunks: number }> => {
   if (!rawText) {
-    return { totalChunks: 0 };
+    throw new UserError('Invalid dataset import content');
   }
 
   const safeBatchSize = Math.max(1, Math.floor(batchSize));
@@ -766,6 +766,10 @@ export const streamDatasetBackupCsvBatches = async ({
       }
     }
   });
+
+  if (!layout) {
+    throw new UserError('Invalid dataset import content');
+  }
 
   return { totalChunks };
 };

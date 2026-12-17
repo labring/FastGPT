@@ -264,7 +264,8 @@ export const DatasetCollectionTrainingSchema = z.object({
       clearBeforePromote: z.boolean().optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
-      nextPromoteSeq: z.number().int().nonnegative().optional()
+      nextPromoteSeq: z.number().int().nonnegative().optional(),
+      pendingHashRawText: z.string().optional()
     })
     .optional(),
   usageId: ObjectIdSchema,
@@ -321,6 +322,9 @@ export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
 
   rawTextLength: z.number().optional().meta({ description: '原始文本长度' }),
   hashRawText: z.string().optional().meta({ description: '文本哈希' }),
+  parseIncomplete: z.boolean().optional().meta({
+    description: '正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑'
+  }),
 
   metadata: z.record(z.string(), z.any()).optional().meta({ description: '其他元数据' }),
 

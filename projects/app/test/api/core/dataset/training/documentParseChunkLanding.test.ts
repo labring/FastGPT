@@ -8,6 +8,7 @@ import indexUpdateHandler from '@/pages/api/core/dataset/data/index/update';
 import insertDataHandler from '@/pages/api/core/dataset/data/insertData';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import updateDataHandler from '@/pages/api/core/dataset/data/update';
+import updateTrainingDataHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import {
   deleteDatasetData,
   updateDatasetDataByIndexes,
@@ -49,7 +50,7 @@ import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
-import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
+import { DatasetSchema, type DatasetDataItemType } from '@fastgpt/global/core/dataset/type';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
@@ -2440,11 +2441,17 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
 
         // 绕过 API 入口直调服务层事务（模拟入口预检与 sync 启动之间的 TOCTOU 竞态）：事务内 lockForChunkWrite 同样返回 409
         const embModel = getModelTestDefaults().embedding;
-        const serviceDataItem = {
+        expect(embModel).toBeDefined();
+        if (!embModel) {
+          throw new Error('Expected test default embedding model');
+        }
+        const serviceDataItem: DatasetDataItemType = {
           id: String(existingDoc._id),
           teamId: String(root.teamId),
           datasetId,
           collectionId: syncTarget.collectionId,
+          sourceName: 'sync-write-guard.txt',
+          isOwner: true,
           q: existingDoc.q,
           a: existingDoc.a,
           chunkIndex: existingDoc.chunkIndex,
@@ -3502,7 +3509,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
             { $unset: { 'training.runId': '' } }
           );
 
-        const worker = await initDatasetTrainingWorker();
+        let worker = await initDatasetTrainingWorker();
         try {
           await enqueueDatasetTrainingBatch({
             teamId: String(root.teamId),
@@ -3515,6 +3522,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
             },
             { timeout: 15_000 }
           );
+          // 先等待首轮 Worker 彻底退出当前 Job，再验证后续取消/排队与恢复，避免旧 Job 尚在收尾期与 BullMQ 去重竞态
+          await worker.close();
+
           const failedCol = await colRepo.findById({
             id: collectionId,
             teamId: String(root.teamId)
@@ -3533,30 +3543,69 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
             `Original formal chunk B (${scenario.name})`
           ]);
 
-          // 核心不变量 2：即使 hashRawText 已是 recoveryBody，再次同步仍按 clearBeforePromote=true 重建恢复，不误判 sameRaw
+          // 核心不变量 2：提交暂存不提前覆写顶层 hashRawText；无论取消后再同步 B，还是恢复排队中重复同步 B，都不会误判 sameRaw
           if (scenario.name === 'missing-all-staged-rows') {
-            await connectionMongo.connection.db
-              ?.collection('dataset_collections')
-              .updateOne(
-                { _id: new Types.ObjectId(collectionId) },
-                {
-                  $set: {
-                    type: DatasetCollectionTypeEnum.link,
-                    rawLink: 'https://recover.example.com/doc'
-                  }
+            const originalBody = `Original formal body (${scenario.name})`;
+            await connectionMongo.connection.db?.collection('dataset_collections').updateOne(
+              { _id: new Types.ObjectId(collectionId) },
+              {
+                $set: {
+                  type: DatasetCollectionTypeEnum.link,
+                  rawLink: 'https://recover.example.com/doc',
+                  hashRawText: hashStr(originalBody)
                 }
-              );
-            const linkCol = await colRepo.findById({
+              }
+            );
+
+            // 路径 A：先取消失败批次，再同步 B（绝不能误判 sameRaw）
+            expect(
+              await cancelDocumentTrainingTask({
+                scope: { teamId: String(root.teamId), datasetId, collectionId },
+                taskId: collectionId
+              })
+            ).toBe(true);
+            const afterCancelCol = await colRepo.findById({
               id: collectionId,
               teamId: String(root.teamId)
             });
+            expect(afterCancelCol?.hashRawText).toBe(hashStr(originalBody));
+            expect(afterCancelCol?.training?.parse).toBeUndefined();
+
+            // Worker 离线期间（模拟排队积压）连续两次同步 B（绝不能误判 sameRaw 撤销刚排队的任务）
             expect(
               await syncCollection(
-                { ...linkCol!, dataset: DatasetSchema.parse(dataset) },
+                { ...afterCancelCol!, dataset: DatasetSchema.parse(dataset) },
                 { prefetchedSource: { rawText: recoveryBody, title: 'Recovered Link Doc' } }
               )
             ).toBe(DatasetCollectionSyncResultEnum.success);
 
+            const queuedRecoveryCol = await colRepo.findById({
+              id: collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(queuedRecoveryCol?.training?.parse).toMatchObject({
+              status: 'active',
+              clearBeforePromote: true
+            });
+            expect(queuedRecoveryCol?.hashRawText).toBe(hashStr(originalBody));
+
+            // 排队中再次同步 B：继续保持排队重建，而不是误判 sameRaw 撤销任务
+            expect(
+              await syncCollection(
+                { ...queuedRecoveryCol!, dataset: DatasetSchema.parse(dataset) },
+                { prefetchedSource: { rawText: recoveryBody, title: 'Recovered Link Doc' } }
+              )
+            ).toBe(DatasetCollectionSyncResultEnum.success);
+            const stillQueuedCol = await colRepo.findById({
+              id: collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(stillQueuedCol?.training?.parse).toMatchObject({
+              status: 'active',
+              clearBeforePromote: true
+            });
+
+            worker = await initDatasetTrainingWorker();
             await vi.waitFor(
               async () => {
                 const recovered = await colRepo.findById({
@@ -3564,12 +3613,66 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
                   teamId: String(root.teamId)
                 });
                 expect(recovered?.training?.parse).toBeUndefined();
+                expect(recovered?.hashRawText).toBe(hashStr(recoveryBody));
+                expect(recovered?.parseIncomplete).toBeUndefined();
               },
               { timeout: 15_000 }
             );
             const recoveredDocs = await findDatasetDataDocs({ collectionId });
             expect(recoveredDocs).toHaveLength(1);
             expect(recoveredDocs[0].q).toContain(recoveryBody);
+          }
+
+          // 核心不变量 3：部分清旧/转正后即使失败并取消，parseIncomplete 仍阻止误判 sameRaw 并强制下轮同步清旧
+          if (scenario.name === 'partial-count-mismatch') {
+            const partialBody = `Partial original (${scenario.name})`;
+            await connectionMongo.connection.db?.collection('dataset_collections').updateOne(
+              { _id: new Types.ObjectId(collectionId) },
+              {
+                $set: {
+                  type: DatasetCollectionTypeEnum.link,
+                  rawLink: 'https://partial.example.com/doc',
+                  parseIncomplete: true
+                },
+                $unset: { hashRawText: '' }
+              }
+            );
+            expect(
+              await cancelDocumentTrainingTask({
+                scope: { teamId: String(root.teamId), datasetId, collectionId },
+                taskId: collectionId
+              })
+            ).toBe(true);
+            const cancelledPartialCol = await colRepo.findById({
+              id: collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(cancelledPartialCol?.parseIncomplete).toBe(true);
+            expect(cancelledPartialCol?.hashRawText).toBeUndefined();
+
+            worker = await initDatasetTrainingWorker();
+            expect(
+              await syncCollection(
+                { ...cancelledPartialCol!, dataset: DatasetSchema.parse(dataset) },
+                { prefetchedSource: { rawText: partialBody, title: 'Rebuilt After Partial' } }
+              )
+            ).toBe(DatasetCollectionSyncResultEnum.success);
+
+            await vi.waitFor(
+              async () => {
+                const rebuilt = await colRepo.findById({
+                  id: collectionId,
+                  teamId: String(root.teamId)
+                });
+                expect(rebuilt?.training?.parse).toBeUndefined();
+                expect(rebuilt?.parseIncomplete).toBeUndefined();
+                expect(rebuilt?.hashRawText).toBe(hashStr(partialBody));
+              },
+              { timeout: 15_000 }
+            );
+            const rebuiltDocs = await findDatasetDataDocs({ collectionId });
+            expect(rebuiltDocs).toHaveLength(1);
+            expect(rebuiltDocs[0].q).toContain(partialBody);
           }
         } finally {
           await worker.close();
@@ -3865,5 +3968,181 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
         ).items
       ).toHaveLength(2);
     }
+  });
+
+  it('cleans up only the cancelled parseRunId without deleting a newer batch written to the same collection', async () => {
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const { root, datasetId, createCollection } = await createStagingTestContext();
+    const { collectionId } = await createCollection('cancel-scope-isolation.txt');
+
+    const cancelledRunId = 'cancelled-failed-run';
+    const newerRunId = 'newer-concurrent-run';
+
+    await stagingRepo.createMany({
+      items: [
+        {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          parseRunId: cancelledRunId,
+          seq: 0,
+          q: 'Old failed batch chunk',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt: new Date()
+        },
+        {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          parseRunId: newerRunId,
+          seq: 0,
+          q: 'Newer active batch chunk',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt: new Date()
+        }
+      ]
+    });
+
+    await colRepo.claimTrainingRun({ collectionId, runId: 'run-cancel-old' });
+    expect(
+      await colRepo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'run-cancel-old',
+        parseRunId: cancelledRunId,
+        stagedCount: 1
+      })
+    ).toBe(true);
+    expect(
+      await colRepo.failTrainingParse({
+        collectionId,
+        runId: 'run-cancel-old',
+        expectedParseRunId: cancelledRunId,
+        errorMsg: 'Simulated integrity failure'
+      })
+    ).toBe(true);
+
+    expect(
+      await cancelDocumentTrainingTask({
+        scope: { teamId: String(root.teamId), datasetId, collectionId },
+        taskId: collectionId
+      })
+    ).toBe(true);
+
+    await vi.waitFor(
+      async () => {
+        const oldRemaining = await stagingRepo.countByParseRun({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId,
+          parseRunId: cancelledRunId
+        });
+        expect(oldRemaining).toBe(0);
+      },
+      { timeout: 10_000 }
+    );
+
+    // 新批次必须完好保留，绝不被旧取消回调误删
+    const newerRemaining = await stagingRepo.countByParseRun({
+      teamId: String(root.teamId),
+      datasetId,
+      collectionId,
+      parseRunId: newerRunId
+    });
+    expect(newerRemaining).toBe(1);
+  });
+
+  it('blocks anomaly-list chunk editing with 409 during clearBeforePromote sync window while allowing non-edit parse retry', async () => {
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const { root, datasetId, createCollection } = await createStagingTestContext();
+    const { collectionId } = await createCollection('anomaly-edit-lock.txt');
+
+    // 插入一条历史训练失败分块
+    await insertDatasetDataDocs([
+      {
+        teamId: root.teamId,
+        tmbId: root.tmbId,
+        datasetId,
+        collectionId,
+        q: 'Original failed chunk',
+        chunkIndex: 0,
+        indexStatus: DatasetDataIndexStageEnum.index
+      }
+    ]);
+    const [failedDoc] = await findDatasetDataDocs({ collectionId });
+    expect(failedDoc).toBeDefined();
+    await connectionMongo.connection.db
+      ?.collection('dataset_datas')
+      .updateOne({ _id: failedDoc._id }, { $set: { errorMsg: 'Previous index error' } });
+
+    // 将集合切入同步待清空窗口（clearBeforePromote=true）
+    await colRepo.bumpOrInitializeTraining({
+      teamId: String(root.teamId),
+      datasetId,
+      collectionId,
+      mode: {
+        kind: 'bump',
+        resume: true,
+        activateParse: true,
+        parsePayload: { clearBeforePromote: true }
+      }
+    });
+
+    // 1) API 入口编辑异常分块返回 409
+    const apiRes = await Call(updateTrainingDataHandler, {
+      auth: root,
+      body: {
+        dataId: String(failedDoc._id),
+        q: 'Edited during sync clearing window'
+      }
+    });
+    expect(isApiHttpError(apiRes.error)).toBe(true);
+    expect(apiRes.error).toMatchObject({ statusCode: 409 });
+
+    // 2) 绕过 API 入口直调服务层编辑（防 TOCTOU）：事务内 lockTrainingForRetry 同样抛 409
+    await expect(
+      retryDocumentTrainingWork({
+        scope: { teamId: String(root.teamId), datasetId, collectionId },
+        taskId: String(failedDoc._id),
+        edit: { q: 'TOCTOU anomaly edit' }
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    const unchangedDocs = await findDatasetDataDocs({ collectionId });
+    expect(unchangedDocs[0].q).toBe('Original failed chunk');
+
+    // 3) 同步解析本身失败后，无编辑的 parse 重试仍必须放行解锁
+    await colRepo.claimTrainingRun({ collectionId, runId: 'run-sync-fail' });
+    expect(
+      await colRepo.failTrainingParse({
+        collectionId,
+        runId: 'run-sync-fail',
+        errorMsg: 'Temporary upstream fetch error'
+      })
+    ).toBe(true);
+
+    // 失败态同步窗口仍拦截异常分块编辑
+    await expect(
+      retryDocumentTrainingWork({
+        scope: { teamId: String(root.teamId), datasetId, collectionId },
+        taskId: String(failedDoc._id),
+        edit: { q: 'Blocked while sync failed' }
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    // 但无 edit 的 parse 重试正常放行并将 parse 恢复为 active
+    await retryDocumentTrainingWork({
+      scope: { teamId: String(root.teamId), datasetId, collectionId },
+      taskId: collectionId
+    });
+    const retriedCol = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+    expect(retriedCol?.training?.parse).toMatchObject({
+      status: 'active',
+      clearBeforePromote: true
+    });
   });
 });

@@ -54,7 +54,7 @@
   "collection_metadata_custom_pdf_parse": "Gelişmiş PDF ayrıştırma",
   "collection_name": "Koleksiyon adı",
   "collection_sync": "Şimdi eşitle",
-  "collection_sync_confirm_tip": "Veri eşitleme başlatılsın mı? Sistem en son verileri çekip karşılaştırır. İçerik farklıysa yeni bir koleksiyon oluşturur ve eskisini siler. Lütfen onayla!",
+  "collection_sync_confirm_tip": "Veri eşitleme başlatılsın mı? Sistem en son verileri çekip karşılaştırır. İçerik değiştiyse bu koleksiyondaki parçalar yerinde değiştirilip yeniden eğitilir (eşitleme sırasında parça düzenleme duraklatılır). Lütfen onayla!",
   "collection_tags": "Koleksiyon etiketleri",
   "core.dataset.tags.array": "Seçenek",
   "core.dataset.tags.date": "Tarih",
