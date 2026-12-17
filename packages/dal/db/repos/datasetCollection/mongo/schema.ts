@@ -281,13 +281,9 @@ const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
       _id: 1
     }
   },
-  // 同一 tags 元素内按 ID 和值筛选，兼容标量和多选数组。
+  // 同一 tags 元素内按 ID 和值筛选，兼容标量和多选数组；同时前缀覆盖纯 tags.tagId 查询。
   {
     key: { teamId: 1, datasetId: 1, 'tags.tagId': 1, 'tags.value': 1 }
-  },
-  // 保留旧检索实例显式 hint 的索引，避免滚动更新期间旧查询失败。
-  {
-    key: { teamId: 1, datasetId: 1, 'tags.tagId': 1 }
   },
   // create time filter
   {

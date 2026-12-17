@@ -225,23 +225,21 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(countMap.get(datasetId)).toBe(2);
     expect(countMap.get('invalid-id')).toBe(0);
 
-    // 标签预筛（$elemMatch arrayAll + index hint）与聚合去重
+    // 标签预筛（$elemMatch arrayAll 与纯 tagId 前缀索引）与聚合去重
     const prefiltered = await repo.listTagPrefilterCandidates({
       teamId,
       datasetId,
       requiredAllTagIds: [tagId],
-      andValueFilters: [{ kind: 'arrayAll', tagId, values: ['v1'] }],
-      useTagIndexHint: false
+      andValueFilters: [{ kind: 'arrayAll', tagId, values: ['v1'] }]
     });
     expect(prefiltered.map((item) => item._id)).toEqual([col1._id]);
 
-    const hintPrefiltered = await repo.listTagPrefilterCandidates({
+    const tagIdOnlyPrefiltered = await repo.listTagPrefilterCandidates({
       teamId,
       datasetId,
-      requiredAllTagIds: [tagId],
-      useTagIndexHint: true
+      requiredAllTagIds: [tagId]
     });
-    expect(hintPrefiltered.map((item) => item._id)).toEqual([col1._id]);
+    expect(tagIdOnlyPrefiltered.map((item) => item._id)).toEqual([col1._id]);
 
     const usedTags = await repo.aggregateUsedTagValues({ teamId, datasetId });
     expect(usedTags).toHaveLength(2); // lower + upper tagId as stored
@@ -1031,7 +1029,8 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
       expect(explainForbid.explain.hasCollscan).toBe(false);
       expect(explainForbid.explain.usesIndex('teamId_1_datasetId_1_forbid_1__id_1')).toBe(true);
 
-      // 3. 标签预筛 hint 命中 tags.tagId 索引，无 COLLSCAN
+      // 3. 移除已退役的 3 键旧索引后，纯 tagId 标签预筛无需 hint 仍前缀命中 4 键复合索引，无 COLLSCAN
+      await model.collection.dropIndex('teamId_1_datasetId_1_tags.tagId_1');
       const explainTag = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1039,12 +1038,13 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
           repo.listTagPrefilterCandidates({
             teamId,
             datasetId,
-            requiredAllTagIds: [tagId],
-            useTagIndexHint: true
+            requiredAllTagIds: [tagId]
           })
       });
       expect(explainTag.explain.hasCollscan).toBe(false);
-      expect(explainTag.explain.usesIndex('teamId_1_datasetId_1_tags.tagId_1')).toBe(true);
+      expect(explainTag.explain.usesIndex('teamId_1_datasetId_1_tags.tagId_1_tags.value_1')).toBe(
+        true
+      );
 
       // 4. 副本读必须显式透传 readPreference='secondaryPreferred' 与 readConcern={ level: 'local' }，
       //    审计展示默认主库读、仅在 useReadReplica=true 时切从库，

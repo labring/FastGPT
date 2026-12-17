@@ -242,7 +242,6 @@ export const appMongoCollection = defineMongoCollection<AppMongoDoc>({
     {
       key: { teamId: 1, deleteTime: 1, publishedVersionId: 1 }
     },
-    { key: { teamId: 1, deleteTime: 1, 'resourceRefs.skillIds': 1 } },
     {
       key: { scheduledTriggerConfig: 1, scheduledTriggerNextTime: -1 },
       options: {

@@ -180,8 +180,6 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     const schema = new Schema({}, { autoIndex: false });
     const [key, options] = chatSchema.indexes().find(([key]) => 'publishSource.id' in key)!;
     defineIndex(schema, { key, options });
-    const [legacyKey, legacyOptions] = chatSchema.indexes().find(([key]) => 'shareId' in key)!;
-    defineIndex(schema, { key: legacyKey, options: legacyOptions });
     const [cursorLogKey, cursorLogOptions] = chatSchema
       .indexes()
       .find(
@@ -219,7 +217,7 @@ describe('MongoIndexManager.syncModelIndexes', () => {
     expect(indexNames).toContain('customer_chat_index');
     expect(indexNames).toContain('customer_share_index');
     expect(chatSchema.path('shareId')).toBeDefined();
-    expect(chatSchema.indexes().some(([key]) => 'shareId' in key)).toBe(true);
+    expect(chatSchema.indexes().some(([key]) => 'shareId' in key)).toBe(false);
     expect(chatSchema.path('chatGenerateStatus')).toBeUndefined();
     expect(chatSchema.indexes().some(([key]) => 'chatGenerateStatus' in key)).toBe(false);
     expect(
@@ -289,7 +287,7 @@ describe('dataset collection index consolidation', () => {
     await MongoIndexManager.syncModelIndexes({ model, logger });
     const indexes = await model.collection.indexes();
     const names = new Set(indexes.map(({ name }) => name));
-    expect(names.size).toBe(15); // 11 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
+    expect(names.size).toBe(14); // 10 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
     expect(indexes).toContainEqual(
       expect.objectContaining({
         name: 'fg_dataset_collection_training_pause',
@@ -299,7 +297,7 @@ describe('dataset collection index consolidation', () => {
     );
     expect(names).toContain('teamId_1_fileId_1');
     expect(names).toContain('fg_dataset_col_parent_name_sort');
-    expect(names).toContain('teamId_1_datasetId_1_tags.tagId_1');
+    expect(names).not.toContain('teamId_1_datasetId_1_tags.tagId_1');
     expect(names).toContain('teamId_1_datasetId_1_tags.tagId_1_tags.value_1');
     expect(names).toContain('teamId_1_datasetId_1_type_1_parentId_1_inheritPermission_1__id_1');
     expect(names).toContain('teamId_1_datasetId_1_forbid_1__id_1');

@@ -197,8 +197,7 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
     },
     // timer, clear history
     { key: { updateTime: -1, teamId: 1 } },
-    { key: { teamId: 1, updateTime: -1 } },
-    // 过期清理需要在相同更新时间下继续扫描，保留旧索引以便滚动升级。
+    // 过期清理按 (teamId, updateTime, _id) 游标扫描，并前缀覆盖旧 (teamId, updateTime) 索引。
     { key: { teamId: 1, updateTime: -1, _id: -1 }, options: { name: 'fg_chats_retention_cursor' } },
     // get user history(Cookie)
     {
@@ -210,15 +209,6 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
       options: {
         partialFilterExpression: {
           outLinkUid: { $exists: true }
-        }
-      }
-    },
-    // 当前分享历史改用 publishSource；保留旧索引供旧版本读取，不登记自动清理。
-    {
-      key: { shareId: 1, outLinkUid: 1, updateTime: -1 },
-      options: {
-        partialFilterExpression: {
-          shareId: { $exists: true }
         }
       }
     },
