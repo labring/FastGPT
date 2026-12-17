@@ -1,6 +1,7 @@
 name: 'Test FastGPT'
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - '**/*.ts'
       - '**/*.tsx'
@@ -52,9 +53,13 @@ on:
         default: 'main'
         type: string
 
-# Only one build per PR branch at a time
+# 合入时复用原 PR 并发组，取消旧运行。关闭事件不启动检查，未合入的关闭事件单独分组。
 concurrency:
-  group: 'test-fastgpt-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}'
+  group: >-
+    test-fastgpt-${{ github.event_name }}-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number || github.ref
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -84,7 +89,7 @@ jobs:
 
   detect-changes:
     needs: pin-dispatch-base
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     outputs:
       run_inline: ${{ steps.plan.outputs.run_inline }}
@@ -243,7 +248,7 @@ jobs:
   # 检查与包测试并行；两边用同一提交、同一抽样种子和同一份规划步骤。
   lint-diff:
     needs: pin-dispatch-base
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

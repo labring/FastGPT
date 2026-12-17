@@ -2,12 +2,16 @@ name: Preview FastGPT Image — Build
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     branches: ['*']
 
 # Only one build per PR branch at a time.
 concurrency:
-  group: 'preview-fastgpt-build-${{ github.event.pull_request.number }}'
+  group: >-
+    preview-fastgpt-build-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -15,6 +19,7 @@ permissions:
 
 jobs:
   detect_changes:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -113,6 +118,7 @@ jobs:
 
   # 保持镜像与类型检查并行。两个只读 job 共用同一份文件判断，不再串行等待一次 runner 调度。
   typecheck-app:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
       contents: read

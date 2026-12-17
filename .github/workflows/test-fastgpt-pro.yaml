@@ -1,7 +1,7 @@
 name: 'Test FastGPT-pro'
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'pro'
       - 'pro/**'
@@ -47,16 +47,21 @@ on:
         type: string
 
 concurrency:
-  group: 'fastgpt-pro-test-${{ github.event.pull_request.number || github.ref }}'
+  group: >-
+    fastgpt-pro-test-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number || github.ref
+    }}
   cancel-in-progress: true
 
 jobs:
   # 同一只读 runner 先用受信任的规划器计算计划，再执行需要的检查。
   # 私有计划和子模块始终留在本机，凭据只传入 submodule 步骤。
   test:
-    if: ${{ github.event_name != 'pull_request_target' ||
-      contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'),
-      github.event.pull_request.author_association) }}
+    if: >-
+      github.event.action != 'closed' &&
+      (github.event_name != 'pull_request_target' ||
+       contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association))
     runs-on: ubuntu-latest
     permissions:
       contents: read
