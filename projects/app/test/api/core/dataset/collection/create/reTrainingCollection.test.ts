@@ -154,6 +154,11 @@ describe('reTrainingCollection', () => {
     expect(mockReadChunkImagePrefixId).toHaveBeenCalledWith(
       expect.objectContaining({ tx: activeTx })
     );
+    expect(mockCollectionTagsToTagLabel).toHaveBeenCalledWith({
+      datasetId: sourceDatasetId,
+      tags: sourceCollection.tags,
+      tx: activeTx
+    });
     expect(mockGetCollectionCollaborators).toHaveBeenCalledWith(
       expect.objectContaining({ tx: activeTx })
     );
@@ -260,5 +265,33 @@ describe('reTrainingCollection', () => {
 
     expect(mockRunInTransaction).not.toHaveBeenCalled();
     expect(mockDelCollection).not.toHaveBeenCalled();
+  });
+
+  it('writes RETRAIN_COLLECTION audit log only after transaction commits and skips audit on rollback', async () => {
+    let auditCalledInsideTx = false;
+    mockCarryOverCollectionPermission.mockImplementationOnce(async () => {
+      auditCalledInsideTx = mockAddAuditLog.mock.calls.length > 0;
+    });
+
+    await handler(
+      { body: { collectionId: sourceCollectionId } } as any,
+      {} as Parameters<typeof handler>[1]
+    );
+
+    expect(auditCalledInsideTx).toBe(false);
+    expect(mockAddAuditLog).toHaveBeenCalledTimes(1);
+
+    mockAddAuditLog.mockClear();
+    const rollbackErr = new Error('retrain transaction rolled back');
+    mockRunInTransaction.mockRejectedValueOnce(rollbackErr);
+
+    await expect(
+      handler(
+        { body: { collectionId: sourceCollectionId } } as any,
+        {} as Parameters<typeof handler>[1]
+      )
+    ).rejects.toBe(rollbackErr);
+
+    expect(mockAddAuditLog).not.toHaveBeenCalled();
   });
 });

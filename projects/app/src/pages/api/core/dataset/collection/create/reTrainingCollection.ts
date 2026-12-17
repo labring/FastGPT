@@ -81,7 +81,8 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
           updateTime: new Date(),
           tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
-            tags: collection.tags
+            tags: collection.tags,
+            tx
           })
         }
       });
@@ -93,31 +94,30 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
         tx
       });
 
-      (async () => {
-        addAuditLog({
-          tmbId,
-          teamId,
-          event: AuditEventEnum.RETRAIN_COLLECTION,
-          resources: [
-            buildCollectionAuditResource({
-              _id: collectionId,
-              datasetId: collection.datasetId,
-              name: collection.name,
-              type: collection.type
-            })
-          ],
-          params: {
-            collectionName: collection.name,
-            datasetName: collection.dataset?.name || '',
-            datasetType: getI18nDatasetType(collection.dataset?.type || '')
-          }
-        });
-      })();
-
       return { collectionId };
     },
     { dialect: 'mongo', timeoutScope: 'commit' }
   );
+
+  // 主库重训事务确认提交后再写独立审计日志，避免事务回滚或 WriteConflict 重试造成孤立审计记录。
+  void addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.RETRAIN_COLLECTION,
+    resources: [
+      buildCollectionAuditResource({
+        _id: result.collectionId,
+        datasetId: collection.datasetId,
+        name: collection.name,
+        type: collection.type
+      })
+    ],
+    params: {
+      collectionName: collection.name,
+      datasetName: collection.dataset?.name || '',
+      datasetType: getI18nDatasetType(collection.dataset?.type || '')
+    }
+  });
 
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   return ReTrainingCollectionResponseSchema.parse({ collectionId: result.collectionId });
