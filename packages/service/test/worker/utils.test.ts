@@ -937,30 +937,30 @@ describe('worker/utils WorkerPool', () => {
         queueTimeoutMs: 1_800_000
       }
     });
-    const slow = { simple: true, delayMs: 120_000 } as const;
-    const limits = { queueTimeoutMs: 15_000, taskTimeoutMs: 45_000 };
+    const slow = { simple: true, delayMs: 360_000 } as const;
+    const limits = { queueTimeoutMs: 30_000, taskTimeoutMs: 200_000 };
     const running = expect(pool.run(slow, undefined, limits)).rejects.toMatchObject({
       name: 'WorkerTaskExecutionTimeoutError',
-      message: expect.stringContaining('45 seconds')
+      message: expect.stringContaining('200 seconds')
     });
     const queued = expect(pool.run(slow, undefined, limits)).rejects.toMatchObject({
       name: 'WorkerTaskQueueTimeoutError',
-      message: expect.stringContaining('15 seconds')
+      message: expect.stringContaining('30 seconds')
     });
     const other = expect(pool.run(slow)).rejects.toMatchObject({
       name: 'WorkerTaskExecutionTimeoutError',
       message: expect.stringContaining('300 seconds')
     });
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(limits.queueTimeoutMs);
     expect(pool.waitQueue).toHaveLength(1);
     await queued;
     const firstWorker = pool.workerQueue[0];
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(limits.taskTimeoutMs - limits.queueTimeoutMs);
     expect(pool.workerQueue[0]).not.toBe(firstWorker);
     await running;
-    await vi.advanceTimersByTimeAsync(45_000);
+    await vi.advanceTimersByTimeAsync(limits.taskTimeoutMs);
     expect(pool.workerQueue[0].status).toBe('running');
-    await vi.advanceTimersByTimeAsync(255_000);
+    await vi.advanceTimersByTimeAsync(300_000 - limits.taskTimeoutMs);
     await other;
   });
 

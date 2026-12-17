@@ -671,8 +671,8 @@ describe('worker/function', () => {
       mockRun.mockResolvedValueOnce({ rawText: 'page' });
       const options = {
         signal: new AbortController().signal,
-        queueTimeoutMs: 15_000,
-        taskTimeoutMs: 45_000
+        queueTimeoutMs: 30_000,
+        taskTimeoutMs: 200_000
       };
       await htmlToMarkdown('page', options);
       expect(mockRun).toHaveBeenCalledWith({ html: 'page' }, undefined, options);
