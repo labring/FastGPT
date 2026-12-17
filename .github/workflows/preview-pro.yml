@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   detect_changes:
-    if: ${{ contains(fromJSON('["COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) }}
+    if: ${{ contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
