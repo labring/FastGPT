@@ -1,18 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import {
-  DashboardStartTimeSchema,
-  GetDataChartsQuerySchema
-} from '../../../openapi/admin/dashboard/api';
+import { GetDataChartsQuerySchema } from '../../../openapi/admin/dashboard/api';
 import { UpdateToolOrderBodySchema } from '../../../openapi/core/plugin/admin/tool/api';
 import { UpdatePluginToolTagOrderBodySchema } from '../../../openapi/core/plugin/admin/tool/tag/api';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { UsageSourceEnum } from '../../../support/wallet/usage/constants';
 
+const startTimeSchema = GetDataChartsQuerySchema.shape.startTime;
+
 describe('admin dashboard & plugin order validation schemas', () => {
   it.each(['2026-08-01T00:00:00+08:00', '2026-08-01T00:00:00.000Z', '2026-01-01'])(
     'accepts parseable startTime: %s',
     (startTime) => {
-      expect(DashboardStartTimeSchema.safeParse(startTime).success).toBe(true);
+      expect(startTimeSchema.safeParse(startTime).success).toBe(true);
       expect(
         GetDataChartsQuerySchema.safeParse({
           startTime,
@@ -24,7 +23,7 @@ describe('admin dashboard & plugin order validation schemas', () => {
   );
 
   it.each(['', '   ', 'not-a-date'])('rejects empty or unparseable startTime: %j', (startTime) => {
-    expect(DashboardStartTimeSchema.safeParse(startTime).success).toBe(false);
+    expect(startTimeSchema.safeParse(startTime).success).toBe(false);
     const parsed = GetDataChartsQuerySchema.safeParse({ startTime });
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
@@ -32,7 +31,7 @@ describe('admin dashboard & plugin order validation schemas', () => {
     }
   });
 
-  it('wires DashboardPath query schemas to DashboardStartTimeSchema validation', () => {
+  it('wires DashboardPath query schemas to GetDataChartsQuerySchema.shape.startTime validation', () => {
     for (const route of [
       '/proApi/admin/dashboard/getChatFormData',
       '/proApi/admin/dashboard/getWorkflowQpmRange',
@@ -87,5 +86,35 @@ describe('admin dashboard & plugin order validation schemas', () => {
         expect(invalidTagOrder.error.issues[0]?.path).toEqual(['tags', 0, 'tagOrder']);
       }
     }
+  });
+
+  it('provides OpenAPI description and example metadata for tool and tag order fields', () => {
+    const toolItemShape = UpdateToolOrderBodySchema.shape.plugins.element.shape;
+    expect(toolItemShape.pluginId.meta()).toEqual(
+      expect.objectContaining({
+        description: expect.stringMatching(/\S/),
+        example: 'systemTool-googleSearch'
+      })
+    );
+    expect(toolItemShape.pluginOrder.meta()).toEqual(
+      expect.objectContaining({
+        description: expect.stringMatching(/\S/),
+        example: 1
+      })
+    );
+
+    const tagItemShape = UpdatePluginToolTagOrderBodySchema.shape.tags.element.shape;
+    expect(tagItemShape.tagId.meta()).toEqual(
+      expect.objectContaining({
+        description: expect.stringMatching(/\S/),
+        example: 'tag-search'
+      })
+    );
+    expect(tagItemShape.tagOrder.meta()).toEqual(
+      expect.objectContaining({
+        description: expect.stringMatching(/\S/),
+        example: 1
+      })
+    );
   });
 });

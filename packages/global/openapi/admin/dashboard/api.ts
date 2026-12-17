@@ -4,7 +4,7 @@ import { UsageSourceWriteSchema } from '../../../support/wallet/usage/type';
 
 // Common query schema
 /** 管理端趋势看板查询起始时间（非空可解析 ISO 8601 日期字符串）。 */
-export const DashboardStartTimeSchema = z
+const DashboardStartTimeSchema = z
   .string()
   .trim()
   .min(1)

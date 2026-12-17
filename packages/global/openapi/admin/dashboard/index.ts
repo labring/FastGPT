@@ -1,7 +1,6 @@
 import z from 'zod';
 import type { OpenAPIPath } from '../../type';
 import {
-  DashboardStartTimeSchema,
   GetDataChartsQuerySchema,
   GetChatFormDataResponseSchema,
   GetCostFormDataResponseSchema,
@@ -73,7 +72,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: DashboardStartTimeSchema
+          startTime: GetDataChartsQuerySchema.shape.startTime
         })
       },
       responses: {
@@ -95,7 +94,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: DashboardStartTimeSchema
+          startTime: GetDataChartsQuerySchema.shape.startTime
         })
       },
       responses: {
@@ -141,7 +140,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: DashboardStartTimeSchema
+          startTime: GetDataChartsQuerySchema.shape.startTime
         })
       },
       responses: {
@@ -163,7 +162,7 @@ export const DashboardPath: OpenAPIPath = {
       tags: [DevApiTagsMap.adminDashboard],
       requestParams: {
         query: z.object({
-          startTime: DashboardStartTimeSchema
+          startTime: GetDataChartsQuerySchema.shape.startTime
         })
       },
       responses: {

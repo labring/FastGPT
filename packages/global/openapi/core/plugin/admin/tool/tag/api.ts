@@ -20,8 +20,14 @@ export type UpdatePluginToolTagBody = z.infer<typeof UpdatePluginToolTagBodySche
 export const UpdatePluginToolTagOrderBodySchema = z.object({
   tags: z.array(
     PluginToolTagSchema.extend({
-      tagId: z.string().min(1),
-      tagOrder: z.number().finite()
+      tagId: z.string().min(1).meta({
+        description: '工具标签 ID',
+        example: 'tag-search'
+      }),
+      tagOrder: z.number().finite().meta({
+        description: '标签排序权重（服务端直接按传入的 tagOrder 数值写入）',
+        example: 1
+      })
     })
   )
 });
