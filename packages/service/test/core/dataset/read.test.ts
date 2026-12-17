@@ -224,6 +224,7 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
     expect(detectDatasetCsvDelimiter(semicolonCsv)).toBe(';');
     expect(detectDatasetCsvDelimiter('q\ta\tindex\nQ1\tA1\tidx1')).toBe('\t');
     expect(detectDatasetCsvDelimiter('q|a\nQ1|A1')).toBe('|');
+    expect(detectDatasetCsvDelimiter('q;a;category\nQ1;A1;docs')).toBe(';');
     expect(detectDatasetCsvDelimiter('question;answer\nQ1;A1')).toBeUndefined();
 
     const chunks = await rawText2Chunks({
@@ -317,5 +318,53 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
       })
     ).rejects.toThrow('Invalid dataset import headers');
     expect(batches).toHaveLength(0);
+  });
+
+  it('preserves legacy custom metadata columns (comma and semicolon) when streaming backup CSV', async () => {
+    const commaCsv =
+      'q,a,index,Category,SourceURL\nLegacy Q,Legacy A,tag1,docs,https://example.com';
+    const commaChunks: Array<{
+      q: string;
+      a: string;
+      indexes?: string[];
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const commaRes = await streamDatasetBackupCsvBatches({
+      rawText: commaCsv,
+      batchSize: 10,
+      onBatch: async (batch) => {
+        commaChunks.push(...batch);
+      }
+    });
+    expect(commaRes.totalChunks).toBe(1);
+    expect(commaChunks).toEqual(await rawText2Chunks({ rawText: commaCsv, backupParse: true }));
+    expect(commaChunks[0].metadata).toEqual({
+      Category: 'docs',
+      SourceURL: 'https://example.com'
+    });
+
+    const semicolonCsv = `q;a;category\n"${'x'.repeat(17_000)}";Legacy A;docs`;
+    const semicolonChunks: Array<{
+      q: string;
+      a: string;
+      indexes?: string[];
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const semicolonRes = await streamDatasetBackupCsvBatches({
+      rawText: semicolonCsv,
+      batchSize: 10,
+      onBatch: async (batch) => {
+        semicolonChunks.push(...batch);
+      }
+    });
+    expect(semicolonRes.totalChunks).toBe(1);
+    expect(semicolonChunks).toEqual([
+      {
+        q: 'x'.repeat(17_000),
+        a: 'Legacy A',
+        indexes: [],
+        metadata: { category: 'docs' }
+      }
+    ]);
   });
 });

@@ -35,6 +35,11 @@ const DATASET_CSV_CANDIDATE_DELIMITERS = [',', ';', '\t', '|'] as const;
 const MAX_CSV_HEADER_SCAN_CHARS = 4096;
 const CSV_STREAM_PARSE_CHUNK_CHARS = 16 * 1024;
 
+const hasValidRequiredDatasetCsvColumns = (normalized: string[]) =>
+  normalized.filter((header) => header === 'q').length === 1 &&
+  normalized.filter((header) => header === 'a').length === 1 &&
+  normalized.filter((header) => header === 'metadata').length <= 1;
+
 /**
  * 解析知识库 CSV 表头，支持新版 q/a/index/metadata 和旧版 q/a/indexes 结构。
  * q、a 必须各出现一次，metadata 最多一列，index/indexes 可以重复。
@@ -47,18 +52,24 @@ export const parseDatasetCsvHeaders = (headers: string[]) => {
   return {
     normalized,
     typedHeader,
-    validTypedHeader:
-      typedHeader &&
-      normalized.filter((header) => header === 'q').length === 1 &&
-      normalized.filter((header) => header === 'a').length === 1 &&
-      normalized.filter((header) => header === 'metadata').length <= 1
+    validTypedHeader: typedHeader && hasValidRequiredDatasetCsvColumns(normalized)
   };
 };
 
-/** 统一校验结构化 CSV/XLSX 导入表头，不合法时抛出 UserError 以便 Worker 直接标记业务解析失败。 */
-export const assertValidDatasetCsvHeaders = (headers: string[]) => {
+/**
+ * 统一校验结构化 CSV/XLSX 导入表头，不合法时抛出 UserError 以便 Worker 直接标记业务解析失败。
+ * 默认严格模式（V1/V2 上传与 XLSX）仅允许标准列；历史兼容模式（`allowCustomMetadata`）
+ * 供 Worker 读取/重训存量 `fileId` CSV 使用，仍强制 q/a 各一列且保留列不重复，同时放行自定义元数据列。
+ */
+export const assertValidDatasetCsvHeaders = (
+  headers: string[],
+  options?: { allowCustomMetadata?: boolean }
+) => {
   const parsedHeaders = parseDatasetCsvHeaders(headers);
-  if (!parsedHeaders.validTypedHeader) {
+  const isValid = options?.allowCustomMetadata
+    ? hasValidRequiredDatasetCsvColumns(parsedHeaders.normalized)
+    : parsedHeaders.validTypedHeader;
+  if (!isValid) {
     throw new UserError('Invalid dataset import headers');
   }
   return parsedHeaders;
@@ -113,6 +124,17 @@ export const detectDatasetCsvDelimiter = (rawText: string): string | undefined =
       errors.length === 0 &&
       data.length === 1 &&
       parseDatasetCsvHeaders(data[0]).validTypedHeader
+    ) {
+      return delimiter;
+    }
+  }
+  // 兼容带自定义元数据列的存量结构化 CSV（如 q;a;category），仍要求 q/a 各一列且 metadata 至多一列。
+  for (const delimiter of DATASET_CSV_CANDIDATE_DELIMITERS) {
+    const { data, errors } = Papa.parse<string[]>(headerRecord, { delimiter });
+    if (
+      errors.length === 0 &&
+      data.length === 1 &&
+      hasValidRequiredDatasetCsvColumns(parseDatasetCsvHeaders(data[0]).normalized)
     ) {
       return delimiter;
     }
@@ -704,7 +726,7 @@ export const streamDatasetBackupCsvBatches = async ({
     onRow: (row, controls) => {
       if (flushFailed) return;
       if (!layout) {
-        assertValidDatasetCsvHeaders(row);
+        assertValidDatasetCsvHeaders(row, { allowCustomMetadata: true });
         layout = resolveDatasetBackupHeaderLayout(row);
         return;
       }

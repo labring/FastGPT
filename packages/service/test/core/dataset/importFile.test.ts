@@ -313,6 +313,14 @@ describe('validateDatasetImportFile', () => {
     mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'foo,bar\n1,2' });
     await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('headers');
 
+    // 标准模板/备份上传入口（V1/V2）仍保持严格标准列校验，拒绝自定义元数据列与重复保留列
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'q,a,category\nQ1,A1,docs' });
+    await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('headers');
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'q,q,a\nfirst,second,answer' });
+    await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('headers');
+    mockReadFileContentBySource.mockResolvedValueOnce({ rawText: 'q,a,category\nQ1,A1,docs' });
+    await expect(parseDatasetImportFile(defaultParams)).rejects.toThrow('headers');
+
     mockReadFileContentBySource.mockResolvedValueOnce({ rawText: '' });
     await expect(validateDatasetImportFile(defaultParams)).rejects.toThrow('content');
   });

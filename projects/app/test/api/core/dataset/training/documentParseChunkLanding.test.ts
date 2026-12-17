@@ -1,4 +1,5 @@
 import fileHandler from '@/pages/api/core/dataset/collection/create/fileId';
+import reTrainingHandler from '@/pages/api/core/dataset/collection/create/reTrainingCollection';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import { cancelDocumentTrainingTask } from '@/service/core/dataset/training/documentActions';
@@ -1954,6 +1955,79 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       }
     },
     25_000
+  );
+
+  it.each([
+    DatasetCollectionDataProcessModeEnum.backup,
+    DatasetCollectionDataProcessModeEnum.template
+  ])(
+    'fileId + %s preserves legacy custom metadata columns on initial parse and reTrainingCollection',
+    async (trainingType) => {
+      const redis = await openTrainingQueue(redisUrl);
+      const colRepo = injectRepo(DatasetCollectionRepoToken);
+
+      vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+        title: `legacy-meta-${trainingType}.csv`,
+        rawText: 'q,a,category,SourceURL\nLegacy Q,Legacy A,docs,https://example.com'
+      });
+
+      try {
+        const { root, createCollection } = await createStagingTestContext({ trainingType });
+        const { collectionId } = await createCollection(`legacy-meta-${trainingType}.csv`);
+
+        await initDatasetTrainingWorker();
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+            expect(col?.training?.parse).toBeUndefined();
+          },
+          { timeout: 15_000 }
+        );
+
+        const initialDocs = await findDatasetDataDocs({ collectionId });
+        expect(initialDocs).toHaveLength(1);
+        expect(initialDocs[0]).toMatchObject({
+          q: 'Legacy Q',
+          a: 'Legacy A',
+          metadata: { category: 'docs', SourceURL: 'https://example.com' }
+        });
+
+        // 存量带自定义元数据列的集合触发重训：旧集合被替换后，新集合仍完整解析并保留全部元数据，不发生 1→0 丢失
+        const retrainRes = await Call(reTrainingHandler, {
+          auth: root,
+          body: {
+            collectionId,
+            trainingType
+          }
+        });
+        expect(retrainRes.code).toBe(200);
+        const newCollectionId = retrainRes.data.collectionId as string;
+        expect(newCollectionId).not.toBe(collectionId);
+
+        await vi.waitFor(
+          async () => {
+            const newCol = await colRepo.findById({
+              id: newCollectionId,
+              teamId: String(root.teamId)
+            });
+            expect(newCol?.training?.parse).toBeUndefined();
+          },
+          { timeout: 15_000 }
+        );
+
+        expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+        const retrainedDocs = await findDatasetDataDocs({ collectionId: newCollectionId });
+        expect(retrainedDocs).toHaveLength(1);
+        expect(retrainedDocs[0]).toMatchObject({
+          q: 'Legacy Q',
+          a: 'Legacy A',
+          metadata: { category: 'docs', SourceURL: 'https://example.com' }
+        });
+      } finally {
+        await redis.close();
+      }
+    },
+    35_000
   );
 });
 
