@@ -49,6 +49,29 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     await ctx.clearAll();
   });
 
+  it('includes marked rows only for whole dataset cleanup and reads just the legacy image reference', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        deleteTime: new Date(),
+        chunkImagePrefixId: 42,
+        metadata: { relatedImgId: 'legacy' }
+      }
+    });
+    const ids = { teamId, collectionIds: [String(_id)] };
+    expect(await repo.deleteByIds(ids)).toBe(0);
+    expect(await repo.listDatasetDeletionBatch({ teamId, datasetId })).toMatchObject([
+      { _id: String(_id), metadata: { relatedImgId: 'legacy' } }
+    ]);
+    expect(await repo.deleteByIds({ ...ids, includeDeleting: true })).toBe(1);
+  });
+
   it('creates, reads, updates metadata/nameSortKey, enforces externalFileId uniqueness, and strips nameSortKey from DTOs', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1867,6 +1890,9 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         expect(created.name).toBe('Hybrid Collection');
 
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.listDatasetDeletionBatch({ teamId: 'invalid', datasetId, tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
         );

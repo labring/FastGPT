@@ -48,6 +48,32 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
+  it('collects usable vector IDs despite unrelated dirty fields and deletes only the scoped batch', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        imageId: 42,
+        indexes: [{ dataId: 'vec' }, { dataId: 42 }, null]
+      }
+    });
+    const scope = { teamId, datasetId };
+    const ids = [String(_id)];
+    expect(await repo.deleteBatch({ ...scope, ids: [] })).toBe(0);
+    expect(await repo.deleteBatch({ teamId, datasetId: createEntityId(), ids })).toBe(0);
+    expect(await repo.listDeletionBatch({ ...scope, collectionIds: 'all' })).toMatchObject([
+      { _id: String(_id), collectionId, vectorIds: ['vec'] }
+    ]);
+    expect(await repo.deleteBatch({ ...scope, ids })).toBe(1);
+  });
+
   it('creates (including chunked > MAX_MONGO_INSERT_CHUNK_SIZE), reads full/narrow DTOs, and normalizes legacy .lean() dirty rows', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1581,6 +1607,12 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         );
         expect(created.q).toBe('Hybrid chunk');
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listDeletionBatch({ teamId: 'invalid', datasetId, collectionIds: 'all', tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.deleteBatch({ teamId: 'invalid', datasetId, ids: [], tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.findById({ id: 'invalid', tx: obTx })
         );

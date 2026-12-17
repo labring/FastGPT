@@ -249,6 +249,39 @@ describe('datasetDeleteProcessor', () => {
     );
   });
 
+  it('cleans marked collections, permissions and legacy images even with a corrupt image prefix', async () => {
+    const {
+      scope: { teamId, tmbId, datasetId }
+    } = await createDatasetCollectionFixture();
+    const collections = connectionMongo.connection.collection('dataset_collections');
+    const images = connectionMongo.connection.collection('images');
+    const _id = new Types.ObjectId();
+    const relatedId = String(_id);
+    const owner = { teamId: new Types.ObjectId(teamId) };
+    await collections.insertOne({
+      ...owner,
+      _id,
+      datasetId: new Types.ObjectId(datasetId),
+      deleteTime: new Date(),
+      chunkImagePrefixId: 42,
+      metadata: { relatedImgId: relatedId }
+    });
+    await images.insertOne({ ...owner, metadata: { relatedId } });
+    const permission = {
+      teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceId: String(_id)
+    };
+    await insertResourcePermissionDocs([{ ...permission, tmbId, permission: ReadRoleVal }]);
+    await markDatasetsForDeletion({ teamId, datasetIds: [datasetId] });
+
+    await datasetDeleteProcessor(createDeleteJob({ teamId, datasetId }));
+
+    expect(await collections.countDocuments({ datasetId: new Types.ObjectId(datasetId) })).toBe(0);
+    expect(await countResourcePermissionDocs(permission)).toBe(0);
+    expect(await images.countDocuments({ 'metadata.relatedId': relatedId })).toBe(0);
+  });
+
   it('cleans orphan chunks and multiple QA batches even after their collection is gone', async () => {
     const { scope } = await createDatasetCollectionFixture();
     const { teamId, datasetId, collectionId } = scope;

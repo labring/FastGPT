@@ -920,9 +920,10 @@ export class MongoDatasetCollectionRepository
     collectionIds,
     teamId,
     markedOnly,
+    includeDeleting,
     tx
   }: Parameters<DatasetCollectionRepository['deleteByIds']>[0]): Promise<number> {
-    const txOpts = this.txOpts(tx);
+    const txOpts = { ...this.txOpts(tx), ...(includeDeleting ? { includeDeleting } : {}) };
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     const oids = this.validUniqueOids(collectionIds);
     if (teamOid === null || oids.length === 0) {
@@ -2171,11 +2172,12 @@ export class MongoDatasetCollectionRepository
     datasetId,
     tx
   }: Parameters<DatasetCollectionRepository['listDatasetDeletionBatch']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const rows = await this.model
       .find(
         { teamId: this.oid(teamId), datasetId: this.oid(datasetId) },
         { _id: 1, teamId: 1, datasetId: 1, 'metadata.relatedImgId': 1 },
-        this.readOpts({ tx })
+        { ...readOpts, includeDeleting: true }
       )
       .limit(100)
       .lean();

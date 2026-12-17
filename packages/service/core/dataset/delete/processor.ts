@@ -89,7 +89,8 @@ async function deleteDatasetContents(scope: { teamId: string; datasetId: string 
         const collectionIds = batch.map((item) => item._id);
         await delCollectionRelatedSource({ collections: batch, tx });
         await deleteCollectionPermissions({ teamId, collectionIds, tx });
-        await collections.deleteByIds({ teamId, collectionIds, tx });
+        // 整库接管已标记的集合，避免库记录删除后留下集合、权限和旧图。
+        await collections.deleteByIds({ teamId, collectionIds, includeDeleting: true, tx });
         return false;
       },
       { dialect: 'mongo', timeoutScope: 'commit' }

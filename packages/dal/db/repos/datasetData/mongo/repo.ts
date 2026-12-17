@@ -1344,6 +1344,7 @@ export class MongoDatasetDataRepository
     collectionIds,
     tx
   }: Parameters<DatasetDataRepository['listDeletionBatch']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     // 整库按集合索引顺序聚合向量登记，覆盖已失去集合记录的分块。图片由知识库前缀统一回收。
     const all = collectionIds === 'all';
     const docs = await this.model
@@ -1354,7 +1355,7 @@ export class MongoDatasetDataRepository
           ...(all ? {} : { collectionId: { $in: this.validUniqueOids(collectionIds) } })
         },
         { _id: 1, collectionId: 1, 'indexes.dataId': 1, ...(all ? {} : { imageId: 1 }) },
-        { ...this.readOpts({ tx }), batchSize: 500, ...(all ? { sort: { collectionId: 1 } } : {}) }
+        { ...readOpts, batchSize: 500, ...(all ? { sort: { collectionId: 1 } } : {}) }
       )
       .limit(500)
       .lean();
