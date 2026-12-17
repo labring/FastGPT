@@ -121,6 +121,7 @@ const seedDefaults = async (slots?: {
   vision?: boolean;
   emptyVoice?: boolean;
   datasetTextLLM?: string;
+  extraDefaults?: Record<string, unknown>;
 }) => {
   const llm = await seedModel(ModelTypeEnum.llm);
   const tts = await seedModel(ModelTypeEnum.tts, {
@@ -144,7 +145,10 @@ const seedDefaults = async (slots?: {
     ...(slots?.datasetTextLLM ? { datasetTextLLM: slots.datasetTextLLM } : {}),
     ...(vision ? { datasetImageLLM: vision } : {})
   };
-  await insertAIModelCatalogRawDoc({ scope: ModelScopeEnum.system, defaultModelIds: defaults });
+  await insertAIModelCatalogRawDoc({
+    scope: ModelScopeEnum.system,
+    defaultModelIds: { ...defaults, ...slots?.extraDefaults }
+  });
   return { llm, embedding, rerank, tts, vision };
 };
 
@@ -918,6 +922,30 @@ describe('existing model reference migration on a MongoDB replica set', () => {
     expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
       nodes: originalNodes,
       resources: originalResources
+    });
+  });
+
+  it('completes preflight and migration when legacy system defaultModelIds has null optional slots', async () => {
+    const { llm } = await seedDefaults({
+      extraDefaults: { chatTitleLLM: null }
+    });
+    const appId = new Types.ObjectId();
+    const versionId = await addVersion({
+      appId,
+      isPublish: true,
+      nodes: [chatNode(llm)],
+      resources: [{ type: 'model', id: llm }]
+    });
+    const { context, failures } = createContext();
+
+    await expect(cleanupInvalidModelsAndInitIssues(context)).resolves.toEqual({
+      apps: 0,
+      datasets: 0,
+      versions: 1
+    });
+    expect(failures()).toEqual([]);
+    expect(await findOneAppVersionDoc({ _id: versionId })).toMatchObject({
+      nodes: [chatNode(llm)]
     });
   });
 
