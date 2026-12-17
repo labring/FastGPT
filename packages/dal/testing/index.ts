@@ -1196,6 +1196,50 @@ const trackAggregatePipelineWriteTargets = (
   }
 };
 
+/** 包装 MongoDB 聚合游标的链式写入阶段（`.out()` / `.addStage({ $out | $merge })`），覆盖调用 `aggregate()` 后追加写目标的场景。 */
+const wrapAggregateCursorForWriteTracking = ({
+  state,
+  cursor
+}: {
+  state: TestMongoIndexReadinessState;
+  cursor: unknown;
+}): unknown => {
+  if (
+    cursor === null ||
+    cursor === undefined ||
+    typeof cursor !== 'object' ||
+    typeof (cursor as PromiseLike<unknown>).then === 'function'
+  ) {
+    return cursor;
+  }
+
+  for (const methodName of ['out', 'addStage'] as const) {
+    const original: unknown = Reflect.get(cursor, methodName);
+    if (typeof original !== 'function') {
+      continue;
+    }
+    const hadOwn = Object.prototype.hasOwnProperty.call(cursor, methodName);
+    Reflect.set(cursor, methodName, function (this: unknown, ...args: unknown[]) {
+      if (methodName === 'out') {
+        state.needsFullDatabaseCleanup = true;
+        state.hasEverDirtied = true;
+      } else {
+        trackAggregatePipelineWriteTargets(state, [args[0]]);
+      }
+      const target = resolveCollectionMethodTarget({
+        receiver: this,
+        collection: cursor,
+        methodName,
+        hadOwn,
+        original: original as (...a: unknown[]) => unknown
+      });
+      return target.apply(this, args);
+    });
+  }
+
+  return cursor;
+};
+
 const TEST_MONGO_CURSOR_CONSUME_METHODS: readonly PropertyKey[] = [
   'toArray',
   'next',
@@ -1485,7 +1529,10 @@ const wrapRawCollectionForDirtyTracking = ({
         hadOwn,
         original: original as (...a: unknown[]) => unknown
       });
-      return target.apply(this, args);
+      const result = target.apply(this, args);
+      return isAggregateMethod
+        ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
+        : result;
     });
   }
 
@@ -1604,7 +1651,10 @@ const wrapDbAndConnectionAccessorsForDirtyTracking = ({
                 hadOwn: aggregateHadOwn,
                 original: originalDbAggregate as (...a: unknown[]) => unknown
               });
-              return target.apply(this, [pipeline, ...rest]);
+              return wrapAggregateCursorForWriteTracking({
+                state,
+                cursor: target.apply(this, [pipeline, ...rest])
+              });
             }
           );
         }
@@ -1791,7 +1841,10 @@ const wrapModelCollectionForTestReadiness = ({
         original: original as (...a: unknown[]) => unknown
       });
       if (isFastPathReady()) {
-        return target.apply(this, args);
+        const result = target.apply(this, args);
+        return methodName === 'aggregate'
+          ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
+          : result;
       }
       if (typeof args[args.length - 1] === 'function') {
         return invokeMethodAfterReady({
@@ -1809,7 +1862,11 @@ const wrapModelCollectionForTestReadiness = ({
       ) {
         return waitReady().then(() => result);
       }
-      return wrapCursorForTestReadiness({ cursor: result, waitReady });
+      const trackedCursor =
+        methodName === 'aggregate'
+          ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
+          : result;
+      return wrapCursorForTestReadiness({ cursor: trackedCursor, waitReady });
     });
   }
 

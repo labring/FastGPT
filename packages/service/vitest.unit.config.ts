@@ -19,13 +19,22 @@ export default defineConfig({
       '@fastgpt-sdk/otel/metrics': resolve('../../sdk/otel/src/metrics-entry.ts'),
       '@fastgpt-sdk/otel/tracing': resolve('../../sdk/otel/src/tracing-entry.ts'),
       '@fastgpt-sdk/otel': resolve('../../sdk/otel/src/index.ts'),
-      '@fastgpt': resolve('..')
+      '@fastgpt': resolve('..'),
+      '@test': resolve('../../test')
     }
   },
   test: {
     env: {
-      NODE_ENV: 'test'
+      NODE_ENV: 'test',
+      AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
+      AIPROXY_API_TOKEN: process.env.AIPROXY_API_TOKEN ?? 'test-aiproxy-token',
+      FILE_TOKEN_KEY:
+        process.env.FILE_TOKEN_KEY ??
+        'bfd697e7e798f75deaf2d31210bc93a2e41ad4eed9e7831071d77821b7b97cff',
+      AES256_SECRET_KEY: process.env.AES256_SECRET_KEY ?? 'fastgpt_test_aes256_secret_key',
+      INVOKE_TOKEN_SECRET: process.env.INVOKE_TOKEN_SECRET ?? 'fastgpt_test_invoke_token_secret_32'
     },
+    setupFiles: ['../../test/setup.unit.ts'],
     coverage: {
       enabled: false
     },

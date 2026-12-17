@@ -22,7 +22,7 @@ describe('modelCache lazy initialization order', () => {
 
   it('initializes default models on first getModelTestMap or addModelTestModel call', async () => {
     vi.resetModules();
-    const { addModelTestModel, getModelTestMap } = await import('@test/modelCache');
+    const { getModelTestMap } = await import('@test/modelCache');
 
     expect(getModelTestMap().size).toBe(4);
 

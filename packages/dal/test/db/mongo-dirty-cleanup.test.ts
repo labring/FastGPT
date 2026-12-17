@@ -63,23 +63,50 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await col.countDocuments({})).toBe(0);
   });
 
-  it('cleans target collections created by aggregation $out across consecutive tests', async () => {
+  it('cleans target collections written by pipeline $out, chained .out(), and .addStage($merge) without re-dirtying via db.collection', async () => {
     const sourceCol = harness.client.connection.collection(collectionName);
+    // 先缓存全部目标句柄并清空此前因获取句柄产生的脏标记，避免后续断言掩盖漏追踪。
+    const pipelineOutTarget = harness.client.connection.collection('agg_out_target');
+    const chainedOutTarget = harness.client.connection.collection('agg_chained_out_target');
+    const chainedMergeTarget = harness.client.connection.collection('agg_chained_merge_target');
+    await clearTestMongoDirtyCollections([harness.client]);
+
     await sourceCol.insertOne({ key: 'agg-out-seed', value: 1 });
     await sourceCol
       .aggregate([{ $match: { key: 'agg-out-seed' } }, { $out: 'agg_out_target' }])
       .toArray();
-
-    expect(await harness.client.connection.collection('agg_out_target').countDocuments({})).toBe(1);
+    expect(await pipelineOutTarget.countDocuments({})).toBe(1);
     await clearTestMongoDirtyCollections([harness.client]);
-    expect(await harness.client.connection.collection('agg_out_target').countDocuments({})).toBe(0);
+    expect(await pipelineOutTarget.countDocuments({})).toBe(0);
+
+    await sourceCol.insertOne({ key: 'agg-chained-out-seed', value: 2 });
+    await sourceCol
+      .aggregate([{ $match: { key: 'agg-chained-out-seed' } }])
+      .out('agg_chained_out_target')
+      .toArray();
+    expect(await chainedOutTarget.countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await chainedOutTarget.countDocuments({})).toBe(0);
+
+    await sourceCol.insertOne({ key: 'agg-chained-merge-seed', value: 3 });
+    await sourceCol
+      .aggregate([{ $match: { key: 'agg-chained-merge-seed' } }])
+      .addStage({ $merge: 'agg_chained_merge_target' })
+      .toArray();
+    expect(await chainedMergeTarget.countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await chainedMergeTarget.countDocuments({})).toBe(0);
   });
 
-  it('cleans collections written via raw db.command while keeping read-only commands on fast path', async () => {
+  it('cleans collections written via raw db.command without re-dirtying target handle', async () => {
     const db = harness.client.connection.db;
     if (!db) {
       throw new Error('Expected connected Mongo db instance');
     }
+
+    // 预缓存目标句柄并清空初始脏标记，确保清理完全依赖 db.command 追踪触发。
+    const targetCol = harness.client.connection.collection('raw_command_written_target');
+    await clearTestMongoDirtyCollections([harness.client]);
 
     await db.command({ ping: 1 });
     await db.command({
@@ -87,9 +114,7 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
       documents: [{ key: 'cmd-seed' }]
     });
 
-    const targetCol = harness.client.connection.collection('raw_command_written_target');
     expect(await targetCol.countDocuments({})).toBe(1);
-
     await clearTestMongoDirtyCollections([harness.client]);
     expect(await targetCol.countDocuments({})).toBe(0);
   });
