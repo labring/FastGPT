@@ -205,7 +205,7 @@ export type CreateApiCollectionV2ResponseType = z.infer<typeof CreateApiCollecti
  * Content-Type: multipart/form-data
  * ============================================================================ */
 export const CreateImageCollectionBodySchema = ApiCreateCollectionRequestBaseSchema.extend({
-  collectionName: z.string().meta({ description: '集合名称' })
+  collectionName: z.string().trim().min(1).meta({ description: '集合名称' })
 });
 export type ImageCreateDatasetCollectionParams = z.infer<typeof CreateImageCollectionBodySchema>;
 
@@ -213,7 +213,7 @@ export type ImageCreateDatasetCollectionParams = z.infer<typeof CreateImageColle
 export const CreateImageCollectionDataSchema = z.object({
   datasetId: z.string().meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.optional().meta({ description: '父级目录 ID' }),
-  collectionName: z.string().meta({ description: '集合名称' }),
+  collectionName: z.string().trim().min(1).meta({ description: '集合名称' }),
   tags: CollectionTagsInputSchema
 });
 export type CreateImageCollectionDataType = z.infer<typeof CreateImageCollectionDataSchema>;

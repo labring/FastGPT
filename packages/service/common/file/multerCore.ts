@@ -36,6 +36,32 @@ const buildFileFilter = (allowedExtensions: string[]) => {
   return fileFilter;
 };
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const parseMultipartFormData = (body: unknown): Record<string, unknown> => {
+  const bodyFields = isPlainRecord(body) ? body : {};
+  const plainFields = Object.fromEntries(
+    Object.entries(bodyFields).filter(([key]) => key !== 'data')
+  );
+  const parsedData = (() => {
+    const rawData = bodyFields.data;
+    if (typeof rawData !== 'string') return {};
+    try {
+      const parsed: unknown = JSON.parse(rawData);
+      return isPlainRecord(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  // 支持 data JSON 包装和普通 multipart 字段；data 中的值优先级更高，保持旧兼容语义。
+  return {
+    ...plainFields,
+    ...parsedData
+  };
+};
+
 type MulterRequestHandler = (req: unknown, res: unknown, next: (error?: unknown) => void) => void;
 
 // @types/multer 将中间件返回类型硬编码为 express.RequestHandler，但 multer 实际仅依赖 Node IncomingMessage 与 next 回调；
@@ -140,28 +166,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
           return reject(new Error('File not found'));
         }
 
-        const bodyFields =
-          request.body && typeof request.body === 'object'
-            ? (request.body as Record<string, unknown>)
-            : {};
-        const plainFields = Object.fromEntries(
-          Object.entries(bodyFields).filter(([key]) => key !== 'data')
-        );
-        const parsedData = (() => {
-          const rawData = bodyFields.data;
-          if (typeof rawData !== 'string') return {};
-          try {
-            const parsed = JSON.parse(rawData);
-            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-          } catch {
-            return {};
-          }
-        })();
-        // 支持 data JSON 包装和普通 multipart 字段；data 中的值优先级更高，保持旧兼容语义。
-        const data = {
-          ...plainFields,
-          ...parsedData
-        } as T;
+        const data = parseMultipartFormData(request.body) as T;
 
         resolve({
           data,
@@ -199,15 +204,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
           return reject(new Error('File not found'));
         }
 
-        const data = (() => {
-          const rawData = request.body?.data;
-          if (typeof rawData !== 'string') return {};
-          try {
-            return JSON.parse(rawData);
-          } catch {
-            return {};
-          }
-        })();
+        const data = parseMultipartFormData(request.body) as T;
 
         resolve({
           data,

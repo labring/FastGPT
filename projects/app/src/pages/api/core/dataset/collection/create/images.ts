@@ -18,6 +18,7 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
 import { parseAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadConstraints';
@@ -47,9 +48,10 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       allowedExtensions: parseAllowedExtensions(datasetImageCollectionFileType)
     });
     filepaths.push(...result.fileMetadata.map((item) => item.path));
-    const { parentId, datasetId, collectionName, tags } = CreateImageCollectionFormSchema.parse(
-      result.data
-    );
+    const { parentId, datasetId, collectionName, tags } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: CreateImageCollectionFormSchema
+    }).body;
 
     const { dataset, teamId, tmbId, isRoot } = await authDatasetCollectionCreate({
       datasetId,

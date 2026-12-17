@@ -22,6 +22,7 @@ import {
   type InsertImagesResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
@@ -44,7 +45,10 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       allowedExtensions: parseAllowedExtensions(datasetImageCollectionFileType)
     });
     filepaths.push(...result.fileMetadata.map((item) => item.path));
-    const { collectionId } = InsertImagesBodySchema.parse(result.data);
+    const { collectionId } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: InsertImagesBodySchema
+    }).body;
 
     const { collection, teamId, tmbId, isRoot } = await authDatasetCollection({
       collectionId,

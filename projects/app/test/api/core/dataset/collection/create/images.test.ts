@@ -2,7 +2,12 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import {
+  ApiRequestInputParseError,
+  getZodParseErrorInputSource
+} from '@fastgpt/service/common/zod/requestParseError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 
 const {
   mockResolveMultipleFormData,
@@ -182,8 +187,10 @@ describe('POST /api/core/dataset/collection/create/images', () => {
     });
   });
 
+  const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+
   it('should create an image collection with chunk training when only native image embedding is available', async () => {
-    const result = await handler({} as any);
+    const result = await invokeHandler();
 
     expect(result).toEqual({
       collectionId: 'collection-id',
@@ -229,8 +236,74 @@ describe('POST /api/core/dataset/collection/create/images', () => {
   it('rejects empty image files', async () => {
     mockReadFile.mockResolvedValueOnce(Buffer.alloc(0));
 
-    await expect(handler({} as any)).rejects.toThrow('EmptyUploadFile');
+    await expect(invokeHandler()).rejects.toThrow('EmptyUploadFile');
     expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
     expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blank', '   ']
+  ])(
+    'rejects %s collectionName with ApiRequestInputParseError before auth or creation',
+    async (_label, collectionName) => {
+      mockResolveMultipleFormData.mockResolvedValueOnce({
+        data: {
+          parentId,
+          datasetId,
+          ...(collectionName !== undefined ? { collectionName } : {}),
+          tags: [{ tag: 'score', value: 10 }]
+        },
+        fileMetadata: [
+          {
+            path: '/tmp/cat.png',
+            filename: 'cat.png',
+            mimetype: 'image/png'
+          }
+        ]
+      });
+
+      const caught: unknown = await invokeHandler().catch((err) => err);
+
+      expect(caught).toBeInstanceOf(ApiRequestInputParseError);
+      if (!(caught instanceof ApiRequestInputParseError)) {
+        throw new Error('Expected ApiRequestInputParseError');
+      }
+      expect(getZodParseErrorInputSource(caught)).toEqual({ inputSource: 'body' });
+      expect(caught.cause).toBeInstanceOf(ZodError);
+      expect(caught.cause.issues[0]?.path).toEqual(['collectionName']);
+      expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+      expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
+    }
+  );
+
+  it('trims surrounding whitespace from collectionName', async () => {
+    mockResolveMultipleFormData.mockResolvedValueOnce({
+      data: {
+        parentId,
+        datasetId,
+        collectionName: '  Trimmed image collection  ',
+        tags: [{ tag: 'score', value: 10 }]
+      },
+      fileMetadata: [
+        {
+          path: '/tmp/cat.png',
+          filename: 'cat.png',
+          mimetype: 'image/png'
+        }
+      ]
+    });
+
+    await invokeHandler();
+
+    expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createCollectionParams: expect.objectContaining({
+          name: 'Trimmed image collection'
+        })
+      })
+    );
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png']);
   });
 });
