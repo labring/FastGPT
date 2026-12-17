@@ -1,6 +1,9 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
-import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
+import {
+  normalizeFolderAccessModeItem,
+  normalizeFolderListItem
+} from '@/web/common/folder/readBoundary';
 import type {
   GetPathProps,
   ParentTreePathItemType
@@ -44,12 +47,7 @@ export const getDatasets = async (data: GetDatasetListBody): Promise<GetDatasetL
       data,
       config: { maxQuantity: 1 }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
-        : {})
-    })
+    (item) => normalizeFolderListItem(item, 'dataset')
   );
 
 export const getDatasetsV2 = async (
@@ -65,12 +63,7 @@ export const getDatasetsV2 = async (
         cancelToken
       }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
-        : {})
-    })
+    (item) => normalizeFolderListItem(item, 'dataset')
   );
 
 /**
@@ -79,9 +72,12 @@ export const getDatasetsV2 = async (
  */
 export const getAllDatasets = (data: GetDatasetListBody = {}) => getDatasets(data);
 
-export const getDatasetPaths = (data: GetPathProps) => {
-  if (!data.sourceId) return Promise.resolve([]);
-  return GET<ParentTreePathItemType[]>({ url: '/core/dataset/paths', params: data });
+export const getDatasetPaths = async (data: GetPathProps): Promise<ParentTreePathItemType[]> => {
+  if (!data.sourceId) return [];
+  return normalizeArrayResponse(
+    await GET<ParentTreePathItemType[]>({ url: '/core/dataset/paths', params: data }),
+    (item) => normalizeFolderAccessModeItem(item, 'dataset path item')
+  );
 };
 
 export const getDatasetById = (id: string) =>

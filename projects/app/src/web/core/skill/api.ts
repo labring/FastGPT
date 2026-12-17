@@ -1,5 +1,9 @@
 import { GET, DELETE, POST, POSTRawFile } from '@/web/common/api/request';
-import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  normalizeFolderAccessModeItem,
+  normalizeFolderListItem
+} from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
@@ -48,12 +52,7 @@ export const getSkillListV2 = async (
 ): Promise<ListSkillsResponse> =>
   normalizeListResponse(
     await POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'skill sourceMember') }
-        : {})
-    })
+    (item) => normalizeFolderListItem(item, 'skill')
   );
 
 /** 获取 Skill 详情 */
@@ -188,8 +187,13 @@ export const postCreateSkillFolder = (data: CreateSkillFolderBody) =>
   POST({ url: '/core/ai/skill/folder/create', data });
 
 /** 获取 Skill 文件夹路径 */
-export const getSkillFolderPath = (data: GetSkillFolderPathQuery) =>
-  GET<GetSkillFolderPathResponse>({ url: '/core/ai/skill/folder/path', params: data });
+export const getSkillFolderPath = async (
+  data: GetSkillFolderPathQuery
+): Promise<GetSkillFolderPathResponse> =>
+  normalizeArrayResponse(
+    await GET<GetSkillFolderPathResponse>({ url: '/core/ai/skill/folder/path', params: data }),
+    (item) => normalizeFolderAccessModeItem(item, 'skill folder path item')
+  );
 
 /** 导出当前 Skill 编辑沙盒工作区压缩包（触发浏览器下载） */
 export const exportSkill = (skillId: string, skillName: string) => {

@@ -17,6 +17,8 @@ type NumericEnumValue<T extends AnyEnumRecord> = Extract<T[keyof T], number>;
 export type StrictEnumOptions = {
   /** 说明为何此枚举边界不可静默降级（如写路径变更、权限/计费入参、判别联合键、协议强校验）。 */
   reason: string;
+  /** 可选自定义校验失败提示文案（透传给 `z.enum(values, { error })`）。 */
+  error?: string;
 };
 
 const isTupleValues = (
@@ -25,13 +27,16 @@ const isTupleValues = (
 
 /** 收口 Zod v4 元组与枚举对象两套重载，输入已在公开重载处约束为非空元组或枚举对象。 */
 function createBaseEnum(
-  values: readonly [string, ...string[]] | StringEnumRecord
+  values: readonly [string, ...string[]] | StringEnumRecord,
+  error?: string
 ): z.ZodEnum<StringEnumRecord>;
 function createBaseEnum(
-  values: readonly [string, ...string[]] | AnyEnumRecord
+  values: readonly [string, ...string[]] | AnyEnumRecord,
+  error?: string
 ): z.ZodEnum<AnyEnumRecord>;
-function createBaseEnum(values: readonly [string, ...string[]] | AnyEnumRecord) {
-  return isTupleValues(values) ? z.enum(values) : z.enum(values);
+function createBaseEnum(values: readonly [string, ...string[]] | AnyEnumRecord, error?: string) {
+  const params = error !== undefined ? { error } : undefined;
+  return isTupleValues(values) ? z.enum(values, params) : z.enum(values, params);
 }
 
 const extractStringValues = (
@@ -194,7 +199,7 @@ export function strictEnum<const T extends AnyEnumRecord>(
 ): z.ZodEnum<T>;
 export function strictEnum(
   values: readonly [string, ...string[]] | AnyEnumRecord,
-  _options: StrictEnumOptions
+  options: StrictEnumOptions
 ) {
-  return createBaseEnum(values);
+  return createBaseEnum(values, options.error);
 }

@@ -13,13 +13,19 @@
  *   有效期 startTime <= now < expiredTime
  */
 import { z } from 'zod';
+import { strictEnum } from '../../zod/enum';
 
 /** License schema 版本：1 = 旧结构（存量），2 = 决策版（新签发） */
-export const LicenseSchemaVersionSchema = z.union([z.literal(1), z.literal(2)]);
+export const LicenseSchemaVersionSchema = strictEnum({ v1: 1, v2: 2 } as const, {
+  reason:
+    'License 协议版本号经签发与验签强校验，未知版本必须 fail-closed 拒绝（缓存容错由外层整体吊销）'
+});
 export type LicenseSchemaVersionType = z.infer<typeof LicenseSchemaVersionSchema>;
 
 /** 授权类型 */
-export const LicenseTypeSchema = z.enum(['trial', 'official']);
+export const LicenseTypeSchema = strictEnum(['trial', 'official'], {
+  reason: 'License 授权类型经签发与验签强校验，不可静默降级为正式授权（缓存容错由外层整体吊销）'
+});
 export type LicenseType = z.infer<typeof LicenseTypeSchema>;
 
 /** functions 键清单（决策版 7 项，全部显式签发） */

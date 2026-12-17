@@ -9,6 +9,10 @@ import {
   ProbeConnectionBodySchema,
   ProbeConnectionResponseSchema
 } from '../../../openapi/admin/system/instanceConfig/probe';
+import {
+  TestDocumentParseBodySchema,
+  TestDocumentParseProviderSchema
+} from '../../../openapi/admin/system/instanceConfig/testDocumentParse';
 import { TestSandboxPvcResizeResponseSchema } from '../../../openapi/admin/system/instanceConfig/testSandboxPvcResize';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 
@@ -236,5 +240,14 @@ describe('Instance config OpenAPI schemas', () => {
       responseTimeMs: 1200,
       error: 'StorageClass does not allow volume expansion'
     });
+  });
+
+  it('strictly validates TestDocumentParseProviderSchema and TestDocumentParseBodySchema', () => {
+    expect(TestDocumentParseProviderSchema.parse('somark')).toBe('somark');
+    expect(TestDocumentParseBodySchema.parse({ provider: 'sangfor' }).provider).toBe('sangfor');
+    for (const invalid of ['', 'unknown', 'mineru', null, undefined]) {
+      expect(TestDocumentParseProviderSchema.safeParse(invalid).success).toBe(false);
+      expect(TestDocumentParseBodySchema.safeParse({ provider: invalid }).success).toBe(false);
+    }
   });
 });

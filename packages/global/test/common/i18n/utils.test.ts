@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import z from 'zod';
+import { createSchema } from 'zod-openapi';
+import { openApiDocumentOptions } from '@fastgpt/global/openapi/generation';
 import {
   formatI18nLocationToZhEn,
   i18nT,
@@ -28,6 +31,21 @@ describe('LanguageSchema', () => {
       expect(LanguageSchema.safeParse(invalid).success).toBe(false);
     }
     expect(LanguageSchema.optional().safeParse(123).success).toBe(false);
+
+    const { schema: inputDoc } = createSchema(z.object({ lang: LanguageSchema }), {
+      io: 'input',
+      opts: openApiDocumentOptions
+    });
+    expect(inputDoc).toMatchObject({
+      type: 'object',
+      required: ['lang'],
+      properties: {
+        lang: {
+          type: 'string',
+          enum: [...LocaleList]
+        }
+      }
+    });
   });
 
   it('keeps I18nStringSchema keys aligned with LocaleList', () => {

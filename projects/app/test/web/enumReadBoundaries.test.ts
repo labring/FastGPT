@@ -28,12 +28,16 @@ vi.mock('@/web/admin/common/request', () => ({
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
 import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
-import { getReferencedApps } from '@/web/core/app/api/app';
+import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
 import { getAppVersionList } from '@/web/core/app/api/version';
-import { getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
-import { getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
+import { getDatasetPaths, getDatasets, getDatasetsV2 } from '@/web/core/dataset/api';
+import {
+  getDatasetCollectionPathById,
+  getDatasetCollections
+} from '@/web/core/dataset/api/collection';
+import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
@@ -653,5 +657,120 @@ describe('frontend HTTP read boundary enum normalization', () => {
         pageSize: 20
       })
     ).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown folderAccessMode to navigate while preserving omitted values across folder list and path APIs', async () => {
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'a1', folderAccessMode: 'read' },
+      {
+        _id: 'a2',
+        folderAccessMode: 'future_mode',
+        sourceMember: { name: 'Alice', avatar: '', status: 'future_status' }
+      },
+      { _id: 'a3' }
+    ]);
+    const apps = await getMyApps();
+    expect(apps.map((item) => item.folderAccessMode)).toEqual(['read', 'navigate', undefined]);
+    expect(apps[1]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(apps[2]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(apps[2]!, 'sourceMember')).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'a1', folderAccessMode: 'navigate' },
+        {
+          _id: 'a2',
+          folderAccessMode: null,
+          sourceMember: { name: 'Bob', avatar: '', status: 'future_status' }
+        }
+      ]
+    });
+    const appsV2 = await getMyAppsV2();
+    expect(appsV2.list.map((item) => item.folderAccessMode)).toEqual(['navigate', 'navigate']);
+    expect(appsV2.list[1]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(appsV2.list[0]!, 'sourceMember')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce([
+      { parentId: 'p1', parentName: 'Root', folderAccessMode: 'future_mode' },
+      { parentId: 'p2', parentName: 'Leaf' }
+    ]);
+    const appPath = await getAppFolderPath({ sourceId: 'p2' });
+    expect(appPath.map((item) => item.folderAccessMode)).toEqual(['navigate', undefined]);
+
+    mocks.post.mockResolvedValueOnce([
+      {
+        _id: 'd0',
+        folderAccessMode: 'future_mode',
+        sourceMember: { name: 'Carol', avatar: '', status: 'future_status' }
+      },
+      { _id: 'd_bare' }
+    ]);
+    const datasets = await getDatasets({});
+    expect(datasets[0]?.folderAccessMode).toBe('navigate');
+    expect(datasets[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(datasets[1]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(datasets[1]!, 'sourceMember')).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'd1',
+          folderAccessMode: 'future_mode',
+          sourceMember: { name: 'Dan', avatar: '', status: 'future_status' }
+        },
+        { _id: 'd2', folderAccessMode: 'read' }
+      ]
+    });
+    const datasetsV2 = await getDatasetsV2({});
+    expect(datasetsV2.list.map((item) => item.folderAccessMode)).toEqual(['navigate', 'read']);
+    expect(datasetsV2.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(datasetsV2.list[1]!, 'sourceMember')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce([
+      { parentId: 'dp1', parentName: 'Folder', folderAccessMode: 'future_mode' }
+    ]);
+    const datasetPaths = await getDatasetPaths({ sourceId: 'dp1' });
+    expect(datasetPaths[0]?.folderAccessMode).toBe('navigate');
+
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [{ _id: 'c1', folderAccessMode: 'future_mode' }]
+    });
+    const collections = await getDatasetCollections({ datasetId: 'd1', offset: 0, pageSize: 20 });
+    expect(collections.list[0]?.folderAccessMode).toBe('navigate');
+
+    mocks.get.mockResolvedValueOnce([
+      { parentId: 'cp1', parentName: 'ColFolder', folderAccessMode: 'future_mode' }
+    ]);
+    const colPaths = await getDatasetCollectionPathById('cp1');
+    expect(colPaths[0]?.folderAccessMode).toBe('navigate');
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 's1',
+          folderAccessMode: 'future_mode',
+          sourceMember: { name: 'Eve', avatar: '', status: 'future_status' }
+        },
+        { _id: 's2' }
+      ]
+    });
+    const skills = await getSkillListV2({});
+    expect(skills.list[0]?.folderAccessMode).toBe('navigate');
+    expect(skills.list[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(skills.list[1]!, 'folderAccessMode')).toBe(false);
+    expect(Object.hasOwn(skills.list[1]!, 'sourceMember')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce([
+      { parentId: 'sp1', parentName: 'SkillFolder', folderAccessMode: 'future_mode' }
+    ]);
+    const skillPaths = await getSkillFolderPath({ sourceId: 'sp1', type: 'current' });
+    expect(skillPaths[0]?.folderAccessMode).toBe('navigate');
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppFolderPath({ sourceId: 'p2' })).rejects.toThrow(TypeError);
   });
 });

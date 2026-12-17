@@ -1,4 +1,5 @@
 import z from 'zod';
+import { requiredFallbackEnum, strictEnum } from '../zod/enum';
 
 export const ParentIdSchema = z
   .preprocess(
@@ -8,14 +9,22 @@ export const ParentIdSchema = z
   .nullish();
 export type ParentIdType = string | null | undefined;
 
-export const FolderAccessModeSchema = z.enum(['read', 'navigate']).meta({
+const FOLDER_ACCESS_MODES = ['read', 'navigate'] as const;
+const FOLDER_PATH_TYPES = ['current', 'parent'] as const;
+
+export const FolderAccessModeSchema = requiredFallbackEnum(FOLDER_ACCESS_MODES, 'navigate').meta({
   description: '目录访问方式：read 表示真实读取权限，navigate 仅表示可通过可读后代浏览'
 });
 export type FolderAccessMode = z.infer<typeof FolderAccessModeSchema>;
 
+/** 目录路径查询模式严进写契约（供各资源目录路径查询接口复用）。 */
+export const FolderPathTypeWriteSchema = strictEnum(FOLDER_PATH_TYPES, {
+  reason: '目录路径查询模式入参决定是否包含当前节点，非法值必须返回 400'
+});
+
 export const GetPathPropsSchema = z.object({
   sourceId: ParentIdSchema.optional(),
-  type: z.enum(['current', 'parent']).optional()
+  type: FolderPathTypeWriteSchema.optional()
 });
 export type GetPathProps = z.infer<typeof GetPathPropsSchema>;
 

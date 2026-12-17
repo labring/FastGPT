@@ -1,4 +1,6 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
+import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import type {
   ParentTreePathItemType,
@@ -299,13 +301,26 @@ export const createBatchDownloadDatasetCollectionsSubmitter = ({
 };
 
 /* ============================= collections ==================================== */
-export const getDatasetCollections = (data: GetDatasetCollectionsProps) =>
-  POST<PaginationResponse<DatasetCollectionsListItemType>>({
-    url: `/core/dataset/collection/listV2`,
-    data
-  });
-export const getDatasetCollectionPathById = (sourceId: ParentIdType) =>
-  GET<ParentTreePathItemType[]>({ url: `/core/dataset/collection/paths`, params: { sourceId } });
+export const getDatasetCollections = async (
+  data: GetDatasetCollectionsProps
+): Promise<PaginationResponse<DatasetCollectionsListItemType>> =>
+  normalizeListResponse(
+    await POST<PaginationResponse<DatasetCollectionsListItemType>>({
+      url: `/core/dataset/collection/listV2`,
+      data
+    }),
+    (item) => normalizeFolderAccessModeItem(item, 'dataset collection item')
+  );
+export const getDatasetCollectionPathById = async (
+  sourceId: ParentIdType
+): Promise<ParentTreePathItemType[]> =>
+  normalizeArrayResponse(
+    await GET<ParentTreePathItemType[]>({
+      url: `/core/dataset/collection/paths`,
+      params: { sourceId }
+    }),
+    (item) => normalizeFolderAccessModeItem(item, 'dataset collection path item')
+  );
 export const getDatasetCollectionById = (id: string) =>
   GET<DatasetCollectionItemType>({ url: `/core/dataset/collection/detail`, params: { id } });
 export const putDatasetCollectionById = (data: UpdateDatasetCollectionBodyType) =>
