@@ -438,11 +438,11 @@ async function clearExistingCollectionDataForPromotion(
 
       try {
         const step = await writeWhileOwned(ownership, async (tx) => {
-          const qaDeleted = await datasetQaTrainingService.deleteBatchByCollection({
+          const qaDeleted = await datasetQaTrainingService.deleteMany({
             teamId: String(scope.teamId),
             datasetId: String(scope.datasetId),
             collectionId: String(scope.collectionId),
-            limit: DATASET_PARSE_CLEAR_BATCH_SIZE,
+            batchSize: DATASET_PARSE_CLEAR_BATCH_SIZE,
             tx
           });
           if (qaDeleted > 0) {

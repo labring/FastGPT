@@ -2006,20 +2006,18 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         syncCollection({ ...colSnapshot!, dataset: DatasetSchema.parse(dataset) })
       ).rejects.toMatchObject({ statusCode: 409 });
 
-      // 注入第 2 批旧分块删除失败（第 1 批 500 条已删，剩余 100 条时模拟 Worker 崩溃），验证幂等续清与零提前转正
-      let dataDeleteCalls = 0;
+      // 注入尾批（100 条）旧分块删除失败（第 1 批 500 条已删，剩余 100 条时模拟 Worker 崩溃），避免冷库事务重试第 1 批时误触发故障
+      let tailBatchFaultInjected = false;
       const midCrashObserved = Promise.withResolvers<void>();
       const allowRetry = Promise.withResolvers<void>();
       repoHooks.onDatasetDataDeleteByIds = async (orig, params) => {
-        if (params.collectionId === collectionId) {
-          dataDeleteCalls += 1;
-          if (dataDeleteCalls === 2) {
+        if (params.collectionId === collectionId && params.ids.length === 100) {
+          if (!tailBatchFaultInjected) {
+            tailBatchFaultInjected = true;
             midCrashObserved.resolve();
             throw new Error('Simulated crash during clearing batch 2');
           }
-          if (dataDeleteCalls === 3) {
-            await allowRetry.promise;
-          }
+          await allowRetry.promise;
         }
         return orig(params);
       };
@@ -3871,22 +3869,40 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
     const colRepo = injectRepo(DatasetCollectionRepoToken);
     const { root, datasetId, createCollection } = await createStagingTestContext();
     const { collectionId } = await createCollection('to-mark-delete.csv');
+    const { collectionId: siblingCollectionId } = await createCollection('sibling-keep.csv');
+    const createdAt = new Date();
 
     await stagingRepo.createMany({
-      items: Array.from({ length: 12 }, (_, idx) => ({
-        teamId: String(root.teamId),
-        tmbId: String(root.tmbId),
-        datasetId,
-        collectionId,
-        parseRunId: 'marked-delete-run',
-        seq: idx,
-        target: 'data' as const,
-        q: `marked-del-${idx}`,
-        a: '',
-        chunkIndex: idx,
-        indexes: [],
-        indexStatus: 'pending' as const
-      }))
+      items: [
+        ...Array.from({ length: 501 }, (_, idx) => ({
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          parseRunId: 'marked-delete-run',
+          seq: idx,
+          target: 'data' as const,
+          q: `marked-del-${idx}`,
+          a: '',
+          chunkIndex: idx,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt
+        })),
+        {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId: siblingCollectionId,
+          parseRunId: 'sibling-keep-run',
+          seq: 0,
+          target: 'data' as const,
+          q: 'sibling-keep-0',
+          a: '',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt
+        }
+      ]
     });
 
     const collection = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
@@ -3923,6 +3939,17 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
         })
       ).items
     ).toHaveLength(0);
+    expect(
+      (
+        await stagingRepo.listBatchForPromotion({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: siblingCollectionId,
+          parseRunId: 'sibling-keep-run',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(1);
   });
 
   it('reclaims expired uncommitted orphan staging batches while preserving expired committed batches', async () => {

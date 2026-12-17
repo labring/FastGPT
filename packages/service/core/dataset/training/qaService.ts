@@ -3,7 +3,6 @@ import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTrain
 import type {
   CreateDatasetQaTrainingWriteInput,
   DatasetQaTrainingCounts,
-  DatasetQaTrainingDeleteScope,
   DatasetQaTrainingRepository,
   DatasetQaTrainingScope,
   DatasetQaTrainingStatus
@@ -107,18 +106,8 @@ export class DatasetQaTrainingService {
     return this.repo.deleteOne(params);
   }
 
-  deleteMany(params: DatasetQaTrainingDeleteScope & { tx?: DbSession }) {
+  deleteMany(params: Parameters<DatasetQaTrainingRepository['deleteMany']>[0]) {
     return this.repo.deleteMany(params);
-  }
-
-  deleteBatchByCollection(params: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    limit: number;
-    tx?: DbSession;
-  }) {
-    return this.repo.deleteBatchByCollection(params);
   }
 }
 
