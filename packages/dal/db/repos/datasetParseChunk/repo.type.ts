@@ -148,6 +148,15 @@ export type DatasetParseChunkRepository = {
     tx?: DbSession;
   }) => Promise<DatasetParseChunkPromotionBatch>;
 
+  /** 统计指定提交批次当前剩余的暂存分块数量（复用联合索引，用于同步清旧前置完整性校验）。 */
+  countByParseRun: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    parseRunId: string;
+    tx?: DbSession;
+  }) => Promise<number>;
+
   /** 在搬运事务内按 ID 集合精确删除已转正的暂存分块。 */
   deleteByIds: (
     params: {

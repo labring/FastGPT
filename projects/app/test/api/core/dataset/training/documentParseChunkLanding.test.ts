@@ -1,8 +1,23 @@
 import fileHandler from '@/pages/api/core/dataset/collection/create/fileId';
 import reTrainingHandler from '@/pages/api/core/dataset/collection/create/reTrainingCollection';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
+import deleteDataHandler from '@/pages/api/core/dataset/data/delete';
+import indexCreateHandler from '@/pages/api/core/dataset/data/index/create';
+import indexDeleteHandler from '@/pages/api/core/dataset/data/index/delete';
+import indexUpdateHandler from '@/pages/api/core/dataset/data/index/update';
 import insertDataHandler from '@/pages/api/core/dataset/data/insertData';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
+import updateDataHandler from '@/pages/api/core/dataset/data/update';
+import {
+  deleteDatasetData,
+  updateDatasetDataByIndexes,
+  updateDatasetDataSystemIndexes
+} from '@/service/core/dataset/data/data';
+import {
+  createDatasetDataIndex,
+  deleteDatasetDataIndex,
+  updateDatasetDataIndex
+} from '@/service/core/dataset/data/dataIndex';
 import {
   cancelDocumentTrainingTask,
   retryDocumentTrainingWork
@@ -2221,7 +2236,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         taskId: normalNew.collectionId
       });
 
-      // 2) 原地同步返回 success 后、Worker 尚未领取（无 parseRunId）：必须立即以 409 拒绝写入，防止新分块被随后清旧吞掉
+      // 2) 原地同步返回 success 后、Worker 尚未领取（无 parseRunId）：必须立即以 409 拒绝新增/编辑/删除/索引写入，防止修改在随后清旧中被吞掉
       const syncTarget = await createCollectionAndInsertData({
         dataset: DatasetSchema.parse(dataset),
         rawText: 'Sync target initial V1 chunk',
@@ -2235,7 +2250,21 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           trainingType: DatasetCollectionDataProcessModeEnum.chunk
         }
       });
-      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(1);
+      // 追加一条已就绪（非待索引）的正式分块并附带自定义索引，确保后续编辑/索引请求绕过 dataNotIndexed，真正命中同步 409 写锁
+      const seedIndexedRes = await Call(insertDataHandler, {
+        auth: root,
+        body: {
+          collectionId: syncTarget.collectionId,
+          q: 'Indexed formal chunk before sync',
+          a: 'Initial answer',
+          indexes: [
+            { type: DatasetDataIndexTypeEnum.custom, text: 'Seed custom index before sync' }
+          ]
+        }
+      });
+      expect(seedIndexedRes.code).toBe(200);
+      const seedIndexedDataId = seedIndexedRes.data.dataIds[0] as string;
+      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(2);
       const v1Col = await colRepo.findById({
         id: syncTarget.collectionId,
         teamId: String(root.teamId)
@@ -2252,7 +2281,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         )
       ).toBe(DatasetCollectionSyncResultEnum.success);
 
-      const assertAllChunkWritesBlockedWith409 = async () => {
+      const assertAllChunkWritesBlockedWith409 = async (targetDataId?: string) => {
         mockGetVectors.mockClear();
         const pushRes = await Call(pushHandler, {
           auth: root,
@@ -2274,15 +2303,144 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         });
         expect(isApiHttpError(insertRes.error)).toBe(true);
         expect(insertRes.error).toMatchObject({ statusCode: 409 });
+
+        const existingDocs = await findDatasetDataDocs({ collectionId: syncTarget.collectionId });
+        const existingDoc =
+          (targetDataId
+            ? existingDocs.find((doc) => String(doc._id) === targetDataId)
+            : undefined) ?? existingDocs[0];
+        const existingCustomIndex = existingDoc.indexes.find(
+          (item) => item.type === DatasetDataIndexTypeEnum.custom
+        );
+
+        // API 入口层（authDatasetData assertWritable=true）拦截全部编辑/删除/自定义索引变更并返回 409
+        const updateContentRes = await Call(updateDataHandler, {
+          auth: root,
+          body: { dataId: String(existingDoc._id), q: 'Blocked content edit during sync' }
+        });
+        expect(isApiHttpError(updateContentRes.error)).toBe(true);
+        expect(updateContentRes.error).toMatchObject({ statusCode: 409 });
+
+        const updateWithIndexesRes = await Call(updateDataHandler, {
+          auth: root,
+          body: {
+            dataId: String(existingDoc._id),
+            q: 'Blocked content+indexes edit during sync',
+            indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'Blocked index payload' }]
+          }
+        });
+        expect(isApiHttpError(updateWithIndexesRes.error)).toBe(true);
+        expect(updateWithIndexesRes.error).toMatchObject({ statusCode: 409 });
+
+        const createIndexRes = await Call(indexCreateHandler, {
+          auth: root,
+          body: {
+            dataId: String(existingDoc._id),
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'Blocked new custom index'
+          }
+        });
+        expect(isApiHttpError(createIndexRes.error)).toBe(true);
+        expect(createIndexRes.error).toMatchObject({ statusCode: 409 });
+
+        if (existingCustomIndex) {
+          const updateIndexRes = await Call(indexUpdateHandler, {
+            auth: root,
+            body: {
+              dataId: String(existingDoc._id),
+              indexDataId: existingCustomIndex.dataId,
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'Blocked updated custom index'
+            }
+          });
+          expect(isApiHttpError(updateIndexRes.error)).toBe(true);
+          expect(updateIndexRes.error).toMatchObject({ statusCode: 409 });
+
+          const deleteIndexRes = await Call(indexDeleteHandler, {
+            auth: root,
+            body: {
+              dataId: String(existingDoc._id),
+              indexDataId: existingCustomIndex.dataId
+            }
+          });
+          expect(isApiHttpError(deleteIndexRes.error)).toBe(true);
+          expect(deleteIndexRes.error).toMatchObject({ statusCode: 409 });
+        }
+
+        const deleteDataRes = await Call(deleteDataHandler, {
+          auth: root,
+          query: { id: String(existingDoc._id) }
+        });
+        expect(isApiHttpError(deleteDataRes.error)).toBe(true);
+        expect(deleteDataRes.error).toMatchObject({ statusCode: 409 });
+
+        // 入口快速拒绝阶段不应为被拦截的新增/编辑/索引内容消耗 Embedding 推理
         expect(mockGetVectors).not.toHaveBeenCalledWith(
           expect.objectContaining({
             inputs: expect.arrayContaining([
               expect.objectContaining({
-                input: expect.stringContaining('Should also be rejected during pending sync')
+                input: expect.stringMatching(/Should also be rejected|Blocked/)
               })
             ])
           })
         );
+
+        // 绕过 API 入口直调服务层事务（模拟入口预检与 sync 启动之间的 TOCTOU 竞态）：事务内 lockForChunkWrite 同样返回 409
+        const embModel = getModelTestDefaults().embedding;
+        const serviceDataItem = {
+          id: String(existingDoc._id),
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId: syncTarget.collectionId,
+          q: existingDoc.q,
+          a: existingDoc.a,
+          chunkIndex: existingDoc.chunkIndex,
+          indexes: existingDoc.indexes,
+          updateTime: existingDoc.updateTime ?? new Date()
+        };
+        await expect(
+          updateDatasetDataSystemIndexes({
+            dataId: String(existingDoc._id),
+            q: 'TOCTOU system index edit',
+            model: embModel
+          })
+        ).rejects.toMatchObject({ statusCode: 409 });
+        await expect(
+          updateDatasetDataByIndexes({
+            dataId: String(existingDoc._id),
+            q: 'TOCTOU full index edit',
+            indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: 'TOCTOU custom' }],
+            model: embModel
+          })
+        ).rejects.toMatchObject({ statusCode: 409 });
+        await expect(
+          createDatasetDataIndex({
+            data: serviceDataItem,
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'TOCTOU create custom index',
+            model: embModel
+          })
+        ).rejects.toMatchObject({ statusCode: 409 });
+        if (existingCustomIndex) {
+          await expect(
+            updateDatasetDataIndex({
+              data: serviceDataItem,
+              indexDataId: existingCustomIndex.dataId,
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'TOCTOU update custom index',
+              model: embModel
+            })
+          ).rejects.toMatchObject({ statusCode: 409 });
+          await expect(
+            deleteDatasetDataIndex({
+              data: serviceDataItem,
+              indexDataId: existingCustomIndex.dataId
+            })
+          ).rejects.toMatchObject({ statusCode: 409 });
+        }
+        await expect(deleteDatasetData(serviceDataItem)).rejects.toMatchObject({
+          statusCode: 409
+        });
 
         await expect(
           assertDatasetCollectionWritableDuringSync({
@@ -2293,9 +2451,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         ).rejects.toMatchObject({ statusCode: 409 });
       };
 
-      // 排队期（clearBeforePromote=true，尚无 parseRunId）：全部写入口返回 409
-      await assertAllChunkWritesBlockedWith409();
-      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(1);
+      // 排队期（clearBeforePromote=true，尚无 parseRunId）：全部写/编辑/删除/索引入口返回 409
+      await assertAllChunkWritesBlockedWith409(seedIndexedDataId);
+      expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(2);
 
       // 3) Worker 容量校验失败进入 parse.status='error'（仍保留 clearBeforePromote）：写入口仍返回 409，重试后完成替换
       const limitFailSpy = vi
@@ -2313,9 +2471,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           },
           { timeout: 15_000 }
         );
-        await assertAllChunkWritesBlockedWith409();
+        await assertAllChunkWritesBlockedWith409(seedIndexedDataId);
 
-        // 恢复额度并重试：正常完成暂存 -> 清旧 -> 转正，随后自动解锁写入
+        // 恢复额度并重试：正常完成暂存 -> 清旧 -> 转正 -> 索引，随后自动解锁写入
         limitFailSpy.mockRestore();
         await retryDocumentTrainingWork({
           scope: {
@@ -2331,7 +2489,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
               id: syncTarget.collectionId,
               teamId: String(root.teamId)
             });
-            expect(col?.training?.parse).toBeUndefined();
+            expect(col?.training).toBeUndefined();
           },
           { timeout: 20_000 }
         );
@@ -2386,6 +2544,24 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         }
       });
       expect(insertAfterCancel.code).toBe(200);
+      const insertedAfterCancelId = insertAfterCancel.data.dataIds[0] as string;
+      const editAfterCancel = await Call(updateDataHandler, {
+        auth: root,
+        body: {
+          dataId: insertedAfterCancelId,
+          q: 'Unlocked edit after sync cancel'
+        }
+      });
+      expect(editAfterCancel.code).toBe(200);
+      const addIndexAfterCancel = await Call(indexCreateHandler, {
+        auth: root,
+        body: {
+          dataId: insertedAfterCancelId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'Unlocked custom index after sync cancel'
+        }
+      });
+      expect(addIndexAfterCancel.code).toBe(200);
       expect(await countDatasetDataDocs({ collectionId: syncTarget.collectionId })).toBe(3);
     } finally {
       await redis.close();
@@ -3125,6 +3301,150 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     },
     35_000
   );
+
+  it('aborts clearing before deleting any old formal chunks when committed staged batch is missing, incomplete, or has a sequence gap', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      const scenarios: Array<{
+        name: string;
+        stagedSeqs: number[];
+        expectedError: RegExp;
+      }> = [
+        {
+          name: 'missing-all-staged-rows',
+          stagedSeqs: [],
+          expectedError: /missing or incomplete before clearing/i
+        },
+        {
+          name: 'partial-count-mismatch',
+          stagedSeqs: [0, 1],
+          expectedError: /missing or incomplete before clearing/i
+        },
+        {
+          name: 'head-seq-gap',
+          stagedSeqs: [1, 2, 3],
+          expectedError: /sequence gap before clearing/i
+        }
+      ];
+
+      for (const scenario of scenarios) {
+        const { collectionId } = await createCollection(`${scenario.name}.txt`);
+        await insertDatasetDataDocs([
+          {
+            teamId: root.teamId,
+            tmbId: root.tmbId,
+            datasetId,
+            collectionId,
+            q: `Original formal chunk A (${scenario.name})`,
+            chunkIndex: 0
+          },
+          {
+            teamId: root.teamId,
+            tmbId: root.tmbId,
+            datasetId,
+            collectionId,
+            q: `Original formal chunk B (${scenario.name})`,
+            chunkIndex: 1
+          }
+        ]);
+
+        const parseRunId = `corrupt-run-${scenario.name}`;
+        if (scenario.stagedSeqs.length > 0) {
+          await stagingRepo.createMany({
+            items: scenario.stagedSeqs.map((seq) => ({
+              teamId: String(root.teamId),
+              tmbId: String(root.tmbId),
+              datasetId,
+              collectionId,
+              parseRunId,
+              seq,
+              q: `Staged chunk ${seq}`,
+              chunkIndex: seq,
+              indexStatus: DatasetDataIndexStageEnum.index as const,
+              createdAt: new Date()
+            }))
+          });
+        }
+
+        // 模拟已提交 clearBeforePromote=true、stagedCount=3 的同步批次（暂存表异常缺行/断号）
+        const usageId = String(new Types.ObjectId());
+        await colRepo.bumpOrInitializeTraining({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId,
+          mode: {
+            kind: 'initialize',
+            usageId,
+            activateParse: true,
+            parsePayload: { clearBeforePromote: true }
+          }
+        });
+        const seedRunId = `seed-corrupt-${scenario.name}`;
+        await colRepo.claimTrainingRun({ collectionId, runId: seedRunId });
+        expect(
+          await colRepo.commitTrainingParseStaging({
+            collectionId,
+            runId: seedRunId,
+            parseRunId,
+            stagedCount: 3
+          })
+        ).toBe(true);
+        // 释放种子 runId，交由真实 Worker 领取并触发清旧前置校验
+        await connectionMongo.connection.db
+          ?.collection('dataset_collections')
+          .updateOne(
+            { _id: new Types.ObjectId(collectionId) },
+            { $unset: { 'training.runId': '' } }
+          );
+
+        const worker = await initDatasetTrainingWorker();
+        const failedPromise = new Promise<Error>((resolve) => {
+          const onFailed = (job: { data?: { collectionId?: string } } | undefined, err: Error) => {
+            if (job?.data?.collectionId === collectionId) {
+              worker.off('failed', onFailed);
+              resolve(err);
+            }
+          };
+          worker.on('failed', onFailed);
+        });
+        try {
+          await enqueueDatasetTrainingBatch({
+            teamId: String(root.teamId),
+            collectionIds: [collectionId]
+          });
+          const workerErr = await Promise.race([
+            failedPromise,
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`Timeout waiting failure for ${scenario.name}`)),
+                15_000
+              )
+            )
+          ]);
+          expect(workerErr.message).toMatch(scenario.expectedError);
+        } finally {
+          await worker.close();
+        }
+
+        // 核心不变量：清旧前置校验拦截后，原有 2 条正式分块必须 100% 完好无损
+        const remainingDocs = await findDatasetDataDocs({ collectionId });
+        expect(remainingDocs).toHaveLength(2);
+        expect(remainingDocs.map((d) => d.q).sort()).toEqual([
+          `Original formal chunk A (${scenario.name})`,
+          `Original formal chunk B (${scenario.name})`
+        ]);
+      }
+    } finally {
+      await redis.close();
+    }
+  }, 45_000);
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {

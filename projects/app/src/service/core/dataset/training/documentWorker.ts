@@ -377,10 +377,45 @@ async function clearExistingCollectionDataForPromotion(
   const completeParseOnEmpty = stagedCount === 0;
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const datasetParseChunkRepo = injectRepo(DatasetParseChunkRepoToken);
 
   const tracked = await withParseProgressTracking<
     'ready_to_promote' | 'completed_parse' | 'stopped'
   >(context, async () => {
+    // 非空替换批次在开始删除任何旧数据之前，先核验暂存批次存在、总数一致且首条序号连续，
+    // 防止极端存储损坏/暂存丢失场景下先清空旧正式数据再发现无新数据可转正。
+    if (!completeParseOnEmpty) {
+      const expectedNextSeq = committedParse.nextPromoteSeq ?? 0;
+      const expectedRemaining =
+        stagedCount !== undefined ? stagedCount - expectedNextSeq : undefined;
+      const actualRemaining = await datasetParseChunkRepo.countByParseRun({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId
+      });
+      if (
+        actualRemaining === 0 ||
+        (expectedRemaining !== undefined && actualRemaining !== expectedRemaining)
+      ) {
+        throw new Error(
+          `Committed staged parse chunks missing or incomplete before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedRemaining=${expectedRemaining ?? '>0'}, actualRemaining=${actualRemaining})`
+        );
+      }
+      const { items: headItems } = await datasetParseChunkRepo.listBatchForPromotion({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId,
+        limit: 1
+      });
+      if (headItems.length === 0 || headItems[0].seq !== expectedNextSeq) {
+        throw new Error(
+          `Staged parse chunk sequence gap before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedSeq=${expectedNextSeq}, actualSeq=${headItems[0]?.seq ?? 'none'})`
+        );
+      }
+    }
+
     let consecutiveUnknownOutcomes = 0;
 
     for (;;) {

@@ -27,6 +27,7 @@ import { DatasetPermission } from '@fastgpt/global/support/permission/dataset/co
 import { CollectionPermission } from '@fastgpt/global/support/permission/collection/controller';
 import { getCollectionWithDataset } from '../../../core/dataset/controller';
 import { assertDatasetDataWritable } from '../../../core/dataset/data/utils';
+import { assertDatasetCollectionWritableDuringSync } from '../../../core/dataset/training/orchestration';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -380,6 +381,11 @@ export async function authDatasetData({
 
   if (assertWritable) {
     await assertDatasetDataWritable(datasetData);
+    await assertDatasetCollectionWritableDuringSync({
+      teamId: String(result.teamId),
+      datasetId: authorizedDatasetId,
+      collectionId: String(datasetData.collectionId)
+    });
   }
 
   const data: DatasetDataItemType = {

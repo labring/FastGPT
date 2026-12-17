@@ -256,6 +256,23 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       ).items
     ).toHaveLength(3);
 
+    expect(
+      await repo.countByParseRun({
+        teamId,
+        datasetId,
+        collectionId,
+        parseRunId: 'run-a'
+      })
+    ).toBe(3);
+    expect(
+      await repo.countByParseRun({
+        teamId,
+        datasetId,
+        collectionId,
+        parseRunId: 'missing-run'
+      })
+    ).toBe(0);
+
     // limit=2 with 3 items -> hasMore=true and strictly sorted by seq: 0, 1
     const page1 = await repo.listBatchForPromotion({
       teamId,
@@ -287,6 +304,14 @@ describe.each(backends)('DatasetParseChunkRepository contract ($name)', (backend
       ids: [ids[0], ids[1]]
     });
     expect(deleted1).toBe(2);
+    expect(
+      await repo.countByParseRun({
+        teamId,
+        datasetId,
+        collectionId,
+        parseRunId: 'run-a'
+      })
+    ).toBe(1);
 
     // Remaining 1 item with limit=1 -> exact boundary hasMore=false
     const page2 = await repo.listBatchForPromotion({

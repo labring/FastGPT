@@ -244,6 +244,32 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   }
 };
 
+/**
+ * 写事务内原子获取集合写锁，阻断同步待清空窗口（`clearBeforePromote === true`）期间的分块新增/编辑/删除与索引修改，
+ * 避免写操作在同步排队或暂存期间返回 200 后被清旧阶段静默抹除或触发清理竞态。
+ */
+export const lockDatasetCollectionForChunkWrite = async ({
+  teamId,
+  datasetId,
+  collectionId,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  tx: DbSession;
+}): Promise<void> => {
+  const canWrite = await injectRepo(DatasetCollectionRepoToken).lockForChunkWrite({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    tx
+  });
+  if (!canWrite) {
+    throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  }
+};
+
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步待清空窗口互斥。 */
 export const ensureDatasetCollectionTraining = async (
   input: DocumentTrainingAdmission & {

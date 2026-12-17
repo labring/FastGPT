@@ -1397,7 +1397,7 @@ export type DatasetCollectionRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
   /**
-   * 写分块事务内互斥守卫（供手工单条插入 `createDatasetData` 使用）：
+   * 写分块事务内互斥守卫（供手工分块新增/编辑/删除与自定义索引增改删共用）：
    * 在集合文档上原子获取写锁并拒绝处于同步原地替换待清空窗口（`clearBeforePromote: true`）的集合，返回 `false`。
    */
   lockForChunkWrite: (
