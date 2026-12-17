@@ -4145,4 +4145,124 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
       clearBeforePromote: true
     });
   });
+
+  it('preserves manual pushData rows when direct syncCollection recovers an initial parse that failed before promoting page 1', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+
+    try {
+      const { root, dataset, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+      const { collectionId } = await createCollection('initial-fail-keep-manual.html');
+      const webBody = 'Initial web page body recovered without cancelling';
+
+      await connectionMongo.connection.db?.collection('dataset_collections').updateOne(
+        { _id: new Types.ObjectId(collectionId) },
+        {
+          $set: {
+            type: DatasetCollectionTypeEnum.link,
+            rawLink: 'https://initial-recover.example.com/page'
+          }
+        }
+      );
+
+      // 首次异步导入期间用户通过 pushData 手工追加 1 条分块
+      const pushRes = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId,
+          data: [{ q: 'Manual chunk confirmed during initial import', a: 'Manual A' }]
+        }
+      });
+      expect(pushRes.code).toBe(200);
+      expect(await findDatasetDataDocs({ collectionId })).toHaveLength(1);
+
+      // 模拟首次导入提交暂存后、尚未转正任何一页（!hashRawText && !parseIncomplete）前因缺行落入 error 终态
+      const failedParseRunId = 'initial-missing-staged-run';
+      await colRepo.claimTrainingRun({ collectionId, runId: 'run-initial-corrupt' });
+      expect(
+        await colRepo.commitTrainingParseStaging({
+          collectionId,
+          runId: 'run-initial-corrupt',
+          parseRunId: failedParseRunId,
+          stagedCount: 1,
+          update: { hashRawText: hashStr(webBody) }
+        })
+      ).toBe(true);
+      await stagingRepo.deleteBatchByParseRun({
+        teamId: String(root.teamId),
+        datasetId,
+        collectionId,
+        parseRunId: failedParseRunId,
+        limit: 10
+      });
+      await connectionMongo.connection.db
+        ?.collection('dataset_collections')
+        .updateOne({ _id: new Types.ObjectId(collectionId) }, { $unset: { 'training.runId': '' } });
+
+      let worker = await initDatasetTrainingWorker();
+      try {
+        await enqueueDatasetTrainingBatch({
+          teamId: String(root.teamId),
+          collectionIds: [collectionId]
+        });
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+            expect(col?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+        await worker.close();
+
+        const failedCol = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+        expect(failedCol?.training?.parse).toMatchObject({
+          status: 'error',
+          parseRunId: failedParseRunId
+        });
+        expect(failedCol?.hashRawText).toBeUndefined();
+        expect(failedCol?.parseIncomplete).toBeUndefined();
+
+        // 不经取消，直接对同一正文触发 syncCollection（模拟 Pro 重爬直接恢复）：不得置 clearBeforePromote=true
+        expect(
+          await syncCollection(
+            { ...failedCol!, dataset: DatasetSchema.parse(dataset) },
+            { prefetchedSource: { rawText: webBody, title: 'Recovered Initial Page' } }
+          )
+        ).toBe(DatasetCollectionSyncResultEnum.success);
+
+        const queuedCol = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+        expect(queuedCol?.training?.parse?.status).toBe('active');
+        expect(queuedCol?.training?.parse?.clearBeforePromote).toBeUndefined();
+
+        worker = await initDatasetTrainingWorker();
+        await vi.waitFor(
+          async () => {
+            const recovered = await colRepo.findById({
+              id: collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(recovered?.training?.parse).toBeUndefined();
+            expect(recovered?.hashRawText).toBe(hashStr(webBody));
+            expect(recovered?.parseIncomplete).toBeUndefined();
+          },
+          { timeout: 15_000 }
+        );
+
+        // 网页正文与手工追加分块均完整保留（共 2 行）
+        const finalDocs = await findDatasetDataDocs({ collectionId });
+        expect(finalDocs).toHaveLength(2);
+        expect(finalDocs.map((d) => d.q).sort()).toEqual([
+          webBody,
+          'Manual chunk confirmed during initial import'
+        ]);
+      } finally {
+        await worker.close();
+      }
+    } finally {
+      await redis.close();
+    }
+  }, 30_000);
 });

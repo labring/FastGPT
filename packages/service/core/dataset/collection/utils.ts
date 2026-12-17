@@ -551,10 +551,6 @@ export const syncCollection = async (
     !doc.training.parse.parseRunId &&
     Boolean(doc.training.runId);
 
-  // 判断是否命中已提交完整性失败态（带 parseRunId 且 status=error）：即使存在历史哈希也必须重建，不可误判 sameRaw。
-  const isCommittedParseFailed = (doc: DatasetCollectionDTO) =>
-    Boolean(doc.training?.parse?.parseRunId && doc.training.parse.status === 'error');
-
   // 判重仅认正式表已完整落地的 hashRawText，或当前正在清旧/转正的同正文 active 批次（pendingHashRawText）；
   // 若已提交 active 批次正在落地其他正文，绝不能命中旧 hashRawText 判 sameRaw，须交由下游返 409。
   const hasMatchedContent = (doc: DatasetCollectionDTO) => {
@@ -643,9 +639,9 @@ export const syncCollection = async (
           return applyMatchedLandedContent(latest, tx);
         }
 
-        const shouldClearBeforePromote = Boolean(
-          latest.hashRawText || latest.parseIncomplete || isCommittedParseFailed(latest)
-        );
+        // 仅当存在待替换的已完整落地版本（hashRawText）或正式表已被部分清旧/转正（parseIncomplete）时清旧；
+        // 首次导入尚未转正即失败（!hashRawText && !parseIncomplete）时直接重同步必须保留用户已确认的手工追加分块。
+        const shouldClearBeforePromote = Boolean(latest.hashRawText || latest.parseIncomplete);
         await ensureDatasetCollectionTraining(
           {
             teamId,

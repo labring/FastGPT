@@ -22,20 +22,20 @@
 
 ### 2.2 极简状态机与完整性不变量（零新枚举、零 `phase` 字段）
 
-- 冻结 `dataset_collections.training.parse.status` 为 `'active' | 'error'`，仅在 `training.parse` 下新增可选字段：`parseRunId?: string`、`stagedCount?: number`、`nextPromoteSeq?: number`、`rawTextS3Key?: string`、`pendingName?: string`、`clearBeforePromote?: boolean`。
+- 冻结 `dataset_collections.training.parse.status` 为 `'active' | 'error'`，仅在 `training.parse` 下新增可选字段：`parseRunId?: string`、`stagedCount?: number`、`nextPromoteSeq?: number`、`pendingHashRawText?: string`、`rawTextS3Key?: string`、`pendingName?: string`、`clearBeforePromote?: boolean`；在集合顶层新增可选标记 `parseIncomplete?: boolean`（仅正式表已被部分清旧或部分转正尚未完结时为 `true`）。
 - **所有异步解析（含普通分块 / 增强 / 图片 / 模板 / 备份 / QA / `syncCollection` / Pro `websiteProcessor`）统一走「先有集合 → Worker 分批暂存 → （可选）分批清理旧数据 → Worker 分批转正」单一路径**（已彻底移除 `DATASET_CHUNK_STAGING_ENABLED` 与 `preparePreStagedCollection` 等先分块后建集合路径）：
   - **未提交暂存态（`parse.status === 'active'` 且无 `parseRunId`）**：Worker 本地生成 `parseRunId = randomUUID()`，在每条暂存记录上绑定当前执行权 `trainingRunId = ownership.runId`，按 500 条 / 4 MiB 分页写入 `dataset_parse_chunks`。若 `rawTextS3Key` 存在则直接从临时 S3 对象读取原文（无需重抓源站/重爬网页），`clearBeforePromote: true` 时按净增量 `estimatedNewLen - existingCollectionDataCount` 校验容量，并在失败时保留旧集合与正式分块。
     - **结构化 CSV 流式解析**：通过 `streamDatasetBackupCsvBatches`（受控 `Papa.parse` `pause/resume`）直接每 500 条原地转分块并落暂存，避免 Worker 构造百万行数组与全量分块对象（百万行 CSV 内存由 ~490 MiB 降至 <50 MiB）。
     - **受管内联图片归属预校验**：每页写入暂存前调用 `persistChunkImageReferences`（无受管图片时零 DB 查询），提前拦截旧集合备份中的非法图片引用并标记 `failTrainingParse`，避免污染正式表或在索引阶段死循环消耗向量模型调用。
-  - **原子提交点**：全部分页落入暂存表后，在 **1 个短事务** 内锁住 `training.runId`，原子写入 `parseRunId`、`stagedCount`（仅 `clearBeforePromote: true` 时允许为 `0`）、`nextPromoteSeq = 0`、集合元信息（含 `pendingName`、`hashRawText`、`updateTime`），unset `rawTextS3Key` / `pendingName` 并 `scheduleS3Deletion(delayMs: 0, tx)` 释放临时 S3 原文，在同一事务 `tx` 内调用平台统一的 `pushLLMTrainingUsage(prepared.paragraphUsage, { event, tx })` 登记 `usage_tasks` 持久化用量事件。
+  - **原子提交点**：全部分页落入暂存表后，在 **1 个短事务** 内锁住 `training.runId`，原子写入 `parseRunId`、`stagedCount`（仅 `clearBeforePromote: true` 时允许为 `0`）、`nextPromoteSeq = 0`、待发布哈希 `training.parse.pendingHashRawText`（不提前覆写顶层 `hashRawText`）、集合元信息（含 `pendingName`、`rawTextLength`、`updateTime`），unset `rawTextS3Key` / `pendingName` 并 `scheduleS3Deletion(delayMs: 0, tx)` 释放临时 S3 原文，在同一事务 `tx` 内调用平台统一的 `pushLLMTrainingUsage(prepared.paragraphUsage, { event, tx })` 登记 `usage_tasks` 持久化用量事件。
   - **原地同步清理旧数据态与全窗口写保护（`clearBeforePromote === true`）**：
-    1. 只要集合挂载了 `clearBeforePromote: true`（覆盖排队、暂存、失败待重试与清旧全窗口），对并发 `pushData`、`insertData`、`insertImages` 均返回 **HTTP 409**（接口层 `assertDatasetCollectionWritableDuringSync` + 事务内 `bumpOrInitializeTraining` / `lockForChunkWrite` 文档写锁双保护），直到同步取消或清旧完成，避免已确认的新增分块被后续清旧静默删除；普通新建解析不含 `clearBeforePromote`，保留并发追加能力。
-    2. 提交 `parseRunId` 后进入清旧：每次 500 条短事务分批清空旧集合的 `dataset_qa_trainings` 与 `dataset_datas`，同步通过 `publishVectorChange` 投递向量删除事件（崩溃后天然幂等续跑），期间同样跳过团队配额暂停并拦截重复 `syncCollection`（HTTP 409）。
-    3. 全部旧数据清空后调用 `finishTrainingParseClearing`（`stagedCount === 0` 时直接 `completeParse: true` 结束解析；否则仅清除 `clearBeforePromote` 解锁写入并进入转正）。
+    1. 只要集合挂载了 `clearBeforePromote: true`（覆盖排队、暂存、失败待重试与清旧全窗口），对并发 `pushData`、`insertData`、`insertImages`、分块/索引增删改及异常列表单条编辑（`updateTrainingData` 带 `edit`）均返回 **HTTP 409**（接口层 `assertDatasetCollectionWritableDuringSync` + 事务内 `bumpOrInitializeTraining` / `lockForChunkWrite` / `lockTrainingForRetry` 双保护），直到同步取消或清旧完成，避免已确认的写入被后续清旧静默删除；普通新建解析及无编辑的失败 parse 重试不受拦截。
+    2. 提交 `parseRunId` 后进入清旧：每次 500 条短事务分批清空旧集合的 `dataset_qa_trainings` 与 `dataset_datas`，同步通过 `publishVectorChange` 投递向量删除事件（崩溃后天然幂等续跑）；首次实际删旧时同事务调用 `markTrainingParseFormalMutated` 清除旧 `hashRawText` 并置 `parseIncomplete: true`。期间同样跳过团队配额暂停并拦截不同正文的重复 `syncCollection`（HTTP 409）。
+    3. 全部旧数据清空后调用 `finishTrainingParseClearing`（`stagedCount === 0` 时直接 `completeParse: true` 结束解析、原子发布 `pendingHashRawText` 到顶层 `hashRawText` 并清除 `parseIncomplete`；否则清除 `clearBeforePromote` 与旧 `hashRawText`、置 `parseIncomplete: true` 解锁写入并进入转正）。
   - **同 Worker 搬运转正态（`parse.status === 'active'`、`parseRunId` 存在且 `clearBeforePromote !== true`）**：
     1. 主库读取 `listBatchForPromotion({ limit: 500, maxBytes: 4 MiB })`（多探 1 条精确判定 `hasMore`，逐行严格校验）。
-    2. **严格连续性与总数校验**：校验本页 `seq` 从 `nextPromoteSeq` 连续递增；末页（`!hasMore`）必须严格满足 `nextPromoteSeq + items.length === stagedCount`，任何头部/中部/尾部缺行立即抛错拒收，杜绝静默丢块。
-    3. 在 **1 个短事务** 内：锁住 `training.runId` → 按 `target` 分别写入 `dataset_datas`（`createPendingDatasetData`）或 `dataset_qa_trainings`（`createQaTrainingData`），均保留预生成 `_id` 保证幂等 → `deleteByIds` 精确删除本页暂存行 → 若 `hasMore` 调用 `advanceTrainingParsePromotion` 原子推进 `nextPromoteSeq`，否则调用 `completeTrainingParse({ expectedParseRunId: parseRunId })` 清除 `training.parse`。
+    2. **严格连续性与总数校验**：校验本页 `seq` 从 `nextPromoteSeq` 连续递增；末页（`!hasMore`）必须严格满足 `nextPromoteSeq + items.length === stagedCount`，任何头部/中部/尾部缺行立即抛错拒收并落 `error` 终态，杜绝静默丢块。
+    3. 在 **1 个短事务** 内：锁住 `training.runId` → 按 `target` 分别写入 `dataset_datas`（`createPendingDatasetData`）或 `dataset_qa_trainings`（`createQaTrainingData`），均保留预生成 `_id` 保证幂等 → `deleteByIds` 精确删除本页暂存行 → 若 `hasMore` 调用 `advanceTrainingParsePromotion` 原子推进 `nextPromoteSeq`（同事务置 `parseIncomplete: true` 并清旧 `hashRawText`），否则调用 `completeTrainingParse({ expectedParseRunId: parseRunId, update: { hashRawText: pendingHashRawText } })` 原子关闭 `training.parse`、发布顶层 `hashRawText` 并清除 `parseIncomplete`。
 
 ### 2.3 全知识库写入路径统一
 
@@ -43,8 +43,8 @@
 |---|---|
 | `fileId`、`localFile`、`text`、`link`、`apiCollection`/`V2`、`reTrainingCollection`、`createWithFiles`、`templateV2`/`backupV2` | 统一走 `documentWorker.processParse` → 分批暂存（含 QA、流式 CSV、图片校验）→ 逐页转正。 |
 | `syncCollection`（主仓单文档/API 文件同步） | 原地保留现有集合 `_id`、权限、标签与 `chunkImagePrefixId`：将首次读取的 `rawText` 写入临时 S3（事务内原子移除 3h TTL），以单条短事务激活 `training.parse = { status: 'active', rawTextS3Key, pendingName, clearBeforePromote: true }` 并入队，由 Worker 读取临时 S3 分批暂存 → 提交并释放临时 S3 → 500 条分批清理旧数据与向量 → 分批转正（失败不伤旧数据、不重抓源站）。 |
-| Pro `externalFileUrl`（外部文件链接创建） | 校验必填非空 `externalFileId`（拒绝无效请求且不建集合），移除 HTTP 内同步 `readDatasetSourceRawText`，鉴权与入口容量预检后直接投递解析队列。 |
-| Pro `websiteProcessor`（整站爬虫同步） | 按 URL 区分「新页面 / 内容变化或未落地重试 / 已消失 URL」：新页面走 `createCollectionAndInsertData({ asyncStaging: true })` 先建集合并挂载临时 S3（不提前落盘 `hashRawText`，待 Worker 提交后写入）；已有 URL 内容变化或上次异步解析失败时直接复用 `syncCollection(..., { prefetchedSource })` 原地更新（保留旧分块直到新批次提交成功、不重复爬取）；仅对确实消失的 URL 执行过期删除。 |
+| Pro `externalFileUrl`（外部文件链接创建） | 鉴权后校验必填非空 `externalFileId`（缺失或纯空白返 HTTP 400 且不建集合），移除 HTTP 内同步 `readDatasetSourceRawText`，入口容量预检后直接投递解析队列。 |
+| Pro `websiteProcessor`（整站爬虫同步） | 按 URL 区分「新页面 / 内容变化或未落地重试 / 已消失 URL」：新页面走 `createCollectionAndInsertData({ asyncStaging: true })` 先建集合并挂载临时 S3（不提前落盘 `hashRawText`，待 Worker 完整转正后发布）；已有 URL 内容变化或上次异步解析失败时直接复用 `syncCollection(..., { prefetchedSource })` 原地更新（已有落地版本或残缺态才清旧，首次导入未转正即失败保留手工分块、不重复爬取）；仅对确实消失的 URL 执行过期删除。 |
 | V1 `template`/`backup`（已弃用）、`pushData`（限 200 条）、`images`/`insertImages`、`insertData` | 小规模有界同步路径，V1 硬限 5 万条，保持原接口契约。 |
 
 ### 2.4 关键边界与容错不变量
