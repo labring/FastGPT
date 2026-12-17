@@ -231,7 +231,7 @@ jobs:
         run: pnpm test
 
       - name: 'Upload Coverage (Global)'
-        if: always() && hashFiles('packages/global/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('packages/global/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-global
@@ -292,7 +292,7 @@ jobs:
           pnpm test
 
       - name: 'Upload Coverage (DAL)'
-        if: always() && hashFiles('packages/dal/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('packages/dal/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-dal
@@ -350,7 +350,7 @@ jobs:
           pnpm test
 
       - name: 'Upload Coverage (Service)'
-        if: always() && hashFiles('packages/service/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('packages/service/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-service-${{ matrix.shard }}
@@ -408,7 +408,7 @@ jobs:
           pnpm test
 
       - name: 'Upload Coverage (App)'
-        if: always() && hashFiles('projects/app/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('projects/app/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-app-${{ matrix.shard }}
@@ -454,7 +454,7 @@ jobs:
         run: pnpm test
 
       - name: 'Upload Coverage (Web)'
-        if: always() && hashFiles('packages/web/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('packages/web/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-web
@@ -504,7 +504,7 @@ jobs:
         run: pnpm --filter @fastgpt/workflow-core build
 
       - name: 'Upload Coverage (Workflow Core)'
-        if: always() && hashFiles('packages/workflow-core/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('packages/workflow-core/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-workflow-core
@@ -556,7 +556,7 @@ jobs:
         run: pnpm --filter @fastgpt/cli test:bin
 
       - name: 'Upload Coverage (CLI)'
-        if: always() && hashFiles('cli/coverage/coverage-summary.json') != ''
+        if: ${{ !cancelled() && hashFiles('cli/coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-cli
@@ -576,7 +576,7 @@ jobs:
         test-workflow-core,
         test-cli
       ]
-    if: ${{ always() && needs.detect-changes.outputs.should_report == 'true' }}
+    if: ${{ !cancelled() && needs.detect-changes.outputs.should_report == 'true' }}
     permissions:
       contents: read
       # Required to put a comment into the pull-request

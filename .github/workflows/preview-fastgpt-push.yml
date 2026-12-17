@@ -20,6 +20,11 @@ permissions:
 
 jobs:
   prepare:
+    # 只做宽松预筛，脚本继续校验完整命令、权限和当前提交。
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       contains(github.event.comment.body, '/preview push'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read

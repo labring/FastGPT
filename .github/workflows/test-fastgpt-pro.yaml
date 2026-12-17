@@ -382,7 +382,7 @@ jobs:
           pnpm test
 
       - name: Extract sanitized coverage totals
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
           EFFECTIVE_MODE: ${{ steps.run_test.outputs.effective_mode }}
@@ -430,7 +430,7 @@ jobs:
           '
 
       - name: Upload Sanitized Coverage Summary
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-summary-pro
@@ -440,7 +440,7 @@ jobs:
 
   report-coverage:
     needs: [detect-changes, test]
-    if: ${{ always() && needs.detect-changes.outputs.run_admin == 'true' }}
+    if: ${{ !cancelled() && needs.detect-changes.outputs.run_admin == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
