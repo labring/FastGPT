@@ -31,6 +31,7 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
@@ -1384,9 +1385,11 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
         if (await qa.deleteMany({ ...scope, batchSize: 500 })) return false;
         if (
           await injectRepo(DatasetParseChunkRepoToken).deleteBatchByScope({
-            teamId,
-            datasetIds: [datasetId],
-            collectionIds,
+            scope: {
+              teamId,
+              datasetIds: [datasetId],
+              collectionIds
+            },
             limit: 500,
             tx
           })

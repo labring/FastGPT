@@ -57,6 +57,7 @@ import * as systemConstants from '@fastgpt/service/common/system/constants';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import {
+  cleanupDeletedCollections,
   createCollectionAndInsertData,
   delCollection
 } from '@fastgpt/service/core/dataset/collection/controller';
@@ -3859,6 +3860,65 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
           datasetId,
           collectionId,
           parseRunId: 'delete-run',
+          limit: 10
+        })
+      ).items
+    ).toHaveLength(0);
+  });
+
+  it('cleans up staged chunks in batches during cleanupDeletedCollections after marked deletion', async () => {
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const { root, datasetId, createCollection } = await createStagingTestContext();
+    const { collectionId } = await createCollection('to-mark-delete.csv');
+
+    await stagingRepo.createMany({
+      items: Array.from({ length: 12 }, (_, idx) => ({
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId,
+        collectionId,
+        parseRunId: 'marked-delete-run',
+        seq: idx,
+        target: 'data' as const,
+        q: `marked-del-${idx}`,
+        a: '',
+        chunkIndex: idx,
+        indexes: [],
+        indexStatus: 'pending' as const
+      }))
+    });
+
+    const collection = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+    expect(collection).not.toBeNull();
+
+    await runInTransaction(
+      (tx) =>
+        delCollection({
+          collections: [collection!],
+          delImg: true,
+          delFile: true,
+          tx
+        }),
+      { dialect: 'mongo' }
+    );
+
+    expect(await colRepo.listDeletingIds({ teamId: String(root.teamId), datasetId })).toContain(
+      collectionId
+    );
+
+    await cleanupDeletedCollections({ teamId: String(root.teamId), datasetId });
+
+    expect(await colRepo.listDeletingIds({ teamId: String(root.teamId), datasetId })).not.toContain(
+      collectionId
+    );
+    expect(
+      (
+        await stagingRepo.listBatchForPromotion({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId,
+          parseRunId: 'marked-delete-run',
           limit: 10
         })
       ).items
