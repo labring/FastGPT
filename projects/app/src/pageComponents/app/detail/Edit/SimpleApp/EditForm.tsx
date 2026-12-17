@@ -30,7 +30,8 @@ import { TTSTypeEnum } from '@/web/core/app/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
-import { removeSelectedTool, upsertSelectedTool } from '../ChatAgent/utils';
+import { removeSelectedTool } from '../ChatAgent/utils';
+import { upsertSimpleAppSelectedTool } from './utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -298,7 +299,7 @@ const EditForm = ({
             onAddTool={(e) => {
               setAppForm((state) => ({
                 ...state,
-                selectedTools: upsertSelectedTool(state.selectedTools || [], e)
+                selectedTools: upsertSimpleAppSelectedTool(state.selectedTools || [], e)
               }));
             }}
             onConfigTool={setConfigTool}
@@ -526,7 +527,7 @@ const EditForm = ({
           onAddTool={(tool) => {
             setAppForm((state) => ({
               ...state,
-              selectedTools: upsertSelectedTool(state.selectedTools || [], tool)
+              selectedTools: upsertSimpleAppSelectedTool(state.selectedTools || [], tool)
             }));
           }}
         />

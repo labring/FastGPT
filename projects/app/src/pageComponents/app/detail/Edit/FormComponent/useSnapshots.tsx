@@ -60,6 +60,7 @@ export const compareSimpleAppSnapshot = (
 
 export const useSimpleAppSnapshots = (appId: string) => {
   const forbiddenSaveSnapshot = useRef(false);
+  const activeSourceVersionIdRef = useRef<string | undefined>(undefined);
   const [past, setPast] = useState<SimpleAppSnapshotType[]>([]);
 
   const saveSnapshot: onSaveSnapshotFnType = useMemoizedFn(
@@ -69,22 +70,27 @@ export const useSimpleAppSnapshots = (appId: string) => {
         return false;
       }
 
+      if (sourceVersionId !== undefined) {
+        activeSourceVersionIdRef.current = sourceVersionId || undefined;
+      }
+      const resolvedSourceVersionId =
+        sourceVersionId === undefined
+          ? activeSourceVersionIdRef.current
+          : sourceVersionId || undefined;
+
       if (past.length === 0) {
-        const initialSourceVersionId = sourceVersionId || undefined;
         setPast([
           {
             title: title || formatTime2YMDHMS(new Date()),
             isSaved,
             appForm,
-            ...(initialSourceVersionId ? { sourceVersionId: initialSourceVersionId } : {})
+            ...(resolvedSourceVersionId ? { sourceVersionId: resolvedSourceVersionId } : {})
           }
         ]);
         return true;
       }
 
       const pastState = past[0];
-      const resolvedSourceVersionId =
-        sourceVersionId === undefined ? pastState?.sourceVersionId : sourceVersionId || undefined;
       const isPastEqual = compareSimpleAppSnapshot(pastState?.appForm, appForm);
       if (isPastEqual) {
         if (
@@ -114,17 +120,12 @@ export const useSimpleAppSnapshots = (appId: string) => {
     }
   );
 
+  /** 保存成功后仅结束当前工作副本对来源版本的继承，保留历史快照自身记录的 sourceVersionId。 */
   const clearSourceVersionId = useMemoizedFn((targetSourceVersionId?: string) => {
     if (!targetSourceVersionId) return;
-    setPast((prev) => {
-      let changed = false;
-      const next = prev.map((entry) => {
-        if (entry.sourceVersionId !== targetSourceVersionId) return entry;
-        changed = true;
-        return { ...entry, sourceVersionId: undefined };
-      });
-      return changed ? next : prev;
-    });
+    if (activeSourceVersionIdRef.current === targetSourceVersionId) {
+      activeSourceVersionIdRef.current = undefined;
+    }
   });
 
   return { forbiddenSaveSnapshot, past, setPast, saveSnapshot, clearSourceVersionId };

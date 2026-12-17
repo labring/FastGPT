@@ -59,7 +59,7 @@ describe('useSimpleAppSnapshots sourceVersionId lifecycle', () => {
     vi.unstubAllGlobals();
   });
 
-  it('inherits sourceVersionId across subsequent form edits and clears on explicit null or save', async () => {
+  it('ends post-save inheritance while retaining sourceVersionId on historical snapshots for switching back', async () => {
     let latest!: ReturnType<typeof useSimpleAppSnapshots>;
 
     const Harness = () => {
@@ -80,25 +80,25 @@ describe('useSimpleAppSnapshots sourceVersionId lifecycle', () => {
     });
     expect(latest.past[0]?.sourceVersionId).toBeUndefined();
 
-    // Switching to a cloud version records its sourceVersionId
+    // Switching to a cloud version V1 records its sourceVersionId
     await act(async () => {
       await latest.saveSnapshot({
-        appForm: createForm('cloud-v1'),
+        appForm: createForm('cloud-v1-with-tool'),
         title: 'copy-v1',
         sourceVersionId: '68ad85a7463006c963799a06'
       });
     });
     expect(latest.past[0]?.sourceVersionId).toBe('68ad85a7463006c963799a06');
 
-    // Subsequent debounced edits without sourceVersionId inherit the active sourceVersionId
+    // Subsequent debounced edits (e.g., removing the tool) inherit the active sourceVersionId
     await act(async () => {
       await latest.saveSnapshot({
-        appForm: createForm('cloud-v1-edited')
+        appForm: createForm('cloud-v1-removed-tool')
       });
     });
     expect(latest.past[0]?.sourceVersionId).toBe('68ad85a7463006c963799a06');
 
-    // Explicitly passing null (e.g., switching back to a snapshot without sourceVersionId) clears it
+    // Explicitly passing null (switching back to a snapshot without sourceVersionId) clears inheritance
     await act(async () => {
       await latest.saveSnapshot({
         appForm: createForm('initial'),
@@ -108,31 +108,64 @@ describe('useSimpleAppSnapshots sourceVersionId lifecycle', () => {
     });
     expect(latest.past[0]?.sourceVersionId).toBeUndefined();
 
-    // Switching back to the edited cloud snapshot restores its sourceVersionId
-    const editedCloudSnapshot = latest.past.find(
-      (entry) => entry.appForm.chatConfig.welcomeText === 'cloud-v1-edited'
+    // Switching back to the pre-save edited V1 snapshot restores its sourceVersionId
+    const removedToolSnapshot = latest.past.find(
+      (entry) => entry.appForm.chatConfig.welcomeText === 'cloud-v1-removed-tool'
     )!;
-    expect(editedCloudSnapshot.sourceVersionId).toBe('68ad85a7463006c963799a06');
+    expect(removedToolSnapshot.sourceVersionId).toBe('68ad85a7463006c963799a06');
     await act(async () => {
       await latest.saveSnapshot({
-        appForm: editedCloudSnapshot.appForm,
-        title: editedCloudSnapshot.title,
-        sourceVersionId: editedCloudSnapshot.sourceVersionId ?? null
+        appForm: removedToolSnapshot.appForm,
+        title: removedToolSnapshot.title,
+        sourceVersionId: removedToolSnapshot.sourceVersionId ?? null
       });
     });
     expect(latest.past[0]?.sourceVersionId).toBe('68ad85a7463006c963799a06');
 
-    // After save succeeds, clearSourceVersionId strips it so future edits do not inherit stale V1
+    // After save succeeds, clearSourceVersionId ends inheritance for subsequent edits...
     act(() => {
       latest.clearSourceVersionId('68ad85a7463006c963799a06');
     });
-    expect(latest.past.some((entry) => entry.sourceVersionId === '68ad85a7463006c963799a06')).toBe(
-      false
-    );
-
     await act(async () => {
       await latest.saveSnapshot({
         appForm: createForm('post-save-edit')
+      });
+    });
+    expect(latest.past[0]?.sourceVersionId).toBeUndefined();
+
+    // ...while preserving sourceVersionId on older historical snapshots (e.g., before removing the tool)
+    const preRemovalSnapshot = latest.past.find(
+      (entry) => entry.appForm.chatConfig.welcomeText === 'cloud-v1-with-tool'
+    )!;
+    expect(preRemovalSnapshot.sourceVersionId).toBe('68ad85a7463006c963799a06');
+
+    // Switching back to that historical snapshot restores V1 sourceVersionId and re-enables inheritance
+    await act(async () => {
+      await latest.saveSnapshot({
+        appForm: preRemovalSnapshot.appForm,
+        title: preRemovalSnapshot.title,
+        sourceVersionId: preRemovalSnapshot.sourceVersionId ?? null
+      });
+    });
+    expect(latest.past[0]?.sourceVersionId).toBe('68ad85a7463006c963799a06');
+
+    await act(async () => {
+      await latest.saveSnapshot({
+        appForm: createForm('cloud-v1-with-tool-edited-again')
+      });
+    });
+    expect(latest.past[0]?.sourceVersionId).toBe('68ad85a7463006c963799a06');
+
+    // Switching to a post-save snapshot without sourceVersionId clears inheritance again
+    const postSaveSnapshot = latest.past.find(
+      (entry) => entry.appForm.chatConfig.welcomeText === 'post-save-edit'
+    )!;
+    expect(postSaveSnapshot.sourceVersionId).toBeUndefined();
+    await act(async () => {
+      await latest.saveSnapshot({
+        appForm: postSaveSnapshot.appForm,
+        title: postSaveSnapshot.title,
+        sourceVersionId: postSaveSnapshot.sourceVersionId ?? null
       });
     });
     expect(latest.past[0]?.sourceVersionId).toBeUndefined();

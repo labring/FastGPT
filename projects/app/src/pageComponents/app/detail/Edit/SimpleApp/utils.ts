@@ -1,5 +1,9 @@
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import type {
+  AppFormEditFormType,
+  SelectedToolItemType
+} from '@fastgpt/global/core/app/formEdit/type';
+import { getAgentToolIdentityKey } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   FlowNodeInputTypeEnum,
@@ -42,6 +46,58 @@ import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { stripToolInputDefaultMode } from '@fastgpt/global/core/app/formEdit/utils';
+import { upsertSelectedTool } from '../ChatAgent/utils';
+
+const SIMPLE_APP_DATASET_NODE_ID = 'iKBoX2vIzETU';
+const SIMPLE_APP_AI_CHAT_NODE_ID = '7BdojPlukIQw';
+const SIMPLE_APP_RESERVED_NODE_IDS = [
+  workflowStartNodeId,
+  SIMPLE_APP_DATASET_NODE_ID,
+  SIMPLE_APP_AI_CHAT_NODE_ID
+] as const;
+
+const allocateUniqueSimpleAppNodeId = (usedNodeIds: Set<string>): string => {
+  let candidate = getNanoid(6);
+  while (usedNodeIds.has(candidate)) {
+    candidate = getNanoid(6);
+  }
+  usedNodeIds.add(candidate);
+  return candidate;
+};
+
+/**
+ * 简易编排维护已选工具列表：
+ * - 更新已有工具时保留其原工作流节点 ID（`id`），避免编辑参数或切换版本后服务端按 `nodeId` 回填凭据失败；
+ * - 新增工具时仅首次分配一次唯一节点 ID，并保留 `pluginId` 作为工具规范身份。
+ */
+export const upsertSimpleAppSelectedTool = (
+  selectedTools: SelectedToolItemType[],
+  tool: SelectedToolItemType
+): SelectedToolItemType[] => {
+  const toolKey = getAgentToolIdentityKey(tool);
+  const existingTool = selectedTools.find((item) => getAgentToolIdentityKey(item) === toolKey);
+  const usedNodeIds = new Set<string>(SIMPLE_APP_RESERVED_NODE_IDS);
+  selectedTools.forEach((item) => {
+    if (existingTool && item === existingTool) return;
+    const existingId = item.id?.trim();
+    if (existingId) {
+      usedNodeIds.add(existingId);
+    }
+  });
+
+  const pluginId = tool.pluginId || existingTool?.pluginId || tool.id;
+  const preferredNodeId = existingTool?.id?.trim();
+  const nodeId =
+    preferredNodeId && !usedNodeIds.has(preferredNodeId)
+      ? preferredNodeId
+      : allocateUniqueSimpleAppNodeId(usedNodeIds);
+
+  return upsertSelectedTool(selectedTools, {
+    ...tool,
+    id: nodeId,
+    pluginId
+  });
+};
 
 /** 将简易应用的已存工作流还原为表单；标签过滤版本沿用默认的 structured。 */
 export const appWorkflow2Form = ({
@@ -236,8 +292,8 @@ export function form2AppWorkflow(
 ): WorkflowType & {
   chatConfig: AppChatConfigType;
 } {
-  const datasetNodeId = 'iKBoX2vIzETU';
-  const aiChatNodeId = '7BdojPlukIQw';
+  const datasetNodeId = SIMPLE_APP_DATASET_NODE_ID;
+  const aiChatNodeId = SIMPLE_APP_AI_CHAT_NODE_ID;
   const selectedDatasets = data.dataset.datasets;
   const modelMultimodal = {
     // 表单只控制文件上传；媒体传递和链接提取统一放行，实际能力由运行时模型配置判断。
@@ -673,7 +729,16 @@ export function form2AppWorkflow(
   function toolTemplates(formData: AppFormEditFormType): WorkflowType {
     const normalizedSandboxEntrypoint = formData.aiSettings.sandboxEntrypoint?.trim() || undefined;
 
-    const toolNodeId = getNanoid(6);
+    const usedNodeIds = new Set<string>(SIMPLE_APP_RESERVED_NODE_IDS);
+    const resolvedToolNodeIds = formData.selectedTools.map((tool) => {
+      const existingId = typeof tool.id === 'string' ? tool.id.trim() : '';
+      if (existingId && !usedNodeIds.has(existingId)) {
+        usedNodeIds.add(existingId);
+        return existingId;
+      }
+      return allocateUniqueSimpleAppNodeId(usedNodeIds);
+    });
+    const toolNodeId = allocateUniqueSimpleAppNodeId(usedNodeIds);
 
     // Dataset tool config
     const datasetTool: WorkflowType | null =
@@ -693,7 +758,7 @@ export function form2AppWorkflow(
 
     // Computed tools config
     const tools: WorkflowType[] = formData.selectedTools.map((tool, i) => {
-      const nodeId = getNanoid(6);
+      const nodeId = resolvedToolNodeIds[i];
       return {
         nodes: [
           {

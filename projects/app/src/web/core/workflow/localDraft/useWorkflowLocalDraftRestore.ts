@@ -67,7 +67,11 @@ export const restoreWorkflowLocalDraftAfterLogin = async ({
   saveDraft,
   fallbackAppId
 }: {
-  user: UserType;
+  user: {
+    team?: {
+      tmbId?: string;
+    };
+  };
   saveDraft: typeof postPublishApp;
   fallbackAppId?: string;
 }): Promise<WorkflowLocalDraftRestoreResult> => {

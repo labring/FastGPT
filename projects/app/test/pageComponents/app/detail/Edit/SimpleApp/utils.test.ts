@@ -1,13 +1,28 @@
+import { workflowStartNodeId } from '@/web/core/app/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeTemplateTypeEnum,
+  NodeInputKeyEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
 import {
   appWorkflow2Form,
-  form2AppWorkflow
+  form2AppWorkflow,
+  upsertSimpleAppSelectedTool
 } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
+import { hydrateWorkflowNodeSecrets } from '@fastgpt/service/core/app/tool/secretBinding';
 import { describe, expect, it } from 'vitest';
 import { RunAppNode } from '@fastgpt/global/core/workflow/template/system/runApp';
 import { Input_Template_Stream_MODE } from '@fastgpt/global/core/workflow/template/input';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 const getModelInputs = ({ modelId, model }: { modelId?: string; model?: string }) => {
   const form = getDefaultAppForm();
@@ -305,4 +320,231 @@ describe('form2AppWorkflow model reference', () => {
       ).toBe('user');
     }
   );
+});
+
+describe('SimpleApp tool nodeId stability and secret hydration', () => {
+  const createStoredSystemToolWorkflow = ({
+    nodeId,
+    secretCipher
+  }: {
+    nodeId: string;
+    secretCipher: string;
+  }) => {
+    const form = getDefaultAppForm();
+    form.selectedTools = [
+      {
+        id: nodeId,
+        pluginId: 'systemTool-search',
+        source: 'system',
+        templateType: FlowNodeTemplateTypeEnum.other,
+        flowNodeType: FlowNodeTypeEnum.tool,
+        name: 'Search Tool',
+        avatar: 'core/workflow/template/tool',
+        intro: 'Search',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            label: '',
+            valueType: WorkflowIOValueTypeEnum.object,
+            value: {
+              type: SystemToolSecretInputTypeEnum.manual,
+              value: {
+                apiKey: { secret: secretCipher }
+              }
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    return form2AppWorkflow(form, (key: string) => key);
+  };
+
+  it('allocates a unique nodeId once for newly added tools and preserves it across updates', () => {
+    const previewTool = {
+      id: 'systemTool-search',
+      pluginId: 'systemTool-search',
+      source: 'system' as const,
+      templateType: FlowNodeTemplateTypeEnum.other,
+      flowNodeType: FlowNodeTypeEnum.tool,
+      name: 'Search Tool',
+      avatar: 'core/workflow/template/tool',
+      intro: 'Search',
+      inputs: [],
+      outputs: []
+    };
+
+    const afterAdd = upsertSimpleAppSelectedTool([], previewTool);
+    expect(afterAdd).toHaveLength(1);
+    const allocatedNodeId = afterAdd[0].id;
+    expect(allocatedNodeId).toBeTruthy();
+    expect(allocatedNodeId).not.toBe('systemTool-search');
+    expect(afterAdd[0].pluginId).toBe('systemTool-search');
+
+    // Re-configuring or switching versions keeps the allocated nodeId stable
+    const afterUpdate = upsertSimpleAppSelectedTool(afterAdd, {
+      ...previewTool,
+      id: 'systemTool-search',
+      name: 'Search Tool Updated'
+    });
+    expect(afterUpdate).toHaveLength(1);
+    expect(afterUpdate[0].id).toBe(allocatedNodeId);
+    expect(afterUpdate[0].pluginId).toBe('systemTool-search');
+    expect(afterUpdate[0].name).toBe('Search Tool Updated');
+  });
+
+  it('preserves stored tool nodeId on round-trip save and hydrates manual secrets from draft', async () => {
+    const storedWorkflow = createStoredSystemToolWorkflow({
+      nodeId: 'tool-node-saved',
+      secretCipher: 'cipher-saved-v1'
+    });
+
+    const form = appWorkflow2Form({
+      nodes: storedWorkflow.nodes,
+      chatConfig: storedWorkflow.chatConfig
+    });
+    const roundTripped = form2AppWorkflow(form, (key: string) => key);
+
+    const parsedBody = PublishAppBodySchema.parse({
+      nodes: roundTripped.nodes,
+      edges: roundTripped.edges,
+      chatConfig: roundTripped.chatConfig
+    });
+    const migrated = migrateWorkflowToCurrent({
+      nodes: parsedBody.nodes,
+      edges: parsedBody.edges,
+      chatConfig: parsedBody.chatConfig
+    });
+    assertWorkflowDocumentStructure(migrated);
+
+    const storedMigrated = migrateWorkflowToCurrent({
+      nodes: storedWorkflow.nodes,
+      edges: storedWorkflow.edges,
+      chatConfig: storedWorkflow.chatConfig
+    });
+
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: migrated.nodes,
+        loadPreviousNodes: async () => storedMigrated.nodes,
+        onUnmatchedCipher: 'reject'
+      })
+    ).resolves.toBe(migrated.nodes);
+
+    const hydratedToolNode = migrated.nodes.find((node) => node.pluginId === 'systemTool-search');
+    expect(hydratedToolNode?.nodeId).toBe('tool-node-saved');
+    expect(
+      hydratedToolNode?.inputs.find((input) => input.key === NodeInputKeyEnum.systemInputConfig)
+        ?.value
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {
+        apiKey: { secret: 'cipher-saved-v1' }
+      }
+    });
+  });
+
+  it('hydrates manual secrets when restoring SimpleApp V1 after draft removed the tool', async () => {
+    const v1Workflow = createStoredSystemToolWorkflow({
+      nodeId: 'tool-node-v1',
+      secretCipher: 'cipher-from-v1'
+    });
+    const currentDraftWithoutTool = form2AppWorkflow(getDefaultAppForm(), (key: string) => key);
+
+    const restoredForm = appWorkflow2Form({
+      nodes: v1Workflow.nodes,
+      chatConfig: v1Workflow.chatConfig
+    });
+    restoredForm.chatConfig.welcomeText = 'Restored from V1';
+    const submittedWorkflow = form2AppWorkflow(restoredForm, (key: string) => key);
+
+    const parsedBody = PublishAppBodySchema.parse({
+      nodes: submittedWorkflow.nodes,
+      edges: submittedWorkflow.edges,
+      chatConfig: submittedWorkflow.chatConfig,
+      sourceVersionId: '68ad85a7463006c963799a06'
+    });
+    const migratedForV1 = migrateWorkflowToCurrent({
+      nodes: parsedBody.nodes,
+      edges: parsedBody.edges,
+      chatConfig: parsedBody.chatConfig
+    });
+    assertWorkflowDocumentStructure(migratedForV1);
+
+    const v1Migrated = migrateWorkflowToCurrent({
+      nodes: v1Workflow.nodes,
+      edges: []
+    });
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: migratedForV1.nodes,
+        loadPreviousNodes: async () => v1Migrated.nodes,
+        onUnmatchedCipher: 'reject'
+      })
+    ).resolves.toBe(migratedForV1.nodes);
+
+    const hydratedToolNode = migratedForV1.nodes.find(
+      (node) => node.pluginId === 'systemTool-search'
+    );
+    expect(hydratedToolNode?.nodeId).toBe('tool-node-v1');
+    expect(
+      hydratedToolNode?.inputs.find((input) => input.key === NodeInputKeyEnum.systemInputConfig)
+        ?.value
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {
+        apiKey: { secret: 'cipher-from-v1' }
+      }
+    });
+
+    // Without sourceVersionId (against empty draft), hydration rejects as expected
+    const migratedForDraft = migrateWorkflowToCurrent({
+      nodes: parsedBody.nodes,
+      edges: parsedBody.edges,
+      chatConfig: parsedBody.chatConfig
+    });
+    const draftMigrated = migrateWorkflowToCurrent({
+      nodes: currentDraftWithoutTool.nodes,
+      edges: []
+    });
+    await expect(
+      hydrateWorkflowNodeSecrets({
+        nodes: migratedForDraft.nodes,
+        loadPreviousNodes: async () => draftMigrated.nodes,
+        onUnmatchedCipher: 'reject'
+      })
+    ).rejects.toThrow();
+  });
+
+  it('allocates unique fallback nodeIds when selectedTools have reserved or duplicate ids', () => {
+    const form = getDefaultAppForm();
+    const baseTool = {
+      pluginId: 'systemTool-search',
+      source: 'system' as const,
+      templateType: FlowNodeTemplateTypeEnum.other,
+      flowNodeType: FlowNodeTypeEnum.tool,
+      name: 'Search Tool',
+      avatar: 'core/workflow/template/tool',
+      intro: 'Search',
+      inputs: [],
+      outputs: []
+    };
+    form.selectedTools = [
+      { ...baseTool, id: workflowStartNodeId },
+      { ...baseTool, id: 'dup-id', pluginId: 'systemTool-a' },
+      { ...baseTool, id: 'dup-id', pluginId: 'systemTool-b' }
+    ];
+
+    const workflow = form2AppWorkflow(form, (key: string) => key);
+    assertWorkflowDocumentStructure(workflow);
+
+    const toolNodes = workflow.nodes.filter((node: StoreNodeItemType) => Boolean(node.pluginId));
+    expect(toolNodes).toHaveLength(3);
+    expect(new Set(workflow.nodes.map((node) => node.nodeId)).size).toBe(workflow.nodes.length);
+    expect(toolNodes[0].nodeId).not.toBe(workflowStartNodeId);
+    expect(toolNodes[1].nodeId).toBe('dup-id');
+    expect(toolNodes[2].nodeId).not.toBe('dup-id');
+  });
 });

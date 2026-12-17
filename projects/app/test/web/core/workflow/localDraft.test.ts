@@ -176,9 +176,7 @@ describe('workflow local draft', () => {
 
     const saveDraft = vi.fn().mockResolvedValue(undefined);
     const result = await restoreWorkflowLocalDraftAfterLogin({
-      user: { team: { tmbId: scope.tmbId } } as Parameters<
-        typeof restoreWorkflowLocalDraftAfterLogin
-      >[0]['user'],
+      user: { team: { tmbId: scope.tmbId } },
       saveDraft
     });
 

@@ -111,6 +111,7 @@ const Header = ({
       autoSave?: boolean;
     }) => {
       const submittedForm = appForm;
+      const submittedSourceVersionId = activeSourceVersionId;
       const { nodes, edges } = form2WorkflowFn(submittedForm, t);
       const saved = await onSaveApp({
         nodes,
@@ -119,13 +120,17 @@ const Header = ({
         isPublish,
         versionName,
         autoSave,
-        ...(activeSourceVersionId ? { sourceVersionId: activeSourceVersionId } : {})
+        ...(submittedSourceVersionId ? { sourceVersionId: submittedSourceVersionId } : {})
       });
       // 表单历史在保存期间还会变化，回执只确认本次提交的内容。
       if (saved) {
         setLastSavedForm(submittedForm);
-        setRestoredSourceVersionId(null);
-        clearSourceVersionId?.(activeSourceVersionId);
+        setRestoredSourceVersionId((prev) =>
+          prev === submittedSourceVersionId || (prev === undefined && openPublishedVersion)
+            ? null
+            : prev
+        );
+        clearSourceVersionId?.(submittedSourceVersionId);
       }
       return saved;
     }

@@ -358,6 +358,7 @@ const mergeConfiguredTool = ({
 
   return {
     ...mergedTool,
+    id: prevTool.id || mergedTool.id,
     name: prevTool.name ?? mergedTool.name,
     intro: prevTool.intro ?? mergedTool.intro,
     metadataLocale: prevTool.metadataLocale ?? mergedTool.metadataLocale
