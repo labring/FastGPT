@@ -18,6 +18,7 @@ import {
   updateDatasetDataDocs,
   updateOneDatasetDataDoc
 } from '@test/utils/datasetDataFixture';
+import { cleanupDeletedCollections } from '@fastgpt/service/core/dataset/collection/controller';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -352,6 +353,8 @@ describe('direct data image ingestion', () => {
     expect(
       await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
     ).toBeNull();
+    expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
+    await cleanupDeletedCollections({ teamId: scope.teamId, datasetId: scope.datasetId });
     expect(s3FileDeleteMQService.addJob).toHaveBeenCalledExactlyOnceWith({
       bucketName: S3Buckets.private,
       prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`,

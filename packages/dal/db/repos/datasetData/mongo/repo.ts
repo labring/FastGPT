@@ -16,7 +16,7 @@ import {
   datasetDataTrainingStatuses,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
-import { DbConfigurationError } from '../../../errors';
+import { DbConfigurationError, DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
@@ -34,6 +34,7 @@ import {
   DatasetDataArchiveImageReadSchema,
   DatasetDataBackupExportRowReadSchema,
   DatasetDataCollectionExportRowReadSchema,
+  DatasetDataDeletionReadSchema,
   DatasetDataDraftIndexWriteSchema,
   DatasetDataEditableTrainingItemReadSchema,
   DatasetDataEnhancementStateReadSchema,
@@ -76,8 +77,7 @@ import {
   type DatasetDataRepository,
   type DatasetDataScopeRefDTO,
   type DatasetDataSynonymSnapshotDTO,
-  type DatasetDataTrainingWorkItemDTO,
-  type DatasetDataTrainingWorkMode
+  type DatasetDataTrainingWorkItemDTO
 } from '../repo.type';
 import { datasetDataMongoCollection, type DatasetDataMongoDoc } from './schema';
 
@@ -1338,13 +1338,19 @@ export class MongoDatasetDataRepository
       )
       .limit(500)
       .lean();
-    return docs.map((row) => ({
-      _id: String(row._id),
-      datasetId,
-      collectionId: String(row.collectionId),
-      imageId: row.imageId ?? undefined,
-      vectorIds: readVectorIds(row.indexes)
-    }));
+    return docs.map((row) => {
+      try {
+        return {
+          ...this.parseRow(row, DatasetDataDeletionReadSchema),
+          datasetId,
+          vectorIds: readVectorIds(row.indexes)
+        };
+      } catch (error) {
+        if (!(error instanceof DbRecordCorruptedError)) throw error;
+        // 不能跳过损坏的分块，否则空批次会让 Worker 提前移除集合标记。
+        return { invalidCollectionId: this.parseRow(row.collectionId, EntityIdSchema) };
+      }
+    });
   }
 
   async deleteBatch({
@@ -1602,18 +1608,12 @@ export class MongoDatasetDataRepository
     datasetId,
     collectionId,
     collectionIds,
+    excludedCollectionIds,
     mode,
     synonymEnabled = false,
     tx,
     useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId?: string;
-    collectionIds?: readonly string[];
-    mode: DatasetDataTrainingWorkMode;
-    synonymEnabled?: boolean;
-  } & DbReadOptions): Promise<boolean> {
+  }: Parameters<DatasetDataRepository['existsTrainingWork']>[0]): Promise<boolean> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -1646,6 +1646,9 @@ export class MongoDatasetDataRepository
           teamId: teamOid,
           datasetId: datasetOid,
           ...(collectionScope !== undefined ? { collectionId: collectionScope } : {}),
+          ...(excludedCollectionIds?.length
+            ? { $and: [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }] }
+            : {}),
           ...statusFilter
         },
         { _id: 1 },

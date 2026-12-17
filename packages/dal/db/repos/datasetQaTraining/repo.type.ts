@@ -120,6 +120,7 @@ export type DatasetQaTrainingRepository = {
     datasetId?: string;
     collectionId?: string;
     collectionIds?: readonly string[];
+    excludedCollectionIds?: readonly string[];
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }) => Promise<boolean>;

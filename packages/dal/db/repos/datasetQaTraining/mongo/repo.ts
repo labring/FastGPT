@@ -186,33 +186,17 @@ export class MongoDatasetQaTrainingRepository
   }
 
   async exists({
-    id,
-    teamId,
-    datasetId,
-    collectionId,
-    collectionIds,
-    status,
-    tx
-  }: {
-    id?: string;
-    teamId?: string;
-    datasetId?: string;
-    collectionId?: string;
-    collectionIds?: readonly string[];
-    status?: DatasetQaTrainingStatus;
-    tx?: DbSession;
-  }): Promise<boolean> {
+    tx,
+    excludedCollectionIds,
+    ...scope
+  }: Parameters<DatasetQaTrainingRepository['exists']>[0]): Promise<boolean> {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const filter = this.buildFilter({
-      id,
-      teamId,
-      datasetId,
-      collectionId,
-      collectionIds,
-      status
-    });
+    const filter = this.buildFilter(scope);
     if (!filter) return false;
 
+    if (excludedCollectionIds?.length) {
+      filter.$and = [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }];
+    }
     return Boolean(await this.model.exists(filter).setOptions(readOpts));
   }
 

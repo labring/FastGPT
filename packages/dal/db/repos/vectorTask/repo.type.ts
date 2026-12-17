@@ -1,7 +1,7 @@
 import z from 'zod';
 import { PersistedDateSchema } from '../../parse';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import type { DbSession } from '../../types';
+import type { DbSession, DbWriteOptions } from '../../types';
 
 export const VECTOR_TASK_BATCH_SIZE = 500;
 export const VectorScopeSchema = z.strictObject({
@@ -38,10 +38,11 @@ export type VectorTask = z.infer<typeof VectorTaskSchema>;
 export type VectorTaskRepository = {
   register: (scope: VectorScope) => Promise<string>;
   confirmWrite: (id: string) => Promise<void>;
-  registerDeletions: (params: {
-    groups: { scope: VectorScope; vectorIds: string[] }[];
-    tx: DbSession;
-  }) => Promise<string | undefined>;
+  registerDeletions: (
+    params: {
+      groups: { scope: VectorScope; vectorIds: string[] }[];
+    } & DbWriteOptions
+  ) => Promise<string | undefined>;
   publish: (params: {
     scope: VectorScope;
     writingId?: string;

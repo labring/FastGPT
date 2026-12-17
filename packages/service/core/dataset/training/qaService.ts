@@ -45,15 +45,7 @@ export class DatasetQaTrainingService {
     return this.repo.list(params);
   }
 
-  exists(params: {
-    id?: string;
-    teamId?: string;
-    datasetId?: string;
-    collectionId?: string;
-    collectionIds?: readonly string[];
-    status?: DatasetQaTrainingStatus;
-    tx?: DbSession;
-  }) {
+  exists(params: Parameters<DatasetQaTrainingRepository['exists']>[0]) {
     return this.repo.exists(params);
   }
 

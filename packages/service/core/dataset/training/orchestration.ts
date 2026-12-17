@@ -124,29 +124,21 @@ const hasDatasetTrainingTaskMatching = async ({
   mode: Extract<DatasetDataTrainingWorkMode, 'allTraining' | 'documentWork'>;
   tx?: DbSession;
 }): Promise<boolean> => {
+  const collections = injectRepo(DatasetCollectionRepoToken);
+  const dataset = { teamId: String(scope.teamId), datasetId: String(scope.datasetId), tx };
+  // 分块与 QA 会分批清理，两类训练判断必须和集合标记使用同一事务快照。
+  const excludedCollectionIds = await collections.listDeletingIds(dataset);
+  const work = { ...dataset, excludedCollectionIds };
   if (
     await injectRepo(DatasetDataRepoToken).existsTrainingWork({
-      teamId: String(scope.teamId),
-      datasetId: String(scope.datasetId),
+      ...work,
       mode,
-      useReadReplica: false,
-      tx
+      useReadReplica: false
     })
   )
     return true;
-  if (
-    await datasetQaTrainingService.exists({
-      teamId: String(scope.teamId),
-      datasetId: String(scope.datasetId),
-      tx
-    })
-  )
-    return true;
-  return injectRepo(DatasetCollectionRepoToken).existsTrainingParseInDataset({
-    teamId: String(scope.teamId),
-    datasetId: String(scope.datasetId),
-    tx
-  });
+  if (await datasetQaTrainingService.exists(work)) return true;
+  return collections.existsTrainingParseInDataset(dataset);
 };
 
 /** 查询训练状态时包含旧版重建失败，保证知识库状态和异常列表一致。 */

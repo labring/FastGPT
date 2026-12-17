@@ -12,6 +12,7 @@ import {
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
+import { DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   buildEqOrInFilter,
@@ -157,8 +158,15 @@ const PERMISSION_SOURCE_PROJECTION = {
   inheritPermission: 1
 } as const;
 const BASIC_META_PROJECTION = { _id: 1, parentId: 1, name: 1, metadata: 1 } as const;
+// 清理目录必须与 getChunkImagePrefix 接受的范围一致，不能用错误的前缀回收其他文件。
 const PendingDeletionSchema = DatasetCollectionCleanupTargetReadSchema.merge(
   DatasetCollectionIdTypeReadSchema
+).refine(
+  ({ chunkImagePrefixId }) => !chunkImagePrefixId || /^[a-f0-9]{24}$/.test(chunkImagePrefixId),
+  {
+    path: ['chunkImagePrefixId'],
+    message: 'Invalid chunk image scope'
+  }
 );
 const DELETE_DETAIL_PROJECTION = {
   _id: 1,
@@ -842,28 +850,47 @@ export class MongoDatasetCollectionRepository
   async listPendingDeletion({
     teamId,
     datasetId,
+    excludedCollectionIds,
     tx
   }: Parameters<DatasetCollectionRepository['listPendingDeletion']>[0]) {
     const rows = await this.model
       .find(
-        { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: { $type: 'date' } },
+        {
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          deleteTime: { $type: 'date' },
+          ...(excludedCollectionIds.length
+            ? { _id: { $nin: this.validUniqueOids(excludedCollectionIds) } }
+            : {})
+        },
         { ...CLEANUP_TARGET_PROJECTION, type: 1 },
         this.readOpts({ tx })
       )
       .limit(100)
       .lean();
-    return rows.map((row) => this.parseRow(row, PendingDeletionSchema));
+    return rows.map((row) => {
+      try {
+        return this.parseRow(row, PendingDeletionSchema);
+      } catch (error) {
+        if (!(error instanceof DbRecordCorruptedError)) throw error;
+        return { invalidCollectionId: this.parseRow(row, ID_CURSOR_FROM_DOC_SCHEMA) };
+      }
+    });
   }
 
-  async listDeletingIds({ teamId, datasetId }: { teamId: string; datasetId: string }) {
+  async listDeletingIds({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['listDeletingIds']>[0]) {
     const rows = await this.model
       .find(
         { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: { $type: 'date' } },
         ID_PROJECTION,
-        this.readOpts({ forcePrimary: true })
+        this.readOpts({ tx, forcePrimary: true })
       )
       .lean();
-    return rows.map((row) => String(row._id));
+    return rows.map((row) => this.parseRow(row, ID_CURSOR_FROM_DOC_SCHEMA));
   }
 
   async deleteByIds({

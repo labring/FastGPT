@@ -400,6 +400,12 @@ export const DatasetDataImageRefReadSchema = DatasetDataBaseReadSchema.pick({
 }));
 export type DatasetDataImageRefDTO = z.infer<typeof DatasetDataImageRefReadSchema>;
 
+export const DatasetDataDeletionReadSchema = DatasetDataBaseReadSchema.pick({
+  _id: true,
+  collectionId: true,
+  imageId: true
+});
+
 /** 归档导出图片键流式游标窄读模型。 */
 export const DatasetDataArchiveImageReadSchema = DatasetDataBaseReadSchema.pick({
   _id: true,
@@ -837,26 +843,25 @@ export type DatasetDataRepository = {
     collectionId: string;
     vectorIds: string[];
   }) => Promise<string[]>;
-  listDeletionBatch: (params: {
-    teamId: string;
-    datasetId: string;
-    collectionIds: readonly string[];
-    tx: DbSession;
-  }) => Promise<
-    {
-      _id: string;
+  listDeletionBatch: (
+    params: {
+      teamId: string;
       datasetId: string;
-      collectionId: string;
-      vectorIds: string[];
-      imageId?: string;
-    }[]
+      collectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<
+    (
+      | (z.infer<typeof DatasetDataDeletionReadSchema> & { datasetId: string; vectorIds: string[] })
+      | { invalidCollectionId: string }
+    )[]
   >;
-  deleteBatch: (params: {
-    teamId: string;
-    datasetId: string;
-    ids: readonly string[];
-    tx: DbSession;
-  }) => Promise<number>;
+  deleteBatch: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
   listVectorTargets: (params: {
     teamId: string;
     datasetIds: readonly string[];
@@ -909,6 +914,7 @@ export type DatasetDataRepository = {
       datasetId: string;
       collectionId?: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       mode: DatasetDataTrainingWorkMode;
       synonymEnabled?: boolean;
     } & DbReadOptions

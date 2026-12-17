@@ -20,7 +20,7 @@ import {
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 集合类型写契约枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
 const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
@@ -819,25 +819,36 @@ export type DatasetCollectionRepository = {
   createMany: (
     params: { items: readonly CreateDatasetCollectionWriteInput[] } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO[]>;
-  touchForDataInsert: (params: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    tx: DbSession;
-  }) => Promise<boolean>;
-  markForDeletion: (params: {
-    teamId: string;
-    datasetId: string;
-    collectionIds: readonly string[];
-    tx: DbSession;
-  }) => Promise<number>;
+  touchForDataInsert: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  markForDeletion: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
   iterateDeletionDatasets: () => AsyncGenerator<{ _id: string; teamId: string }>;
-  listPendingDeletion: (params: {
-    teamId: string;
-    datasetId: string;
-    tx: DbSession;
-  }) => Promise<(DatasetCollectionCleanupTargetDTO & DatasetCollectionIdTypeDTO)[]>;
-  listDeletingIds: (params: { teamId: string; datasetId: string }) => Promise<string[]>;
+  listPendingDeletion: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      excludedCollectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<
+    (
+      | (DatasetCollectionCleanupTargetDTO & DatasetCollectionIdTypeDTO)
+      | { invalidCollectionId: string }
+    )[]
+  >;
+  listDeletingIds: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<string[]>;
   deleteByIds: (
     params: {
       collectionIds: readonly string[];

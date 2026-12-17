@@ -9,6 +9,11 @@ import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTrain
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  hasDatasetTrainingTask,
+  hasBlockingDatasetTrainingTask
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   cleanupDeletedCollections,
@@ -144,4 +149,75 @@ it('rolls back only the failed page and resumes without losing vectors or skippi
   expect(removed.sort()).toEqual(
     rows.flatMap(({ indexes }) => indexes.map(({ dataId }) => dataId)).sort()
   );
+});
+
+it.each(['qa', 'chunk'])(
+  'ignores pending deletion for %s training checks in the marking transaction',
+  async (kind) => {
+    const { scope, collection } = await createDatasetCollectionFixture();
+    if (kind === 'qa') {
+      await injectRepo(DatasetQaTrainingRepoToken).createMany({
+        items: [{ ...scope, chunkIndex: 0, status: 'error' }]
+      });
+    } else {
+      await insertDatasetDataDocs([
+        {
+          ...scope,
+          q: 'text',
+          chunkIndex: 0,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true
+        }
+      ]);
+    }
+    expect(await hasDatasetTrainingTask(scope)).toBe(true);
+    expect(await hasBlockingDatasetTrainingTask(scope)).toBe(true);
+    await runInTransaction(async (tx) => {
+      await delCollection({ collections: [collection], delImg: true, delFile: true, tx });
+      expect(await hasDatasetTrainingTask(scope, tx)).toBe(false);
+      expect(await hasBlockingDatasetTrainingTask(scope, tx)).toBe(false);
+    });
+  }
+);
+
+it('leaves malformed collections marked without blocking healthy siblings or dropping bad chunks', async () => {
+  const { scope, collection } = await createDatasetCollectionFixture();
+  const { teamId, datasetId, tmbId } = scope;
+  const repo = injectRepo(DatasetCollectionRepoToken);
+  const [badChunk, healthy] = await repo.createMany({
+    items: ['bad-chunk', 'healthy'].map((name) => ({
+      teamId,
+      datasetId,
+      tmbId,
+      type: collection.type,
+      name,
+      nameSortKey: name
+    }))
+  });
+  await connectionMongo.connection
+    .collection('dataset_collections')
+    .updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      { $set: { chunkImagePrefixId: 'invalid' } }
+    );
+  await insertDatasetDataDocs(
+    [badChunk, healthy].map(({ _id }) => ({
+      ...scope,
+      collectionId: _id,
+      q: 'chunk',
+      chunkIndex: 0
+    }))
+  );
+  await connectionMongo.connection
+    .collection('dataset_datas')
+    .updateOne({ collectionId: new Types.ObjectId(badChunk._id) }, { $set: { imageId: 42 } });
+  await runInTransaction((tx) =>
+    delCollection({ collections: [collection, badChunk, healthy], delImg: true, delFile: true, tx })
+  );
+  await cleanupDeletedCollections({ teamId, datasetId });
+  expect((await repo.listDeletingIds({ teamId, datasetId })).sort()).toEqual(
+    [collection._id, badChunk._id].sort()
+  );
+  expect(await countDatasetDataDocs({ collectionId: badChunk._id })).toBe(1);
+  expect(await countDatasetDataDocs({ collectionId: healthy._id })).toBe(0);
 });

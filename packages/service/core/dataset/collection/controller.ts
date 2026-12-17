@@ -1125,14 +1125,41 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
   const repo = injectRepo(DatasetCollectionRepoToken);
   const data = injectRepo(DatasetDataRepoToken);
   const qa = injectRepo(DatasetQaTrainingRepoToken);
+  // 只在当前任务中隔离坏数据，保留删除标记，修复后由补建任务继续回收。
+  const excluded = new Set<string>();
+  const validBatch = <T extends object>(
+    items: (T | { invalidCollectionId: string })[]
+  ): items is T[] => {
+    let valid = true;
+    for (const row of items) {
+      if (!('invalidCollectionId' in row)) continue;
+      valid = false;
+      const collectionId = row.invalidCollectionId;
+      if (excluded.has(collectionId)) continue;
+      excluded.add(collectionId);
+      logger.warn('Skipped corrupt collection during deletion', {
+        teamId,
+        datasetId,
+        collectionId
+      });
+    }
+    return valid;
+  };
   while (true) {
     const done = await runInTransaction(
       async (tx) => {
-        const collections = await repo.listPendingDeletion({ teamId, datasetId, tx });
+        const collections = await repo.listPendingDeletion({
+          teamId,
+          datasetId,
+          excludedCollectionIds: [...excluded],
+          tx
+        });
         if (!collections.length) return true;
+        if (!validBatch(collections)) return false;
         const collectionIds = collections.map((item) => item._id);
         const scope = { teamId, datasetId, collectionIds, tx };
         const rows = await data.listDeletionBatch(scope);
+        if (!validBatch(rows)) return false;
         if (rows.length) {
           await scheduleBatchVectorDeletion({ teamId, rows, tx });
           const images = new Set(
