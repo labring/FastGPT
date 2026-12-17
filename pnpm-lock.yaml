@@ -273,6 +273,9 @@ catalogs:
     turbo:
       specifier: 2.10.8
       version: 2.10.8
+    turndown:
+      specifier: ^7.2.5
+      version: 7.2.5
     typescript:
       specifier: ^6.0.3
       version: 6.0.3
@@ -862,8 +865,8 @@ importers:
         specifier: 'catalog:'
         version: 3.2.2(bare-buffer@3.7.1)
       turndown:
-        specifier: ^7.1.2
-        version: 7.2.0
+        specifier: 'catalog:'
+        version: 7.2.5
       undici:
         specifier: 'catalog:'
         version: 7.30.1
@@ -13904,8 +13907,9 @@ packages:
     resolution: {integrity: sha512-9+8YX5QOkGXzZxcIykTHgaooRHGMWO+jfdyRK0o+rN0U7hBIig2MrJ8r/aNzIPDPhdA73SGb0O+tIztaModTMg==}
     hasBin: true
 
-  turndown@7.2.0:
-    resolution: {integrity: sha512-eCZGBN4nNNqM9Owkv9HAtWRYfLA4h909E/WGAWWBpmB275ehNhZyk87/Tpvjbp0jjNl9XwCsbe6bm6CqFsgD+A==}
+  turndown@7.2.5:
+    resolution: {integrity: sha512-EKZvCCFHh8sWttpAMs10U6niZFJ2cpz8LkCPlylxoG4JcHF50J7EHnnBW3AY1qXtUMu7kDjCp7dnggB1sIbqEQ==}
+    engines: {node: '>=18', npm: '>=9'}
 
   tweetnacl@0.14.5:
     resolution: {integrity: sha512-KXXFFdAbFXY4geFIwoyNK+f5Z1b7swfXABfL7HXCmoIWMKU3dmS26672A4EeQtDzLKy7SXmfBu51JolvEKwtGA==}
@@ -29096,7 +29100,7 @@ snapshots:
       '@turbo/windows-64': 2.10.8
       '@turbo/windows-arm64': 2.10.8
 
-  turndown@7.2.0:
+  turndown@7.2.5:
     dependencies:
       '@mixmark-io/domino': 2.2.0
 
