@@ -11,7 +11,10 @@ import {
   DatasetCollectionTypeEnum,
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
+import type {
+  DatasetCollectionParsePayload,
+  DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
 import { DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
@@ -47,6 +50,7 @@ import {
   DatasetCollectionMoveSourceStateReadSchema,
   DatasetCollectionNameReadSchema,
   DatasetCollectionParentLinkReadSchema,
+  DatasetCollectionParseRawTextKeyReadSchema,
   DatasetCollectionParseTaskReadSchema,
   DatasetCollectionPathNodeReadSchema,
   DatasetCollectionPausedTrainingItemReadSchema,
@@ -86,6 +90,7 @@ import {
   type DatasetCollectionListSortOrder,
   type DatasetCollectionMoveSourceStateDTO,
   type DatasetCollectionParentLinkDTO,
+  type DatasetCollectionParseRawTextKeyDTO,
   type DatasetCollectionParseTaskDTO,
   type DatasetCollectionPathNodeDTO,
   type DatasetCollectionPausedTrainingItemDTO,
@@ -189,13 +194,20 @@ const CHUNK_IMAGE_PREFIX_ONLY_PROJECTION = {
   _id: 0,
   chunkImagePrefixId: 1
 } as const;
+const PARSE_RAW_TEXT_KEY_PROJECTION = {
+  _id: 1,
+  datasetId: 1,
+  fileId: 1,
+  'training.parse.rawTextS3Key': 1
+} as const;
 const CLEANUP_TARGET_PROJECTION = {
   _id: 1,
   teamId: 1,
   datasetId: 1,
   fileId: 1,
   metadata: 1,
-  chunkImagePrefixId: 1
+  chunkImagePrefixId: 1,
+  'training.parse.rawTextS3Key': 1
 } as const;
 const RECALL_SOURCE_PROJECTION = {
   _id: 1,
@@ -304,11 +316,22 @@ const TRAINING_STATUS_RUNNING_PROJECTION = {
   'training.runId': 1,
   'training.runningItems': 1
 } as const;
-const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, training: 1 } as const;
+const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, fileId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_PROJECTION = { _id: 1, teamId: 1, datasetId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_LOCK_PROJECTION = { _id: 1, training: 1 } as const;
 const TRAINING_RETRY_LOCK_PROJECTION = { _id: 1, training: 1, autoIndexes: 1 } as const;
 const TRAINING_PARSE_STATUS_ONLY_PROJECTION = { _id: 0, 'training.parse.status': 1 } as const;
+const TRAINING_PARSE_STATE_PROJECTION = {
+  _id: 0,
+  'training.parse.status': 1,
+  'training.parse.parseRunId': 1,
+  'training.parse.stagedCount': 1,
+  'training.parse.nextPromoteSeq': 1,
+  'training.parse.rawTextS3Key': 1,
+  'training.parse.pendingName': 1,
+  'training.parse.clearBeforePromote': 1,
+  'training.parse.pendingHashRawText': 1
+} as const;
 const TRAINING_PARSE_TASK_PROJECTION = { _id: 1, teamId: 1, datasetId: 1 } as const;
 const PAUSED_TRAINING_ITEM_PROJECTION = {
   _id: 1,
@@ -2113,6 +2136,35 @@ export class MongoDatasetCollectionRepository
     });
   }
 
+  async listParseRawTextKeysByIds({
+    teamId,
+    collectionIds,
+    tx,
+    useReadReplica
+  }: { teamId: string; collectionIds: readonly string[] } & DbReadOptions): Promise<
+    DatasetCollectionParseRawTextKeyDTO[]
+  > {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const oids = this.validUniqueOids(collectionIds);
+    if (teamOid === null || oids.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      projection: PARSE_RAW_TEXT_KEY_PROJECTION,
+      readSchema: DatasetCollectionParseRawTextKeyReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({
+        teamId: teamOid,
+        _id: idFilter,
+        'training.parse.rawTextS3Key': { $exists: true }
+      })
+    });
+  }
+
   async listDatasetCleanupTargets({
     teamId,
     datasetIds,
@@ -3545,11 +3597,13 @@ export class MongoDatasetCollectionRepository
     );
   }
 
-  async hasActiveTrainingParse({
+  async findActiveTrainingParseState({
     collectionId,
     runId,
     tx
-  }: { collectionId: string; runId: string } & DbReadOptions): Promise<boolean | null> {
+  }: Parameters<DatasetCollectionRepository['findActiveTrainingParseState']>[0]): ReturnType<
+    DatasetCollectionRepository['findActiveTrainingParseState']
+  > {
     const readOpts = this.readOpts({ tx, forcePrimary: true });
     const colOid = this.tryOid(collectionId);
     if (colOid === null || !runId) {
@@ -3559,11 +3613,72 @@ export class MongoDatasetCollectionRepository
     const row = await this.model
       .findOne(
         { _id: colOid, 'training.status': 'active', 'training.runId': runId },
-        TRAINING_PARSE_STATUS_ONLY_PROJECTION,
+        TRAINING_PARSE_STATE_PROJECTION,
         readOpts
       )
       .lean();
-    return row !== null ? row.training?.parse?.status === 'active' : null;
+    if (row === null) {
+      return null;
+    }
+    const active = row.training?.parse?.status === 'active';
+    const parseRunId =
+      active && typeof row.training?.parse?.parseRunId === 'string' && row.training.parse.parseRunId
+        ? row.training.parse.parseRunId
+        : undefined;
+    const rawStagedCount = row.training?.parse?.stagedCount;
+    let stagedCount: number | undefined;
+    if (parseRunId !== undefined && rawStagedCount !== undefined && rawStagedCount !== null) {
+      if (
+        typeof rawStagedCount !== 'number' ||
+        !Number.isInteger(rawStagedCount) ||
+        rawStagedCount < 0
+      ) {
+        throw new Error(
+          `Corrupted training.parse.stagedCount on collection ${collectionId}: ${String(rawStagedCount)}`
+        );
+      }
+      stagedCount = rawStagedCount;
+    }
+    const rawNextPromoteSeq = row.training?.parse?.nextPromoteSeq;
+    let nextPromoteSeq: number | undefined;
+    if (parseRunId !== undefined && rawNextPromoteSeq !== undefined && rawNextPromoteSeq !== null) {
+      if (
+        typeof rawNextPromoteSeq !== 'number' ||
+        !Number.isInteger(rawNextPromoteSeq) ||
+        rawNextPromoteSeq < 0
+      ) {
+        throw new Error(
+          `Corrupted training.parse.nextPromoteSeq on collection ${collectionId}: ${String(rawNextPromoteSeq)}`
+        );
+      }
+      nextPromoteSeq = rawNextPromoteSeq;
+    }
+    const rawTextS3Key =
+      active &&
+      typeof row.training?.parse?.rawTextS3Key === 'string' &&
+      row.training.parse.rawTextS3Key
+        ? row.training.parse.rawTextS3Key
+        : undefined;
+    const pendingName =
+      active && typeof row.training?.parse?.pendingName === 'string'
+        ? row.training.parse.pendingName
+        : undefined;
+    const clearBeforePromote =
+      active && row.training?.parse?.clearBeforePromote === true ? true : undefined;
+    const pendingHashRawText =
+      parseRunId !== undefined && typeof row.training?.parse?.pendingHashRawText === 'string'
+        ? row.training.parse.pendingHashRawText
+        : undefined;
+    return {
+      active,
+      ...(parseRunId !== undefined ? { parseRunId } : {}),
+      ...(stagedCount !== undefined ? { stagedCount } : {}),
+      ...(nextPromoteSeq !== undefined ? { nextPromoteSeq } : {}),
+      ...(pendingHashRawText !== undefined ? { pendingHashRawText } : {}),
+      ...(rawTextS3Key !== undefined ? { rawTextS3Key } : {}),
+      ...(pendingName !== undefined ? { pendingName } : {}),
+      ...(clearBeforePromote !== undefined ? { clearBeforePromote } : {})
+    };
   }
 
   async claimTrainingRun({
@@ -3727,11 +3842,13 @@ export class MongoDatasetCollectionRepository
     collectionId,
     runId,
     errorMsg,
+    expectedParseRunId,
     tx
   }: {
     collectionId: string;
     runId: string;
     errorMsg: string;
+    expectedParseRunId?: string;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -3739,41 +3856,38 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
+    // 未传入 expectedParseRunId 时仅允许未提交批次（无 parseRunId）标错，防止提交前异常误改已提交批次；
+    // 传入 expectedParseRunId 时按精确 parseRunId 落到 error 终态并保留 parseRunId，用于终止确定性完整性失败的无限重投。
     const res = await this.model.updateOne(
       {
         _id: colOid,
         'training.status': 'active',
         'training.runId': runId,
-        'training.parse.status': 'active'
+        'training.parse.status': 'active',
+        'training.parse.parseRunId':
+          expectedParseRunId !== undefined ? expectedParseRunId : { $exists: false }
       },
-      { $set: { 'training.parse': { status: 'error', errorMsg } } },
+      {
+        $set: {
+          'training.parse.status': 'error',
+          'training.parse.errorMsg': errorMsg
+        }
+      },
       txOpts
     );
     return res.matchedCount > 0;
   }
 
-  async completeTrainingParse({
-    collectionId,
-    runId,
-    update,
-    tx
-  }: {
-    collectionId: string;
-    runId: string;
+  private buildParseCollectionUpdateFields(
     update?: (
       | { name?: undefined; nameSortKey?: undefined }
       | { name: string; nameSortKey: string }
     ) & {
       rawTextLength?: number;
       hashRawText?: string;
-    };
-  } & DbWriteOptions): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const colOid = this.tryOid(collectionId);
-    if (colOid === null || !runId) {
-      return false;
+      updateTime?: Date;
     }
-
+  ): Record<string, unknown> {
     const setFields: Record<string, unknown> = {};
     if (update !== undefined) {
       if (update.name !== undefined) {
@@ -3786,6 +3900,96 @@ export class MongoDatasetCollectionRepository
       if (update.hashRawText !== undefined) {
         setFields.hashRawText = update.hashRawText;
       }
+      if (update.updateTime !== undefined) {
+        setFields.updateTime = PersistedDateSchema.parse(update.updateTime);
+      }
+    }
+    return setFields;
+  }
+
+  async commitTrainingParseStaging({
+    collectionId,
+    runId,
+    parseRunId,
+    stagedCount,
+    update,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+    stagedCount: number;
+    update?: (
+      | { name?: undefined; nameSortKey?: undefined }
+      | { name: string; nameSortKey: string }
+    ) & {
+      rawTextLength?: number;
+      hashRawText?: string;
+      updateTime?: Date;
+    };
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (
+      colOid === null ||
+      !runId ||
+      !parseRunId ||
+      !Number.isInteger(stagedCount) ||
+      stagedCount < 0
+    ) {
+      return false;
+    }
+
+    // hashRawText 仅代表正式表已完整落地的版本，提交暂存时先寄存于 training.parse.pendingHashRawText，
+    // 直到末页转正或空批清旧完结时才原子发布到集合顶层，避免清旧前失败/取消污染判重基准。
+    const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
+    const setFields: Record<string, unknown> = {
+      ...this.buildParseCollectionUpdateFields(nonHashUpdate),
+      'training.parse.parseRunId': parseRunId,
+      'training.parse.stagedCount': stagedCount,
+      'training.parse.nextPromoteSeq': 0,
+      ...(pendingHashRawText !== undefined
+        ? { 'training.parse.pendingHashRawText': pendingHashRawText }
+        : {})
+    };
+
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        'training.status': 'active',
+        'training.runId': runId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': { $exists: false },
+        // 空分块批次仅允许同步原地更新（clearBeforePromote=true）进入 clearing 清空旧分块后再完结。
+        ...(stagedCount === 0 ? { 'training.parse.clearBeforePromote': true } : {})
+      },
+      {
+        $set: setFields,
+        $unset: {
+          'training.parse.rawTextS3Key': '',
+          'training.parse.pendingName': ''
+        },
+        $inc: { 'training.revision': 1 }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async markTrainingParseFormalMutated({
+    collectionId,
+    runId,
+    parseRunId,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (colOid === null || !runId || !parseRunId) {
+      return false;
     }
 
     const res = await this.model.updateOne(
@@ -3793,11 +3997,204 @@ export class MongoDatasetCollectionRepository
         _id: colOid,
         'training.status': 'active',
         'training.runId': runId,
-        'training.parse.status': 'active'
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': parseRunId
+      },
+      {
+        $set: { parseIncomplete: true },
+        $unset: { hashRawText: '' }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async finishTrainingParseClearing({
+    collectionId,
+    runId,
+    parseRunId,
+    completeParse = false,
+    hashRawText,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+    completeParse?: boolean;
+    hashRawText?: string;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (colOid === null || !runId || !parseRunId) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        'training.status': 'active',
+        'training.runId': runId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': parseRunId,
+        'training.parse.clearBeforePromote': true
+      },
+      completeParse
+        ? {
+            ...(hashRawText !== undefined ? { $set: { hashRawText } } : {}),
+            $unset: { 'training.parse': '', parseIncomplete: '' },
+            $inc: { 'training.revision': 1 }
+          }
+        : {
+            $set: { parseIncomplete: true },
+            $unset: { 'training.parse.clearBeforePromote': '', hashRawText: '' },
+            $inc: { 'training.revision': 1 }
+          },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async advanceTrainingParsePromotion({
+    collectionId,
+    runId,
+    parseRunId,
+    expectedNextSeq,
+    nextSeq,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    parseRunId: string;
+    expectedNextSeq: number;
+    nextSeq: number;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (
+      colOid === null ||
+      !runId ||
+      !parseRunId ||
+      !Number.isInteger(expectedNextSeq) ||
+      expectedNextSeq < 0 ||
+      !Number.isInteger(nextSeq) ||
+      nextSeq <= expectedNextSeq
+    ) {
+      return false;
+    }
+
+    const filter: FilterQuery<DatasetCollectionMongoDoc> = {
+      _id: colOid,
+      'training.status': 'active',
+      'training.runId': runId,
+      'training.parse.status': 'active',
+      'training.parse.parseRunId': parseRunId,
+      'training.parse.clearBeforePromote': { $ne: true },
+      ...(expectedNextSeq === 0
+        ? {
+            $or: [
+              { 'training.parse.nextPromoteSeq': 0 },
+              { 'training.parse.nextPromoteSeq': { $exists: false } }
+            ]
+          }
+        : { 'training.parse.nextPromoteSeq': expectedNextSeq })
+    };
+
+    const res = await this.model.updateOne(
+      filter,
+      {
+        $set: { 'training.parse.nextPromoteSeq': nextSeq, parseIncomplete: true },
+        $unset: { hashRawText: '' }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async isTrainingParseRunProtected({
+    collectionId,
+    parseRunId,
+    trainingRunId,
+    tx
+  }: {
+    collectionId: string;
+    parseRunId: string;
+    trainingRunId?: string;
+  } & DbReadOptions): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const colOid = this.tryOid(collectionId);
+    if (colOid === null || !parseRunId) {
+      return false;
+    }
+
+    // 两类暂存批次受保护：1) 活跃态（active）的已提交 parseRunId；2) 仍被当前活跃执行权持有的在途写入（防超长任务被孤儿巡检误删）。
+    // 已落入 error 终态的已提交批次不再受保护，便于异步与孤儿巡检回收残留暂存行。
+    const orConditions: FilterQuery<DatasetCollectionMongoDoc>[] = [
+      { 'training.parse.status': 'active', 'training.parse.parseRunId': parseRunId }
+    ];
+    if (trainingRunId) {
+      orConditions.push({
+        'training.status': 'active',
+        'training.runId': trainingRunId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': { $exists: false }
+      });
+    }
+
+    const row = await this.model
+      .findOne(
+        {
+          _id: colOid,
+          $or: orConditions
+        },
+        ID_PROJECTION,
+        readOpts
+      )
+      .lean();
+    return row !== null;
+  }
+
+  async completeTrainingParse({
+    collectionId,
+    runId,
+    expectedParseRunId,
+    update,
+    tx
+  }: {
+    collectionId: string;
+    runId: string;
+    expectedParseRunId?: string;
+    update?: (
+      | { name?: undefined; nameSortKey?: undefined }
+      | { name: string; nameSortKey: string }
+    ) & {
+      rawTextLength?: number;
+      hashRawText?: string;
+      updateTime?: Date;
+    };
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const colOid = this.tryOid(collectionId);
+    if (colOid === null || !runId) {
+      return false;
+    }
+
+    const setFields = this.buildParseCollectionUpdateFields(update);
+
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        'training.status': 'active',
+        'training.runId': runId,
+        'training.parse.status': 'active',
+        'training.parse.parseRunId':
+          expectedParseRunId !== undefined ? expectedParseRunId : { $exists: false },
+        ...(expectedParseRunId !== undefined
+          ? { 'training.parse.clearBeforePromote': { $ne: true } }
+          : {})
       },
       {
         ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
-        $unset: { 'training.parse': '' }
+        $unset: { 'training.parse': '', parseIncomplete: '' }
       },
       txOpts
     );
@@ -3966,56 +4363,117 @@ export class MongoDatasetCollectionRepository
     collectionId,
     mode,
     tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    mode:
-      | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
-      | { kind: 'initialize'; usageId: string; activateParse?: boolean };
-  } & DbWriteOptions): Promise<void> {
+  }: Parameters<DatasetCollectionRepository['bumpOrInitializeTraining']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     const colOid = this.tryOid(collectionId);
     if (teamOid === null || datasetOid === null || colOid === null) {
-      return;
+      return false;
     }
 
-    const filter = { deleteTime: null, _id: colOid, teamId: teamOid, datasetId: datasetOid };
+    const baseFilter = { deleteTime: null, _id: colOid, teamId: teamOid, datasetId: datasetOid };
+    const buildActiveParseState = (parsePayload?: DatasetCollectionParsePayload) => ({
+      status: 'active' as const,
+      ...(parsePayload?.rawTextS3Key ? { rawTextS3Key: parsePayload.rawTextS3Key } : {}),
+      ...(parsePayload?.pendingName !== undefined ? { pendingName: parsePayload.pendingName } : {}),
+      ...(parsePayload?.clearBeforePromote ? { clearBeforePromote: true } : {})
+    });
+
     if (mode.kind === 'bump') {
       const resumeUpdate = mode.resume ? buildTrainingResumeUpdate() : undefined;
       const setPayload: Record<string, unknown> = {
         ...(resumeUpdate?.$set ?? {}),
-        ...(mode.activateParse ? { 'training.parse': { status: 'active' } } : {})
+        ...(mode.activateParse
+          ? { 'training.parse': buildActiveParseState(mode.parsePayload) }
+          : {})
       };
-      await this.model.updateOne(
+      // 重新激活解析（如 syncCollection）禁止覆盖已提交 parseRunId 的清旧/转正批次，并撤销旧在途执行权；
+      // 普通追加（pushData/insertImages）在集合处于同步原地替换整个待清空窗口（clearBeforePromote=true，含排队、暂存、失败待重试与清旧）
+      // 均须被原子拦截，直到同步取消或清旧完成，防止已确认的新增分块随后被清旧吞掉。
+      const unsetPayload: Record<string, string> = {
+        ...(resumeUpdate?.$unset ?? {}),
+        ...(mode.activateParse ? { 'training.runId': '', 'training.runningItems': '' } : {})
+      };
+      const filter: FilterQuery<DatasetCollectionMongoDoc> = {
+        ...baseFilter,
+        ...(mode.activateParse
+          ? {
+              $or: [
+                { 'training.parse.parseRunId': { $exists: false } },
+                { 'training.parse.status': 'error' }
+              ]
+            }
+          : { 'training.parse.clearBeforePromote': { $ne: true } })
+      };
+      const res = await this.model.updateOne(
         filter,
         {
           $inc: { 'training.revision': 1 },
-          ...(resumeUpdate?.$unset ? { $unset: resumeUpdate.$unset } : {}),
+          ...(Object.keys(unsetPayload).length > 0 ? { $unset: unsetPayload } : {}),
           ...(Object.keys(setPayload).length > 0 ? { $set: setPayload } : {})
         },
         txOpts
       );
-      return;
+      return res.matchedCount > 0;
     }
 
     const validUsageId = EntityIdStringSchema.parse(mode.usageId);
-    await this.model.updateOne(
-      filter,
+    const parseState = mode.activateParse ? buildActiveParseState(mode.parsePayload) : undefined;
+    const res = await this.model.updateOne(
+      baseFilter,
       {
         $set: {
           training: {
             status: 'active',
             usageId: validUsageId,
             revision: 1,
-            ...(mode.activateParse ? { parse: { status: 'active' } } : {})
+            ...(parseState ? { parse: parseState } : {})
           }
         }
       },
       txOpts
     );
+    return res.matchedCount > 0;
+  }
+
+  async lockForChunkWrite({
+    teamId,
+    datasetId,
+    collectionId,
+    tx
+  }: Parameters<DatasetCollectionRepository['lockForChunkWrite']>[0]): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const colOid = this.tryOid(collectionId);
+    if (teamOid === null || datasetOid === null || colOid === null) {
+      return false;
+    }
+
+    // 无论集合是否已有 training 子文档，都在集合文档上原子获取写锁并拦截整个待清空同步窗口（clearBeforePromote=true）；
+    // 至少推进 1ms updateTime 确保 WiredTiger 持有真实文档写锁，与并发 syncCollection 严格串行。
+    const now = new Date();
+    const bumpedNow = new Date(now.getTime() + 1);
+    const res = await this.model.updateOne(
+      {
+        _id: colOid,
+        teamId: teamOid,
+        datasetId: datasetOid,
+        'training.parse.clearBeforePromote': { $ne: true }
+      },
+      [
+        {
+          $set: {
+            updateTime: {
+              $cond: [{ $eq: ['$updateTime', now] }, bumpedNow, now]
+            }
+          }
+        }
+      ],
+      txOpts
+    );
+    return res.matchedCount > 0;
   }
 
   async bulkUpdateTrainingForRebuild({
@@ -4224,11 +4682,13 @@ export class MongoDatasetCollectionRepository
 
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
+    // 已进入暂存搬运转正的文档（含 parseRunId）无 AI 或向量写入开销，不随团队配额暂停而滞留半生效状态。
     const res = await this.model.updateMany(
       {
         teamId: teamOid,
         'training.status': 'active',
-        'training.parse.status': 'active'
+        'training.parse.status': 'active',
+        'training.parse.parseRunId': { $exists: false }
       },
       buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
       txOpts
@@ -4261,6 +4721,7 @@ export class MongoDatasetCollectionRepository
       filter: {
         teamId: teamOid,
         'training.status': 'active',
+        'training.parse.parseRunId': { $exists: false },
         ...(afterOid !== undefined ? { _id: { $gt: afterOid } } : {})
       },
       projection: ID_DATASET_PROJECTION,
@@ -4309,7 +4770,8 @@ export class MongoDatasetCollectionRepository
         {
           teamId: teamOid,
           _id: buildEqOrInFilter(chunk),
-          'training.status': 'active'
+          'training.status': 'active',
+          'training.parse.parseRunId': { $exists: false }
         },
         update,
         txOpts
@@ -4567,8 +5029,15 @@ export class MongoDatasetCollectionRepository
       return;
     }
 
+    // 带 parseRunId 的失败态代表已提交批次完整性损坏，严禁原地重试重新解析以免与已转正数据重复写入。
     await this.model.updateOne(
-      { _id: colOid, teamId: teamOid, datasetId: datasetOid },
+      {
+        _id: colOid,
+        teamId: teamOid,
+        datasetId: datasetOid,
+        'training.parse.status': 'error',
+        'training.parse.parseRunId': { $exists: false }
+      },
       {
         $set: { 'training.parse.status': 'active' },
         $unset: { 'training.parse.errorMsg': '' }
@@ -4597,13 +5066,23 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
+    // 活跃态（active）的已提交暂存批次不可中途取消以保证整批原子落库；
+    // 未提交批次或已落入 error 终态的已提交批次允许取消清除失败态（保留已转正数据）。
     const res = await this.model.updateOne(
       {
         _id: colOid,
         teamId: teamOid,
         datasetId: datasetOid,
         training: { $exists: true },
-        ...(cancelParse ? { 'training.parse': { $exists: true } } : {})
+        ...(cancelParse
+          ? {
+              'training.parse': { $exists: true },
+              $or: [
+                { 'training.parse.parseRunId': { $exists: false } },
+                { 'training.parse.status': 'error' }
+              ]
+            }
+          : {})
       },
       {
         $inc: { 'training.revision': 1 },

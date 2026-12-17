@@ -256,13 +256,29 @@ export const DatasetCollectionTrainingSchema = z.object({
   status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
   parse: z
-    .object({ status: DatasetCollectionParseStatusSchema, errorMsg: z.string().optional() })
+    .object({
+      status: DatasetCollectionParseStatusSchema,
+      errorMsg: z.string().optional(),
+      rawTextS3Key: z.string().min(1).optional(),
+      pendingName: z.string().optional(),
+      clearBeforePromote: z.boolean().optional(),
+      parseRunId: z.string().min(1).optional(),
+      stagedCount: z.number().int().nonnegative().optional(),
+      nextPromoteSeq: z.number().int().nonnegative().optional(),
+      pendingHashRawText: z.string().optional()
+    })
     .optional(),
   usageId: ObjectIdSchema,
   runId: z.string().optional(),
   runningItems: z.record(ObjectIdSchema, z.enum(TrainingModeEnum)).optional(),
   revision: z.int().nonnegative()
 });
+
+/** 集合解析任务激活载荷（临时 S3 原文键、待提交标题、原地替换清旧标记），跨 DAL/Service/Worker 共享单一来源。 */
+export type DatasetCollectionParsePayload = Pick<
+  NonNullable<z.infer<typeof DatasetCollectionTrainingSchema>['parse']>,
+  'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
+>;
 
 export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
   trainingType: true
@@ -306,6 +322,9 @@ export const DatasetCollectionSchema = ChunkSettingsSchema.omit({
 
   rawTextLength: z.number().optional().meta({ description: '原始文本长度' }),
   hashRawText: z.string().optional().meta({ description: '文本哈希' }),
+  parseIncomplete: z.boolean().optional().meta({
+    description: '正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑'
+  }),
 
   metadata: z.record(z.string(), z.any()).optional().meta({ description: '其他元数据' }),
 

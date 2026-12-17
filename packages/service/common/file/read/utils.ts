@@ -227,12 +227,19 @@ const readFileContent = async ({
 
   const systemParse = () =>
     source
-      ? readRawContentFromSource({ source, caller, imageKeyOptions, signal })
+      ? readRawContentFromSource({
+          source,
+          caller,
+          imageKeyOptions,
+          signal,
+          ...(getFormatText === false ? { getFormatText: false } : {})
+        })
       : readRawContentFromBuffer({
           extension,
           encoding: initialEncoding,
           buffer: initialBuffer!,
-          imageKeyOptions
+          imageKeyOptions,
+          ...(getFormatText === false ? { getFormatText: false } : {})
         });
 
   const reportPdfParseUsage = async (pages: number) => {

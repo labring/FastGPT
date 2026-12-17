@@ -19,6 +19,7 @@ import {
   buildDatasetAuditResource
 } from '@fastgpt/global/support/user/audit/type';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
+import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   findDocumentTrainingTask,
   retryDatasetDocumentTrainingWork,
@@ -154,6 +155,15 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
     (q !== undefined || a !== undefined || chunkIndex !== undefined)
   ) {
     return Promise.reject('重建任务不支持编辑正文');
+  }
+
+  // 同步原地替换待清空窗口禁止编辑历史失败分块，入口先拦截避免多传内联图片到 S3，事务内 lockTrainingForRetry 兜底防竞态。
+  if (q !== undefined || a !== undefined || chunkIndex !== undefined) {
+    await assertDatasetCollectionWritableDuringSync({
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      collectionId: String(collection._id)
+    });
   }
 
   // 只转存本次提交字段；未提交的已有字段通过 existingContent 仅参与受管内联图计数，避免误上传或拒绝历史 Base64。

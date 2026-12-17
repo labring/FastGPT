@@ -871,6 +871,14 @@ export type DatasetDataRepository = {
     afterId?: string;
     tx: DbSession;
   }) => Promise<{ _id: string; datasetId: string; collectionId: string; vectorIds: string[] }[]>;
+  /** 按单集合有界分页读取待清空分块及其已写入向量 ID（含尚无向量的待索引分块），供同步原地更新 `clearing` 子阶段逐批清理。 */
+  listBatchForClearing: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx: DbSession;
+  }) => Promise<{ _id: string; vectorIds: string[] }[]>;
 
   existsBySynonymVersionNotEqual: (
     params: {
@@ -1177,6 +1185,16 @@ export type DatasetDataRepository = {
   ) => Promise<number>;
 
   deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
+
+  /** 在单集合作用域内按 ID 批量精确删除分块，供同步原地更新 `clearing` 子阶段按页提交。 */
+  deleteByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
 
   deleteByScope: (
     params: { scope: DatasetDataDeleteScope; maxTimeMs?: number } & DbWriteOptions

@@ -16,7 +16,13 @@ import {
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import {
+  cleanupDatasetParseChunksByRun,
+  scheduleParseRawTextDeletion
+} from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   enqueueDatasetTrainingBatch,
@@ -24,6 +30,8 @@ import {
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { deleteDatasetData } from '@/service/core/dataset/data/data';
+
+const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
 
 type TrainingScope = { teamId: string; datasetId: string; collectionId: string };
 
@@ -128,10 +136,17 @@ const retryDocumentTrainingItems = async ({
         tx
       });
       if (!collection?.training) return false;
+      // 同步原地替换待清空窗口（clearBeforePromote=true）禁止在异常列表编辑历史失败分块，避免写入成功后被清旧抹除；
+      // 无编辑的重试（含失败态 parse 恢复重试）仍正常放行。
+      if (editFields && collection.training.parse?.clearBeforePromote) {
+        throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+      }
 
+      // 带 parseRunId 的失败态代表已提交批次发生完整性损坏，严禁原地重试以免重复写入已转正数据。
       const retryParse =
         (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
-        collection.training.parse?.status === 'error';
+        collection.training.parse?.status === 'error' &&
+        !collection.training.parse.parseRunId;
       if (retryParse) {
         await datasetCollectionRepo.retryTrainingParse({
           teamId: String(teamId),
@@ -322,7 +337,17 @@ export const cancelDocumentTrainingTask = async (
     return false;
   }
 
-  const updated = await injectRepo(DatasetCollectionRepoToken).cancelTrainingTask({
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const parseAdmission = cancelParse
+    ? await datasetCollectionRepo.findTrainingAdmissionById({
+        id: String(collectionId),
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        tx
+      })
+    : null;
+
+  const updated = await datasetCollectionRepo.cancelTrainingTask({
     teamId: String(teamId),
     datasetId: String(datasetId),
     collectionId: String(collectionId),
@@ -330,6 +355,33 @@ export const cancelDocumentTrainingTask = async (
     tx
   });
   if (!updated) return false;
+
+  if (cancelParse) {
+    await scheduleParseRawTextDeletion({
+      key: parseAdmission?.training?.parse?.rawTextS3Key,
+      fileId: parseAdmission?.fileId,
+      datasetId: String(datasetId),
+      tx
+    });
+    const cancelledParseRunId = parseAdmission?.training?.parse?.parseRunId;
+    if (cancelledParseRunId) {
+      tx.afterCommit(() => {
+        // 仅按被取消的 parseRunId 清理暂存分块，避免取消后立即触发的新同步批次被整集合清理误删。
+        void cleanupDatasetParseChunksByRun({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          parseRunId: cancelledParseRunId
+        }).catch((error) => {
+          logger.warn('Failed to cleanup cancelled staged parse chunks', {
+            collectionId,
+            parseRunId: cancelledParseRunId,
+            error
+          });
+        });
+      });
+    }
+  }
 
   if (cancelIndex) {
     if (isInitialIndex) {

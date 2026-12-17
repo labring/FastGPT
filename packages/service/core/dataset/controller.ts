@@ -13,6 +13,10 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
 import { datasetQaTrainingService } from './training/qaService';
+import {
+  getDeletableParseRawTextS3Key,
+  scheduleDatasetParseChunksCleanup
+} from './training/mongo/progress';
 import { scheduleScopeVectorDeletion } from './vectorTask/service';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -205,6 +209,14 @@ export async function delDatasetRelevantData(
       ...new Set(
         [
           ...collections.map(({ datasetId, fileId }) => ({ datasetId, key: fileId })),
+          ...collections.flatMap(({ datasetId, fileId, training }) => {
+            const key = getDeletableParseRawTextS3Key({
+              key: training?.parse?.rawTextS3Key,
+              fileId,
+              datasetId: String(datasetId)
+            });
+            return key ? [{ datasetId, key }] : [];
+          }),
           ...images.map(({ datasetId, imageId }) => ({ datasetId, key: imageId }))
         ].flatMap(({ datasetId, key }) =>
           key &&
@@ -293,6 +305,16 @@ export async function delDatasetRelevantData(
       delayMs: 0,
       tx
     });
+  }
+
+  // 暂存表可能包含超大解析批次，不塞入删库主事务；提交后按已删集合或已删知识库分页清理，由定时孤儿巡检兜底。
+  const parseChunkCleanupScope = deleteDataset
+    ? { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds }
+    : collectionIds.length > 0
+      ? { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds, collectionIds }
+      : undefined;
+  if (parseChunkCleanupScope) {
+    tx.afterCommit(() => scheduleDatasetParseChunksCleanup(parseChunkCleanupScope));
   }
 
   // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效；删除时延后至事务提交后失效，避免回滚污染缓存。

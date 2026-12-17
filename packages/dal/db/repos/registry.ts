@@ -27,6 +27,7 @@ import { datasetCollectionMongoCollection } from './datasetCollection/mongo/sche
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import { datasetDataMongoCollection } from './datasetData/mongo/schema';
+import { datasetParseChunkMongoCollection } from './datasetParseChunk/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -106,6 +107,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
   datasetDataMongoCollection,
+  datasetParseChunkMongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,

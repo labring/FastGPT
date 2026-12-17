@@ -112,6 +112,8 @@
     "./db/repos/datasetCollectionTagV2/repo.type": "./db/repos/datasetCollectionTagV2/repo.type.ts",
     "./db/repos/datasetData/repo": "./db/repos/datasetData/repo.ts",
     "./db/repos/datasetData/repo.type": "./db/repos/datasetData/repo.type.ts",
+    "./db/repos/datasetParseChunk/repo": "./db/repos/datasetParseChunk/repo.ts",
+    "./db/repos/datasetParseChunk/repo.type": "./db/repos/datasetParseChunk/repo.type.ts",
     "./db/repos/datasetQaTraining/repo": "./db/repos/datasetQaTraining/repo.ts",
     "./db/repos/datasetQaTraining/repo.type": "./db/repos/datasetQaTraining/repo.type.ts",
     "./db/repos/datasetSynonym/repo": "./db/repos/datasetSynonym/repo.ts",

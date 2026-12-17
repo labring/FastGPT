@@ -4,6 +4,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import {
@@ -787,6 +788,12 @@ export class DatasetDataIndexOperation {
 
     await runInTransaction(
       async (tx) => {
+        await lockDatasetCollectionForChunkWrite({
+          teamId: String(sourceData.teamId),
+          datasetId: String(sourceData.datasetId),
+          collectionId: String(sourceData.collectionId),
+          tx
+        });
         const now = new Date();
         await persistChunkImageReferences({
           teamId: String(sourceData.teamId),
@@ -867,6 +874,12 @@ export class DatasetDataIndexOperation {
 
     await runInTransaction(
       async (tx) => {
+        await lockDatasetCollectionForChunkWrite({
+          teamId: String(data.teamId),
+          datasetId: String(data.datasetId),
+          collectionId: String(data.collectionId),
+          tx
+        });
         const removed = await injectRepo(DatasetDataRepoToken).removeCustomIndex({
           id: String(data.id),
           vectorId: indexDataId,
@@ -877,7 +890,10 @@ export class DatasetDataIndexOperation {
         if (!removed) return;
         await publishVectorChange({ scope: data, retired: [indexDataId], tx });
       },
-      { repos: [VectorTaskRepoToken, DatasetDataRepoToken], timeoutScope: 'commit' }
+      {
+        repos: [VectorTaskRepoToken, DatasetDataRepoToken, DatasetCollectionRepoToken],
+        timeoutScope: 'commit'
+      }
     );
 
     notifyDatasetCollectionUpdate({

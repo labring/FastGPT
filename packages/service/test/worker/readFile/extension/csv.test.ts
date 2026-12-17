@@ -54,4 +54,19 @@ describe('readCsvRawText', () => {
     expect(lines?.slice(0, 3)).toEqual(['| id | note |', '| --- | --- |', '| 0 | value |']);
     expect(lines?.at(-1)).toBe(`| ${rowCount - 1} | value |`);
   });
+
+  it('skips CSV parsing and Markdown table formatting when formatText is false', async () => {
+    const rawText = 'q;a\n"hello;world";ans';
+    const result = await readCsvRawText(
+      {
+        extension: 'csv',
+        buffer: Buffer.from(rawText, 'utf-8'),
+        encoding: 'utf-8'
+      },
+      { formatText: false }
+    );
+
+    expect(result.rawText).toBe(rawText);
+    expect(result.formatText).toBeUndefined();
+  });
 });

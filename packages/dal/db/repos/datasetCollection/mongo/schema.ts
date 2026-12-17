@@ -23,6 +23,13 @@ export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollec
 export type DatasetCollectionParseMongoDoc = {
   status: DatasetCollectionParseStatus;
   errorMsg?: string;
+  rawTextS3Key?: string;
+  pendingName?: string;
+  clearBeforePromote?: boolean;
+  parseRunId?: string;
+  stagedCount?: number;
+  nextPromoteSeq?: number;
+  pendingHashRawText?: string;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -60,6 +67,7 @@ export type DatasetCollectionMongoDoc = {
 
   rawTextLength?: number;
   hashRawText?: string;
+  parseIncomplete?: boolean;
 
   metadata?: Record<string, unknown>;
   deleteTime?: Date;
@@ -130,7 +138,14 @@ const CollectionParseMongoSchema = new Schema(
       enum: DatasetCollectionParseStatusSchema.options,
       required: true
     },
-    errorMsg: String
+    errorMsg: String,
+    rawTextS3Key: String,
+    pendingName: String,
+    clearBeforePromote: Boolean,
+    parseRunId: String,
+    stagedCount: Number,
+    nextPromoteSeq: Number,
+    pendingHashRawText: String
   },
   { _id: false }
 );
@@ -219,6 +234,7 @@ const DatasetCollectionMongoSchema = new Schema(
 
     rawTextLength: Number,
     hashRawText: String,
+    parseIncomplete: Boolean,
 
     metadata: {
       type: Object,

@@ -13,6 +13,7 @@ const {
   mockGetDatasetFileSource,
   mockRemoveObject,
   mockParseDatasetImportFile,
+  mockValidateDatasetImportFile,
   mockCreateCollectionAndInsertData,
   mockGetDatasetModelAuthContext,
   mockLoggerError,
@@ -26,6 +27,7 @@ const {
   mockGetDatasetFileSource: vi.fn(),
   mockRemoveObject: vi.fn(),
   mockParseDatasetImportFile: vi.fn(),
+  mockValidateDatasetImportFile: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockGetDatasetModelAuthContext: vi.fn(),
   mockLoggerError: vi.fn(),
@@ -60,7 +62,9 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/importFile', () => ({
-  parseDatasetImportFile: mockParseDatasetImportFile
+  LEGACY_SYNC_IMPORT_MAX_CHUNKS: 50_000,
+  parseDatasetImportFile: mockParseDatasetImportFile,
+  validateDatasetImportFile: mockValidateDatasetImportFile
 }));
 
 vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
@@ -88,8 +92,10 @@ vi.mock('@fastgpt/service/common/logger', () => ({
 }));
 
 import backupHandler from '@/pages/api/core/dataset/collection/create/backup';
+import backupV2Handler from '@/pages/api/core/dataset/collection/create/backupV2';
 import localFileHandler from '@/pages/api/core/dataset/collection/create/localFile';
 import templateHandler from '@/pages/api/core/dataset/collection/create/template';
+import templateV2Handler from '@/pages/api/core/dataset/collection/create/templateV2';
 
 const datasetId = '68ad85a7463006c963799439';
 const fileId = `dataset/${datasetId}/pending-file.csv`;
@@ -128,6 +134,7 @@ describe('dataset multipart file source lifecycle', () => {
     mockGetDatasetFileSource.mockResolvedValue(source);
     mockRemoveObject.mockResolvedValue(undefined);
     mockParseDatasetImportFile.mockResolvedValue({ rawText: 'q,a\nquestion,answer' });
+    mockValidateDatasetImportFile.mockResolvedValue({ chunkCount: 100 });
     mockCreateCollectionAndInsertData.mockResolvedValue({
       collectionId: '68ad85a7463006c963799440',
       results: { insertLen: 1 }
@@ -135,7 +142,12 @@ describe('dataset multipart file source lifecycle', () => {
   });
 
   const invokeHandler = async (
-    handler: typeof templateHandler | typeof backupHandler | typeof localFileHandler
+    handler:
+      | typeof templateHandler
+      | typeof templateV2Handler
+      | typeof backupHandler
+      | typeof backupV2Handler
+      | typeof localFileHandler
   ): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
 
   it.each([
@@ -207,12 +219,66 @@ describe('dataset multipart file source lifecycle', () => {
       expect.objectContaining({
         modelAuthContext,
         importedTable,
+        maxChunks: 50_000,
         createCollectionParams: expect.objectContaining({
           tags: [{ tag: 'score', value: 10 }]
         })
       })
     );
   });
+
+  it.each([
+    ['templateV2', templateV2Handler, { datasetId, autoIndexes: true }],
+    ['backupV2', backupV2Handler, { datasetId }]
+  ])(
+    'validates %s asynchronously, passes estimatedChunkCount, and returns only collectionId without insertLen',
+    async (_, handler, formData) => {
+      mockResolveFormData.mockResolvedValueOnce({
+        data: formData,
+        fileMetadata: { path: '/tmp/large.csv', originalname: 'large.csv', size: 1024 },
+        getReadStream: () => 'local-upload-stream'
+      });
+
+      const response = await invokeHandler(handler);
+
+      expect(response).toEqual({ collectionId: '68ad85a7463006c963799440' });
+      expect(mockParseDatasetImportFile).not.toHaveBeenCalled();
+      expect(mockValidateDatasetImportFile).toHaveBeenCalledWith({
+        teamId: 'team-id',
+        tmbId: 'tmb-id',
+        source,
+        filename: 'large.csv'
+      });
+      expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/large.csv']);
+      expect(mockClearDiskTempFiles.mock.invocationCallOrder[0]).toBeLessThan(
+        mockValidateDatasetImportFile.mock.invocationCallOrder[0]
+      );
+      expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelAuthContext,
+          estimatedChunkCount: 100
+        })
+      );
+      const createCall = mockCreateCollectionAndInsertData.mock.calls[0]?.[0];
+      expect(createCall.rawText).toBeUndefined();
+      expect(createCall.importedTable).toBeUndefined();
+      expect(createCall.maxChunks).toBeUndefined();
+    }
+  );
+
+  it.each([
+    ['templateV2', templateV2Handler, 'dataset:template_file_invalid'],
+    ['backupV2', backupV2Handler, 'dataset:backup_template_invalid']
+  ])(
+    'rejects invalid %s file before creating collection and leaves S3 upload for TTL cleanup',
+    async (_, handler, expectedErr) => {
+      mockValidateDatasetImportFile.mockRejectedValueOnce(new Error('invalid headers'));
+
+      await expect(invokeHandler(handler)).rejects.toBe(expectedErr);
+      expect(mockRemoveObject).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     ['template', templateHandler],
@@ -274,7 +340,9 @@ describe('dataset multipart file source lifecycle', () => {
   it.each([
     ['local file', localFileHandler],
     ['backup', backupHandler],
-    ['template', templateHandler]
+    ['backupV2', backupV2Handler],
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
   ])('classifies missing datasetId as a 400 body input error on %s upload', async (_, handler) => {
     mockResolveFormData.mockResolvedValueOnce({
       data: {},

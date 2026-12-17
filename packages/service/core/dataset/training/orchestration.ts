@@ -19,6 +19,7 @@ import {
   isDatasetTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/training/utils';
 import type {
+  DatasetCollectionParsePayload,
   DatasetSchemaType,
   DatasetTrainingAppendResultType
 } from '@fastgpt/global/core/dataset/type';
@@ -37,6 +38,7 @@ import { persistChunkImageReferences } from '../data/inlineImages/entity';
 import { getDatasetModelReference } from '../model';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
+import { scheduleParseRawTextDeletion } from './mongo/progress';
 import { enqueueDatasetTrainingBatch } from './runtime';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
@@ -44,7 +46,12 @@ import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './uti
 export const createPendingDatasetData = async (
   input: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    data: (PushDataChunkType & { indexStatus?: DatasetDataDocumentTrainingStatus })[];
+    data: (PushDataChunkType & {
+      _id?: string;
+      indexStatus?: DatasetDataDocumentTrainingStatus;
+      synonymVersion?: number;
+      trainingIndexSize?: number;
+    })[];
     indexStatus: DatasetDataDocumentTrainingStatus;
     synonymVersion?: number;
     indexSize?: number;
@@ -57,6 +64,7 @@ export const createPendingDatasetData = async (
   const { scope, data, indexStatus, synonymVersion, indexSize } = input;
   const createdData = await injectRepo(DatasetDataRepoToken).createMany({
     items: data.map((item) => ({
+      ...(item._id ? { _id: String(item._id) } : {}),
       teamId: String(scope.teamId),
       tmbId: String(scope.tmbId),
       datasetId: String(scope.datasetId),
@@ -68,8 +76,8 @@ export const createPendingDatasetData = async (
       chunkIndex: item.chunkIndex ?? 0,
       draftIndexes: item.indexes?.filter(({ text }) => text !== ''),
       indexStatus: item.indexStatus ?? indexStatus,
-      synonymVersion,
-      trainingIndexSize: indexSize
+      synonymVersion: item.synonymVersion ?? synonymVersion,
+      trainingIndexSize: item.trainingIndexSize ?? indexSize
     })),
     tx
   });
@@ -84,20 +92,21 @@ export const createPendingDatasetData = async (
   return createdData.map(({ _id }) => String(_id));
 };
 
-/** 在调用方的事务中保存已通过过滤的 QA 原文。 */
+/** 在调用方的事务中保存已通过过滤的 QA 原文（支持保留预生成 _id 供暂存搬运幂等写入）。 */
 export const createQaTrainingData = async (
   {
     scope,
     sourceChunks
   }: {
     scope: { teamId: string; tmbId: string; datasetId: string; collectionId: string };
-    sourceChunks: PushDataChunkType[];
+    sourceChunks: (PushDataChunkType & { _id?: string })[];
   },
   tx?: DbSession
 ): Promise<number> => {
   if (sourceChunks.length === 0) return 0;
   const inserted = await datasetQaTrainingService.createMany({
-    items: sourceChunks.map(({ q, chunkIndex, metadata }) => ({
+    items: sourceChunks.map(({ _id, q, chunkIndex, metadata }) => ({
+      ...(_id ? { _id: String(_id) } : {}),
       teamId: String(scope.teamId),
       tmbId: String(scope.tmbId),
       datasetId: String(scope.datasetId),
@@ -211,9 +220,63 @@ type DocumentTrainingAdmission = {
   hasDatasetCapacity?: boolean;
 };
 
-/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
+/**
+ * 写入接口前置快速校验：只要集合处于同步原地替换的待清空窗口（`clearBeforePromote === true`，含排队、暂存、失败待重试与清旧），
+ * 就在图片上传或向量推理前以 HTTP 409 拒绝，直到同步取消或清旧完成；并发互斥仍由写入事务内的集合写锁兜底。
+ */
+export const assertDatasetCollectionWritableDuringSync = async ({
+  teamId,
+  datasetId,
+  collectionId
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+}): Promise<void> => {
+  const row = await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
+    id: String(collectionId),
+    teamId: String(teamId),
+    datasetId: String(datasetId)
+  });
+  if (row?.training?.parse?.clearBeforePromote) {
+    throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  }
+};
+
+/**
+ * 写事务内原子获取集合写锁，阻断同步待清空窗口（`clearBeforePromote === true`）期间的分块新增/编辑/删除与索引修改，
+ * 避免写操作在同步排队或暂存期间返回 200 后被清旧阶段静默抹除或触发清理竞态。
+ */
+export const lockDatasetCollectionForChunkWrite = async ({
+  teamId,
+  datasetId,
+  collectionId,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  tx: DbSession;
+}): Promise<void> => {
+  const canWrite = await injectRepo(DatasetCollectionRepoToken).lockForChunkWrite({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    collectionId: String(collectionId),
+    tx
+  });
+  if (!canWrite) {
+    throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  }
+};
+
+/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步待清空窗口互斥。 */
 export const ensureDatasetCollectionTraining = async (
-  input: DocumentTrainingAdmission & { hasWork?: boolean; parse?: boolean },
+  input: DocumentTrainingAdmission & {
+    hasWork?: boolean;
+    parse?: boolean;
+    parsePayload?: DatasetCollectionParsePayload;
+    forceResume?: boolean;
+  },
   tx?: DbSession
 ): Promise<void> => {
   if (!tx) {
@@ -233,7 +296,9 @@ export const ensureDatasetCollectionTraining = async (
     teamPoints,
     hasDatasetCapacity = false,
     hasWork = true,
-    parse = false
+    parse = false,
+    parsePayload,
+    forceResume = false
   } = input;
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(teamId);
@@ -256,6 +321,18 @@ export const ensureDatasetCollectionTraining = async (
   if (existingUsageId && requestedBillId !== undefined && requestedBillId !== existingUsageId) {
     throw new ApiHttpError(409, 'The document already has a training bill');
   }
+  const syncingConflict = () =>
+    new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  if (!parse && collection.training?.parse?.clearBeforePromote) {
+    throw syncingConflict();
+  }
+  if (
+    parse &&
+    collection.training?.parse?.parseRunId &&
+    collection.training.parse.status !== 'error'
+  ) {
+    throw syncingConflict();
+  }
   if (!hasWork) return;
 
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
@@ -263,22 +340,37 @@ export const ensureDatasetCollectionTraining = async (
   if (collection.training) {
     // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
     const canResumePaused = Boolean(
-      (collection.training.status === 'paused_unpaid' ||
+      forceResume ||
+      ((collection.training.status === 'paused_unpaid' ||
         (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
-      teamPoints &&
-      hasTeamAIPoints(teamPoints)
+        teamPoints &&
+        hasTeamAIPoints(teamPoints))
     );
-    await datasetCollectionRepo.bumpOrInitializeTraining({
+    const updated = await datasetCollectionRepo.bumpOrInitializeTraining({
       teamId: normalizedTeamId,
       datasetId: normalizedDatasetId,
       collectionId: normalizedCollectionId,
       mode: {
         kind: 'bump',
         resume: canResumePaused,
-        activateParse: parse
+        activateParse: parse,
+        ...(parse && parsePayload ? { parsePayload } : {})
       },
       tx
     });
+    if (!updated) {
+      throw syncingConflict();
+    }
+    if (parse && parsePayload?.rawTextS3Key) {
+      await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+      await scheduleParseRawTextDeletion({
+        key: collection.training.parse?.rawTextS3Key,
+        fileId: collection.fileId,
+        excludeKey: parsePayload.rawTextS3Key,
+        datasetId: normalizedDatasetId,
+        tx
+      });
+    }
     await ensureTrainingUsageItems({ ...usageItems, usageId: collection.training.usageId }, tx);
     // Worker 投递前失效旧余额，重新领取时会读取最新余额。
     if (canResumePaused) tx.afterCommit(() => teamPoint.clearTeamPointsCache(teamId));
@@ -318,10 +410,14 @@ export const ensureDatasetCollectionTraining = async (
     mode: {
       kind: 'initialize',
       usageId: String(usageId),
-      activateParse: parse
+      activateParse: parse,
+      ...(parse && parsePayload ? { parsePayload } : {})
     },
     tx
   });
+  if (parse && parsePayload?.rawTextS3Key) {
+    await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+  }
 };
 
 /** 追加普通索引或增强，集合状态和待处理分块一起提交。 */
