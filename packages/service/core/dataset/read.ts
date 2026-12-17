@@ -55,6 +55,15 @@ export const parseDatasetCsvHeaders = (headers: string[]) => {
   };
 };
 
+/** 统一校验结构化 CSV/XLSX 导入表头，不合法时抛出 UserError 以便 Worker 直接标记业务解析失败。 */
+export const assertValidDatasetCsvHeaders = (headers: string[]) => {
+  const parsedHeaders = parseDatasetCsvHeaders(headers);
+  if (!parsedHeaders.validTypedHeader) {
+    throw new UserError('Invalid dataset import headers');
+  }
+  return parsedHeaders;
+};
+
 /**
  * 跳过前置空行提取首条完整表头记录，并在受支持的分隔符集合内按 `parseDatasetCsvHeaders`
  * 统一确定分隔符；供 V1/V2 预检与正式解析共用，避免长字段跨分片触发首片分隔符误回退。
@@ -128,9 +137,7 @@ export type DatasetImportTable = {
 export const countDatasetXlsxImportRows = async (source: FileSource): Promise<number> => {
   const { xlsxRows } = await readRawContentFromSource({ source, sparseXlsxRows: true });
   if (!xlsxRows) throw new Error('Missing structured XLSX import result');
-  if (!parseDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? [])).validTypedHeader) {
-    throw new Error('Invalid dataset import headers');
-  }
+  assertValidDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? []));
   if (xlsxRows.length < 2) return 0;
 
   const { qIdx, aIdx, isIndexColumn, declaredColumns } = resolveDatasetBackupHeaderLayout(
@@ -159,9 +166,7 @@ export const readDatasetXlsxTable = async (source: FileSource): Promise<DatasetI
     sparseXlsxRows: true
   });
   if (!xlsxRows) throw new Error('Missing structured XLSX import result');
-  if (!parseDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? [])).validTypedHeader) {
-    throw new Error('Invalid dataset import headers');
-  }
+  assertValidDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? []));
 
   let rawTextLength = 0;
   for (const row of xlsxRows) {
@@ -699,6 +704,7 @@ export const streamDatasetBackupCsvBatches = async ({
     onRow: (row, controls) => {
       if (flushFailed) return;
       if (!layout) {
+        assertValidDatasetCsvHeaders(row);
         layout = resolveDatasetBackupHeaderLayout(row);
         return;
       }

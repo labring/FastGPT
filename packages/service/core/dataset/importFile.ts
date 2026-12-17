@@ -3,10 +3,10 @@ import Papa from 'papaparse';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { readFileContentBySource } from '../../common/file/read/utils';
 import {
+  assertValidDatasetCsvHeaders,
   countDatasetXlsxImportRows,
   detectDatasetCsvDelimiter,
   hasFatalCsvParseErrors,
-  parseDatasetCsvHeaders,
   readDatasetXlsxTable,
   streamDatasetCsvRows,
   type DatasetImportTable
@@ -54,10 +54,7 @@ const parseAndValidateCsvRows = async ({
     throw new UserError('Invalid dataset import content');
   }
   const [headers = []] = rows;
-  const parsedHeaders = parseDatasetCsvHeaders(headers);
-  if (!parsedHeaders.validTypedHeader) {
-    throw new UserError('Invalid dataset import headers');
-  }
+  const parsedHeaders = assertValidDatasetCsvHeaders(headers);
 
   return { rows, normalizedHeaders: parsedHeaders.normalized };
 };
@@ -81,10 +78,7 @@ const validateAndCountCsvStream = async (rawText: string): Promise<number> => {
     onRow: (row) => {
       if (!headerSeen) {
         headerSeen = true;
-        const parsedHeaders = parseDatasetCsvHeaders(row);
-        if (!parsedHeaders.validTypedHeader) {
-          throw new UserError('Invalid dataset import headers');
-        }
+        const parsedHeaders = assertValidDatasetCsvHeaders(row);
         qIdx = parsedHeaders.normalized.indexOf('q');
         aIdx = parsedHeaders.normalized.indexOf('a');
         return;

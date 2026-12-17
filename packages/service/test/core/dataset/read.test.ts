@@ -298,4 +298,24 @@ describe('detectDatasetCsvDelimiter & rawText2Chunks backupParse', () => {
     ).rejects.toThrow('Invalid dataset import content');
     expect(batches).toHaveLength(0);
   });
+
+  it.each([
+    { label: 'duplicate q column', csv: 'q,q,a\nfirst,second,answer' },
+    { label: 'duplicate a column', csv: 'q,a,a\nquestion,first,second' },
+    { label: 'duplicate metadata column', csv: 'q,a,metadata,metadata\nq1,a1,{},{}' },
+    { label: 'unknown header column', csv: 'question,answer\nq1,a1' }
+  ])('rejects invalid CSV headers ($label) consistently with upload pre-check', async ({ csv }) => {
+    const batches: unknown[] = [];
+
+    await expect(
+      streamDatasetBackupCsvBatches({
+        rawText: csv,
+        batchSize: 10,
+        onBatch: async (batch) => {
+          batches.push(...batch);
+        }
+      })
+    ).rejects.toThrow('Invalid dataset import headers');
+    expect(batches).toHaveLength(0);
+  });
 });

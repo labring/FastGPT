@@ -1918,6 +1918,43 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       await redis.close();
     }
   }, 25_000);
+
+  it.each([
+    DatasetCollectionDataProcessModeEnum.backup,
+    DatasetCollectionDataProcessModeEnum.template
+  ])(
+    'fileId + %s Worker rejects duplicate/invalid CSV headers via failTrainingParse with zero formal rows',
+    async (trainingType) => {
+      const redis = await openTrainingQueue(redisUrl);
+      const colRepo = injectRepo(DatasetCollectionRepoToken);
+
+      vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+        title: `invalid-header-${trainingType}.csv`,
+        rawText: 'q,q,a\nfirst,second,answer'
+      });
+
+      try {
+        const { root, createCollection } = await createStagingTestContext({ trainingType });
+        const { collectionId } = await createCollection(`invalid-header-${trainingType}.csv`);
+
+        await initDatasetTrainingWorker();
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+            expect(col?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+
+        const failedCol = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+        expect(failedCol?.training?.parse?.errorMsg).toContain('Invalid dataset import headers');
+        expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+      } finally {
+        await redis.close();
+      }
+    },
+    25_000
+  );
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
