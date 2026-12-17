@@ -804,6 +804,7 @@ export type DatasetCollectionRepository = {
   findIdByApiFileId: (
     params: { teamId: string; datasetId: string; apiFileId: string } & DbReadOptions
   ) => Promise<string | null>;
+  /** 物理存在性检查供孤儿回收使用，包含正在清理的集合。业务读取使用 findById。 */
   existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
   findNameById: (params: { id: string } & DbReadOptions) => Promise<string | null>;
   findDatasetIdById: (
@@ -818,8 +819,42 @@ export type DatasetCollectionRepository = {
   createMany: (
     params: { items: readonly CreateDatasetCollectionWriteInput[] } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO[]>;
+  touchForDataInsert: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  markForDeletion: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
+  iterateDeletionDatasets: () => AsyncGenerator<{ _id: string; teamId: string }>;
+  listPendingDeletion: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      excludedCollectionIds: readonly string[];
+    } & DbReadOptions
+  ) => Promise<
+    (
+      | (DatasetCollectionCleanupTargetDTO & DatasetCollectionIdTypeDTO)
+      | { invalidCollectionId: string }
+    )[]
+  >;
+  listDeletingIds: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<string[]>;
   deleteByIds: (
-    params: { collectionIds: readonly string[]; teamId?: string } & DbWriteOptions
+    params: {
+      collectionIds: readonly string[];
+      teamId?: string;
+      markedOnly?: boolean;
+    } & DbWriteOptions
   ) => Promise<number>;
   deleteByDatasets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions

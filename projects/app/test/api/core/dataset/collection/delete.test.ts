@@ -1,3 +1,4 @@
+import { cleanupDeletedCollections } from '@fastgpt/service/core/dataset/collection/controller';
 import deleteHandler from '@/pages/api/core/dataset/collection/delete';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -140,11 +141,13 @@ describe('delete collection permission', () => {
     expect(response.code).toBe(200);
     expect(
       await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        deleteTime: { $type: 'date' },
+        forbid: true,
         _id: {
           $in: [collection._id, folder._id, child._id].map((id) => new Types.ObjectId(id))
         }
       })
-    ).toBe(0);
+    ).toBe(3);
     expect(addAuditLog).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         resources: [collection, folder].map((item) => ({
@@ -181,6 +184,10 @@ describe('delete collection permission', () => {
     });
 
     expect(response.code, JSON.stringify(response)).toBe(200);
+    await cleanupDeletedCollections({
+      teamId: String(users.owner.teamId),
+      datasetId: String(dataset._id)
+    });
     // 外库 key 不进入删除名单，避免跨库物理删除
     expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
     expect(String(dataset._id)).toBeTruthy();
@@ -209,6 +216,10 @@ describe('delete collection permission', () => {
       });
 
       expect(response.code, JSON.stringify(response)).toBe(200);
+      await cleanupDeletedCollections({
+        teamId: String(users.owner.teamId),
+        datasetId: String(dataset._id)
+      });
       if (managed) expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
       else
         expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
@@ -269,6 +280,10 @@ describe('delete collection permission', () => {
     });
 
     expect(response.code, JSON.stringify(response)).toBe(200);
+    await cleanupDeletedCollections({
+      teamId: String(users.owner.teamId),
+      datasetId: String(dataset._id)
+    });
     // 仅删除自有 dataset 的 imageId，排除外库 key
     expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -750,6 +765,7 @@ describe('delete collection by apiFileId', () => {
     const remaining = await connectionMongo.connection
       .db!.collection('dataset_collections')
       .find({
+        deleteTime: null,
         datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
@@ -777,6 +793,7 @@ describe('delete collection by apiFileId', () => {
     expect(response.code).toBe(200);
     expect(
       await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        deleteTime: null,
         datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc#dir', 'child'] }
       })
@@ -809,6 +826,7 @@ describe('delete collection by apiFileId', () => {
     expect(response.code).toBe(200);
     expect(
       await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        deleteTime: null,
         datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
@@ -849,6 +867,7 @@ describe('delete collection by apiFileId', () => {
     expect(response.code).not.toBe(200);
     expect(
       await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        deleteTime: null,
         datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
@@ -910,9 +929,10 @@ describe('delete collection by apiFileId', () => {
       // 性能约束：四个待补齐目录只需两轮读取，每层一次，查询轮次不随目标数增长。
       expect(listIdAndParentSpy).toHaveBeenCalledTimes(2);
       await expect(
-        connectionMongo.connection
-          .db!.collection('dataset_collections')
-          .countDocuments({ _id: { $in: subtreeIds.map((id) => new Types.ObjectId(id)) } })
+        connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+          deleteTime: null,
+          _id: { $in: subtreeIds.map((id) => new Types.ObjectId(id)) }
+        })
       ).resolves.toBe(0);
     } finally {
       resetDalRepoOverrides(datasetCollectionRepoOverrides);
@@ -984,6 +1004,7 @@ describe('delete collection by apiFileId', () => {
     expect(response.code).not.toBe(200);
     expect(
       await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+        deleteTime: null,
         datasetId: new Types.ObjectId(dataset._id),
         apiFileId: { $in: ['doc', 'doc#dir', 'child'] }
       })
