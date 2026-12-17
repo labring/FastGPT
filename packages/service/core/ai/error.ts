@@ -2,6 +2,7 @@ import OpenAI from '@fastgpt/global/core/ai';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { getErrorMessage } from '@fastgpt/global/common/error/utils';
+import { parseRetryAfterMs } from '../../common/api/httpError';
 import { PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { normalizeRelayNoChannelError } from '../../thirdProvider/aiproxy/error';
 
@@ -381,18 +382,7 @@ export const getModelRetryDirective = (
   }
 
   if (retryAfterMs === undefined) {
-    const retryAfterHeader = readHeaderValue(headers, 'retry-after');
-    if (retryAfterHeader !== undefined) {
-      const parsedSeconds = Number(retryAfterHeader);
-      if (Number.isFinite(parsedSeconds) && parsedSeconds >= 0) {
-        retryAfterMs = parsedSeconds * 1000;
-      } else {
-        const parsedDate = Date.parse(retryAfterHeader);
-        if (!Number.isNaN(parsedDate)) {
-          retryAfterMs = Math.max(0, parsedDate - Date.now());
-        }
-      }
-    }
+    retryAfterMs = parseRetryAfterMs(readHeaderValue(headers, 'retry-after'));
   }
 
   // x-should-retry: false 仅阻止单次请求内继续重试；若同时携带 Retry-After 仍保留退避时长供训练队列接续。
