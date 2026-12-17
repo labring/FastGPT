@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { Mongoose } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -63,12 +64,13 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await col.countDocuments({})).toBe(0);
   });
 
-  it('cleans target collections written by pipeline $out, chained .out(), and .addStage($merge) without re-dirtying via db.collection', async () => {
+  it('cleans target collections written by pipeline $out, chained .out(), .addStage($merge), .clone().out(), and options.out', async () => {
     const sourceCol = harness.client.connection.collection(collectionName);
-    // 先缓存全部目标句柄并清空此前因获取句柄产生的脏标记，避免后续断言掩盖漏追踪。
     const pipelineOutTarget = harness.client.connection.collection('agg_out_target');
     const chainedOutTarget = harness.client.connection.collection('agg_chained_out_target');
     const chainedMergeTarget = harness.client.connection.collection('agg_chained_merge_target');
+    const clonedOutTarget = harness.client.connection.collection('agg_cloned_out_target');
+    const optionsOutTarget = harness.client.connection.collection('agg_options_out_target');
     await clearTestMongoDirtyCollections([harness.client]);
 
     await sourceCol.insertOne({ key: 'agg-out-seed', value: 1 });
@@ -96,19 +98,50 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await chainedMergeTarget.countDocuments({})).toBe(1);
     await clearTestMongoDirtyCollections([harness.client]);
     expect(await chainedMergeTarget.countDocuments({})).toBe(0);
+
+    await sourceCol.insertOne({ key: 'agg-cloned-out-seed', value: 4 });
+    await sourceCol
+      .aggregate([{ $match: { key: 'agg-cloned-out-seed' } }])
+      .clone()
+      .out('agg_cloned_out_target')
+      .toArray();
+    expect(await clonedOutTarget.countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await clonedOutTarget.countDocuments({})).toBe(0);
+
+    await sourceCol.insertOne({ key: 'agg-options-out-seed', value: 5 });
+    await sourceCol
+      .aggregate([{ $match: { key: 'agg-options-out-seed' } }], {
+        out: 'agg_options_out_target'
+      })
+      .toArray();
+    expect(await optionsOutTarget.countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await optionsOutTarget.countDocuments({})).toBe(0);
   });
 
-  it('cleans collections written via raw db.command without re-dirtying target handle', async () => {
+  it('cleans collections written via raw db.command while keeping read-only commands on fast path', async () => {
     const db = harness.client.connection.db;
     if (!db) {
       throw new Error('Expected connected Mongo db instance');
     }
 
-    // 预缓存目标句柄并清空初始脏标记，确保清理完全依赖 db.command 追踪触发。
     const targetCol = harness.client.connection.collection('raw_command_written_target');
     await clearTestMongoDirtyCollections([harness.client]);
 
-    await db.command({ ping: 1 });
+    const listSpy = vi.spyOn(db, 'collections');
+    try {
+      await db.command({ ping: 1 });
+      await harness.client.connection
+        .collection(collectionName)
+        .aggregate([{ $limit: 1 }])
+        .toArray();
+      await clearTestMongoDirtyCollections([harness.client]);
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      listSpy.mockRestore();
+    }
+
     await db.command({
       insert: 'raw_command_written_target',
       documents: [{ key: 'cmd-seed' }]
@@ -119,8 +152,33 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await targetCol.countDocuments({})).toBe(0);
   });
 
+  it('falls back to full database cleanup when a client was connected without monitorCommands', async () => {
+    const uri = process.env.FASTGPT_TEST_MONGODB_URI;
+    if (!uri) {
+      throw new Error('Expected FASTGPT_TEST_MONGODB_URI for DAL Mongo readiness test');
+    }
+    const unmonitored = await createMongoTestHarness({
+      uri,
+      collections: [],
+      connectOptions: { monitorCommands: false }
+    });
+    try {
+      await enableTestMongoIndexReadiness([unmonitored.client]);
+      const col = unmonitored.client.connection.collection('unmonitored_fallback_col');
+      await col.insertOne({ key: 'fallback-seed' });
+      expect(await col.countDocuments({})).toBe(1);
+
+      await clearTestMongoDirtyCollections([unmonitored.client]);
+      expect(await col.countDocuments({})).toBe(0);
+    } finally {
+      disableTestMongoIndexReadiness([unmonitored.client]);
+      await unmonitored.close();
+    }
+  });
+
   it('surfaces non-NamespaceNotFound cleanup errors and retains dirty state for retry', async () => {
     const fakeClient = new Mongoose();
+    const fakeMongoEmitter = Object.assign(new EventEmitter(), { monitorCommands: true });
     const deleteManyError = Object.assign(new Error('simulated cleanup failure'), { code: 13 });
     let shouldFail = true;
     const deleteManySpy = vi.fn(async () => {
@@ -131,22 +189,30 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     });
     const fakeRawCollection = {
       collectionName: 'failing_cleanup_col',
-      insertOne: vi.fn(async () => ({ acknowledged: true })),
       deleteMany: deleteManySpy
     };
     const fakeDb = {
+      databaseName: 'test_db',
       collection: vi.fn(() => fakeRawCollection)
     };
     Object.defineProperty(fakeClient, 'connection', {
-      value: { readyState: 1, db: fakeDb, collections: {} },
+      value: {
+        readyState: 1,
+        db: fakeDb,
+        collections: {},
+        getClient: () => fakeMongoEmitter
+      },
       configurable: true
     });
 
     await enableTestMongoIndexReadiness([fakeClient]);
     try {
-      await (fakeDb.collection as (name: string) => typeof fakeRawCollection)(
-        'failing_cleanup_col'
-      ).insertOne();
+      fakeMongoEmitter.emit('commandStarted', {
+        commandName: 'insert',
+        databaseName: 'test_db',
+        command: { insert: 'failing_cleanup_col' }
+      });
+
       await expect(clearTestMongoDirtyCollections([fakeClient])).rejects.toThrow(
         'simulated cleanup failure'
       );

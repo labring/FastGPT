@@ -182,13 +182,21 @@ const createMongoBackedTestHarness = async ({
     mainClient = new Mongoose();
     mainClient.set('strictQuery', 'throw');
     mainClient.set('autoIndex', false);
-    await mainClient.connect(baseUri, { ...connectOptions, dbName: mainDbName });
+    await mainClient.connect(baseUri, {
+      monitorCommands: true,
+      ...connectOptions,
+      dbName: mainDbName
+    });
 
     if (logDbName !== undefined) {
       logClient = new Mongoose();
       logClient.set('strictQuery', 'throw');
       logClient.set('autoIndex', false);
-      await logClient.connect(baseUri, { ...connectOptions, dbName: logDbName });
+      await logClient.connect(baseUri, {
+        monitorCommands: true,
+        ...connectOptions,
+        dbName: logDbName
+      });
     }
 
     const activeMainClient = mainClient;
@@ -1084,47 +1092,36 @@ type SavedMethodDescriptor = {
   descriptor?: PropertyDescriptor;
 };
 
+type CommandStartedEventLike = {
+  commandName?: unknown;
+  databaseName?: unknown;
+  command?: unknown;
+};
+
+type MonitorableMongoClientLike = {
+  monitorCommands: true;
+  on: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
+  off?: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
+  removeListener?: (event: string, listener: (event: CommandStartedEventLike) => void) => unknown;
+};
+
 type TestMongoIndexReadinessState = {
   readyModels: WeakSet<Model<any>>;
   inFlight: WeakMap<Model<any>, Promise<void>>;
   collectionModels: Map<object, Set<Model<any>>>;
   wrappedReadinessCollections: Map<object, SavedMethodDescriptor[]>;
-  wrappedRawCollections: Map<object, SavedMethodDescriptor[]>;
   dirtyCollectionNames: Set<string>;
   needsFullDatabaseCleanup: boolean;
   hasEverDirtied: boolean;
-  wrappedDb?: {
-    db: object;
-    saved: SavedMethodDescriptor[];
-    rawCollectionFn: (name: string) => unknown;
-  };
-  wrappedConnection?: {
-    connection: object;
-    saved: SavedMethodDescriptor;
+  cleaningDepth: number;
+  commandMonitor?: {
+    mongoClient: MonitorableMongoClientLike;
+    listener: (event: CommandStartedEventLike) => void;
   };
   originalModelFn: Mongoose['model'];
 };
 
 const testReadinessStates = new WeakMap<Mongoose, TestMongoIndexReadinessState>();
-
-const TEST_MONGO_COLLECTION_WRITE_METHODS = new Set<string>([
-  'insertOne',
-  'insertMany',
-  'updateOne',
-  'updateMany',
-  'replaceOne',
-  'findOneAndUpdate',
-  'findOneAndReplace',
-  'findOneAndDelete',
-  'bulkWrite',
-  'deleteOne',
-  'deleteMany',
-  'initializeUnorderedBulkOp',
-  'initializeOrderedBulkOp',
-  'createIndex',
-  'createIndexes',
-  'rename'
-]);
 
 const TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS = [
   'insertOne',
@@ -1145,7 +1142,7 @@ const TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS = [
 
 const TEST_MONGO_COLLECTION_CURSOR_BARRIER_METHODS = ['find', 'aggregate'] as const;
 
-const TEST_MONGO_READONLY_DB_COMMANDS = new Set<string>([
+const TEST_MONGO_READONLY_WIRE_COMMANDS = new Set<string>([
   'ping',
   'hello',
   'ismaster',
@@ -1162,82 +1159,40 @@ const TEST_MONGO_READONLY_DB_COMMANDS = new Set<string>([
   'find',
   'count',
   'distinct',
-  'explain'
+  'explain',
+  'getmore',
+  'killcursors',
+  'endsessions',
+  'startsession',
+  'aborttransaction',
+  'committransaction',
+  'saslstart',
+  'saslcontinue',
+  'connectionstatus',
+  'validate',
+  'datasize',
+  'top'
 ]);
 
-const isReadOnlyDbCommand = (command: unknown): boolean => {
-  if (command === null || command === undefined || typeof command !== 'object') {
-    return false;
-  }
-  const keys = Object.keys(command);
-  if (keys.length === 0) {
-    return false;
-  }
-  return TEST_MONGO_READONLY_DB_COMMANDS.has(keys[0].toLowerCase());
-};
+const TEST_MONGO_SINGLE_COLLECTION_WRITE_COMMANDS = new Set<string>([
+  'insert',
+  'update',
+  'delete',
+  'findandmodify'
+]);
 
-const trackAggregatePipelineWriteTargets = (
-  state: TestMongoIndexReadinessState,
-  pipeline: unknown
-): void => {
+const hasAggregateWriteStage = (pipeline: unknown): boolean => {
   if (!Array.isArray(pipeline)) {
-    return;
+    return false;
   }
   for (const stage of pipeline) {
-    if (stage === null || stage === undefined || typeof stage !== 'object') {
-      continue;
-    }
-    if ('$out' in stage || '$merge' in stage) {
-      // 聚合 $out / $merge 可能创建或覆写任意目标集合，降级为本例全库清理避免跨用例残留。
-      state.needsFullDatabaseCleanup = true;
-      state.hasEverDirtied = true;
-      return;
-    }
-  }
-};
-
-/** 包装 MongoDB 聚合游标的链式写入阶段（`.out()` / `.addStage({ $out | $merge })`），覆盖调用 `aggregate()` 后追加写目标的场景。 */
-const wrapAggregateCursorForWriteTracking = ({
-  state,
-  cursor
-}: {
-  state: TestMongoIndexReadinessState;
-  cursor: unknown;
-}): unknown => {
-  if (
-    cursor === null ||
-    cursor === undefined ||
-    typeof cursor !== 'object' ||
-    typeof (cursor as PromiseLike<unknown>).then === 'function'
-  ) {
-    return cursor;
-  }
-
-  for (const methodName of ['out', 'addStage'] as const) {
-    const original: unknown = Reflect.get(cursor, methodName);
-    if (typeof original !== 'function') {
-      continue;
-    }
-    const hadOwn = Object.prototype.hasOwnProperty.call(cursor, methodName);
-    Reflect.set(cursor, methodName, function (this: unknown, ...args: unknown[]) {
-      if (methodName === 'out') {
-        state.needsFullDatabaseCleanup = true;
-        state.hasEverDirtied = true;
-      } else {
-        trackAggregatePipelineWriteTargets(state, [args[0]]);
+    if (stage !== null && stage !== undefined && typeof stage === 'object') {
+      if ('$out' in stage || '$merge' in stage) {
+        return true;
       }
-      const target = resolveCollectionMethodTarget({
-        receiver: this,
-        collection: cursor,
-        methodName,
-        hadOwn,
-        original: original as (...a: unknown[]) => unknown
-      });
-      return target.apply(this, args);
-    });
+    }
   }
-
-  return cursor;
+  return false;
 };
 
 const TEST_MONGO_CURSOR_CONSUME_METHODS: readonly PropertyKey[] = [
@@ -1252,13 +1207,6 @@ const TEST_MONGO_CURSOR_CONSUME_METHODS: readonly PropertyKey[] = [
 
 const dedupeMongoClients = (clients: readonly (Mongoose | undefined)[]): Mongoose[] =>
   Array.from(new Set(clients.filter((client): client is Mongoose => client !== undefined)));
-
-const getCollectionName = (collection: object): string | undefined => {
-  const name =
-    (collection as { collectionName?: unknown; name?: unknown }).collectionName ??
-    (collection as { name?: unknown }).name;
-  return typeof name === 'string' && name.length > 0 ? name : undefined;
-};
 
 const markCollectionDirty = (state: TestMongoIndexReadinessState, name: unknown): void => {
   if (typeof name === 'string' && name.length > 0 && !name.startsWith('system.')) {
@@ -1472,242 +1420,103 @@ const resolveCollectionMethodTarget = ({
 };
 
 /**
- * 为原生 `db.collection(name)` 或 Mongoose 缓存的 `connection.collection(name)` 句柄挂载写方法追踪，
- * 避免跨用例复用同一个集合句柄写入时漏标脏集合导致下一用例 E11000 污染。
+ * 通过 MongoDB 驱动原生 `commandStarted` 事件在协议层统一追踪写入集合：
+ * - 天然覆盖全部写入入口（Mongoose Model、缓存句柄、`aggregate` 的 `$out`/`$merge`/`.out()`/`.clone().out()`/`options.out`、`db.command`、`renameCollection` 等），无须枚举包装集合或游标方法；
+ * - 仅当底层 `MongoClient` 建连时已启用 `monitorCommands: true` 时挂载；未开启的外部连接会在清理阶段自动退化为全库清理保证安全。
  */
-const wrapRawCollectionForDirtyTracking = ({
-  state,
-  collection,
-  fallbackName
-}: {
-  state: TestMongoIndexReadinessState;
-  collection: unknown;
-  fallbackName?: string;
-}): void => {
-  if (collection === undefined || collection === null || typeof collection !== 'object') {
-    return;
-  }
-  if (
-    state.wrappedReadinessCollections.has(collection) ||
-    state.wrappedRawCollections.has(collection)
-  ) {
-    return;
-  }
+const isMonitorableMongoClient = (value: unknown): value is MonitorableMongoClientLike =>
+  value !== null &&
+  value !== undefined &&
+  typeof value === 'object' &&
+  Reflect.get(value, 'monitorCommands') === true &&
+  typeof Reflect.get(value, 'on') === 'function';
 
-  const collectionName = getCollectionName(collection) ?? fallbackName;
-  if (collectionName === undefined || collectionName.startsWith('system.')) {
-    return;
-  }
-
-  const savedDescriptors: SavedMethodDescriptor[] = [];
-  const rawTrackedMethods = [...TEST_MONGO_COLLECTION_WRITE_METHODS, 'aggregate'];
-  for (const methodName of rawTrackedMethods) {
-    const original: unknown = Reflect.get(collection, methodName);
-    if (typeof original !== 'function') {
-      continue;
-    }
-    const isAggregateMethod = methodName === 'aggregate';
-    const hadOwn = Object.prototype.hasOwnProperty.call(collection, methodName);
-    savedDescriptors.push({
-      key: methodName,
-      hadOwn,
-      descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
-    });
-    Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
-      if (isAggregateMethod) {
-        trackAggregatePipelineWriteTargets(state, args[0]);
-      } else {
-        markCollectionDirty(state, collectionName);
-        if (methodName === 'rename' && typeof args[0] === 'string') {
-          markCollectionDirty(state, args[0]);
-        }
-      }
-      const target = resolveCollectionMethodTarget({
-        receiver: this,
-        collection,
-        methodName,
-        hadOwn,
-        original: original as (...a: unknown[]) => unknown
-      });
-      const result = target.apply(this, args);
-      return isAggregateMethod
-        ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
-        : result;
-    });
-  }
-
-  if (savedDescriptors.length > 0) {
-    state.wrappedRawCollections.set(collection, savedDescriptors);
-  }
-};
-
-const wrapDbAndConnectionAccessorsForDirtyTracking = ({
+const attachCommandStartedDirtyTracker = ({
   client,
   state
 }: {
   client: Mongoose;
   state: TestMongoIndexReadinessState;
 }): void => {
-  // 1. 包装 `db.collection` 与 `db.createCollection`，覆盖原生 Mongo 驱动访问路径。
-  if (state.wrappedDb === undefined) {
-    const db: unknown = client.connection.db;
-    if (db !== undefined && db !== null && typeof db === 'object') {
-      const originalCollection: unknown = Reflect.get(db, 'collection');
-      if (typeof originalCollection === 'function') {
-        const saved: SavedMethodDescriptor[] = [];
-        const saveMethod = (key: string) => {
-          const hadOwn = Object.prototype.hasOwnProperty.call(db, key);
-          saved.push({
-            key,
-            hadOwn,
-            descriptor: hadOwn ? Object.getOwnPropertyDescriptor(db, key) : undefined
-          });
-        };
+  if (state.commandMonitor !== undefined) {
+    return;
+  }
+  const connectionObj: unknown = client.connection;
+  if (connectionObj === null || connectionObj === undefined || typeof connectionObj !== 'object') {
+    return;
+  }
+  const getClientFn: unknown = Reflect.get(connectionObj, 'getClient');
+  const rawMongoClient: unknown =
+    typeof getClientFn === 'function' ? Reflect.apply(getClientFn, connectionObj, []) : undefined;
+  if (!isMonitorableMongoClient(rawMongoClient)) {
+    return;
+  }
+  const mongoClient = rawMongoClient;
 
-        saveMethod('collection');
-        Reflect.set(db, 'collection', function (this: unknown, name: unknown, ...rest: unknown[]) {
-          markCollectionDirty(state, name);
-          const rawCollection = (originalCollection as (...a: unknown[]) => unknown).apply(this, [
-            name,
-            ...rest
-          ]);
-          wrapRawCollectionForDirtyTracking({
-            state,
-            collection: rawCollection,
-            fallbackName: typeof name === 'string' ? name : undefined
-          });
-          return rawCollection;
-        });
+  const listener = (event: CommandStartedEventLike): void => {
+    if (state.cleaningDepth > 0) {
+      return;
+    }
+    const commandName = typeof event.commandName === 'string' ? event.commandName : '';
+    if (!commandName) {
+      return;
+    }
+    const lowerName = commandName.toLowerCase();
+    const targetDbName = client.connection.db?.databaseName;
+    const eventDbName = typeof event.databaseName === 'string' ? event.databaseName : undefined;
+    const command = isPlainRecord(event.command) ? event.command : undefined;
 
-        const originalCreateCollection: unknown = Reflect.get(db, 'createCollection');
-        if (typeof originalCreateCollection === 'function') {
-          saveMethod('createCollection');
-          Reflect.set(
-            db,
-            'createCollection',
-            function (this: unknown, name: unknown, ...rest: unknown[]) {
-              markCollectionDirty(state, name);
-              const result = (originalCreateCollection as (...a: unknown[]) => unknown).apply(
-                this,
-                [name, ...rest]
-              );
-              if (
-                result !== null &&
-                typeof result === 'object' &&
-                typeof (result as PromiseLike<unknown>).then === 'function'
-              ) {
-                return (result as Promise<unknown>).then((created) => {
-                  wrapRawCollectionForDirtyTracking({
-                    state,
-                    collection: created,
-                    fallbackName: typeof name === 'string' ? name : undefined
-                  });
-                  return created;
-                });
-              }
-              return result;
-            }
-          );
-        }
+    // renameCollection 通过 admin 库下发，按 `<dbName>.<collection>` 精确识别源/目标集合。
+    if (lowerName === 'renamecollection' && targetDbName !== undefined) {
+      const prefix = `${targetDbName}.`;
+      const to = typeof command?.to === 'string' ? command.to : undefined;
+      const from =
+        typeof command?.renameCollection === 'string' ? command.renameCollection : undefined;
+      if (to?.startsWith(prefix)) {
+        markCollectionDirty(state, to.slice(prefix.length));
+      }
+      if (from?.startsWith(prefix)) {
+        markCollectionDirty(state, from.slice(prefix.length));
+      }
+      return;
+    }
 
-        const originalCommand: unknown = Reflect.get(db, 'command');
-        if (typeof originalCommand === 'function') {
-          const commandHadOwn = Object.prototype.hasOwnProperty.call(db, 'command');
-          saveMethod('command');
-          Reflect.set(
-            db,
-            'command',
-            function (this: unknown, command: unknown, ...rest: unknown[]) {
-              if (!isReadOnlyDbCommand(command)) {
-                // 原生 db.command 写入目标无法通过集合句柄静态追踪，降级为本例全库清理。
-                state.needsFullDatabaseCleanup = true;
-                state.hasEverDirtied = true;
-              }
-              const target = resolveCollectionMethodTarget({
-                receiver: this,
-                collection: db,
-                methodName: 'command',
-                hadOwn: commandHadOwn,
-                original: originalCommand as (...a: unknown[]) => unknown
-              });
-              return target.apply(this, [command, ...rest]);
-            }
-          );
-        }
+    if (targetDbName !== undefined && eventDbName !== undefined && eventDbName !== targetDbName) {
+      return;
+    }
 
-        const originalDbAggregate: unknown = Reflect.get(db, 'aggregate');
-        if (typeof originalDbAggregate === 'function') {
-          const aggregateHadOwn = Object.prototype.hasOwnProperty.call(db, 'aggregate');
-          saveMethod('aggregate');
-          Reflect.set(
-            db,
-            'aggregate',
-            function (this: unknown, pipeline: unknown, ...rest: unknown[]) {
-              trackAggregatePipelineWriteTargets(state, pipeline);
-              const target = resolveCollectionMethodTarget({
-                receiver: this,
-                collection: db,
-                methodName: 'aggregate',
-                hadOwn: aggregateHadOwn,
-                original: originalDbAggregate as (...a: unknown[]) => unknown
-              });
-              return wrapAggregateCursorForWriteTracking({
-                state,
-                cursor: target.apply(this, [pipeline, ...rest])
-              });
-            }
-          );
-        }
+    if (TEST_MONGO_READONLY_WIRE_COMMANDS.has(lowerName)) {
+      return;
+    }
 
-        state.wrappedDb = {
-          db,
-          saved,
-          rawCollectionFn: originalCollection as (name: string) => unknown
-        };
+    if (lowerName === 'aggregate') {
+      if (hasAggregateWriteStage(command?.pipeline)) {
+        state.needsFullDatabaseCleanup = true;
+        state.hasEverDirtied = true;
+      }
+      return;
+    }
+
+    if (lowerName === 'createindexes' || lowerName === 'create') {
+      state.hasEverDirtied = true;
+      return;
+    }
+
+    if (TEST_MONGO_SINGLE_COLLECTION_WRITE_COMMANDS.has(lowerName)) {
+      const targetCollection = command?.[commandName];
+      if (typeof targetCollection === 'string' && targetCollection.length > 0) {
+        markCollectionDirty(state, targetCollection);
+        return;
       }
     }
-  }
 
-  // 2. 包装 `connection.collection` 并补挂已缓存的 `connection.collections`，覆盖 Mongoose 缓存句柄复用路径。
-  if (state.wrappedConnection === undefined) {
-    const connection: unknown = client.connection;
-    if (connection !== undefined && connection !== null && typeof connection === 'object') {
-      const cachedCollections = (connection as { collections?: Record<string, unknown> })
-        .collections;
-      if (cachedCollections !== undefined && typeof cachedCollections === 'object') {
-        for (const [name, cachedCol] of Object.entries(cachedCollections)) {
-          wrapRawCollectionForDirtyTracking({ state, collection: cachedCol, fallbackName: name });
-        }
-      }
+    // 其余未知或跨集合写命令保守降级为本例全库清理，避免跨用例数据残留。
+    state.needsFullDatabaseCleanup = true;
+    state.hasEverDirtied = true;
+  };
 
-      const originalConnCollection: unknown = Reflect.get(connection, 'collection');
-      if (typeof originalConnCollection === 'function') {
-        const hadOwn = Object.prototype.hasOwnProperty.call(connection, 'collection');
-        const saved: SavedMethodDescriptor = {
-          key: 'collection',
-          hadOwn,
-          descriptor: hadOwn ? Object.getOwnPropertyDescriptor(connection, 'collection') : undefined
-        };
-        Reflect.set(
-          connection,
-          'collection',
-          function (this: unknown, name: unknown, ...rest: unknown[]) {
-            const col = (originalConnCollection as (...a: unknown[]) => unknown).apply(this, [
-              name,
-              ...rest
-            ]);
-            wrapRawCollectionForDirtyTracking({
-              state,
-              collection: col,
-              fallbackName: typeof name === 'string' ? name : undefined
-            });
-            return col;
-          }
-        );
-        state.wrappedConnection = { connection, saved };
-      }
-    }
-  }
+  mongoClient.on('commandStarted', listener);
+  state.commandMonitor = { mongoClient, listener };
 };
 
 const wrapModelCollectionForTestReadiness = ({
@@ -1737,14 +1546,6 @@ const wrapModelCollectionForTestReadiness = ({
     return;
   }
 
-  // 若该句柄先前已挂过纯写追踪，先还原再统一挂载完整索引就绪+写追踪屏障，避免双重包装。
-  const existingRawDescriptors = state.wrappedRawCollections.get(collection);
-  if (existingRawDescriptors !== undefined) {
-    restoreSavedDescriptors(collection as Record<PropertyKey, unknown>, existingRawDescriptors);
-    state.wrappedRawCollections.delete(collection);
-  }
-
-  const collectionName = getCollectionName(collection);
   const savedDescriptors: SavedMethodDescriptor[] = [];
   const getPendingModels = (): Model<any>[] => {
     const models = state.collectionModels.get(collection);
@@ -1772,20 +1573,11 @@ const wrapModelCollectionForTestReadiness = ({
     );
   };
 
-  const wrappedMethodNames = new Set<string>(TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS);
-  for (const writeMethod of TEST_MONGO_COLLECTION_WRITE_METHODS) {
-    wrappedMethodNames.add(writeMethod);
-  }
-
-  for (const methodName of wrappedMethodNames) {
+  for (const methodName of TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS) {
     const original: unknown = Reflect.get(collection, methodName);
     if (typeof original !== 'function') {
       continue;
     }
-    const isWriteMethod = TEST_MONGO_COLLECTION_WRITE_METHODS.has(methodName);
-    const isBarrierMethod = (
-      TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS as readonly string[]
-    ).includes(methodName);
     const hadOwn = Object.prototype.hasOwnProperty.call(collection, methodName);
     savedDescriptors.push({
       key: methodName,
@@ -1793,12 +1585,6 @@ const wrapModelCollectionForTestReadiness = ({
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
     Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
-      if (isWriteMethod && collectionName !== undefined) {
-        markCollectionDirty(state, collectionName);
-        if (methodName === 'rename' && typeof args[0] === 'string') {
-          markCollectionDirty(state, args[0]);
-        }
-      }
       const target = resolveCollectionMethodTarget({
         receiver: this,
         collection,
@@ -1806,7 +1592,7 @@ const wrapModelCollectionForTestReadiness = ({
         hadOwn,
         original: original as (...a: unknown[]) => unknown
       });
-      if (!isBarrierMethod || isFastPathReady()) {
+      if (isFastPathReady()) {
         return target.apply(this, args);
       }
       return invokeMethodAfterReady({
@@ -1830,9 +1616,6 @@ const wrapModelCollectionForTestReadiness = ({
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
     Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
-      if (methodName === 'aggregate') {
-        trackAggregatePipelineWriteTargets(state, args[0]);
-      }
       const target = resolveCollectionMethodTarget({
         receiver: this,
         collection,
@@ -1841,10 +1624,7 @@ const wrapModelCollectionForTestReadiness = ({
         original: original as (...a: unknown[]) => unknown
       });
       if (isFastPathReady()) {
-        const result = target.apply(this, args);
-        return methodName === 'aggregate'
-          ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
-          : result;
+        return target.apply(this, args);
       }
       if (typeof args[args.length - 1] === 'function') {
         return invokeMethodAfterReady({
@@ -1862,11 +1642,7 @@ const wrapModelCollectionForTestReadiness = ({
       ) {
         return waitReady().then(() => result);
       }
-      const trackedCursor =
-        methodName === 'aggregate'
-          ? wrapAggregateCursorForWriteTracking({ state, cursor: result })
-          : result;
-      return wrapCursorForTestReadiness({ cursor: trackedCursor, waitReady });
+      return wrapCursorForTestReadiness({ cursor: result, waitReady });
     });
   }
 
@@ -1938,16 +1714,16 @@ export const enableTestMongoIndexReadiness = async (
         inFlight: new WeakMap<Model<any>, Promise<void>>(),
         collectionModels: new Map<object, Set<Model<any>>>(),
         wrappedReadinessCollections: new Map<object, SavedMethodDescriptor[]>(),
-        wrappedRawCollections: new Map<object, SavedMethodDescriptor[]>(),
         dirtyCollectionNames: new Set<string>(),
         needsFullDatabaseCleanup: false,
         hasEverDirtied: false,
+        cleaningDepth: 0,
         originalModelFn: client.model
       };
       testReadinessStates.set(client, state);
       wrapClientModelForTestReadiness({ client, state });
     }
-    wrapDbAndConnectionAccessorsForDirtyTracking({ client, state });
+    attachCommandStartedDirtyTracker({ client, state });
     for (const model of Object.values(client.models)) {
       wrapModelCollectionForTestReadiness({ client, state, model });
     }
@@ -1957,8 +1733,9 @@ export const enableTestMongoIndexReadiness = async (
 };
 
 /**
- * 仅清理本用例实际触及过的脏集合文档，避免每个用例结束调用 `listCollections()` 与全库空删。
- * 忽略 `NamespaceNotFound`（集合尚未落盘），其他清理错误直接抛出确保可见。
+ * 仅清理本用例实际发生写入的脏集合文档，避免每个用例结束调用 `listCollections()` 与全库空删。
+ * 若客户端未启用 `monitorCommands` 或执行了跨集合/聚合写入，则安全降级为当前隔离库全量清理；
+ * 忽略 `NamespaceNotFound`（集合尚未落盘），其他清理错误直接抛出并保留脏态以便重试。
  */
 export const clearTestMongoDirtyCollections = async (
   clients: readonly (Mongoose | undefined)[]
@@ -1971,86 +1748,92 @@ export const clearTestMongoDirtyCollections = async (
       if (!database || client.connection.readyState !== 1) return;
 
       const state = testReadinessStates.get(client);
-      if (state === undefined) {
+      if (state === undefined || state.commandMonitor === undefined) {
         const collections = await database.collections();
-        await Promise.all(collections.map((collection) => collection.deleteMany({})));
-        return;
-      }
-
-      // 绕过自身 `db.collection` 包装，防止清理过程把集合重新标脏。
-      type RawCollectionFn = (
-        name: string
-      ) => ReturnType<NonNullable<typeof database>['collection']>;
-      const rawCollectionFn: RawCollectionFn =
-        state.wrappedDb !== undefined
-          ? (state.wrappedDb.rawCollectionFn as RawCollectionFn)
-          : database.collection;
-
-      if (state.needsFullDatabaseCleanup) {
-        const collections = await database.collections();
-        const names = collections
-          .map((collection) => collection.collectionName)
-          .filter((name) => !name.startsWith('system.'));
         await Promise.all(
-          names.map((name) =>
-            rawCollectionFn
-              .call(database, name)
-              .deleteMany({})
-              .catch((error: unknown) => {
+          collections
+            .filter((collection) => !collection.collectionName.startsWith('system.'))
+            .map((collection) =>
+              collection.deleteMany({}).catch((error: unknown) => {
                 if (isNamespaceNotFoundError(error)) {
                   return undefined;
                 }
                 throw error;
               })
+            )
+        );
+        return;
+      }
+
+      state.cleaningDepth += 1;
+      try {
+        if (state.needsFullDatabaseCleanup) {
+          const collections = await database.collections();
+          const names = collections
+            .map((collection) => collection.collectionName)
+            .filter((name) => !name.startsWith('system.'));
+          await Promise.all(
+            names.map((name) =>
+              database
+                .collection(name)
+                .deleteMany({})
+                .catch((error: unknown) => {
+                  if (isNamespaceNotFoundError(error)) {
+                    return undefined;
+                  }
+                  throw error;
+                })
+            )
+          );
+          state.needsFullDatabaseCleanup = false;
+          state.dirtyCollectionNames.clear();
+          return;
+        }
+
+        if (state.dirtyCollectionNames.size === 0) {
+          return;
+        }
+
+        const dirtyNames = Array.from(state.dirtyCollectionNames);
+        await Promise.all(
+          dirtyNames.map((name) =>
+            database
+              .collection(name)
+              .deleteMany({})
+              .then(
+                () => {
+                  // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
+                  state.dirtyCollectionNames.delete(name);
+                },
+                (error: unknown) => {
+                  if (isNamespaceNotFoundError(error)) {
+                    state.dirtyCollectionNames.delete(name);
+                    return undefined;
+                  }
+                  throw error;
+                }
+              )
           )
         );
-        state.needsFullDatabaseCleanup = false;
-        state.dirtyCollectionNames.clear();
-        return;
+      } finally {
+        state.cleaningDepth -= 1;
       }
-
-      if (state.dirtyCollectionNames.size === 0) {
-        return;
-      }
-
-      const dirtyNames = Array.from(state.dirtyCollectionNames);
-
-      await Promise.all(
-        dirtyNames.map((name) =>
-          rawCollectionFn
-            .call(database, name)
-            .deleteMany({})
-            .then(
-              () => {
-                // 仅在清理成功后移出脏集合，避免异常后残留数据被静默跳过。
-                state.dirtyCollectionNames.delete(name);
-              },
-              (error: unknown) => {
-                if (isNamespaceNotFoundError(error)) {
-                  state.dirtyCollectionNames.delete(name);
-                  return undefined;
-                }
-                throw error;
-              }
-            )
-        )
-      );
     })
   );
 };
 
-/** 返回指定客户端自启用追踪以来是否发生过集合写入或原生集合访问，用于跳过无写入测试文件的 `dropDatabase()`。 */
+/** 返回指定客户端自启用追踪以来是否发生过写入或建表/建索引（未启用命令监听时保守返回 `true`），用于跳过无写入测试文件的 `dropDatabase()`。 */
 export const hasTestMongoEverDirtied = (clients: readonly (Mongoose | undefined)[]): boolean => {
   for (const client of dedupeMongoClients(clients)) {
     const state = testReadinessStates.get(client);
-    if (state === undefined || state.hasEverDirtied) {
+    if (state === undefined || state.commandMonitor === undefined || state.hasEverDirtied) {
       return true;
     }
   }
   return false;
 };
 
-/** 清理并恢复测试客户端上的 `client.model`、`connection.collection`、`db.collection` 与集合方法拦截。 */
+/** 清理并恢复测试客户端上的 `client.model`、集合索引就绪拦截与 `commandStarted` 监听。 */
 export const disableTestMongoIndexReadiness = (
   clients: readonly (Mongoose | undefined)[]
 ): void => {
@@ -2059,27 +1842,19 @@ export const disableTestMongoIndexReadiness = (
     if (state === undefined) {
       continue;
     }
-    if (state.wrappedConnection !== undefined) {
-      restoreSavedDescriptors(state.wrappedConnection.connection as Record<PropertyKey, unknown>, [
-        state.wrappedConnection.saved
-      ]);
-      state.wrappedConnection = undefined;
-    }
-    if (state.wrappedDb !== undefined) {
-      restoreSavedDescriptors(
-        state.wrappedDb.db as Record<PropertyKey, unknown>,
-        state.wrappedDb.saved
-      );
-      state.wrappedDb = undefined;
+    if (state.commandMonitor !== undefined) {
+      const { mongoClient, listener } = state.commandMonitor;
+      if (typeof mongoClient.off === 'function') {
+        mongoClient.off('commandStarted', listener);
+      } else if (typeof mongoClient.removeListener === 'function') {
+        mongoClient.removeListener('commandStarted', listener);
+      }
+      state.commandMonitor = undefined;
     }
     for (const [collection, savedDescriptors] of state.wrappedReadinessCollections) {
       restoreSavedDescriptors(collection as Record<PropertyKey, unknown>, savedDescriptors);
     }
-    for (const [collection, savedDescriptors] of state.wrappedRawCollections) {
-      restoreSavedDescriptors(collection as Record<PropertyKey, unknown>, savedDescriptors);
-    }
     state.wrappedReadinessCollections.clear();
-    state.wrappedRawCollections.clear();
     state.collectionModels.clear();
     state.dirtyCollectionNames.clear();
     (client as { model: Mongoose['model'] }).model = state.originalModelFn;
