@@ -16,7 +16,15 @@ const mocks = vi.hoisted(() => ({
   getCollectionQuote: vi.fn(),
   handleRead: vi.fn(),
   getCollectionSourceAndOpen: vi.fn(),
-  userInfo: { _id: 'user-1' } as { _id: string } | null
+  userInfo: { _id: 'user-1' } as { _id: string } | null,
+  dataList: [
+    {
+      _id: 'quote-1',
+      q: '测试分块内容',
+      a: '',
+      updated: false
+    }
+  ] as Array<{ _id: string; q: string; a: string; updated: boolean }>
 }));
 
 vi.mock('next/router', () => ({
@@ -79,14 +87,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
 
 vi.mock('@fastgpt/web/hooks/useLinkedScroll', () => ({
   useLinkedScroll: () => ({
-    dataList: [
-      {
-        _id: 'quote-1',
-        q: '测试分块内容',
-        a: '',
-        updated: false
-      }
-    ],
+    dataList: mocks.dataList,
     isLoading: false,
     isInitialLoading: false,
     ScrollData: ({ children }: { children?: React.ReactNode }) =>
@@ -129,7 +130,21 @@ vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
 }));
 vi.mock('@/pageComponents/chat/ChatQuoteList/NavButton', () => ({ default: () => null }));
 vi.mock('@/pageComponents/chat/ChatQuoteList/CollectionQuoteItem', () => ({
-  default: () => React.createElement('div', { 'data-testid': 'quote-item' })
+  default: ({
+    dataId,
+    isCurrentSelected,
+    quoteIndex
+  }: {
+    dataId: string;
+    isCurrentSelected?: boolean;
+    quoteIndex?: number;
+  }) =>
+    React.createElement('div', {
+      'data-testid': 'quote-item',
+      'data-id': dataId,
+      'data-selected': String(Boolean(isCurrentSelected)),
+      'data-quote-index': String(quoteIndex ?? -1)
+    })
 }));
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', {}, children),
@@ -187,6 +202,14 @@ describe('CollectionQuoteReader source action menu', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.userInfo = { _id: 'user-1' };
+    mocks.dataList = [
+      {
+        _id: 'quote-1',
+        q: '测试分块内容',
+        a: '',
+        updated: false
+      }
+    ];
     mocks.getDatasetPermission.mockResolvedValue({
       permission: { hasReadPer: true, hasWritePer: false }
     });
@@ -386,5 +409,56 @@ describe('CollectionQuoteReader source action menu', () => {
     });
 
     expect(container.querySelector('[data-testid="source-action-menu"]')).toBeNull();
+  });
+
+  it('matches collectionId and quoteId case-insensitively across rawSearch and datasetDataList', async () => {
+    const colLower = '6b23712832c96383a778abbc';
+    const quoteLower1 = '6b23712932c96383a778abc6';
+    const quoteLower2 = '6b23712932c96383a778abc7';
+    mocks.dataList = [
+      { _id: quoteLower1, q: 'chunk 1', a: '', updated: false },
+      { _id: quoteLower2, q: 'chunk 2', a: '', updated: false }
+    ];
+
+    await renderReader({
+      metadata: {
+        ...baseMetadata,
+        collectionId: colLower.toUpperCase(),
+        quoteId: quoteLower2.toUpperCase(),
+        sourceName: '操作手册'
+      },
+      rawSearch: [
+        {
+          id: quoteLower1,
+          collectionId: colLower,
+          datasetId: 'ds-1',
+          sourceName: '操作手册',
+          chunkIndex: 0,
+          score: []
+        },
+        {
+          id: quoteLower2,
+          collectionId: colLower,
+          datasetId: 'ds-1',
+          sourceName: '操作手册',
+          chunkIndex: 1,
+          score: []
+        }
+      ]
+    });
+
+    expect(container.textContent).toContain('common:core.chat.Quote 2/2');
+    expect(container.textContent).not.toContain('chat:chat.quote.deleted');
+    const items = Array.from(container.querySelectorAll('[data-testid="quote-item"]'));
+    expect(
+      items.map((el) => ({
+        id: el.getAttribute('data-id'),
+        selected: el.getAttribute('data-selected'),
+        index: el.getAttribute('data-quote-index')
+      }))
+    ).toEqual([
+      { id: quoteLower1, selected: 'false', index: '0' },
+      { id: quoteLower2, selected: 'true', index: '1' }
+    ]);
   });
 });
