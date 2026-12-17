@@ -1,8 +1,15 @@
 import { getSystemCpuInfo } from '../common/system/resource';
-import { getWorkerResourceLimits } from './utils';
+import { observeTokenWorker } from '../common/metrics/tokenWorker';
+import { getWorkerController, getWorkerResourceLimits, WorkerNameEnum } from './utils';
+import type {
+  CountGptMessagesTokensWorkerPayload,
+  CountGptMessagesTokensWorkerResult
+} from './countGptMessagesTokens/protocol';
 
 export const tokenWorkerResourceConstants = {
   maxWorkers: 4,
+  // 计数任务短且词表初始化成本高，仅延长计数线程的复用周期，保留周期回收以释放内存。
+  maxTasksPerWorker: 10_000,
   maxOldGenerationSizeMb: 1024
 } as const;
 
@@ -22,4 +29,15 @@ export const getTokenWorkerCount = () => {
 export const getTokenWorkerResourceLimits = () =>
   getWorkerResourceLimits({
     maxOldGenerationSizeMbCap: tokenWorkerResourceConstants.maxOldGenerationSizeMb
+  });
+
+/** 预热与按需创建必须共享完整配置，WorkerPool 仅在首次建池时绑定观察者和回收策略。 */
+export const getTokenCountWorkerController = <T extends number | number[] = number | number[]>() =>
+  getWorkerController<CountGptMessagesTokensWorkerPayload, CountGptMessagesTokensWorkerResult<T>>({
+    name: WorkerNameEnum.countGptMessagesTokens,
+    maxReservedThreads: getTokenWorkerCount(),
+    maxTasksPerWorker: tokenWorkerResourceConstants.maxTasksPerWorker,
+    resourceLimits: getTokenWorkerResourceLimits,
+    getTaskType: ({ source }) => source ?? 'other',
+    observe: observeTokenWorker
   });

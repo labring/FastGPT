@@ -60,6 +60,8 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   sourceId: string;
   chatId: string;
   generationToken?: string;
+  runId?: string;
+  epoch?: number;
   query: string;
   userAnswer?: string;
   files: AuxiliaryGenerationChatFileType[];

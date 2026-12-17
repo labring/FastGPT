@@ -1,6 +1,6 @@
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
-import { countGptMessagesTokens, countPromptTokens } from '../../../../common/string/tiktoken';
+import { countGptMessagesTokensBatch, countPromptTokens } from '../../../../common/string/tiktoken';
 import {
   APPROX_CHARS_PER_TOKEN,
   FINAL_HEAD_RATIO,
@@ -112,7 +112,7 @@ export const shrinkContentToTokenBudget = async ({
   tokenLimit: number;
 }) => {
   let candidate = content.trim();
-  let currentTokens = await countPromptTokens(candidate);
+  let currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
   if (currentTokens <= tokenLimit) return candidate;
 
   let budget = tokenLimit;
@@ -122,7 +122,7 @@ export const shrinkContentToTokenBudget = async ({
       compressedTokenLimit: budget,
       currentTokens
     });
-    currentTokens = await countPromptTokens(candidate);
+    currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
     budget = Math.max(1, Math.floor(budget * 0.82));
   }
 
@@ -132,7 +132,7 @@ export const shrinkContentToTokenBudget = async ({
   );
   while (currentTokens > tokenLimit && charBudget > 0) {
     candidate = truncateByChars(candidate, charBudget).trim();
-    currentTokens = await countPromptTokens(candidate);
+    currentTokens = await countPromptTokens(candidate, { source: 'agent_compression' });
     charBudget = Math.floor(charBudget * 0.72);
   }
 
@@ -231,8 +231,9 @@ export const splitPrefixAndRetainedTail = async ({
     };
   }
 
-  const unitTokenCounts = await Promise.all(
-    units.map((unit) => countGptMessagesTokens({ messages: unit.messages }))
+  const unitTokenCounts = await countGptMessagesTokensBatch(
+    units.map((unit) => unit.messages),
+    'agent_compression'
   );
 
   let accumulatedTailTokens = 0;
@@ -464,13 +465,15 @@ export const buildBoundedCheckpointUserPrompt = async ({
     return standardPrompt;
   }
 
-  const systemPromptTokens = systemPrompt ? await countPromptTokens(systemPrompt) : 0;
+  const systemPromptTokens = systemPrompt
+    ? await countPromptTokens(systemPrompt, { source: 'agent_compression' })
+    : 0;
   const effectiveUserTokenLimit = Math.max(
     128,
     maxInputTokens - systemPromptTokens - CHAT_MESSAGE_FRAMING_OVERHEAD_TOKENS
   );
 
-  const standardTokens = await countPromptTokens(standardPrompt);
+  const standardTokens = await countPromptTokens(standardPrompt, { source: 'agent_compression' });
   if (standardTokens <= effectiveUserTokenLimit) {
     return standardPrompt;
   }
@@ -478,7 +481,9 @@ export const buildBoundedCheckpointUserPrompt = async ({
   const buildWrappedPrompt = (transcript: string) =>
     `<histories>\n${transcript}\n</histories>\n\n${outputTokenLimit ? `<output_budget>\nTarget maximum output tokens: ${outputTokenLimit}. Use compact bullets and omit nonessential prose.\n</output_budget>\n\n` : ''}请执行历史上下文 checkpoint 压缩，只输出 <context_checkpoint>...</context_checkpoint>。\n`;
 
-  const wrapperTokens = await countPromptTokens(buildWrappedPrompt(''));
+  const wrapperTokens = await countPromptTokens(buildWrappedPrompt(''), {
+    source: 'agent_compression'
+  });
   let transcriptTokenLimit = Math.max(64, effectiveUserTokenLimit - wrapperTokens);
   const rawCompactTranscript = renderCompactPlainTranscript({ messages });
 
@@ -487,7 +492,7 @@ export const buildBoundedCheckpointUserPrompt = async ({
     tokenLimit: transcriptTokenLimit
   });
   let finalPrompt = buildWrappedPrompt(boundedTranscript);
-  let finalTokens = await countPromptTokens(finalPrompt);
+  let finalTokens = await countPromptTokens(finalPrompt, { source: 'agent_compression' });
 
   // 二次兜底校验：避免外层标签边界 BPE 合并导致最终 prompt 略微超出预算。
   for (let round = 0; round < 3 && finalTokens > effectiveUserTokenLimit; round++) {
@@ -498,7 +503,7 @@ export const buildBoundedCheckpointUserPrompt = async ({
       tokenLimit: transcriptTokenLimit
     });
     finalPrompt = buildWrappedPrompt(boundedTranscript);
-    finalTokens = await countPromptTokens(finalPrompt);
+    finalTokens = await countPromptTokens(finalPrompt, { source: 'agent_compression' });
   }
 
   return finalPrompt;

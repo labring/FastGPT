@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import { authChatFeedbackManage } from '@/service/support/permission/auth/chatFeedback';
 import {
   GetFeedbackRecordIdsBodySchema,
   GetFeedbackRecordIdsResponseSchema,
@@ -33,12 +33,11 @@ async function handler(req: ApiRequestProps): Promise<GetFeedbackRecordIdsRespon
   }
 
   // Auth check
-  const authRes = await authChatTargetCrud({
+  const authRes = await authChatFeedbackManage({
     customUid,
     authProxy,
     req,
-    authToken: true,
-    authApiKey: true,
+    allowWrite: false,
     sourceType,
     sourceId,
     chatId,

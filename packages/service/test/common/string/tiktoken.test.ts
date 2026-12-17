@@ -3,8 +3,8 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
+import { GPT_TOKENIZER_ENCODING } from '@fastgpt/service/worker/countGptMessagesTokens/format';
 import {
-  GPT_TOKENIZER_ENCODING,
   countGptMessagesTokensInWorker,
   countPromptTokensInWorker
 } from '@fastgpt/service/worker/countGptMessagesTokens/count';

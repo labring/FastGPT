@@ -1,4 +1,4 @@
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 /**
  * 沙盒业务层：创建并解析 workspace 只读预览 session。
  *
@@ -12,7 +12,6 @@ import {
   SANDBOX_PREVIEW_SESSION_ID_LENGTH
 } from '../constants';
 import z from 'zod';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { getAgentSandboxProxyConfig } from '../config';
@@ -37,7 +36,7 @@ const SandboxPreviewSessionIdSchema = z
 
 const SandboxPreviewSessionSchema = z.object({
   sandboxId: z.string().min(1),
-  sourceType: z.enum(ChatSourceTypeEnum),
+  sourceType: ChatSourceTypeSchema,
   sourceId: z.string().min(1),
   userId: z.string(),
   chatId: ChatIdSchema.min(1)

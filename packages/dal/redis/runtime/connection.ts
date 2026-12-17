@@ -357,6 +357,7 @@ type DalRuntimeContext = {
 
 const DAL_RUNTIME_CONTEXT_SYMBOL = Symbol.for('@fastgpt/dal/runtime-context');
 const DEFAULT_REDIS_RESOURCE_ID = 'redis:default';
+const STREAM_REDIS_RESOURCE_ID = 'redis:stream';
 
 /** 获取跨模块热重载复用的唯一 DAL Runtime context。 */
 const getDalRuntimeContext = (): DalRuntimeContext => {
@@ -370,30 +371,56 @@ const getDalRuntimeContext = (): DalRuntimeContext => {
   return context;
 };
 
+const configureNamedRedisRuntime = ({
+  resourceId,
+  label,
+  options
+}: {
+  resourceId: string;
+  label: string;
+  options: RedisRuntimeOptions;
+}): RedisRuntime => {
+  const context = getDalRuntimeContext();
+  const configurationKey = options.redisUrl.trim();
+  const existing = context.resources.get(resourceId);
+
+  if (existing?.runtime.getState() === 'closed') {
+    context.resources.delete(resourceId);
+  } else if (existing) {
+    if (existing.configurationKey !== configurationKey) {
+      throw new Error(`${label} is already configured with a different connection target`);
+    }
+    return existing.runtime;
+  }
+
+  const runtime = new RedisRuntime(options);
+  context.resources.set(resourceId, { configurationKey, runtime });
+  return runtime;
+};
+
+const closeNamedRedisRuntime = async (resourceId: string): Promise<void> => {
+  const context = getDalRuntimeContext();
+  const registration = context.resources.get(resourceId);
+  if (!registration) return;
+
+  await registration.runtime.close();
+  if (context.resources.get(resourceId) === registration) {
+    context.resources.delete(resourceId);
+  }
+};
+
 /**
  * 配置默认 Redis Runtime。
  *
  * 同一配置在热重载期间复用同一实例；运行中切换 URL 必须先显式关闭，避免同一进程访问
  * 两个 Redis 实例。配置 key 仅保存在内存中且不会进入错误或日志。
  */
-export const configureRedisRuntime = (options: RedisRuntimeOptions): RedisRuntime => {
-  const context = getDalRuntimeContext();
-  const configurationKey = options.redisUrl.trim();
-  const existing = context.resources.get(DEFAULT_REDIS_RESOURCE_ID);
-
-  if (existing?.runtime.getState() === 'closed') {
-    context.resources.delete(DEFAULT_REDIS_RESOURCE_ID);
-  } else if (existing) {
-    if (existing.configurationKey !== configurationKey) {
-      throw new Error('Redis runtime is already configured with a different connection target');
-    }
-    return existing.runtime;
-  }
-
-  const runtime = new RedisRuntime(options);
-  context.resources.set(DEFAULT_REDIS_RESOURCE_ID, { configurationKey, runtime });
-  return runtime;
-};
+export const configureRedisRuntime = (options: RedisRuntimeOptions): RedisRuntime =>
+  configureNamedRedisRuntime({
+    resourceId: DEFAULT_REDIS_RESOURCE_ID,
+    label: 'Redis runtime',
+    options
+  });
 
 /** 返回已经配置的默认 Runtime；未初始化时不隐式读取环境变量。 */
 export const getConfiguredRedisRuntime = (): RedisRuntime | undefined =>
@@ -409,15 +436,42 @@ export const getRedisRuntime = (): RedisRuntime => {
 };
 
 /** 关闭并移除当前默认 Runtime；并发替换时只删除本次关闭的原实例。 */
-export const closeRedisRuntime = async (): Promise<void> => {
-  const context = getDalRuntimeContext();
-  const registration = context.resources.get(DEFAULT_REDIS_RESOURCE_ID);
-  if (!registration) return;
+export const closeRedisRuntime = (): Promise<void> =>
+  closeNamedRedisRuntime(DEFAULT_REDIS_RESOURCE_ID);
 
-  await registration.runtime.close();
-  if (context.resources.get(DEFAULT_REDIS_RESOURCE_ID) === registration) {
-    context.resources.delete(DEFAULT_REDIS_RESOURCE_ID);
-  }
+/**
+ * 配置可选的独立流式通道 Redis Runtime（对应 `STREAM_REDIS_URL`）。
+ *
+ * 独立配置后，工作流实时流（Stream/PubSub 及执行载荷）全部隔离至此实例；未配置时自动复用默认 Redis Runtime。
+ */
+export const configureStreamRedisRuntime = (options: RedisRuntimeOptions): RedisRuntime =>
+  configureNamedRedisRuntime({
+    resourceId: STREAM_REDIS_RESOURCE_ID,
+    label: 'Stream Redis runtime',
+    options
+  });
+
+/** 返回已显式配置的独立流式通道 Runtime；未配置时返回 undefined。 */
+export const getConfiguredStreamRedisRuntime = (): RedisRuntime | undefined =>
+  getDalRuntimeContext().resources.get(STREAM_REDIS_RESOURCE_ID)?.runtime;
+
+/** 判断当前进程是否启用了独立流式通道 Redis（用于区分共享/独立内存水位阈值）。 */
+export const hasSeparateStreamRedisRuntime = (): boolean => {
+  const runtime = getConfiguredStreamRedisRuntime();
+  return runtime !== undefined && runtime.getState() !== 'closed';
 };
+
+/** 获取工作流流式通道使用的 Redis Runtime；未独立配置时自动回退复用默认 Redis Runtime。 */
+export const getStreamRedisRuntime = (): RedisRuntime => {
+  const configured = getConfiguredStreamRedisRuntime();
+  if (configured && configured.getState() !== 'closed') {
+    return configured;
+  }
+  return getRedisRuntime();
+};
+
+/** 关闭并移除独立流式通道 Redis Runtime；未配置独立实例时为空操作，绝不影响默认 Redis Runtime。 */
+export const closeStreamRedisRuntime = (): Promise<void> =>
+  closeNamedRedisRuntime(STREAM_REDIS_RESOURCE_ID);
 
 export type { RedisEndpoint };

@@ -33,7 +33,7 @@ import {
 } from '../../observability/metrics';
 import { withSandboxSpan } from '../../observability/tracing';
 import { SandboxOperationConflictError } from './error';
-import { getStaleOperationTimeoutMs } from './utils';
+import { assertSandboxLifecycleControllable, getStaleOperationTimeoutMs } from './utils';
 
 type SandboxLifecycleStepContext = {
   resource: SandboxInstanceDTO;
@@ -122,6 +122,7 @@ async function executeSandboxLifecycle<T>(
   let activeStage: SandboxDiagnosticStage | undefined;
 
   lease.assertValid();
+  assertSandboxLifecycleControllable(resource);
   const claim = params.claim;
   const claimed =
     claim?.type === 'created'

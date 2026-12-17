@@ -1,15 +1,21 @@
-import { getSystemModelHandle } from '../model/catalog/service';
-
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { countPromptTokens } from '../../../common/string/tiktoken';
+import { recordRerankDocumentCounts } from '../../../common/metrics/tokenWorker';
+import { countPromptTokens, countPromptTokensBatch } from '../../../common/string/tiktoken';
 import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { text2Chunks } from '../../../worker/function';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { getSystemModelHandle } from '../model/catalog/service';
 
 const logger = getLogger(LogCategories.MODULE.AI.RERANK);
+
+// 按篇数和字节数双限分批，单个超大文档独立计数。每次重排最多同时派发两批，避免排满共享队列。
+const maxBatchDocuments = 10;
+const maxBatchBytes = 64 * 1024;
+const maxConcurrentBatches = 2;
 
 type PostReRankResponse = {
   id: string;
@@ -29,6 +35,7 @@ type ReRankCallResult = {
   inputTokens: number;
 };
 
+/** 按查询剩余预算拆分超限候选，将模型返回的片段分数映射回原文档。 */
 export async function reRankRecall({
   model: inputModel,
   query,
@@ -58,42 +65,71 @@ export async function reRankRecall({
     });
   }
 
-  // Token budget: calculate how many tokens each document can use
-  // Document max token = ModelMaxToken - QueryTokens
-  const queryTokens = await countPromptTokens(query);
+  // 每篇文档与查询共用预算，查询本身始终精算。
+  throwIfAborted(signal);
+  const queryTokens = await countPromptTokens(query, { source: 'rerank_query' });
   const rerankMaxToken = model.config.maxToken || 8000;
   const docBudget = rerankMaxToken - queryTokens;
   if (docBudget <= 500) {
     return Promise.reject(new Error('Rerank query too long'));
   }
 
-  const chunkIdToDocIdMap: Map<string, string> = new Map();
+  const candidates = documents
+    .map(({ id, text }) => ({ id, text: text.trim() }))
+    .filter(({ text }) => text.length > 0);
 
-  // Expand documents: split docs that exceed the budget into chunks (parallel)
-  const expandedDocuments: { id: string; text: string }[] = (
-    await Promise.all(
-      documents.map(async (doc) => {
-        const text = doc.text.trim();
-        if (!text) return [];
+  // 普通文本的字节级 BPE 只合并字节。上界能证明不必切分，不能用来判超限或计费。
+  const batches: number[][] = [];
+  let batchBytes = 0;
+  let pending = 0;
+  for (const [index, { text }] of candidates.entries()) {
+    const bytes = Buffer.byteLength(text);
+    if (bytes <= docBudget) continue;
+    let batch = batches.at(-1);
+    if (!batch || batch.length >= maxBatchDocuments || batchBytes + bytes > maxBatchBytes) {
+      batch = [];
+      batches.push(batch);
+      batchBytes = 0;
+    }
+    batch.push(index);
+    batchBytes += bytes;
+    pending++;
+  }
+  recordRerankDocumentCounts(candidates.length - pending, pending);
 
-        const docTokens = await countPromptTokens(text);
-        if (docTokens <= docBudget) {
-          chunkIdToDocIdMap.set(doc.id, doc.id);
-          return [{ id: doc.id, text }];
-        }
-        // Estimate chunkSize in chars using the doc's char/token ratio with a 0.9 safety factor
-        // to keep each chunk's token count within docBudget
-        const chunkSize = Math.floor((text.length / docTokens) * docBudget * 0.9);
-        const { chunks } = await text2Chunks({ text, chunkSize, overlapRatio: 0 });
-        return chunks.map((chunkText, i) => {
-          const chunkId = `${doc.id}__chunk_${i}`;
-          chunkIdToDocIdMap.set(chunkId, doc.id);
-          return { id: chunkId, text: chunkText };
-        });
-      })
-    )
-  ).flat();
+  // 按候选下标保存拆分结果，避免并发完成顺序或文档 id 冲突影响打分映射。
+  const chunksByIndex = new Map<number, typeof candidates>();
+  if (batches.length) {
+    await batchRun({
+      arr: batches,
+      batchSize: maxConcurrentBatches,
+      fn: async (batch) => {
+        throwIfAborted(signal);
+        const tokens = await countPromptTokensBatch(
+          batch.map((index) => candidates[index].text),
+          'rerank_document'
+        );
+        throwIfAborted(signal);
+        await Promise.all(
+          batch.map(async (index, j) => {
+            if (tokens[j] <= docBudget) return;
+            const { id, text } = candidates[index];
+            // 沿用原先的字符与 token 比例及 0.9 安全系数。
+            const chunkSize = Math.floor((text.length / tokens[j]) * docBudget * 0.9);
+            const { chunks } = await text2Chunks({ text, chunkSize, overlapRatio: 0 });
+            chunksByIndex.set(
+              index,
+              chunks.map((text) => ({ id, text }))
+            );
+          })
+        );
+      }
+    });
+  }
 
+  const expandedDocuments = chunksByIndex.size
+    ? candidates.flatMap((doc, index) => chunksByIndex.get(index) ?? doc)
+    : candidates;
   if (expandedDocuments.length === 0) {
     return { results: [], inputTokens: 0 };
   }
@@ -115,6 +151,7 @@ export async function reRankRecall({
     ...model.config.defaultConfig
   };
 
+  throwIfAborted(signal);
   onRequestStart?.();
   const apiResult = await getModelRequestClient(model)
     .post<PostReRankResponse>(axiosConfig.url, requestBody, {
@@ -146,8 +183,7 @@ export async function reRankRecall({
       }[] = [];
 
       providerResults.forEach((item) => {
-        const chunkId = expandedDocuments[item.index].id;
-        const docId = chunkIdToDocIdMap.get(chunkId);
+        const docId = expandedDocuments[item.index].id;
         // 因为 data.results 是从高到低的，如果高分的同一个docId，则低分的不用处理
         if (!docId || existsId.has(docId)) return;
         existsId.add(docId);
@@ -161,7 +197,9 @@ export async function reRankRecall({
         results,
         inputTokens:
           data?.meta?.tokens?.input_tokens ||
-          (await countPromptTokens(documentsTextArray.join('\n') + query))
+          (await countPromptTokens(documentsTextArray.join('\n') + query, {
+            source: 'rerank_usage_fallback'
+          }))
       };
     })
     .catch((err) => {

@@ -529,6 +529,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       requestMessages.push(...newMessages);
       if (requestMessagesTokenCount !== undefined && newMessages.length > 0) {
         requestMessagesTokenCount += await countGptMessagesTokens({
+          source: 'agent_context',
           messages: newMessages
         });
       }
@@ -841,6 +842,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
 
         if (mightExceedL2OnInitialRound) {
           requestMessagesTokenCount = await countGptMessagesTokens({
+            source: 'agent_context',
             messages: requestMessages,
             ...(body.tools?.length ? { tools: body.tools } : {})
           });

@@ -62,20 +62,34 @@ const setVectorCleanupCron = () => {
 
 // Run app timer trigger every hour
 const scheduleTriggerAppCron = () => {
+  const runWithTimerLock = async (lockMinuted: number) => {
+    if (
+      await checkTimerLock({
+        timerId: TimerIdEnum.scheduleTriggerApp,
+        lockMinuted
+      })
+    ) {
+      await getScheduleTriggerApp();
+    }
+  };
+
   setCron({
     time: '0 */1 * * *',
     cb: async () => {
-      if (
-        await checkTimerLock({
-          timerId: TimerIdEnum.scheduleTriggerApp,
-          lockMinuted: 59
-        })
-      ) {
-        getScheduleTriggerApp();
-      }
+      await runWithTimerLock(59).catch((error) => {
+        logger.error('Scheduled trigger app scan failed', { error });
+      });
     }
   });
-  getScheduleTriggerApp();
+
+  // 启动期补扫复用同一 `TimerIdEnum.scheduleTriggerApp` 锁，确保滚动升级期间与旧版本 59 分钟整点锁严格互斥；
+  // 锁时长收口到当前小时剩余分钟数（58 - 当前分钟，预留 1 分钟防时钟漂移），临近整点时交由下一次整点触发。
+  const startupLockMinuted = 58 - new Date().getMinutes();
+  if (startupLockMinuted > 0) {
+    void runWithTimerLock(startupLockMinuted).catch((error) => {
+      logger.error('Startup scheduled trigger app scan failed', { error });
+    });
+  }
 };
 
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */

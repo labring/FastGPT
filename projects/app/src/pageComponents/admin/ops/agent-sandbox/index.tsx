@@ -86,7 +86,11 @@ import {
   formatRelativeTime,
   formatShortImageTag,
   getElapsedMinutes,
+  getOpenSandboxRuntimeLabel,
+  getSandboxOpsAllowedActions,
+  getSandboxSourceLabelKey,
   getSandboxStatusColor,
+  getSandboxStatusLabelKey,
   isNotFoundError,
   resolveEventsRangeForTimestamp,
   SANDBOX_SOURCE_LABEL_KEY_MAP,
@@ -465,7 +469,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
             status: 'warning',
             title: t('admin:ops_sandbox_action_skipped', { reason: res.reason || '-' })
           });
-        } else {
+        } else if (res.outcome === 'completed') {
           toast({
             status: 'success',
             title:
@@ -477,6 +481,12 @@ export default function AgentSandboxOpsPage(): JSX.Element {
             deleted = true;
             if (detailTargetRef.current?.sandboxId === sandboxId) setDetailTarget(undefined);
           }
+        } else {
+          // 跨版本未知 outcome 不误判为已完成或关闭详情抽屉，保留抽屉并刷新最新状态
+          toast({
+            status: 'warning',
+            title: t('common:UnKnow')
+          });
         }
       } catch (error) {
         toast({ status: 'error', title: getErrText(error) });
@@ -655,9 +665,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
   );
 
   const runtimeLabel = overview
-    ? overview.config.runtime === 'kubernetes'
-      ? 'Kubernetes'
-      : 'Docker'
+    ? getOpenSandboxRuntimeLabel(overview.config.runtime, t)
     : undefined;
   const currentImageFull = overview?.config.currentImage ?? '';
   const currentImageShort = currentImageFull ? formatShortImageTag(currentImageFull) : '';
@@ -1079,13 +1087,15 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                           item.status === 'archived' && item.archive
                             ? `${t('admin:ops_sandbox_meta_archive')}: ${formatBytes(item.archive.sizeBytes)} (${formatDateTime(item.archive.archivedAt)})`
                             : '';
+                        const { canStop, canArchive, canDelete } =
+                          getSandboxOpsAllowedActions(item);
                         const rowActions: Array<{
                           action: SandboxOpsRowActionType;
                           label: string;
                           icon: IconNameType;
                           danger?: boolean;
                         }> = [
-                          ...(item.status === 'running'
+                          ...(canStop
                             ? [
                                 {
                                   action: 'stop' as const,
@@ -1094,7 +1104,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                 }
                               ]
                             : []),
-                          ...(item.status === 'running' || item.status === 'stopped'
+                          ...(canArchive
                             ? [
                                 {
                                   action: 'archive' as const,
@@ -1103,12 +1113,16 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                 }
                               ]
                             : []),
-                          {
-                            action: 'delete',
-                            label: t('common:Delete'),
-                            icon: 'common/trash',
-                            danger: true
-                          }
+                          ...(canDelete
+                            ? [
+                                {
+                                  action: 'delete' as const,
+                                  label: t('common:Delete'),
+                                  icon: 'common/trash' as const,
+                                  danger: true
+                                }
+                              ]
+                            : [])
                         ];
                         const openDetail = () =>
                           setDetailTarget({ sandboxId: item.sandboxId, item });
@@ -1166,7 +1180,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                   flexShrink={0}
                                   whiteSpace={'nowrap'}
                                 >
-                                  {t(SANDBOX_SOURCE_LABEL_KEY_MAP[item.sourceType])}
+                                  {t(getSandboxSourceLabelKey(item.sourceType))}
                                 </Text>
                                 <Text fontSize={'12px'} color={'myGray.300'} flexShrink={0}>
                                   ·
@@ -1219,7 +1233,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                   fontSize={'12px'}
                                   flexShrink={0}
                                 >
-                                  {t(SANDBOX_STATUS_LABEL_KEY_MAP[item.status])}
+                                  {t(getSandboxStatusLabelKey(item.status))}
                                 </MyTag>
                                 {hasOpError ? (
                                   <Text

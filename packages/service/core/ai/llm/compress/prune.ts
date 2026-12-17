@@ -302,6 +302,7 @@ export const pruneHistoryMessages = async ({
   const textTokens =
     currentTextTokens ??
     (await countGptMessagesTokens({
+      source: 'agent_compression',
       messages,
       ...(tools?.length ? { tools } : {})
     }));
@@ -453,6 +454,7 @@ export const pruneHistoryMessages = async ({
   }
 
   const afterTextTokens = await countGptMessagesTokens({
+    source: 'agent_compression',
     messages: workingMessages,
     ...(tools?.length ? { tools } : {})
   });

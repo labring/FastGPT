@@ -22,6 +22,8 @@ export const runAuxiliaryGeneration = async <T>({
   sourceId,
   chatId,
   generationToken,
+  runId,
+  epoch,
   query,
   userAnswer,
   files,
@@ -53,7 +55,9 @@ export const runAuxiliaryGeneration = async <T>({
       sourceType,
       sourceId,
       chatId,
-      generationToken
+      generationToken,
+      runId,
+      epoch
     });
     onStreamContextReady?.(streamContext);
     const usageContext = await createAuxiliaryGenerationUsage({

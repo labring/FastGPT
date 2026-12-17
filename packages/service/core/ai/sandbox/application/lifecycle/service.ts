@@ -41,6 +41,7 @@ import {
 } from './runner';
 import {
   ARCHIVING_ROLLBACK_RESUME_PHASES,
+  assertSandboxLifecycleControllable,
   isArchivingOperationRecoverable,
   isSandboxActivationRecoverable,
   isSandboxActivationRollback
@@ -121,6 +122,8 @@ export async function recoverSandboxActivationWithinLease(params: {
   if (!isSandboxActivationRecoverable(resource, params.now)) {
     return resource;
   }
+  assertSandboxLifecycleControllable(resource);
+  const previousStatus = resource.operation?.previousStatus;
   const restoring = resource.status === SandboxInstanceStatusEnum.restoring;
   const phase = resource.operation?.phase;
   const rollingBack = isSandboxActivationRollback(resource);
@@ -250,9 +253,7 @@ export async function recoverSandboxActivationWithinLease(params: {
         claim: {
           type: 'claim',
           initialPhase: rollbackInitialPhase,
-          previousStatus: restoring
-            ? SandboxInstanceStatusEnum.archived
-            : resource.operation?.previousStatus
+          previousStatus: restoring ? SandboxInstanceStatusEnum.archived : previousStatus
         }
       });
       return completed;
@@ -275,6 +276,7 @@ export async function recoverArchivingSandboxWithinLease(params: {
   if (resource.status !== SandboxInstanceStatusEnum.archiving) {
     return resource;
   }
+  assertSandboxLifecycleControllable(resource);
   if (!isArchivingOperationRecoverable(resource, now)) {
     throw new SandboxLifecycleStateError(resource.status);
   }

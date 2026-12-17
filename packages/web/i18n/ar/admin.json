@@ -1330,7 +1330,7 @@
   "ops_perf_trend_sub_day": "P50 / P95 / P99 والمتوسط اليومي المجمّع من المدرجات الساعية",
   "ops_perf_unit_calls": "عملية بحث",
   "ops_perf_scale_chart_title": "زمن الاستجابة حسب مقياس مجموعة البيانات (P50 / P95)",
-  "ops_perf_scale_chart_sub": "انقر على أي فئة لتصفية لوحة المؤشرات",
+  "ops_perf_scale_chart_sub": "انقر على أي فئة متاحة لتصفية لوحة المؤشرات",
   "ops_perf_reset_filter": "إعادة ضبط التصفية",
   "ops_perf_embedding_title": "أداء توليد التضمين",
   "ops_perf_embedding_sub": "يتتبع زمن استعلام التضمين ومعدل الأخطاء حسب النموذج",

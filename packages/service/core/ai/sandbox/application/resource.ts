@@ -61,7 +61,7 @@ import {
   type SandboxLifecycleDefinition,
   type SandboxLifecycleStep
 } from './lifecycle/runner';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertSandboxLifecycleControllable, canResumeSandboxOperation } from './lifecycle/utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const ORPHAN_CONTAINER_GRACE_PERIOD_MS = 10 * 60_000;
@@ -107,6 +107,8 @@ export async function deleteOpenSandboxContainer(params: {
  * 错误也可能来自超时或租约丢失，不能据此认定远端请求已终止。
  */
 const assertDeleteCanFenceCurrentOperation = (resource: SandboxInstanceDTO) => {
+  // 跨版本未知状态/来源/操作元数据禁止绕过隔离窗口执行破坏性删除
+  assertSandboxLifecycleControllable(resource);
   if (!expectedOperationByStatus[resource.status]) return;
   if (!canResumeSandboxOperation(resource)) {
     throw new SandboxLifecycleStateError(

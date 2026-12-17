@@ -7,9 +7,10 @@ import {
   type OpsPerfErrorCode
 } from '@fastgpt/global/common/opsPerf/constants';
 import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/ops/performance';
-import MyTag, { type ColorSchemaType } from '@fastgpt/web/components/common/Tag';
+import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { getOpsPerfEventStatusMeta } from './utils';
 
 const STAGE_COLOR_MAP: Record<string, string> = {
   queryExtension: '#8B5CF6',
@@ -99,14 +100,9 @@ export const EventWaterfallCard = ({
 
   const axisMaxMs = Math.max(event.totalMs, ...bars.map((bar) => bar.spanEndMs), 1);
 
-  const statusColorScheme: ColorSchemaType =
-    event.status === 'error' ? 'red' : event.status === 'degraded' ? 'yellow' : 'green';
-  const statusLabel =
-    event.status === 'error'
-      ? t('admin:ops_perf_status_error')
-      : event.status === 'degraded'
-        ? t('admin:ops_perf_status_degraded')
-        : t('admin:ops_perf_status_ok');
+  const statusMeta = getOpsPerfEventStatusMeta(event.status);
+  const statusColorScheme = statusMeta.colorSchema;
+  const statusLabel = t(statusMeta.labelKey);
 
   const datasetList =
     event.datasets.length > 0

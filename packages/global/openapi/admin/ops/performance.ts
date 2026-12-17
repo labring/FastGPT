@@ -1,19 +1,29 @@
 import z from 'zod';
 import { IntSchema } from '../../../common/zod';
+import { fallbackEnum } from '../../../common/zod/enum';
+import { OPS_PERF_EVENT_RETENTION_DAYS } from '../../../common/opsPerf/constants';
 import {
-  DatasetIndexScaleValues,
-  DatasetSearchModeFilterValues,
-  OPS_PERF_EVENT_RETENTION_DAYS,
-  OpsPerfErrorCodeValues,
-  OpsPerfEventReasonValues,
-  OpsPerfEventStatusValues,
-  SearchEngineMetricValues
-} from '../../../common/opsPerf/constants';
-import {
+  DatasetIndexScaleReadSchema,
+  DatasetIndexScaleWriteSchema,
   DatasetSearchDimsSchema,
   DatasetSearchEventDetailSchema,
-  DatasetSearchEventStagesSchema
+  DatasetSearchEventStagesSchema,
+  DatasetSearchModeWriteSchema,
+  OpsPerfErrorCodeReadSchema,
+  OpsPerfEventReasonReadSchema,
+  OpsPerfEventReasonWriteSchema,
+  OpsPerfEventStatusReadSchema,
+  SearchEngineMetricReadSchema
 } from '../../../common/opsPerf/type';
+
+/** 阶段串/并行分组读契约：纯展示布局分组，跨版本未知分组安全回退为无副作用默认普通行 `'serial'`。 */
+export const DatasetSearchStageGroupReadSchema = fallbackEnum(
+  ['serial', 'parallel-vector', 'parallel-fulltext'],
+  'serial'
+);
+
+/** 趋势图展示聚合粒度读契约：跨版本新增粒度时安全回退为 `'unknown'`，避免误标按天/按小时提示。 */
+export const OpsPerfTrendGranularityReadSchema = fallbackEnum(['hour', 'day']);
 
 /* ==================== 1. 知识库搜索性能总览接口 ==================== */
 
@@ -25,14 +35,10 @@ export const GetDatasetSearchPerfQuerySchema = z.object({
       description: '查询时间范围（小时），默认 24 小时，常用 24 / 168(7天) / 720(30天)',
       example: 24
     }),
-  searchMode: z
-    .enum(DatasetSearchModeFilterValues)
-    .optional()
-    .meta({ description: '可选：按检索模式筛选' }),
-  indexScale: z
-    .enum(DatasetIndexScaleValues)
-    .optional()
-    .meta({ description: '可选：按知识库索引规模分桶筛选' })
+  searchMode: DatasetSearchModeWriteSchema.optional().meta({ description: '可选：按检索模式筛选' }),
+  indexScale: DatasetIndexScaleWriteSchema.optional().meta({
+    description: '可选：按知识库索引规模分桶筛选'
+  })
 });
 export type GetDatasetSearchPerfQuery = z.infer<typeof GetDatasetSearchPerfQuerySchema>;
 
@@ -48,7 +54,7 @@ export const DatasetSearchPerfTrendPointSchema = z.object({
 export type DatasetSearchPerfTrendPoint = z.infer<typeof DatasetSearchPerfTrendPointSchema>;
 
 export const DatasetSearchIndexScaleStatSchema = z.object({
-  scale: z.enum(DatasetIndexScaleValues).meta({ description: '索引规模分桶标识' }),
+  scale: DatasetIndexScaleReadSchema.meta({ description: '索引规模分桶标识' }),
   count: z.number().nonnegative().meta({ description: '该规模检索次数' }),
   ratio: z.number().min(0).max(1).meta({ description: '调用占比 (0~1)' }),
   avgMs: z.number().nonnegative().meta({ description: '平均耗时 (ms)' }),
@@ -68,9 +74,7 @@ export type DatasetSearchIndexScaleStat = z.infer<typeof DatasetSearchIndexScale
 export const DatasetSearchStageStatSchema = z.object({
   key: z.string().meta({ description: '阶段唯一标识' }),
   step: z.string().meta({ description: '执行步骤编号，如 1 / 3A-1 / 3B-1' }),
-  group: z
-    .enum(['serial', 'parallel-vector', 'parallel-fulltext'])
-    .meta({ description: '串行或并行分支分组' }),
+  group: DatasetSearchStageGroupReadSchema.meta({ description: '串行或并行分支分组' }),
   triggerCount: z.number().nonnegative().meta({ description: '触发次数' }),
   triggerRate: z.number().min(0).max(1).meta({ description: '触发率（触发次数 / 总检索数）' }),
   avgMs: z.number().nonnegative().meta({ description: '触发时平均耗时 (ms)' }),
@@ -129,10 +133,12 @@ export type RetrievalEnginePerfSummary = z.infer<typeof RetrievalEnginePerfSumma
 
 export const GetDatasetSearchPerfResponseSchema = z.object({
   meta: z.object({
-    searchEngine: z
-      .enum(SearchEngineMetricValues)
-      .meta({ description: '当前实例检索引擎（向量与全文统一）' }),
-    bucketGranularity: z.enum(['hour', 'day']).meta({ description: '趋势图展示聚合粒度' }),
+    searchEngine: SearchEngineMetricReadSchema.meta({
+      description: '当前实例检索引擎（向量与全文统一）'
+    }),
+    bucketGranularity: OpsPerfTrendGranularityReadSchema.meta({
+      description: '趋势图展示聚合粒度'
+    }),
     eventRetentionDays: z.number().int().positive().default(OPS_PERF_EVENT_RETENTION_DAYS).meta({
       description: '单点排查样本 TTL 保留天数（明细列表与缺口计数均受此窗口截断）',
       example: OPS_PERF_EVENT_RETENTION_DAYS
@@ -191,18 +197,11 @@ export const GetDatasetSearchPerfEventsQuerySchema = z.object({
     }),
   pageNum: IntSchema.min(1).default(1).meta({ description: '页码（1 起步）', example: 1 }),
   pageSize: IntSchema.min(1).max(100).default(20).meta({ description: '每页条数', example: 20 }),
-  reason: z
-    .enum(OpsPerfEventReasonValues)
-    .optional()
-    .meta({ description: '按留痕类型筛选：error/degraded/sample' }),
-  searchMode: z
-    .enum(DatasetSearchModeFilterValues)
-    .optional()
-    .meta({ description: '按检索模式筛选' }),
-  indexScale: z
-    .enum(DatasetIndexScaleValues)
-    .optional()
-    .meta({ description: '按索引规模分桶筛选' }),
+  reason: OpsPerfEventReasonWriteSchema.optional().meta({
+    description: '按留痕类型筛选：error/degraded/sample'
+  }),
+  searchMode: DatasetSearchModeWriteSchema.optional().meta({ description: '按检索模式筛选' }),
+  indexScale: DatasetIndexScaleWriteSchema.optional().meta({ description: '按索引规模分桶筛选' }),
   datasetId: z.string().trim().optional().meta({ description: '按知识库 ID 精确筛选' })
 });
 export type GetDatasetSearchPerfEventsQuery = z.infer<typeof GetDatasetSearchPerfEventsQuerySchema>;
@@ -213,16 +212,16 @@ export const DatasetSearchPerfEventItemSchema = z.object({
     description: '检索发生时间 ISO 字符串',
     example: '2026-11-23T08:30:00.000Z'
   }),
-  reason: z.enum(OpsPerfEventReasonValues).meta({
+  reason: OpsPerfEventReasonReadSchema.meta({
     description:
       '单点样本保留原因（error/degraded 在单刷盘窗口有界缓冲内优先留痕，突发溢出计入 summary.droppedEventCount；sample 为正常低比例采样）',
     example: 'degraded'
   }),
-  status: z.enum(OpsPerfEventStatusValues).meta({
+  status: OpsPerfEventStatusReadSchema.meta({
     description: '单次检索执行结果状态（ok=正常完成，degraded=发生静默降级，error=主链路异常）',
     example: 'degraded'
   }),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional().meta({
+  errorCode: OpsPerfErrorCodeReadSchema.meta({
     description: '脱敏白名单错误码（不记录上游原始异常文本）',
     example: 'RERANK_FALLBACK'
   }),

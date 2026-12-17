@@ -75,21 +75,21 @@ export const createClientAbortTracker = ({
     triggerAbort();
   }
 
-  req?.on('aborted', markClientAborted);
-  req?.socket?.on('error', markSocketError);
-  res?.on('finish', markResponseCompleted);
-  res?.on('error', markResponseError);
-  res?.on('close', markResponseClosed);
+  req?.on?.('aborted', markClientAborted);
+  req?.socket?.on?.('error', markSocketError);
+  res?.on?.('finish', markResponseCompleted);
+  res?.on?.('error', markResponseError);
+  res?.on?.('close', markResponseClosed);
 
   return {
     isClientAborted: () => canAcceptRequestAbort() && (clientAborted || isRequestAbortedSnapshot()),
     stopSignal: abortController.signal,
     cleanup: () => {
-      req?.off('aborted', markClientAborted);
-      req?.socket?.off('error', markSocketError);
-      res?.off('finish', markResponseCompleted);
-      res?.off('error', markResponseError);
-      res?.off('close', markResponseClosed);
+      req?.off?.('aborted', markClientAborted);
+      req?.socket?.off?.('error', markSocketError);
+      res?.off?.('finish', markResponseCompleted);
+      res?.off?.('error', markResponseError);
+      res?.off?.('close', markResponseClosed);
     }
   };
 };

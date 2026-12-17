@@ -100,7 +100,7 @@ const selectRelevantChunksByLLM = async ({
 > => {
   const threshold = calculateCompressionThresholds(model.config.maxContext).datasetSearchSelection;
   const searchResponseText = chunks.map((item) => `${item.q}\n${item.a || ''}`).join('\n');
-  const estimatedTokens = await countPromptTokens(searchResponseText);
+  const estimatedTokens = await countPromptTokens(searchResponseText, { source: 'dataset_recall' });
 
   // 超过一定阈值才进行裁切
   if (estimatedTokens <= threshold || stopSignal?.aborted) {

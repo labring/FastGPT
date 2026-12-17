@@ -299,6 +299,7 @@ describe('filterGPTMessageByMaxContext function tests', () => {
         { role: ChatCompletionRequestMessageRoleEnum.User, content: 'current user request' }
       ]);
       expect(mockCountGptMessagesTokens).toHaveBeenNthCalledWith(1, {
+        source: 'chat_context',
         messages: [{ role: ChatCompletionRequestMessageRoleEnum.System, content: 'System' }]
       });
     });

@@ -19,6 +19,7 @@ import {
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
 import {
+  CreateTrackWriteSchema,
   TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT,
   TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT,
   TrackReadSchema
@@ -167,6 +168,38 @@ describe('TrackRepository Phase 1A topology & schema guards', () => {
         }
       }
     });
+  });
+
+  it('falls back unknown persisted track event on read and strictly rejects unknown write event', () => {
+    const parsed = TrackReadSchema.parse({
+      _id: createEntityId(),
+      event: 'legacyRemovedOrFutureTrackEvent',
+      uid: 'u1',
+      data: { foo: 1 }
+    });
+    expect(parsed.event).toBe('unknown');
+    expect(parsed.uid).toBe('u1');
+    expect(parsed.data).toEqual({ foo: 1 });
+
+    expect(
+      CreateTrackWriteSchema.safeParse({
+        event: TrackEnum.dailyUserActive,
+        uid: 'u1'
+      }).success
+    ).toBe(true);
+
+    const invalidWrite = CreateTrackWriteSchema.safeParse({
+      event: 'legacyRemovedOrFutureTrackEvent',
+      uid: 'u1'
+    });
+    expect(invalidWrite.success).toBe(false);
+    if (!invalidWrite.success) {
+      expect(invalidWrite.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'invalid_value', path: ['event'] })
+        ])
+      );
+    }
   });
 
   it('upgrades a legacy 2-arg tracks model and all 5 frozen indexes in place with zero drift', async () => {

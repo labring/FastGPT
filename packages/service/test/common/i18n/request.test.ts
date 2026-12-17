@@ -1,8 +1,14 @@
 import { ServerResponse } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+import { LocaleList } from '@fastgpt/global/common/i18n/type';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
-import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  WORKFLOW_INTERRUPTED_I18N_MESSAGE,
+  WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES,
+  WorkflowServiceUnavailableError
+} from '@fastgpt/service/core/workflow/transport/errors';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import {
   createApiI18n,
@@ -143,6 +149,47 @@ describe('createApiI18n and translateApiMessage', () => {
         expect(translateApiMessage(original)).toBe(original);
       }
     });
+
+    // Workflow 503 护栏与中断提示按请求语言翻译，同时保留 data.reason 与全部 LocaleList 覆盖。
+    const zhHttp = httpObjects({ 'x-fastgpt-language': 'zh-CN' });
+    await withI18n(zhHttp, () => {
+      const indetErr = new WorkflowServiceUnavailableError({
+        reason: 'enqueue_indeterminate',
+        message: 'Internal worker claim diagnostic'
+      });
+      expect(getErrText(indetErr)).toBe(indetErr.displayMessage);
+      expect(indetErr.message).toBe('Internal worker claim diagnostic');
+      jsonRes(zhHttp.res, { code: 503, error: indetErr });
+      expect(zhHttp.res.status).toHaveBeenLastCalledWith(503);
+      expect(zhHttp.res.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          code: 503,
+          data: { reason: 'enqueue_indeterminate' },
+          message: expect.stringContaining('运行状态')
+        })
+      );
+      const truncErr = new WorkflowServiceUnavailableError({
+        reason: 'stream_truncated',
+        message: 'Internal stream tail diagnostic'
+      });
+      expect(JSON.parse(getSseErrorResponse(truncErr, zhHttp.res).data).message).toContain(
+        '请刷新查看结果'
+      );
+      expect(
+        JSON.parse(
+          getSseErrorResponse(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE), zhHttp.res).data
+        ).message
+      ).toContain('中断');
+    });
+    const keys = [
+      ...Object.values(WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES),
+      WORKFLOW_INTERRUPTED_I18N_MESSAGE
+    ];
+    for (const locale of LocaleList) {
+      const common = (await generatedLoaders[locale].common()).default;
+      for (const k of keys)
+        expect(common[k.replace(/^common:/, '')], `${locale}:${k}`).toBeTruthy();
+    }
   });
 
   it('preserves business execution on resource failure and retries loading on the next request', async () => {

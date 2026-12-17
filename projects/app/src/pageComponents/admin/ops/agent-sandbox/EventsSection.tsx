@@ -64,9 +64,9 @@ import {
   formatShortDateTime,
   getSandboxErrorCategoryLabelKey,
   getSandboxEventOperationLabelKey,
+  getSandboxSourceLabelKey,
   orderSandboxErrorCategoriesByCount,
   SANDBOX_EVENT_RANGE_LABEL_KEY_MAP,
-  SANDBOX_SOURCE_LABEL_KEY_MAP,
   type SelectedSandboxTeam,
   TABULAR_NUMS_SX
 } from './utils';
@@ -430,7 +430,7 @@ export default function EventsSection({
                     const sourceBase =
                       item.sourceName ||
                       item.sourceId ||
-                      (item.sourceType ? t(SANDBOX_SOURCE_LABEL_KEY_MAP[item.sourceType]) : '');
+                      (item.sourceType ? t(getSandboxSourceLabelKey(item.sourceType)) : '');
                     const sourceLabel =
                       sourceBase && item.sourceDeleted
                         ? `${sourceBase} (${t('admin:ops_sandbox_source_deleted_short')})`

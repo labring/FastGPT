@@ -17,16 +17,27 @@ const generationLeaseCache = new ChatGenerationLeaseCache();
 const stopSignalCache = new WorkflowStopSignalCache({ logger });
 const LeaseValueSchema = z.object({
   token: z.string().min(1),
-  recovery: ChatGeneratingConflictDataSchema
+  ownerId: z.string().min(1).optional(),
+  recovery: ChatGeneratingConflictDataSchema.optional(),
+  runId: z.string().min(1).optional(),
+  epoch: z.number().int().positive().optional(),
+  streamResumeEnabled: z.boolean().optional()
 });
 
 export const CHAT_GENERATION_LEASE_TTL_MS = 60 * 1000;
 export const CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS = 10 * 1000;
 
-/** 解析租约值中的结构化信息；兼容旧版纯字符串 token lease。 */
-const parseLeaseValue = (
-  rawValue: string | null | undefined
-): { token?: string; recovery?: z.infer<typeof LeaseValueSchema>['recovery'] } => {
+export type ParsedChatGenerationLeaseValue = {
+  token?: string;
+  ownerId?: string;
+  recovery?: z.infer<typeof ChatGeneratingConflictDataSchema>;
+  runId?: string;
+  epoch?: number;
+  streamResumeEnabled?: boolean;
+};
+
+/** 解析租约值中的结构化信息；兼容旧版纯字符串 token lease 及无 runId/epoch 的滚动升级载荷。 */
+const parseLeaseValue = (rawValue: string | null | undefined): ParsedChatGenerationLeaseValue => {
   if (!rawValue) return {};
   try {
     const parsed = LeaseValueSchema.safeParse(JSON.parse(rawValue));
@@ -38,7 +49,7 @@ const parseLeaseValue = (
 };
 
 /**
- * 读取单个会话的当前生成状态与轮次 token，供续流恢复接口核对镜像归属。
+ * 读取单个会话的当前生成状态、轮次 token 与可选 runId/epoch，供续流恢复与防假死护栏核对归属。
  * 读取异常默认回退为空闲；fallbackOnError=false 时透传异常。
  */
 export const getChatGenerationLeaseState = async ({
@@ -48,7 +59,13 @@ export const getChatGenerationLeaseState = async ({
   fallbackOnError = true
 }: ChatGenerationLeaseParams & {
   fallbackOnError?: boolean;
-}): Promise<{ status: ChatGenerateStatusEnum; token?: string }> => {
+}): Promise<{
+  status: ChatGenerateStatusEnum;
+  token?: string;
+  runId?: string;
+  epoch?: number;
+  streamResumeEnabled?: boolean;
+}> => {
   const tokens = await generationLeaseCache
     .getTokens({ sourceType, sourceId, chatIds: [chatId] })
     .catch((error) => {
@@ -61,10 +78,13 @@ export const getChatGenerationLeaseState = async ({
       });
       return [];
     });
-  const { token } = parseLeaseValue(tokens[0]);
+  const { token, runId, epoch, streamResumeEnabled } = parseLeaseValue(tokens[0]);
   return {
     status: token ? ChatGenerateStatusEnum.generating : ChatGenerateStatusEnum.done,
-    token
+    token,
+    ...(runId !== undefined ? { runId } : {}),
+    ...(epoch !== undefined ? { epoch } : {}),
+    ...(streamResumeEnabled !== undefined ? { streamResumeEnabled } : {})
   };
 };
 
@@ -120,8 +140,27 @@ export type ChatGenerationLeaseRecovery = z.infer<typeof ChatGeneratingConflictD
 export type ChatGenerationLeaseHandle = {
   /** 幂等释放当前会话生成租约，使用最新 currentToken，避免误删继任者租约。 */
   release: () => Promise<void>;
+  /** 幂等 CAS 释放当前租约并返回是否确实释放了本端持有的初始租约（Worker 已接管或已失效时返回 false）。 */
+  releaseIfOwned: () => Promise<boolean>;
   /** 原子 Lua CAS 更新租约 recovery（KEEPTTL）并同步闭包 currentToken，供持锁后 submit 续跑切为 reusePreviousAi。 */
   updateRecovery: (recovery: ChatGenerationLeaseRecovery) => Promise<boolean>;
+  /** HTTP 入队成功后将租约续租与释放权移交 Worker：仅停止本端心跳定时器，不删除 Redis 键。 */
+  handoff: () => void;
+  /** 读取当前最新序列化的租约值（供 HTTP 写入 `wf:input:{runId}` 交由 Worker CAS 接管）。 */
+  getLeaseValue: () => string;
+  /** 读取当前最新 recovery 载荷（含 `updateRecovery` 切换后的最新值）。 */
+  getRecovery: () => ChatGenerationLeaseRecovery | undefined;
+  /** 仅当 Redis 续租 CAS 明确返回 false（失租/被新轮次取代）时中止；瞬时 Redis 异常或正常释租/移交绝不触发。 */
+  readonly leaseLostSignal: AbortSignal;
+};
+
+export type WorkerChatGenerationLeaseHandle = {
+  /** CAS 接管是否成功；为 false 时表示租约已被取消或被新轮次取代，Worker 严禁启动执行。 */
+  acquired: boolean;
+  /** 接管成功后最新的 Worker 租约序列化值。 */
+  leaseValue?: string;
+  /** 幂等 CAS 释放 Worker 持有的生成租约。 */
+  release: () => Promise<void>;
 };
 
 export const tryStartChatGenerationLease = async (
@@ -130,10 +169,30 @@ export const tryStartChatGenerationLease = async (
     reusePreviousAi?: boolean;
     /** 可选传入本轮租约标识，供流恢复镜像绑定同一轮次。 */
     leaseToken?: string;
+    /** 可选绑定实时工作流 runId（写入租约 JSON，向后兼容旧版只读 recovery 的节点）。 */
+    runId?: string;
+    /** 可选绑定实时工作流 epoch（与 runId 配套使用，默认 1）。 */
+    epoch?: number;
+    /** 是否支持流式续传（默认 true，向后兼容未传 `runId` 的 pro 辅助生成；非流式 `stream: false` 传 false）。 */
+    streamResumeEnabled?: boolean;
   }
 ): Promise<ChatGenerationLeaseHandle | undefined> => {
+  // 默认开启流式续传且缺省 runId 时自动生成默认 runId/epoch，确保未升级传参的 pro 辅助生成与 /resume 仍能对齐同一流通道；
+  // 显式 streamResumeEnabled === false（如非流式 stream=false 请求）不向租约暴露可续传流 runId，令 /resume 直接等释租回读 DB。
+  const streamResumeEnabled = params.streamResumeEnabled ?? true;
+  const resolvedRunId = streamResumeEnabled ? params.runId || randomUUID() : undefined;
+  const resolvedEpoch = resolvedRunId ? (params.epoch ?? 1) : undefined;
+
   const buildTokenValue = (recovery?: ChatGenerationLeaseRecovery) =>
-    recovery ? JSON.stringify({ token: leaseToken, recovery }) : leaseToken;
+    recovery || resolvedRunId || !streamResumeEnabled
+      ? JSON.stringify({
+          token: leaseToken,
+          ...(recovery ? { recovery } : {}),
+          ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+          ...(resolvedEpoch !== undefined ? { epoch: resolvedEpoch } : {}),
+          ...(!streamResumeEnabled ? { streamResumeEnabled: false } : {})
+        })
+      : leaseToken;
 
   // 普通新轮使用已有消息 ID；交互续跑的最终 ID 需在持锁后查询，恢复时应刷新并复用最新 AI。
   const initialRecovery = params.reusePreviousAi
@@ -143,6 +202,7 @@ export const tryStartChatGenerationLease = async (
       : undefined;
   // 随机 token 用于区分租约所有者并绑定同轮恢复流，不写入业务持久化数据。
   const leaseToken = params.leaseToken || randomUUID();
+  let currentRecovery: ChatGenerationLeaseRecovery | undefined = initialRecovery;
   let currentToken = buildTokenValue(initialRecovery);
   const acquisition = await generationLeaseCache
     .tryAcquire({
@@ -161,7 +221,12 @@ export const tryStartChatGenerationLease = async (
     // Redis 故障不能阻断生成；未确认持有租约时不启动续租，也不在收尾时操作其他执行的租约。
     return {
       release: async () => {},
-      updateRecovery: async () => false
+      releaseIfOwned: async () => false,
+      updateRecovery: async () => false,
+      handoff: () => {},
+      getLeaseValue: () => '',
+      getRecovery: () => currentRecovery,
+      leaseLostSignal: new AbortController().signal
     };
   }
   if (!acquisition.acquired) {
@@ -175,11 +240,13 @@ export const tryStartChatGenerationLease = async (
   if (acquisition.stopSignal !== null) await stopSignalCache.clear(params, acquisition.stopSignal);
 
   let released = false;
+  let handedOff = false;
   let renewing = false;
   let pendingUpdate: Promise<boolean> | undefined;
-  let releasePromise: Promise<void> | undefined;
+  let releaseOutcomePromise: Promise<boolean> | undefined;
+  const leaseLostController = new AbortController();
   const timer = setInterval(async () => {
-    if (released || renewing) return;
+    if (released || handedOff || renewing) return;
     renewing = true;
     const tokenSnapshot = currentToken;
     try {
@@ -189,8 +256,11 @@ export const tryStartChatGenerationLease = async (
         ttlMs: CHAT_GENERATION_LEASE_TTL_MS
       });
       // 若期间刚经 updateRecovery 切换过 currentToken，不误判失租，下一轮心跳使用新 token 续租。
-      if (!renewed && !released && tokenSnapshot === currentToken) {
+      if (!renewed && !released && !handedOff && tokenSnapshot === currentToken) {
         clearInterval(timer);
+        if (!leaseLostController.signal.aborted) {
+          leaseLostController.abort('lease_lost');
+        }
         logger.warn('Chat generation lease expired before request completed', params);
       }
     } catch (error) {
@@ -202,12 +272,12 @@ export const tryStartChatGenerationLease = async (
   timer.unref?.();
 
   const updateRecovery = (nextRecovery: ChatGenerationLeaseRecovery): Promise<boolean> => {
-    if (released) return Promise.resolve(false);
+    if (released || handedOff) return Promise.resolve(false);
     const parsedRecovery = ChatGeneratingConflictDataSchema.parse(nextRecovery);
     const nextToken = buildTokenValue(parsedRecovery);
 
     const runUpdate = async () => {
-      if (released) return false;
+      if (released || handedOff) return false;
       const previousToken = currentToken;
       if (nextToken === previousToken) return true;
       try {
@@ -218,6 +288,7 @@ export const tryStartChatGenerationLease = async (
         });
         if (updated) {
           currentToken = nextToken;
+          currentRecovery = parsedRecovery;
         }
         return updated;
       } catch (error) {
@@ -233,24 +304,164 @@ export const tryStartChatGenerationLease = async (
     return updateTask;
   };
 
-  const release = () => {
-    if (releasePromise) return releasePromise;
+  const handoff = () => {
+    handedOff = true;
+    clearInterval(timer);
+  };
+
+  const releaseIfOwned = () => {
+    if (releaseOutcomePromise) return releaseOutcomePromise;
     released = true;
     clearInterval(timer);
     const pendingRelease = Promise.resolve(pendingUpdate?.catch(() => false))
       .then(() => generationLeaseCache.release({ params, token: currentToken }))
-      .then(() => undefined)
       .catch((error) => {
         // 释放失败时由 TTL 回收，不覆盖已经保存的生成结果。
         logger.warn('Chat generation lease release failed', { ...params, error });
+        return false;
       });
-    releasePromise = pendingRelease;
+    releaseOutcomePromise = pendingRelease;
     return pendingRelease;
+  };
+
+  const release = async () => {
+    await releaseIfOwned();
   };
 
   return {
     release,
-    updateRecovery
+    releaseIfOwned,
+    updateRecovery,
+    handoff,
+    getLeaseValue: () => currentToken,
+    getRecovery: () => currentRecovery,
+    leaseLostSignal: leaseLostController.signal
+  };
+};
+
+/**
+ * Worker 侧通过 `updateToken` CAS 接管 HTTP 入队前抢占的生成租约并维持 10s 续租心跳。
+ *
+ * 严格遵循滚动升级与失租判定边界：
+ * - 保持本轮 `token` 不变、通过新增 `ownerId` 承载完整字符串 CAS 交接，防止滚动混跑期旧版 Pod 误把 Worker 接管判成换轮；
+ * - 仅当 `renew` 明确返回 `false`（Redis CAS 校验值失配或已过期）时触发 `onLeaseLost` 中止本地执行；
+ * - Redis 瞬时网络闪断/超时抛出异常时仅记录告警并等待下一次心跳重试，绝不误杀全站在途 Run。
+ */
+export const takeoverChatGenerationLease = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  expectedValue,
+  recovery,
+  runId,
+  epoch,
+  onLeaseLost,
+  ttlMs = CHAT_GENERATION_LEASE_TTL_MS,
+  renewIntervalMs = CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS
+}: ChatGenerationLeaseParams & {
+  expectedValue: string;
+  recovery: ChatGenerationLeaseRecovery;
+  runId: string;
+  epoch: number;
+  onLeaseLost?: () => void;
+  ttlMs?: number;
+  renewIntervalMs?: number;
+}): Promise<WorkerChatGenerationLeaseHandle> => {
+  const params: ChatGenerationLeaseParams = { sourceType, sourceId, chatId };
+  const parsedExpected = parseLeaseValue(expectedValue);
+  // 保持本轮 token 不变以兼容混跑旧 Pod（旧版 /resume 按 leaseState.token 校验同轮），用 ownerId 隔离 HTTP 与 Worker 所有权。
+  const roundToken = parsedExpected.token || randomUUID();
+  const workerLeaseValue = JSON.stringify({
+    token: roundToken,
+    ownerId: randomUUID(),
+    recovery,
+    ...(parsedExpected.streamResumeEnabled === false
+      ? { streamResumeEnabled: false }
+      : { runId, epoch })
+  });
+
+  const updated = await generationLeaseCache.updateToken({
+    params,
+    oldToken: expectedValue,
+    newToken: workerLeaseValue,
+    ttlMs
+  });
+  if (!updated) {
+    logger.warn('Worker failed to take over chat generation lease via CAS', {
+      ...params,
+      runId,
+      epoch
+    });
+    return {
+      acquired: false,
+      release: async () => {}
+    };
+  }
+
+  let released = false;
+  let renewing = false;
+  let leaseLost = false;
+  let releasePromise: Promise<void> | undefined;
+
+  const timer = setInterval(async () => {
+    if (released || renewing || leaseLost) return;
+    renewing = true;
+    try {
+      const renewed = await generationLeaseCache.renew({
+        params,
+        token: workerLeaseValue,
+        ttlMs
+      });
+      if (!renewed && !released && !leaseLost) {
+        leaseLost = true;
+        clearInterval(timer);
+        logger.warn('Worker lost chat generation lease via CAS mismatch; aborting local run', {
+          ...params,
+          runId,
+          epoch
+        });
+        onLeaseLost?.();
+      }
+    } catch (error) {
+      // Redis 瞬时网络错误不能视为明确失租，保留定时心跳并在下一周期重试。
+      logger.warn(
+        'Worker chat generation lease renewal encountered transient error; retrying next tick',
+        {
+          ...params,
+          runId,
+          epoch,
+          error
+        }
+      );
+    } finally {
+      renewing = false;
+    }
+  }, renewIntervalMs);
+  timer.unref?.();
+
+  const release = () => {
+    if (releasePromise) return releasePromise;
+    released = true;
+    clearInterval(timer);
+    const task = generationLeaseCache
+      .release({ params, token: workerLeaseValue })
+      .then(() => undefined)
+      .catch((error) => {
+        logger.warn('Worker chat generation lease release failed', {
+          ...params,
+          runId,
+          epoch,
+          error
+        });
+      });
+    releasePromise = task;
+    return task;
+  };
+
+  return {
+    acquired: true,
+    leaseValue: workerLeaseValue,
+    release
   };
 };
 

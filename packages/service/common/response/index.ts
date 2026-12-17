@@ -24,6 +24,11 @@ import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
 import { getModelErrorRetryable } from '@fastgpt/global/common/error/model';
 import { FASTGPT_ERROR_RETRYABLE_HEADER } from '@fastgpt/global/common/system/constants';
 import { translateApiMessage } from '../i18n/request';
+import {
+  getWorkflowServiceUnavailableI18nMessage,
+  isWorkflowServiceUnavailableError,
+  isWorkflowTransportError
+} from '../../core/workflow/transport/errors';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
 
@@ -103,6 +108,35 @@ export function processError(params: {
 }): ProcessedError {
   const { error, url, defaultCode = 500 } = params;
   let zodError;
+
+  // 0. 优先处理工作流调度 503 过载保护与跨进程已脱敏结构化错误（不重复刷 ERROR 级系统日志）
+  if (isWorkflowServiceUnavailableError(error)) {
+    const diagnosticMessage = replaceSensitiveText(error.message);
+    logger.warn('Workflow service unavailable', {
+      url,
+      code: error.code,
+      reason: error.reason,
+      message: diagnosticMessage
+    });
+    return {
+      code: error.code,
+      statusText: error.statusText,
+      message: error.displayMessage || getWorkflowServiceUnavailableI18nMessage(error.reason),
+      data: { reason: error.reason },
+      httpStatus: error.httpStatus
+    };
+  }
+  if (isWorkflowTransportError(error)) {
+    const safeMessage = replaceSensitiveText(error.message);
+    return {
+      code: error.code,
+      statusText: error.statusText,
+      message: safeMessage,
+      data: error.data,
+      httpStatus: error.httpStatus,
+      zodError: error.zodError
+    };
+  }
 
   // 服务间响应的 message 可能已经翻译；只有业务码与登记项同时匹配才按 statusText 识别。
   const errResponseKey =
@@ -258,7 +292,10 @@ export const jsonRes = <T = any>(
       message: translateApiMessage(message || processedError.message, res),
       data: processedError.data !== undefined ? processedError.data : null,
       zodError: processedError.zodError,
-      errorType: error instanceof UserError ? 'UserError' : undefined
+      errorType:
+        error instanceof UserError || (isWorkflowTransportError(error) && error.isUserError)
+          ? 'UserError'
+          : undefined
     });
 
     return;
@@ -360,10 +397,12 @@ export function responseWrite({
     markProfileError(data);
   }
 
+  let ok = true;
   if (event) {
-    res.write(`event: ${event}\n`);
+    if (res.write(`event: ${event}\n`) === false) ok = false;
   }
-  res.write(`data: ${data}\n\n`);
+  if (res.write(`data: ${data}\n\n`) === false) ok = false;
+  return ok;
 }
 
 export const responseWriteNodeStatus = ({

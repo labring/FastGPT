@@ -19,10 +19,16 @@ import {
   getPreparedRoundDataIds,
   prepareChatRound,
   preChatRound,
+  rollbackUnstartedQueryInteractiveRound,
   stripUserContentFileUrls,
   type PrepareChatRoundParams,
   type PreChatRoundParams
 } from '@fastgpt/service/core/chat/utils/prepare';
+import {
+  getWorkflowServiceUnavailableI18nMessage,
+  WorkflowServiceUnavailableError
+} from '@fastgpt/service/core/workflow/transport/errors';
+import { settleUnstartedPreparedRound } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import { insertAppDoc } from '@test/utils/appFixture';
 import {
   countChatItemDocs,
@@ -180,6 +186,7 @@ describe('prepare chat round', () => {
       expect(result.responseChatItemId).toBe('generated-round-data-id');
       expect(result.shouldPersistChatRound).toBe(true);
       expect(result.shouldFinalizePreparedRound).toBe(true);
+      expect(typeof result.releaseGenerationLeaseIfOwned).toBe('function');
       expect(params.userContent.dataId).toBe('generated-round-data-id');
 
       const chatItems = await findChatItemDocs({ appId: testAppId, chatId: result.chatId });
@@ -208,7 +215,13 @@ describe('prepare chat round', () => {
         chatId: NO_RECORD_CHAT_ID,
         responseChatItemId: 'client-response-data-id',
         shouldPersistChatRound: false,
-        shouldFinalizePreparedRound: false
+        shouldFinalizePreparedRound: false,
+        runId: expect.any(String),
+        epoch: 1,
+        entryModerationChecked: {
+          queryChecked: true,
+          variablesChecked: false
+        }
       });
       expect(await countChatDocs({ appId: testAppId })).toBe(0);
       expect(await countChatItemDocs({ appId: testAppId })).toBe(0);
@@ -228,7 +241,13 @@ describe('prepare chat round', () => {
       .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
       .mockImplementationOnce(async function (this: ChatGenerationLeaseCache, input) {
         const acquired = await originalAcquire.call(this, input);
-        if (acquired.acquired) await setAgentRuntimeStop(input.params);
+        if (acquired.acquired) {
+          await setAgentRuntimeStop({
+            sourceType: preModerationParams.sourceType,
+            sourceId: input.params.sourceId,
+            chatId: input.params.chatId
+          });
+        }
         return acquired;
       });
     try {
@@ -1429,4 +1448,186 @@ describe('prepare chat round', () => {
       }
     }
   );
+
+  it('rollbackUnstartedQueryInteractiveRound atomically restores checkpoint & pending cards so retrying the same interruptId succeeds', async () => {
+    const chatId = 'query-503-rollback-chat';
+    const aiDataId = 'paused-ai-1';
+    const makeAskPrompt = (id: string) => ({
+      type: 'agentAsk' as const,
+      params: {
+        toolCallId: `ask-${id}`,
+        arguments: JSON.stringify({
+          reason: `pick ${id}`,
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question: `Q${id}?`,
+              options: [
+                { summary: 'A', value: 'a' },
+                { summary: 'B', value: 'b' }
+              ]
+            }
+          ]
+        })
+      }
+    });
+    const [prompt1, prompt2] = [makeAskPrompt('1'), makeAskPrompt('2')];
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId,
+      dataId: aiDataId,
+      obj: ChatRoleEnum.AI,
+      value: [
+        { interactive: { ...prompt1, interruptId: 'int-q-1', status: 'pending' } },
+        { interactive: { ...prompt2, interruptId: 'int-q-2', status: 'pending' } }
+      ]
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId: testTeamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      aiChatItemDataId: aiDataId,
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-q-1',
+          scopePath: 'root/n1',
+          priority: 1,
+          rootEntryNodeId: 'n1',
+          sourceNodeId: 'n1',
+          prompt: prompt1
+        },
+        {
+          interruptId: 'int-q-2',
+          scopePath: 'root/n2',
+          priority: 1,
+          rootEntryNodeId: 'n2',
+          sourceNodeId: 'n2',
+          prompt: prompt2
+        }
+      ]
+    });
+
+    const roundInput = (responseChatItemId: string) =>
+      createPreChatRoundParams(
+        {
+          chatId,
+          interruptId: 'int-q-1',
+          responseChatItemId,
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'A' } }] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+    const first = await preChatRound(roundInput('unstarted-round-503'));
+    await first.releaseGenerationLease?.();
+
+    expect(
+      await rollbackUnstartedQueryInteractiveRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        responseChatItemId: first.responseChatItemId,
+        activeCheckpoint: first.activeCheckpoint!,
+        answeringInterrupt: first.answeringInterrupt!
+      })
+    ).toBe(true);
+
+    const restoredAi = await findOneChatItemDoc({ appId: testAppId, chatId, dataId: aiDataId });
+    expect(
+      restoredAi?.obj === ChatRoleEnum.AI && restoredAi.value.map((v) => v.interactive?.status)
+    ).toEqual(['pending', 'pending']);
+    const restoredCp = await chatCheckpointService.findByChat({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId
+    });
+    expect(restoredCp?.pendingInterrupts.map((item) => item.interruptId)).toEqual([
+      'int-q-1',
+      'int-q-2'
+    ]);
+
+    // 1. Verbatim retry with the EXACT SAME interruptId AND responseChatItemId succeeds
+    const retry = await preChatRound(roundInput('unstarted-round-503'));
+    await retry.releaseGenerationLease?.();
+    expect(retry.answeringInterrupt?.interruptId).toBe('int-q-1');
+    expect(retry.responseChatItemId).toBe('unstarted-round-503');
+
+    // 2. Round isolation: while `retry` is STILL generating, once Round B pre-writes to the same chat,
+    // late rollback of `retry` MUST be blocked by the latest-round guard (leaving checkpoint deleted).
+    const roundB = await preChatRound(
+      createPreChatRoundParams(
+        {
+          chatId,
+          responseChatItemId: 'round-b-id',
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'B' } }] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      )
+    );
+    try {
+      expect(
+        await rollbackUnstartedQueryInteractiveRound({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId,
+          responseChatItemId: retry.responseChatItemId,
+          activeCheckpoint: retry.activeCheckpoint!,
+          answeringInterrupt: retry.answeringInterrupt!
+        })
+      ).toBe(false);
+      expect(
+        await chatCheckpointService.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId
+        })
+      ).toBeNull();
+      // And finalizing the verbatim-retried responseChatItemId updates the live item cleanly.
+      const finalizedId = await injectRepo(ChatItemRepoToken).finalizePreparedItem({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        dataId: retry.responseChatItemId,
+        obj: ChatRoleEnum.AI,
+        data: { value: [{ text: { content: 'retried-answer' } }] }
+      });
+      expect(finalizedId).toBeTruthy();
+
+      // 3. Normal persisted round queue timeout stores static i18n key (not raw English diagnostic) in DB errorMsg.
+      await settleUnstartedPreparedRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        responseChatItemId: roundB.responseChatItemId,
+        preparedRound: roundB,
+        error: new WorkflowServiceUnavailableError({
+          reason: 'queue_timeout',
+          message: 'Workflow queue wait timed out. Please retry later.'
+        })
+      });
+      const failedRoundBAi = await findOneChatItemDoc({
+        appId: testAppId,
+        chatId,
+        dataId: roundB.responseChatItemId,
+        obj: ChatRoleEnum.AI
+      });
+      expect(failedRoundBAi?.obj === ChatRoleEnum.AI && failedRoundBAi.errorMsg).toBe(
+        getWorkflowServiceUnavailableI18nMessage('queue_timeout')
+      );
+    } finally {
+      await roundB.releaseGenerationLease?.();
+    }
+  });
 });

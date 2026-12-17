@@ -1,12 +1,9 @@
 import z from 'zod';
-import {
-  OpsPerfErrorCodeValues,
-  OpsPerfEventReasonValues,
-  OpsPerfEventStatusValues,
-  type DatasetIndexScale,
-  type DatasetSearchModeMetricValue,
-  type OpsPerfDomain,
-  type OpsPerfEventReason
+import type {
+  DatasetIndexScale,
+  DatasetSearchModeMetricValue,
+  OpsPerfDomain,
+  OpsPerfEventReason
 } from '@fastgpt/global/common/opsPerf/constants';
 import {
   DatasetEmbeddingEventDetailSchema,
@@ -14,7 +11,13 @@ import {
   DatasetRerankEventDetailSchema,
   DatasetSearchEventDetailSchema,
   DatasetSearchEventStagesSchema,
-  OpsPerfEventStageTimingSchema
+  OpsPerfErrorCodeReadSchema,
+  OpsPerfErrorCodeWriteSchema,
+  OpsPerfEventReasonReadSchema,
+  OpsPerfEventReasonWriteSchema,
+  OpsPerfEventStageTimingSchema,
+  OpsPerfEventStatusReadSchema,
+  OpsPerfEventStatusWriteSchema
 } from '@fastgpt/global/common/opsPerf/type';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
@@ -72,9 +75,9 @@ const OpsPerfEventBaseReadSchema = z.object({
   schemaVersion: nullishToDefault(z.number().int(), 1),
   createTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional().catch(undefined),
+  reason: OpsPerfEventReasonReadSchema,
+  status: OpsPerfEventStatusReadSchema,
+  errorCode: OpsPerfErrorCodeReadSchema,
   teamId: optionalNullToUndefined(EntityIdSchema),
   resourceIds: nullishToDefault(z.array(z.string()), () => []),
   totalMs: z.number().nonnegative()
@@ -136,9 +139,9 @@ const CreateOpsPerfEventBaseWriteSchema = z.object({
   schemaVersion: z.number().int().default(1),
   createTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional(),
+  reason: OpsPerfEventReasonWriteSchema,
+  status: OpsPerfEventStatusWriteSchema,
+  errorCode: OpsPerfErrorCodeWriteSchema.optional(),
   teamId: EntityIdStringSchema.optional(),
   resourceIds: z.array(z.string()).default([]),
   totalMs: z.number().nonnegative().finite()

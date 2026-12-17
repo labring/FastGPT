@@ -1,4 +1,5 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { AppReadSchema, type AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -22,7 +23,10 @@ const mocks = vi.hoisted(() => ({
     findVariablesBySourceChatId: vi.fn<ChatRepository['findVariablesBySourceChatId']>(
       async () => null
     )
-  } satisfies Partial<ChatRepository>
+  } satisfies Partial<ChatRepository>,
+  appRepoOverrides: {
+    findById: vi.fn<AppRepository['findById']>()
+  } satisfies Partial<AppRepository>
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -45,7 +49,8 @@ vi.mock('@fastgpt/service/core/app/resource/service', () => ({
   prepareAppWorkflowResources: mocks.prepareAppWorkflowResources
 }));
 
-vi.mock('@fastgpt/service/common/response', () => ({
+vi.mock('@fastgpt/service/common/response', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/response')>()),
   sseErrRes: mocks.sseErrRes
 }));
 
@@ -91,10 +96,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
+  const withChat = createDalRepoContainerMock({
     actual,
     tokenName: 'ChatRepository',
     overrides: mocks.chatRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withChat,
+    tokenName: 'AppRepository',
+    overrides: mocks.appRepoOverrides
   });
 });
 
@@ -115,7 +125,8 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
   })
 }));
 
-vi.mock('@fastgpt/service/support/user/team/utils', () => ({
+vi.mock('@fastgpt/service/support/user/team/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/team/utils')>()),
   getRunningUserInfoByTmbId: vi.fn().mockResolvedValue({})
 }));
 
@@ -162,10 +173,18 @@ describe('chatTest API permission', () => {
   });
 
   it('passes appSandboxEnabled into preChatRound before dispatchWorkFlow across Round 1 ON and Round 2 OFF', async () => {
+    const app = AppReadSchema.parse({
+      _id: appId,
+      name: 'test-app',
+      type: AppTypeEnum.workflow,
+      teamId: '68ad85a7463006c963799a01',
+      tmbId: '68ad85a7463006c963799a02'
+    });
+    mocks.appRepoOverrides.findById.mockResolvedValue(app);
     mocks.authApp.mockResolvedValue({
-      app: { _id: appId, type: AppTypeEnum.workflow, teamId: 't1', tmbId: 'u1' },
-      teamId: 't1',
-      tmbId: 'u1',
+      app,
+      teamId: app.teamId,
+      tmbId: app.tmbId,
       isRoot: false
     });
     mocks.prepareAppWorkflowResources.mockResolvedValue([]);
@@ -193,7 +212,7 @@ describe('chatTest API permission', () => {
       ]
     });
 
-    vi.mocked(getChatItems).mockResolvedValueOnce({
+    vi.mocked(getChatItems).mockResolvedValue({
       histories: [
         {
           dataId: 'ai-stale-1',

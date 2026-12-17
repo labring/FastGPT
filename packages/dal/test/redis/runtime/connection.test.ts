@@ -31,6 +31,13 @@ import {
   type RedisClient,
   type RedisClientFactory
 } from '@fastgpt/dal/redis/runtime';
+import {
+  closeStreamRedisRuntime,
+  configureStreamRedisRuntime,
+  getConfiguredStreamRedisRuntime,
+  getStreamRedisRuntime,
+  hasSeparateStreamRedisRuntime
+} from '@fastgpt/dal/redis/runtime/connection';
 
 class FakeRedisClient extends EventEmitter {
   status: RedisClient['status'] = 'connecting';
@@ -67,6 +74,7 @@ const createClientFactory = () => {
 };
 
 afterEach(async () => {
+  await closeStreamRedisRuntime();
   await closeRedisRuntime();
 });
 
@@ -444,5 +452,47 @@ describe('RedisRuntime', () => {
 
     expect(replacement).not.toBe(runtime);
     expect(getConfiguredRedisRuntime()).toBe(replacement);
+  });
+
+  it('falls back getStreamRedisRuntime to default runtime when unset and isolates separate stream runtime', async () => {
+    const { factory: defaultFactory } = createClientFactory();
+    const { factory: streamFactory } = createClientFactory();
+    const defaultRuntime = configureRedisRuntime({
+      redisUrl: 'redis://default-redis:6379/0',
+      clientFactory: defaultFactory
+    });
+
+    expect(getConfiguredStreamRedisRuntime()).toBeUndefined();
+    expect(hasSeparateStreamRedisRuntime()).toBe(false);
+    expect(getStreamRedisRuntime()).toBe(defaultRuntime);
+
+    const streamRuntime = configureStreamRedisRuntime({
+      redisUrl: 'redis://stream-redis:6379/1',
+      clientFactory: streamFactory
+    });
+    expect(streamRuntime).not.toBe(defaultRuntime);
+    expect(getConfiguredStreamRedisRuntime()).toBe(streamRuntime);
+    expect(hasSeparateStreamRedisRuntime()).toBe(true);
+    expect(getStreamRedisRuntime()).toBe(streamRuntime);
+    expect(
+      configureStreamRedisRuntime({
+        redisUrl: ' redis://stream-redis:6379/1 ',
+        clientFactory: streamFactory
+      })
+    ).toBe(streamRuntime);
+
+    expect(() =>
+      configureStreamRedisRuntime({
+        redisUrl: 'redis://other-stream-redis:6379/2',
+        clientFactory: streamFactory
+      })
+    ).toThrow('Stream Redis runtime is already configured with a different connection target');
+
+    // Closing stream runtime leaves default runtime intact and restores fallback.
+    await closeStreamRedisRuntime();
+    expect(getConfiguredStreamRedisRuntime()).toBeUndefined();
+    expect(hasSeparateStreamRedisRuntime()).toBe(false);
+    expect(getStreamRedisRuntime()).toBe(defaultRuntime);
+    expect(getConfiguredRedisRuntime()).toBe(defaultRuntime);
   });
 });

@@ -31,15 +31,19 @@ vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
   teamFrequencyLimit: vi.fn(async () => true)
 }));
-vi.mock('@fastgpt/service/core/app/version/controller', () => ({
-  getAppLatestVersion: vi.fn(async () => ({
+vi.mock('@fastgpt/service/core/app/version/controller', () => {
+  const version = {
     versionId: '68ad85a7463006c963799a06',
     nodes: [],
     edges: [],
     chatConfig: {},
     resources: []
-  }))
-}));
+  };
+  return {
+    getAppLatestVersion: vi.fn(async () => version),
+    getAppVersionById: vi.fn(async () => version)
+  };
+});
 vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/utils/fileLimits')>()),
   getWorkflowFileLimits: vi.fn(async () => ({ maxFileAmount: 5, maxBytesPerFile: 1024 }))
