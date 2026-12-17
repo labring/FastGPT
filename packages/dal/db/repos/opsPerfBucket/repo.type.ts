@@ -1,10 +1,9 @@
 import z from 'zod';
-import {
-  OpsPerfGranularityValues,
-  type DatasetIndexScale,
-  type DatasetSearchModeMetricValue,
-  type OpsPerfDomain,
-  type OpsPerfGranularity
+import type {
+  DatasetIndexScale,
+  DatasetSearchModeMetricValue,
+  OpsPerfDomain,
+  OpsPerfGranularity
 } from '@fastgpt/global/common/opsPerf/constants';
 import {
   DatasetEmbeddingMetricsSchema,
@@ -12,6 +11,8 @@ import {
   DatasetRerankMetricsSchema,
   DatasetSearchBucketStagesSchema,
   DatasetSearchMetricsSchema,
+  OpsPerfGranularityReadSchema,
+  OpsPerfGranularityWriteSchema,
   OpsPerfHistogramSchema,
   OpsPerfTotalStatsSchema
 } from '@fastgpt/global/common/opsPerf/type';
@@ -85,7 +86,7 @@ const DatasetQueryExtensionMetricsReadSchema = toNullishOptionalObjectReadSchema
 const OpsPerfBucketBaseReadSchema = z.object({
   _id: EntityIdSchema,
   schemaVersion: nullishToDefault(z.number().int(), 1),
-  granularity: nullishToDefault(z.enum(OpsPerfGranularityValues), '1h'),
+  granularity: nullishToDefault(OpsPerfGranularityReadSchema, '1h'),
   bucketTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
   dimKey: z.string(),
@@ -144,7 +145,7 @@ const DatasetQueryExtensionMetricsWriteSchema = withStrictSafeWriteObject(
 
 const MergeOpsPerfBucketBaseWriteSchema = z.object({
   schemaVersion: z.number().int().default(1),
-  granularity: z.enum(OpsPerfGranularityValues).default('1h'),
+  granularity: OpsPerfGranularityWriteSchema.default('1h'),
   bucketTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
   dimKey: z.string(),

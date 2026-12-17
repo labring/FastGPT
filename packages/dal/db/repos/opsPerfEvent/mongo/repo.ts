@@ -1,6 +1,6 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
-import { OpsPerfDomainValues, type OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
+import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
+import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -111,7 +111,7 @@ export class MongoOpsPerfEventRepository
     list: Extract<OpsPerfEventDomainDTO, { domain: D }>[];
   }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const validDomain = z.enum(OpsPerfDomainValues).parse(domain);
+    const validDomain = OpsPerfDomainWriteSchema.parse(domain);
     const validStartTime = PersistedDateSchema.parse(startTime);
     const safePageNum = Number.isFinite(pageNum) && pageNum >= 1 ? Math.trunc(pageNum) : 1;
     const safeLimit = clampQueryLimit(pageSize, {

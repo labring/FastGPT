@@ -13,8 +13,19 @@ import {
   mergeIntervals,
   type OpsPerfHistogram
 } from '@fastgpt/global/common/opsPerf/histogram';
-import { OpsPerfBucketSchema, OpsPerfEventSchema } from '@fastgpt/global/common/opsPerf/type';
-import { GetDatasetSearchPerfResponseSchema } from '@fastgpt/global/openapi/admin/ops/performance';
+import {
+  OpsPerfBucketSchema,
+  OpsPerfErrorCodeWriteSchema,
+  OpsPerfEventSchema
+} from '@fastgpt/global/common/opsPerf/type';
+import { GetDataChartsQuerySchema } from '@fastgpt/global/openapi/admin/dashboard/api';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  DatasetSearchPerfEventItemSchema,
+  GetDatasetSearchPerfEventsQuerySchema,
+  GetDatasetSearchPerfQuerySchema,
+  GetDatasetSearchPerfResponseSchema
+} from '@fastgpt/global/openapi/admin/ops/performance';
 
 describe('opsPerf histogram and scale utilities', () => {
   it('maps duration values to expected logarithmic bucket indexes', () => {
@@ -182,12 +193,187 @@ describe('opsPerf histogram and scale utilities', () => {
     expect(evt.domain).toBe('dataset.rerank');
     expect(evt.errorCode).toBe('RERANK_FALLBACK');
     expect('errorMessage' in evt).toBe(false);
-    expect(() =>
-      OpsPerfEventSchema.parse({
-        ...evt,
-        errorCode: 'RAW_UNTRUSTED_CODE'
-      })
-    ).toThrow();
+    expect(OpsPerfErrorCodeWriteSchema.safeParse('RERANK_FALLBACK')).toEqual({
+      success: true,
+      data: 'RERANK_FALLBACK'
+    });
+    const invalidErrCode = OpsPerfErrorCodeWriteSchema.safeParse('RAW_UNTRUSTED_CODE');
+    expect(invalidErrCode.success).toBe(false);
+    if (!invalidErrCode.success) {
+      expect(invalidErrCode.error.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'invalid_value', path: [] })])
+      );
+    }
+
+    const unknownBucket = OpsPerfBucketSchema.parse({
+      ...bucket,
+      granularity: '1d'
+    });
+    expect(unknownBucket.granularity).toBe('unknown');
+
+    const unknownEvt = OpsPerfEventSchema.parse({
+      ...evt,
+      reason: 'future_reason',
+      status: 'future_status',
+      errorCode: 'RAW_UNTRUSTED_CODE'
+    });
+    expect(unknownEvt.reason).toBe('unknown');
+    expect(unknownEvt.status).toBe('unknown');
+    expect(unknownEvt.errorCode).toBeUndefined();
+  });
+
+  it('enforces strict query filters and degrades unknown admin performance response enums', () => {
+    const assertInvalidEnum = (
+      result: {
+        success: boolean;
+        error?: { issues: Array<{ code: string; path: PropertyKey[] }> };
+      },
+      expectedPath: PropertyKey[]
+    ) => {
+      expect(result.success).toBe(false);
+      if (!result.success && result.error) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_value', path: expectedPath })
+          ])
+        );
+      }
+    };
+
+    // 合法基线
+    expect(
+      GetDatasetSearchPerfQuerySchema.safeParse({
+        rangeHours: 24,
+        searchMode: 'embedding',
+        indexScale: 's_10k'
+      }).success
+    ).toBe(true);
+    expect(
+      GetDatasetSearchPerfEventsQuerySchema.safeParse({
+        rangeHours: 24,
+        reason: 'error',
+        searchMode: 'mixedRecall',
+        indexScale: 'm_100k'
+      }).success
+    ).toBe(true);
+    expect(
+      GetDataChartsQuerySchema.safeParse({
+        startTime: '2026-01-01',
+        granularity: 'month',
+        sources: [UsageSourceEnum.fastgpt]
+      }).success
+    ).toBe(true);
+
+    // 非法枚举精确拒绝原因与字段路径断言
+    assertInvalidEnum(
+      GetDatasetSearchPerfQuerySchema.safeParse({ rangeHours: 24, searchMode: 'futureMode' }),
+      ['searchMode']
+    );
+    assertInvalidEnum(
+      GetDatasetSearchPerfQuerySchema.safeParse({ rangeHours: 24, indexScale: 'futureScale' }),
+      ['indexScale']
+    );
+    assertInvalidEnum(
+      GetDatasetSearchPerfEventsQuerySchema.safeParse({ rangeHours: 24, reason: 'futureReason' }),
+      ['reason']
+    );
+    assertInvalidEnum(
+      GetDataChartsQuerySchema.safeParse({ startTime: '2026-01-01', granularity: 'year' }),
+      ['granularity']
+    );
+    assertInvalidEnum(
+      GetDataChartsQuerySchema.safeParse({
+        startTime: '2026-01-01',
+        sources: ['unknown_source']
+      }),
+      ['sources', 0]
+    );
+
+    const degradedOverview = GetDatasetSearchPerfResponseSchema.parse({
+      meta: {
+        searchEngine: 'future_engine',
+        bucketGranularity: 'week'
+      },
+      summary: {
+        totalCount: 1,
+        avgMs: 100,
+        p50Ms: 100,
+        p95Ms: 100,
+        p99Ms: 100,
+        dbAvgMs: 50,
+        errorCount: 0,
+        errorRate: 0,
+        rerankTriggerRate: 0,
+        rerankAvgMs: 0,
+        rerankP95Ms: 0,
+        rerankFallbackRate: 0,
+        queryExtTriggerRate: 0,
+        queryExtAvgMs: 0,
+        queryExtP95Ms: 0,
+        queryExtFailRate: 0
+      },
+      trend: [],
+      indexScaleStats: [
+        {
+          scale: 'xxxl_future',
+          count: 1,
+          ratio: 1,
+          avgMs: 100,
+          p50Ms: 100,
+          p95Ms: 100,
+          p99Ms: 100,
+          errorRate: 0,
+          pgHnswRate: null
+        }
+      ],
+      vectorSearchPerf: { count: 0, triggerRate: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 },
+      fullTextSearchPerf: { count: 0, triggerRate: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 },
+      stageStats: [
+        {
+          key: 'futureStage',
+          step: '9',
+          group: 'parallel-future',
+          triggerCount: 1,
+          triggerRate: 1,
+          avgMs: 20,
+          p95Ms: 20,
+          maxMs: 20,
+          errorCount: 0,
+          globalContributionMs: 20
+        }
+      ],
+      rerankByModel: [],
+      queryExtensionByModel: []
+    });
+    expect(degradedOverview.meta.searchEngine).toBe('unknown');
+    expect(degradedOverview.meta.bucketGranularity).toBe('unknown');
+    expect(degradedOverview.indexScaleStats[0]?.scale).toBe('unknown');
+    expect(degradedOverview.stageStats[0]?.group).toBe('serial');
+
+    const degradedEvent = DatasetSearchPerfEventItemSchema.parse({
+      id: 'evt-1',
+      createTime: '2026-11-23T08:30:00.000Z',
+      reason: 'future_reason',
+      status: 'future_status',
+      errorCode: 'FUTURE_ERR',
+      resourceIds: [],
+      totalMs: 120,
+      dims: {
+        searchMode: 'future_mode',
+        indexScale: 'future_scale',
+        usingReRank: false,
+        usingExtension: false,
+        searchEngine: 'future_engine'
+      },
+      stages: {},
+      detail: {}
+    });
+    expect(degradedEvent.reason).toBe('unknown');
+    expect(degradedEvent.status).toBe('unknown');
+    expect(degradedEvent.errorCode).toBeUndefined();
+    expect(degradedEvent.dims.searchMode).toBe('unknown');
+    expect(degradedEvent.dims.indexScale).toBe('unknown');
+    expect(degradedEvent.dims.searchEngine).toBe('unknown');
   });
 
   it('computes interval union duration across parallel overlaps and non-member gaps', () => {

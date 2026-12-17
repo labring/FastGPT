@@ -41,6 +41,7 @@ import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/o
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { EventWaterfallCard } from './EventWaterfallCard';
+import { getOpsPerfEventReasonMeta, getOpsPerfEventStatusMeta } from './utils';
 
 const CardBoxStyle = {
   bg: 'white',
@@ -107,18 +108,7 @@ export default function DatasetSearchPerf(): JSX.Element {
       embedding: t('common:core.dataset.search.mode.embedding'),
       fullTextRecall: t('common:core.dataset.search.mode.fullTextRecall'),
       mixedRecall: t('common:core.dataset.search.mode.mixedRecall'),
-      unknown: t('admin:ops_perf_scale_unknown')
-    }),
-    [t]
-  );
-
-  const reasonLabelMap = useMemo<
-    Record<OpsPerfEventReason, { label: string; color: ColorSchemaType }>
-  >(
-    () => ({
-      error: { label: t('admin:ops_perf_reason_error'), color: 'red' },
-      degraded: { label: t('admin:ops_perf_reason_degraded'), color: 'yellow' },
-      sample: { label: t('admin:ops_perf_reason_sample'), color: 'blue' }
+      unknown: t('common:UnKnow')
     }),
     [t]
   );
@@ -264,7 +254,7 @@ export default function DatasetSearchPerf(): JSX.Element {
   );
 
   const maxScaleP95 = useMemo(
-    () => Math.max(...(overview?.indexScaleStats?.map((s) => s.p95Ms) ?? [1]), 1),
+    () => Math.max(...(overview?.indexScaleStats?.map((s) => s.p95Ms ?? 0) ?? [1]), 1),
     [overview]
   );
 
@@ -311,11 +301,11 @@ export default function DatasetSearchPerf(): JSX.Element {
   const eventReasonOptions = useMemo(
     () => [
       { label: t('admin:ops_perf_reason_all'), value: 'all' as const },
-      { label: reasonLabelMap.error.label, value: 'error' as const },
-      { label: reasonLabelMap.degraded.label, value: 'degraded' as const },
-      { label: reasonLabelMap.sample.label, value: 'sample' as const }
+      { label: t(getOpsPerfEventReasonMeta('error').labelKey), value: 'error' as const },
+      { label: t(getOpsPerfEventReasonMeta('degraded').labelKey), value: 'degraded' as const },
+      { label: t(getOpsPerfEventReasonMeta('sample').labelKey), value: 'sample' as const }
     ],
-    [reasonLabelMap, t]
+    [t]
   );
 
   // 摘要看板分两行（每行 3 项）：第一行总量/失败率/端到端检索平均耗时，第二行数据库/重排/问题优化拆解耗时
@@ -543,7 +533,9 @@ export default function DatasetSearchPerf(): JSX.Element {
                 description={
                   overview?.meta?.bucketGranularity === 'hour'
                     ? t('admin:ops_perf_trend_sub_hour')
-                    : t('admin:ops_perf_trend_sub_day')
+                    : overview?.meta?.bucketGranularity === 'day'
+                      ? t('admin:ops_perf_trend_sub_day')
+                      : undefined
                 }
                 HeaderRightChildren={
                   <HStack spacing={3} fontSize={'xs'} color={'myGray.600'}>
@@ -591,30 +583,60 @@ export default function DatasetSearchPerf(): JSX.Element {
 
               <Box>
                 {(overview?.indexScaleStats ?? []).map((row) => {
-                  const isSelected = indexScale === row.scale;
-                  const p50Width = Math.min(100, (row.p50Ms / maxScaleP95) * 100);
-                  const p95Width = Math.min(100, (row.p95Ms / maxScaleP95) * 100);
+                  const isFilterable = row.filterable !== false;
+                  const isSelected = isFilterable && indexScale === row.scale;
+                  const percentiles =
+                    row.p50Ms !== null && row.p95Ms !== null
+                      ? { p50Ms: row.p50Ms, p95Ms: row.p95Ms }
+                      : null;
+                  const p50Width = percentiles
+                    ? Math.min(100, (percentiles.p50Ms / maxScaleP95) * 100)
+                    : 0;
+                  const p95Width = percentiles
+                    ? Math.min(100, (percentiles.p95Ms / maxScaleP95) * 100)
+                    : 0;
                   return (
-                    <Box
+                    <Button
                       key={row.scale}
+                      type={'button'}
+                      variant={'unstyled'}
+                      display={'block'}
+                      w={'full'}
+                      h={'auto'}
                       py={2}
                       px={2.5}
                       mb={1.5}
+                      textAlign={'left'}
+                      fontWeight={'normal'}
                       borderRadius={'md'}
-                      cursor={'pointer'}
+                      cursor={isFilterable ? 'pointer' : 'default'}
                       bg={isSelected ? 'primary.50' : 'transparent'}
                       borderWidth={'1px'}
                       borderColor={isSelected ? 'primary.300' : 'transparent'}
-                      _hover={{ bg: isSelected ? 'primary.50' : 'myGray.50' }}
-                      onClick={() =>
-                        setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale))
+                      isDisabled={!isFilterable}
+                      aria-pressed={isFilterable ? isSelected : undefined}
+                      _hover={
+                        isFilterable ? { bg: isSelected ? 'primary.50' : 'myGray.50' } : undefined
                       }
+                      _focusVisible={{
+                        outline: '2px solid',
+                        outlineColor: 'primary.500',
+                        outlineOffset: '1px'
+                      }}
+                      _disabled={{
+                        opacity: 1,
+                        cursor: 'default'
+                      }}
+                      onClick={() => {
+                        if (!isFilterable) return;
+                        setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale));
+                      }}
                     >
                       <Flex
                         justify={'space-between'}
                         align={'center'}
                         fontSize={'xs'}
-                        mb={1}
+                        mb={percentiles ? 1 : 0}
                         gap={2}
                       >
                         <HStack spacing={1.5} minW={0} flexWrap={'nowrap'}>
@@ -642,36 +664,51 @@ export default function DatasetSearchPerf(): JSX.Element {
                           whiteSpace={'nowrap'}
                           flexShrink={0}
                         >
-                          <Text as={'span'} color={'blue.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p50Ms)}
-                          </Text>
-                          {' / '}
-                          <Text as={'span'} color={'orange.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p95Ms)} ms
-                          </Text>
+                          {percentiles ? (
+                            <>
+                              <Text as={'span'} color={'blue.600'} fontWeight={'semibold'}>
+                                {Math.round(percentiles.p50Ms)}
+                              </Text>
+                              {' / '}
+                              <Text as={'span'} color={'orange.600'} fontWeight={'semibold'}>
+                                {Math.round(percentiles.p95Ms)} ms
+                              </Text>
+                            </>
+                          ) : (
+                            <Text as={'span'} color={'myGray.400'}>
+                              -
+                            </Text>
+                          )}
                         </Text>
                       </Flex>
-                      <Box h={'8px'} bg={'myGray.100'} borderRadius={'full'} position={'relative'}>
+                      {percentiles && (
                         <Box
-                          position={'absolute'}
-                          left={0}
-                          top={0}
-                          bottom={0}
-                          w={`${p95Width.toFixed(1)}%`}
-                          bg={'orange.300'}
+                          h={'8px'}
+                          bg={'myGray.100'}
                           borderRadius={'full'}
-                        />
-                        <Box
-                          position={'absolute'}
-                          left={0}
-                          top={0}
-                          bottom={0}
-                          w={`${p50Width.toFixed(1)}%`}
-                          bg={'blue.500'}
-                          borderRadius={'full'}
-                        />
-                      </Box>
-                    </Box>
+                          position={'relative'}
+                        >
+                          <Box
+                            position={'absolute'}
+                            left={0}
+                            top={0}
+                            bottom={0}
+                            w={`${p95Width.toFixed(1)}%`}
+                            bg={'orange.300'}
+                            borderRadius={'full'}
+                          />
+                          <Box
+                            position={'absolute'}
+                            left={0}
+                            top={0}
+                            bottom={0}
+                            w={`${p50Width.toFixed(1)}%`}
+                            bg={'blue.500'}
+                            borderRadius={'full'}
+                          />
+                        </Box>
+                      )}
+                    </Button>
                   );
                 })}
                 {(overview?.indexScaleStats?.length ?? 0) === 0 && (
@@ -1265,7 +1302,8 @@ export default function DatasetSearchPerf(): JSX.Element {
                 </Thead>
                 <Tbody fontSize={'xs'}>
                   {eventList.map((item) => {
-                    const reasonMeta = reasonLabelMap[item.reason];
+                    const reasonMeta = getOpsPerfEventReasonMeta(item.reason);
+                    const statusMeta = getOpsPerfEventStatusMeta(item.status);
                     const isSelected = detailEvent?.id === item.id;
                     const allDatasets = item.datasets.length
                       ? item.datasets
@@ -1292,7 +1330,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                             px={2}
                             py={0.5}
                           >
-                            {reasonMeta.label}
+                            {t(reasonMeta.labelKey)}
                           </MyTag>
                         </Td>
                         <Td>{modeLabelMap[item.dims.searchMode] ?? item.dims.searchMode}</Td>
@@ -1357,13 +1395,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                           isNumeric
                           fontFamily={'mono'}
                           fontWeight={'bold'}
-                          color={
-                            item.status === 'error'
-                              ? 'red.600'
-                              : item.status === 'degraded'
-                                ? 'orange.600'
-                                : 'myGray.900'
-                          }
+                          color={statusMeta.durationColor}
                         >
                           {formatMs(item.totalMs)}
                         </Td>

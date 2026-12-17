@@ -1,10 +1,10 @@
 import type { FilterQuery } from 'mongoose';
-import z from 'zod';
+import type z from 'zod';
+import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import {
-  OpsPerfDomainValues,
-  OpsPerfGranularityValues,
-  type OpsPerfDomain
-} from '@fastgpt/global/common/opsPerf/constants';
+  OpsPerfDomainWriteSchema,
+  OpsPerfGranularityWriteSchema
+} from '@fastgpt/global/common/opsPerf/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -139,8 +139,8 @@ export class MongoOpsPerfBucketRepository
     useReadReplica
   }: FindOpsPerfBucketsSinceParams<D>): Promise<Extract<OpsPerfBucketDomainDTO, { domain: D }>[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const validDomain = z.enum(OpsPerfDomainValues).parse(domain);
-    const validGranularity = z.enum(OpsPerfGranularityValues).parse(granularity);
+    const validDomain = OpsPerfDomainWriteSchema.parse(domain);
+    const validGranularity = OpsPerfGranularityWriteSchema.parse(granularity);
     const validStartTime = PersistedDateSchema.parse(startTime);
 
     const filter: FilterQuery<OpsPerfBucketMongoDoc> = {
