@@ -576,6 +576,107 @@ describe.each(createContractBackends({ mongoCollections: [openApiMongoCollection
       ).toBe(2);
       expect(await repo.findById({ id: appKey2._id })).toBeNull();
       expect(await repo.findById({ id: p1._id })).not.toBeNull();
+
+      // 对称覆盖全部 5 个个人维度查询/更新方法对「缺失 type 历史个人 Key」的兼容，且排除 type: null / unknown 脏行
+      const legacyScopeMember = createEntityId();
+      const legacyAppId = createEntityId();
+      const legacyTagId = createEntityId();
+      const legacyNoTypeManageId = new Types.ObjectId();
+      const legacyCorruptNullTypeId = new Types.ObjectId();
+      const legacyCorruptUnknownTypeId = new Types.ObjectId();
+
+      await ctx.insertRawRow({
+        table: OpenApiCollectionName,
+        row: {
+          _id: legacyNoTypeManageId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(legacyScopeMember),
+          apiKey: 'fg-legacy-personal-no-type-all5',
+          appId: new Types.ObjectId(legacyAppId),
+          appName: 'Legacy App Snapshot',
+          tagIds: [new Types.ObjectId(legacyTagId)]
+        }
+      });
+      await ctx.insertRawRow({
+        table: OpenApiCollectionName,
+        row: {
+          _id: legacyCorruptNullTypeId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(legacyScopeMember),
+          type: null,
+          apiKey: 'fg-legacy-corrupt-null-type',
+          appId: new Types.ObjectId(legacyAppId),
+          appName: 'Corrupt Null',
+          tagIds: [new Types.ObjectId(legacyTagId)]
+        }
+      });
+      await ctx.insertRawRow({
+        table: OpenApiCollectionName,
+        row: {
+          _id: legacyCorruptUnknownTypeId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(legacyScopeMember),
+          type: 'unknown',
+          apiKey: 'fg-legacy-corrupt-unknown-type',
+          appId: new Types.ObjectId(legacyAppId),
+          appName: 'Corrupt Unknown',
+          tagIds: [new Types.ObjectId(legacyTagId)]
+        }
+      });
+
+      // 1) listForManage(personal)
+      const managedLegacyKeys = await repo.listForManage({
+        teamId,
+        type: ApiKeyTypeEnum.personal,
+        tmbId: legacyScopeMember,
+        tags: [legacyTagId]
+      });
+      expect(managedLegacyKeys.map((item) => item._id)).toEqual([
+        legacyNoTypeManageId.toHexString()
+      ]);
+
+      // 2) countForCreateQuota(personal)
+      expect(
+        await repo.countForCreateQuota({
+          teamId,
+          type: ApiKeyTypeEnum.personal,
+          tmbId: legacyScopeMember,
+          excludeDisabled: true
+        })
+      ).toBe(1);
+
+      // 3) countPersonalKeysByTagIds
+      expect(
+        await repo.countPersonalKeysByTagIds({
+          teamId,
+          tmbId: legacyScopeMember,
+          tagIds: [legacyTagId]
+        })
+      ).toEqual([{ tagId: legacyTagId, count: 1 }]);
+
+      // 4) unbindTagFromPersonalKeys
+      expect(
+        await repo.unbindTagFromPersonalKeys({
+          teamId,
+          tmbId: legacyScopeMember,
+          tagId: legacyTagId
+        })
+      ).toBe(1);
+      expect((await repo.findById({ id: legacyNoTypeManageId.toHexString() }))?.tagIds).toEqual([]);
+
+      // 5) unsetDefaultAppByApps
+      expect(await repo.unsetDefaultAppByApps({ teamId, appIds: [legacyAppId] })).toBe(1);
+      const unsetLegacyNoType = await repo.findById({ id: legacyNoTypeManageId.toHexString() });
+      expect(unsetLegacyNoType?.appId).toBeUndefined();
+      expect(unsetLegacyNoType?.appName).toBeUndefined();
+
+      // 损坏 type 行在 unset/unbind 后应保持未改动
+      const model = getDbRuntime().bindMongoModel<OpenApiMongoDoc, Model<OpenApiMongoDoc>>(
+        openApiMongoCollection
+      );
+      const untouchedCorrupt = await model.findById(legacyCorruptNullTypeId).lean();
+      expect(untouchedCorrupt?.appId?.toHexString()).toBe(legacyAppId);
+      expect(untouchedCorrupt?.tagIds?.map(String)).toEqual([legacyTagId]);
     });
 
     it('normalizes historical raw rows and rejects corrupted fields fail-fast', async () => {
@@ -890,6 +991,36 @@ describe('OpenApiRepository Mongo-specific behavior, legacy upgrade, hybrid mode
       });
       expect(transferExplain.explain.hasStage('IXSCAN')).toBe(true);
       expect(transferExplain.explain.hasCollscan).toBe(false);
+
+      const unsetExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateMany',
+        run: () => repo.unsetDefaultAppByApps({ teamId, appIds: [appId] })
+      });
+      expect(unsetExplain.explain.hasStage('IXSCAN')).toBe(true);
+      expect(unsetExplain.explain.hasCollscan).toBe(false);
+
+      const unbindExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateMany',
+        run: () => repo.unbindTagFromPersonalKeys({ teamId, tmbId, tagId })
+      });
+      expect(unbindExplain.explain.hasStage('IXSCAN')).toBe(true);
+      expect(unbindExplain.explain.hasCollscan).toBe(false);
+
+      const aggSpy = vi.spyOn(model, 'aggregate');
+      try {
+        await repo.countPersonalKeysByTagIds({ teamId, tmbId, tagIds: [tagId] });
+        const capturedPipeline = aggSpy.mock.calls[0]?.[0];
+        expect(capturedPipeline).toBeDefined();
+        const tagCountExplain = inspectMongoExplainResult(
+          await model.aggregate(capturedPipeline!).explain('executionStats')
+        );
+        expect(tagCountExplain.hasStage('IXSCAN')).toBe(true);
+        expect(tagCountExplain.hasCollscan).toBe(false);
+      } finally {
+        aggSpy.mockRestore();
+      }
     } finally {
       await harness.close();
     }

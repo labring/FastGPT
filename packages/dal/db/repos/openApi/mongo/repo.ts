@@ -44,6 +44,14 @@ const OPEN_API_PROJECTION = {
   limit: 1
 } as const;
 
+/**
+ * 匹配个人 Key（含未迁移 `type` 字段的历史文档），
+ * 同时排除显式 `type: null` / 非法枚举等损坏文档，与 `OpenApiDomainReadSchema` 读口径保持一致。
+ */
+const buildPersonalKeyTypeFilter = (): FilterQuery<OpenApiMongoDoc> => ({
+  $or: [{ type: ApiKeyTypeEnum.personal }, { type: { $exists: false } }]
+});
+
 export class MongoOpenApiRepository
   extends MongoRepositoryBase<OpenApiMongoDoc, typeof OpenApiDomainReadSchema>
   implements OpenApiRepository
@@ -156,7 +164,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (tmbId !== undefined) {
       const tmbOid = this.tryOid(tmbId);
@@ -203,7 +211,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (appId !== undefined) {
       const appOid = this.tryOid(appId);
@@ -526,7 +534,7 @@ export class MongoOpenApiRepository
       const result = await this.model.updateMany(
         {
           teamId: teamOid,
-          type: ApiKeyTypeEnum.personal,
+          ...buildPersonalKeyTypeFilter(),
           appId: buildEqOrInFilter(chunk)
         },
         {
@@ -564,9 +572,9 @@ export class MongoOpenApiRepository
         [
           {
             $match: {
-              type: ApiKeyTypeEnum.personal,
               teamId: teamOid,
               tmbId: tmbOid,
+              ...buildPersonalKeyTypeFilter(),
               tagIds: { $type: 'array', $in: chunk }
             }
           },
@@ -620,9 +628,9 @@ export class MongoOpenApiRepository
     // 历史脏数据 tagIds 可能为 null 或非数组，必须先用 $type: 'array' 过滤避免 Mongo $pull 报错 16837。
     const result = await this.model.updateMany(
       {
-        type: ApiKeyTypeEnum.personal,
         teamId: teamOid,
         tmbId: tmbOid,
+        ...buildPersonalKeyTypeFilter(),
         tagIds: { $type: 'array', $in: [tagOid] }
       },
       {
