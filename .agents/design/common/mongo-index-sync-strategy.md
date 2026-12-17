@@ -178,3 +178,11 @@ key 匹配规则：
 1. 增加 Root 管理员 inspect/apply API 或等价脚本，提供启动日志之外的诊断入口；apply 仍只允许执行 manager 定义的安全动作。
 2. 单独评估并迁移 `llm_request_records.requestId_1`。
 3. 为新索引逐步采用 `fg_<collection>_<purpose>` 显式命名规范；旧索引不做批量改名。
+4. **4.20.0 物理清理待办（Expand-Contract Phase 2）**：以下 4 个冗余索引已在 4.19.0（PR #9047）移除 Schema 声明与查询 `.hint()`；待 4.19.0 全量发布过窗（无 `v4.18.x` 节点混跑）后，在 `projects/app/src/migration/tasks/4200/<YYYYMMDD>_cleanup_mongo_indexes/` 复用 `createMongoIndexCleanupMigration` 按下表精确签名物理删除：
+
+| 集合 (`datasource`) | 待删 `indexName` | `key` | `options` | 前置 `requiredIndexes` | 移除原因 |
+| --- | --- | --- | --- | --- | --- |
+| `dataset_collections` (`main`) | `teamId_1_datasetId_1_tags.tagId_1` | `{ teamId: 1, datasetId: 1, 'tags.tagId': 1 }` | `{}` | `{ key: { teamId: 1, datasetId: 1, 'tags.tagId': 1, 'tags.value': 1 }, options: {} }` | 4.19 已移除 `query.hint()`，由 4 键标签复合索引前缀覆盖 |
+| `apps` (`main`) | `teamId_1_deleteTime_1_resourceRefs.skillIds_1` | `{ teamId: 1, deleteTime: 1, 'resourceRefs.skillIds': 1 }` | `{}` | 无（全仓零 DB 查询依赖） | 反查路径已退役，仅保留内存历史读回退 |
+| `chats` (`main`) | `teamId_1_updateTime_-1` | `{ teamId: 1, updateTime: -1 }` | `{}` | `{ key: { teamId: 1, updateTime: -1, _id: -1 }, options: { name: 'fg_chats_retention_cursor' } }` | 由 4.19 新增的 `fg_chats_retention_cursor` 严格前缀覆盖 |
+| `chats` (`main`) | `shareId_1_outLinkUid_1_updateTime_-1` | `{ shareId: 1, outLinkUid: 1, updateTime: -1 }` | `{ partialFilterExpression: { shareId: { $exists: true } } }` | `{ key: { 'publishSource.type': 1, 'publishSource.id': 1, outLinkUid: 1, updateTime: -1 }, options: { partialFilterExpression: { 'publishSource.id': { $exists: true } } } }` | 分享历史查询已全切 `publishSource`（保留 `shareId` 字段） |
