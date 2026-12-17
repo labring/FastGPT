@@ -166,28 +166,32 @@ describe.each(backends)('OrgRepository contract ($name)', (backend) => {
   it('handles materialized path queries, regex-escaped search, subtree prefix matching, and atomic path updates', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
-    const [root, parent, childA, childB, siblingSpecial] = await repo.createMany({
-      items: [
-        { teamId, pathId: 'root', path: '', name: 'ROOT' },
-        { teamId, pathId: 'dept.1', path: '/root', name: 'Dept [Alpha]' },
-        { teamId, pathId: 'sub1', path: '/root/dept.1', name: 'Sub 1' },
-        { teamId, pathId: 'leaf1', path: '/root/dept.1/sub1', name: 'Leaf 1' },
-        { teamId, pathId: 'deptX1', path: '/root/deptX1', name: 'Dot Collision' }
-      ]
-    });
+    const [root, parent, childA, childB, siblingSpecial, siblingPrefixChild] =
+      await repo.createMany({
+        items: [
+          { teamId, pathId: 'root', path: '', name: 'ROOT' },
+          { teamId, pathId: 'dept.1', path: '/root', name: 'Dept [Alpha]' },
+          { teamId, pathId: 'sub1', path: '/root/dept.1', name: 'Sub 1' },
+          { teamId, pathId: 'leaf1', path: '/root/dept.1/sub1', name: 'Leaf 1' },
+          { teamId, pathId: 'deptX1', path: '/root/deptX1', name: 'Dot Collision' },
+          { teamId, pathId: 'sub_extra', path: '/root/dept.1_extra', name: 'Sibling Prefix Child' }
+        ]
+      });
     await repo.create({
       data: { teamId: otherTeamId, pathId: 'dept.1', path: '/root', name: 'Foreign Dept' }
     });
 
-    // 物化路径前缀必须精确转义正则元字符（`.` 不得误匹配 `X`）
+    // 物化路径前缀必须精确转义正则元字符并按 `/` 边界匹配（不得误匹配 `.` -> `X` 或 `/root/dept.1_extra`）
     const prefixPaths = await repo.listPathsByTeamAndPathPrefix({
       teamId,
       pathPrefix: '/root/dept.1'
     });
     expect(prefixPaths.map((item) => item._id).sort()).toEqual([childA._id, childB._id].sort());
     expect(prefixPaths.some((item) => item._id === siblingSpecial._id)).toBe(false);
+    expect(prefixPaths.some((item) => item._id === siblingPrefixChild._id)).toBe(false);
 
     expect(await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: '/root/dept.1' })).toBe(true);
+    expect(await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: '/root/dept' })).toBe(false);
     expect(
       await repo.existsByTeamAndPathPrefix({ teamId, pathPrefix: '/root/dept.1/sub1/leaf1' })
     ).toBe(false);
