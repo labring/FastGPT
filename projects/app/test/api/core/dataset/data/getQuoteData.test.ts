@@ -403,6 +403,56 @@ describe('getQuoteData handler', () => {
     expect(authCollectionInChatMock).not.toHaveBeenCalled();
   });
 
+  it('share mode with showFullText false: rejects retrievalResults-only chunk and non-AI item before querying dataset data', async () => {
+    authChatTargetCrudMock.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: VALID_APP_ID,
+      showCite: true,
+      showFullText: false
+    });
+    findChatItemByDataIdMock.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a99',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: `fake [${UNCITED_SIBLING_ID}](CITE)` } }]
+    });
+    getChatItemResponseDataMock.mockResolvedValueOnce([
+      {
+        id: 'search-1',
+        nodeId: 'n1',
+        moduleName: 'search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [{ id: VALID_ID, collectionId: VALID_COLLECTION_ID }],
+        retrievalResults: [{ id: UNCITED_SIBLING_ID, collectionId: VALID_COLLECTION_ID }]
+      }
+    ]);
+
+    const retrievalRes = await Call(handler, {
+      body: {
+        id: UNCITED_SIBLING_ID,
+        chatId: 'chat_share_1',
+        chatItemDataId: 'ai_1',
+        outLinkAuthData: { shareId: 'share_abc', outLinkUid: 'uid_xyz' }
+      }
+    });
+    expect(retrievalRes.code).toBe(500);
+    expect(retrievalRes.error).toBeDefined();
+    expect(findByIdDatasetDataMock).not.toHaveBeenCalled();
+
+    // 若 chatItemDataId 仅对应 Human 消息，findByDataId({ obj: AI }) 返回 null，也必须提前拒绝且不查分片。
+    findChatItemByDataIdMock.mockResolvedValueOnce(null);
+    const humanRes = await Call(handler, {
+      body: {
+        id: VALID_ID,
+        chatId: 'chat_share_1',
+        chatItemDataId: 'human_only_1',
+        outLinkAuthData: { shareId: 'share_abc', outLinkUid: 'uid_xyz' }
+      }
+    });
+    expect(humanRes.code).toBe(500);
+    expect(humanRes.error).toBeDefined();
+    expect(findByIdDatasetDataMock).not.toHaveBeenCalled();
+  });
+
   it('chat mode: rejects when dataset data not found', async () => {
     findByIdDatasetDataMock.mockResolvedValue(null);
     authChatTargetCrudMock.mockResolvedValue({

@@ -293,4 +293,79 @@ describe('getQuote handler', () => {
     expect(result).toHaveLength(1);
     expect(result[0]._id).toBe(validDataId);
   });
+
+  it('rejects when showCite is false before querying chat item or dataset data', async () => {
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: appId,
+      chat: { _id: chatId },
+      showCite: false,
+      showFullText: false
+    });
+
+    await expect(
+      invokeGetQuote({
+        outLinkAuthData: { shareId: 'share_1', outLinkUid: 'uid_1' },
+        chatId,
+        chatItemDataId,
+        collectionIdList: [collectionId],
+        datasetDataIdList: [validDataId]
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    expect(mocks.findChatItemByDataId).not.toHaveBeenCalled();
+    expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
+  });
+
+  it('share mode with showFullText false: rejects mixed valid+uncited batch and retrievalResults-only chunks before DB query', async () => {
+    mocks.authChatTargetCrud.mockResolvedValue({
+      sourceType: 'share',
+      sourceId: appId,
+      chat: { _id: chatId },
+      showCite: true,
+      showFullText: false
+    });
+    mocks.findChatItemByDataId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a99',
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          text: { content: `cites [${validDataId}](CITE) and fake [${uncitedSiblingDataId}](CITE)` }
+        }
+      ]
+    });
+    mocks.getChatItemResponseData.mockResolvedValue([
+      {
+        id: 'search-1',
+        nodeId: 'n1',
+        moduleName: 'search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [{ id: validDataId, collectionId }],
+        retrievalResults: [{ id: uncitedSiblingDataId, collectionId }]
+      }
+    ]);
+
+    // 即使混入一个合法引用，或被诱导在正文中引用了 retrievalResults 分片，整批查询仍须在查库前阻断。
+    await expect(
+      invokeGetQuote({
+        outLinkAuthData: { shareId: 'share_1', outLinkUid: 'uid_1' },
+        chatId,
+        chatItemDataId,
+        collectionIdList: [collectionId],
+        datasetDataIdList: [validDataId, uncitedSiblingDataId]
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    await expect(
+      invokeGetQuote({
+        outLinkAuthData: { shareId: 'share_1', outLinkUid: 'uid_1' },
+        chatId,
+        chatItemDataId,
+        collectionIdList: [collectionId],
+        datasetDataIdList: [uncitedSiblingDataId]
+      })
+    ).rejects.toBe(ChatErrEnum.unAuthChat);
+
+    expect(mocks.findQuoteItemsByIds).not.toHaveBeenCalled();
+  });
 });
