@@ -115,11 +115,11 @@ describe('readDocsFile', () => {
     mockConvertToHtml.mockImplementation(async (_input, options) => {
       const { src } = await options.convertImage(image);
       return {
-        value: `<p>hello</p><img src="${src}" />`
+        value: `<p>hello ${src}</p><img src="${src}" /><img src="keep.png" />`
       };
     });
     const uploadFile = vi.fn(async () => ({
-      key: 'dataset/file-parsed/image.png'
+      key: 'dataset/file-parsed/image.png?a=1&b=$&'
     }));
 
     const result = await readDocsFile(
@@ -136,8 +136,30 @@ describe('readDocsFile', () => {
       mime: 'image/png',
       buffer: new Uint8Array([1, 2, 3]).buffer
     });
-    expect(result.rawText).toContain('dataset/file-parsed/image.png');
+    expect(result.rawText).toMatch(/^hello [\da-f-]+\.png/);
+    expect(result.rawText).toContain('![](dataset/file-parsed/image.png?a=1&b=$&)');
+    expect(result.rawText).toContain('![](keep.png)');
     expect(result).not.toHaveProperty('imageList');
+  });
+
+  it('Mammoth 转换中断时等待已经发出的上传结束再释放任务', async () => {
+    mockConvertToHtml.mockImplementation(async (_input, options) => {
+      await options.convertImage(createImage());
+      throw new Error('conversion failed');
+    });
+    const finished = vi.fn();
+    const pending = readDocsFile(
+      { buffer: await createDocxBuffer(), encoding: 'utf-8', extension: 'docx' },
+      {
+        uploadFile: async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          finished();
+          return { key: 'image.png' };
+        }
+      }
+    );
+    await expect(pending).rejects.toBe('Can not read doc file, please convert to PDF');
+    expect(finished).toHaveBeenCalledOnce();
   });
 
   it('docx 包含图片但没有 uploadFile 时在 worker 内报错', async () => {
@@ -157,6 +179,48 @@ describe('readDocsFile', () => {
         extension: 'docx'
       })
     ).rejects.toBe('Can not read doc file, please convert to PDF');
+  });
+
+  it('DOCX 小图最多并发 3 张，合计不超过 8 MiB，单张超出时独占上传', async () => {
+    const mib = 1024 * 1024;
+    const sizes = [1, 1, 1, 1, 5 * mib, 4 * mib, 9 * mib, 1];
+    const active = new Set<ArrayBuffer>();
+    const snapshots: number[][] = [];
+    mockConvertToHtml.mockImplementation(async (_input, options) => {
+      const tags = [];
+      for (const size of sizes) {
+        const { src } = await options.convertImage({
+          contentType: 'image/png',
+          read: async () => Buffer.alloc(size)
+        });
+        tags.push(`<img src="${src}" />`);
+      }
+      return { value: tags.join('') };
+    });
+
+    const result = await readDocsFile(
+      { buffer: await createDocxBuffer(), encoding: 'utf-8', extension: 'docx' },
+      {
+        uploadFile: async ({ buffer }) => {
+          active.add(buffer);
+          snapshots.push(Array.from(active, (item) => item.byteLength));
+          const key = `image-${snapshots.length}.png`;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          active.delete(buffer);
+          return { key };
+        }
+      }
+    );
+
+    expect(Math.max(...snapshots.map((batch) => batch.length))).toBe(3);
+    expect(snapshots).toContainEqual([9 * mib]);
+    for (const batch of snapshots.filter((batch) => batch.length > 1)) {
+      expect(batch.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(8 * mib);
+    }
+    expect(active.size).toBe(0);
+    expect(result.rawText.match(/image-\d+\.png/g)).toEqual(
+      sizes.map((_, i) => `image-${i + 1}.png`)
+    );
   });
 
   it('XML 解压量超过 XML 预算时在调用 mammoth 前拒绝', async () => {
