@@ -6,8 +6,6 @@ import { serviceEnv } from '../../env';
 import { isLicenseActive } from '@fastgpt/global/common/system/license/utils';
 
 export const FastGPTProUrl = serviceEnv.PRO_URL ? `${serviceEnv.PRO_URL}/api` : '';
-/** @deprecated 插件地址由插件服务连接环境变量管理，业务调用使用插件客户端。 */
-export const FastGPTPluginUrl = '';
 /** 判断当前授权是否允许商业功能；部署是否接入 Pro 使用 PRO_URL 单独判定。 */
 export const isProVersion = () =>
   (getSystemConfigRuntimeState().frontendContext.commercialService ??

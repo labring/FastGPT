@@ -69,10 +69,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe.each(['getMongoModel', 'getMongoLogModel'] as const)('%s index startup', (factory) => {
+describe('getMongoModel index startup', () => {
   const loadModel = async () => {
     const mongo = await import('@fastgpt/service/common/mongo');
-    return mongo[factory](
+    return mongo.getMongoModel(
       `IndexStartup${randomUUID().replaceAll('-', '')}`,
       new Schema({ value: String }, { autoIndex: false, autoCreate: false })
     );

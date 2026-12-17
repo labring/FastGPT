@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import dns from 'node:dns';
 import { Agent, Dispatcher, type ProxyAgent } from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
@@ -14,10 +13,8 @@ import { isInternalAddress, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../sy
  *    Undici fetch 原生监听 AbortSignal 立即中断）；
  *  - 命中环境代理时交给 ProxyAgent，直连时通过 Agent connect.lookup 二次校验并固定建连 IP。
  */
-const scopeStorage = new AsyncLocalStorage<{ origin: string }>();
 const proxyAgentCache = new Map<string, ProxyAgent>();
 const originalFetch = globalThis.fetch;
-let shimInstalled = false;
 
 const safeAgent = new Agent({
   connect: {
@@ -78,9 +75,6 @@ class SafeLegacyDispatcher extends Dispatcher {
 
 const safeDispatcher = new SafeLegacyDispatcher();
 
-const toUrl = (input: RequestInfo | URL): URL =>
-  typeof input === 'string' ? new URL(input) : input instanceof URL ? input : new URL(input.url);
-
 export const safeLegacyFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   try {
     return await originalFetch(input, { ...init, dispatcher: safeDispatcher } as RequestInit);
@@ -90,23 +84,3 @@ export const safeLegacyFetch = (async (input: RequestInfo | URL, init?: RequestI
     throw cause instanceof Error ? cause : error;
   }
 }) as typeof fetch;
-
-export const installSafeLegacyFetchShim = () => {
-  if (shimInstalled) return;
-  shimInstalled = true;
-
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const scope = scopeStorage.getStore();
-    if (scope) {
-      try {
-        if (toUrl(input).origin === scope.origin) return safeLegacyFetch(input, init);
-      } catch {
-        // ignore invalid URL and fall back to original fetch
-      }
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
-};
-
-export const runWithSafeLegacyFetch = <T>(endpointUrl: string, fn: () => T): T =>
-  scopeStorage.run({ origin: new URL(endpointUrl).origin }, fn);

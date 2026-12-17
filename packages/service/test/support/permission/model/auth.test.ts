@@ -18,10 +18,7 @@ import {
   authModels,
   getAuthorizedModelIds
 } from '@fastgpt/service/support/permission/model/auth';
-import {
-  clearAllMemberModelsCache,
-  clearMemberModelsCache
-} from '@fastgpt/service/support/permission/model/cache';
+import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
 import { clearAIModelCollections } from '@test/utils/aiModelFixture';
 import {
   clearResourcePermissionCollection,
@@ -326,7 +323,7 @@ describe('authModels', () => {
     ).rejects.toThrow('rollback cache delete');
     expect(await getTmpDataCollection().countDocuments({})).toBe(1);
 
-    await runInTransaction((tx) => clearAllMemberModelsCache({ tx }));
+    await runInTransaction((tx) => clearMemberModelsCache({ teamId, tx }));
     expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
 });

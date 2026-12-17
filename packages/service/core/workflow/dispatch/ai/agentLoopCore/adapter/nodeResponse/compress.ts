@@ -13,14 +13,13 @@ export type CreateAgentLoopCoreCompressNodeResponseParams = {
   seconds: number;
   textOutput?: string;
   moduleLogo?: string;
-  includeCompressTextAgent?: boolean;
 };
 
 /**
  * 创建 agent-loop 内部压缩 LLM 调用的 workflow nodeResponse。
  *
  * context compress 和 tool response compress 的基础结构一致；调用方只需要决定
- * moduleName、textOutput，以及是否保留旧版 compressTextAgent 字段。
+ * moduleName、textOutput 与图标。
  */
 export const createAgentLoopCoreCompressNodeResponse = ({
   moduleName,
@@ -30,8 +29,7 @@ export const createAgentLoopCoreCompressNodeResponse = ({
   requestIds,
   seconds,
   textOutput,
-  moduleLogo = AgentNodeResponseDisplay.contextCompress.moduleLogo,
-  includeCompressTextAgent = false
+  moduleLogo = AgentNodeResponseDisplay.contextCompress.moduleLogo
 }: CreateAgentLoopCoreCompressNodeResponseParams): ChatHistoryItemResType => {
   const validRequestIds = requestIds.filter(Boolean);
   const id = validRequestIds[0] || getNanoid();
@@ -51,17 +49,6 @@ export const createAgentLoopCoreCompressNodeResponse = ({
     cacheReadTokens: usage?.cacheReadTokens,
     cacheCreationTokens: usage?.cacheCreationTokens,
     totalPoints: usage?.totalPoints,
-    textOutput,
-    ...(includeCompressTextAgent
-      ? {
-          compressTextAgent: {
-            inputTokens: usage?.inputTokens || 0,
-            outputTokens: usage?.outputTokens || 0,
-            cacheReadTokens: usage?.cacheReadTokens,
-            cacheCreationTokens: usage?.cacheCreationTokens,
-            totalPoints: usage?.totalPoints || 0
-          }
-        }
-      : {})
+    textOutput
   };
 };

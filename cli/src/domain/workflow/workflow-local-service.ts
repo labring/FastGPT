@@ -38,10 +38,7 @@ import type {
   UpdateGlobalVariablePatch
 } from '@fastgpt/workflow-core/config/type';
 import { getWorkflowChecksum } from '@fastgpt/workflow-core/domain/checksum';
-import {
-  createDefaultWorkflowDocument,
-  ensureSystemConfigNode
-} from '@fastgpt/workflow-core/domain/defaults';
+import { createDefaultWorkflowDocument } from '@fastgpt/workflow-core/domain/defaults';
 import {
   WorkflowCommandError,
   WorkflowValidationError
@@ -819,7 +816,7 @@ export function createWorkflowLocalService(deps: WorkflowLocalServiceDeps): Work
         });
       }),
 
-    importWorkflow: ({ dir, locale, inputPath, dryRun }) =>
+    importWorkflow: ({ dir, inputPath, dryRun }) =>
       withWorkflowErrorMapping(async () => {
         const raw = await readJsonFromSource({ source: inputPath, label: 'Import file' });
         const resolvedInput = inputPath === '-' ? 'stdin' : fileIo.resolvePath(inputPath);
@@ -831,17 +828,9 @@ export function createWorkflowLocalService(deps: WorkflowLocalServiceDeps): Work
           workflow: WorkflowTemplateBasicTypeSchema.parse(raw),
           app: currentApp
         });
-        const dependencies = await buildDependencies(locale, dir);
-        const systemConfigResult = await ensureSystemConfigNode({
-          document,
-          dependencies
-        });
         const checksum = await getWorkflowChecksum(document);
-        const changes = systemConfigResult.nodeIds.map((nodeId) => ({
-          type: 'node.add',
-          nodeId
-        }));
-        const warnings = formatWorkflowWarnings(systemConfigResult.warnings);
+        const changes: Array<{ type: string; nodeId: string }> = [];
+        const warnings: string[] = [];
         if (dryRun) {
           return createDryRunResult({
             operation: 'workflow-build import',

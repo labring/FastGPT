@@ -51,12 +51,3 @@ export async function markSkillSubtreeDeleted(skillId: string, tx?: DbSession): 
     tx
   });
 }
-
-/**
- * 兼容旧调用名。
- *
- * 当前函数语义是“标记删除”，真正清理由 agentSkillDelete MQ worker 完成。
- */
-export async function deleteSkill(skillId: string, tx?: DbSession): Promise<void> {
-  return markSkillSubtreeDeleted(skillId, tx);
-}

@@ -121,7 +121,7 @@ export const guessBase64ImageType = (str: string): string => {
 /**
  * 判断一次图片下载是否命中调用方声明的可信 origin。
  *
- * 沙箱预览地址来自服务端配置（AGENT_SANDBOX_PREVIEW_PROXY_URL），可能部署在内网，
+ * 沙箱预览地址来自服务端实例配置（sandbox preview proxy），可能部署在内网，
  * 不能被公共 SSRF 内网拦截误杀；这类地址不是用户任意输入，因此允许对该 origin 走
  * 受限通道。origin 之外的地址仍然走 safe axios，避免把“可信”扩大成任意内网访问。
  */

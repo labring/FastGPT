@@ -133,7 +133,7 @@ export const serviceEnv = createEnv({
       ),
     MONGODB_LOG_URI: z.string().optional(),
     MONGO_DEPRECATE_INDEX: BoolSchema.default(true).meta({
-      description: '是否在 Mongo 索引同步阶段清理显式声明为 deprecated 的历史索引（默认开启）'
+      description: '是否在 Mongo 索引清理迁移任务中执行废弃索引删除（默认开启）'
     }),
 
     // OceanBase 主业务库（严禁回退复用向量库 OCEANBASE_URL / SEEKDB_URL）

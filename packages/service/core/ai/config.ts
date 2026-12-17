@@ -40,11 +40,6 @@ export const getOpenaiBaseKey = () => {
 };
 export const defaultUserOpenAIBaseUrl = 'https://api.openai.com/v1';
 
-/** @deprecated 使用 getOpenaiBaseUrl() 读取 ENV */
-export const openaiBaseUrl = 'https://api.openai.com/v1';
-/** @deprecated 使用 getOpenaiBaseKey() 读取 ENV */
-export const openaiBaseKey = '';
-
 export type AIApiRequestMeta = {
   usedUserOpenAIKey: boolean;
   baseUrl?: string;

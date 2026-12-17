@@ -15,7 +15,6 @@ import {
   UploadImage2S3BucketParamsSchema
 } from './contracts/type';
 import { S3PublicBucket } from './buckets/public';
-import { getNanoid } from '@fastgpt/global/common/string/tools';
 import path from 'node:path';
 import type { ParsedFileContentS3KeyParams } from './sources/dataset/type';
 import { encodeS3ObjectKey } from './keySanitizer';
@@ -345,38 +344,6 @@ export async function uploadImage2S3Bucket(
 
   return uploadKey;
 }
-
-/**
- * 保留历史的 filename-based 格式化能力，供旧业务数据和兼容测试使用。
- * 新上传对象必须使用 createOpaqueS3FileKey，不能重新依赖该函数生成 object key。
- */
-export const getFormatedFilename = (filename?: string) => {
-  if (!filename) {
-    return {
-      formatedFilename: getNanoid(12),
-      extension: ''
-    };
-  }
-
-  const id = getNanoid(6);
-  // 先截断文件名，再进行格式化
-  const truncatedFilename = truncateFilename(filename);
-  // 移除扩展名
-  const extension = path.extname(truncatedFilename);
-  let name = path.basename(truncatedFilename, extension);
-
-  // 移除末尾的 (_随机数)
-  const splitName = name.split('_');
-  if (splitName.length > 1 && splitName[splitName.length - 1]?.length === 6) {
-    splitName.pop();
-    name = splitName.join('_');
-  }
-
-  return {
-    formatedFilename: `${name}_${id}`,
-    extension: extension.replace('.', '')
-  };
-};
 
 export const getFileS3Key = {
   // temp/avatar/chat/dataset 生成调用都会创建新的 opaque key；已有 key 必须传给 s3Key，
