@@ -967,11 +967,18 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       await ctx.insertRawRow({ table: DatasetColCollectionName, row: { ...page, ...fields } });
     }
     await expect(
-      repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: 'all' })
+      repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: [] })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    await expect(
+      repo.iterateActiveDeletionBatches({ ...scope, teamId: 'invalid' }).next()
     ).rejects.toMatchObject({ name: 'BSONError' });
     expect(await repo.markForDeletion({ ...scope, collectionIds: ['invalid'] })).toBe(0);
-    expect(await repo.markForDeletion({ ...scope, collectionIds: 'all' })).toBe(1);
-    expect(await repo.markForDeletion({ ...scope, collectionIds: 'all' })).toBe(0);
+    const [pages] = await Array.fromAsync(repo.iterateActiveDeletionBatches(scope));
+    expect(pages).toHaveLength(1);
+    const collectionIds = pages.map((row) => row._id);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(1);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(0);
+    expect(await Array.fromAsync(repo.iterateActiveDeletionBatches(scope))).toEqual([]);
     expect(await repo.listDeletingIds(scope)).toHaveLength(2);
   });
 
@@ -1882,15 +1889,17 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         }))
       });
       const scope = { teamId, datasetId };
-      const mark = { ...scope, collectionIds: 'all' } as const;
       const writes = vi.spyOn(model, 'updateMany');
       try {
         await expect(
           runInTransaction(
             async (tx) => {
-              expect(await repo.markForDeletion({ ...mark, tx })).toBe(
-                MAX_MONGO_INSERT_CHUNK_SIZE + 1
-              );
+              for await (const batch of repo.iterateActiveDeletionBatches({ ...scope, tx })) {
+                const collectionIds = batch.map((row) => row._id);
+                expect(await repo.markForDeletion({ ...scope, collectionIds, tx })).toBe(
+                  batch.length
+                );
+              }
               throw new Error('rollback marks');
             },
             { repos: [DatasetCollectionRepoToken] }
@@ -1909,7 +1918,7 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
       const scan = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.markForDeletion(mark)
+        run: () => Array.fromAsync(repo.iterateActiveDeletionBatches(scope))
       });
       expect(scan.explain.usesIndex('fg_dataset_col_parent_name_sort')).toBe(true);
       expect(scan.explain.hasSort).toBe(false);
@@ -1964,7 +1973,7 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
           repo.markForDeletion({ teamId, datasetId, collectionIds: [], tx })
         );
         await assertRejectsOceanBaseTx((tx) =>
-          repo.markForDeletion({ teamId, datasetId: 'invalid', collectionIds: 'all', tx })
+          repo.iterateActiveDeletionBatches({ teamId, datasetId: 'invalid', tx }).next()
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })

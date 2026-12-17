@@ -830,6 +830,33 @@ export class MongoDatasetCollectionRepository
     return result.matchedCount === 1;
   }
 
+  async *iterateActiveDeletionBatches({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['iterateActiveDeletionBatches']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const scope = { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: null };
+    // 目录名称索引的排序字段不受删除标记影响。清除 training 前只读出标记和回收临时正文所需字段。
+    let batch: DatasetCollectionParseRawTextKeyDTO[] = [];
+    for await (const row of this.iterateRows(
+      this.model
+        .find(scope, PARSE_RAW_TEXT_KEY_PROJECTION, readOpts)
+        .sort({ parentId: 1, nameSortKey: 1, _id: 1 })
+        .lean()
+        .cursor({ batchSize: MAX_MONGO_INSERT_CHUNK_SIZE }),
+      DatasetCollectionParseRawTextKeyReadSchema,
+      'strict'
+    )) {
+      batch.push(row);
+      if (batch.length === MAX_MONGO_INSERT_CHUNK_SIZE) {
+        yield batch;
+        batch = [];
+      }
+    }
+    if (batch.length) yield batch;
+  }
+
   /** 标记、停训和释放唯一外部文件 ID 同时提交，旧 runId 不能再发布。 */
   async markForDeletion({
     teamId,
@@ -843,38 +870,13 @@ export class MongoDatasetCollectionRepository
       $set: { deleteTime: new Date(), forbid: true },
       $unset: { training: 1, externalFileId: 1 }
     };
-    const markBatch = async (ids: Types.ObjectId[]) => {
-      const result = await this.model.updateMany({ ...scope, _id: { $in: ids } }, update, txOpts);
-      return result.modifiedCount;
-    };
-
     let count = 0;
-    if (collectionIds === 'all') {
-      // 沿现有目录名称索引遍历，标记不会改变排序键。只保留一批 ID，所有批次共用同一事务。
-      let batch: Types.ObjectId[] = [];
-      for await (const id of this.iterateRows(
-        this.model
-          .find(scope, ID_PROJECTION, txOpts)
-          .sort({ parentId: 1, nameSortKey: 1, _id: 1 })
-          .lean()
-          .cursor({ batchSize: MAX_MONGO_INSERT_CHUNK_SIZE }),
-        ID_CURSOR_FROM_DOC_SCHEMA,
-        'strict'
-      )) {
-        batch.push(this.oid(id));
-        if (batch.length === MAX_MONGO_INSERT_CHUNK_SIZE) {
-          count += await markBatch(batch);
-          batch = [];
-        }
-      }
-      if (batch.length) count += await markBatch(batch);
-    } else {
-      for (const ids of this.chunkBatch(
-        this.validUniqueOids(collectionIds),
-        MAX_MONGO_INSERT_CHUNK_SIZE
-      )) {
-        count += await markBatch(ids);
-      }
+    for (const ids of this.chunkBatch(
+      this.validUniqueOids(collectionIds),
+      MAX_MONGO_INSERT_CHUNK_SIZE
+    )) {
+      const result = await this.model.updateMany({ ...scope, _id: { $in: ids } }, update, txOpts);
+      count += result.modifiedCount;
     }
     return count;
   }

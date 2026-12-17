@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import type {
@@ -156,7 +157,8 @@ export async function beginWebsiteRebuild(input: {
         DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetSynonymRepoToken,
-        DatasetSynonymMappingRepoToken
+        DatasetSynonymMappingRepoToken,
+        S3TtlRepoToken
       ],
       timeoutScope: 'commit'
     });

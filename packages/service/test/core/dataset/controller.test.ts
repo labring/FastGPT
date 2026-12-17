@@ -8,6 +8,7 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import {
@@ -244,7 +245,9 @@ describe('dataset synonym retention', () => {
   });
 
   it('still cascades the vocabulary when the dataset itself is deleted and preserves cache on rollback', async () => {
-    const { scope: { teamId, datasetId } } = await createDatasetCollectionFixture();
+    const {
+      scope: { teamId, datasetId }
+    } = await createDatasetCollectionFixture();
     await seedSynonymConfig({ teamId, datasetId, version: 2 });
 
     // 先预热 matcher 缓存：回滚不得提前失效缓存，提交后才失效。
@@ -317,12 +320,14 @@ describe('beginWebsiteRebuild', () => {
   it('retries clearing old resources without deleting new resources in the retained dataset', async () => {
     const scope = await createPendingWebsite();
     const oldFile = `dataset/${scope.datasetId}/file/${'a'.repeat(32)}.pdf`;
+    const oldText = `dataset/${scope.datasetId}/file/${'2'.repeat(32)}.txt`;
     const oldImagePrefix = `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`;
     const oldKeys = [
       oldFile,
       `${getS3ParsedPrefix(oldFile)}${'b'.repeat(32)}.png`,
       `${oldImagePrefix}file/${'c'.repeat(32)}.png`,
-      `dataset/${scope.datasetId}/file/${'1'.repeat(32)}.png`
+      `dataset/${scope.datasetId}/file/${'1'.repeat(32)}.png`,
+      oldText
     ];
     await connectionMongo.connection.db!.collection('dataset_collections').updateOne(
       { _id: new Types.ObjectId(scope.collectionId) },
@@ -330,6 +335,12 @@ describe('beginWebsiteRebuild', () => {
         $set: {
           type: DatasetCollectionTypeEnum.link,
           fileId: oldFile,
+          training: {
+            status: 'active',
+            usageId: new Types.ObjectId(),
+            revision: 1,
+            parse: { status: 'active', rawTextS3Key: oldText }
+          },
           chunkImagePrefixId: scope.collectionId
         }
       }
@@ -341,16 +352,37 @@ describe('beginWebsiteRebuild', () => {
       .mockRejectedValue(new Error('queue offline'));
     global.s3BucketMap = { [S3Buckets.private]: bucket };
     try {
+      const staged = injectRepo(DatasetParseChunkRepoToken);
+      const stagePage = async (collectionId: string) => {
+        const { teamId, tmbId, datasetId } = scope;
+        const run = { teamId, datasetId, collectionId, parseRunId: collectionId };
+        await staged.createMany({
+          items: [
+            {
+              ...run,
+              tmbId,
+              seq: 0,
+              q: 'staged',
+              indexStatus: DatasetDataIndexStageEnum.index,
+              createdAt: new Date()
+            }
+          ]
+        });
+        return run;
+      };
+      const oldPage = await stagePage(scope.collectionId);
       await insertDatasetDataDoc({ ...scope, q: 'old image', imageId: oldKeys[3] });
       for (const key of oldKeys)
         await bucket.client.uploadObject({ key, body: Buffer.from('old') });
       expect((await findOneDatasetDataDoc({ collectionId: scope.collectionId }))?.imageId).toBe(
         oldKeys[3]
       );
-      expect(await beginWebsiteRebuild(scope)).toBe(true);
+      const collections = injectRepo(DatasetCollectionRepoToken);
       expect(
-        await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
-      ).toBeNull();
+        (await collections.findById({ id: scope.collectionId }))?.training?.parse?.rawTextS3Key
+      ).toBe(oldText);
+      expect(await beginWebsiteRebuild(scope)).toBe(true);
+      expect(await collections.findById({ id: scope.collectionId })).toBeNull();
       expect(await findOneDatasetDataDoc({ collectionId: scope.collectionId })).toBeTruthy();
 
       // 同库新集合可能在补投发生前已经写入。清空的删除范围不能扩大为整个 dataset/ 目录。
@@ -366,6 +398,7 @@ describe('beginWebsiteRebuild', () => {
           }
         ]
       });
+      const newPage = await stagePage(next._id);
       const newFile = `dataset/${scope.datasetId}/file/${'d'.repeat(32)}.pdf`;
       const newKeys = [
         newFile,
@@ -378,6 +411,8 @@ describe('beginWebsiteRebuild', () => {
       // 重放旧任务时不能标记新页面。分块和源文件分批登记，队列离线时 Outbox 保留到补投。
       expect(await beginWebsiteRebuild(scope)).toBe(false);
       await cleanupDeletedCollections(scope);
+      expect(await staged.countByParseRun(oldPage)).toBe(0);
+      expect(await staged.countByParseRun(newPage)).toBe(1);
       expect(await findOneDatasetDataDoc({ collectionId: scope.collectionId })).toBeNull();
       const pendingOutbox = await connectionMongo.connection
         .db!.collection('s3_ttls')
@@ -387,7 +422,7 @@ describe('beginWebsiteRebuild', () => {
         oldImagePrefix
       ]);
       expect(pendingOutbox.flatMap((doc) => doc.keys ?? []).sort()).toEqual(
-        [oldFile, oldKeys[3]].sort()
+        [oldFile, oldKeys[3], oldText].sort()
       );
 
       const dispatchedJobs: Parameters<typeof executeS3DeleteJob>[0][] = [];

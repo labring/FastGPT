@@ -33,12 +33,14 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import type {
   DatasetCollectionBasicMetaDTO,
   DatasetCollectionDeleteDetailDTO,
   DatasetCollectionDTO,
   DatasetCollectionIdDatasetDTO,
+  DatasetCollectionParseRawTextKeyDTO,
   DatasetCollectionSubtreeNodeView
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -1238,6 +1240,16 @@ async function deleteImages(
     await scheduleS3Deletion({ bucketName: 'private', prefixes, delayMs: 0, tx });
 }
 
+const getRawTextKeys = (rows: DatasetCollectionParseRawTextKeyDTO[]) =>
+  rows.flatMap((row) => {
+    const key = getDeletableParseRawTextS3Key({
+      key: row.training?.parse?.rawTextS3Key,
+      fileId: row.fileId,
+      datasetId: row.datasetId
+    });
+    return key ? [key] : [];
+  });
+
 /** 单个知识库内按范围标记，事务提交后唤醒同一删除队列。 */
 export async function markCollectionsForDeletion(input: {
   teamId: string;
@@ -1248,12 +1260,25 @@ export async function markCollectionsForDeletion(input: {
   const { teamId, datasetId, tx } = input;
   if (!tx) {
     return runInTransaction((tx) => markCollectionsForDeletion({ ...input, tx }), {
-      repos: [DatasetCollectionRepoToken],
+      repos: [DatasetCollectionRepoToken, S3TtlRepoToken],
       timeoutScope: 'commit'
     });
   }
 
-  const count = await injectRepo(DatasetCollectionRepoToken).markForDeletion(input);
+  const repo = injectRepo(DatasetCollectionRepoToken);
+  const scope = { teamId, datasetId, tx };
+  let count = 0;
+  if (input.collectionIds === 'all') {
+    for await (const batch of repo.iterateActiveDeletionBatches(scope)) {
+      await deleteFiles(getRawTextKeys(batch), tx);
+      count += await repo.markForDeletion({ ...scope, collectionIds: batch.map((row) => row._id) });
+    }
+  } else {
+    const { collectionIds } = input;
+    const rows = await repo.listParseRawTextKeysByIds({ teamId, collectionIds, tx });
+    await deleteFiles(getRawTextKeys(rows.filter((row) => row.datasetId === datasetId)), tx);
+    count = await repo.markForDeletion({ ...scope, collectionIds });
+  }
   if (count) {
     tx.afterCommit(async () => {
       await collectionDeleteMQService.addJob({ teamId, datasetId });
@@ -1285,23 +1310,6 @@ export async function delCollection({
 
   if (!teamId) return Promise.reject('teamId is not exist');
 
-  const repo = injectRepo(DatasetCollectionRepoToken);
-  const collectionIds = collections.map((item) => String(item._id));
-  // 读取临时解析原文 S3 key 必须在 markForDeletion / deleteByIds 清空 training 之前完成。
-  const parseRawTextRows = await repo.listParseRawTextKeysByIds({
-    teamId: String(teamId),
-    collectionIds,
-    tx
-  });
-  const parseRawTextKeys = parseRawTextRows.flatMap((row) => {
-    const key = getDeletableParseRawTextS3Key({
-      key: row.training?.parse?.rawTextS3Key,
-      fileId: row.fileId,
-      datasetId: row.datasetId
-    });
-    return key ? [key] : [];
-  });
-
   if (delImg && delFile) {
     const idsByDataset = new Map<string, string[]>();
     for (const item of collections) {
@@ -1310,12 +1318,21 @@ export async function delCollection({
       ids.push(String(item._id));
       idsByDataset.set(datasetId, ids);
     }
-    await deleteFiles(parseRawTextKeys, tx);
     for (const [datasetId, collectionIds] of idsByDataset) {
       await markCollectionsForDeletion({ teamId, datasetId, collectionIds, tx });
     }
     return;
   }
+
+  const repo = injectRepo(DatasetCollectionRepoToken);
+  const collectionIds = collections.map((item) => String(item._id));
+  // 原地替换也要在清空 training 前取回临时原文。
+  const parseRawTextRows = await repo.listParseRawTextKeysByIds({
+    teamId: String(teamId),
+    collectionIds,
+    tx
+  });
+  const parseRawTextKeys = getRawTextKeys(parseRawTextRows);
 
   const datasetIds = [...new Set(collections.map((item) => String(item.datasetId)))];
   const data = injectRepo(DatasetDataRepoToken);
