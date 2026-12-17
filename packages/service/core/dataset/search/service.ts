@@ -6,8 +6,8 @@ import type {
 } from '@fastgpt/global/core/dataset/search/type';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { resolveSingleExternalDatasetTarget, searchExternalDatasetCore } from './externalDataset';
-import type { DatasetSearchProps, DatasetSearchUsage } from './type';
+import { resolveSingleExternalDatasetTarget } from './externalDataset';
+import type { DatasetSearchProps, DatasetSearchUsage, SearchDatasetDataResponse } from './type';
 
 /**
  * 执行成员身份下的完整知识库搜索。参数由入口校验并补齐默认值，HTTP 凭证在入口层解析；余额、限流、账单和审计
@@ -71,30 +71,17 @@ export const search = async ({
     const imageQueries = await Promise.all(
       imageKeys.map((key) => deps.images.createQueryUrl({ key }))
     );
-    const executeExternalRecall = deps.externalRecall ?? searchExternalDatasetCore;
-    const result = await executeExternalRecall({
-      dataset: externalDataset,
-      teamId: actor.teamId,
-      tmbId: actor.tmbId,
-      textQueries: input.query.text ? [input.query.text] : [],
-      imageQueries,
-      limit: input.result.topk === undefined ? input.result.maxTokens : Infinity,
-      ...(input.result.topk === undefined ? {} : { topk: input.result.topk }),
-      similarity: input.result.similarity,
-      filter:
-        filter && Object.keys(filter).length > 0 ? (filter as Record<string, unknown>) : undefined,
-      histories: context.histories ?? [],
-      userKey: context.userKey,
-      datasetSearchUsingExtensionQuery: extension.enabled,
-      datasetSearchExtensionModel: extensionModel,
-      datasetSearchExtensionBg: extension.enabled ? extension.background : undefined
-    });
 
-    const items: DatasetSearchUsage['items'] = [];
-    if (result.queryExtensionResult && extensionModel) {
-      const usage = result.queryExtensionResult;
-      if (usage.inputTokens > 0 || usage.outputTokens > 0) {
-        items.push({
+    let completedExtensionResult: SearchDatasetDataResponse['queryExtensionResult'];
+    let settledUsage = false;
+    const buildExtensionUsageItems = (
+      usage?: SearchDatasetDataResponse['queryExtensionResult']
+    ): DatasetSearchUsage['items'] => {
+      if (!usage || !extensionModel || (usage.inputTokens <= 0 && usage.outputTokens <= 0)) {
+        return [];
+      }
+      return [
+        {
           phase: 'queryExtension',
           model: extensionModel,
           inputTokens: usage.inputTokens,
@@ -102,10 +89,51 @@ export const search = async ({
           cacheReadTokens: usage.cacheReadTokens,
           cacheCreationTokens: usage.cacheCreationTokens,
           usedUserOpenAIKey: usage.usedUserOpenAIKey
-        });
-      }
+        }
+      ];
+    };
+    const settleUsageOnce = async (
+      usage: SearchDatasetDataResponse['queryExtensionResult'],
+      emitWhenEmpty: boolean
+    ) => {
+      if (settledUsage) return;
+      const items = buildExtensionUsageItems(usage);
+      if (!emitWhenEmpty && items.length === 0) return;
+      settledUsage = true;
+      await deps.onUsage({ items });
+    };
+
+    let result: SearchDatasetDataResponse;
+    try {
+      result = await deps.externalRecall({
+        dataset: externalDataset,
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        textQueries: input.query.text ? [input.query.text] : [],
+        imageQueries,
+        limit: input.result.topk === undefined ? input.result.maxTokens : Infinity,
+        ...(input.result.topk === undefined ? {} : { topk: input.result.topk }),
+        similarity: input.result.similarity,
+        filter:
+          filter && Object.keys(filter).length > 0
+            ? (filter as Record<string, unknown>)
+            : undefined,
+        histories: context.histories ?? [],
+        userKey: context.userKey,
+        datasetSearchUsingExtensionQuery: extension.enabled,
+        datasetSearchExtensionModel: extensionModel,
+        datasetSearchExtensionBg: extension.enabled ? extension.background : undefined,
+        onQueryExtensionComplete: (extResult) => {
+          completedExtensionResult = extResult;
+        }
+      });
+    } catch (error) {
+      // 查询扩展已经消耗模型 token，即使后续远端插件检索抛错或取消也要结算一次。
+      await settleUsageOnce(completedExtensionResult, false);
+      throw error;
     }
-    await deps.onUsage({ items });
+
+    await settleUsageOnce(result.queryExtensionResult ?? completedExtensionResult, true);
 
     const response = {
       list: result.searchRes,

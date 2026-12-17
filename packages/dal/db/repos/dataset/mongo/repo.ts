@@ -218,7 +218,8 @@ const PERMISSION_UPDATE_LOCK_PROJECTION = {
   vlmModelId: 1,
   vectorModelId: 1,
   collectionPermissionEnabled: 1,
-  apiDatasetServer: 1
+  apiDatasetServer: 1,
+  externalDatasetConfig: 1
 } as const;
 const COLLECTION_PERMISSION_STATE_PROJECTION = {
   _id: 1,

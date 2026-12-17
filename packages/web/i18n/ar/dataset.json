@@ -353,6 +353,7 @@
   "external_dataset_desc": "البحث الفوري في قواعد المعرفة الخارجية عبر الإضافات دون استيراد محلي أو تضمين متجهي",
   "external_dataset_filter_unsupported": "إضافة قاعدة المعرفة الخارجية المحددة لا تدعم الفلاتر المهيكلة",
   "external_dataset_image_unsupported": "إضافة قاعدة المعرفة الخارجية المحددة لا تدعم البحث بالصور",
+  "external_dataset_text_query_required": "يتطلب البحث في قاعدة المعرفة الخارجية استعلاماً نصياً غير فارغ",
   "external_dataset_list_unsupported": "لا تدعم هذه الإضافة سرد قواعد المعرفة البعيدة؛ يرجى إدخال معرّف قاعدة المعرفة يدوياً",
   "external_dataset_load_remote_list": "جلب القائمة البعيدة",
   "external_dataset_missing_config": "إعدادات قاعدة المعرفة الخارجية غير مكتملة",

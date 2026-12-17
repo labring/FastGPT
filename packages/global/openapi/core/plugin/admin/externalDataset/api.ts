@@ -11,10 +11,17 @@ export const AdminExternalDatasetPluginItemSchema = z.object({
   version: z.string().meta({ description: '当前版本号', example: '1.0.0' }),
   name: PluginTextSchema.meta({ description: '插件名称' }),
   description: PluginTextSchema.optional().meta({ description: '插件简介' }),
-  avatar: z.string().optional().meta({ description: '插件图标 URL' }),
-  installationStatus: z.string().optional().meta({ description: '安装状态（active / disabled）' }),
+  avatar: z.string().optional().meta({
+    description: '插件图标 URL',
+    example: 'https://example.com/icons/dify.svg'
+  }),
+  installationStatus: z.string().optional().meta({
+    description: '安装状态（active / disabled）',
+    example: 'active'
+  }),
   referencedDatasetCount: z.number().int().nonnegative().meta({
-    description: '当前活跃引用该插件的知识库数量'
+    description: '当前活跃引用该插件的知识库数量',
+    example: 2
   })
 });
 export type AdminExternalDatasetPluginItemType = z.infer<
@@ -40,10 +47,15 @@ export type DisableExternalDatasetPluginBodyType = z.infer<
   typeof DisableExternalDatasetPluginBodySchema
 >;
 
-export const DisableExternalDatasetPluginResponseSchema = z.object({
-  pluginId: z.string(),
-  referencedDatasetCount: z.number().int().nonnegative()
-});
+export const DisableExternalDatasetPluginResponseSchema = z
+  .object({
+    pluginId: z.string().meta({ description: '已停用的第三方知识库插件 ID', example: 'dify' }),
+    referencedDatasetCount: z.number().int().nonnegative().meta({
+      description: '当前仍活跃引用该插件的知识库数量（停用不会级联删除已有知识库）',
+      example: 2
+    })
+  })
+  .meta({ description: '停用第三方知识库插件响应' });
 export type DisableExternalDatasetPluginResponseType = z.infer<
   typeof DisableExternalDatasetPluginResponseSchema
 >;
@@ -60,9 +72,11 @@ export type RestoreExternalDatasetPluginBodyType = z.infer<
   typeof RestoreExternalDatasetPluginBodySchema
 >;
 
-export const RestoreExternalDatasetPluginResponseSchema = z.object({
-  pluginId: z.string()
-});
+export const RestoreExternalDatasetPluginResponseSchema = z
+  .object({
+    pluginId: z.string().meta({ description: '已恢复启用的第三方知识库插件 ID', example: 'dify' })
+  })
+  .meta({ description: '恢复第三方知识库插件响应' });
 export type RestoreExternalDatasetPluginResponseType = z.infer<
   typeof RestoreExternalDatasetPluginResponseSchema
 >;

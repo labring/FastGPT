@@ -1,4 +1,3 @@
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { resolveReadableCollectionIds } from '../../../support/permission/collection/auth';
@@ -10,7 +9,7 @@ import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
 import { defaultSearchDatasetData } from './index';
-import { searchExternalDatasetCore } from './externalDataset';
+import { filterNativeSearchDatasets, searchExternalDatasetCore } from './externalDataset';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
 
@@ -57,9 +56,7 @@ export const createDatasetSearchRuntime = ({
         ? actor
         : { ...actor, teamPermission: (await getTmbInfo(actor)).permission };
       const authorizedIds = await getAuthorizedModelIds({ actor: modelActor, handle });
-      const nativeDatasets = datasets.filter(
-        (dataset) => dataset.type !== DatasetTypeEnum.externalDataset
-      );
+      const nativeDatasets = filterNativeSearchDatasets(datasets);
       // 沿用索引模型校验：停用或无权使用的模型必须在召回前拒绝，且复用同一目录快照；第三方只读库无本地向量模型。
       const embeddingModels =
         nativeDatasets.length > 0
@@ -100,7 +97,7 @@ export const createDatasetSearchRuntime = ({
         embeddings,
         rerank: rerankModel,
         queryExtension: extensionModel,
-        imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
+        imageCaption: findFirstDatasetSearchVlmModel(nativeDatasets, handle)
       };
     },
     images: {

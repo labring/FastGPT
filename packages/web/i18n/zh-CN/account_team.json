@@ -102,6 +102,7 @@
   "dataset_config_item_syncAll": "全量同步",
   "dataset_config_item_chunkSettings": "分块参数",
   "dataset_config_item_fileParseConfig": "文件解析配置",
+  "dataset_config_item_externalDatasetConfig": "外部知识库配置",
   "dataset_config_field_websiteConfig_url": "根地址",
   "dataset_config_field_websiteConfig_selector": "选择器",
   "dataset_config_field_chunkSettings_trainingType": "处理方式",

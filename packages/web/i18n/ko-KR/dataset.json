@@ -333,6 +333,7 @@
   "external_dataset_desc": "플러그인을 통해 로컬 적재나 임베딩 없이 서드파티 지식 베이스를 실시간 검색합니다",
   "external_dataset_filter_unsupported": "선택한 외부 지식 베이스 플러그인은 구조화 필터를 지원하지 않습니다",
   "external_dataset_image_unsupported": "선택한 외부 지식 베이스 플러그인은 이미지 검색을 지원하지 않습니다",
+  "external_dataset_text_query_required": "외부 지식 베이스 검색에는 비어 있지 않은 텍스트 쿼리가 필요합니다",
   "external_dataset_list_unsupported": "이 플러그인은 원격 지식 베이스 목록 조회를 지원하지 않습니다. 원격 ID를 직접 입력해 주세요",
   "external_dataset_load_remote_list": "원격 목록 불러오기",
   "external_dataset_missing_config": "외부 지식 베이스 설정이 누락되었습니다",

@@ -3,6 +3,7 @@ import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetTypeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { datasetSearchResultConcat } from '@fastgpt/global/core/dataset/search/utils';
 
 const mocks = vi.hoisted(() => ({
   getExternalDatasetPluginDetail: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock('@fastgpt/service/core/ai/functions/queryExtension', () => ({
 }));
 
 import {
+  buildExternalDatasetChunkId,
   normalizeExternalDatasetChunks,
   resolveSingleExternalDatasetTarget,
   searchExternalDatasetCore,
@@ -134,22 +136,55 @@ describe('externalDataset search core', () => {
 
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({
-      id: 'c-1',
+      id: buildExternalDatasetChunkId({ datasetId: 'ds-ext-1', rawChunkId: 'c-1' }),
       q: 'Valid chunk with score',
       a: '',
       sourceName: 'Guide.md',
       sourceUrl: 'https://docs.example.com/guide',
       isExternalDataset: true,
-      metadata: { tag: 'v1' },
+      metadata: { tag: 'v1', remoteChunkId: 'c-1' },
       score: [{ type: SearchScoreTypeEnum.embedding, value: 0.87, index: 0 }]
     });
+    expect(items[0].id).toMatch(/^ext-[a-f0-9]{8}-[a-f0-9]{16}$/);
     expect(items[1]).toMatchObject({
       q: 'Chunk without score and unsafe url',
       sourceName: 'Fallback KB',
       isExternalDataset: true,
       score: []
     });
+    expect(items[1].id).toMatch(/^ext-[a-f0-9]{8}-[a-f0-9]{16}$/);
     expect(items[1].sourceUrl).toBeUndefined();
+  });
+
+  it('produces dataset-scoped Markdown-safe citation IDs so multi-node concat preserves chunks with identical remote IDs', () => {
+    const chunksA = normalizeExternalDatasetChunks({
+      datasetId: 'ds-ext-a',
+      datasetName: 'External A',
+      chunks: [{ id: '1', content: 'Content from A', score: 0.9 }]
+    });
+    const chunksB = normalizeExternalDatasetChunks({
+      datasetId: 'ds-ext-b',
+      datasetName: 'External B',
+      chunks: [{ id: '1', content: 'Content from B', score: 0.8 }]
+    });
+    const chunksADup = normalizeExternalDatasetChunks({
+      datasetId: 'ds-ext-a',
+      datasetName: 'External A',
+      chunks: [{ id: '1', content: 'Content from A', score: 0.7 }]
+    });
+
+    // 同库同远端 ID 保持稳定可去重，跨库同远端 ID 互不冲突
+    expect(chunksA[0].id).toBe(chunksADup[0].id);
+    expect(chunksA[0].id).not.toBe(chunksB[0].id);
+    expect(chunksA[0].metadata).toEqual({ remoteChunkId: '1' });
+    expect(chunksB[0].metadata).toEqual({ remoteChunkId: '1' });
+
+    const merged = datasetSearchResultConcat([
+      { weight: 1, list: chunksA },
+      { weight: 1, list: chunksB }
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged.map((item) => item.q)).toEqual(['Content from A', 'Content from B']);
   });
 
   it('enforces local token limit truncation and topk cap', async () => {
@@ -167,26 +202,27 @@ describe('externalDataset search core', () => {
       items,
       limit: 10
     });
-    expect(truncated.map((item) => item.id)).toEqual(['1', '2']);
+    expect(truncated.map((item) => item.id)).toEqual([items[0].id, items[1].id]);
 
     const capped = await truncateExternalChunksByTokenLimit({
       items,
       limit: 100,
       topk: 1
     });
-    expect(capped.map((item) => item.id)).toEqual(['1']);
+    expect(capped.map((item) => item.id)).toEqual([items[0].id]);
 
     // 首条即超预算时截断首条文本至预算内，不返回空数组
+    const bigItems = normalizeExternalDatasetChunks({
+      datasetId: 'ds-ext-1',
+      datasetName: 'KB',
+      chunks: [{ id: 'big', content: 'abcdefghij' }]
+    });
     const firstOverBudget = await truncateExternalChunksByTokenLimit({
-      items: normalizeExternalDatasetChunks({
-        datasetId: 'ds-ext-1',
-        datasetName: 'KB',
-        chunks: [{ id: 'big', content: 'abcdefghij' }]
-      }),
+      items: bigItems,
       limit: 4
     });
     expect(firstOverBudget).toHaveLength(1);
-    expect(firstOverBudget[0]).toMatchObject({ id: 'big', q: 'abcd', a: '' });
+    expect(firstOverBudget[0]).toMatchObject({ id: bigItems[0].id, q: 'abcd', a: '' });
   });
 
   it('rejects unsupported filter or imageQueries with UserConfigError instead of silently dropping', async () => {
@@ -261,7 +297,9 @@ describe('externalDataset search core', () => {
 
     expect(res.embeddingTokens).toBe(0);
     expect(res.reRankInputTokens).toBe(0);
-    expect(res.searchRes.map((item) => item.id)).toEqual(['k1']);
+    expect(res.searchRes.map((item) => item.id)).toEqual([
+      buildExternalDatasetChunkId({ datasetId: 'ds-ext-1', rawChunkId: 'k1' })
+    ]);
   });
 
   it('ignores unsupported imageQueries in multimodal chat when textQueries exist and strictImageGate=false', async () => {
@@ -277,7 +315,9 @@ describe('externalDataset search core', () => {
       strictImageGate: false,
       limit: 1000
     });
-    expect(res.searchRes.map((item) => item.id)).toEqual(['c-mm']);
+    expect(res.searchRes.map((item) => item.id)).toEqual([
+      buildExternalDatasetChunkId({ datasetId: 'ds-ext-1', rawChunkId: 'c-mm' })
+    ]);
     expect(mocks.searchExternalDatasetPlugin.mock.calls[0]?.[0]?.input).not.toHaveProperty(
       'imageUrls'
     );
@@ -293,6 +333,31 @@ describe('externalDataset search core', () => {
         limit: 1000
       })
     ).rejects.toThrow(UserConfigError);
+  });
+
+  it('rejects image-only requests with UserConfigError even when plugin declares imageUrls support', async () => {
+    mocks.getExternalDatasetPluginDetail.mockResolvedValueOnce({
+      ...basePluginDetail,
+      inputSchema: {
+        type: 'object',
+        required: ['query'],
+        properties: {
+          query: { type: 'string' },
+          imageUrls: { type: 'array' }
+        }
+      }
+    });
+
+    await expect(
+      searchExternalDatasetCore({
+        dataset: baseDataset,
+        teamId: 'team-1',
+        textQueries: [],
+        imageQueries: ['https://example.com/a.png'],
+        limit: 1000
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.searchExternalDatasetPlugin).not.toHaveBeenCalled();
   });
 
   it('propagates queryExtension llmModel and usedUserOpenAIKey accurately for billing', async () => {
@@ -346,6 +411,57 @@ describe('externalDataset search core', () => {
       outputTokens: 30,
       query: 'billing methods'
     });
+  });
+
+  it('invokes onQueryExtensionComplete before plugin recall so callers can bill usage even if plugin fails', async () => {
+    mocks.queryExtension.mockResolvedValueOnce({
+      rawQuery: 'refund',
+      extensionQueries: ['refund policy'],
+      llmModel: 'gpt-4o-mini',
+      embeddingModel: '',
+      requestId: 'req-ext-fail',
+      seconds: 0.2,
+      inputTokens: 123,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      usedUserOpenAIKey: false,
+      embeddingTokens: 0
+    });
+    mocks.searchExternalDatasetPlugin.mockRejectedValueOnce(new Error('Upstream timeout'));
+
+    const onQueryExtensionComplete = vi.fn();
+    const extensionModel: LLMModelDataType = {
+      modelId: 'ext-model-id',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      name: 'gpt-4o-mini',
+      type: ModelTypeEnum.llm,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { maxContext: 8192, maxResponse: 4096, quoteMaxToken: 4096 }
+    };
+
+    await expect(
+      searchExternalDatasetCore({
+        dataset: baseDataset,
+        teamId: 'team-1',
+        textQueries: ['refund'],
+        limit: 1000,
+        datasetSearchUsingExtensionQuery: true,
+        datasetSearchExtensionModel: extensionModel,
+        onQueryExtensionComplete
+      })
+    ).rejects.toThrow('Upstream timeout');
+
+    expect(onQueryExtensionComplete).toHaveBeenCalledTimes(1);
+    expect(onQueryExtensionComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputTokens: 123,
+        outputTokens: 10,
+        usedUserOpenAIKey: false
+      })
+    );
   });
 
   it('fails fast when plugin is unavailable or upstream search fails', async () => {

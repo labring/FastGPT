@@ -17,6 +17,8 @@ import { formatModelChars2Points } from '../../../../support/wallet/usage/utils'
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import { searchExternalDatasetCore } from '../../../dataset/search/externalDataset';
+import type { SearchDatasetDataResponse } from '../../../dataset/search/type';
+import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { getDatasetSearchVlmModel } from '../../../dataset/search/vlm';
 import { filterDatasetsByTmbId } from '../../../dataset/utils';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
@@ -144,6 +146,14 @@ export const dispatchDatasetSearch = async (
     return emptyResult;
   }
 
+  let settledExternalExtensionUsage = false;
+  let pendingExternalExtension:
+    | {
+        model: LLMModelDataType;
+        result: NonNullable<SearchDatasetDataResponse['queryExtensionResult']>;
+      }
+    | undefined;
+
   try {
     const requestedDatasetIds = datasets.map((item) => item.datasetId);
     const datasetIds = authTmbId
@@ -235,6 +245,11 @@ export const dispatchDatasetSearch = async (
           datasetSearchUsingExtensionQuery,
           datasetSearchExtensionModel: extensionModelData,
           datasetSearchExtensionBg,
+          onQueryExtensionComplete: (extResult) => {
+            if (extensionModelData) {
+              pendingExternalExtension = { model: extensionModelData, result: extResult };
+            }
+          },
           stopSignal: WorkflowContext.getStore()?.stopSignal
         })
       : await defaultSearchDatasetData({
@@ -393,6 +408,7 @@ export const dispatchDatasetSearch = async (
       );
       if (billableUsages.length > 0) {
         props.usagePush(billableUsages);
+        settledExternalExtensionUsage = true;
       }
       return {};
     }
@@ -400,6 +416,7 @@ export const dispatchDatasetSearch = async (
     const totalPoints =
       nodeUsages.reduce((acc, item) => acc + item.totalPoints, 0) - childrenResponsePoints;
     props.usagePush(nodeUsages);
+    settledExternalExtensionUsage = true;
 
     return {
       data: {
@@ -432,6 +449,31 @@ export const dispatchDatasetSearch = async (
         searchRes.length > 0 ? formatDatasetSearchToolResponse(searchRes) : 'No results'
     };
   } catch (error) {
+    // 外部知识库查询扩展已产生模型消耗时，即使远端检索异常或取消也要结算一次。
+    if (!settledExternalExtensionUsage && pendingExternalExtension) {
+      const { model, result: extResult } = pendingExternalExtension;
+      if (extResult.inputTokens > 0 || extResult.outputTokens > 0) {
+        const { totalPoints } = formatModelChars2Points({
+          model,
+          inputTokens: extResult.inputTokens,
+          outputTokens: extResult.outputTokens,
+          cacheReadTokens: extResult.cacheReadTokens,
+          cacheCreationTokens: extResult.cacheCreationTokens
+        });
+        props.usagePush([
+          {
+            totalPoints: extResult.usedUserOpenAIKey ? 0 : totalPoints,
+            moduleName: i18nT('common:core.module.template.Query extension'),
+            modelId: model.modelId,
+            inputTokens: extResult.inputTokens,
+            outputTokens: extResult.outputTokens,
+            cacheReadTokens: extResult.cacheReadTokens,
+            cacheCreationTokens: extResult.cacheCreationTokens
+          }
+        ]);
+        settledExternalExtensionUsage = true;
+      }
+    }
     if (isWorkflowStopping()) {
       return {};
     }

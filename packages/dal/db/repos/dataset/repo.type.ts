@@ -464,7 +464,7 @@ export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
-/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影 `_id`/`type`/`collectionPermissionEnabled`/`apiDatasetServer`）。 */
+/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影锁后合并与权限决策所需字段）。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   _id: true,
   type: true,
@@ -472,7 +472,8 @@ export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
   vlmModelId: true,
   vectorModelId: true,
   collectionPermissionEnabled: true,
-  apiDatasetServer: true
+  apiDatasetServer: true,
+  externalDatasetConfig: true
 });
 export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpdateLockReadSchema>;
 

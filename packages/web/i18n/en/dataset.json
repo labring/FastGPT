@@ -113,6 +113,7 @@
   "external_dataset_desc": "Query third-party knowledge bases in real time via plugins without local ingestion or embedding",
   "external_dataset_filter_unsupported": "The selected external knowledge base plugin does not support structured filters",
   "external_dataset_image_unsupported": "The selected external knowledge base plugin does not support image search",
+  "external_dataset_text_query_required": "External knowledge base search requires a non-empty text query",
   "external_dataset_list_unsupported": "This plugin does not support listing remote knowledge bases; please enter the remote dataset ID manually",
   "external_dataset_load_remote_list": "Load remote list",
   "external_dataset_missing_config": "External knowledge base configuration is missing",

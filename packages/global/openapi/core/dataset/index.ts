@@ -474,7 +474,7 @@ export const DatasetPath: OpenAPIPath = {
     get: {
       summary: '获取已激活的第三方知识库插件列表',
       description: '返回当前团队建库可选的已安装第三方只读知识库插件及其配置与检索能力声明',
-      tags: [DevApiTagsMap.datasetCommon, SystemOpenApiTagMap.dataset],
+      tags: [DevApiTagsMap.datasetCommon],
       responses: {
         200: {
           description: '第三方知识库插件列表',
@@ -491,7 +491,7 @@ export const DatasetPath: OpenAPIPath = {
     post: {
       summary: '校验第三方知识库连接与凭证',
       description: '调用目标插件 validate 事件校验连接可达性与凭证有效性',
-      tags: [DevApiTagsMap.datasetCommon, SystemOpenApiTagMap.dataset],
+      tags: [DevApiTagsMap.datasetCommon],
       requestBody: {
         content: {
           'application/json': {
@@ -515,7 +515,7 @@ export const DatasetPath: OpenAPIPath = {
     post: {
       summary: '拉取第三方平台远端知识库列表',
       description: '调用支持 listDatasets 能力的插件获取远端知识库选项列表',
-      tags: [DevApiTagsMap.datasetCommon, SystemOpenApiTagMap.dataset],
+      tags: [DevApiTagsMap.datasetCommon],
       requestBody: {
         content: {
           'application/json': {

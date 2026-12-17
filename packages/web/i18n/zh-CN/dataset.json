@@ -113,6 +113,7 @@
   "external_dataset_desc": "通过外部知识库插件实时检索第三方知识库，不进行本地入库和向量化",
   "external_dataset_filter_unsupported": "当前外部知识库插件不支持结构化过滤条件",
   "external_dataset_image_unsupported": "当前外部知识库插件不支持图片检索",
+  "external_dataset_text_query_required": "外部知识库检索必须提供非空文本查询",
   "external_dataset_list_unsupported": "当前插件不支持自动拉取远端知识库列表，请手动填写目标知识库 ID",
   "external_dataset_load_remote_list": "拉取远端列表",
   "external_dataset_missing_config": "外部知识库配置缺失",

@@ -333,6 +333,7 @@
   "external_dataset_desc": "透過外部知識庫插件即時檢索第三方知識庫，不進行本地匯入與向量化",
   "external_dataset_filter_unsupported": "目前外部知識庫插件不支援結構化篩選條件",
   "external_dataset_image_unsupported": "目前外部知識庫插件不支援圖片檢索",
+  "external_dataset_text_query_required": "外部知識庫檢索必須提供非空文字查詢",
   "external_dataset_list_unsupported": "目前插件不支援自動拉取遠端知識庫列表，請手動填寫目標知識庫 ID",
   "external_dataset_load_remote_list": "拉取遠端列表",
   "external_dataset_missing_config": "外部知識庫設定缺失",

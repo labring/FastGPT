@@ -32,40 +32,59 @@ import {
 
 const DEFAULT_EXTERNAL_CONTROL_TIMEOUT_MS = 30_000;
 
-/** 校验并加密外部知识库配置，返回可直接落库的配置对象与插件详情。 */
-export const prepareExternalDatasetConfigForSave = async ({
-  incoming,
-  existing,
+/**
+ * 事务外解析外部知识库插件元数据（避免在数据库事务内发起远端网络请求）。
+ */
+export const resolveExternalDatasetPluginDetailForSave = async ({
+  pluginId,
+  source = 'system',
   lang
 }: {
-  incoming: ExternalDatasetConfigType;
-  existing?: ExternalDatasetConfigType | null;
+  pluginId: string;
+  source?: string;
   lang?: `${LangEnum}`;
-}): Promise<{
-  config: ExternalDatasetConfigType;
-  pluginDetail: ExternalDatasetDetailType;
-}> => {
-  const pluginId = incoming.pluginId.trim();
-  const source = incoming.source?.trim() || existing?.source || 'system';
-  if (!pluginId) {
+}): Promise<ExternalDatasetDetailType> => {
+  const normalizedPluginId = pluginId.trim();
+  if (!normalizedPluginId) {
     throw new UserConfigError(
       'External dataset pluginId is required',
       i18nT('dataset:external_dataset_plugin_required')
     );
   }
 
-  let pluginDetail: ExternalDatasetDetailType;
   try {
-    pluginDetail = await getExternalDatasetPluginDetail({
-      pluginId,
-      source,
+    return await getExternalDatasetPluginDetail({
+      pluginId: normalizedPluginId,
+      source: source.trim() || 'system',
       lang,
       fallbackLatestVersion: true
     });
   } catch (err) {
     throw new UserConfigError(
-      `External dataset plugin "${pluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      `External dataset plugin "${normalizedPluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
       i18nT('dataset:external_dataset_plugin_unavailable')
+    );
+  }
+};
+
+/**
+ * 纯内存合并、目标地址绑定校验、必填校验并加密外部知识库配置（可在事务锁住最新记录后直接调用，无网络 I/O）。
+ */
+export const buildExternalDatasetConfigForSave = ({
+  incoming,
+  existing,
+  pluginDetail
+}: {
+  incoming: ExternalDatasetConfigType;
+  existing?: ExternalDatasetConfigType | null;
+  pluginDetail: ExternalDatasetDetailType;
+}): ExternalDatasetConfigType => {
+  const pluginId = incoming.pluginId.trim();
+  const source = incoming.source?.trim() || existing?.source || 'system';
+  if (!pluginId) {
+    throw new UserConfigError(
+      'External dataset pluginId is required',
+      i18nT('dataset:external_dataset_plugin_required')
     );
   }
 
@@ -99,14 +118,42 @@ export const prepareExternalDatasetConfigForSave = async ({
   });
 
   return {
+    pluginId,
+    source,
+    ...(remoteDatasetId ? { remoteDatasetId } : {}),
+    ...(remoteDatasetName ? { remoteDatasetName } : {}),
+    ...(encryptedSecrets ? { secrets: encryptedSecrets } : {})
+  };
+};
+
+/** 校验并加密外部知识库配置，返回可直接落库的配置对象与插件详情。 */
+export const prepareExternalDatasetConfigForSave = async ({
+  incoming,
+  existing,
+  lang
+}: {
+  incoming: ExternalDatasetConfigType;
+  existing?: ExternalDatasetConfigType | null;
+  lang?: `${LangEnum}`;
+}): Promise<{
+  config: ExternalDatasetConfigType;
+  pluginDetail: ExternalDatasetDetailType;
+}> => {
+  const source = incoming.source?.trim() || existing?.source || 'system';
+  const pluginDetail = await resolveExternalDatasetPluginDetailForSave({
+    pluginId: incoming.pluginId,
+    source,
+    lang
+  });
+  const config = buildExternalDatasetConfigForSave({
+    incoming,
+    existing,
+    pluginDetail
+  });
+
+  return {
     pluginDetail,
-    config: {
-      pluginId,
-      source,
-      ...(remoteDatasetId ? { remoteDatasetId } : {}),
-      ...(remoteDatasetName ? { remoteDatasetName } : {}),
-      ...(encryptedSecrets ? { secrets: encryptedSecrets } : {})
-    }
+    config
   };
 };
 

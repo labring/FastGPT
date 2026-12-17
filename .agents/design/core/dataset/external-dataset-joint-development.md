@@ -541,3 +541,10 @@ plugins/external-dataset/
 - [ ] **P5.1** 按第 1.4 节端到端业务场景，至少使用 1 个真实或本地部署的 Dify / RAGFlow / MaxKB 实例跑通全链路。
 - [ ] **P5.2** `fastgpt-plugin` 发布 `@fastgpt-plugin/sdk-client` 正式版，将 `FastGPT` 中的本地 `file:` link 恢复为 catalog 正式版本号。
 - [ ] **P5.3** 全仓 `lint`、`typecheck`、受影响测试套件全绿，分仓提交 PR。
+
+---
+
+## 8. 跨版本滚动升级与回滚兼容要求
+
+- **滚动升级窗口约束**：`v4.18.3` 及更早版本 App 节点的 `POST /api/core/dataset/list` 在未按 `type` 筛选时会读取同团队全部知识库记录，并使用旧版 `DatasetTypeEnum`（不含 `externalDataset`）对整页结果做 Zod 校验。若在旧节点尚未全部退出集群前就写入了 `type: 'externalDataset'` 文档，落到旧节点的列表请求会因未知枚举值整页校验失败。因此**必须在集群内所有旧版本 App 节点完成升级并下线后，再启用/创建外部知识库**。
+- **回滚前置处理**：若升级后已在 MongoDB `datasets` 集合中创建了 `type: 'externalDataset'` 记录，在需要回滚至不支持 `externalDataset` 的旧版本前，**必须先将所有 `type: 'externalDataset'` 记录删除或软删除隔离**（确保旧版 `list` 查询不会扫描到该枚举值），再执行服务回滚。

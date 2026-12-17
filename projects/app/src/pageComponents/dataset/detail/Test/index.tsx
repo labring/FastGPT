@@ -64,10 +64,12 @@ const Test = ({ datasetId }: { datasetId: string }) => {
     onClose: onCloseSelectMode
   } = useDisclosure();
 
-  // Text and image can both be search inputs; keep image-only test available for multimodal datasets.
+  // Text and image can both be search inputs for native multimodal datasets; external dataset plugins require non-empty text query.
   const canSubmit =
     !externalPluginUnavailable &&
-    (!!inputText?.trim() || (showSearchTestImageEntry && queryImageRefs.length > 0));
+    (isExternalDataset
+      ? !!inputText?.trim()
+      : !!inputText?.trim() || (showSearchTestImageEntry && queryImageRefs.length > 0));
 
   return (
     <Box h={'100%'} display={['block', 'flex']}>

@@ -16,6 +16,7 @@ const mocks = {
   readable: vi.fn(),
   models: vi.fn(),
   recall: vi.fn(),
+  externalRecall: vi.fn(),
   signImage: vi.fn()
 };
 
@@ -69,6 +70,7 @@ const run = (
       createQueryUrl: mocks.signImage
     },
     recall: mocks.recall,
+    externalRecall: mocks.externalRecall,
     beforeSearch: vi.fn(async () => {}),
     onUsage: vi.fn<DatasetSearchProps['deps']['onUsage']>(async () => {}),
     onSearched: vi.fn(async () => {}),
@@ -427,5 +429,57 @@ describe('member knowledge search orchestration', () => {
       'The search model adapter must resolve one embedding model for each dataset'
     );
     expect(mocks.recall).not.toHaveBeenCalled();
+  });
+
+  it('bills external dataset queryExtension usage once even when plugin recall fails', async () => {
+    const extId = '507f1f77bcf86cd799439099';
+    mocks.auth.mockResolvedValue({
+      _id: extId,
+      teamId: actor.teamId,
+      name: 'External KB',
+      type: 'externalDataset'
+    });
+    mocks.models.mockResolvedValue({
+      embeddings: [],
+      queryExtension: llm
+    });
+    mocks.externalRecall.mockImplementationOnce(async ({ onQueryExtensionComplete }) => {
+      await onQueryExtensionComplete?.({
+        llmModel: llm.model,
+        embeddingModel: '',
+        requestId: 'req-ext-1',
+        seconds: 0.3,
+        inputTokens: 123,
+        outputTokens: 10,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        usedUserOpenAIKey: false,
+        embeddingTokens: 0,
+        query: 'expanded query'
+      });
+      throw new Error('Upstream plugin 502');
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: [extId] },
+      query: { text: 'question' },
+      queryExtension: { enabled: true }
+    });
+
+    await expect(promise).rejects.toThrow('Upstream plugin 502');
+    expect(deps.onUsage).toHaveBeenCalledTimes(1);
+    expect(deps.onUsage).toHaveBeenCalledWith({
+      items: [
+        {
+          phase: 'queryExtension',
+          model: llm,
+          inputTokens: 123,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          usedUserOpenAIKey: false
+        }
+      ]
+    });
   });
 });

@@ -332,6 +332,7 @@
   "external_dataset_desc": "Yerel içe aktarma veya vektörleme olmadan eklentiler aracılığıyla üçüncü taraf bilgi tabanlarında gerçek zamanlı arama yapın",
   "external_dataset_filter_unsupported": "Seçilen harici bilgi tabanı eklentisi yapılandırılmış filtreleri desteklemiyor",
   "external_dataset_image_unsupported": "Seçilen harici bilgi tabanı eklentisi görsel aramayı desteklemiyor",
+  "external_dataset_text_query_required": "Harici bilgi tabanı araması için boş olmayan bir metin sorgusu gereklidir",
   "external_dataset_list_unsupported": "Bu eklenti uzak bilgi tabanlarını listelemeyi desteklemiyor; lütfen uzak bilgi tabanı kimliğini elle girin",
   "external_dataset_load_remote_list": "Uzak listeyi yükle",
   "external_dataset_missing_config": "Harici bilgi tabanı yapılandırması eksik",

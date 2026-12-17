@@ -22,7 +22,7 @@ import { getTeamModelHandle } from '../../../../../../ai/model/catalog/service';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import { searchExternalDatasetCore } from '../../../../../../dataset/search/externalDataset';
-import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
+import type { SearchDatasetDataResponse } from '../../../../../../dataset/search/type';
 import { getDatasetSearchVlmModel } from '../../../../../../dataset/search/vlm';
 import { filterDatasetsByTmbId } from '../../../../../../dataset/utils';
 import {
@@ -232,6 +232,12 @@ export const dispatchAgentDatasetSearch = async ({
   });
 
   const nodeSummary = createNodeSummary();
+  let pendingExternalExtension:
+    | {
+        model: LLMModelDataType;
+        result: NonNullable<SearchDatasetDataResponse['queryExtensionResult']>;
+      }
+    | undefined;
   try {
     const requestedDatasetIds = datasetParams.datasets.map((item) => item.datasetId);
     const datasetIds = datasetParams.authTmbId
@@ -336,6 +342,11 @@ export const dispatchAgentDatasetSearch = async ({
           datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
           datasetSearchExtensionModel: extensionModelData,
           datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
+          onQueryExtensionComplete: (extResult) => {
+            if (extensionModelData) {
+              pendingExternalExtension = { model: extensionModelData, result: extResult };
+            }
+          },
           stopSignal
         })
       : await defaultSearchDatasetData({
@@ -571,15 +582,40 @@ export const dispatchAgentDatasetSearch = async ({
       nodeResponse
     };
   } catch (error) {
+    // 外部知识库查询扩展已产生模型消耗时，即使远端检索异常或取消也要把用量交回 Agent 结算一次。
+    const settledExtensionUsages: ChatNodeUsageType[] = [];
+    if (pendingExternalExtension) {
+      const { model, result: extResult } = pendingExternalExtension;
+      if (extResult.inputTokens > 0 || extResult.outputTokens > 0) {
+        const { totalPoints } = formatModelChars2Points({
+          model,
+          inputTokens: extResult.inputTokens,
+          outputTokens: extResult.outputTokens,
+          cacheReadTokens: extResult.cacheReadTokens,
+          cacheCreationTokens: extResult.cacheCreationTokens
+        });
+        settledExtensionUsages.push({
+          totalPoints: extResult.usedUserOpenAIKey ? 0 : totalPoints,
+          moduleName: i18nT('common:core.module.template.Query extension'),
+          modelId: model.modelId,
+          inputTokens: extResult.inputTokens,
+          outputTokens: extResult.outputTokens,
+          cacheReadTokens: extResult.cacheReadTokens,
+          cacheCreationTokens: extResult.cacheCreationTokens
+        });
+      }
+    }
     if (stopSignal?.aborted) {
       return {
-        response: STOPPED_TOOL_RESPONSE_TEXT
+        response: STOPPED_TOOL_RESPONSE_TEXT,
+        ...(settledExtensionUsages.length > 0 ? { usages: settledExtensionUsages } : {})
       };
     }
     logger.error('[Agent Dataset Search] Failed', { error });
     const response = `Failed to search dataset: ${getErrText(error)}`;
     return {
       response,
+      ...(settledExtensionUsages.length > 0 ? { usages: settledExtensionUsages } : {}),
       nodeSummary: getNodeSummaryData(nodeSummary),
       errorMessage: response
     };

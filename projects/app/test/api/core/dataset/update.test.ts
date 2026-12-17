@@ -1,14 +1,16 @@
 import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
-import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import updateHandler from '@/pages/api/core/dataset/update';
-import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import {
+  ExternalDatasetSecretMaskedValue,
   DatasetCollectionTypeEnum,
   DatasetTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import updateHandler from '@/pages/api/core/dataset/update';
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
 import { RebuildEmbeddingBodySchema } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -76,6 +78,18 @@ vi.mock('@fastgpt/service/support/permission/model/auth', async (importOriginal)
       return actual.assertAuthModels(props);
     }
   };
+});
+
+const { getExternalDatasetPluginDetail } = vi.hoisted(() => ({
+  getExternalDatasetPluginDetail: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset')
+    >();
+  return { ...actual, getExternalDatasetPluginDetail };
 });
 
 vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', async (importOriginal) => {
@@ -1995,5 +2009,123 @@ describe('configured move depth', () => {
     expect(String((await injectRepo(DatasetRepoToken).findById({ id: leaf._id }))?.parentId)).toBe(
       targets.at(-1)
     );
+  });
+});
+
+describe('externalDataset concurrent update and audit', () => {
+  it('preserves concurrently rotated secrets on masked update and audits target & credential changes without leaking secrets', async () => {
+    getExternalDatasetPluginDetail.mockResolvedValue({
+      pluginId: 'dify',
+      type: 'externalDataset',
+      version: '1.0.0',
+      supportedEvents: ['search', 'validate', 'listDatasets'],
+      secretSchema: {
+        type: 'object',
+        required: ['baseUrl', 'apiKey'],
+        properties: {
+          baseUrl: { type: 'string' },
+          apiKey: { type: 'string', isSecret: true }
+        }
+      }
+    });
+
+    const { owner } = await getFakeUsers(1);
+    const initialCipher = encryptSecret('sk-old-secret');
+    const created = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'External Dify',
+        type: DatasetTypeEnum.externalDataset,
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          source: 'system',
+          remoteDatasetId: 'kb-old',
+          secrets: {
+            baseUrl: 'https://dify.example.com',
+            apiKey: { secret: initialCipher }
+          }
+        }
+      }
+    });
+    await runInTransaction((tx) =>
+      createResourceDefaultCollaborators({
+        resource: {
+          _id: String(created._id),
+          type: created.type,
+          teamId: String(created.teamId)
+        },
+        resourceType: PerResourceTypeEnum.dataset,
+        tmbId: String(created.tmbId),
+        tx
+      })
+    );
+
+    // 模拟并发：请求 A 已读取旧快照并完成插件详情读取，在进入事务前请求 B 完成密钥轮换。
+    beforeUpdateTransaction.current = async () => {
+      const rotateRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
+        updateHandler,
+        {
+          auth: owner,
+          body: {
+            id: String(created._id),
+            externalDatasetConfig: {
+              pluginId: 'dify',
+              source: 'system',
+              remoteDatasetId: 'kb-old',
+              secrets: {
+                baseUrl: 'https://dify.example.com',
+                apiKey: 'sk-rotated-secret'
+              }
+            }
+          }
+        }
+      );
+      expect(rotateRes.code).toBe(200);
+    };
+
+    const maskedRes = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(created._id),
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          source: 'system',
+          remoteDatasetId: 'kb-new',
+          secrets: {
+            baseUrl: 'https://dify.example.com',
+            apiKey: ExternalDatasetSecretMaskedValue
+          }
+        }
+      }
+    });
+    expect(maskedRes.code).toBe(200);
+
+    const stored = await injectRepo(DatasetRepoToken).findById({ id: created._id });
+    expect(stored?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
+    const storedSecret = stored?.externalDatasetConfig?.secrets?.apiKey as { secret: string };
+    expect(decryptSecret(storedSecret.secret)).toBe('sk-rotated-secret');
+
+    // 验证审计日志既记录了凭据轮换也记录了目标切换，且不包含任何明文或密文（审计为 fire-and-forget 写入，轮询至 2 条落库）
+    let audits: Awaited<ReturnType<typeof findTeamAuditDocs>> = [];
+    for (let i = 0; i < 50; i++) {
+      audits = await findTeamAuditDocs({
+        teamId: String(owner.teamId),
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+      });
+      if (audits.length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const changeItems = audits.map((doc) => doc.metadata?.changeItem);
+    expect(changeItems).toContain(
+      'account_team:dataset_config_item_externalDatasetConfig · credentials'
+    );
+    expect(changeItems).toContain(
+      'account_team:dataset_config_item_externalDatasetConfig · remoteDatasetId'
+    );
+    const serializedAudits = JSON.stringify(audits);
+    expect(serializedAudits).not.toContain('sk-old-secret');
+    expect(serializedAudits).not.toContain('sk-rotated-secret');
+    expect(serializedAudits).not.toContain(storedSecret.secret);
   });
 });

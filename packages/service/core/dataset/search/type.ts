@@ -64,7 +64,7 @@ export type DatasetSearchRuntime = {
     createQueryUrl: (props: { key: string }) => Promise<string>;
   };
   recall: (props: DefaultSearchDatasetDataProps) => Promise<SearchDatasetDataResponse>;
-  externalRecall?: typeof import('./externalDataset').searchExternalDatasetCore;
+  externalRecall: typeof import('./externalDataset').searchExternalDatasetCore;
 };
 
 export type DatasetSearchUsage = {

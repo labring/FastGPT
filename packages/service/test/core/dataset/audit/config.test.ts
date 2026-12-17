@@ -416,6 +416,87 @@ describe('resolveDatasetAuditModel', () => {
       })
     ).toBe('知识库 Agent 模型：未知 → GPT-4o');
   });
+
+  it('audits externalDatasetConfig target changes and credential rotation without leaking secrets', () => {
+    const modelHandle = {
+      findModelData: () => undefined
+    } as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['modelHandle'];
+    const secretKeys = new Set(['apiKey', 'customAuthToken']);
+
+    const unchangedMaskedLogs = buildDatasetUpdateAuditLogs({
+      dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
+      modelHandle,
+      update: {
+        clearVlmModel: false,
+        apiDatasetServer: { enabled: false },
+        chunkSettingsEnabled: false,
+        externalDatasetConfig: {
+          enabled: true,
+          secretKeys,
+          oldValue: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-1',
+            secrets: { baseUrl: 'https://dify.example.com', apiKey: { secret: 'v1:cipher-old' } }
+          },
+          newValue: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-2',
+            secrets: { baseUrl: 'https://dify.example.com', apiKey: { secret: 'v1:cipher-old' } }
+          }
+        }
+      }
+    });
+    expect(unchangedMaskedLogs).toEqual([
+      {
+        changeItem: 'account_team:dataset_config_item_externalDatasetConfig · remoteDatasetId',
+        oldValue: 'kb-1',
+        newValue: 'kb-2'
+      }
+    ]);
+
+    const rotatedLogs = buildDatasetUpdateAuditLogs({
+      dataset: {} as Parameters<typeof buildDatasetUpdateAuditLogs>[0]['dataset'],
+      modelHandle,
+      update: {
+        clearVlmModel: false,
+        apiDatasetServer: { enabled: false },
+        chunkSettingsEnabled: false,
+        externalDatasetConfig: {
+          enabled: true,
+          secretKeys,
+          oldValue: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-1',
+            secrets: {
+              baseUrl: 'https://dify.example.com',
+              apiKey: { secret: 'v1:cipher-old' },
+              customAuthToken: { secret: 'v1:custom-old' }
+            }
+          },
+          newValue: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'kb-1',
+            secrets: {
+              baseUrl: 'https://dify.example.com',
+              apiKey: { secret: 'v1:cipher-new' },
+              customAuthToken: { secret: 'v1:custom-old' }
+            }
+          }
+        }
+      }
+    });
+    expect(rotatedLogs).toEqual([
+      {
+        changeItem: 'account_team:dataset_config_item_externalDatasetConfig · credentials'
+      }
+    ]);
+    expect(JSON.stringify(rotatedLogs)).not.toContain('cipher-old');
+    expect(JSON.stringify(rotatedLogs)).not.toContain('cipher-new');
+  });
 });
 
 describe('buildDatasetConfigUpdatePatch', () => {
