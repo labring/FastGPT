@@ -18,6 +18,18 @@ const MOCK_COPY_TTL_MS = 24 * 60 * 60 * 1000;
 
 type MockCopyParams = { from: string; to: string; options?: { temporary?: boolean } };
 
+const recordMockS3Ttl = async (params: {
+  minioKey: string;
+  bucketName: string;
+  expiredTime: Date;
+}) => {
+  const [{ injectRepo }, { S3TtlRepoToken }] = await Promise.all([
+    import('@fastgpt/dal/db/container'),
+    import('@fastgpt/dal/db/repos/s3Ttl/repo')
+  ]);
+  await injectRepo(S3TtlRepoToken).create(params);
+};
+
 /** 对齐 `S3BaseBucket.copy`：默认先为目标对象登记 24h 临时 TTL，再执行同桶拷贝。 */
 const copyWithMockTtl = async ({
   client,
@@ -30,11 +42,7 @@ const copyWithMockTtl = async ({
   bucketName: string;
 }) => {
   if (options?.temporary ?? true) {
-    const [{ injectRepo }, { S3TtlRepoToken }] = await Promise.all([
-      import('@fastgpt/dal/db/container'),
-      import('@fastgpt/dal/db/repos/s3Ttl/repo')
-    ]);
-    await injectRepo(S3TtlRepoToken).create({
+    await recordMockS3Ttl({
       minioKey: to,
       bucketName,
       expiredTime: new Date(Date.now() + MOCK_COPY_TTL_MS)
@@ -300,7 +308,7 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => {
         }) => {
           uploadSeq += 1;
           const key = `dataset/${datasetId}/mock-${uploadSeq}-${filename}`;
-          await injectRepo(S3TtlRepoToken).create({
+          await recordMockS3Ttl({
             minioKey: key,
             bucketName: 'fastgpt-private',
             expiredTime: new Date(Date.now() + 3 * 60 * 60 * 1000)
