@@ -1,12 +1,25 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { accountCancellationCache } from '@fastgpt/dal/redis/caches';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
-/** 读取用户 active 注销记录；inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。 */
-export const getActiveAccountCancellationByUserId = async (userId?: string) => {
+/** 读取用户 active 注销记录；inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录；传入 `tx` 时绕过缓存并在当前事务快照上读取。 */
+export const getActiveAccountCancellationByUserId = async (
+  userId?: string,
+  options?: { tx?: DbSession }
+) => {
   if (!userId) return null;
+
+  const tx = options?.tx;
+  // 事务内必须跳过 Redis inactive 缓存短路径并直接在当前事务快照上回源，避免读到事务外陈旧状态或回填未提交缓存。
+  if (tx !== undefined) {
+    return injectRepo(AccountCancellationRepoToken).findActiveByUserId({
+      userId,
+      tx
+    });
+  }
 
   const cachedCancellation = await accountCancellationCache.get('user', userId);
   if (cachedCancellation === false) return null;
@@ -24,10 +37,26 @@ export const getActiveAccountCancellationByUserId = async (userId?: string) => {
 
 /**
  * 通过团队当前 owner 动态关联注销记录，生命周期集合不保存 ownerTeamIds 快照。
- * inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。
+ * inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录；传入 `tx` 时绕过缓存并在当前事务快照上读取。
  */
-export const getActiveAccountCancellationByTeamId = async (teamId?: string) => {
+export const getActiveAccountCancellationByTeamId = async (
+  teamId?: string,
+  options?: { tx?: DbSession }
+) => {
   if (!teamId || !isValidEntityId(teamId)) return null;
+
+  const tx = options?.tx;
+  if (tx !== undefined) {
+    const team = await injectRepo(TeamRepoToken).findOwnerById({ id: teamId, tx });
+    if (!team?.ownerId) {
+      return null;
+    }
+
+    return injectRepo(AccountCancellationRepoToken).findActiveByUserId({
+      userId: String(team.ownerId),
+      tx
+    });
+  }
 
   const cachedCancellation = await accountCancellationCache.get('team', teamId);
   if (cachedCancellation === false) return null;

@@ -1,19 +1,39 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
 import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  SubTypeEnum
+} from '@fastgpt/global/support/wallet/sub/constants';
+import type { TeamPlanStandardType } from '@fastgpt/global/support/wallet/sub/type';
 
-const { appRepoOverrides, datasetRepoOverrides, teamMemberRepoOverrides } = vi.hoisted(() => ({
+const {
+  appRepoOverrides,
+  datasetRepoOverrides,
+  teamMemberRepoOverrides,
+  teamRepoOverrides,
+  userRepoOverrides
+} = vi.hoisted(() => ({
   appRepoOverrides: {} as Partial<AppRepository>,
   datasetRepoOverrides: {} as Partial<DatasetRepository>,
-  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>,
+  teamRepoOverrides: {} as Partial<TeamRepository>,
+  userRepoOverrides: {} as Partial<UserRepository>
 }));
 
 vi.mock('@fastgpt/dal/db/container', async () => {
@@ -31,10 +51,20 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     tokenName: 'DatasetRepository',
     overrides: datasetRepoOverrides
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withDataset,
     tokenName: 'TeamMemberRepository',
     overrides: teamMemberRepoOverrides
+  });
+  const withTeam = createDalRepoContainerMock({
+    actual: withTeamMember,
+    tokenName: 'TeamRepository',
+    overrides: teamRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withTeam,
+    tokenName: 'UserRepository',
+    overrides: userRepoOverrides
   });
 });
 
@@ -74,6 +104,8 @@ afterEach(() => {
   resetDalRepoOverrides(appRepoOverrides);
   resetDalRepoOverrides(datasetRepoOverrides);
   resetDalRepoOverrides(teamMemberRepoOverrides);
+  resetDalRepoOverrides(teamRepoOverrides);
+  resetDalRepoOverrides(userRepoOverrides);
 });
 
 // Valid ObjectId for testing
@@ -261,6 +293,89 @@ describe('checkTeamMemberLimit', () => {
       teamId: mockTeamId,
       statuses: [...effectiveTeamMemberStatuses]
     });
+  });
+
+  it('传入 tx 时串行执行配额检查并透传 tx 至套餐与有效成员计数查询', async () => {
+    const events: string[] = [];
+    const ownerId = '507f1f77bcf86cd799439012';
+    const rootUserId = '507f1f77bcf86cd799439013';
+    const planDeferred =
+      Promise.withResolvers<Awaited<ReturnType<typeof walletUtils.getTeamStandPlan>>>();
+    const standardPlan: TeamPlanStandardType = {
+      _id: '507f1f77bcf86cd799439014',
+      teamId: mockTeamId,
+      type: SubTypeEnum.standard,
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      currentSubLevel: StandardSubLevelEnum.basic,
+      nextSubLevel: StandardSubLevelEnum.basic,
+      totalPoints: 2000,
+      surplusPoints: 1500,
+      currentExtraDatasetSize: 0,
+      price: 99,
+      maxTeamMember: 10,
+      maxAppAmount: 50,
+      maxDatasetAmount: 20,
+      maxDatasetSize: 100,
+      chatHistoryStoreDuration: 30
+    };
+
+    const planSpy = vi.spyOn(walletUtils, 'getTeamStandPlan').mockImplementation(() => {
+      events.push('getTeamStandPlan:start');
+      return planDeferred.promise;
+    });
+    const findOwnerSpy = vi.fn<TeamRepository['findOwnerById']>(async () => {
+      events.push('findOwnerById');
+      return { _id: mockTeamId, ownerId };
+    });
+    const findRootSpy = vi.fn<UserRepository['findIdByUsername']>(async () => {
+      events.push('findIdByUsername');
+      return rootUserId;
+    });
+    const countSpy = vi.fn<TeamMemberRepository['countByTeam']>(async () => {
+      events.push('countByTeam');
+      return 8;
+    });
+    teamRepoOverrides.findOwnerById = findOwnerSpy;
+    userRepoOverrides.findIdByUsername = findRootSpy;
+    teamMemberRepoOverrides.countByTeam = countSpy;
+
+    await runInTransaction(
+      async (tx) => {
+        const promise = checkTeamMemberLimit({ teamId: mockTeamId, newCount: 3, tx });
+        await Promise.resolve();
+        expect(events).toEqual(['getTeamStandPlan:start']);
+        expect(findOwnerSpy).not.toHaveBeenCalled();
+        expect(findRootSpy).not.toHaveBeenCalled();
+        expect(countSpy).not.toHaveBeenCalled();
+
+        events.push('getTeamStandPlan:end');
+        planDeferred.resolve({ [SubTypeEnum.standard]: standardPlan });
+        await expect(promise).rejects.toBe(TeamErrEnum.teamOverSize);
+
+        expect(events).toEqual([
+          'getTeamStandPlan:start',
+          'getTeamStandPlan:end',
+          'findOwnerById',
+          'findIdByUsername',
+          'countByTeam'
+        ]);
+        expect(planSpy).toHaveBeenCalledWith({
+          teamId: mockTeamId,
+          readPreference: 'primary',
+          tx
+        });
+        expect(findOwnerSpy).toHaveBeenCalledWith({ id: mockTeamId, tx });
+        expect(findRootSpy).toHaveBeenCalledWith({ username: 'root', tx });
+        expect(countSpy).toHaveBeenCalledWith({
+          teamId: mockTeamId,
+          statuses: [...effectiveTeamMemberStatuses],
+          excludeUserId: rootUserId,
+          tx
+        });
+      },
+      { repos: [TeamSubscriptionRepoToken, TeamRepoToken, UserRepoToken, TeamMemberRepoToken] }
+    );
   });
 });
 

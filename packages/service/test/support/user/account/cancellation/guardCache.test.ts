@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -205,6 +206,103 @@ describe('assertCancellation Redis cache path', () => {
       assertCancellation({ teamId: String(team._id), userId: String(userId) })
     ).resolves.toBeUndefined();
 
+    expect(cacheSetIfAbsent).not.toHaveBeenCalled();
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  it('bypasses Redis inactive cache short-circuit and forwards tx when reading inside a transaction', async () => {
+    const ownerId = new Types.ObjectId();
+    const userId = new Types.ObjectId();
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Tx pending owner cancellation team',
+        ownerId: String(ownerId)
+      }
+    });
+    await realAccountCancellationRepo.create({
+      data: {
+        userId: String(ownerId),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
+    });
+
+    cacheGet.mockResolvedValue(false);
+    const findOwnerSpy = vi.fn<TeamRepository['findOwnerById']>((params) =>
+      realTeamRepo.findOwnerById(params)
+    );
+    const findActiveSpy = vi.fn<AccountCancellationRepository['findActiveByUserId']>((params) =>
+      realAccountCancellationRepo.findActiveByUserId(params)
+    );
+    teamRepoOverrides.findOwnerById = findOwnerSpy;
+    accountCancellationRepoOverrides.findActiveByUserId = findActiveSpy;
+
+    await runInTransaction(
+      async (tx) => {
+        await expect(
+          assertCancellation({ teamId: String(team._id), userId: String(userId), tx })
+        ).rejects.toThrow(TeamErrEnum.accountCancellationPending);
+
+        expect(findOwnerSpy).toHaveBeenCalledWith({
+          id: String(team._id),
+          tx
+        });
+        expect(findActiveSpy).toHaveBeenCalledWith({
+          userId: String(ownerId),
+          tx
+        });
+      },
+      { repos: [TeamRepoToken, AccountCancellationRepoToken] }
+    );
+
+    expect(cacheGet).not.toHaveBeenCalled();
+    expect(cacheSetIfAbsent).not.toHaveBeenCalled();
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  it('skips cache lookup and cacheSetIfAbsent when tx is provided and no cancellation exists', async () => {
+    const ownerId = new Types.ObjectId();
+    const userId = new Types.ObjectId();
+    const team = await realTeamRepo.create({
+      data: {
+        name: 'Tx clean team',
+        ownerId: String(ownerId)
+      }
+    });
+
+    cacheGet.mockResolvedValue(false);
+    const findOwnerSpy = vi.fn<TeamRepository['findOwnerById']>((params) =>
+      realTeamRepo.findOwnerById(params)
+    );
+    const findActiveSpy = vi.fn<AccountCancellationRepository['findActiveByUserId']>((params) =>
+      realAccountCancellationRepo.findActiveByUserId(params)
+    );
+    teamRepoOverrides.findOwnerById = findOwnerSpy;
+    accountCancellationRepoOverrides.findActiveByUserId = findActiveSpy;
+
+    await runInTransaction(
+      async (tx) => {
+        await expect(
+          assertCancellation({ teamId: String(team._id), userId: String(userId), tx })
+        ).resolves.toBeUndefined();
+
+        expect(findOwnerSpy).toHaveBeenCalledWith({
+          id: String(team._id),
+          tx
+        });
+        expect(findActiveSpy).toHaveBeenNthCalledWith(1, {
+          userId: String(ownerId),
+          tx
+        });
+        expect(findActiveSpy).toHaveBeenNthCalledWith(2, {
+          userId: String(userId),
+          tx
+        });
+      },
+      { repos: [TeamRepoToken, AccountCancellationRepoToken] }
+    );
+
+    expect(cacheGet).not.toHaveBeenCalled();
     expect(cacheSetIfAbsent).not.toHaveBeenCalled();
     expect(cacheSet).not.toHaveBeenCalled();
   });
