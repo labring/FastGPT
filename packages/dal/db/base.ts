@@ -71,10 +71,10 @@ export abstract class RepositoryBase<
    */
   protected withUniqueConflict<T>(
     run: () => Promise<T>,
-    options?: { constraint?: string; message?: string }
+    options?: { table?: string; constraint?: string; message?: string }
   ): Promise<T> {
     return withUniqueConflict({
-      table: this.tableName,
+      table: options?.table ?? this.tableName,
       constraint: options?.constraint,
       message: options?.message,
       run
