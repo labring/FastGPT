@@ -366,6 +366,25 @@ describe('bulkInsertFolderCollections', () => {
     );
   });
 
+  it('传入外部 tx 时批失败直接抛出异常且不执行事务外回查', async () => {
+    const docs = makeDocs(5);
+    const externalTx = createMockTx();
+    const txError = new Error('transient write conflict');
+    mockCreateMany.mockRejectedValueOnce(txError);
+
+    await expect(
+      bulkInsertFolderCollections({ teamId, tmbId, datasetId, docs, tx: externalTx })
+    ).rejects.toThrow(txError);
+
+    expect(mockCreateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tx: externalTx
+      })
+    );
+    expect(mockFindExistingIds).not.toHaveBeenCalled();
+    expect(mockWarn).not.toHaveBeenCalled();
+  });
+
   it('inheritPermission=false 的目录落库独立态，ACL 只有 owner', async () => {
     const [inherited, independent] = makeDocs(2);
     const docs: BulkInsertCollectionDoc[] = [
