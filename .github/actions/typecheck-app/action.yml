@@ -1,0 +1,25 @@
+name: Typecheck app and SDKs
+description: Reuse TypeScript project references across pull requests and check all three workspaces
+runs:
+  using: composite
+  steps:
+    - name: Cache TypeScript build info
+      uses: actions/cache@v4
+      with:
+        path: |
+          packages/global/.tsc-out
+          packages/dal/.tsc-out
+          packages/web/.tsc-out
+          packages/service/.tsc-out
+          projects/app/.tsc-out
+        key: tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-${{ github.sha }}
+        restore-keys: |
+          tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-
+
+    - name: Typecheck app and workspace SDKs
+      shell: bash
+      env:
+        NODE_OPTIONS: '--max-old-space-size=5120'
+      run: |
+        pnpm --filter @fastgpt-sdk/storage --filter @fastgpt-sdk/otel --filter @fastgpt/app \
+          --parallel --no-bail run typecheck

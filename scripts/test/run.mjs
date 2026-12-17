@@ -83,6 +83,7 @@ const buildIncrementalWorkspaceCommand = ({
   selectedTests,
   changedCoverageFiles,
   disableCoverage = false,
+  shard,
   needsMongo
 }) => {
   const config = SCOPE_CONFIGS[scope];
@@ -95,7 +96,7 @@ const buildIncrementalWorkspaceCommand = ({
       ? changedCoverageFiles.map((file) => `--coverage.include=${file}`)
       : ['--coverage.enabled=false'];
 
-  return wrapWithMongoIfNeeded({
+  const command = wrapWithMongoIfNeeded({
     needsMongo: needsMongo ?? config.needsMongo,
     command: 'pnpm',
     args: [
@@ -107,10 +108,15 @@ const buildIncrementalWorkspaceCommand = ({
       '-c',
       config.configFile,
       '--passWithNoTests',
+      ...(shard ? [`--shard=${shard}`] : []),
       ...coverageArgs,
       ...selectedTests
     ]
   });
+  // DAL globalSetup 在没有外部 URI 时也会启动副本集，零库计划须同时关闭它。
+  return scope === 'dal' && needsMongo === false
+    ? { ...command, env: { FASTGPT_TEST_NO_SHARED_MONGO: '1' } }
+    : command;
 };
 
 const buildShardedWorkspaceCommand = ({ scope, shard, disableCoverage = false }) => {
@@ -257,6 +263,7 @@ export const resolveTestPlan = ({
             selectedTests: scopePlan.selectedTests,
             changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
             disableCoverage,
+            shard: shardValue?.trim(),
             needsMongo: scopePlan.needsMongo
           })
         ];
@@ -327,11 +334,11 @@ export const resolveTestPlan = ({
   return plan;
 };
 
-const runCommand = ({ command, args }) =>
+export const runCommand = ({ command, args, env }) =>
   new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
       cwd: process.cwd(),
-      env: process.env,
+      env: { ...process.env, ...env },
       stdio: 'inherit'
     });
 

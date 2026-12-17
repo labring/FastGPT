@@ -33,7 +33,9 @@ on:
       - 'lint-staged.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
+      - '.github/actions/setup-test-workspace/**'
       - '.forgejo/workflows/test-fastgpt.yaml'
+      - '.forgejo/scripts/setup-test-mongo.sh'
   workflow_dispatch:
     inputs:
       mode:
@@ -59,10 +61,16 @@ permissions:
   # Required to checkout the code
   contents: read
 
+env:
+  MONGOMS_DISABLE_POSTINSTALL: '1'
+
 jobs:
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
+      run_inline: ${{ steps.plan.outputs.run_inline }}
+      inline_summary: ${{ steps.inline.outputs.summary }}
+      inline_coverage: ${{ steps.plan.outputs.inline_coverage }}
       global_full: ${{ steps.plan.outputs.global_full }}
       global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
       run_global: ${{ steps.plan.outputs.run_global }}
@@ -90,8 +98,6 @@ jobs:
       run_cli: ${{ steps.plan.outputs.run_cli }}
       mode_cli: ${{ steps.plan.outputs.mode_cli }}
       checks_cli: ${{ steps.plan.outputs.checks_cli }}
-      run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
-      run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
       should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
       should_report: ${{ steps.plan.outputs.should_report }}
 
@@ -101,7 +107,8 @@ jobs:
           fetch-depth: 50
           persist-credentials: false
 
-      - name: Resolve diff base
+      - &resolve-base
+        name: Resolve diff base
         id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -120,21 +127,22 @@ jobs:
               local auth_header
               auth_header="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
               git -c "http.extraheader=AUTHORIZATION: basic ${auth_header}" \
-                fetch --no-tags --depth=50 origin "${target}" || \
-                git fetch --no-tags --depth=50 origin "${target}" || true
+                fetch --no-tags --depth=50 origin -- "${target}" || \
+                git fetch --no-tags --depth=50 origin -- "${target}"
             else
-              git fetch --no-tags --depth=50 origin "${target}" || true
+              git fetch --no-tags --depth=50 origin -- "${target}"
             fi
           }
 
           RESOLVED_BASE=""
           if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
             BASE_REF="${DISPATCH_BASE_REF:-main}"
-            fetch_ref "${BASE_REF}"
-            RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
+            if fetch_ref "${BASE_REF}"; then
+              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD)"
+            fi
           elif [ "${EVENT_NAME}" = "pull_request" ] && [ "${HAS_FULL_LABEL}" != "true" ] && [ -n "${PR_BASE_SHA}" ]; then
             if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
-              fetch_ref "${PR_BASE_SHA}"
+              fetch_ref "${PR_BASE_SHA}" || true
             fi
             if git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
               RESOLVED_BASE="$(git rev-parse --verify "${PR_BASE_SHA}^{commit}")"
@@ -147,9 +155,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Compute affected test plan
+      - &compute-plan
+        name: Compute affected test plan
         id: plan
         env:
+          FASTGPT_TEST_SAMPLE_SEED: ${{ github.run_id || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
@@ -158,6 +168,9 @@ jobs:
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
+          if [ "${GITHUB_JOB:-detect-changes}" = "detect-changes" ]; then
+            EXTRA_ARGS+=(--summary-file "$GITHUB_STEP_SUMMARY")
+          fi
 
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
@@ -186,7 +199,6 @@ jobs:
             --full-probability 0.05 \
             --plan-out test-plan.json \
             --github-output "${GITHUB_OUTPUT}" \
-            --summary-file "${GITHUB_STEP_SUMMARY}" \
             "${EXTRA_ARGS[@]}"
 
       - name: Upload test plan
@@ -196,36 +208,76 @@ jobs:
           path: test-plan.json
           retention-days: 1
 
+      - uses: pnpm/action-setup@v4
+        if: steps.plan.outputs.run_inline == 'true'
+
+      - name: Install dependencies
+        if: steps.plan.outputs.run_inline == 'true'
+        env:
+          HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
+          HTTPS_PROXY: ${{ vars.AB_HTTP_PROXY }}
+          NO_PROXY: ${{ vars.AB_NO_PROXY }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Pre-download MongoDB binary
+        if: steps.plan.outputs.inline_mongo == 'true'
+        env:
+          HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
+        run: bash .forgejo/scripts/setup-test-mongo.sh
+
+      - name: Run small incremental plan
+        id: inline
+        if: steps.plan.outputs.run_inline == 'true'
+        env:
+          FASTGPT_TEST_OCEANBASE_URI: ${{ vars.FASTGPT_TEST_OCEANBASE_URI }}
+        run: |
+          export MONGOMS_DOWNLOAD_DIR="$HOME/.cache/mongodb-binaries"
+          node scripts/test/runInline.mjs
+
+      - name: Upload incremental coverage
+        if: ${{ !cancelled() && steps.plan.outputs.inline_coverage == 'true' }}
+        uses: forgejo/upload-artifact@v4
+        with:
+          name: coverage-inline
+          path: ${{ runner.temp }}/inline-coverage
+          if-no-files-found: error
+
+  # 检查与包测试并行；两边用同一提交、同一抽样种子和同一份规划步骤。
   lint-diff:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' || needs.detect-changes.outputs.run_planner_guard == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 50
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - *resolve-base
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
 
-      - name: 'Install Deps'
+      - *compute-plan
+
+      - uses: pnpm/action-setup@v4
+        if: steps.plan.outputs.run_lint_diff == 'true' || steps.plan.outputs.run_planner_guard == 'true'
+
+      - name: Install dependencies
+        if: steps.plan.outputs.run_lint_diff == 'true' || steps.plan.outputs.run_planner_guard == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: 'Test ESLint Rules & Diff Linter'
-        if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
+        if: ${{ steps.plan.outputs.run_lint_diff == 'true' }}
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.run_lint_diff == 'true' }}
+        if: ${{ steps.plan.outputs.run_lint_diff == 'true' && (github.event_name == 'pull_request' || steps.base.outputs.base_sha != '') }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
-          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            pnpm lint:diff --base "$BASE_SHA"
+          elif git rev-parse --verify -q HEAD^2 >/dev/null; then
             pnpm lint:diff --base HEAD^1
           elif [ -n "${BASE_SHA}" ] && git rev-parse --verify -q "${BASE_SHA}^{commit}" >/dev/null; then
             pnpm lint:diff --base "${BASE_SHA}"
@@ -235,12 +287,12 @@ jobs:
           fi
 
       - name: 'Test Incremental Planner & Guardrails'
-        if: ${{ needs.detect-changes.outputs.run_planner_guard == 'true' }}
+        if: ${{ steps.plan.outputs.run_planner_guard == 'true' }}
         run: pnpm test:scripts
 
   test-global:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_global == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_global == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -282,7 +334,7 @@ jobs:
 
   test-dal:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_dal == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_dal == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -311,35 +363,10 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        if: needs.detect-changes.outputs.mode_dal != 'skip'
+        env:
+          HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -371,7 +398,7 @@ jobs:
 
   test-service:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_service == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -404,35 +431,10 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        if: needs.detect-changes.outputs.mode_service != 'skip'
+        env:
+          HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -456,7 +458,7 @@ jobs:
 
   test-app:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_app == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -489,35 +491,10 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
-        run: |
-          MONGODB_VERSION="8.2.6"
-          UBUNTU_TAG="ubuntu2204"
-          if [ -r /etc/os-release ]; then
-            . /etc/os-release
-            case "${VERSION_ID%%.*}" in
-              24|26|28) UBUNTU_TAG="ubuntu2404" ;;
-            esac
-          fi
-          ARCHIVE="mongodb-linux-x86_64-${UBUNTU_TAG}-${MONGODB_VERSION}"
-          CACHE_DIR="$HOME/.cache/mongodb-binaries/${ARCHIVE}"
-          if [ ! -f "${CACHE_DIR}/mongod" ]; then
-            mkdir -p "${CACHE_DIR}"
-            TMP_DIR="$(mktemp -d)"
-            echo "Downloading MongoDB ${MONGODB_VERSION} (${UBUNTU_TAG}) via proxy..."
-            curl --proxy "${{ vars.AB_HTTP_PROXY }}" -fsSL \
-              "https://fastdl.mongodb.org/linux/${ARCHIVE}.tgz" \
-              | tar xz -C "${TMP_DIR}"
-            cp "${TMP_DIR}/${ARCHIVE}/bin/mongod" "${CACHE_DIR}/mongod.$$.tmp"
-            chmod +x "${CACHE_DIR}/mongod.$$.tmp"
-            mv -f "${CACHE_DIR}/mongod.$$.tmp" "${CACHE_DIR}/mongod"
-            rm -rf "${TMP_DIR}"
-            echo "MongoDB binary cached at ${CACHE_DIR}/mongod"
-          else
-            echo "MongoDB binary already cached at ${CACHE_DIR}/mongod"
-          fi
-          chmod +x "${CACHE_DIR}/mongod"
-          echo "MONGOMS_SYSTEM_BINARY=${CACHE_DIR}/mongod" >> "$GITHUB_ENV"
+        if: needs.detect-changes.outputs.mode_app != 'skip'
+        env:
+          HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
+        run: bash .forgejo/scripts/setup-test-mongo.sh
 
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
@@ -541,7 +518,7 @@ jobs:
 
   test-web:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_web == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_web == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -587,7 +564,7 @@ jobs:
 
   test-workflow-core:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_workflow_core == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_workflow_core == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -635,7 +612,7 @@ jobs:
 
   test-cli:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_cli == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_cli == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -704,7 +681,7 @@ jobs:
       contents: read
     steps:
       - name: 'Checkout Coverage Merger'
-        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/checkout@v4
         with:
           sparse-checkout: scripts/test/mergeCoverage.mjs
@@ -712,15 +689,22 @@ jobs:
           persist-credentials: false
 
       - name: 'Download Test Plan'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: test-plan
           path: coverage-artifacts/test-plan
         continue-on-error: true
 
+      - name: Download incremental coverage
+        if: needs.detect-changes.outputs.inline_summary == '' && needs.detect-changes.outputs.inline_coverage == 'true'
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-inline
+          path: coverage-artifacts
+
       - name: 'Download Coverage (Global)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-global
@@ -728,7 +712,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (DAL)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-dal
@@ -736,7 +720,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (Service Shard 1)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 1 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-service-1
@@ -744,7 +728,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (Service Shard 2)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 2 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-service-2
@@ -752,15 +736,31 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (Service Shard 3)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 3 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-service-3
           path: coverage-artifacts/coverage-service-3
         continue-on-error: true
 
+      - name: 'Download Coverage (Service Shard 4)'
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 4 }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-service-4
+          path: coverage-artifacts/coverage-service-4
+        continue-on-error: true
+
+      - name: 'Download Coverage (Service Shard 5)'
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 5 }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-service-5
+          path: coverage-artifacts/coverage-service-5
+        continue-on-error: true
+
       - name: 'Download Coverage (Web)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-web
@@ -768,7 +768,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (App Shard 1)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 1 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-app-1
@@ -776,7 +776,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (App Shard 2)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 2 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-app-2
@@ -784,15 +784,39 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (App Shard 3)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 3 }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-app-3
           path: coverage-artifacts/coverage-app-3
         continue-on-error: true
 
+      - name: 'Download Coverage (App Shard 4)'
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 4 }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-app-4
+          path: coverage-artifacts/coverage-app-4
+        continue-on-error: true
+
+      - name: 'Download Coverage (App Shard 5)'
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 5 }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-app-5
+          path: coverage-artifacts/coverage-app-5
+        continue-on-error: true
+
+      - name: 'Download Coverage (App Shard 6)'
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 6 }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: coverage-app-6
+          path: coverage-artifacts/coverage-app-6
+        continue-on-error: true
+
       - name: 'Download Coverage (Workflow Core)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-workflow-core
@@ -800,7 +824,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (CLI)'
-        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-cli
@@ -808,19 +832,21 @@ jobs:
         continue-on-error: true
 
       - name: 'Generate Coverage Summary'
-        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         env:
+          INLINE_SUMMARY: ${{ needs.detect-changes.outputs.inline_summary }}
           SHARD_COUNT_SERVICE: ${{ needs.detect-changes.outputs.shard_count_service }}
           SHARD_COUNT_APP: ${{ needs.detect-changes.outputs.shard_count_app }}
         run: |
           node --input-type=module -e '
           import fs from "node:fs";
           import path from "node:path";
-          import { evaluatePackageCoverage } from "./scripts/test/mergeCoverage.mjs";
+          const inline = process.env.INLINE_SUMMARY ? JSON.parse(process.env.INLINE_SUMMARY) : null;
+          const { evaluatePackageCoverage } = inline ?? await import("./scripts/test/mergeCoverage.mjs");
           const marker = "<!-- fastgpt-coverage-report -->";
           const coverageRoot = path.join(process.cwd(), "coverage-artifacts");
           const planPath = path.join(coverageRoot, "test-plan", "test-plan.json");
-          const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, "utf8")) : null;
+          const plan = inline?.plan ?? (fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, "utf8")) : null);
           const parseShardCount = (value) => {
             const parsed = Number.parseInt(String(value ?? ""), 10);
             return Number.isInteger(parsed) && parsed > 1 ? parsed : 1;
@@ -837,10 +863,10 @@ jobs:
           const formatPct = (value) => (typeof value !== "number" ? "—" : value.toFixed(2) + "%");
           const rows = packages.map((pkg) => {
             const scopePlan = plan && plan.scopes ? plan.scopes[pkg.scope] : null;
-            const coverage = evaluatePackageCoverage({
+            const coverage = inline?.coverage[pkg.scope] ?? evaluatePackageCoverage({
               coverageRoot,
               baseName: pkg.dir,
-              expectedShards: pkg.expectedShards
+              expectedShards: scopePlan?.mode === "incremental" && !scopePlan.changedCoverageFiles?.length ? 1 : pkg.expectedShards
             });
             const total = coverage.total;
             const hasSummary = coverage.status === "complete" && total !== null;
@@ -848,7 +874,7 @@ jobs:
               ? "—"
               : scopePlan.mode === "full"
                 ? scopePlan.totalTests + "/" + scopePlan.totalTests
-                : ((scopePlan.selectedTests ? scopePlan.selectedTests.length : 0) + "/" + scopePlan.totalTests);
+                : ((scopePlan.selectedCount ?? scopePlan.selectedTests?.length ?? 0) + "/" + scopePlan.totalTests);
             if (coverage.status === "incomplete") {
               const incompleteLabel = "Incomplete (" + coverage.presentShards.length + "/" + coverage.expectedShards + " shards, missing: " + coverage.missingShards.join(",") + ")";
               return "| " + pkg.name + " | " + incompleteLabel + " | " + testsLabel + " | — | — | — | — |";
@@ -892,7 +918,8 @@ jobs:
 
       - name: 'Check Test Results'
         run: |
-          if { [ "${{ needs.lint-diff.result }}" != "success" ] &&
+          if [ "${{ needs.detect-changes.result }}" != "success" ] ||
+             { [ "${{ needs.lint-diff.result }}" != "success" ] &&
                [ "${{ needs.lint-diff.result }}" != "skipped" ]; } ||
              { [ "${{ needs.test-global.result }}" != "success" ] &&
                [ "${{ needs.test-global.result }}" != "skipped" ]; } ||

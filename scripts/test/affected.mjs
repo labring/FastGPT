@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -45,10 +46,11 @@ export const DEFAULT_MAX_INCREMENTAL_FILES = 450;
 export const DEFAULT_MAX_INCREMENTAL_RATIO = 0.5;
 export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
 
-const FULL_CI_SHARD_COUNTS = {
-  service: 3,
-  app: 3
-};
+// 限制并行 runner 数量。增量只按选中的测试文件数分片，小批次不额外启动 runner。
+const CI_SHARD_LIMITS = { service: 5, app: 6 };
+const INCREMENTAL_FILES_PER_SHARD = 60;
+const MAX_INLINE_SCOPES = 3;
+const MAX_INLINE_TEST_FILES = 16;
 
 const globToRegExp = (pattern) => {
   const escaped = pattern
@@ -77,6 +79,8 @@ const ZERO_DB_PROJECT_RULES = {
  * 先排除 DB 例外（优先级高于 `*.unit.test.ts` 与目录匹配），再命中零库白名单。
  */
 export const isZeroDbUnitTest = (scope, relativeTestPath) => {
+  // 这个跨包守卫只读取源码和导出映射，不连接 DAL。任何其他 DAL 测试仍走数据库路径。
+  if (scope === 'dal') return relativeTestPath === 'test/db/package-exports.test.ts';
   const rules = ZERO_DB_PROJECT_RULES[scope];
   if (!rules) return false;
   if (rules.exceptionRegexes.some((regex) => regex.test(relativeTestPath))) {
@@ -271,6 +275,8 @@ const GLOBAL_FULL_PREFIXES = [
 ];
 
 const MAIN_WORKFLOW_FULL_FILES = new Set([
+  '.github/actions/setup-test-workspace/action.yml',
+  '.forgejo/scripts/setup-test-mongo.sh',
   '.github/workflows/test-fastgpt.yaml',
   '.forgejo/workflows/test-fastgpt.yaml'
 ]);
@@ -1511,10 +1517,14 @@ const collectSetupDependencies = ({ repoRoot, entries, graphNodeSet, existingFil
 /**
  * 预构建全仓源码索引与静态反向依赖图，供同仓库多次规划查询复用。
  *
- * @param {{ repoRoot: string; includePro?: boolean; extraNodes?: string[] }} params
+ * @param {{ repoRoot: string; includePro?: boolean; extraNodes?: string[]; indexedFiles?: string[] }} params
  */
-export const buildRepoDependencyIndex = ({ repoRoot, includePro = false, extraNodes = [] }) => {
-  const indexedFiles = collectRepoFiles({ repoRoot, includePro });
+export const buildRepoDependencyIndex = ({
+  repoRoot,
+  includePro = false,
+  extraNodes = [],
+  indexedFiles = collectRepoFiles({ repoRoot, includePro })
+}) => {
   const existingFileSet = new Set(indexedFiles);
   const graphNodeSet = new Set([...indexedFiles, ...extraNodes]);
 
@@ -1553,7 +1563,7 @@ export const buildRepoDependencyIndex = ({ repoRoot, includePro = false, extraNo
     );
   }
 
-  return { indexedFiles, existingFileSet, reverseGraph, setupDepsByScope };
+  return { indexedFiles, existingFileSet, graphNodeSet, reverseGraph, setupDepsByScope };
 };
 
 /**
@@ -1670,13 +1680,14 @@ export const computeAffectedTestPlan = ({
   }
 
   // 3. 构建或复用全仓静态反向依赖图与各 scope 的 setup 依赖集合。
-  const hasMissingNodes = normalizedChanged.some((file) => !existingFileSet.has(file));
+  // extraNodes 参与反向依赖解析，但不能计入实际存在的源码或覆盖率。
   const resolvedIndex =
-    repoIndex !== undefined && !hasMissingNodes
+    repoIndex && normalizedChanged.every((file) => repoIndex.graphNodeSet.has(file))
       ? repoIndex
       : buildRepoDependencyIndex({
           repoRoot,
           includePro,
+          indexedFiles,
           extraNodes: normalizedChanged
         });
   const { reverseGraph, setupDepsByScope } = resolvedIndex;
@@ -1915,8 +1926,10 @@ export const formatActionOutputs = (plan) => {
     outputs[`total_${key}`] = String(scopePlan.totalTests);
     outputs[`reason_${key}`] = scopePlan.reason;
 
-    if (scopeName in FULL_CI_SHARD_COUNTS) {
-      const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
+    if (scopeName in CI_SHARD_LIMITS) {
+      const limit = CI_SHARD_LIMITS[scopeName];
+      const batches = Math.ceil(scopePlan.selectedTests.length / INCREMENTAL_FILES_PER_SHARD);
+      const shardCount = scopePlan.mode === 'full' ? limit : Math.min(limit, Math.max(1, batches));
       outputs[`shard_count_${key}`] = String(shardCount);
       outputs[`shards_${key}`] = JSON.stringify(
         Array.from({ length: shardCount }, (_, idx) => idx + 1)
@@ -1924,6 +1937,21 @@ export const formatActionOutputs = (plan) => {
     }
   }
 
+  // 只合并小型增量任务。保留所有 run_* 标志及原始计划，大批次、分片和额外检查继续独立调度。
+  const active = Object.values(plan.scopes).filter((scope) => scope.mode !== 'skip');
+  const inline =
+    !plan.globalFull &&
+    shouldReportCoverage &&
+    Object.entries(plan.scopes).every(
+      ([name, scope]) => MAIN_CI_SCOPES.includes(name) && !scope.runChecks && scope.mode !== 'full'
+    ) &&
+    active.length <= MAX_INLINE_SCOPES &&
+    active.reduce((count, scope) => count + scope.selectedTests.length, 0) <= MAX_INLINE_TEST_FILES;
+  outputs.run_inline = String(inline);
+  outputs.inline_mongo = String(inline && active.some((scope) => scope.needsMongo));
+  outputs.inline_coverage = String(
+    inline && active.some((scope) => scope.changedCoverageFiles.length > 0)
+  );
   outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';
   outputs.should_report =
     shouldReportCoverage || plan.runLintDiff || plan.runPlannerGuard ? 'true' : 'false';
@@ -2118,7 +2146,12 @@ const runCli = () => {
   let proDiffFailed = false;
 
   // 在 CLI 层先做一次随机抽样判定，命中全量时直接跳过 git diff 与全仓依赖图扫描。
-  if (!forceFull && shouldRunRandomFull({ fullProbability })) {
+  // 并行的 lint 和测试 job 必须得出相同的抽样结论；本地和未传种子的工作流仍独立抽样。
+  const seed = process.env.FASTGPT_TEST_SAMPLE_SEED;
+  const random = seed
+    ? () => createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32
+    : Math.random;
+  if (!forceFull && shouldRunRandomFull({ fullProbability, random })) {
     forceFull = true;
     forceFullReason = `random-full (${formatProbabilityPct(fullProbability)} sampling)`;
   }

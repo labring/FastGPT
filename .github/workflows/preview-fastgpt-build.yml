@@ -47,6 +47,8 @@ jobs:
 
             if (hasPath([
               'projects/app',
+              '.github/actions/setup-test-workspace',
+              '.github/actions/typecheck-app',
               'packages',
               'sdk',
               'package.json',
@@ -97,7 +99,7 @@ jobs:
   typecheck-app:
     needs: detect_changes
     if: ${{ needs.detect_changes.outputs.should_typecheck_app == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout PR code
         uses: actions/checkout@v4
@@ -106,39 +108,8 @@ jobs:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Cache TypeScript build info
-        uses: actions/cache@v4
-        with:
-          path: |
-            packages/global/.tsc-out
-            packages/dal/.tsc-out
-            packages/web/.tsc-out
-            packages/service/.tsc-out
-            projects/app/.tsc-out
-          key: tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-${{ github.sha }}
-          restore-keys: |
-            tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-
-            tsc-app-${{ runner.os }}-
-
-      - name: Typecheck workspace SDKs
-        run: |
-          pnpm --filter @fastgpt-sdk/storage typecheck
-          pnpm --filter @fastgpt-sdk/otel typecheck
-
-      - name: Typecheck app
-        env:
-          NODE_OPTIONS: '--max-old-space-size=5120'
-        run: pnpm --filter @fastgpt/app typecheck
+      - uses: ./.github/actions/setup-test-workspace
+      - uses: ./.github/actions/typecheck-app
 
   build:
     needs: detect_changes

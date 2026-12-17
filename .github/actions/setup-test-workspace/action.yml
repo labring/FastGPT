@@ -1,0 +1,61 @@
+name: Set up public test workspace
+description: Restore a frozen pnpm installation and its postinstall outputs on GitHub-hosted runners
+inputs:
+  save:
+    description: Let one trusted job populate the cache before running tests
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+
+    - id: workspace
+      shell: bash
+      run: |
+        set -euo pipefail
+        # 只用于未检出 pro 的公开工作区。Git 索引包含文件名和内容哈希，也能识别删除和重命名。
+        deps=$(git ls-files -s -z -- ':(glob)**/package.json' pnpm-lock.yaml pnpm-workspace.yaml \
+          .npmrc .pnpmfile.cjs patches .github/actions/setup-test-workspace | sha256sum | cut -d' ' -f1)
+        # 根 postinstall 会生成 Chakra 类型，构建 SDK、workflow-core 和 CLI（含内嵌 skill）。
+        build=$(git ls-files -s -z -- tsconfig.json sdk packages/global packages/workflow-core cli \
+          packages/web/styles packages/web/common/system packages/web/env.ts | sha256sum | cut -d' ' -f1)
+        prefix="test-workspace-$ImageOS-$RUNNER_ARCH-abi$(node -p process.versions.modules)-$(pnpm -v)-$deps-"
+        {
+          echo "prefix=$prefix"
+          echo "key=$prefix$build"
+          echo 'paths<<EOF'
+          echo 'node_modules'
+          echo 'packages/*/node_modules'
+          echo 'projects/*/node_modules'
+          echo 'sdk/*/node_modules'
+          echo 'cli/node_modules'
+          echo 'scripts/icon/node_modules'
+          echo 'packages/workflow-core/dist'
+          echo 'cli/dist'
+          echo 'sdk/*/dist'
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v4
+      id: cache
+      with:
+        key: ${{ steps.workspace.outputs.key }}
+        restore-keys: ${{ steps.workspace.outputs.prefix }}
+        path: ${{ steps.workspace.outputs.paths }}
+
+    # 同依赖、不同构建输入的命中只复用安装目录，必须重新执行 frozen 校验和 postinstall。
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        MONGOMS_DISABLE_POSTINSTALL: '1'
+      # 文档站独立构建，公开业务测试不依赖它的 Next.js 及原生编译器。
+      run: pnpm --filter '!./document' install --frozen-lockfile
+
+    - uses: actions/cache/save@v4
+      if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        key: ${{ steps.workspace.outputs.key }}
+        path: ${{ steps.workspace.outputs.paths }}
