@@ -51,7 +51,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  detect-changes:
+  # 同一只读 runner 先用受信任的规划器计算计划，再执行需要的检查。
+  # 私有计划和子模块始终留在本机，凭据只传入 submodule 步骤。
+  test:
     if: ${{ github.event_name != 'pull_request_target' ||
       contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'),
       github.event.pull_request.author_association) }}
@@ -67,7 +69,6 @@ jobs:
       reason_admin: ${{ steps.plan.outputs.reason_admin }}
       global_full: ${{ steps.plan.outputs.global_full }}
       global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
-      base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
       - uses: actions/checkout@v4
@@ -106,8 +107,9 @@ jobs:
           RESOLVED_BASE=""
           if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
             BASE_REF="${DISPATCH_BASE_REF:-main}"
-            git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${BASE_REF}" || true
-            RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
+            if git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" -- "${BASE_REF}"; then
+              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD)"
+            fi
           elif [ "${EVENT_NAME}" = "pull_request_target" ] && [ -n "${PR_BASE_SHA}" ]; then
             if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
               git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${PR_BASE_SHA}" || true
@@ -130,8 +132,8 @@ jobs:
               exit 1
             fi
             AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --depth=50 pro || \
-              git -c "${AUTH_CFG}" submodule update --init pro
+            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 --depth=50 -- pro || \
+              git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
 
             # 仅在子模块指针相对基线发生变化且基线提交不在浅克隆内时，按需补充拉取基线提交。
             if [ -n "${RESOLVED_BASE}" ]; then
@@ -190,112 +192,34 @@ jobs:
             --include-pro \
             --redact-pro-paths \
             --full-probability 0.05 \
+            --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
             --github-output "${GITHUB_OUTPUT}" \
             --summary-file "${GITHUB_STEP_SUMMARY}" \
             "${EXTRA_ARGS[@]}"
 
-  test:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_admin == 'true' }}
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'pull_request_target' &&
-            github.event.pull_request.head.sha || github.ref }}
-          repository: ${{ github.event_name == 'pull_request_target' &&
-            github.event.pull_request.head.repo.full_name || github.repository }}
-          fetch-depth: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && 50 || 1 }}
-          allow-unsafe-pr-checkout: true
-          persist-credentials: false
-
-      - name: Checkout trusted base planner & fetch diff base
-        env:
-          BASE_REPO: ${{ github.repository }}
-          TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
-          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+      - name: Install missing system dependencies for node-canvas
+        if: steps.plan.outputs.run_admin == 'true'
         run: |
-          set -euo pipefail
-          PLANNER_DIR="${RUNNER_TEMP}/base-planner"
-          rm -rf "${PLANNER_DIR}"
-          mkdir -p "${PLANNER_DIR}"
-          git -C "${PLANNER_DIR}" init -q
-          git -C "${PLANNER_DIR}" sparse-checkout set --no-cone /scripts/test/ /packages/service/vitestProjectRules.mjs /projects/app/vitestProjectRules.mjs
-          git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
-            "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
-          git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
-
-          if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
-            git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
+          missing=()
+          for pkg in libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev; do
+            dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
           fi
-
-      - name: Update submodules (scoped credentials)
-        env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
-          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
-        run: |
-          set -euo pipefail
-          if [ -f .gitmodules ]; then
-            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
-              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
-              exit 1
-            fi
-            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
-
-            if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ]; then
-              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
-              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
-              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
-              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
-                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
-                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
-                fi
-              fi
-            fi
-          fi
-
-      - name: Install system deps for node-canvas
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
 
       - uses: pnpm/action-setup@v4
+        if: steps.plan.outputs.run_admin == 'true'
 
       - uses: actions/setup-node@v4
+        if: steps.plan.outputs.run_admin == 'true'
         with:
           node-version: '24'
           cache: 'pnpm'
 
-      - name: Generate local-only incremental test plan
-        if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
-        env:
-          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
-        run: |
-          set -euo pipefail
-          EXTRA_ARGS=()
-          if [ -n "${RESOLVED_BASE}" ]; then
-            EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
-          else
-            EXTRA_ARGS+=(--force-full --force-full-reason "missing-base-sha")
-          fi
-          # 完整测试计划仅保存在本 runner 临时目录中消费，不上传为公开 artifact。
-          node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
-            --repo-root "${GITHUB_WORKSPACE}" \
-            --scopes admin \
-            --include-pro \
-            --redact-pro-paths \
-            --full-probability 0 \
-            --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
-            "${EXTRA_ARGS[@]}"
-
       - name: Verify Incremental Planner & Pro FS Guard
+        if: steps.plan.outputs.run_admin == 'true'
         run: |
           set -euo pipefail
           # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
@@ -316,10 +240,11 @@ jobs:
           fi
 
       - name: Install Deps
-        run: pnpm install --frozen-lockfile
+        if: steps.plan.outputs.run_admin == 'true'
+        run: pnpm --filter '!./document' install --frozen-lockfile
 
       - name: Verify DAL & Pro Schema Guard
-        if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}
+        if: ${{ steps.plan.outputs.checks_admin == 'true' || steps.plan.outputs.mode_admin == 'full' }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
         run: |
@@ -365,11 +290,11 @@ jobs:
 
       - name: Test
         id: run_test
-        if: ${{ needs.detect-changes.outputs.mode_admin != 'skip' }}
+        if: ${{ steps.plan.outputs.mode_admin != 'skip' }}
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          MODE_ADMIN: ${{ steps.plan.outputs.mode_admin }}
         run: |
           set -euo pipefail
           # 兼容尚未同步 main 的旧 PR：若 PR head 的 scripts/test/run.mjs 尚未支持 FASTGPT_TEST_PLAN_FILE，沿用全量入口。
@@ -382,9 +307,9 @@ jobs:
           pnpm test
 
       - name: Extract sanitized coverage totals
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.plan.outputs.run_admin == 'true' }}
         env:
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          MODE_ADMIN: ${{ steps.plan.outputs.mode_admin }}
           EFFECTIVE_MODE: ${{ steps.run_test.outputs.effective_mode }}
         run: |
           # 在 Pro runner 内仅提取汇总百分比，绝不上传含私有文件路径的 coverage-summary.json / coverage-final.json。
@@ -430,7 +355,7 @@ jobs:
           '
 
       - name: Upload Sanitized Coverage Summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.plan.outputs.run_admin == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: coverage-summary-pro
@@ -439,8 +364,8 @@ jobs:
           retention-days: 1
 
   report-coverage:
-    needs: [detect-changes, test]
-    if: ${{ !cancelled() && needs.detect-changes.outputs.run_admin == 'true' }}
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.run_admin == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -458,13 +383,13 @@ jobs:
         uses: actions/github-script@v7
         env:
           SUMMARY_PATH: ${{ runner.temp }}/coverage-summary-pro/coverage-summary-pro.json
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
-          CHECKS_ADMIN: ${{ needs.detect-changes.outputs.checks_admin }}
-          SELECTED_ADMIN: ${{ needs.detect-changes.outputs.selected_admin }}
-          TOTAL_ADMIN: ${{ needs.detect-changes.outputs.total_admin }}
-          REASON_ADMIN: ${{ needs.detect-changes.outputs.reason_admin }}
-          GLOBAL_FULL: ${{ needs.detect-changes.outputs.global_full }}
-          GLOBAL_FULL_REASON: ${{ needs.detect-changes.outputs.global_full_reason }}
+          MODE_ADMIN: ${{ needs.test.outputs.mode_admin }}
+          CHECKS_ADMIN: ${{ needs.test.outputs.checks_admin }}
+          SELECTED_ADMIN: ${{ needs.test.outputs.selected_admin }}
+          TOTAL_ADMIN: ${{ needs.test.outputs.total_admin }}
+          REASON_ADMIN: ${{ needs.test.outputs.reason_admin }}
+          GLOBAL_FULL: ${{ needs.test.outputs.global_full }}
+          GLOBAL_FULL_REASON: ${{ needs.test.outputs.global_full_reason }}
         with:
           script: |
             const fs = require('fs');
