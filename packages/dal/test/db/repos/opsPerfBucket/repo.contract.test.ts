@@ -797,7 +797,7 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
         const hour1 = alignToUtcHour(dbNow);
         const legacyId = new Types.ObjectId();
 
-        // 直接通过 ReadSchema 验证历史缺失/null granularity 归一
+        // 直接通过 ReadSchema 验证历史缺失/null granularity 归一与未知非空 granularity 回退
         expect(
           OpsPerfBucketDomainReadSchema.parse({
             _id: String(legacyId),
@@ -812,6 +812,31 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
             metrics: null
           }).granularity
         ).toBe('1h');
+        expect(
+          OpsPerfBucketDomainReadSchema.parse({
+            _id: String(legacyId),
+            domain: 'dataset.search',
+            granularity: '1d',
+            bucketTime: hour1,
+            expireAt: createFutureExpireAt(hour1),
+            dimKey: 'future_granularity',
+            dims: null,
+            total: null,
+            stages: null,
+            metrics: null
+          }).granularity
+        ).toBe('unknown');
+        expect(() =>
+          MergeOpsPerfBucketItemWriteSchema.parse({
+            domain: 'dataset.embedding',
+            granularity: '1d',
+            bucketTime: hour1,
+            expireAt: createFutureExpireAt(hour1),
+            dimKey: 'invalid_granularity',
+            dims: { model: 'bge' },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+          })
+        ).toThrow();
 
         await ctx.insertRawRow({
           table: OpsPerfBucketCollectionName,

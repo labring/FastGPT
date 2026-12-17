@@ -1,13 +1,72 @@
 import z from 'zod';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../zod/enum';
 import {
   DatasetIndexScaleValues,
   DatasetSearchModeFilterValues,
+  OpsPerfDomainValues,
   OpsPerfErrorCodeValues,
   OpsPerfEventReasonValues,
   OpsPerfEventStatusValues,
   OpsPerfGranularityValues,
   SearchEngineMetricValues
 } from './constants';
+
+/* ==================== Shared OpsPerf Enum Contracts ==================== */
+
+export const OpsPerfDomainWriteSchema = strictEnum(OpsPerfDomainValues, {
+  reason: '性能分析业务域写与查询判别键强校验，非法域必须显式失败以防跨域串写或误查'
+});
+
+export const OpsPerfGranularityWriteSchema = strictEnum(OpsPerfGranularityValues, {
+  reason: '聚合桶时间粒度是唯一索引键成员，写与查询入口必须强校验拒绝非法粒度'
+});
+
+/** 聚合桶时间粒度读契约：跨版本新增粒度时安全回退为 `'unknown'`，不误归入 `'1h'`。 */
+export const OpsPerfGranularityReadSchema = fallbackEnum(OpsPerfGranularityValues);
+
+export const DatasetSearchModeWriteSchema = strictEnum(DatasetSearchModeFilterValues, {
+  reason: '知识库检索模式写契约与筛选入参强校验，拒绝非法模式避免脏写或筛选静默放宽'
+});
+
+/** 知识库检索模式读契约：历史与跨版本未知模式统一回退为 `'unknown'`。 */
+export const DatasetSearchModeReadSchema = fallbackEnum(DatasetSearchModeFilterValues);
+
+export const DatasetIndexScaleWriteSchema = strictEnum(DatasetIndexScaleValues, {
+  reason: '知识库索引规模分桶写契约与筛选入参强校验，拒绝非法分桶避免脏写或筛选静默放宽'
+});
+
+/** 知识库索引规模分桶读契约：历史与跨版本未知分桶统一回退为 `'unknown'`。 */
+export const DatasetIndexScaleReadSchema = fallbackEnum(DatasetIndexScaleValues);
+
+export const SearchEngineMetricWriteSchema = strictEnum(SearchEngineMetricValues, {
+  reason: '检索引擎维度写契约强校验，拒绝未声明引擎标识入库'
+});
+
+/** 检索引擎维度读契约：跨版本新增或历史引擎标识统一回退为 `'unknown'`。 */
+export const SearchEngineMetricReadSchema = fallbackEnum(SearchEngineMetricValues);
+
+export const OpsPerfEventReasonWriteSchema = strictEnum(OpsPerfEventReasonValues, {
+  reason: '单点采样保留原因写契约与筛选入参强校验，拒绝非法原因码避免脏写或筛选静默放宽'
+});
+
+/** 单点采样保留原因读契约：跨版本未知留痕原因安全回退为 `'unknown'`。 */
+export const OpsPerfEventReasonReadSchema = fallbackEnum(OpsPerfEventReasonValues);
+export type OpsPerfEventReasonRead = z.infer<typeof OpsPerfEventReasonReadSchema>;
+
+export const OpsPerfEventStatusWriteSchema = strictEnum(OpsPerfEventStatusValues, {
+  reason: '单点采样执行状态写契约强校验，拒绝未声明状态落盘'
+});
+
+/** 单点采样执行状态读契约：跨版本未知执行状态安全回退为 `'unknown'`，避免误判为正常。 */
+export const OpsPerfEventStatusReadSchema = fallbackEnum(OpsPerfEventStatusValues);
+export type OpsPerfEventStatusRead = z.infer<typeof OpsPerfEventStatusReadSchema>;
+
+export const OpsPerfErrorCodeWriteSchema = strictEnum(OpsPerfErrorCodeValues, {
+  reason: '单点排查白名单错误码写契约，禁止将未脱敏的上游异常文本直接落盘'
+});
+
+/** 单点排查白名单错误码读契约：历史或跨版本未知错误码安全归约为 `undefined`。 */
+export const OpsPerfErrorCodeReadSchema = optionalFallbackEnum(OpsPerfErrorCodeValues);
 
 export const OpsPerfHistogramSchema = z.record(z.string(), z.number().nonnegative());
 
@@ -61,20 +120,20 @@ export type OpsPerfEventStageTiming = z.infer<typeof OpsPerfEventStageTimingSche
 /* ==================== Domain 1: dataset.search ==================== */
 
 export const DatasetSearchDimsSchema = z.object({
-  searchMode: z
-    .enum(DatasetSearchModeFilterValues)
-    .catch('unknown')
-    .meta({ description: '知识库检索模式', example: 'mixedRecall' }),
-  indexScale: z
-    .enum(DatasetIndexScaleValues)
-    .catch('unknown')
-    .meta({ description: '覆盖知识库总索引行数分桶', example: 'l_500k' }),
+  searchMode: DatasetSearchModeReadSchema.meta({
+    description: '知识库检索模式',
+    example: 'mixedRecall'
+  }),
+  indexScale: DatasetIndexScaleReadSchema.meta({
+    description: '覆盖知识库总索引行数分桶',
+    example: 'l_500k'
+  }),
   usingReRank: z.boolean().meta({ description: '本次检索是否启用了结果重排', example: true }),
   usingExtension: z.boolean().meta({ description: '本次检索是否启用了问题优化', example: false }),
-  searchEngine: z
-    .enum(SearchEngineMetricValues)
-    .catch('unknown')
-    .meta({ description: '执行检索时的检索引擎类型', example: 'pg' })
+  searchEngine: SearchEngineMetricReadSchema.meta({
+    description: '执行检索时的检索引擎类型',
+    example: 'pg'
+  })
 });
 export type DatasetSearchDims = z.infer<typeof DatasetSearchDimsSchema>;
 
@@ -343,7 +402,7 @@ export const DatasetQueryExtensionEventDetailSchema = z.object({
 
 const OpsPerfBucketBaseSchema = z.object({
   schemaVersion: z.number().int().default(1),
-  granularity: z.enum(OpsPerfGranularityValues),
+  granularity: OpsPerfGranularityReadSchema,
   bucketTime: z.date(),
   expireAt: z.date(),
   dimKey: z.string(),
@@ -383,9 +442,9 @@ const OpsPerfEventBaseSchema = z.object({
   schemaVersion: z.number().int().default(1),
   createTime: z.date(),
   expireAt: z.date(),
-  reason: z.enum(OpsPerfEventReasonValues),
-  status: z.enum(OpsPerfEventStatusValues),
-  errorCode: z.enum(OpsPerfErrorCodeValues).optional(),
+  reason: OpsPerfEventReasonReadSchema,
+  status: OpsPerfEventStatusReadSchema,
+  errorCode: OpsPerfErrorCodeReadSchema,
   teamId: z.string().optional(),
   resourceIds: z.array(z.string()).default([]),
   totalMs: z.number().nonnegative()

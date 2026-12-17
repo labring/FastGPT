@@ -41,6 +41,7 @@ import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/o
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { EventWaterfallCard } from './EventWaterfallCard';
+import { getOpsPerfEventReasonMeta, getOpsPerfEventStatusMeta } from './utils';
 
 const CardBoxStyle = {
   bg: 'white',
@@ -108,17 +109,6 @@ export default function DatasetSearchPerf(): JSX.Element {
       fullTextRecall: t('common:core.dataset.search.mode.fullTextRecall'),
       mixedRecall: t('common:core.dataset.search.mode.mixedRecall'),
       unknown: t('admin:ops_perf_scale_unknown')
-    }),
-    [t]
-  );
-
-  const reasonLabelMap = useMemo<
-    Record<OpsPerfEventReason, { label: string; color: ColorSchemaType }>
-  >(
-    () => ({
-      error: { label: t('admin:ops_perf_reason_error'), color: 'red' },
-      degraded: { label: t('admin:ops_perf_reason_degraded'), color: 'yellow' },
-      sample: { label: t('admin:ops_perf_reason_sample'), color: 'blue' }
     }),
     [t]
   );
@@ -311,11 +301,11 @@ export default function DatasetSearchPerf(): JSX.Element {
   const eventReasonOptions = useMemo(
     () => [
       { label: t('admin:ops_perf_reason_all'), value: 'all' as const },
-      { label: reasonLabelMap.error.label, value: 'error' as const },
-      { label: reasonLabelMap.degraded.label, value: 'degraded' as const },
-      { label: reasonLabelMap.sample.label, value: 'sample' as const }
+      { label: t(getOpsPerfEventReasonMeta('error').labelKey), value: 'error' as const },
+      { label: t(getOpsPerfEventReasonMeta('degraded').labelKey), value: 'degraded' as const },
+      { label: t(getOpsPerfEventReasonMeta('sample').labelKey), value: 'sample' as const }
     ],
-    [reasonLabelMap, t]
+    [t]
   );
 
   // 摘要看板分两行（每行 3 项）：第一行总量/失败率/端到端检索平均耗时，第二行数据库/重排/问题优化拆解耗时
@@ -543,7 +533,9 @@ export default function DatasetSearchPerf(): JSX.Element {
                 description={
                   overview?.meta?.bucketGranularity === 'hour'
                     ? t('admin:ops_perf_trend_sub_hour')
-                    : t('admin:ops_perf_trend_sub_day')
+                    : overview?.meta?.bucketGranularity === 'day'
+                      ? t('admin:ops_perf_trend_sub_day')
+                      : undefined
                 }
                 HeaderRightChildren={
                   <HStack spacing={3} fontSize={'xs'} color={'myGray.600'}>
@@ -1265,7 +1257,8 @@ export default function DatasetSearchPerf(): JSX.Element {
                 </Thead>
                 <Tbody fontSize={'xs'}>
                   {eventList.map((item) => {
-                    const reasonMeta = reasonLabelMap[item.reason];
+                    const reasonMeta = getOpsPerfEventReasonMeta(item.reason);
+                    const statusMeta = getOpsPerfEventStatusMeta(item.status);
                     const isSelected = detailEvent?.id === item.id;
                     const allDatasets = item.datasets.length
                       ? item.datasets
@@ -1292,7 +1285,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                             px={2}
                             py={0.5}
                           >
-                            {reasonMeta.label}
+                            {t(reasonMeta.labelKey)}
                           </MyTag>
                         </Td>
                         <Td>{modeLabelMap[item.dims.searchMode] ?? item.dims.searchMode}</Td>
@@ -1357,13 +1350,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                           isNumeric
                           fontFamily={'mono'}
                           fontWeight={'bold'}
-                          color={
-                            item.status === 'error'
-                              ? 'red.600'
-                              : item.status === 'degraded'
-                                ? 'orange.600'
-                                : 'myGray.900'
-                          }
+                          color={statusMeta.durationColor}
                         >
                           {formatMs(item.totalMs)}
                         </Td>

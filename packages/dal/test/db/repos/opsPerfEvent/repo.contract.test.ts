@@ -738,6 +738,72 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
         expect(item.stages.postProcess).toBeUndefined();
         expect(item.detail.pgUsesHnsw).toBeUndefined();
         expect(item.detail.rerankModel).toBeUndefined();
+
+        // 滚动升级未知 reason/status 读路径安全回退为 unknown 并保留记录；写契约仍严格拒绝
+        const futureEnumId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: OpsPerfEventCollectionName,
+          row: {
+            _id: futureEnumId,
+            domain: 'dataset.search',
+            createTime: new Date(baseTime.getTime() + 1000),
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'future_reason',
+            status: 'future_status',
+            errorCode: 'FUTURE_CODE',
+            totalMs: 88,
+            dims: {},
+            stages: {},
+            detail: {}
+          }
+        });
+        const futurePage = await repo.findPage({
+          domain: 'dataset.search',
+          startTime: new Date(baseTime.getTime() + 1000),
+          pageNum: 1,
+          pageSize: 10
+        });
+        expect(futurePage.list).toHaveLength(1);
+        expect(futurePage.list[0]).toMatchObject({
+          _id: String(futureEnumId),
+          reason: 'unknown',
+          status: 'unknown',
+          errorCode: undefined
+        });
+        expect(() =>
+          CreateOpsPerfEventWriteSchema.parse({
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'future_reason',
+            status: 'ok',
+            totalMs: 10,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            }
+          })
+        ).toThrow();
+        expect(() =>
+          CreateOpsPerfEventWriteSchema.parse({
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'sample',
+            status: 'future_status',
+            totalMs: 10,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            }
+          })
+        ).toThrow();
       });
 
       it('commits and rolls back log transactions, handles active tx ordered writes/reads, and rejects main DbSession', async () => {
