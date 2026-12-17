@@ -47,6 +47,7 @@ describe('parseDatasetImportFile', () => {
     expect(mockReadFileContentBySource).toHaveBeenCalledWith({
       teamId: defaultParams.teamId,
       tmbId: defaultParams.tmbId,
+      caller: 'dataset_import',
       source: defaultParams.source,
       getFormatText: false,
       forceSystemParse: true
@@ -79,6 +80,7 @@ describe('parseDatasetImportFile', () => {
 
     const result = await parseDatasetImportFile({ ...defaultParams, filename: 'template.xlsx' });
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      caller: 'dataset_import',
       source: defaultParams.source,
       sparseXlsxRows: true
     });

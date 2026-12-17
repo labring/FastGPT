@@ -160,6 +160,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
     signal.throwIfAborted();
     const metadata = { extension: 'xlsx', encoding: 'utf-8' };
     await readRawContentFromSource({
+      caller: 'dataset_export',
       signal,
       sparseXlsxRows: true,
       source: {

@@ -299,11 +299,27 @@ describe('preflightXlsx', () => {
     });
   });
 
-  it('rejects XML documents with a DOCTYPE declaration', async () => {
+  it('keeps processing instructions and split CDATA delimiters opaque across chunks', async () => {
+    const prefix = '<worksheet><?test 1 > 0 <c r="Z999"/> ?><sheetData><row r="1">';
+    const hidden = prefix.padEnd(64 * 1024 - 5) + '<![CDATA[> <c r="Z999"/>]]>';
     const buffer = await createZip([
       {
         path: 'xl/worksheets/sheet1.xml',
-        content: '<!DOCTYPE worksheet><worksheet><sheetData/></worksheet>'
+        content: hidden + '<c r="A1"/></row></sheetData></worksheet>'
+      }
+    ]);
+    await expect(preflightXlsx({ buffer, limits: defaultLimits })).resolves.toMatchObject({
+      workbookCellElementCount: 1,
+      workbookCellCount: 1
+    });
+  });
+
+  it('rejects a mixed-case DOCTYPE declaration split across chunks', async () => {
+    const buffer = await createZip([
+      {
+        path: 'xl/worksheets/sheet1.xml',
+        content:
+          ' '.repeat(64 * 1024 - 4) + '<!DoCtYpE worksheet><worksheet><sheetData/></worksheet>'
       }
     ]);
 
@@ -325,18 +341,21 @@ describe('preflightXlsx', () => {
     );
   });
 
-  it('rejects an unterminated XML tag', async () => {
-    const buffer = await createZip([
-      {
-        path: 'xl/worksheets/sheet1.xml',
-        content: '<worksheet><sheetData'
-      }
-    ]);
+  it.each(['<sheetData', '<?pi >', '<!-- >', '<![CDATA[>'])(
+    'rejects an unterminated tag %s',
+    async (tag) => {
+      const buffer = await createZip([
+        {
+          path: 'xl/worksheets/sheet1.xml',
+          content: '<worksheet>' + tag
+        }
+      ]);
 
-    await expect(preflightXlsx({ buffer, limits: defaultLimits })).rejects.toThrow(
-      'contains an unterminated tag'
-    );
-  });
+      await expect(preflightXlsx({ buffer, limits: defaultLimits })).rejects.toThrow(
+        'contains an unterminated tag'
+      );
+    }
+  );
 
   it.each([
     {

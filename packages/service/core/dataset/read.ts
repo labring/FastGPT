@@ -65,7 +65,11 @@ export type DatasetImportTable = {
 
 /** 读取知识库单表，按原始列坐标映射知识块。 */
 export const readDatasetXlsxTable = async (source: FileSource): Promise<DatasetImportTable> => {
-  const { xlsxRows } = await readRawContentFromSource({ source, sparseXlsxRows: true });
+  const { xlsxRows } = await readRawContentFromSource({
+    source,
+    caller: 'dataset_import',
+    sparseXlsxRows: true
+  });
   if (!xlsxRows) throw new Error('Missing structured XLSX import result');
   if (!parseDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? [])).validTypedHeader) {
     throw new Error('Invalid dataset import headers');
@@ -120,6 +124,7 @@ export const readFileRawTextByUrl = async ({
   });
   const { rawText } = await retryFn(() =>
     readFileContentBySource({
+      caller: 'dataset',
       customPdfParse,
       sangforFileParseConfig,
       usageId,
