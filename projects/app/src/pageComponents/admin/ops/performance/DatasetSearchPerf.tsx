@@ -596,24 +596,41 @@ export default function DatasetSearchPerf(): JSX.Element {
                     ? Math.min(100, (percentiles.p95Ms / maxScaleP95) * 100)
                     : 0;
                   return (
-                    <Box
+                    <Button
                       key={row.scale}
+                      type={'button'}
+                      variant={'unstyled'}
+                      display={'block'}
+                      w={'full'}
+                      h={'auto'}
                       py={2}
                       px={2.5}
                       mb={1.5}
+                      textAlign={'left'}
+                      fontWeight={'normal'}
                       borderRadius={'md'}
                       cursor={isFilterable ? 'pointer' : 'default'}
                       bg={isSelected ? 'primary.50' : 'transparent'}
                       borderWidth={'1px'}
                       borderColor={isSelected ? 'primary.300' : 'transparent'}
+                      isDisabled={!isFilterable}
+                      aria-pressed={isFilterable ? isSelected : undefined}
                       _hover={
                         isFilterable ? { bg: isSelected ? 'primary.50' : 'myGray.50' } : undefined
                       }
-                      onClick={
-                        isFilterable
-                          ? () => setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale))
-                          : undefined
-                      }
+                      _focusVisible={{
+                        outline: '2px solid',
+                        outlineColor: 'primary.500',
+                        outlineOffset: '1px'
+                      }}
+                      _disabled={{
+                        opacity: 1,
+                        cursor: 'default'
+                      }}
+                      onClick={() => {
+                        if (!isFilterable) return;
+                        setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale));
+                      }}
                     >
                       <Flex
                         justify={'space-between'}
@@ -691,7 +708,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                           />
                         </Box>
                       )}
-                    </Box>
+                    </Button>
                   );
                 })}
                 {(overview?.indexScaleStats?.length ?? 0) === 0 && (

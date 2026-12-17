@@ -1330,7 +1330,7 @@
   "ops_perf_trend_sub_day": "按天合并小时直方图估算 P50 / P95 / P99 与均值",
   "ops_perf_unit_calls": "次检索",
   "ops_perf_scale_chart_title": "不同规模数据库延迟（P50 / P95）",
-  "ops_perf_scale_chart_sub": "点击任意规模分桶可联动全局筛选",
+  "ops_perf_scale_chart_sub": "点击可用分桶，联动筛选全局数据",
   "ops_perf_reset_filter": "清除筛选",
   "ops_perf_embedding_title": "向量生成性能",
   "ops_perf_embedding_sub": "按模型统计查询向量化延迟与失败率",
