@@ -280,7 +280,8 @@ export class UsageItemMongoRepository
       for (const chunk of this.chunkBatch(dedupeItems, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
         const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = chunk.map((entry) => ({
           updateOne: {
-            filter: { dedupeKey: entry.doc.dedupeKey },
+            // 显式附带 $type: 'string' 以满足局部唯一索引 fg_usage_item_dedupe_u 的 partialFilterExpression，避免每次 upsert 退化为 COLLSCAN。
+            filter: { dedupeKey: { $eq: entry.doc.dedupeKey, $type: 'string' } },
             update: { $setOnInsert: entry.doc },
             upsert: true
           }

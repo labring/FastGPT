@@ -1,5 +1,5 @@
 import { mongo, Mongoose, Schema, Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -13,6 +13,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -960,6 +961,57 @@ describe('UsageItemRepository contract suite', () => {
         expect(keysExplain.hasCollscan).toBe(false);
         expect(keysExplain.hasSort).toBe(false);
         expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+
+        // 捕获 createMany 实际发出的 bulkWrite updateOne，验证新键与重复键均命中局部唯一索引 fg_usage_item_dedupe_u 且零 COLLSCAN
+        const dupKey = 'r-explain:1:root:n1:0:0';
+        const freshKey = 'r-explain:1:root:n2:0:0';
+        await repo.createMany({
+          items: [{ teamId, usageId, name: 'Seed dedupe', amount: 1, dedupeKey: dupKey }]
+        });
+        const capturedOps: { filter: Record<string, unknown>; update: Record<string, unknown> }[] =
+          [];
+        const origBulkWrite = mongoModel.collection.bulkWrite.bind(mongoModel.collection);
+        const bulkSpy = vi
+          .spyOn(mongoModel.collection, 'bulkWrite')
+          .mockImplementation((ops: any, opts?: any) => {
+            for (const op of ops) {
+              if (op?.updateOne) {
+                capturedOps.push({ filter: op.updateOne.filter, update: op.updateOne.update });
+              }
+            }
+            return origBulkWrite(ops, opts);
+          });
+        try {
+          await repo.createMany({
+            items: [
+              { teamId, usageId, name: 'Explain fresh', amount: 2, dedupeKey: freshKey },
+              { teamId, usageId, name: 'Explain dup', amount: 1, dedupeKey: dupKey }
+            ]
+          });
+        } finally {
+          bulkSpy.mockRestore();
+        }
+        expect(capturedOps).toHaveLength(2);
+        await mongoModel.deleteOne({ dedupeKey: freshKey });
+        for (const [op, expectedDocs] of [
+          [capturedOps[0], 0],
+          [capturedOps[1], 1]
+        ] as const) {
+          const inspected = inspectMongoExplainResult(
+            await mongoModel.db.db!.command({
+              explain: {
+                update: mongoModel.collection.collectionName,
+                updates: [{ q: op.filter, u: op.update, upsert: true }]
+              },
+              verbosity: 'executionStats'
+            })
+          );
+          expect([
+            inspected.hasCollscan,
+            inspected.usesIndex('fg_usage_item_dedupe_u'),
+            inspected.explain.executionStats?.totalDocsExamined
+          ]).toEqual([false, true, expectedDocs]);
+        }
       });
 
       it('deduplicates usage_items by dedupeKey across intra-batch, cross-batch, and concurrent transactions while returning only newly inserted subset', async () => {
