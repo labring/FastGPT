@@ -41,30 +41,36 @@ export async function findDatasetAndAllChildren(params: {
   teamId: string;
   datasetId: string;
   fields: '_id';
+  tx?: DbSession;
 }): Promise<DatasetIdDTO[]>;
 export async function findDatasetAndAllChildren(params: {
   teamId: string;
   datasetId: string;
   fields: '_id deleteTime';
+  tx?: DbSession;
 }): Promise<DatasetDeleteStateDTO[]>;
 export async function findDatasetAndAllChildren(params: {
   teamId: string;
   datasetId: string;
   fields: '_id teamId avatar';
+  tx?: DbSession;
 }): Promise<DatasetDeleteNodeDTO[]>;
 export async function findDatasetAndAllChildren(params: {
   teamId: string;
   datasetId: string;
   fields?: string;
+  tx?: DbSession;
 }): Promise<DatasetEntityType[]>;
 export async function findDatasetAndAllChildren({
   teamId,
   datasetId,
-  fields
+  fields,
+  tx
 }: {
   teamId: string;
   datasetId: string;
   fields?: string;
+  tx?: DbSession;
 }): Promise<
   DatasetIdDTO[] | DatasetDeleteStateDTO[] | DatasetDeleteNodeDTO[] | DatasetEntityType[]
 > {
@@ -89,10 +95,12 @@ export async function findDatasetAndAllChildren({
       return datasets;
     };
 
-    const [dataset, childDatasets] = await Promise.all([findRoot(), walk(normalizedDatasetId)]);
+    // 活跃事务内严禁同会话并发查询；先查根节点不存在即可提前返回。
+    const dataset = await findRoot();
     if (!dataset) {
       return Promise.reject(new UserError('Dataset not found'));
     }
+    const childDatasets = await walk(normalizedDatasetId);
 
     return [dataset, ...childDatasets];
   };
@@ -100,22 +108,24 @@ export async function findDatasetAndAllChildren({
   const view = resolveSubtreeNodeView(fields);
   if (view !== undefined) {
     return collectSubtree({
-      findRoot: () => datasetRepo.findSubtreeNodeById({ id: normalizedDatasetId, view }),
+      findRoot: () => datasetRepo.findSubtreeNodeById({ id: normalizedDatasetId, view, tx }),
       findChildren: (parentId) =>
         datasetRepo.listSubtreeNodesByParent({
           teamId: normalizedTeamId,
           parentId,
-          view
+          view,
+          tx
         })
     });
   }
 
   return collectSubtree({
-    findRoot: () => datasetRepo.findById({ id: normalizedDatasetId }),
+    findRoot: () => datasetRepo.findById({ id: normalizedDatasetId, tx }),
     findChildren: (parentId) =>
       datasetRepo.listByParent({
         teamId: normalizedTeamId,
-        parentId
+        parentId,
+        tx
       })
   });
 }

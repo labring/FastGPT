@@ -245,25 +245,30 @@ export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id tmbId';
+  tx?: DbSession;
 }): Promise<AppOwnerRefDTO[]>;
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id type deleteTime';
+  tx?: DbSession;
 }): Promise<AppReferenceSourceNodeDTO[]>;
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id type avatar';
+  tx?: DbSession;
 }): Promise<AppDeleteNodeDTO[]>;
 export async function findAppAndAllChildren({
   teamId,
   appId,
-  fields
+  fields,
+  tx
 }: {
   teamId: string;
   appId: string;
   fields: '_id tmbId' | '_id type deleteTime' | '_id type avatar';
+  tx?: DbSession;
 }): Promise<AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[]> {
   const appRepo = injectRepo(AppRepoToken);
   const normalizedTeamId = String(teamId);
@@ -286,10 +291,12 @@ export async function findAppAndAllChildren({
       return apps;
     };
 
-    const [app, childApps] = await Promise.all([findRoot(), walk(normalizedAppId)]);
+    // 活跃事务内严禁同会话并发查询；先查根节点不存在即可提前返回。
+    const app = await findRoot();
     if (!app) {
       return Promise.reject('Dataset not found');
     }
+    const childApps = await walk(normalizedAppId);
 
     return [app, ...childApps];
   };
@@ -297,29 +304,37 @@ export async function findAppAndAllChildren({
   switch (fields) {
     case '_id tmbId':
       return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner' }),
+        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner', tx }),
         findChildren: (parentId) =>
-          appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'owner' })
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'owner',
+            tx
+          })
       });
     case '_id type deleteTime':
       return collectSubtree({
         findRoot: () =>
-          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource' }),
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource', tx }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({
             teamId: normalizedTeamId,
             parentId,
-            view: 'referenceSource'
+            view: 'referenceSource',
+            tx
           })
       });
     case '_id type avatar':
       return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup' }),
+        findRoot: () =>
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup', tx }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({
             teamId: normalizedTeamId,
             parentId,
-            view: 'deleteCleanup'
+            view: 'deleteCleanup',
+            tx
           })
       });
   }

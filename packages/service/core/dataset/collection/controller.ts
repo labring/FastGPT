@@ -1169,11 +1169,13 @@ export const resolveCollectionSubtreeNodeView = (
 export async function findCollectionAndAllChildren({
   teamId,
   collectionId,
-  fields = '_id datasetId'
+  fields = '_id datasetId',
+  tx
 }: {
   teamId: string;
   collectionId: string;
   fields?: string;
+  tx?: DbSession;
 }): Promise<
   Array<
     | DatasetCollectionIdDatasetDTO
@@ -1190,7 +1192,8 @@ export async function findCollectionAndAllChildren({
   const root = await collectionRepo.findSubtreeNodeById({
     id: normalizedCollectionId,
     teamId: normalizedTeamId,
-    view: 'idDataset'
+    view: 'idDataset',
+    tx
   });
   if (!root) {
     throw new Error('Collection not found');
@@ -1211,7 +1214,8 @@ export async function findCollectionAndAllChildren({
       teamId: normalizedTeamId,
       datasetId: rootDatasetId,
       parentId: id,
-      view
+      view,
+      tx
     });
     let list: Array<
       | DatasetCollectionIdDatasetDTO
@@ -1231,7 +1235,8 @@ export async function findCollectionAndAllChildren({
       : await collectionRepo.findSubtreeNodeById({
           id: normalizedCollectionId,
           teamId: normalizedTeamId,
-          view
+          view,
+          tx
         });
   if (!rootNode) {
     throw new Error('Collection not found');

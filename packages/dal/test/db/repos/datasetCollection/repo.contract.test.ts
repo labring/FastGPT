@@ -118,6 +118,42 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(reloaded?.metadata).toEqual({ source: 'upload' });
     expect(Object.prototype.hasOwnProperty.call(reloaded, 'nameSortKey')).toBe(false);
 
+    // 换主原子 CAS：团队或旧负责人不匹配返回 false，匹配时更新并返回 true
+    const nextOwnerId = createEntityId();
+    expect(
+      await repo.transferOwnerById({
+        id: presetId,
+        teamId: createEntityId(),
+        fromTmbId: tmbId,
+        toTmbId: nextOwnerId
+      })
+    ).toBe(false);
+    expect(
+      await repo.transferOwnerById({
+        id: presetId,
+        teamId,
+        fromTmbId: createEntityId(),
+        toTmbId: nextOwnerId
+      })
+    ).toBe(false);
+    expect(
+      await repo.transferOwnerById({
+        id: presetId,
+        teamId,
+        fromTmbId: tmbId,
+        toTmbId: nextOwnerId
+      })
+    ).toBe(true);
+    expect((await repo.findById({ id: presetId, excludeTraining: true }))?.tmbId).toBe(nextOwnerId);
+    expect(
+      await repo.transferOwnerById({
+        id: presetId,
+        teamId,
+        fromTmbId: nextOwnerId,
+        toTmbId: tmbId
+      })
+    ).toBe(true);
+
     // 通过名称索引排序验证底层确实落库了最新的 nameSortKey（原 0:d:1:doc a 会排在 Beta 之后）
     const [beta] = await repo.createMany({
       items: [
@@ -132,7 +168,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       ]
     });
     const sorted = await repo.listPage({
-      filter: { teamId, datasetId, parentId: null },
+      filter: { teamId, datasetId, parentScope: { kind: 'root' } },
       sortBy: 'name',
       sortOrder: 'asc',
       offset: 0,

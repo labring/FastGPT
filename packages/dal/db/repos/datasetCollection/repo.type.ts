@@ -907,7 +907,14 @@ export type DatasetCollectionRepository = {
   listOwnedIdAndDatasetPage: (
     params: { teamId: string; tmbId: string; afterId?: string; limit: number } & DbReadOptions
   ) => Promise<{ items: DatasetCollectionIdDatasetDTO[]; nextCursor?: string }>;
-  transferOwnerById: (params: { id: string; toTmbId: string } & DbWriteOptions) => Promise<void>;
+  transferOwnerById: (
+    params: {
+      id: string;
+      teamId?: string;
+      fromTmbId?: string;
+      toTmbId: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
   transferOwnerByIds: (
     params: {
       teamId: string;

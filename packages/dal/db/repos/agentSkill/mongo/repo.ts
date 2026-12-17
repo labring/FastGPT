@@ -1335,12 +1335,14 @@ export class MongoAgentSkillRepository
   async updateOwnerAndInheritPermission({
     id,
     teamId,
+    fromTmbId,
     tmbId,
     inheritPermission,
     tx
   }: {
     id: string;
     teamId?: string;
+    fromTmbId?: string | null;
     tmbId: string;
     inheritPermission: boolean;
   } & DbWriteOptions): Promise<boolean> {
@@ -1350,16 +1352,25 @@ export class MongoAgentSkillRepository
       return false;
     }
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
-    if (teamOid === null) {
+    const fromOid = typeof fromTmbId === 'string' ? this.tryOid(fromTmbId) : undefined;
+    if (teamOid === null || fromOid === null) {
       return false;
     }
     const tmbOid = this.oid(EntityIdStringSchema.parse(tmbId));
 
+    const filter: FilterQuery<AgentSkillMongoDoc> = {
+      _id: idOid,
+      ...(teamOid !== undefined ? { teamId: teamOid } : {})
+    };
+    if (fromTmbId === null) {
+      // 显式匹配无负责人的历史团队技能，防止已被并发指定新负责人后遭过期空值覆盖。
+      filter.$or = [{ tmbId: { $exists: false } }, { tmbId: null }];
+    } else if (fromOid !== undefined) {
+      filter.tmbId = fromOid;
+    }
+
     const res = await this.model.updateOne(
-      {
-        _id: idOid,
-        ...(teamOid !== undefined ? { teamId: teamOid } : {})
-      },
+      filter,
       {
         $set: {
           tmbId: tmbOid,
