@@ -116,7 +116,7 @@ const TolerantIndexesReadSchema = z
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataIndexItemReadSchema) ?? []);
 
-const TolerantImageDescMapReadSchema = z
+export const TolerantImageDescMapReadSchema = z
   .unknown()
   .optional()
   .transform((val) => {
@@ -127,10 +127,12 @@ const TolerantImageDescMapReadSchema = z
     return Object.fromEntries(entries);
   });
 
-const TolerantMetadataReadSchema = z
-  .unknown()
+// 使用 z.record().optional().catch(undefined) 而非 isPlainRecord，确保顶层 BSON Date / ObjectId
+// 这类非普通对象也与上层 OpenAPI z.record 响应契约一致地归一化为 undefined，同时保留普通对象内嵌日期。
+export const TolerantMetadataReadSchema = z
+  .record(z.string(), z.unknown())
   .optional()
-  .transform((val) => (isPlainRecord(val) ? val : undefined));
+  .catch(undefined);
 
 export const DatasetDataDraftIndexReadSchema = z.object({
   type: DatasetDataIndexTypeReadSchema,
@@ -138,7 +140,7 @@ export const DatasetDataDraftIndexReadSchema = z.object({
 });
 export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
 
-const TolerantDraftIndexesReadSchema = z
+export const TolerantDraftIndexesReadSchema = z
   .unknown()
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataDraftIndexReadSchema));
