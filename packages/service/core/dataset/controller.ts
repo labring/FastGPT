@@ -151,20 +151,14 @@ export async function getCollectionWithDataset(collectionId: string) {
   };
 }
 
-/**
- * 清理同一团队的知识库内容，并在当前事务内把待清理 S3 资源写入 `s3_ttls` Outbox（0s + 提交后即时冲刷）。
- * 实际删库按 `dataset/<id>/` 前缀回收；保留知识库的清空仅按旧资源 `keys`/`chunkImagePrefix` 回收，避免误删后续导入。
- */
+/** 清空但保留知识库，仅按旧文件及分块图片目录回收，避免误删后续导入。 */
 export async function delDatasetRelevantData(
   {
     datasets,
-    tx,
-    deleteDataset = false
+    tx
   }: {
     datasets: { _id: string; teamId: string }[];
     tx: DbSession;
-    /** 仅实际删除知识库时允许回收总目录；清空保留库时必须按旧资源范围回收。 */
-    deleteDataset?: boolean;
   },
   { keepSynonyms = false }: { keepSynonyms?: boolean } = {}
 ): Promise<void> {
@@ -189,49 +183,36 @@ export async function delDatasetRelevantData(
     datasetIds: normalizedDatasetIds,
     tx
   });
-  const cleanupTargets = await (async (): Promise<{ prefixes: string[]; keys: string[] }> => {
-    if (deleteDataset) {
-      // datasetId 来自可信的知识库记录；尾部斜线防止目录范围扩大到相近 ID。
-      return {
-        prefixes: datasetIds.map((id) => `dataset/${id}/`),
-        keys: []
-      };
-    }
-
-    // 保留知识库时需在删数据前保存旧独立图片和源文件范围，不能清理整个库目录。
-    const images = await datasetDataRepo.listImageRefsByCollections({
-      teamId: normalizedTeamId,
-      datasetIds: normalizedDatasetIds,
-      requireImageIdExists: true,
-      tx
-    });
-    const keys = [
-      ...new Set(
-        [
-          ...collections.map(({ datasetId, fileId }) => ({ datasetId, key: fileId })),
-          ...collections.flatMap(({ datasetId, fileId, training }) => {
-            const key = getDeletableParseRawTextS3Key({
-              key: training?.parse?.rawTextS3Key,
-              fileId,
-              datasetId: String(datasetId)
-            });
-            return key ? [{ datasetId, key }] : [];
-          }),
-          ...images.map(({ datasetId, imageId }) => ({ datasetId, key: imageId }))
-        ].flatMap(({ datasetId, key }) =>
-          key &&
-          !parseChunkImageKey(key) &&
-          isAuthorizedDatasetFileS3Key({ key, datasetId: String(datasetId) })
-            ? [key]
-            : []
-        )
+  // 保留知识库时需在删数据前保存旧独立图片和源文件范围，不能清理整个库目录。
+  const images = await datasetDataRepo.listImageRefsByCollections({
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    requireImageIdExists: true,
+    tx
+  });
+  const keys = [
+    ...new Set(
+      [
+        ...collections.map(({ datasetId, fileId }) => ({ datasetId, key: fileId })),
+        ...collections.flatMap(({ datasetId, fileId, training }) => {
+          const key = getDeletableParseRawTextS3Key({
+            key: training?.parse?.rawTextS3Key,
+            fileId,
+            datasetId: String(datasetId)
+          });
+          return key ? [{ datasetId, key }] : [];
+        }),
+        ...images.map(({ datasetId, imageId }) => ({ datasetId, key: imageId }))
+      ].flatMap(({ datasetId, key }) =>
+        key &&
+        !parseChunkImageKey(key) &&
+        isAuthorizedDatasetFileS3Key({ key, datasetId: String(datasetId) })
+          ? [key]
+          : []
       )
-    ];
-    return {
-      prefixes: getChunkImageCleanupPrefixes(collections),
-      keys
-    };
-  })();
+    )
+  ];
+  const prefixes = getChunkImageCleanupPrefixes(collections);
   // 集合先参与事务写入，阻止仍持有 runId 的 Worker 在清理期间提交新分块。
   await collectionRepo.deleteByDatasets({
     teamId: normalizedTeamId,
@@ -290,31 +271,32 @@ export async function delDatasetRelevantData(
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, tx });
   // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
-  if (cleanupTargets.prefixes.length > 0) {
+  if (prefixes.length > 0) {
     await scheduleS3Deletion({
       bucketName: 'private',
-      prefixes: cleanupTargets.prefixes,
+      prefixes,
       delayMs: 0,
       tx
     });
   }
-  if (cleanupTargets.keys.length > 0) {
+  if (keys.length > 0) {
     await scheduleS3Deletion({
       bucketName: 'private',
-      keys: cleanupTargets.keys,
+      keys,
       delayMs: 0,
       tx
     });
   }
 
-  // 暂存表可能包含超大解析批次，不塞入删库主事务；提交后按已删集合或已删知识库分页清理，由定时孤儿巡检兜底。
-  const parseChunkCleanupScope = deleteDataset
-    ? { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds }
-    : collectionIds.length > 0
-      ? { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds, collectionIds }
-      : undefined;
-  if (parseChunkCleanupScope) {
-    tx.afterCommit(() => scheduleDatasetParseChunksCleanup(parseChunkCleanupScope));
+  // 仅回收旧集合的暂存分块，避免影响重建时新导入的集合。
+  if (collectionIds.length > 0) {
+    tx.afterCommit(() =>
+      scheduleDatasetParseChunksCleanup({
+        teamId: normalizedTeamId,
+        datasetIds: normalizedDatasetIds,
+        collectionIds
+      })
+    );
   }
 
   // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效；删除时延后至事务提交后失效，避免回滚污染缓存。

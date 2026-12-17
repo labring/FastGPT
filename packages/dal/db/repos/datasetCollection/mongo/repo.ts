@@ -2165,6 +2165,23 @@ export class MongoDatasetCollectionRepository
     });
   }
 
+  /** 整库删除只需关联旧图的字段。解析失败时中止，避免把损坏的一批当成已清空。 */
+  async listDatasetDeletionBatch({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['listDatasetDeletionBatch']>[0]) {
+    const rows = await this.model
+      .find(
+        { teamId: this.oid(teamId), datasetId: this.oid(datasetId) },
+        { _id: 1, teamId: 1, datasetId: 1, 'metadata.relatedImgId': 1 },
+        this.readOpts({ tx })
+      )
+      .limit(100)
+      .lean();
+    return rows.map((row) => this.parseRow(row, DatasetCollectionCleanupTargetReadSchema));
+  }
+
   async listDatasetCleanupTargets({
     teamId,
     datasetIds,

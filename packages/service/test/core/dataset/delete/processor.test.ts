@@ -3,6 +3,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -31,6 +33,8 @@ import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/ser
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
+import * as vectorTasks from '@fastgpt/service/core/dataset/vectorTask/service';
+import { countDatasetDataDocs, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
@@ -195,6 +199,86 @@ describe('datasetDeleteProcessor', () => {
       })
     ).toBe(0);
     expect(mocks.removeIndexes).toHaveBeenCalledTimes(2);
+  });
+
+  it('commits each chunk batch with its vector tasks and resumes a failed dataset deletion', async () => {
+    const { scope } = await createDatasetCollectionFixture();
+    const { teamId, datasetId, collectionId } = scope;
+    const job = createDeleteJob({ teamId, datasetId });
+    const rows = Array.from({ length: 502 }, (_, i) => ({
+      ...scope,
+      q: 'text',
+      chunkIndex: i,
+      indexes: i === 0 ? [] : [{ dataId: String(i) }]
+    }));
+    await insertDatasetDataDocs(rows);
+    await markDatasetsForDeletion({ teamId, datasetIds: [datasetId] });
+
+    // 在尾批已登记向量但尚未提交时中断，前一批应保留进度。
+    const schedule = vectorTasks.scheduleBatchVectorDeletion;
+    const failLast = vi
+      .spyOn(vectorTasks, 'scheduleBatchVectorDeletion')
+      .mockImplementation(async (params) => {
+        const id = await schedule(params);
+        if (params.rows.length === 2) throw new Error('interrupted after vector registration');
+        return id;
+      });
+    try {
+      await expect(datasetDeleteProcessor(job)).rejects.toThrow(
+        'interrupted after vector registration'
+      );
+    } finally {
+      failLast.mockRestore();
+    }
+    expect(await countDatasetDataDocs({ collectionId })).toBe(2);
+    expect(
+      await injectRepo(DatasetRepoToken).listDeletedIdsByIds({ teamId, datasetIds: [datasetId] })
+    ).toEqual([datasetId]);
+    const db = connectionMongo.connection.db!;
+    expect(await db.collection('vector_tasks').countDocuments({ datasetId })).toBe(0);
+    expect(
+      await db.collection('s3_ttls').countDocuments({ prefixKey: `dataset/${datasetId}/` })
+    ).toBe(0);
+
+    await datasetDeleteProcessor(job);
+    expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+    expect(await injectRepo(DatasetRepoToken).findById({ id: datasetId })).toBeNull();
+    const deleted = mockVectorDelete.mock.calls.flatMap(([call]) => call.idList);
+    expect(deleted.sort()).toEqual(
+      rows.flatMap((row) => row.indexes.map((index) => index.dataId)).sort()
+    );
+  });
+
+  it('cleans orphan chunks and multiple QA batches even after their collection is gone', async () => {
+    const { scope } = await createDatasetCollectionFixture();
+    const { teamId, datasetId, collectionId } = scope;
+    const staged = injectRepo(DatasetParseChunkRepoToken);
+    const run = { ...scope, parseRunId: 'orphan' };
+    await staged.createMany({
+      items: [{ ...run, target: 'qa', seq: 0, createdAt: new Date() }]
+    });
+    const qa = injectRepo(DatasetQaTrainingRepoToken);
+    await qa.createMany({
+      items: Array.from({ length: 501 }, (_, chunkIndex) => ({ ...scope, chunkIndex }))
+    });
+    await insertDatasetDataDocs([{ ...scope, indexes: [{ dataId: '712' }] }]);
+    await injectRepo(DatasetCollectionRepoToken).deleteByIds({
+      teamId,
+      collectionIds: [collectionId]
+    });
+    await markDatasetsForDeletion({ teamId, datasetIds: [datasetId] });
+
+    await datasetDeleteProcessor(createDeleteJob({ teamId, datasetId }));
+
+    expect(await staged.countByParseRun(run)).toBe(0);
+    expect(await qa.count({ teamId, datasetId })).toBe(0);
+    expect(await countDatasetDataDocs({ datasetId })).toBe(0);
+    expect(mockVectorDelete).toHaveBeenCalledWith({
+      teamId,
+      datasetId,
+      collectionId,
+      idList: ['712']
+    });
   });
 
   it('keeps unmarked datasets intact because the delete marker prevents later builds', async () => {
@@ -566,7 +650,22 @@ describe('datasetDeleteProcessor', () => {
       await expect(datasetDeleteProcessor(job)).rejects.toThrow('vector offline');
       expect(removeAvatarSpy).not.toHaveBeenCalled();
 
+      // 已登记目录但最终事务失败，不能丢失删除标记或提前提交目录清理。
+      removeAvatarSpy.mockRejectedValueOnce(new Error('avatar cleanup failed'));
+      await expect(datasetDeleteProcessor(job)).rejects.toThrow('avatar cleanup failed');
+      const prefixKey = `dataset/${dataset._id}/`;
+      const ttls = connectionMongo.connection.collection('s3_ttls');
+      expect(await ttls.countDocuments({ prefixKey })).toBe(0);
+      expect(
+        await injectRepo(DatasetRepoToken).listDeletedIdsByIds({
+          teamId: user.teamId,
+          datasetIds: [dataset._id]
+        })
+      ).toEqual([dataset._id]);
+      removeAvatarSpy.mockClear();
+
       await datasetDeleteProcessor(job);
+      expect(await ttls.countDocuments({ prefixKey })).toBe(1);
       expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
       expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).toBeNull();
     } finally {

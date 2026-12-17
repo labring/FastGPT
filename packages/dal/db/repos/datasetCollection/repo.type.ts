@@ -1058,6 +1058,9 @@ export type DatasetCollectionRepository = {
   listParseRawTextKeysByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
+  listDatasetDeletionBatch: (
+    params: { teamId: string; datasetId: string } & DbReadOptions
+  ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
   listDatasetCleanupTargets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;

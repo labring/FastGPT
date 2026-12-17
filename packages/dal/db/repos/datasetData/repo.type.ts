@@ -828,7 +828,7 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
+      collectionIds: readonly string[] | 'all';
     } & DbReadOptions
   ) => Promise<
     (
