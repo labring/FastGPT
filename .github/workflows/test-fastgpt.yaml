@@ -97,6 +97,20 @@ jobs:
         with:
           profile: ${{ matrix.profile }}
           save: 'true'
+      # PR 只能读取默认分支或本 PR 的缓存。预热只取二进制，不启动数据库。
+      - name: Cache MongoDB binary
+        if: matrix.profile == 'test'
+        uses: actions/cache@v4
+        with: &mongo-cache
+          path: ~/.cache/mongodb-binaries
+          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            mongoms-${{ runner.os }}-${{ runner.arch }}-
+      - name: Pre-download MongoDB binary
+        if: matrix.profile == 'test'
+        run: |
+          export MONGOMS_DOWNLOAD_DIR="$HOME/.cache/mongodb-binaries"
+          node --input-type=module -e "import { MongoBinary } from 'mongodb-memory-server'; await MongoBinary.getPath()"
       - uses: ./.github/actions/typecheck-app
         if: matrix.profile == 'test'
 
@@ -116,9 +130,11 @@ jobs:
       run_dal: ${{ steps.plan.outputs.run_dal }}
       mode_dal: ${{ steps.plan.outputs.mode_dal }}
       checks_dal: ${{ steps.plan.outputs.checks_dal }}
+      mongo_dal: ${{ steps.plan.outputs.mongo_dal }}
       run_service: ${{ steps.plan.outputs.run_service }}
       mode_service: ${{ steps.plan.outputs.mode_service }}
       checks_service: ${{ steps.plan.outputs.checks_service }}
+      mongo_service: ${{ steps.plan.outputs.mongo_service }}
       shards_service: ${{ steps.plan.outputs.shards_service }}
       shard_count_service: ${{ steps.plan.outputs.shard_count_service }}
       run_web: ${{ steps.plan.outputs.run_web }}
@@ -127,6 +143,7 @@ jobs:
       run_app: ${{ steps.plan.outputs.run_app }}
       mode_app: ${{ steps.plan.outputs.mode_app }}
       checks_app: ${{ steps.plan.outputs.checks_app }}
+      mongo_app: ${{ steps.plan.outputs.mongo_app }}
       shards_app: ${{ steps.plan.outputs.shards_app }}
       shard_count_app: ${{ steps.plan.outputs.shard_count_app }}
       run_workflow_core: ${{ steps.plan.outputs.run_workflow_core }}
@@ -215,11 +232,7 @@ jobs:
       - name: Cache MongoDB binary
         if: steps.plan.outputs.inline_mongo == 'true'
         uses: actions/cache@v4
-        with:
-          path: ~/.cache/mongodb-binaries
-          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            mongoms-${{ runner.os }}-${{ runner.arch }}-
+        with: *mongo-cache
 
       - name: Run small incremental plan
         id: inline
@@ -333,13 +346,9 @@ jobs:
       - uses: ./.github/actions/setup-test-workspace
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
+        if: ${{ needs.detect-changes.outputs.mongo_dal == 'true' }}
         uses: actions/cache@v4
-        with:
-          path: ~/.cache/mongodb-binaries
-          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            mongoms-${{ runner.os }}-${{ runner.arch }}-
+        with: *mongo-cache
 
       - name: 'Typecheck DAL'
         if: ${{ needs.detect-changes.outputs.checks_dal == 'true' || needs.detect-changes.outputs.mode_dal == 'full' }}
@@ -390,13 +399,9 @@ jobs:
       - uses: ./.github/actions/setup-test-workspace
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
+        if: ${{ needs.detect-changes.outputs.mongo_service == 'true' }}
         uses: actions/cache@v4
-        with:
-          path: ~/.cache/mongodb-binaries
-          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            mongoms-${{ runner.os }}-${{ runner.arch }}-
+        with: *mongo-cache
 
       - name: 'Test Service'
         if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
@@ -440,13 +445,9 @@ jobs:
       - uses: ./.github/actions/setup-test-workspace
 
       - name: 'Cache MongoDB Binary'
-        if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
+        if: ${{ needs.detect-changes.outputs.mongo_app == 'true' }}
         uses: actions/cache@v4
-        with:
-          path: ~/.cache/mongodb-binaries
-          key: mongoms-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: |
-            mongoms-${{ runner.os }}-${{ runner.arch }}-
+        with: *mongo-cache
 
       - name: 'Test App'
         if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}

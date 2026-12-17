@@ -1923,6 +1923,7 @@ export const formatActionOutputs = (plan) => {
     outputs[`run_${key}`] = shouldRunJob ? 'true' : 'false';
     outputs[`mode_${key}`] = scopePlan.mode;
     outputs[`checks_${key}`] = scopePlan.runChecks ? 'true' : 'false';
+    outputs[`mongo_${key}`] = String(scopePlan.mode !== 'skip' && scopePlan.needsMongo);
     outputs[`selected_${key}`] =
       scopePlan.mode === 'full'
         ? String(scopePlan.totalTests)

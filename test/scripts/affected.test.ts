@@ -202,7 +202,12 @@ describe('affected test planner', () => {
     expect(randomFull.globalFull).toBe(true);
     expect(randomFull.globalFullReason).toBe('random-full (5% sampling)');
     expect(randomFull.scopes.service.mode).toBe('full');
-    expect(formatActionOutputs(randomFull).run_inline).toBe('false');
+    expect(formatActionOutputs(randomFull)).toMatchObject({
+      run_inline: 'false',
+      mongo_dal: 'true',
+      mongo_service: 'true',
+      mongo_app: 'true'
+    });
 
     // 2. 单文件业务改动精准裁剪：命中对应 service 测试与 DAL AST 守卫，无关 scope 自动 skip
     const narrow = computeAffectedTestPlan({
@@ -231,6 +236,7 @@ describe('affected test planner', () => {
     expect(formatActionOutputs(narrow)).toMatchObject({
       run_inline: 'true',
       run_dal: 'true',
+      mongo_dal: 'false',
       run_service: 'true',
       run_lint_diff: 'true',
       should_report_coverage: 'true'

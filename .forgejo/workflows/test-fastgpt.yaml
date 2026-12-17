@@ -79,9 +79,11 @@ jobs:
       run_dal: ${{ steps.plan.outputs.run_dal }}
       mode_dal: ${{ steps.plan.outputs.mode_dal }}
       checks_dal: ${{ steps.plan.outputs.checks_dal }}
+      mongo_dal: ${{ steps.plan.outputs.mongo_dal }}
       run_service: ${{ steps.plan.outputs.run_service }}
       mode_service: ${{ steps.plan.outputs.mode_service }}
       checks_service: ${{ steps.plan.outputs.checks_service }}
+      mongo_service: ${{ steps.plan.outputs.mongo_service }}
       shards_service: ${{ steps.plan.outputs.shards_service }}
       shard_count_service: ${{ steps.plan.outputs.shard_count_service }}
       run_web: ${{ steps.plan.outputs.run_web }}
@@ -90,6 +92,7 @@ jobs:
       run_app: ${{ steps.plan.outputs.run_app }}
       mode_app: ${{ steps.plan.outputs.mode_app }}
       checks_app: ${{ steps.plan.outputs.checks_app }}
+      mongo_app: ${{ steps.plan.outputs.mongo_app }}
       shards_app: ${{ steps.plan.outputs.shards_app }}
       shard_count_app: ${{ steps.plan.outputs.shard_count_app }}
       run_workflow_core: ${{ steps.plan.outputs.run_workflow_core }}
@@ -363,7 +366,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: needs.detect-changes.outputs.mode_dal != 'skip'
+        if: needs.detect-changes.outputs.mongo_dal == 'true'
         env:
           HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
         run: bash .forgejo/scripts/setup-test-mongo.sh
@@ -431,7 +434,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: needs.detect-changes.outputs.mode_service != 'skip'
+        if: needs.detect-changes.outputs.mongo_service == 'true'
         env:
           HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
         run: bash .forgejo/scripts/setup-test-mongo.sh
@@ -491,7 +494,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
-        if: needs.detect-changes.outputs.mode_app != 'skip'
+        if: needs.detect-changes.outputs.mongo_app == 'true'
         env:
           HTTP_PROXY: ${{ vars.AB_HTTP_PROXY }}
         run: bash .forgejo/scripts/setup-test-mongo.sh
