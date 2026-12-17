@@ -3,6 +3,7 @@ import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
@@ -23,6 +24,7 @@ import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscriptio
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
+import { deleteTeamAllSkills } from '../../../../core/ai/skill/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -35,11 +37,12 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
     const { teamId } = job.data;
     const startTime = Date.now();
 
-    // App/Dataset 使用独立队列删除，这类残留在 team-delete 重试耗尽前不应升级为 ERR。
+    // App/Dataset/Skill 使用独立队列删除，这类残留在 team-delete 重试耗尽前不应升级为 ERR。
     class TeamResourcesStillDeletingError extends Error {
       constructor(
         readonly remainingApps: number,
-        readonly remainingDatasets: number
+        readonly remainingDatasets: number,
+        readonly remainingSkills: number
       ) {
         super('Team resources are still being deleted');
       }
@@ -58,9 +61,10 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
         return;
       }
 
-      // 2. 先删除知识库和应用（它们内部有自己的队列）
+      // 2. 先删除知识库、应用和 Skill（它们内部有自己的队列）
       await deleteTeamAllDatasets(teamId);
       await onDelAllApp(teamId);
+      await deleteTeamAllSkills(teamId);
       await deleteEvaluationsByTeamId(teamId);
 
       // 删除图片(旧的了)
@@ -87,13 +91,18 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除使用记录（不删除，等待自动过期）
       // 充值记录不删除
 
-      const [remainingApps, remainingDatasets] = await Promise.all([
+      const [remainingApps, remainingDatasets, remainingSkills] = await Promise.all([
         injectRepo(AppRepoToken).count({ teamId: String(teamId) }),
-        injectRepo(DatasetRepoToken).count({ teamId: String(teamId) })
+        injectRepo(DatasetRepoToken).count({ teamId: String(teamId) }),
+        injectRepo(AgentSkillRepoToken).countByTeam({ teamId: String(teamId) })
       ]);
-      if (remainingApps > 0 || remainingDatasets > 0) {
-        // App/Dataset worker 必须先完成，否则删除团队后 finalizer 无法再按 teamId 观察残留。
-        throw new TeamResourcesStillDeletingError(remainingApps, remainingDatasets);
+      if (remainingApps > 0 || remainingDatasets > 0 || remainingSkills > 0) {
+        // App/Dataset/Skill worker 必须先完成，否则删除团队后 finalizer 无法再按 teamId 观察残留。
+        throw new TeamResourcesStillDeletingError(
+          remainingApps,
+          remainingDatasets,
+          remainingSkills
+        );
       }
 
       // 6. 删除团队信息
@@ -131,7 +140,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await runInTransaction(
         async (tx) => {
           if (await injectRepo(UsageTaskRepoToken).hasPending(normalizedTeamId, tx)) {
-            throw new TeamResourcesStillDeletingError(0, 0);
+            throw new TeamResourcesStillDeletingError(0, 0, 0);
           }
           await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({
             teamId: normalizedTeamId,
@@ -155,7 +164,8 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
             teamId,
             attempts: maxAttempts,
             remainingApps: error.remainingApps,
-            remainingDatasets: error.remainingDatasets
+            remainingDatasets: error.remainingDatasets,
+            remainingSkills: error.remainingSkills
           });
         }
         throw error;
