@@ -44,6 +44,14 @@ const OPEN_API_PROJECTION = {
   limit: 1
 } as const;
 
+/**
+ * 匹配个人 Key（含未迁移 `type` 字段的历史文档），
+ * 同时排除显式 `type: null` / 非法枚举等损坏文档，与 `OpenApiDomainReadSchema` 读口径保持一致。
+ */
+const buildPersonalKeyTypeFilter = (): FilterQuery<OpenApiMongoDoc> => ({
+  $or: [{ type: ApiKeyTypeEnum.personal }, { type: { $exists: false } }]
+});
+
 export class MongoOpenApiRepository
   extends MongoRepositoryBase<OpenApiMongoDoc, typeof OpenApiDomainReadSchema>
   implements OpenApiRepository
@@ -156,7 +164,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (tmbId !== undefined) {
       const tmbOid = this.tryOid(tmbId);
@@ -203,7 +211,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (appId !== undefined) {
       const appOid = this.tryOid(appId);
@@ -523,11 +531,29 @@ export class MongoOpenApiRepository
 
     let modified = 0;
     for (const chunk of this.chunkBatch(appOids)) {
+      const lowerHexes = chunk.map((oid) => oid.toHexString());
+      // 历史文档 appId 可能以大小写字符串或 ObjectId 存储，Schema 为 ObjectId 时直接传入字符串会被 Mongoose 强制转型；
+      // 须将 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $toLower 收到 ObjectId/null 报错。
       const result = await this.model.updateMany(
         {
           teamId: teamOid,
-          type: ApiKeyTypeEnum.personal,
-          appId: buildEqOrInFilter(chunk)
+          $and: [
+            buildPersonalKeyTypeFilter(),
+            {
+              $or: [
+                { appId: buildEqOrInFilter(chunk) },
+                {
+                  $expr: {
+                    $cond: {
+                      if: { $eq: [{ $type: '$appId' }, 'string'] },
+                      then: { $in: [{ $toLower: '$appId' }, { $literal: lowerHexes }] },
+                      else: false
+                    }
+                  }
+                }
+              ]
+            }
+          ]
         },
         {
           $unset: { appId: '', appName: '' }
@@ -564,9 +590,9 @@ export class MongoOpenApiRepository
         [
           {
             $match: {
-              type: ApiKeyTypeEnum.personal,
               teamId: teamOid,
               tmbId: tmbOid,
+              ...buildPersonalKeyTypeFilter(),
               tagIds: { $type: 'array', $in: chunk }
             }
           },
@@ -620,9 +646,9 @@ export class MongoOpenApiRepository
     // 历史脏数据 tagIds 可能为 null 或非数组，必须先用 $type: 'array' 过滤避免 Mongo $pull 报错 16837。
     const result = await this.model.updateMany(
       {
-        type: ApiKeyTypeEnum.personal,
         teamId: teamOid,
         tmbId: tmbOid,
+        ...buildPersonalKeyTypeFilter(),
         tagIds: { $type: 'array', $in: [tagOid] }
       },
       {

@@ -171,7 +171,7 @@ describe('application API key boundaries', () => {
     }
     expect(await countOpenApiDocs({ apiKey: 'missing-type-key' })).toBe(0);
   });
-  it('parses legacy defaults while queries require normalized explicit types', async () => {
+  it('parses legacy defaults and includes missing-type legacy keys in personal lists while excluding unknown types', async () => {
     const id = new Types.ObjectId().toString();
     for (const appId of [undefined, null, ''])
       expect(resolveApiKeyScope({ appId })).toEqual({ type: 'personal' });
@@ -221,7 +221,7 @@ describe('application API key boundaries', () => {
       (await openApiRepo.listForManage({ teamId: owner.teamId, type: ApiKeyTypeEnum.personal }))
         .map((k) => k.apiKey)
         .sort()
-    ).toEqual(['fixture-personal', 'normalized-personal-default']);
+    ).toEqual(['fixture-personal', 'legacy-bound', 'legacy-empty', 'normalized-personal-default']);
     expect(
       (await openApiRepo.listForManage({ teamId: owner.teamId, type: ApiKeyTypeEnum.app }))
         .map((k) => k.apiKey)
