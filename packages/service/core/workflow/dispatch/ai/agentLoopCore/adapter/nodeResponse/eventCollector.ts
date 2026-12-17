@@ -7,6 +7,7 @@ import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import type { AgentLoopEvent } from '../../../../../../ai/llm/agentLoop/interface';
 import { AgentNodeResponseDisplay } from '../../domain/constants';
 import { parseJsonArgs } from '../../../../../../ai/utils';
+import { getOptionalToolInput } from '../../../../utils/toolInput';
 import { stripAgentLoopCoreChildTotalPoints } from './children';
 import { createAgentLoopCoreCompressNodeResponse } from './compress';
 import type { AgentLoopCoreToolDisplayInfo } from '../../domain/toolInfo';
@@ -122,7 +123,7 @@ export const createAgentLoopCoreNodeResponseEventCollector = ({
       moduleName: toolInfo.name || call.function.name,
       moduleLogo: toolInfo.avatar,
       runningTime: seconds,
-      toolInput: parsedInput || undefined,
+      ...getOptionalToolInput(parsedInput),
       toolRes: response,
       totalPoints: getUsageTotalPoints(usages),
       ...(errorMessage ? { errorText: errorMessage } : {})

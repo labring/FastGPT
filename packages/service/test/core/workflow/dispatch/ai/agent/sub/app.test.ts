@@ -684,8 +684,9 @@ describe('agent sub app dispatchPlugin', () => {
   });
 
   it('omits empty toolInput in dispatchPlugin nodeResponse while preserving empty toolRes object', async () => {
+    mocks.serverGetWorkflowToolRunUserQuery.mockReturnValueOnce({ value: [] });
     mocks.getSystemToolWorkflowRuntime.mockResolvedValueOnce({
-      id: 'child-plugin',
+      id: 'commercial-child-plugin',
       name: 'Child Plugin',
       avatar: 'logo.svg',
       nodes: [],
@@ -696,22 +697,41 @@ describe('agent sub app dispatchPlugin', () => {
     mocks.runWorkflow.mockResolvedValueOnce({
       assistantResponses: [],
       flowUsages: [],
-      workflowRuntimeSummary: undefined,
-      nodeResponses: [{ moduleType: FlowNodeTypeEnum.pluginOutput, pluginOutput: {} }]
+      workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
+        {
+          id: 'pluginOutputResponse',
+          nodeId: 'pluginOutputNode',
+          moduleName: 'Output',
+          moduleType: FlowNodeTypeEnum.pluginOutput,
+          pluginOutput: {}
+        }
+      ])
     });
 
     const result = await dispatchPlugin({
-      app: { id: 'child-plugin', name: 'Child Plugin', avatar: 'logo.svg' },
+      app: {
+        id: 'associated-app',
+        name: 'Child Plugin',
+        avatar: 'logo.svg',
+        systemToolId: 'commercial-child-plugin'
+      },
       runningAppInfo: {
-        sourceType: 'app',
+        sourceType: ChatSourceTypeEnum.app,
         sourceId: 'parent-app',
         teamId: 'team',
         tmbId: 'member',
         name: 'parent'
       },
-      runningUserInfo: { teamId: 'team', tmbId: 'member' },
+      runningUserInfo: {
+        username: 'user',
+        teamName: 'team',
+        memberName: 'member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      externalProvider: {},
       customAppVariables: {},
-      userChatInput: '',
       timezone: 'Asia/Shanghai',
       uid: 'user',
       chatId: 'chat',
@@ -720,8 +740,10 @@ describe('agent sub app dispatchPlugin', () => {
       maxRunTimes: 20,
       workflowDispatchDeep: 0,
       query: []
-    } as any);
+    });
 
+    expect(result.errorMessage).toBeUndefined();
+    expect(result.response).toBe('{}');
     expect(result.nodeResponse).toBeDefined();
     expect('toolInput' in (result.nodeResponse ?? {})).toBe(false);
     expect(result.nodeResponse?.toolRes).toEqual({});

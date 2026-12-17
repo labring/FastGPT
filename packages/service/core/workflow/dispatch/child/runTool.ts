@@ -27,6 +27,7 @@ import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
+import { getOptionalToolInput } from '../utils/toolInput';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
 import {
   getWorkflowContext,
@@ -98,8 +99,6 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
   const systemToolId = toolConfig?.systemTool?.toolId;
   let toolInput: Record<string, any> | undefined;
-  const getOptionalToolInput = () =>
-    toolInput && Object.keys(toolInput).length > 0 ? { toolInput } : {};
   /** MCP 执行失败通过 isError 返回，保留原结果供详情和模型读取，不构造重复的 rawError。 */
   const isStopping = () => isWorkflowStopping(workflowContext);
   const getMcpResponse = (result: any): RunToolResponse => {
@@ -111,7 +110,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       data: { [NodeOutputKeyEnum.rawResponse]: result },
       ...(errorText !== undefined ? { error: { [NodeOutputKeyEnum.errorText]: errorText } } : {}),
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        ...getOptionalToolInput(),
+        ...getOptionalToolInput(toolInput),
         toolRes: result,
         moduleLogo: avatar,
         ...(errorText !== undefined ? { errorText } : {})
@@ -205,7 +204,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       return getNodeErrResponse({
         error: errorMsg,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          ...getOptionalToolInput(),
+          ...getOptionalToolInput(toolInput),
           toolRes: errorMsg,
           moduleLogo: avatar
         }
@@ -215,7 +214,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return {
       data: { [NodeOutputKeyEnum.rawResponse]: data, ...(typeof data === 'object' ? data : {}) },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        ...getOptionalToolInput(),
+        ...getOptionalToolInput(toolInput),
         toolRes: data,
         moduleLogo: avatar
       },
@@ -388,7 +387,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             [DispatchNodeResponseKeyEnum.answerText]: answerText,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              ...getOptionalToolInput(),
+              ...getOptionalToolInput(toolInput),
               moduleLogo: avatar,
               finishReason: 'close'
             }
@@ -406,7 +405,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             data: res.error,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              ...getOptionalToolInput(),
+              ...getOptionalToolInput(toolInput),
               toolRes: res.error,
               moduleLogo: avatar
             },
@@ -424,7 +423,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         return getNodeErrResponse({
           error: res.error,
           [DispatchNodeResponseKeyEnum.nodeResponse]: {
-            ...getOptionalToolInput(),
+            ...getOptionalToolInput(toolInput),
             error: res.error,
             moduleLogo: avatar
           }
@@ -461,7 +460,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         data: projected.workflowResult as Record<string, any>,
         [DispatchNodeResponseKeyEnum.answerText]: answerText,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          ...getOptionalToolInput(),
+          ...getOptionalToolInput(toolInput),
           toolRes: projected.workflowResult,
           moduleLogo: avatar,
           totalPoints: usagePoints
@@ -593,7 +592,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        ...getOptionalToolInput(),
+        ...getOptionalToolInput(toolInput),
         moduleLogo: avatar
       }
     });

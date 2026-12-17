@@ -45,6 +45,7 @@ import {
   STOPPED_TOOL_RESPONSE_TEXT
 } from '../../../../../../../common/system/abort';
 import { getWorkflowAppId } from '../../../../utils/source';
+import { getOptionalToolInput } from '../../../../utils/toolInput';
 import {
   assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
@@ -111,7 +112,7 @@ export const dispatchTool = async ({
       moduleType: FlowNodeTypeEnum.tool,
       moduleName: name,
       moduleLogo: avatar,
-      ...(Object.keys(params).length > 0 ? { toolInput: params } : {}),
+      ...getOptionalToolInput(params),
       toolRes: result || response
     };
   };

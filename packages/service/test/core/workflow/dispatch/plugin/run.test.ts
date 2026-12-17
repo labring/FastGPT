@@ -698,7 +698,23 @@ describe('dispatchRunPlugin', () => {
         inputs: [],
         outputs: []
       },
-      runningAppInfo: { id: 'app-1', name: 'app', teamId: 'team', tmbId: 'member' },
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        name: 'app',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      runningUserInfo: {
+        username: 'user-1',
+        teamName: 'team',
+        memberName: 'member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      externalProvider: {},
+      stream: false,
       query: [],
       params: {},
       histories: [],
@@ -712,7 +728,7 @@ describe('dispatchRunPlugin', () => {
       runtimeNodesMap: new Map(),
       runtimeEdges: [],
       nodeSummary: createNodeSummary()
-    } as any);
+    });
 
     const nodeResponse = result[DispatchNodeResponseKeyEnum.nodeResponse];
     expect(nodeResponse).toBeDefined();
