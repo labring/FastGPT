@@ -83,7 +83,6 @@ const buildIncrementalWorkspaceCommand = ({
   selectedTests,
   changedCoverageFiles,
   disableCoverage = false,
-  shard,
   needsMongo
 }) => {
   const config = SCOPE_CONFIGS[scope];
@@ -108,7 +107,6 @@ const buildIncrementalWorkspaceCommand = ({
       '-c',
       config.configFile,
       '--passWithNoTests',
-      ...(shard ? [`--shard=${shard}`] : []),
       ...coverageArgs,
       ...selectedTests
     ]
@@ -263,7 +261,6 @@ export const resolveTestPlan = ({
             selectedTests: scopePlan.selectedTests,
             changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
             disableCoverage,
-            shard: shardValue?.trim(),
             needsMongo: scopePlan.needsMongo
           })
         ];

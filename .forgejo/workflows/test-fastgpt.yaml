@@ -748,22 +748,6 @@ jobs:
           path: coverage-artifacts/coverage-service-3
         continue-on-error: true
 
-      - name: 'Download Coverage (Service Shard 4)'
-        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 4 }}
-        uses: forgejo/download-artifact@v4
-        with:
-          name: coverage-service-4
-          path: coverage-artifacts/coverage-service-4
-        continue-on-error: true
-
-      - name: 'Download Coverage (Service Shard 5)'
-        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_service == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_service) >= 5 }}
-        uses: forgejo/download-artifact@v4
-        with:
-          name: coverage-service-5
-          path: coverage-artifacts/coverage-service-5
-        continue-on-error: true
-
       - name: 'Download Coverage (Web)'
         if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
@@ -794,30 +778,6 @@ jobs:
         with:
           name: coverage-app-3
           path: coverage-artifacts/coverage-app-3
-        continue-on-error: true
-
-      - name: 'Download Coverage (App Shard 4)'
-        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 4 }}
-        uses: forgejo/download-artifact@v4
-        with:
-          name: coverage-app-4
-          path: coverage-artifacts/coverage-app-4
-        continue-on-error: true
-
-      - name: 'Download Coverage (App Shard 5)'
-        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 5 }}
-        uses: forgejo/download-artifact@v4
-        with:
-          name: coverage-app-5
-          path: coverage-artifacts/coverage-app-5
-        continue-on-error: true
-
-      - name: 'Download Coverage (App Shard 6)'
-        if: ${{ needs.detect-changes.outputs.run_inline != 'true' && needs.detect-changes.outputs.run_app == 'true' && fromJSON(needs.detect-changes.outputs.shard_count_app) >= 6 }}
-        uses: forgejo/download-artifact@v4
-        with:
-          name: coverage-app-6
-          path: coverage-artifacts/coverage-app-6
         continue-on-error: true
 
       - name: 'Download Coverage (Workflow Core)'
