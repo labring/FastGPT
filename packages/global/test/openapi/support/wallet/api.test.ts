@@ -212,6 +212,37 @@ describe('wallet OpenAPI contracts', () => {
     expect(bill.couponDetail?.subscriptions[0].totalPoints).toBe(10000.5);
   });
 
+  it('degrades unknown couponDetail enums and empty legacy sub levels on BillDetailResponseSchema', () => {
+    const bill = BillDetailResponseSchema.parse({
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'coupon-legacy-enum-order',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.extraPoints,
+      price: 0,
+      metadata: { payWay: BillPayWayEnum.coupon, extraPoints: 500 },
+      couponDetail: {
+        key: 'legacy-enum-coupon',
+        type: 'future_coupon_type',
+        subscriptions: [
+          { type: 'future_sub_type', durationDay: 30, level: 'future_level' },
+          { type: SubTypeEnum.extraPoints, durationDay: 30, level: '', totalPoints: 500 }
+        ]
+      }
+    });
+
+    expect(bill.couponDetail).toEqual({
+      key: 'legacy-enum-coupon',
+      type: 'unknown',
+      subscriptions: [
+        { type: 'unknown', durationDay: 30, level: undefined },
+        { type: SubTypeEnum.extraPoints, durationDay: 30, level: undefined, totalPoints: 500 }
+      ]
+    });
+  });
+
   it('strips internal wecomLicense fulfillment errors from team bill list and detail while retaining admin reconciliation view', () => {
     const rawBill = {
       _id: '68ee0bd23d17260b7829b137',
@@ -558,9 +589,9 @@ describe('wallet OpenAPI contracts', () => {
     });
     expect(unknownDetail.couponDetail?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(unknownDetail.couponDetail?.subscriptions[0]).toMatchObject({
-      type: UNKNOWN_ENUM_VALUE,
-      level: UNKNOWN_ENUM_VALUE
+      type: UNKNOWN_ENUM_VALUE
     });
+    expect(unknownDetail.couponDetail?.subscriptions[0]?.level).toBeUndefined();
     expect(unknownDetail.couponDetail?.subscriptions[1]?.type).toBe(SubTypeEnum.extraPoints);
     expect(unknownDetail.couponDetail?.subscriptions[1]?.level).toBeUndefined();
 

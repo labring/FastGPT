@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/global/support/wallet/bill/type';
 import { CouponTypeReadSchema } from '@fastgpt/global/support/wallet/sub/coupon/type';
 import {
+  OptionalStandardSubLevelReadSchema,
   StandardSubLevelReadSchema,
   SubModeReadSchema,
   SubTypeReadSchema
@@ -60,12 +61,13 @@ const normalizeCouponDetail = (
     type: CouponTypeReadSchema.parse(validCouponDetail.type),
     subscriptions: normalizeArrayResponse(validCouponDetail.subscriptions, (sub) => {
       const validSub = assertResponseObject(sub, 'bill coupon subscription');
+      const { level: rawLevel, ...restSub } = validSub;
+      const normalizedLevel =
+        rawLevel === undefined ? undefined : OptionalStandardSubLevelReadSchema.parse(rawLevel);
       return {
-        ...validSub,
+        ...restSub,
         type: SubTypeReadSchema.parse(validSub.type),
-        ...(validSub.level !== undefined
-          ? { level: StandardSubLevelReadSchema.parse(validSub.level) }
-          : {})
+        ...(normalizedLevel !== undefined ? { level: normalizedLevel } : {})
       };
     })
   };
@@ -122,7 +124,7 @@ export const getBillDetail = async (billId: string): Promise<BillDetailResponseT
     url: `/proApi/support/wallet/bill/detail`,
     params: { billId }
   });
-  if (response === null) {
+  if (response === null || response === undefined) {
     return null;
   }
   const validResponse = assertResponseObject(response, 'bill detail');

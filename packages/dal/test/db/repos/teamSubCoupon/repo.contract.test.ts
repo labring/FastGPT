@@ -13,6 +13,7 @@ import {
   type TeamSubCouponMongoDoc
 } from '../../../../db/repos/teamSubCoupon/mongo/schema';
 import { TeamSubCouponRepoToken } from '@fastgpt/dal/db/repos/teamSubCoupon/repo';
+import { CreateTeamSubCouponWriteSchema } from '@fastgpt/dal/db/repos/teamSubCoupon/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -409,10 +410,93 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         ]
       });
 
+      // 5. 历史未知/空串枚举字段：读接口原样保留以便兑换层返回 CouponErrEnum.invalid 并支持展示降级，写入仍严格拒绝
+      await ctx.insertRawRow({
+        table: TeamSubCouponCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          key: 'legacy-unknown-enum-coupon',
+          type: 'future_coupon_type_v9',
+          subscriptions: [
+            {
+              type: SubTypeEnum.standard,
+              durationDay: 30,
+              level: ''
+            },
+            {
+              type: 'future_sub_type_v9',
+              durationDay: 7,
+              level: 'future_level_v9'
+            }
+          ],
+          createdAt: now,
+          expiredAt: future
+        }
+      });
+
+      const unknownEnumDoc = await repo.findByKey({ key: 'legacy-unknown-enum-coupon' });
+      expect(unknownEnumDoc).toMatchObject({
+        key: 'legacy-unknown-enum-coupon',
+        type: 'future_coupon_type_v9',
+        subscriptions: [
+          {
+            type: SubTypeEnum.standard,
+            durationDay: 30,
+            level: ''
+          },
+          {
+            type: 'future_sub_type_v9',
+            durationDay: 7,
+            level: 'future_level_v9'
+          }
+        ]
+      });
+
+      const invalidTypeParse = CreateTeamSubCouponWriteSchema.safeParse({
+        key: 'strict-invalid-sub-type',
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: 'future_sub_type_v9', durationDay: 7 }]
+      });
+      expect(invalidTypeParse.success).toBe(false);
+      if (!invalidTypeParse.success) {
+        expect(invalidTypeParse.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'invalid_value',
+              path: ['subscriptions', 0, 'type']
+            })
+          ])
+        );
+      }
+
+      const invalidLevelParse = CreateTeamSubCouponWriteSchema.safeParse({
+        key: 'strict-invalid-sub-level',
+        type: CouponTypeEnum.activity,
+        subscriptions: [
+          {
+            type: SubTypeEnum.standard,
+            durationDay: 7,
+            level: 'future_level_v9'
+          }
+        ]
+      });
+      expect(invalidLevelParse.success).toBe(false);
+      if (!invalidLevelParse.success) {
+        expect(invalidLevelParse.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'invalid_value',
+              path: ['subscriptions', 0, 'level']
+            })
+          ])
+        );
+      }
+
       // 管理列表只展示未写入 redeemedAt 的券，核销仍兼容历史显式 null
       const activeKeys = (await repo.listActive()).map((item) => item.key);
       expect(activeKeys).not.toContain('legacy-null-redeemed');
       expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
+      expect(activeKeys).toContain('legacy-unknown-enum-coupon');
       expect(activeKeys).not.toContain('corrupted-date-coupon');
 
       // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，遇字符串 expiredAt fail-closed 返回 false

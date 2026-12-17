@@ -910,7 +910,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
         type: 'partner_v2',
         subscriptions: [
           { type: 'future_sub_type', durationDay: 30, level: 'platinum' },
-          { type: SubTypeEnum.extraPoints, durationDay: 30 }
+          { type: SubTypeEnum.extraPoints, durationDay: 30, level: '' }
         ]
       }
     });
@@ -923,11 +923,12 @@ describe('frontend HTTP read boundary enum normalization', () => {
         key: 'coupon-1',
         type: UNKNOWN_ENUM_VALUE,
         subscriptions: [
-          { type: UNKNOWN_ENUM_VALUE, durationDay: 30, level: UNKNOWN_ENUM_VALUE },
+          { type: UNKNOWN_ENUM_VALUE, durationDay: 30 },
           { type: SubTypeEnum.extraPoints, durationDay: 30 }
         ]
       }
     });
+    expect(Object.hasOwn(detail!.couponDetail!.subscriptions[0]!, 'level')).toBe(false);
     expect(Object.hasOwn(detail!.couponDetail!.subscriptions[1]!, 'level')).toBe(false);
     mocks.get.mockResolvedValueOnce('malformed');
     await expect(getBillDetail('b-bad')).rejects.toThrow(TypeError);
