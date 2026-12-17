@@ -49,6 +49,7 @@ import {
   getSandboxErrorCategoryLabelKey,
   getSandboxEventOperationLabelKey,
   getSandboxOperationTypeLabel,
+  getSandboxOpsAllowedActions,
   getSandboxSourceLabelKey,
   getSandboxStatusColor,
   getSandboxStatusLabelKey,
@@ -1394,53 +1395,61 @@ export default function InstanceDetailDrawer({
           </VStack>
         </DrawerBody>
 
-        {instance && sandboxId && instance.status !== UNKNOWN_ENUM_VALUE && (
-          <Flex
-            flexShrink={0}
-            px={6}
-            py={3.5}
-            bg={'white'}
-            borderTop={'1px solid'}
-            borderColor={'myGray.200'}
-            alignItems={'center'}
-            justifyContent={'space-between'}
-            gap={3}
-          >
-            <Button
-              size={'sm'}
-              variant={'whiteDanger'}
-              isDisabled={isBusy}
-              isLoading={pendingAction === 'delete'}
-              onClick={() => onTriggerAction(sandboxId, 'delete')}
-            >
-              {t('admin:ops_sandbox_action_delete_instance')}
-            </Button>
-            <HStack spacing={2}>
-              {(instance.status === 'running' || instance.status === 'stopped') && (
-                <Button
-                  size={'sm'}
-                  variant={'whiteBase'}
-                  isDisabled={isBusy}
-                  isLoading={isArchiving}
-                  onClick={() => onTriggerAction(sandboxId, 'archive')}
-                >
-                  {t('admin:ops_sandbox_action_archive')}
-                </Button>
-              )}
-              {instance.status === 'running' && (
-                <Button
-                  size={'sm'}
-                  variant={'whitePrimary'}
-                  isDisabled={isBusy}
-                  isLoading={pendingAction === 'stop'}
-                  onClick={() => onTriggerAction(sandboxId, 'stop')}
-                >
-                  {t('admin:ops_sandbox_action_stop')}
-                </Button>
-              )}
-            </HStack>
-          </Flex>
-        )}
+        {instance &&
+          sandboxId &&
+          (() => {
+            const { canStop, canArchive, canDelete } = getSandboxOpsAllowedActions(instance);
+            if (!canStop && !canArchive && !canDelete) return null;
+            return (
+              <Flex
+                flexShrink={0}
+                px={6}
+                py={3.5}
+                bg={'white'}
+                borderTop={'1px solid'}
+                borderColor={'myGray.200'}
+                alignItems={'center'}
+                justifyContent={'space-between'}
+                gap={3}
+              >
+                {canDelete && (
+                  <Button
+                    size={'sm'}
+                    variant={'whiteDanger'}
+                    isDisabled={isBusy}
+                    isLoading={pendingAction === 'delete'}
+                    onClick={() => onTriggerAction(sandboxId, 'delete')}
+                  >
+                    {t('admin:ops_sandbox_action_delete_instance')}
+                  </Button>
+                )}
+                <HStack spacing={2}>
+                  {canArchive && (
+                    <Button
+                      size={'sm'}
+                      variant={'whiteBase'}
+                      isDisabled={isBusy}
+                      isLoading={isArchiving}
+                      onClick={() => onTriggerAction(sandboxId, 'archive')}
+                    >
+                      {t('admin:ops_sandbox_action_archive')}
+                    </Button>
+                  )}
+                  {canStop && (
+                    <Button
+                      size={'sm'}
+                      variant={'whitePrimary'}
+                      isDisabled={isBusy}
+                      isLoading={pendingAction === 'stop'}
+                      onClick={() => onTriggerAction(sandboxId, 'stop')}
+                    >
+                      {t('admin:ops_sandbox_action_stop')}
+                    </Button>
+                  )}
+                </HStack>
+              </Flex>
+            );
+          })()}
       </DrawerContent>
     </Drawer>
   );

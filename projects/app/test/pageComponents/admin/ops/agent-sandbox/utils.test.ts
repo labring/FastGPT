@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   buildArchiveRunTerminalToast,
   formatBytes,
@@ -12,6 +13,7 @@ import {
   getSandboxEventLevelLabelKey,
   getSandboxEventOperationLabelKey,
   getSandboxOperationTypeLabel,
+  getSandboxOpsAllowedActions,
   getSandboxSourceLabelKey,
   getSandboxStatusColor,
   getSandboxStatusLabelKey,
@@ -324,5 +326,86 @@ describe('agent-sandbox ops utils', () => {
     expect(getOpenSandboxRuntimeLabel('kubernetes', mockT)).toBe('Kubernetes');
     expect(getOpenSandboxRuntimeLabel('docker', mockT)).toBe('Docker');
     expect(getOpenSandboxRuntimeLabel(UNKNOWN_ENUM_VALUE, mockT)).toBe('common:UnKnow');
+  });
+
+  it('derives ops row and drawer actions from shared lifecycle controllability across normal and single-field unknown instances', () => {
+    const baseOperation = {
+      type: 'provision' as const,
+      phase: 'claimed',
+      startedAt: '2026-12-12T10:00:00.000Z',
+      heartbeatAt: '2026-12-12T10:00:00.000Z',
+      isStale: false
+    };
+
+    // 正常实例基线对照（含缺省 operation 及缺省 previousStatus 的合法场景）
+    expect(
+      getSandboxOpsAllowedActions({ status: 'running', sourceType: ChatSourceTypeEnum.app })
+    ).toEqual({
+      canStop: true,
+      canArchive: true,
+      canDelete: true
+    });
+    expect(
+      getSandboxOpsAllowedActions({ status: 'stopped', sourceType: ChatSourceTypeEnum.skillEdit })
+    ).toEqual({
+      canStop: false,
+      canArchive: true,
+      canDelete: true
+    });
+    expect(
+      getSandboxOpsAllowedActions({
+        status: 'archived',
+        sourceType: ChatSourceTypeEnum.workflowBuilder
+      })
+    ).toEqual({
+      canStop: false,
+      canArchive: false,
+      canDelete: true
+    });
+    expect(
+      getSandboxOpsAllowedActions({
+        status: 'provisioning',
+        sourceType: ChatSourceTypeEnum.app,
+        operation: baseOperation
+      })
+    ).toEqual({
+      canStop: false,
+      canArchive: false,
+      canDelete: true
+    });
+    expect(
+      getSandboxOpsAllowedActions({
+        status: 'provisioning',
+        sourceType: ChatSourceTypeEnum.app,
+        operation: { ...baseOperation, previousStatus: 'stopped' }
+      })
+    ).toEqual({
+      canStop: false,
+      canArchive: false,
+      canDelete: true
+    });
+
+    // 4 项单字段未知变异一律禁用暂停、归档与删除入口，与服务端 409 拦截保持完全一致
+    const uncontrollableCases: Array<Parameters<typeof getSandboxOpsAllowedActions>[0]> = [
+      { status: UNKNOWN_ENUM_VALUE, sourceType: ChatSourceTypeEnum.app },
+      { status: 'running', sourceType: UNKNOWN_ENUM_VALUE },
+      {
+        status: 'provisioning',
+        sourceType: ChatSourceTypeEnum.app,
+        operation: { ...baseOperation, type: UNKNOWN_ENUM_VALUE }
+      },
+      {
+        status: 'provisioning',
+        sourceType: ChatSourceTypeEnum.app,
+        operation: { ...baseOperation, previousStatus: UNKNOWN_ENUM_VALUE }
+      }
+    ];
+    for (const uncontrollable of uncontrollableCases) {
+      expect(getSandboxOpsAllowedActions(uncontrollable)).toEqual({
+        canStop: false,
+        canArchive: false,
+        canDelete: false
+      });
+    }
   });
 });

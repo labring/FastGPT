@@ -6,7 +6,10 @@ import type {
   OpsEventLevelRead,
   OpsEventTimeRange
 } from '@fastgpt/global/common/opsEvent/type';
-import { SandboxErrorCategoryValues } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  isSandboxLifecycleControllable,
+  SandboxErrorCategoryValues
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
@@ -31,6 +34,7 @@ import type {
   AgentSandboxOpsActionType,
   AgentSandboxOpsEventCategoryCount,
   AgentSandboxOpsEventItem,
+  AgentSandboxOpsInstanceItem,
   AgentSandboxOpsTopTeamItem
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 
@@ -313,6 +317,20 @@ export const getSandboxStatusColor = (status: SandboxInstanceStatusRead): ColorS
 
 export const getRemoteStateColor = (state: SandboxRemoteStateRead): ColorSchemaType =>
   state === UNKNOWN_ENUM_VALUE ? 'gray' : (REMOTE_STATE_COLOR_MAP[state] ?? 'gray');
+
+/** 按共享生命周期可控判定返回实例允许的运维动作集合，供列表与详情抽屉共用单一事实源。 */
+export const getSandboxOpsAllowedActions = (
+  instance: Pick<AgentSandboxOpsInstanceItem, 'status' | 'sourceType' | 'operation'>
+): { canStop: boolean; canArchive: boolean; canDelete: boolean } => {
+  if (!isSandboxLifecycleControllable(instance)) {
+    return { canStop: false, canArchive: false, canDelete: false };
+  }
+  return {
+    canStop: instance.status === 'running',
+    canArchive: instance.status === 'running' || instance.status === 'stopped',
+    canDelete: true
+  };
+};
 
 /** 仅在必要时放宽事件时间范围以覆盖目标事件时间，不收窄用户当前选择。 */
 export function resolveEventsRangeForTimestamp({

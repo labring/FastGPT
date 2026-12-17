@@ -24,7 +24,6 @@ import { useDebounce } from 'ahooks';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
 import type { OpsEventTimeRange } from '@fastgpt/global/common/opsEvent/type';
-import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   AgentSandboxOpsActionType,
@@ -88,6 +87,7 @@ import {
   formatShortImageTag,
   getElapsedMinutes,
   getOpenSandboxRuntimeLabel,
+  getSandboxOpsAllowedActions,
   getSandboxSourceLabelKey,
   getSandboxStatusColor,
   getSandboxStatusLabelKey,
@@ -1087,13 +1087,15 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                           item.status === 'archived' && item.archive
                             ? `${t('admin:ops_sandbox_meta_archive')}: ${formatBytes(item.archive.sizeBytes)} (${formatDateTime(item.archive.archivedAt)})`
                             : '';
+                        const { canStop, canArchive, canDelete } =
+                          getSandboxOpsAllowedActions(item);
                         const rowActions: Array<{
                           action: SandboxOpsRowActionType;
                           label: string;
                           icon: IconNameType;
                           danger?: boolean;
                         }> = [
-                          ...(item.status === 'running'
+                          ...(canStop
                             ? [
                                 {
                                   action: 'stop' as const,
@@ -1102,7 +1104,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                 }
                               ]
                             : []),
-                          ...(item.status === 'running' || item.status === 'stopped'
+                          ...(canArchive
                             ? [
                                 {
                                   action: 'archive' as const,
@@ -1111,7 +1113,7 @@ export default function AgentSandboxOpsPage(): JSX.Element {
                                 }
                               ]
                             : []),
-                          ...(item.status !== UNKNOWN_ENUM_VALUE
+                          ...(canDelete
                             ? [
                                 {
                                   action: 'delete' as const,

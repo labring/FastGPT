@@ -1,7 +1,10 @@
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  getSandboxLifecycleUncontrollableField,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
   SandboxInstanceStatusType,
   SandboxOperationType,
@@ -49,25 +52,27 @@ export function assertKnownSandboxSourceType(
 export function assertSandboxLifecycleControllable(
   resource: SandboxInstanceDTO
 ): asserts resource is ControllableSandboxInstanceDTO {
-  if (resource.status === UNKNOWN_ENUM_VALUE) {
+  const issue = getSandboxLifecycleUncontrollableField(resource);
+  if (!issue) return;
+  if (issue === 'sourceType') {
+    assertKnownSandboxSourceType(resource);
+  }
+  if (issue === 'status') {
     throw new SandboxLifecycleStateError(
       resource.status,
       `Cannot control sandbox ${resource.sandboxId} in unknown status`
     );
   }
-  assertKnownSandboxSourceType(resource);
-  if (resource.operation?.type === UNKNOWN_ENUM_VALUE) {
+  if (issue === 'operationType') {
     throw new SandboxLifecycleStateError(
-      resource.operation.type,
+      resource.operation?.type ?? UNKNOWN_ENUM_VALUE,
       `Cannot control sandbox ${resource.sandboxId} with unknown operation type`
     );
   }
-  if (resource.operation?.previousStatus === UNKNOWN_ENUM_VALUE) {
-    throw new SandboxLifecycleStateError(
-      resource.operation.previousStatus,
-      `Cannot control sandbox ${resource.sandboxId} with unknown previousStatus`
-    );
-  }
+  throw new SandboxLifecycleStateError(
+    resource.operation?.previousStatus ?? UNKNOWN_ENUM_VALUE,
+    `Cannot control sandbox ${resource.sandboxId} with unknown previousStatus`
+  );
 }
 
 export const ARCHIVING_ROLLBACK_RESUME_PHASES = [
