@@ -1,3 +1,14 @@
+import type { AIChatItemType } from '@fastgpt/global/core/chat/type';
+import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import {
+  PerResourceTypeEnum,
+  ReadRoleVal,
+  WriteRoleVal
+} from '@fastgpt/global/support/permission/constant';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import handler from '@/pages/api/core/chat/feedback/adminUpdate';
 import getRecordsV2Handler from '@/pages/api/core/chat/record/getRecords_v2';
 import getPaginationRecordsHandler from '@/pages/api/core/chat/record/getPaginationRecords';
@@ -278,5 +289,221 @@ describe('adminUpdate api test', () => {
     expect((await MongoChatItem.findById(ai._id).lean())?.adminFeedback?.feedbackDataId).toBe(
       'fixture-reference'
     );
+  });
+
+  it('rejects outLink share visitors and read-only collaborators even on their own chats', async () => {
+    const shareId = getNanoid();
+    const outLinkUid = 'visitor-1';
+    const visitorChatId = getNanoid();
+    const visitorDataId = getNanoid();
+    const link = await MongoOutLink.create({
+      shareId,
+      appId,
+      teamId: String(testUser.teamId),
+      tmbId: String(testUser.tmbId),
+      type: PublishChannelEnum.share,
+      name: 'Feedback OutLink',
+      allowAnonymous: true
+    });
+    await MongoChat.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: visitorChatId,
+      source: ChatSourceEnum.share,
+      outLinkUid
+    });
+    await MongoChat.updateOne(
+      { appId, chatId: visitorChatId },
+      { $set: { publishSource: { type: 'share', id: link._id }, outLinkUid } }
+    );
+    const visitorAi = await MongoChatItem.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: visitorChatId,
+      dataId: visitorDataId,
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'Share response' } }]
+    });
+
+    const outLinkRes = await Call(handler, {
+      body: {
+        appId,
+        chatId: visitorChatId,
+        dataId: visitorDataId,
+        datasetId: 'fixture-dataset',
+        feedbackDataId: 'outlink-tamper',
+        q: 'q',
+        a: 'a',
+        outLinkAuthData: { shareId, outLinkUid }
+      }
+    });
+    expect(outLinkRes.code).toBe(500);
+    expect(outLinkRes.error).toBe(ChatErrEnum.unAuthChat);
+    expect(
+      (await MongoChatItem.findById(visitorAi._id).lean<AIChatItemType | null>())?.adminFeedback
+    ).toBeUndefined();
+
+    const readMember = await getUser(`read-member-${Math.random()}`, String(testUser.teamId));
+    await MongoResourcePermission.create({
+      teamId: testUser.teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      tmbId: readMember.tmbId,
+      permission: ReadRoleVal
+    });
+    const memberChatId = getNanoid();
+    const memberDataId = getNanoid();
+    await MongoChat.create({
+      teamId: testUser.teamId,
+      tmbId: readMember.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: memberChatId,
+      source: ChatSourceEnum.online
+    });
+    const memberAi = await MongoChatItem.create({
+      teamId: testUser.teamId,
+      tmbId: readMember.tmbId,
+      userId: readMember.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: memberChatId,
+      dataId: memberDataId,
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'Member response' } }]
+    });
+
+    const readMemberRes = await Call(handler, {
+      auth: readMember,
+      body: {
+        appId,
+        chatId: memberChatId,
+        dataId: memberDataId,
+        datasetId: 'fixture-dataset',
+        feedbackDataId: 'member-tamper',
+        q: 'q',
+        a: 'a'
+      }
+    });
+    expect(readMemberRes.code).toBe(500);
+    expect(readMemberRes.error).toBe(ChatErrEnum.unAuthChat);
+    expect(
+      (await MongoChatItem.findById(memberAi._id).lean<AIChatItemType | null>())?.adminFeedback
+    ).toBeUndefined();
+  });
+
+  it('allows collaborators with write permission on own chat and readChatLog permission on app chats', async () => {
+    const writeMember = await getUser(`write-member-${Math.random()}`, String(testUser.teamId));
+    await MongoResourcePermission.create({
+      teamId: testUser.teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      tmbId: writeMember.tmbId,
+      permission: WriteRoleVal
+    });
+    const writerChatId = getNanoid();
+    const writerDataId = getNanoid();
+    await MongoChat.create({
+      teamId: testUser.teamId,
+      tmbId: writeMember.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: writerChatId,
+      source: ChatSourceEnum.test
+    });
+    const writerAi = await MongoChatItem.create({
+      teamId: testUser.teamId,
+      tmbId: writeMember.tmbId,
+      userId: writeMember.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: writerChatId,
+      dataId: writerDataId,
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'Writer test response' } }]
+    });
+
+    const writeRes = await Call<
+      AdminUpdateFeedbackBodyType,
+      EmptyQuery,
+      AdminUpdateFeedbackResponseType
+    >(handler, {
+      auth: writeMember,
+      body: {
+        appId,
+        chatId: writerChatId,
+        dataId: writerDataId,
+        datasetId: 'writer-dataset',
+        feedbackDataId: 'writer-feedback',
+        q: 'q',
+        a: 'a'
+      }
+    });
+    expect(writeRes.code).toBe(200);
+    expect(
+      (await MongoChatItem.findById(writerAi._id).lean<AIChatItemType | null>())?.adminFeedback
+        ?.feedbackDataId
+    ).toBe('writer-feedback');
+
+    const writeOtherChatRes = await Call<
+      AdminUpdateFeedbackBodyType,
+      EmptyQuery,
+      AdminUpdateFeedbackResponseType
+    >(handler, {
+      auth: writeMember,
+      body: {
+        appId,
+        chatId,
+        dataId,
+        datasetId: 'writer-dataset',
+        feedbackDataId: 'writer-other-tamper',
+        q: 'q',
+        a: 'a'
+      }
+    });
+    expect(writeOtherChatRes.code).toBe(500);
+    expect(writeOtherChatRes.error).toBe(ChatErrEnum.unAuthChat);
+    expect(
+      (await MongoChatItem.findOne({ appId, chatId, dataId }).lean<AIChatItemType | null>())
+        ?.adminFeedback
+    ).toBeUndefined();
+
+    const logViewer = await getUser(`log-viewer-${Math.random()}`, String(testUser.teamId));
+    await MongoResourcePermission.create({
+      teamId: testUser.teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      tmbId: logViewer.tmbId,
+      permission: AppReadChatLogRoleVal
+    });
+
+    const logViewerRes = await Call<
+      AdminUpdateFeedbackBodyType,
+      EmptyQuery,
+      AdminUpdateFeedbackResponseType
+    >(handler, {
+      auth: logViewer,
+      body: {
+        appId,
+        chatId,
+        dataId,
+        datasetId: 'log-dataset',
+        feedbackDataId: 'log-feedback',
+        q: 'q',
+        a: 'a'
+      }
+    });
+    expect(logViewerRes.code).toBe(200);
+    const updatedOwnerAi = await MongoChatItem.findOne({
+      appId,
+      chatId,
+      dataId
+    }).lean<AIChatItemType | null>();
+    expect(updatedOwnerAi?.adminFeedback?.feedbackDataId).toBe('log-feedback');
   });
 });

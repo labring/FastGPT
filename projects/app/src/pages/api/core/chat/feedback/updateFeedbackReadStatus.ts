@@ -1,6 +1,6 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import { authChatFeedbackManage } from '@/service/support/permission/auth/chatFeedback';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -20,11 +20,11 @@ async function handler(req: ApiRequestProps): Promise<UpdateFeedbackReadStatusRe
       bodySchema: UpdateFeedbackReadStatusBodySchema
     }).body;
 
-  const authRes = await authChatTargetCrud({
+  const authRes = await authChatFeedbackManage({
     customUid,
     authProxy,
     req,
-    authToken: true,
+    allowWrite: false,
     sourceType,
     sourceId,
     chatId,

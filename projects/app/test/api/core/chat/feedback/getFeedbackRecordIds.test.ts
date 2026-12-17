@@ -1,3 +1,13 @@
+import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import {
+  PerResourceTypeEnum,
+  ReadRoleVal,
+  WriteRoleVal
+} from '@fastgpt/global/support/permission/constant';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import handler from '@/pages/api/core/chat/feedback/getFeedbackRecordIds';
 import {
   type GetFeedbackRecordIdsBodyType,
@@ -322,5 +332,146 @@ describe('getFeedbackRecordIds api test', () => {
 
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
+  });
+
+  it('rejects outLink visitors and collaborators without readChatLog permission, and allows readChatLog collaborators', async () => {
+    const shareId = getNanoid();
+    const outLinkUid = 'visitor-get-ids';
+    const visitorChatId = getNanoid();
+    const link = await MongoOutLink.create({
+      shareId,
+      appId,
+      teamId: String(testUser.teamId),
+      tmbId: String(testUser.tmbId),
+      type: PublishChannelEnum.share,
+      name: 'Get IDs OutLink',
+      allowAnonymous: true
+    });
+    await MongoChat.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: visitorChatId,
+      source: ChatSourceEnum.share,
+      outLinkUid
+    });
+    await MongoChat.updateOne(
+      { appId, chatId: visitorChatId },
+      { $set: { publishSource: { type: 'share', id: link._id }, outLinkUid } }
+    );
+    await MongoChatItem.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId: visitorChatId,
+      dataId: 'visitor-data-1',
+      obj: ChatRoleEnum.AI,
+      value: [{ type: 'text', text: { content: 'Share response' } }],
+      userGoodFeedback: 'Good',
+      isFeedbackRead: false
+    });
+
+    const outLinkRes = await Call(handler, {
+      body: {
+        appId,
+        chatId: visitorChatId,
+        feedbackType: 'good',
+        unreadOnly: false,
+        outLinkAuthData: { shareId, outLinkUid }
+      }
+    });
+    expect(outLinkRes.code).toBe(500);
+    expect(outLinkRes.error).toBe(ChatErrEnum.unAuthChat);
+
+    const readMember = await getUser(`read-member-gi-${Math.random()}`, String(testUser.teamId));
+    const writeMember = await getUser(`write-member-gi-${Math.random()}`, String(testUser.teamId));
+    const logViewer = await getUser(`log-viewer-gi-${Math.random()}`, String(testUser.teamId));
+
+    await Promise.all([
+      MongoResourcePermission.create({
+        teamId: testUser.teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: appId,
+        tmbId: readMember.tmbId,
+        permission: ReadRoleVal
+      }),
+      MongoResourcePermission.create({
+        teamId: testUser.teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: appId,
+        tmbId: writeMember.tmbId,
+        permission: WriteRoleVal
+      }),
+      MongoResourcePermission.create({
+        teamId: testUser.teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: appId,
+        tmbId: logViewer.tmbId,
+        permission: AppReadChatLogRoleVal
+      })
+    ]);
+
+    for (const member of [readMember, writeMember]) {
+      const memberChatId = getNanoid();
+      await MongoChat.create({
+        teamId: testUser.teamId,
+        tmbId: member.tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: memberChatId,
+        source: ChatSourceEnum.online
+      });
+      await MongoChatItem.create({
+        teamId: testUser.teamId,
+        tmbId: member.tmbId,
+        userId: member.userId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: memberChatId,
+        dataId: 'member-data-1',
+        obj: ChatRoleEnum.AI,
+        value: [{ type: 'text', text: { content: 'Member response' } }],
+        userGoodFeedback: 'Good',
+        isFeedbackRead: false
+      });
+
+      const denied = await Call<
+        GetFeedbackRecordIdsBodyType,
+        Record<string, never>,
+        GetFeedbackRecordIdsResponseType
+      >(handler, {
+        auth: member,
+        body: {
+          appId,
+          chatId: memberChatId,
+          feedbackType: 'good',
+          unreadOnly: false
+        }
+      });
+      expect(denied.code).toBe(500);
+      expect(denied.error).toBe(ChatErrEnum.unAuthChat);
+    }
+
+    const allowed = await Call<
+      GetFeedbackRecordIdsBodyType,
+      Record<string, never>,
+      GetFeedbackRecordIdsResponseType
+    >(handler, {
+      auth: logViewer,
+      body: {
+        appId,
+        chatId,
+        feedbackType: 'good',
+        unreadOnly: false
+      }
+    });
+    expect(allowed.code).toBe(200);
+    expect(allowed.data?.total).toBe(2);
+    expect(allowed.data?.dataIds).toHaveLength(2);
+    expect(allowed.data?.dataIds).toContain('data-1');
+    expect(allowed.data?.dataIds).toContain('data-2');
   });
 });

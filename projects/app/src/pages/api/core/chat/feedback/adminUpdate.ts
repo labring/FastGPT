@@ -2,7 +2,7 @@ import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import { authChatFeedbackManage } from '@/service/support/permission/auth/chatFeedback';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   AdminUpdateFeedbackBodySchema,
@@ -30,12 +30,11 @@ async function handler(req: ApiRequestProps): Promise<AdminUpdateFeedbackRespons
     bodySchema: AdminUpdateFeedbackBodySchema
   }).body;
 
-  const authRes = await authChatTargetCrud({
+  const authRes = await authChatFeedbackManage({
     customUid,
     authProxy,
     req,
-    authToken: true,
-    authApiKey: true,
+    allowWrite: true,
     sourceType,
     sourceId,
     chatId,
