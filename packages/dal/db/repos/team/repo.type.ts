@@ -408,6 +408,9 @@ export type TeamRepository = {
 
   setBalanceById: (params: { id: string; balance: number } & DbWriteOptions) => Promise<boolean>;
 
+  /** 仅当团队余额大于 0 时原子清零并返回清零前余额，用于余额兑换防并发双花与防吞入账。 */
+  claimPositiveBalanceToZero: (params: { id: string } & DbWriteOptions) => Promise<number | null>;
+
   incrementBalanceById: (
     params: { id: string; amount: number } & DbWriteOptions
   ) => Promise<boolean>;

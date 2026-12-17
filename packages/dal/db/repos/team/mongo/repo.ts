@@ -1093,6 +1093,33 @@ export class MongoTeamRepository
     return res.matchedCount > 0;
   }
 
+  async claimPositiveBalanceToZero({
+    id,
+    tx
+  }: { id: string } & DbWriteOptions): Promise<number | null> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const before = await this.model
+      .findOneAndUpdate(
+        { _id: idOid, balance: { $gt: 0 } },
+        { $set: { balance: 0 } },
+        {
+          ...txOpts,
+          projection: { balance: 1 },
+          returnDocument: 'before'
+        }
+      )
+      .lean();
+    if (!before || typeof before.balance !== 'number' || before.balance <= 0) {
+      return null;
+    }
+    return before.balance;
+  }
+
   async incrementBalanceById({
     id,
     amount,
