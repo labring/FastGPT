@@ -31,7 +31,7 @@ import InputTypeSelector from '../../../../components/common/InputTypeSelector';
 
 const flushUi = async () => {
   await act(async () => {
-    await new Promise((resolve) => window.setTimeout(resolve, 20));
+    await vi.runOnlyPendingTimersAsync();
   });
 };
 
@@ -40,6 +40,7 @@ describe('InputTypeSelector', () => {
   let root: Root;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -49,6 +50,7 @@ describe('InputTypeSelector', () => {
     await act(async () => root.unmount());
     host.remove();
     document.body.replaceChildren();
+    vi.useRealTimers();
   });
 
   it('renders native focusable buttons in a two-column grid and reveals full label on focus only when overflowing', async () => {

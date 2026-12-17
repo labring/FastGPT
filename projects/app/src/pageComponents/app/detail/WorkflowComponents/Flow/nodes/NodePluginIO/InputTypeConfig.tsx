@@ -2,7 +2,8 @@ import {
   DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES,
   getWorkflowReferenceItems
 } from '@fastgpt/global/common/workflow/reference';
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useMemo } from 'react';
+import ResizeTextarea from 'react-textarea-autosize';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import TimeInput from '@/components/core/app/formRender/TimeInput';
 import {
@@ -17,8 +18,7 @@ import {
   Stack,
   Switch,
   Textarea,
-  useDisclosure,
-  useMergeRefs
+  useDisclosure
 } from '@chakra-ui/react';
 import {
   VariableInputEnum,
@@ -72,92 +72,6 @@ import { ReferSelector, useReference } from '../render/RenderInput/templates/Ref
 
 const inputFormGridTemplateColumns = 'minmax(64px, max-content) minmax(0, 1fr)';
 
-/**
- * 同步空描述框的最小高度：宽屏保留默认 3 行外观，窄屏或长占位语种按 placeholder 折行高度增高，
- * 避免占位提示底部被裁切（scrollHeight <= clientHeight）。
- */
-const syncEmptyTextareaPlaceholderHeight = (textarea: HTMLTextAreaElement) => {
-  if (textarea.value.length > 0 || !textarea.placeholder) {
-    textarea.style.minHeight = '';
-    return;
-  }
-
-  textarea.style.minHeight = '';
-
-  const computedStyle = typeof window !== 'undefined' ? window.getComputedStyle(textarea) : null;
-  const computedBorderHeight = computedStyle
-    ? (parseFloat(computedStyle.borderTopWidth) || 0) +
-      (parseFloat(computedStyle.borderBottomWidth) || 0)
-    : 0;
-  const borderHeight =
-    computedBorderHeight > 0
-      ? computedBorderHeight
-      : Math.max(0, textarea.offsetHeight - textarea.clientHeight);
-
-  let requiredContentHeight = textarea.scrollHeight;
-
-  // 部分引擎（如 Firefox/Safari）空 textarea 的 scrollHeight 不包含 placeholder 换行高度，
-  // 使用同样式离屏 textarea 测量 placeholder 实际所需高度作为补充。
-  if (
-    requiredContentHeight <= textarea.clientHeight &&
-    computedStyle &&
-    textarea.clientWidth > 0 &&
-    typeof document !== 'undefined' &&
-    document.body
-  ) {
-    const mirror = document.createElement('textarea');
-    mirror.setAttribute('aria-hidden', 'true');
-    mirror.tabIndex = -1;
-    mirror.style.position = 'fixed';
-    mirror.style.top = '-9999px';
-    mirror.style.left = '-9999px';
-    mirror.style.visibility = 'hidden';
-    mirror.style.pointerEvents = 'none';
-    mirror.style.overflow = 'hidden';
-    mirror.style.height = '0px';
-    mirror.style.minHeight = '0px';
-    mirror.style.maxHeight = 'none';
-    mirror.style.resize = 'none';
-    mirror.style.boxSizing = computedStyle.boxSizing;
-    mirror.style.width = `${textarea.offsetWidth}px`;
-    mirror.style.paddingTop = computedStyle.paddingTop;
-    mirror.style.paddingBottom = computedStyle.paddingBottom;
-    mirror.style.paddingLeft = computedStyle.paddingLeft;
-    mirror.style.paddingRight = computedStyle.paddingRight;
-    mirror.style.borderTopWidth = computedStyle.borderTopWidth;
-    mirror.style.borderBottomWidth = computedStyle.borderBottomWidth;
-    mirror.style.borderLeftWidth = computedStyle.borderLeftWidth;
-    mirror.style.borderRightWidth = computedStyle.borderRightWidth;
-    mirror.style.font = computedStyle.font;
-    mirror.style.fontFamily = computedStyle.fontFamily;
-    mirror.style.fontSize = computedStyle.fontSize;
-    mirror.style.fontWeight = computedStyle.fontWeight;
-    mirror.style.lineHeight = computedStyle.lineHeight;
-    mirror.style.letterSpacing = computedStyle.letterSpacing;
-    mirror.style.wordBreak = computedStyle.wordBreak;
-    mirror.style.overflowWrap = computedStyle.overflowWrap;
-    mirror.value = textarea.placeholder;
-
-    document.body.appendChild(mirror);
-    const mirrorScrollHeight = mirror.scrollHeight;
-    mirror.remove();
-
-    requiredContentHeight = Math.max(requiredContentHeight, mirrorScrollHeight);
-  }
-
-  const prevClientHeight = textarea.clientHeight;
-  if (requiredContentHeight > prevClientHeight) {
-    let targetMinHeight = Math.ceil(requiredContentHeight + borderHeight);
-    textarea.style.minHeight = `${targetMinHeight}px`;
-
-    // 仅在 minHeight 已生效但受高 DPI 亚像素舍入仍差少量像素时补齐差值。
-    if (textarea.clientHeight > prevClientHeight && textarea.scrollHeight > textarea.clientHeight) {
-      targetMinHeight += textarea.scrollHeight - textarea.clientHeight;
-      textarea.style.minHeight = `${targetMinHeight}px`;
-    }
-  }
-};
-
 /** 仅描述框单独订阅 description 字段，避免输入或表单重置触发整个配置表单重渲染。 */
 const DescriptionTextarea = ({
   control,
@@ -169,84 +83,20 @@ const DescriptionTextarea = ({
   registerProps: UseFormRegisterReturn<'description'>;
 }) => {
   const descriptionValue = useWatch({ control, name: 'description' });
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const lastMeasureKeyRef = useRef<{
-    width: number;
-    placeholder: string;
-    isEmpty: boolean;
-  } | null>(null);
-  const mergedRef = useMergeRefs(registerProps.ref, textareaRef);
-
-  useEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const runSync = (force = false) => {
-      const nextKey = {
-        width: textarea.clientWidth,
-        placeholder: textarea.placeholder,
-        isEmpty: textarea.value.length === 0
-      };
-      const prevKey = lastMeasureKeyRef.current;
-      // 仅当宽度、占位文案或空态变化时重测，避免仅由自身高度变更引发 ResizeObserver 循环。
-      if (
-        !force &&
-        prevKey &&
-        prevKey.width === nextKey.width &&
-        prevKey.placeholder === nextKey.placeholder &&
-        prevKey.isEmpty === nextKey.isEmpty
-      ) {
-        return;
-      }
-
-      lastMeasureKeyRef.current = nextKey;
-      syncEmptyTextareaPlaceholderHeight(textarea);
-    };
-
-    runSync(true);
-
-    const frame =
-      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(() => runSync(true))
-        : null;
-
-    const observer =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => runSync());
-    observer?.observe(textarea);
-
-    const handleResize = () => runSync();
-    window.addEventListener('resize', handleResize);
-
-    let disposed = false;
-    document.fonts?.ready
-      ?.then(() => {
-        if (!disposed) {
-          runSync(true);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      disposed = true;
-      if (frame !== null) {
-        window.cancelAnimationFrame(frame);
-      }
-      observer?.disconnect();
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [placeholder, descriptionValue]);
+  const hasDescription = Boolean(descriptionValue);
 
   return (
     <Textarea
+      as={ResizeTextarea}
       alignSelf={'flex-start'}
       minW={0}
-      h={'auto'}
       bg={'myGray.50'}
       placeholder={placeholder}
-      rows={3}
+      minRows={3}
+      maxRows={hasDescription ? 3 : undefined}
       minH={'76px'}
+      resize={'none'}
       {...registerProps}
-      ref={mergedRef}
     />
   );
 };

@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { useForm, type UseFormReturn } from 'react-hook-form';
+import ResizeTextarea from 'react-textarea-autosize';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   VariableInputEnum,
@@ -24,6 +25,13 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 vi.mock('@fastgpt/web/hooks/useToast', () => ({
   useToast: () => ({ toast: vi.fn() })
 }));
+
+const capturedTextareaProps: Array<{
+  as: unknown;
+  minRows: unknown;
+  maxRows: unknown;
+  minH: unknown;
+}> = [];
 
 vi.mock('@chakra-ui/react', () => {
   const createBox = (roleName: string) =>
@@ -70,10 +78,18 @@ vi.mock('@chakra-ui/react', () => {
 
   const Textarea = React.forwardRef<HTMLTextAreaElement, Record<string, unknown>>(
     function MockTextarea(props, ref) {
-      return React.createElement('textarea', {
+      capturedTextareaProps.push({
+        as: props.as,
+        minRows: props.minRows,
+        maxRows: props.maxRows,
+        minH: props.minH
+      });
+      const Component = (props.as ?? 'textarea') as React.ElementType;
+      return React.createElement(Component, {
         ref,
         name: props.name,
-        rows: props.rows,
+        minRows: props.minRows,
+        maxRows: props.maxRows,
         placeholder: props.placeholder,
         onChange: props.onChange,
         onBlur: props.onBlur
@@ -91,18 +107,6 @@ vi.mock('@chakra-ui/react', () => {
     }
   );
 
-  const useMergeRefs =
-    <T>(...refs: Array<React.Ref<T> | undefined>) =>
-    (node: T | null) => {
-      refs.forEach((ref) => {
-        if (typeof ref === 'function') {
-          ref(node);
-        } else if (ref) {
-          (ref as React.MutableRefObject<T | null>).current = node;
-        }
-      });
-    };
-
   return {
     Box: createBox('Box'),
     Button,
@@ -115,8 +119,7 @@ vi.mock('@chakra-ui/react', () => {
     Stack: createBox('Stack'),
     Switch,
     Textarea,
-    useDisclosure: () => ({ isOpen: false, onOpen: vi.fn(), onClose: vi.fn() }),
-    useMergeRefs
+    useDisclosure: () => ({ isOpen: false, onOpen: vi.fn(), onClose: vi.fn() })
   };
 });
 
@@ -229,6 +232,7 @@ describe('InputTypeConfig and split edit modal layout', () => {
   let root: Root;
 
   beforeEach(() => {
+    capturedTextareaProps.length = 0;
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
@@ -249,9 +253,7 @@ describe('InputTypeConfig and split edit modal layout', () => {
     vi.unstubAllGlobals();
   });
 
-  it('expands empty description textarea height to fit wrapped placeholder in narrow viewports and restores 3-row height when widened or non-empty', async () => {
-    let layoutWidth = 190;
-    let placeholderContentHeight = 112;
+  it('uses ResizeTextarea for description with uncapped placeholder height when empty and maxRows=3 when non-empty', async () => {
     let formApi: UseFormReturn<any> | null = null;
 
     await act(async () => {
@@ -267,71 +269,51 @@ describe('InputTypeConfig and split edit modal layout', () => {
 
     const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
     expect(textarea).toBeTruthy();
-
-    // 模拟真实浏览器的边框与内容高度计算：默认 3 行 minH=76px -> clientHeight=74px，border=2px
-    const computeVisibleHeight = () => {
-      const dynamicMinH = parseFloat(textarea.style.minHeight) || 76;
-      return Math.max(76, dynamicMinH) - 2;
-    };
-    Object.defineProperty(textarea, 'clientWidth', {
-      configurable: true,
-      get: () => layoutWidth
-    });
-    Object.defineProperty(textarea, 'offsetWidth', {
-      configurable: true,
-      get: () => layoutWidth + 2
-    });
-    Object.defineProperty(textarea, 'clientHeight', {
-      configurable: true,
-      get: () => computeVisibleHeight()
-    });
-    Object.defineProperty(textarea, 'offsetHeight', {
-      configurable: true,
-      get: () => computeVisibleHeight() + 2
-    });
-    Object.defineProperty(textarea, 'scrollHeight', {
-      configurable: true,
-      get: () =>
-        textarea.value.length === 0
-          ? Math.max(computeVisibleHeight(), placeholderContentHeight)
-          : computeVisibleHeight()
+    expect(capturedTextareaProps.at(-1)).toEqual({
+      as: ResizeTextarea,
+      minRows: 3,
+      maxRows: undefined,
+      minH: '76px'
     });
 
-    // 1. 窄屏下空描述框自动增高至 114px，确保 scrollHeight <= clientHeight
+    // 非空时限制为最多 3 行，保持 76px 最小高度并允许长文滚动
     await act(async () => {
-      window.dispatchEvent(new Event('resize'));
+      formApi!.setValue('description', 'Line 1\nLine 2\nLine 3\nLine 4');
     });
-    expect(textarea.style.minHeight).toBe('114px');
-    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
-
-    // 2. 窗口拉宽后 placeholder 可在 3 行内放下，自动清除动态高度保留 3 行外观
-    layoutWidth = 360;
-    placeholderContentHeight = 74;
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'));
+    expect(textarea.value).toBe('Line 1\nLine 2\nLine 3\nLine 4');
+    expect(capturedTextareaProps.at(-1)).toEqual({
+      as: ResizeTextarea,
+      minRows: 3,
+      maxRows: 3,
+      minH: '76px'
     });
-    expect(textarea.style.minHeight).toBe('');
-    expect(textarea.clientHeight).toBe(74);
-    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
 
-    // 3. 再次缩窄后恢复撑高，填写内容后不再按 placeholder 撑高，清空后重新撑高
-    layoutWidth = 190;
-    placeholderContentHeight = 112;
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'));
-    });
-    expect(textarea.style.minHeight).toBe('114px');
-
-    await act(async () => {
-      formApi!.setValue('description', 'Custom description');
-    });
-    expect(textarea.style.minHeight).toBe('');
-
+    // 清空后取消行数上限，允许窄屏按 placeholder 完整撑高
     await act(async () => {
       formApi!.setValue('description', '');
     });
-    expect(textarea.style.minHeight).toBe('114px');
-    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
+    expect(textarea.value).toBe('');
+    expect(capturedTextareaProps.at(-1)?.maxRows).toBeUndefined();
+
+    // 再次写入后执行表单 reset（如“继续添加”），同样恢复无上限空态
+    await act(async () => {
+      formApi!.setValue('description', 'Custom description');
+    });
+    expect(capturedTextareaProps.at(-1)?.maxRows).toBe(3);
+
+    await act(async () => {
+      formApi!.reset({
+        key: '',
+        label: '',
+        description: '',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string,
+        required: true,
+        defaultValue: ''
+      });
+    });
+    expect(textarea.value).toBe('');
+    expect(capturedTextareaProps.at(-1)?.maxRows).toBeUndefined();
   });
 
   it('uses minW without fixed width on action buttons for create and edit modes', async () => {
