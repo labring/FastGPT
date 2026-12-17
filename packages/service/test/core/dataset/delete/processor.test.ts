@@ -281,6 +281,43 @@ describe('datasetDeleteProcessor', () => {
     });
   });
 
+  it('clears the remaining QA when a collection worker deletes the first batch concurrently', async () => {
+    const { scope, collection } = await createDatasetCollectionFixture();
+    const { teamId, datasetId, tmbId, collectionId } = scope;
+    const [other] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        { teamId, datasetId, tmbId, type: collection.type, name: 'other', nameSortKey: 'other' }
+      ]
+    });
+    const qa = injectRepo(DatasetQaTrainingRepoToken);
+    await qa.createMany({
+      items: [
+        ...Array.from({ length: 500 }, (_, chunkIndex) => ({ ...scope, chunkIndex })),
+        { ...scope, collectionId: other._id, chunkIndex: 0 }
+      ]
+    });
+    await markDatasetsForDeletion({ teamId, datasetIds: [datasetId] });
+
+    // 整库任务已选中首批 ID，集合任务抢先提交这 500 条的删除。
+    const raw = connectionMongo.connection.collection('dataset_qa_trainings');
+    const remove = raw.deleteMany.bind(raw);
+    const competing = vi.spyOn(raw, 'deleteMany').mockImplementationOnce(async (...args) => {
+      const count = await runInTransaction((tx) =>
+        qa.deleteMany({ teamId, datasetId, collectionIds: [collectionId], batchSize: 500, tx })
+      );
+      expect(count).toBe(500);
+      return remove(...args);
+    });
+    try {
+      await datasetDeleteProcessor(createDeleteJob({ teamId, datasetId }));
+      expect(competing).toHaveBeenCalled();
+      expect(await qa.count({ teamId, datasetId })).toBe(0);
+      expect(await injectRepo(DatasetRepoToken).findById({ id: datasetId })).toBeNull();
+    } finally {
+      competing.mockRestore();
+    }
+  });
+
   it('keeps unmarked datasets intact because the delete marker prevents later builds', async () => {
     const user = await getUser('dataset-delete-index-marker');
     const dataset = await injectRepo(DatasetRepoToken).create({

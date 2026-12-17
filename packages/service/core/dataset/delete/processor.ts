@@ -81,7 +81,11 @@ async function deleteDatasetContents(scope: { teamId: string; datasetId: string 
         }
 
         const batch = await collections.listDatasetDeletionBatch({ ...scope, tx });
-        if (!batch.length) return true;
+        if (!batch.length) {
+          // QA 选取和删除共用本批事务。集合任务抢先删除时触发写冲突重试，避免误判整库已清空。
+          const deleted = await qa.deleteMany({ ...scope, batchSize: 500, tx });
+          return deleted === 0;
+        }
         const collectionIds = batch.map((item) => item._id);
         await delCollectionRelatedSource({ collections: batch, tx });
         await deleteCollectionPermissions({ teamId, collectionIds, tx });
@@ -90,12 +94,7 @@ async function deleteDatasetContents(scope: { teamId: string; datasetId: string 
       },
       { dialect: 'mongo', timeoutScope: 'commit' }
     );
-    if (done) break;
-  }
-
-  // QA 可独立按知识库重试，不需要跟随分块事务。
-  while (await qa.deleteMany({ ...scope, batchSize: 500 })) {
-    // 直到本库不再有训练记录。
+    if (done) return;
   }
 }
 
