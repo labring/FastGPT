@@ -50,6 +50,14 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDetailResponse> 
     type: 'llm',
     vision: true
   });
+  const audioModel = modelHandle.findModelData(getDatasetModelReference(dataset, 'audio'), {
+    type: 'llm',
+    audio: true
+  });
+  const videoModel = modelHandle.findModelData(getDatasetModelReference(dataset, 'video'), {
+    type: 'llm',
+    video: true
+  });
 
   return GetDatasetDetailResponseSchema.parse({
     ...dataset,
@@ -67,6 +75,8 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDetailResponse> 
     vectorModel: vectorModel ? desensitizeModel(vectorModel) : undefined,
     agentModel: agentModel ? desensitizeModel(agentModel) : undefined,
     vlmModel: vlmModel ? desensitizeModel(vlmModel) : undefined,
+    audioModel: audioModel ? desensitizeModel(audioModel) : undefined,
+    videoModel: videoModel ? desensitizeModel(videoModel) : undefined,
     apiDatasetServer: filterApiDatasetServerPublicData(dataset.apiDatasetServer)
   });
 }

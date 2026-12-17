@@ -7,7 +7,7 @@ import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/servi
 /* push data to training queue */
 import { NextAPI } from '@/service/middleware/entry';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
+import { isMediaCollectionType, predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
 import {
   PushDataBodySchema,
   PushDataResponseSchema,
@@ -48,6 +48,10 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     collectionId,
     per: WritePermissionVal
   });
+  // 音视频集合分块严格来自多模态时间轴解析，不支持批量推送文本分块。
+  if (isMediaCollectionType(collection.type)) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   await assertDatasetCollectionWritableDuringSync({
     teamId,
     datasetId: String(collection.datasetId),

@@ -15,6 +15,7 @@ import {
   isDatasetDataModelRebuild,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -296,15 +297,22 @@ export const retryDatasetDocumentTrainingWork = async ({
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: enqueueIds });
 };
 
-/** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
+/** 取消一项文档工作并使当前 Job 失去提交权，首次索引或音视频集合取消时仍保留分块。 */
 export const cancelDocumentTrainingTask = async (
-  { scope, taskId }: { scope: TrainingScope; taskId: string },
+  {
+    scope,
+    taskId,
+    collectionType
+  }: { scope: TrainingScope; taskId: string; collectionType?: string },
   tx?: DbSession
 ): Promise<boolean> => {
   if (!tx) {
-    return runInTransaction((tx) => cancelDocumentTrainingTask({ scope, taskId }, tx), {
-      dialect: 'mongo'
-    });
+    return runInTransaction(
+      (tx) => cancelDocumentTrainingTask({ scope, taskId, collectionType }, tx),
+      {
+        dialect: 'mongo'
+      }
+    );
   }
   const { teamId, datasetId, collectionId } = scope;
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
@@ -322,6 +330,7 @@ export const cancelDocumentTrainingTask = async (
       });
   const cancelledIndexErrorMsg = 'Training task deleted';
   const isInitialIndex = isDatasetDataDocumentTrainingStatus(cancelIndex?.indexStatus);
+  const shouldPreserveChunk = isInitialIndex || isMediaCollectionType(collectionType);
 
   if (
     !cancelParse &&
@@ -384,8 +393,8 @@ export const cancelDocumentTrainingTask = async (
   }
 
   if (cancelIndex) {
-    if (isInitialIndex) {
-      // 首次索引取消后退出工作阶段并保留分块，避免在错误列表重现或被批量重试复活。
+    if (shouldPreserveChunk) {
+      // 首次索引或音视频分块取消后退出工作阶段并保留分块，避免在错误列表重现或被物理误删。
       await datasetDataRepo.markCancelledInitialTrainingError({
         teamId: String(teamId),
         datasetId: String(datasetId),

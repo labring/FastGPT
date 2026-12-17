@@ -50,6 +50,15 @@ export const ModelSummarySchema = z.discriminatedUnion('status', [
       description: '模型类型，用于应用资源校验；旧版响应可能不包含此字段',
       example: ModelTypeEnum.llm
     }),
+    vision: z.boolean().optional().meta({
+      description: '语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段'
+    }),
+    audio: z.boolean().optional().meta({
+      description: '语言模型是否开启音频识别能力；非语言模型或旧版响应不包含此字段'
+    }),
+    video: z.boolean().optional().meta({
+      description: '语言模型是否开启视频识别能力；非语言模型或旧版响应不包含此字段'
+    }),
     name: z.string().meta({ description: '模型展示名称；无权限时也用于提示', example: 'GPT-5' }),
     avatar: z
       .string()

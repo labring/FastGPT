@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
   type GetCollectionQuoteDataProps,
   type GetQuoteProps
 } from '@/web/core/chat/context/chatItemContext';
-import CollectionQuoteReader from './CollectionQuoteReader';
 import QuoteReader from './QuoteReader';
+
+const CollectionQuoteReader = dynamic(() => import('./CollectionQuoteReader'), {
+  ssr: false
+});
 
 type Props = {
   rawSearch: SearchDataResponseQuoteListItemType[];

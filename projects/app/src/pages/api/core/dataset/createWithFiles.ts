@@ -22,6 +22,7 @@ import {
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -64,6 +65,8 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     vectorModelId,
     agentModelId,
     vlmModelId,
+    audioModelId,
+    videoModelId,
     sangforFileParseConfig
   } = datasetParams;
 
@@ -114,6 +117,19 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
           { modelId: vlmModelId },
           { type: 'llm', vision: true, optional: true, authorizedIds }
         );
+  const hasAudioModelInput = typeof audioModelId === 'string' && audioModelId.length > 0;
+  const hasVideoModelInput = typeof videoModelId === 'string' && videoModelId.length > 0;
+  if ((hasAudioModelInput || hasVideoModelInput) && !isProVersion()) {
+    return Promise.reject(CommonErrEnum.unAuthFile);
+  }
+  const audioModelData = modelHandle.getModelData(
+    { modelId: audioModelId },
+    { type: 'llm', audio: true, optional: true, authorizedIds }
+  );
+  const videoModelData = modelHandle.getModelData(
+    { modelId: videoModelId },
+    { type: 'llm', video: true, optional: true, authorizedIds }
+  );
 
   // fileId 由客户端传入，必须先绑定到当前团队，避免把其他团队的临时对象移入本团队。
   for (const file of files) {
@@ -169,7 +185,9 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
               ...buildDatasetModelFields({
                 agent: agentModelData,
                 embedding: vectorModelData,
-                vlm: vlmModelData
+                vlm: vlmModelData,
+                audio: audioModelData,
+                video: videoModelData
               }),
               avatar,
               intro: '',

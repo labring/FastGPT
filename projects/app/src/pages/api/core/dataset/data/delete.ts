@@ -1,6 +1,8 @@
 import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
 import { deleteDatasetData } from '@/service/core/dataset/data/data';
 import { NextAPI } from '@/service/middleware/entry';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -25,6 +27,11 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetDataResponse>
     per: WritePermissionVal,
     assertWritable: true
   });
+
+  // 音视频分块与原文件时间轴强绑定，不支持删除单个分块。
+  if (isMediaCollectionType(collection.type)) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
 
   await deleteDatasetData(datasetData);
 

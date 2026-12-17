@@ -3,7 +3,7 @@ import {
   getSystemInstanceConfig,
   publishSystemInstanceConfigSnapshot
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -607,6 +607,39 @@ describe('generic dataset creation parent checks', () => {
           .collection('datasets')
           .countDocuments({ parentId: new Types.ObjectId(parent._id) })
       ).toBe(0);
+    }
+  );
+
+  it.each(['audioModelId', 'videoModelId'] as const)(
+    'rejects binding %s on community edition',
+    async (field) => {
+      const { owner } = await getFakeUsers(1);
+      await insertResourcePermissionDoc({
+        resourceType: 'team',
+        teamId: owner.teamId,
+        resourceId: null,
+        tmbId: owner.tmbId,
+        permission: TeamDatasetCreatePermissionVal
+      });
+      setTestLicenseActive(false);
+      try {
+        const res = await Call<CreateDatasetBody, Record<string, never>, CreateDatasetResponse>(
+          createHandler,
+          {
+            auth: owner,
+            body: {
+              name: `community-${field}`,
+              intro: '',
+              avatar: '',
+              type: DatasetTypeEnum.dataset,
+              [field]: getModelTestDefaults().llm!.modelId
+            }
+          }
+        );
+        expect(res.error).toBe(CommonErrEnum.unAuthFile);
+      } finally {
+        setTestLicenseActive(true);
+      }
     }
   );
 });

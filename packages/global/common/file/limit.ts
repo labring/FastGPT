@@ -50,3 +50,21 @@ export const getFileUploadLimits = ({
     normalizePositiveInt(systemLimit?.uploadFileMaxAmount) ??
     1000
 });
+
+export const DATASET_MEDIA_MAX_UPLOAD_FILE_COUNT = 10;
+export const DATASET_AUDIO_MAX_UPLOAD_FILE_SIZE_MB = 100;
+export const DATASET_VIDEO_MAX_UPLOAD_FILE_SIZE_MB = 200;
+
+/**
+ * 音视频知识库独立上传限额（单独控制，不与文档上传的 uploadFileMaxSize / uploadFileMaxAmount 联动）。
+ * 单次最多 10 个文件；音频单文件 ≤ 100MB，视频单文件 ≤ 200MB。
+ */
+export const getDatasetMediaUploadLimits = (
+  mediaType: 'audio' | 'video'
+): FileUploadLimitsType => ({
+  maxUploadFileCount: DATASET_MEDIA_MAX_UPLOAD_FILE_COUNT,
+  maxUploadFileSize:
+    mediaType === 'audio'
+      ? DATASET_AUDIO_MAX_UPLOAD_FILE_SIZE_MB
+      : DATASET_VIDEO_MAX_UPLOAD_FILE_SIZE_MB
+});

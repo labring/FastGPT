@@ -33,6 +33,8 @@ import { Types, type ClientSession } from 'mongoose';
 import { modelMigrationError as errorMessage } from './errors';
 import {
   getDatasetSlotModelId,
+  isUsableAudio,
+  isUsableVideo,
   isUsableVlm,
   MigrationRecordError,
   MissingDefaultModelError,
@@ -127,7 +129,9 @@ type VersionMongoRow = Omit<VersionRow, '_id' | 'appId' | 'teamId' | 'appType'> 
 };
 type ModelUpdate = {
   $set?: Record<string, unknown>;
-  $unset?: Partial<Record<LegacyDatasetModelField | 'modelIssues', ''>>;
+  $unset?: Partial<
+    Record<LegacyDatasetModelField | 'audioModelId' | 'videoModelId' | 'modelIssues', ''>
+  >;
 };
 type ReadRows<Row> = (ids: string[], session?: ClientSession) => Promise<Row[]>;
 type ReadCursor = { endId: string | null; lastId: string | null };
@@ -461,6 +465,8 @@ const modelProjection = {
   isActive: 1,
   isUpcomingDeprecation: 1,
   'config.vision': 1,
+  'config.audio': 1,
+  'config.video': 1,
   'config.voices': 1
 } as const;
 const toCatalogModel = ({
@@ -530,6 +536,8 @@ const readDatasetRows: ReadRows<DatasetRow> = async (ids, session) => {
           agentModel: 1,
           vlmModelId: 1,
           vlmModel: 1,
+          audioModelId: 1,
+          videoModelId: 1,
           vectorModelId: 1,
           vectorModel: 1,
           modelIssues: 1
@@ -579,7 +587,7 @@ const readPublishedAppRows: ReadRows<PublishedAppRow> = async (ids, session) => 
 const datasetDefaults = {
   agent: 'datasetTextLLM',
   vlm: 'datasetImageLLM'
-} as const satisfies Record<Exclude<DatasetModelSlot, 'embedding'>, keyof MigrationDefaults>;
+} as const satisfies Record<'agent' | 'vlm', keyof MigrationDefaults>;
 
 const getDatasetSlotReference = (row: DatasetRow, slot: DatasetModelSlot) => {
   const modelId = getDatasetSlotModelId(row[datasetModelSlots[slot]]);
@@ -590,17 +598,21 @@ const getDatasetSlotReference = (row: DatasetRow, slot: DatasetModelSlot) => {
   };
 };
 
-const matchesDatasetModelSlot = (model: CatalogModel | undefined, slot: DatasetModelSlot) =>
-  slot === 'vlm'
-    ? isUsableVlm(model)
-    : model?.type === (slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm);
+const matchesDatasetModelSlot = (model: CatalogModel | undefined, slot: DatasetModelSlot) => {
+  if (slot === 'vlm') return isUsableVlm(model);
+  if (slot === 'audio') return isUsableAudio(model);
+  if (slot === 'video') return isUsableVideo(model);
+  return model?.type === (slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm);
+};
+
+const clearOptionalSlotSymbol = Symbol('clearOptionalSlot');
 
 /** 预检与写入共用槽位解析，按旧名称找到的停用模型仍保留原 ID 并标记问题。 */
 const getDatasetSlotUpdate = (
   row: DatasetRow,
   slot: DatasetModelSlot,
   { lookup, defaults, systemModelIdsByName }: BatchCatalog
-) => {
+): string | typeof clearOptionalSlotSymbol | undefined => {
   const { modelId, model } = getDatasetSlotReference(row, slot);
   if (!modelId && !model) return;
   if (slot === 'embedding' && modelId && normalizeEntityId(modelId) === deletedEmbeddingModelId)
@@ -611,6 +623,7 @@ const getDatasetSlotUpdate = (
     return modelId ? undefined : referencedId;
   }
   if (slot === 'embedding') return deletedEmbeddingModelId;
+  if (slot === 'audio' || slot === 'video') return clearOptionalSlotSymbol;
 
   const defaultSlot = datasetDefaults[slot];
   const defaultId = defaults[defaultSlot];
@@ -621,11 +634,19 @@ const getDatasetSlotUpdate = (
 const getDatasetUpdate = (row: DatasetRow, catalog: BatchCatalog): ModelUpdate | undefined => {
   const next = { ...row };
   const changedSlots: Partial<DatasetRow> = {};
+  const clearedSlots: Partial<Record<'audioModelId' | 'videoModelId', ''>> = {};
   for (const slot of datasetModelSlotValues) {
     const target = getDatasetSlotUpdate(row, slot, catalog);
     if (!target) continue;
 
     const field = datasetModelSlots[slot];
+    if (target === clearOptionalSlotSymbol) {
+      delete next[field];
+      if (field === 'audioModelId' || field === 'videoModelId') {
+        clearedSlots[field] = '';
+      }
+      continue;
+    }
     next[field] = target;
     changedSlots[field] = target;
   }
@@ -636,6 +657,9 @@ const getDatasetUpdate = (row: DatasetRow, catalog: BatchCatalog): ModelUpdate |
     ) ?? {};
   if (Object.keys(changedSlots).length > 0) {
     update.$set = { ...changedSlots, ...update.$set };
+  }
+  if (Object.keys(clearedSlots).length > 0) {
+    update.$unset = { ...clearedSlots, ...update.$unset };
   }
   // 所有槽位解析成功后，随 ID 和问题标记一起清理旧字段，保留失败记录的原始输入。
   for (const field of legacyDatasetModelFields) {

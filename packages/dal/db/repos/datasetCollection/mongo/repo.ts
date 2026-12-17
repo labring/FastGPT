@@ -205,6 +205,7 @@ const CLEANUP_TARGET_PROJECTION = {
 } as const;
 const RECALL_SOURCE_PROJECTION = {
   _id: 1,
+  type: 1,
   name: 1,
   fileId: 1,
   rawLink: 1,

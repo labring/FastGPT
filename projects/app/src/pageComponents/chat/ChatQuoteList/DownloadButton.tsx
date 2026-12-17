@@ -17,20 +17,24 @@ const DownloadButton = ({
   onRead,
   onRouteToDataset
 }: {
-  onDownload: () => void;
+  onDownload?: () => void;
   onRead?: () => void;
   onRouteToDataset?: () => void;
 }) => {
   const { t } = useTranslation();
   const menuChildren = [
-    {
-      icon: 'core/chat/fileDownload',
-      label: t('chat:download_chunks'),
-      type: 'grayBg' as const,
-      menuItemStyles,
-      iconStyles: menuIconStyles,
-      onClick: onDownload
-    },
+    ...(onDownload
+      ? [
+          {
+            icon: 'core/chat/fileDownload',
+            label: t('chat:download_chunks'),
+            type: 'grayBg' as const,
+            menuItemStyles,
+            iconStyles: menuIconStyles,
+            onClick: onDownload
+          }
+        ]
+      : []),
     ...(onRead
       ? [
           {
@@ -56,6 +60,8 @@ const DownloadButton = ({
         ]
       : [])
   ];
+
+  if (menuChildren.length === 0) return null;
 
   return (
     <MyMenu

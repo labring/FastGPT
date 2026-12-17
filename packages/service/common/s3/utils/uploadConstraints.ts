@@ -1,4 +1,8 @@
-import { documentFileType } from '@fastgpt/global/common/file/constants';
+import {
+  audioFileType,
+  documentFileType,
+  videoFileType
+} from '@fastgpt/global/common/file/constants';
 import {
   defaultFileExtensionTypes,
   type FileExtensionKeyType
@@ -22,10 +26,16 @@ const uploadConfigKeys: FileExtensionKeyType[] = [
   'canSelectCustomFileExtension'
 ];
 
-export { normalizeAllowedExtensions, normalizeFileExtension, parseAllowedExtensions } from './extension';
+export {
+  normalizeAllowedExtensions,
+  normalizeFileExtension,
+  parseAllowedExtensions
+} from './extension';
 
 export const avatarAllowedExtensions = normalizeAllowedExtensions(['.jpg', '.jpeg', '.png']);
 export const datasetAllowedExtensions = parseAllowedExtensions(documentFileType);
+export const datasetAudioAllowedExtensions = parseAllowedExtensions(audioFileType);
+export const datasetVideoAllowedExtensions = parseAllowedExtensions(videoFileType);
 
 export const getAllowedExtensionsFromFileSelectConfig = (config?: AppFileSelectConfigType) => {
   if (!config) return [];

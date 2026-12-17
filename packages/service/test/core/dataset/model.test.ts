@@ -56,6 +56,16 @@ describe('getDatasetModelReference', () => {
     expect(getDatasetModelReference({ [idKey]: '' }, slot).modelId).toBe('');
     expect(getDatasetModelReference({}, slot)).toEqual({ modelId: undefined, model: undefined });
   });
+
+  it.each([
+    ['audio', 'audioModelId'],
+    ['video', 'videoModelId']
+  ] as const)('extracts the %s reference by modelId only', (slot, idKey) => {
+    expect(getDatasetModelReference({ [idKey]: 'media-model-id' }, slot)).toEqual({
+      modelId: 'media-model-id'
+    });
+    expect(getDatasetModelReference({}, slot)).toEqual({ modelId: undefined });
+  });
 });
 
 describe('assertAppDatasetIndexModelsAvailable', () => {

@@ -30,7 +30,9 @@ export const TrainingUsageTypeSchema = z.literal([
   Item.training_autoIndex,
   Item.training_imageIndex,
   Item.training_paragraph,
-  Item.training_imageParse
+  Item.training_imageParse,
+  Item.training_audioParse,
+  Item.training_videoParse
 ]);
 const aggregateItem = z.union([
   z.object({

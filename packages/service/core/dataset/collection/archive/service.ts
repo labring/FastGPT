@@ -94,11 +94,16 @@ export const buildDatasetArchivePlan = async ({
       .filter((collection) => collection.type === DatasetCollectionTypeEnum.folder)
       .map((collection) => collection.collectionId)
   );
+  const isDownloadableFileCollection = (type: string) =>
+    type === DatasetCollectionTypeEnum.file ||
+    type === DatasetCollectionTypeEnum.audio ||
+    type === DatasetCollectionTypeEnum.video;
+
   const selectedRoots = selectedCollections
     .filter(
       (collection) =>
         collection.type === DatasetCollectionTypeEnum.folder ||
-        collection.type === DatasetCollectionTypeEnum.file ||
+        isDownloadableFileCollection(collection.type) ||
         collection.type === DatasetCollectionTypeEnum.images
     )
     .filter((collection) => {
@@ -118,8 +123,8 @@ export const buildDatasetArchivePlan = async ({
   }
   if (
     maxFiles !== undefined &&
-    selectedRoots.filter((collection) => collection.type === DatasetCollectionTypeEnum.file)
-      .length > maxFiles
+    selectedRoots.filter((collection) => isDownloadableFileCollection(collection.type)).length >
+      maxFiles
   ) {
     throw DatasetErrEnum.archiveLimitExceeded;
   }
@@ -196,7 +201,7 @@ export const buildDatasetArchivePlan = async ({
         permissionCollectionIds.add(child.collectionId);
         includedDirectories.set(child.collectionId, child);
         imageCollectionIds.add(child.collectionId);
-      } else if (child.type === DatasetCollectionTypeEnum.file) {
+      } else if (isDownloadableFileCollection(child.type)) {
         permissionCollectionIds.add(child.collectionId);
         includedFiles.set(child.collectionId, child);
         if (maxFiles !== undefined && includedFiles.size > maxFiles) {

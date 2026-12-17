@@ -99,6 +99,14 @@ const CreateDatasetBodyObjectSchema = z.object({
     description: '视觉语言模型标识',
     deprecated: true
   }),
+  audioModelId: z.string().trim().nullable().optional().meta({
+    description: '音频理解模型 ID；未传或 null/空字符串表示不设置',
+    example: null
+  }),
+  videoModelId: z.string().trim().nullable().optional().meta({
+    description: '视频理解模型 ID；未传或 null/空字符串表示不设置',
+    example: null
+  }),
   apiDatasetServer: ApiDatasetServerSchema.optional().meta({
     description: '第三方知识库服务器配置(API/飞书/语雀/钉钉)',
     example: {
@@ -162,6 +170,14 @@ export const CreateDatasetWithFilesBodySchema = z.object({
       vlmModelId: z.string().nullable().optional().meta({
         description: '视觉语言模型 ID；未传沿用默认，null 或空字符串表示不设置',
         example: ''
+      }),
+      audioModelId: z.string().trim().nullable().optional().meta({
+        description: '音频理解模型 ID；未传或 null/空字符串表示不设置',
+        example: null
+      }),
+      videoModelId: z.string().trim().nullable().optional().meta({
+        description: '视频理解模型 ID；未传或 null/空字符串表示不设置',
+        example: null
       }),
       sangforFileParseConfig: sangforFileParseConfigSchema.optional().meta({
         description:
@@ -517,6 +533,14 @@ export const UpdateDatasetBodySchema = z.object({
   vlmModel: z.string().trim().nullable().optional().meta({
     description: '旧版视觉语言模型标识，仅未传 vlmModelId 时使用；null 或空字符串表示清空',
     deprecated: true
+  }),
+  audioModelId: z.string().trim().nullable().optional().meta({
+    description: '音频理解模型 ID；未传不修改，null 或空字符串表示清空',
+    example: null
+  }),
+  videoModelId: z.string().trim().nullable().optional().meta({
+    description: '视频理解模型 ID；未传不修改，null 或空字符串表示清空',
+    example: null
   }),
   websiteConfig: z
     .object({

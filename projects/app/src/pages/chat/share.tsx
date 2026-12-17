@@ -41,7 +41,6 @@ import ChatRecordContextProvider, {
 } from '@/web/core/chat/context/chatRecordContext';
 import { getDisplayHistoryTitle } from '@/web/core/chat/context/historyTitleUtils';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import ChatQuoteList from '@/pageComponents/chat/ChatQuoteList';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
 import ChatHistorySidebar from '@/pageComponents/chat/slider/ChatSliderSidebar';
@@ -65,6 +64,9 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
 
 const CustomPluginRunBox = dynamic(() => import('@/pageComponents/chat/CustomPluginRunBox'));
+const ChatQuoteList = dynamic(() => import('@/pageComponents/chat/ChatQuoteList'), {
+  ssr: false
+});
 
 type Props = {
   appId: string;

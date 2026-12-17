@@ -10,6 +10,12 @@ import { NextAPI } from '@/service/middleware/entry';
 import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
+  formatMediaChunkText,
+  isMediaCollectionType,
+  parseDatasetDataMediaMeta,
+  splitMediaChunkText
+} from '@fastgpt/global/core/dataset/utils';
+import {
   UpdateDatasetDataBodySchema,
   UpdateDatasetDataResponseSchema,
   type UpdateDatasetDataResponse
@@ -28,7 +34,7 @@ import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 
 async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse> {
-  const { dataId, q, a, indexes } = parseApiInput({
+  const { dataId, q, a, indexes, title } = parseApiInput({
     req,
     bodySchema: UpdateDatasetDataBodySchema
   }).body;
@@ -80,8 +86,32 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
           ]
         })
       : { data: [{}], imageUploadKeys: [] };
-  const nextQ = normalized.data[0].q ?? datasetData.q ?? '';
+  const rawNextQ = normalized.data[0].q ?? datasetData.q ?? '';
   const nextA = normalized.data[0].a ?? datasetData.a ?? '';
+  // 音视频分块时间区间由服务端锁定不可修改，仅允许更新章节标题与正文，并同步拼装规范 q。
+  const existingMediaMeta = isMediaCollectionType(collection.type)
+    ? parseDatasetDataMediaMeta(datasetData.metadata)
+    : undefined;
+  const nextTitle =
+    existingMediaMeta && title !== undefined ? title.trim() : (existingMediaMeta?.title ?? '');
+  const nextMetadata = existingMediaMeta
+    ? {
+        ...datasetData.metadata,
+        startSeconds: existingMediaMeta.startSeconds,
+        endSeconds: existingMediaMeta.endSeconds,
+        startTime: existingMediaMeta.startTime,
+        endTime: existingMediaMeta.endTime,
+        title: nextTitle
+      }
+    : undefined;
+  const nextQ = existingMediaMeta
+    ? formatMediaChunkText({
+        startTime: existingMediaMeta.startTime,
+        endTime: existingMediaMeta.endTime,
+        title: nextTitle,
+        content: splitMediaChunkText(rawNextQ, existingMediaMeta).content
+      })
+    : rawNextQ;
   const pushUpdateDataAuditLog = () => {
     addAuditLog({
       tmbId,
@@ -106,6 +136,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       dataId,
       q: nextQ,
       a: nextA,
+      ...(nextMetadata !== undefined && { metadata: nextMetadata }),
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
@@ -120,6 +151,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       dataId,
       q: nextQ,
       a: nextA,
+      ...(nextMetadata !== undefined && { metadata: nextMetadata }),
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
@@ -142,7 +174,8 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
 
   return UpdateDatasetDataResponseSchema.parse({
     q: responseQ,
-    a: nextA ? responseA : undefined
+    a: nextA ? responseA : undefined,
+    ...(nextMetadata !== undefined && { metadata: nextMetadata })
   });
 }
 

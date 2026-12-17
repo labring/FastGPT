@@ -646,6 +646,7 @@ export class DatasetDataOperation {
     indexSize = 512,
     indexPrefix,
     imageIndex,
+    metadata,
     imageUploadKeys,
     recordUsage
   }: UpdateDatasetDataSystemIndexesProps) {
@@ -777,6 +778,7 @@ export class DatasetDataOperation {
           id: mongoData._id,
           q: nextQ,
           a: nextA,
+          ...(metadata !== undefined ? { metadata } : {}),
           ...(isDataChanged
             ? {
                 history: [

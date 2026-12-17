@@ -27,7 +27,7 @@ import type {
   ReplacePersonalModelReferencesBody
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -2575,5 +2575,119 @@ describe('replace team model references', () => {
       { config: { summaryModel: activeLlm.modelId } }
     ]);
     expect(afterOwner.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('replaces disabled audio and video dataset slots independently with dedicated multimodal targets', async () => {
+    const { activeLlm, disabledLlm } = createModels();
+    const disabledAudioSource = {
+      ...disabledLlm,
+      ...modelFields('disabled-audio-source'),
+      isActive: false,
+      config: { ...disabledLlm.config, vision: false, audio: true, video: false }
+    };
+    const disabledVideoSource = {
+      ...disabledLlm,
+      ...modelFields('disabled-video-source'),
+      isActive: false,
+      config: { ...disabledLlm.config, vision: false, audio: false, video: true }
+    };
+    const audioOnlyTarget = {
+      ...activeLlm,
+      ...modelFields('audio-only-target'),
+      isActive: true,
+      config: { ...activeLlm.config, vision: false, audio: true, video: false }
+    };
+    const videoOnlyTarget = {
+      ...activeLlm,
+      ...modelFields('video-only-target'),
+      isActive: true,
+      config: { ...activeLlm.config, vision: false, audio: false, video: true }
+    };
+    addModelTestModel(disabledAudioSource);
+    addModelTestModel(disabledVideoSource);
+    addModelTestModel(audioOnlyTarget);
+    addModelTestModel(videoOnlyTarget);
+
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '独立音视频停用槽位库',
+        type: DatasetTypeEnum.dataset,
+        agentModelId: disabledLlm.modelId,
+        audioModelId: disabledAudioSource.modelId,
+        videoModelId: disabledVideoSource.modelId
+      }
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [
+          { sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId },
+          { sourceModelId: disabledAudioSource.modelId, targetModelId: audioOnlyTarget.modelId },
+          { sourceModelId: disabledVideoSource.modelId, targetModelId: videoOnlyTarget.modelId }
+        ]
+      })
+    ).resolves.toEqual({ completed: true });
+
+    const updated = await datasetRepo.findById({ id: dataset._id });
+    expect(updated?.agentModelId).toBe(activeLlm.modelId);
+    expect(updated?.audioModelId).toBe(audioOnlyTarget.modelId);
+    expect(updated?.videoModelId).toBe(videoOnlyTarget.modelId);
+  });
+
+  it('preserves disabled audio and video modelIssues when switching only vectorModelId', async () => {
+    const { activeLlm, disabledLlm, disabledEmbedding, activeEmbedding } = createModels();
+    const disabledAudio = {
+      ...disabledLlm,
+      ...modelFields('disabled-audio-keep-issue'),
+      isActive: false,
+      config: { ...disabledLlm.config, audio: true }
+    };
+    const disabledVideo = {
+      ...disabledLlm,
+      ...modelFields('disabled-video-keep-issue'),
+      isActive: false,
+      config: { ...disabledLlm.config, video: true }
+    };
+    addModelTestModel(disabledAudio);
+    addModelTestModel(disabledVideo);
+
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '仅换索引模型保留媒体告警库',
+        type: DatasetTypeEnum.dataset,
+        agentModelId: activeLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId,
+        audioModelId: disabledAudio.modelId,
+        videoModelId: disabledVideo.modelId,
+        modelIssues: [
+          { modelId: disabledAudio.modelId, slot: 'audio', status: 'disabled' },
+          { modelId: disabledVideo.modelId, slot: 'video', status: 'disabled' },
+          { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
+        ]
+      }
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [
+          { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ]
+      })
+    ).resolves.toEqual({ completed: true });
+
+    const raw = await findDatasetRawDoc(dataset._id);
+    expect(raw?.vectorModelId).toBe(activeEmbedding.modelId);
+    expect(raw?.modelIssues).toEqual([
+      { modelId: disabledAudio.modelId, slot: 'audio', status: 'disabled' },
+      { modelId: disabledVideo.modelId, slot: 'video', status: 'disabled' }
+    ]);
   });
 });

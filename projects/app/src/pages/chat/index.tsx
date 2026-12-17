@@ -1,5 +1,6 @@
 import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import NextHead from '@/components/common/NextHead';
 import { Box, Flex } from '@chakra-ui/react';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
@@ -13,7 +14,6 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { GetChatTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import ChatItemContextProvider, { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import ChatRecordContextProvider from '@/web/core/chat/context/chatRecordContext';
-import ChatQuoteList from '@/pageComponents/chat/ChatQuoteList';
 import LoginModal from '@/pageComponents/login/LoginModal';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import ChatSetting from '@/pageComponents/chat/ChatSetting';
@@ -32,6 +32,10 @@ import { clearToken } from '@/web/support/user/auth';
 import { resetUserModelCatalogAfterLogin } from '@/web/core/ai/model/useUserModelStore';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
+
+const ChatQuoteList = dynamic(() => import('@/pageComponents/chat/ChatQuoteList'), {
+  ssr: false
+});
 
 const Chat = () => {
   const { isPc } = useSystem();

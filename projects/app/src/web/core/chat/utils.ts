@@ -237,6 +237,28 @@ export const getChatTargetInput = (target: ChatTargetInputType): ChatTargetInput
 export const hasChatTargetInput = (target?: { appId?: unknown; skillId?: unknown } | null) =>
   typeof target?.appId === 'string' || typeof target?.skillId === 'string';
 
+/** 判断当前会话上下文是否具备读取/下载知识库媒体源文件的权限与鉴权参数。 */
+export const canAccessChatMediaSource = ({
+  canDownloadSource,
+  chatId,
+  chatItemDataId,
+  chatAuthTarget
+}: {
+  canDownloadSource?: boolean;
+  chatId?: string;
+  chatItemDataId?: string;
+  chatAuthTarget?: ChatAuthTargetInput;
+}): boolean =>
+  Boolean(
+    canDownloadSource &&
+    chatId &&
+    chatItemDataId &&
+    chatAuthTarget &&
+    (chatAuthTarget.appId ||
+      chatAuthTarget.skillId ||
+      (chatAuthTarget.outLinkAuthData?.shareId && chatAuthTarget.outLinkAuthData.outLinkUid))
+  );
+
 /** 判断 raw 请求是否只有一种完整会话上下文，避免把全可选字段误当成已确定的 union 分支。 */
 export const hasChatAuthTargetInput = (
   target?:

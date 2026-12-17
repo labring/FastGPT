@@ -19,6 +19,7 @@ export enum CodeClassNameEnum {
   svg = 'svg',
   video = 'video',
   audio = 'audio',
+  mediaCite = 'media-cite',
   quickReplies = 'quick-replies'
 }
 
@@ -474,7 +475,16 @@ export const prepareStreamingMarkdown = (text: string) => {
   };
 
   if (openCodeFenceStart === undefined) return repairSource(sourceWithoutIncompleteMedia);
-  return `${repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart))}${sourceWithoutIncompleteMedia.slice(openCodeFenceStart)}`;
+  const openFenceTail = sourceWithoutIncompleteMedia.slice(openCodeFenceStart);
+  const trimmedOpenFence = openFenceTail.trimEnd().toLowerCase();
+  if (
+    !openFenceTail.includes('\n') &&
+    trimmedOpenFence.length > 3 &&
+    '```media-cite'.startsWith(trimmedOpenFence)
+  ) {
+    return repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart));
+  }
+  return `${repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart))}${openFenceTail}`;
 };
 
 export const mdTextFormat = (text: string) => {

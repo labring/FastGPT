@@ -21,11 +21,16 @@ const FileSelector = ({
   fileType,
   selectFiles,
   onSelectFiles,
+  maxCount: maxCountOverride,
+  maxSizeMB: maxSizeMBOverride,
   ...props
 }: {
   fileType: string;
   selectFiles: ImportSourceItemType[];
   onSelectFiles: (e: SelectFileItemType[]) => any;
+  /** 可选的独立限额（传入时直接生效，如音视频单次数量与单文件体积上限）。 */
+  maxCount?: number;
+  maxSizeMB?: number;
 } & FlexProps) => {
   const { t } = useTranslation();
 
@@ -55,12 +60,18 @@ const FileSelector = ({
     };
   }, [teamPlanStatus]);
 
-  const maxCount = maxUploadFileCount;
-  // 文件大小限制（bytes）：与 presignDatasetFilePostUrl / 代理上传 JWT 一致 — 须等套餐拉取后再算，避免未加载时用 feConfigs 显示 1000M、实际套餐为 5M
+  const maxCount =
+    typeof maxCountOverride === 'number' && maxCountOverride > 0
+      ? maxCountOverride
+      : maxUploadFileCount;
+  // 文件大小限制（bytes）：独立传入 maxSizeMB 时直接生效；否则与 presignDatasetFilePostUrl / 代理上传 JWT 一致，须等套餐拉取后再算。
   const maxSize = useMemo(() => {
+    if (typeof maxSizeMBOverride === 'number' && maxSizeMBOverride > 0) {
+      return maxSizeMBOverride * 1024 * 1024;
+    }
     if (!teamPlanReady) return null;
     return maxUploadFileSize * 1024 * 1024;
-  }, [teamPlanReady, maxUploadFileSize]);
+  }, [teamPlanReady, maxUploadFileSize, maxSizeMBOverride]);
 
   const { File, onOpen } = useSelectFile({
     fileType,
@@ -173,8 +184,7 @@ const FileSelector = ({
             if (entry.isFile) {
               await readFile(entry);
             } else if (entry.isDirectory) {
-              //@ts-ignore
-              await traverseFileTree(entry.createReader());
+              await traverseFileTree((entry as FileSystemDirectoryEntry).createReader());
             }
           }
         }

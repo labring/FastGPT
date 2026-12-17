@@ -1,22 +1,28 @@
 import { Box, Flex } from '@chakra-ui/react';
-import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useTranslation } from 'next-i18next';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import QuoteItem from './QuoteItem';
 import { useMemo, useState } from 'react';
-import { getSourceNameIcon } from '@fastgpt/global/core/dataset/utils';
+import {
+  getCollectionIcon,
+  parseDatasetDataMediaMeta,
+  resolveQuoteMediaType
+} from '@fastgpt/global/core/dataset/utils';
 import { formatScore } from '@/components/core/dataset/QuoteItem';
 import {
+  ChatItemContext,
   type GetAllQuoteDataProps,
   type GetCollectionQuoteDataProps
 } from '@/web/core/chat/context/chatItemContext';
+import { useContextSelector } from 'use-context-selector';
 import { getQuoteDataList } from '@/web/core/chat/record/api';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { getChatAuthTargetInput } from '@/web/core/chat/utils';
+import { canAccessChatMediaSource, getChatAuthTargetInput } from '@/web/core/chat/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 type MobileQuoteTab = 'detail' | 'source';
@@ -37,6 +43,27 @@ const QuoteReader = ({
   const { t } = useTranslation();
   const { isPc } = useSystem();
   const [mobileTab, setMobileTab] = useState<MobileQuoteTab>('detail');
+  const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
+
+  const chatAuthTarget = useMemo(() => getChatAuthTargetInput(metadata), [metadata]);
+  const mediaSourceAuth = useMemo(
+    () => ({
+      ...chatAuthTarget,
+      chatId: metadata.chatId,
+      chatItemDataId: metadata.chatItemDataId
+    }),
+    [chatAuthTarget, metadata.chatId, metadata.chatItemDataId]
+  );
+  const canPlayMediaSource = useMemo(
+    () =>
+      canAccessChatMediaSource({
+        canDownloadSource,
+        chatId: metadata.chatId,
+        chatItemDataId: metadata.chatItemDataId,
+        chatAuthTarget
+      }),
+    [canDownloadSource, chatAuthTarget, metadata.chatId, metadata.chatItemDataId]
+  );
 
   const normalizedCollectionIds = useMemo(
     () => new Set(metadata.collectionIdList.map(normalizeEntityId)),
@@ -70,10 +97,17 @@ const QuoteReader = ({
         const dataItem = quoteList?.find(
           (item) => normalizeEntityId(item._id) === normalizedSearchId
         );
+        const mediaMeta = parseDatasetDataMediaMeta(searchItem.metadata ?? dataItem?.metadata);
+        const mediaType = resolveQuoteMediaType({
+          collectionType: searchItem.collectionType,
+          sourceId: searchItem.sourceId,
+          sourceName: searchItem.sourceName,
+          hasMediaMeta: Boolean(mediaMeta)
+        });
 
         return {
           id: searchItem.id,
-          q: dataItem?.q || 'Can not find Data',
+          q: dataItem?.q || '',
           a: dataItem?.a || '',
           score: searchItem.score,
           quoteId: searchItem.id,
@@ -81,9 +115,12 @@ const QuoteReader = ({
           datasetId: searchItem.datasetId,
           sourceId: searchItem.sourceId,
           sourceName: searchItem?.sourceName || '',
-          icon: getSourceNameIcon({
+          mediaMeta,
+          mediaType,
+          icon: getCollectionIcon({
+            type: searchItem.collectionType,
             sourceId: searchItem.sourceId,
-            sourceName: searchItem.sourceName
+            name: searchItem.sourceName
           })
         };
       })
@@ -110,9 +147,10 @@ const QuoteReader = ({
       datasetId: item.datasetId,
       sourceId: item.sourceId,
       sourceName: item.sourceName || '',
-      icon: getSourceNameIcon({
+      icon: getCollectionIcon({
+        type: item.collectionType,
         sourceId: item.sourceId,
-        sourceName: item.sourceName
+        name: item.sourceName
       })
     }));
   }, [filterRawSearch]);
@@ -159,10 +197,19 @@ const QuoteReader = ({
               key={item.id}
               icon={item.icon}
               sourceName={item.sourceName}
+              collectionId={item.collectionId}
+              mediaType={item.mediaType}
+              mediaMeta={item.mediaMeta}
+              mediaSourceAuth={mediaSourceAuth}
+              canPlayMedia={canPlayMediaSource}
               q={item.q}
               a={item.a}
               alwaysShowCopy={singleQuote}
-              onClick={singleQuote || !item.sourceId ? undefined : () => openCollectionQuote(item)}
+              onClick={
+                singleQuote || !item.sourceId || !item.q
+                  ? undefined
+                  : () => openCollectionQuote(item)
+              }
             />
           ))}
         </Flex>

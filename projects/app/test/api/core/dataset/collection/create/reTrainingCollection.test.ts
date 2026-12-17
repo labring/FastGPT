@@ -171,7 +171,9 @@ describe('reTrainingCollection', () => {
   it.each([
     DatasetCollectionTypeEnum.folder,
     DatasetCollectionTypeEnum.virtual,
-    DatasetCollectionTypeEnum.images
+    DatasetCollectionTypeEnum.images,
+    DatasetCollectionTypeEnum.audio,
+    DatasetCollectionTypeEnum.video
   ])('does not queue a document parse for %s', async (type) => {
     mockAuthDatasetCollection.mockResolvedValueOnce({
       collection: { ...sourceCollection, type },

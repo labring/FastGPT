@@ -12,9 +12,11 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isMediaCollectionType } from '@fastgpt/global/core/dataset/utils';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import {
@@ -151,6 +153,11 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
     String(collection._id) !== String(data.collectionId)
   ) {
     return Promise.reject('data not found');
+  }
+
+  // 音视频集合分块与时间轴强绑定，不允许单条编辑或单条重试，请通过整集合重试处理。
+  if (isMediaCollectionType(collection.type)) {
+    return Promise.reject(CommonErrEnum.invalidParams);
   }
 
   if (

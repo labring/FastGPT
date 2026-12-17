@@ -76,5 +76,7 @@
   "wecom": "WeCom",
   "wechat": "WeChat 개인",
   "cache_read_token_length": "캐시 읽기 토큰 수",
-  "cache_creation_token_length": "캐시 생성 토큰 수"
+  "cache_creation_token_length": "캐시 생성 토큰 수",
+  "audio_parse": "오디오 분석",
+  "video_parse": "비디오 분석"
 }

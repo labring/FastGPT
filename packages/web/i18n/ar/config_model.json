@@ -110,6 +110,8 @@
   "view_chart": "مخطط",
   "view_table": "جدول",
   "vlm_model": "نموذج الرؤية",
+  "audio_model": "نموذج فهم الصوت",
+  "video_model": "نموذج فهم الفيديو",
   "vlm_model_tip": "يستخدم وصف الصور لإنشاء أوصاف نصية للصور الموجودة في المستندات، مما يحسّن البحث النصي",
   "chat_title_model": "نموذج عناوين المحادثات",
   "chat_title_model_tip": "يُنشئ عناوين المحادثات تلقائيًا. عند عدم التحديد، لا يستدعي النظام أي نموذج، بل يقتطع سؤال المستخدم ليكون العنوان.",
@@ -381,6 +383,8 @@
   "personal_model_deleted": "حُذف النموذج",
   "personal_agent_slot": "معالجة المستندات",
   "personal_vlm_slot": "فهم الصور",
+  "personal_audio_slot": "فهم الصوت",
+  "personal_video_slot": "فهم الفيديو",
   "personal_embedding_slot": "نموذج الفهرسة",
   "personal_dataset_data_count": "عناصر البيانات ({{count}})",
   "personal_related_apps": "التطبيقات المرتبطة",
@@ -412,5 +416,7 @@
   "model.tts_billing_characters": "حسب الأحرف",
   "model.stt_input_price": "سعر الإدخال (نقاط)",
   "model.stt_output_price": "سعر الإخراج (نقاط)",
-  "model.cache_price_tip": "الأسعار بالنقاط لكل مليون رمز، بحد أقصى منزلتين عشريتين."
+  "model.cache_price_tip": "الأسعار بالنقاط لكل مليون رمز، بحد أقصى منزلتين عشريتين.",
+  "replace_target_requires_audio": "يرجى اختيار نموذج لغوي يدعم التعرف على الصوت لاستبدال نموذج فهم الصوت لقاعدة المعرفة.",
+  "replace_target_requires_video": "يرجى اختيار نموذج لغوي يدعم التعرف على الفيديو لاستبدال نموذج فهم الفيديو لقاعدة المعرفة."
 }

@@ -7,13 +7,16 @@ import {
   type ChatItemResponseRepository
 } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  DatasetCollectionTypeEnum,
+  SearchScoreTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { filterPublicNodeResponseData } from '@fastgpt/global/core/chat/utils';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
-import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   clearChatItemResponseCollection,
@@ -101,6 +104,55 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.retrievalResults?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
+  });
+
+  it('preserves collectionType and valid media metadata in slim quotes while dropping q/a', async () => {
+    const mediaQuote = {
+      id: 'media-quote',
+      datasetId: 'dataset',
+      collectionId: 'collection',
+      collectionType: DatasetCollectionTypeEnum.video,
+      sourceName: 'demo.mp4',
+      chunkIndex: 1,
+      score: [],
+      q: '[02:15 - 05:40] 章节标题\n转写正文',
+      a: '',
+      metadata: {
+        startSeconds: 135,
+        endSeconds: 340,
+        startTime: '02:15',
+        endTime: '05:40',
+        title: '章节标题',
+        extraUnused: 'should-drop'
+      }
+    };
+    const createMany = vi.fn().mockResolvedValue(1);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 1,
+      repo: { createMany }
+    });
+    await writer.record([
+      makeResponse({
+        id: 'search-media',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [mediaQuote]
+      })
+    ]);
+    const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
+    expect(savedQuote).not.toHaveProperty('q');
+    expect(savedQuote).toMatchObject({
+      id: 'media-quote',
+      collectionType: DatasetCollectionTypeEnum.video,
+      metadata: {
+        startSeconds: 135,
+        endSeconds: 340,
+        startTime: '02:15',
+        endTime: '05:40',
+        title: '章节标题'
+      }
+    });
+    expect(savedQuote.metadata).not.toHaveProperty('extraUnused');
   });
 
   it('creates one row per input response and keeps childrenResponses inline', () => {

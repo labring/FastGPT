@@ -43,6 +43,8 @@ const viewResourceText = {
 const slotText = {
   agent: i18nT('config_model:personal_agent_slot'),
   vlm: i18nT('config_model:personal_vlm_slot'),
+  audio: i18nT('config_model:personal_audio_slot'),
+  video: i18nT('config_model:personal_video_slot'),
   embedding: i18nT('config_model:personal_embedding_slot')
 };
 const statusText = {
@@ -542,6 +544,8 @@ const ModelIssueResource = ({
                   canBeUnset={!!selected}
                   unsetLabel={t('config_model:replace_select_target')}
                   vision={issue.slot === 'vlm'}
+                  audio={issue.slot === 'audio'}
+                  video={issue.slot === 'video'}
                   requireTtsVoice={modelType === ModelTypeEnum.tts}
                   singleColumn={modelType === ModelTypeEnum.embedding}
                   filterModel={(model) =>

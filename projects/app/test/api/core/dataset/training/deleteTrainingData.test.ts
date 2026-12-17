@@ -347,4 +347,40 @@ describe('delete training data test', () => {
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id }))?.training
     ).toBeUndefined();
   });
+
+  it('preserves audio/video chunks when cancelling a rebuild failure training record', async () => {
+    const { root, dataset, collection } = await createDatasetCollectionFixture();
+    await getDatasetCollectionsRaw().updateOne(
+      { _id: new Types.ObjectId(collection._id) },
+      { $set: { type: DatasetCollectionTypeEnum.video, training: activeRound() } }
+    );
+    const mediaChunk = await insertDatasetDataDoc({
+      teamId: root.teamId,
+      tmbId: root.tmbId,
+      datasetId: dataset._id,
+      collectionId: collection._id,
+      indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed,
+      indexErrorMsg: 'vector rebuild failed'
+    });
+
+    const res = await Call<
+      deleteTrainingDataBody,
+      Record<string, never>,
+      deleteTrainingDataResponse
+    >(handler, {
+      auth: root,
+      body: {
+        collectionId: collection._id,
+        dataId: String(mediaChunk._id)
+      }
+    });
+
+    expect(res.code).toBe(200);
+    // 音视频分块禁止物理删除，即使在重建索引失败记录上取消也必须保留分块数据。
+    const persisted = await findDatasetDataDocById(mediaChunk._id);
+    expect(persisted).toMatchObject({
+      indexStatus: DatasetDataIndexStatusEnum.error,
+      indexErrorMsg: 'Training task deleted'
+    });
+  });
 });

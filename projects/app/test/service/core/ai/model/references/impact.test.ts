@@ -311,11 +311,20 @@ it('deduplicates current app and dataset impact and counts soft-deleted sources 
       $or: expect.arrayContaining([
         { vectorModelId: { $in: expect.any(Array) } },
         { agentModelId: { $in: expect.any(Array) } },
-        { vlmModelId: { $in: expect.any(Array) } }
+        { vlmModelId: { $in: expect.any(Array) } },
+        { audioModelId: { $in: expect.any(Array) } },
+        { videoModelId: { $in: expect.any(Array) } }
       ])
     }),
     expect.objectContaining({
-      projection: { _id: 1, agentModelId: 1, vlmModelId: 1, vectorModelId: 1 }
+      projection: {
+        _id: 1,
+        agentModelId: 1,
+        vlmModelId: 1,
+        audioModelId: 1,
+        videoModelId: 1,
+        vectorModelId: 1
+      }
     })
   );
   await expect(getTeamModelImpactSummary({ teamId, modelIds: ['missing'] })).resolves.toEqual({
@@ -449,4 +458,77 @@ it('reports a failed version lookup while scanning beyond the first pointer batc
   await expect(
     hasTeamModelImpact({ teamId: String(scanTeamId), modelIds: [llm.modelId] })
   ).rejects.toBe(lookupError);
+});
+
+it('reports per-model multimodal capability requirements and slot dataset counts', async () => {
+  const { llm } = getModelTestDefaults();
+  if (!llm) throw new Error('Expected the default LLM test fixture');
+  const mediaTeamId = String(new Types.ObjectId());
+  const disabledVlm = {
+    ...llm,
+    modelId: String(new Types.ObjectId()),
+    model: 'disabled-vlm-impact',
+    isActive: false,
+    config: { ...llm.config, vision: true, audio: false, video: false }
+  };
+  const disabledAudio = {
+    ...llm,
+    modelId: String(new Types.ObjectId()),
+    model: 'disabled-audio-impact',
+    isActive: false,
+    config: { ...llm.config, vision: false, audio: true, video: false }
+  };
+  const disabledVideo = {
+    ...llm,
+    modelId: String(new Types.ObjectId()),
+    model: 'disabled-video-impact',
+    isActive: false,
+    config: { ...llm.config, vision: false, audio: false, video: true }
+  };
+  addModelTestModel(disabledVlm);
+  addModelTestModel(disabledAudio);
+  addModelTestModel(disabledVideo);
+
+  await connectionMongo.connection.collection('datasets').insertOne({
+    teamId: new Types.ObjectId(mediaTeamId),
+    tmbId: new Types.ObjectId(tmbId),
+    type: DatasetTypeEnum.dataset,
+    name: '音视频知识库',
+    avatar: 'dataset.svg',
+    agentModelId: llm.modelId,
+    vlmModelId: disabledVlm.modelId,
+    audioModelId: disabledAudio.modelId,
+    videoModelId: disabledVideo.modelId
+  });
+
+  const audioOnly = await getTeamModelImpactSummary({
+    teamId: mediaTeamId,
+    modelIds: [disabledAudio.modelId]
+  });
+  expect(audioOnly).toMatchObject({
+    datasetCount: 1,
+    audioDatasetCount: 1,
+    items: [
+      expect.objectContaining({
+        modelId: disabledAudio.modelId,
+        requiresAudio: true
+      })
+    ]
+  });
+  expect(audioOnly.items[0].requiresVideo).toBeUndefined();
+
+  const vlmAndVideo = await getTeamModelImpactSummary({
+    teamId: mediaTeamId,
+    modelIds: [disabledVlm.modelId, disabledVideo.modelId]
+  });
+  expect(vlmAndVideo).toMatchObject({
+    datasetCount: 1,
+    vlmDatasetCount: 1,
+    videoDatasetCount: 1,
+    items: expect.arrayContaining([
+      expect.objectContaining({ modelId: disabledVlm.modelId, requiresVision: true }),
+      expect.objectContaining({ modelId: disabledVideo.modelId, requiresVideo: true })
+    ])
+  });
+  expect(vlmAndVideo.audioDatasetCount).toBeUndefined();
 });

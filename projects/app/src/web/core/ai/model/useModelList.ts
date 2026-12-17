@@ -8,6 +8,8 @@ export const useModelList = <T extends ModelTypeEnum = ModelTypeEnum>({
   enabled = false,
   modelType,
   vision,
+  audio,
+  video,
   excludeHidden,
   outLinkAuthData
 }: ModelFilter<T> & { enabled?: boolean } = {}) => {
@@ -18,16 +20,18 @@ export const useModelList = <T extends ModelTypeEnum = ModelTypeEnum>({
       getModelList({
         modelType,
         vision,
+        audio,
+        video,
         excludeHidden,
         refresh: true,
         outLinkAuthData: shareId && outLinkUid ? { shareId, outLinkUid } : undefined
       }),
-    [modelType, vision, excludeHidden, shareId, outLinkUid]
+    [modelType, vision, audio, video, excludeHidden, shareId, outLinkUid]
   );
   const state = useModelQuery({
     enabled,
     observeCatalog: false,
-    queryKey: JSON.stringify(['list', modelType, vision, excludeHidden]),
+    queryKey: JSON.stringify(['list', modelType, vision, audio, video, excludeHidden]),
     read,
     outLinkAuthData
   });

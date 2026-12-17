@@ -290,7 +290,8 @@ export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
   a: true,
   imageId: true,
   history: true,
-  chunkIndex: true
+  chunkIndex: true,
+  metadata: true
 })
   .extend({
     updateTime: TolerantPersistedDateWithFallbackSchema
@@ -305,7 +306,8 @@ export const DatasetDataQuoteItemReadSchema = DatasetDataBaseReadSchema.pick({
     ...omitUndefinedFields({
       a: row.a,
       imageId: row.imageId,
-      history: row.history
+      history: row.history,
+      metadata: row.metadata
     })
   }));
 export type DatasetDataQuoteItemDTO = z.infer<typeof DatasetDataQuoteItemReadSchema>;
@@ -320,6 +322,7 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
   a: true,
   chunkIndex: true,
   imageId: true,
+  metadata: true,
   indexStatus: true,
   indexError: true,
   indexErrorMsg: true
@@ -333,6 +336,7 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
     createTime: row.createTime,
     a: row.a,
     imageId: row.imageId,
+    metadata: row.metadata,
     indexStatus: row.indexStatus,
     indexError: row.indexError,
     indexErrorMsg: row.indexErrorMsg
@@ -1100,6 +1104,7 @@ export type DatasetDataRepository = {
       id: string;
       q: string;
       a: string;
+      metadata?: Record<string, unknown>;
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];

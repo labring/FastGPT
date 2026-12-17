@@ -695,5 +695,7 @@
   "audit_detail_deprecation_run_index": "실행 회차: {{round}}회차",
   "audit_detail_deprecation_retry_round": "재전송 대상: {{sourceRound}}회차 → 새 회차: {{round}}회차",
   "audit_detail_deprecation_terminate_result": "중지된 회차: {{terminatedCount}}, 건너뛴 회차: {{skippedCount}}",
-  "audit_deprecation_channel_sms": "문자"
+  "audit_deprecation_channel_sms": "문자",
+  "dataset_config_item_audioModel": "오디오 이해 모델",
+  "dataset_config_item_videoModel": "비디오 이해 모델"
 }
