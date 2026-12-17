@@ -12,6 +12,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -774,14 +775,18 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
         return;
       }
 
-      // 1 & 2. 模拟旧版 support/mcp/schema.ts 预建索引并执行只增升级：零错误、零漂移、零新建，原索引名 `key_1` 与 unique: true 100% 保留
+      // 1 & 2. 模拟旧版 support/mcp/schema.ts 预建索引并执行只增升级：原索引名 `key_1` 100% 保留，并补建团队/成员查询索引
       const collection = db.collection(McpKeyCollectionName);
       const { report: syncReport } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: mcpKeyMongoCollection,
-        legacyIndexes: [{ key: { key: 1 }, options: { unique: true } }]
+        legacyIndexes: [{ key: { key: 1 }, options: { unique: true } }],
+        expectedCreatedIndexNames: ['fg_mcp_keys_team_tmb_id', 'fg_mcp_keys_team_id']
       });
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created.map((item) => item.indexName).sort()).toEqual([
+        'fg_mcp_keys_team_id',
+        'fg_mcp_keys_team_tmb_id'
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual(['key_1']);
 
       const legacyId = createEntityId();
@@ -863,6 +868,56 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
       });
       expect(idPlan.hasCollscan).toBe(false);
       expect(idPlan.usesIndex('_id_')).toBe(true);
+
+      const { explain: memberListPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listByScope({ teamId, tmbId })
+      });
+      expect(memberListPlan.hasCollscan).toBe(false);
+      expect(memberListPlan.hasSort).toBe(false);
+      expect(memberListPlan.usesIndex('fg_mcp_keys_team_tmb_id')).toBe(true);
+
+      const { explain: teamListPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listByScope({ teamId })
+      });
+      expect(teamListPlan.hasCollscan).toBe(false);
+      expect(teamListPlan.hasSort).toBe(false);
+      expect(teamListPlan.usesIndex('fg_mcp_keys_team_id')).toBe(true);
+
+      const countSpy = vi.spyOn(model, 'countDocuments');
+      try {
+        await repo.countByMember({ teamId, tmbId });
+        const countFilter = countSpy.mock.calls[0]?.[0];
+        const countExplain = inspectMongoExplainResult(
+          await model.find(countFilter ?? {}, { _id: 1 }).explain('executionStats')
+        );
+        expect(countExplain.hasCollscan).toBe(false);
+        expect(countExplain.hasSort).toBe(false);
+        expect(countExplain.usesIndex('fg_mcp_keys_team_tmb_id')).toBe(true);
+      } finally {
+        countSpy.mockRestore();
+      }
+
+      const { explain: removeAppsPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateMany',
+        run: () => repo.removeAppsFromTeam({ teamId, appIds: [appId] })
+      });
+      expect(removeAppsPlan.hasCollscan).toBe(false);
+      expect(removeAppsPlan.hasSort).toBe(false);
+      expect(removeAppsPlan.usesIndex('fg_mcp_keys_team_id')).toBe(true);
+
+      const { explain: deleteTeamPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () => repo.deleteByTeam({ teamId })
+      });
+      expect(deleteTeamPlan.hasCollscan).toBe(false);
+      expect(deleteTeamPlan.hasSort).toBe(false);
+      expect(deleteTeamPlan.usesIndex('fg_mcp_keys_team_id')).toBe(true);
     } finally {
       await harness.close();
     }
