@@ -633,9 +633,29 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       true
     );
     expect(await repo.incrementWecomLicenseCapacityById({ id: team._id, delta: 3 })).toBe(true);
+    expect(await repo.reserveWecomLicensePendingCapacityById({ id: team._id, delta: 10 })).toBe(
+      true
+    );
     expect(await repo.findById({ id: team._id })).toMatchObject({
       balance: 380,
-      meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 3 } }
+      meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 3, licensePendingCapacity: 10 } }
+    });
+    expect(
+      await repo.incrementWecomLicenseCapacityById({
+        id: team._id,
+        delta: 6,
+        releasePendingDelta: 6
+      })
+    ).toBe(true);
+    expect(await repo.findById({ id: team._id })).toMatchObject({
+      meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 9, licensePendingCapacity: 4 } }
+    });
+    // 释放超出在途余量时下限归零，不产生负数并保留兄弟字段
+    expect(await repo.releaseWecomLicensePendingCapacityById({ id: team._id, delta: 10 })).toBe(
+      true
+    );
+    expect(await repo.findById({ id: team._id })).toMatchObject({
+      meta: { wecom: { permanentCode: 'perm-1', licenseCapacity: 9, licensePendingCapacity: 0 } }
     });
 
     // 原子领取正余额：命中返回清零前余额，非正余额/无效 ID 返回 null，事务回滚恢复余额

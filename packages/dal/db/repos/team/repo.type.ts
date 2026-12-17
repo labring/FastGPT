@@ -46,6 +46,7 @@ export type TeamWecomMetaDTO = {
   permanentCode?: string;
   corpId?: string;
   licenseCapacity?: number;
+  licensePendingCapacity?: number;
 };
 
 export type TeamMetaDTO = {
@@ -68,6 +69,11 @@ const tolerantTeamMetaSchema = z
             typeof rawWecom.licenseCapacity === 'number' &&
             Number.isFinite(rawWecom.licenseCapacity)
               ? rawWecom.licenseCapacity
+              : undefined,
+          licensePendingCapacity:
+            typeof rawWecom.licensePendingCapacity === 'number' &&
+            Number.isFinite(rawWecom.licensePendingCapacity)
+              ? rawWecom.licensePendingCapacity
               : undefined
         })
       : undefined;
@@ -424,8 +430,18 @@ export type TeamRepository = {
     params: { id: string; permanentCode: string } & DbWriteOptions
   ) => Promise<boolean>;
 
-  incrementWecomLicenseCapacityById: (
+  /** 原子登记企微在途购证席位，用于阻止同团队并发/交错订单重复计算未入账席位缺口。 */
+  reserveWecomLicensePendingCapacityById: (
     params: { id: string; delta: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /** 原子释放明确拒单（未扣费）的企微在途购证席位（下限归零）。 */
+  releaseWecomLicensePendingCapacityById: (
+    params: { id: string; delta: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  incrementWecomLicenseCapacityById: (
+    params: { id: string; delta: number; releasePendingDelta?: number } & DbWriteOptions
   ) => Promise<boolean>;
 
   touchExportDatasetLimitById: (

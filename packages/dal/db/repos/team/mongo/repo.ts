@@ -1,5 +1,7 @@
 import type { FilterQuery } from 'mongoose';
+import z from 'zod';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
@@ -82,7 +84,31 @@ const ACTIVE_TEAM_FILTER: FilterQuery<TeamMongoDoc> = {
   $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }]
 };
 
-const normalizeTeamDoc = (doc: unknown) => normalizeMongoNumericFields(doc, ['balance']);
+const TEAM_WECOM_NUMERIC_FIELDS = ['licenseCapacity', 'licensePendingCapacity'] as const;
+const PositiveIntDeltaSchema = z.number().int().positive();
+const NonNegativeIntDeltaSchema = z.number().int().nonnegative();
+
+const normalizeTeamDoc = (doc: unknown): unknown => {
+  const topNormalized = normalizeMongoNumericFields(doc, ['balance']);
+  if (!isPlainRecord(topNormalized) || !isPlainRecord(topNormalized.meta)) {
+    return topNormalized;
+  }
+  const rawWecom = topNormalized.meta.wecom;
+  if (!isPlainRecord(rawWecom)) {
+    return topNormalized;
+  }
+  const normalizedWecom = normalizeMongoNumericFields(rawWecom, TEAM_WECOM_NUMERIC_FIELDS);
+  if (normalizedWecom === rawWecom) {
+    return topNormalized;
+  }
+  return {
+    ...topNormalized,
+    meta: {
+      ...topNormalized.meta,
+      wecom: normalizedWecom
+    }
+  };
+};
 
 /** `teams` 领域仓储的 MongoDB 实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTeamRepository
@@ -1157,12 +1183,13 @@ export class MongoTeamRepository
     return res.matchedCount > 0;
   }
 
-  async incrementWecomLicenseCapacityById({
+  async reserveWecomLicensePendingCapacityById({
     id,
     delta,
     tx
   }: { id: string; delta: number } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const validDelta = PositiveIntDeltaSchema.parse(delta);
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return false;
@@ -1170,7 +1197,94 @@ export class MongoTeamRepository
 
     const res = await this.model.updateOne(
       { _id: idOid },
-      { $inc: { 'meta.wecom.licenseCapacity': delta } },
+      { $inc: { 'meta.wecom.licensePendingCapacity': validDelta } },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async releaseWecomLicensePendingCapacityById({
+    id,
+    delta,
+    tx
+  }: { id: string; delta: number } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const validDelta = PositiveIntDeltaSchema.parse(delta);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      [
+        {
+          $set: {
+            'meta.wecom.licensePendingCapacity': {
+              $max: [
+                0,
+                {
+                  $subtract: [{ $ifNull: ['$meta.wecom.licensePendingCapacity', 0] }, validDelta]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async incrementWecomLicenseCapacityById({
+    id,
+    delta,
+    releasePendingDelta = 0,
+    tx
+  }: {
+    id: string;
+    delta: number;
+    releasePendingDelta?: number;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const validReleaseDelta = NonNegativeIntDeltaSchema.parse(releasePendingDelta);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    if (validReleaseDelta === 0) {
+      const res = await this.model.updateOne(
+        { _id: idOid },
+        { $inc: { 'meta.wecom.licenseCapacity': delta } },
+        txOpts
+      );
+      return res.matchedCount > 0;
+    }
+
+    // 同一原子写操作内完成“已入账席位增加 + 在途席位下限归零扣减”，避免历史未预占记录或手工修正导致负数。
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      [
+        {
+          $set: {
+            'meta.wecom.licenseCapacity': {
+              $add: [{ $ifNull: ['$meta.wecom.licenseCapacity', 0] }, delta]
+            },
+            'meta.wecom.licensePendingCapacity': {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    { $ifNull: ['$meta.wecom.licensePendingCapacity', 0] },
+                    validReleaseDelta
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
       txOpts
     );
     return res.matchedCount > 0;

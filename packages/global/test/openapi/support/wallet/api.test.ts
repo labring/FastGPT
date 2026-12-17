@@ -12,6 +12,7 @@ import { DevApiTagsMap } from '../../../../openapi/tag';
 import {
   BillDetailResponseSchema,
   BillItemSchema,
+  BillListResponseSchema,
   CreateBillPropsSchema
 } from '../../../../openapi/support/wallet/bill/api';
 import { GetPaysResponseSchema } from '../../../../openapi/admin/wallet/pay/api';
@@ -201,6 +202,49 @@ describe('wallet OpenAPI contracts', () => {
 
     expect(bill.metadata).toMatchObject({ extraPoints: 10000.5, totalPoints: 0.125 });
     expect(bill.couponDetail?.subscriptions[0].totalPoints).toBe(10000.5);
+  });
+
+  it('strips internal wecomLicense fulfillment errors from team bill list and detail while retaining admin reconciliation view', () => {
+    const rawBill = {
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'wecom-ord-1',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.standSubPlan,
+      price: 9900,
+      metadata: {
+        payWay: BillPayWayEnum.wecom,
+        month: 12,
+        wecomLicense: {
+          buyStatus: 'failed',
+          buyCount: 10,
+          buyError: 'invalid provider token',
+          renewStatus: 'none'
+        }
+      }
+    };
+
+    const listRes = BillListResponseSchema.parse({ total: 1, list: [rawBill] });
+    expect(listRes.list[0]?.metadata.payWay).toBe(BillPayWayEnum.wecom);
+    expect(listRes.list[0]?.metadata).not.toHaveProperty('wecomLicense');
+
+    const detailRes = BillDetailResponseSchema.parse(rawBill);
+    expect(detailRes.metadata.payWay).toBe(BillPayWayEnum.wecom);
+    expect(detailRes.metadata).not.toHaveProperty('wecomLicense');
+
+    const adminRes = GetPaysResponseSchema.parse({
+      total: 1,
+      list: [{ ...rawBill, username: 'owner-user' }]
+    });
+    expect(adminRes.list[0]?.metadata).toMatchObject({
+      payWay: BillPayWayEnum.wecom,
+      wecomLicense: {
+        buyStatus: 'failed',
+        buyError: 'invalid provider token'
+      }
+    });
   });
 
   it('requires nonnegative safe integer amounts when purchasing points or creating coupons', () => {
