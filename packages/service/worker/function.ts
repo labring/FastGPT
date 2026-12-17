@@ -184,7 +184,7 @@ export const readRawContentFromSource = ({
       sizeBytes: source.kind === 'externalHttp' ? undefined : source.sizeBytes,
       signal: sparseXlsxRows ? callerSignal : undefined,
       uploadFile: createUploadFileHandler(imageKeyOptions),
-      loadFile: async (controller, workerSignal) => {
+      loadFile: async ({ controller, signal: workerSignal, onMaterialized }) => {
         // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
         const effectiveSignal = callerSignal
           ? AbortSignal.any([workerSignal, callerSignal])
@@ -206,6 +206,8 @@ export const readRawContentFromSource = ({
               : undefined
         });
         const finalExtension = resolveFileSourceExtension(materialized);
+        // 文件已完整读取。后续即使无法识别格式或解析预算超限，终态指标也要保留实际大小和格式。
+        onMaterialized({ extension: finalExtension, sizeBytes: materialized.buffer.length });
         if (!finalExtension) {
           throw new Error('Unable to determine a supported file extension from source metadata');
         }

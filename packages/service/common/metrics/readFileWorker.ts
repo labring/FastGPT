@@ -1,7 +1,11 @@
 import { getMeter } from '@fastgpt-sdk/otel/metrics';
 import { documentFileExtensions } from '@fastgpt/global/common/file/constants';
 import type { FileSource } from '../file/read/source';
-import type { WorkerRunHandlers } from '../../worker/utils';
+import type {
+  WorkerLoadFileResult,
+  WorkerRunHandlers,
+  WorkerTaskResourceController
+} from '../../worker/utils';
 
 const callers = ['chat', 'dataset', 'dataset_import', 'dataset_export'] as const;
 export type ReadFileCaller = (typeof callers)[number];
@@ -66,7 +70,12 @@ export const withReadFileMetrics = ({
   caller?: ReadFileCaller;
   extension: string;
   sizeBytes?: number;
-} & Pick<WorkerRunHandlers, 'signal' | 'loadFile' | 'uploadFile'>): WorkerRunHandlers => {
+  loadFile?: (params: {
+    controller: WorkerTaskResourceController;
+    signal: AbortSignal;
+    onMaterialized: (file: { extension: string; sizeBytes: number }) => void;
+  }) => Promise<WorkerLoadFileResult>;
+} & Pick<WorkerRunHandlers, 'signal' | 'uploadFile'>): WorkerRunHandlers => {
   let loadStartedAt: number | undefined;
   let loadEndedAt: number | undefined;
   let uploads = 0;
@@ -80,10 +89,14 @@ export const withReadFileMetrics = ({
       ? async (controller, signal) => {
           loadStartedAt = performance.now();
           try {
-            const file = await loadFile(controller, signal);
-            extension = file.metadata.extension ?? extension;
-            sizeBytes = file.bufferSize;
-            return file;
+            return await loadFile({
+              controller,
+              signal,
+              onMaterialized: (file) => {
+                extension = file.extension;
+                sizeBytes = file.sizeBytes;
+              }
+            });
           } finally {
             loadEndedAt = performance.now();
           }

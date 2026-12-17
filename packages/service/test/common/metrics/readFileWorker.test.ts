@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readRawContentFromSource } from '@fastgpt/service/worker/function';
+import {
+  WorkerTaskResourceLimitError,
+  type WorkerRunHandlers
+} from '@fastgpt/service/worker/utils';
 import { withReadFileMetrics } from '@fastgpt/service/common/metrics/readFileWorker';
 
-const { add, record } = vi.hoisted(() => ({ add: vi.fn(), record: vi.fn() }));
+const { add, record, run } = vi.hoisted(() => ({ add: vi.fn(), record: vi.fn(), run: vi.fn() }));
+vi.mock('@fastgpt/service/worker/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/worker/utils')>()),
+  getWorkerController: () => ({ run })
+}));
 vi.mock('@fastgpt-sdk/otel/metrics', () => ({
   getMeter: () => ({
     createCounter: (name: string) => ({ add: add.bind(null, name) }),
@@ -31,9 +40,10 @@ describe('文件读取 Worker 指标', () => {
       caller: 'chat',
       source: 'externalHttp',
       extension: '',
-      loadFile: async () => {
+      loadFile: async ({ onMaterialized }) => {
         now = 15;
         const buffer = new ArrayBuffer(65536);
+        onMaterialized({ extension: '.DOCX', sizeBytes: buffer.byteLength });
         return {
           buffer,
           bufferSize: buffer.byteLength,
@@ -77,6 +87,72 @@ describe('文件读取 Worker 指标', () => {
       ['fastgpt.file.worker.upload.duration', 25, attributes]
     ]);
   });
+
+  it.each([
+    {
+      name: '格式识别失败',
+      metadata: {},
+      sizeMiB: 1,
+      error: 'Unable to determine a supported file extension',
+      format: 'unknown',
+      size_bucket: '1mib_10mib'
+    },
+    {
+      name: '最终解析预算超限',
+      metadata: { filename: 'data.xlsx', encoding: 'utf-8' },
+      sizeMiB: 24,
+      error: WorkerTaskResourceLimitError,
+      format: 'xlsx',
+      size_bucket: '10mib_50mib'
+    }
+  ])(
+    '外链下载成功后$name，终态保留已知的格式和大小',
+    async ({ metadata, sizeMiB, error, format, size_bucket }) => {
+      const mib = 1024 * 1024;
+      const size = sizeMiB * mib;
+      await readRawContentFromSource({
+        caller: 'chat',
+        source: {
+          kind: 'externalHttp',
+          metadata: {},
+          maxSizeBytes: size,
+          materialize: async ({ onReadBytes }) => {
+            onReadBytes?.(size);
+            return { buffer: Buffer.alloc(size), metadata };
+          }
+        }
+      });
+      const handlers: WorkerRunHandlers = run.mock.calls[0][2];
+      const updateResourceBytes = (requiredBytes: number) => {
+        const maximumBytes = 256 * mib;
+        if (requiredBytes > maximumBytes) {
+          throw new WorkerTaskResourceLimitError({ requiredBytes, maximumBytes });
+        }
+      };
+      await expect(
+        handlers.loadFile!({ updateResourceBytes }, new AbortController().signal)
+      ).rejects.toThrow(error);
+      handlers.onFinished!({ ...finished, outcome: 'error' });
+      const attributes = {
+        caller: 'chat',
+        source: 'externalHttp',
+        format,
+        size_bucket,
+        outcome: 'error'
+      };
+      expect(add).toHaveBeenCalledExactlyOnceWith('fastgpt.file.worker.tasks', 1, attributes);
+      expect(record).toHaveBeenCalledWith(
+        'fastgpt.file.worker.load.duration',
+        expect.any(Number),
+        attributes
+      );
+      expect(record).not.toHaveBeenCalledWith(
+        'fastgpt.file.worker.parse.duration',
+        expect.anything(),
+        expect.anything()
+      );
+    }
+  );
 
   it('超时截断未完成的加载，不上报未执行的解析、图片上传或迟到回包', async () => {
     let now = 10;
