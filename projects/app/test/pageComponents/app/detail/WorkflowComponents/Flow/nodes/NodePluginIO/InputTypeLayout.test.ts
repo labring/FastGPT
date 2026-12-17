@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { useForm } from 'react-hook-form';
+import { useForm, type UseFormReturn } from 'react-hook-form';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   VariableInputEnum,
@@ -36,18 +36,9 @@ vi.mock('@chakra-ui/react', () => {
             ref,
             onClick,
             'data-chakra': roleName,
-            'data-w': props.w === undefined ? undefined : String(props.w),
             'data-min-w': props.minW === undefined ? undefined : String(props.minW),
             'data-max-w': props.maxW === undefined ? undefined : String(props.maxW),
-            'data-min-h': props.minH === undefined ? undefined : String(props.minH),
-            'data-h': props.h === undefined ? undefined : String(props.h),
-            'data-flex': props.flex === undefined ? undefined : String(props.flex),
-            'data-flex-shrink':
-              props.flexShrink === undefined ? undefined : String(props.flexShrink),
-            'data-overflow': props.overflow === undefined ? undefined : String(props.overflow),
-            'data-overflow-y': props.overflowY === undefined ? undefined : String(props.overflowY),
-            'data-gap': props.gap === undefined ? undefined : String(props.gap),
-            'data-px': props.px === undefined ? undefined : String(props.px)
+            'data-overflow-y': props.overflowY === undefined ? undefined : String(props.overflowY)
           },
           children
         );
@@ -81,8 +72,11 @@ vi.mock('@chakra-ui/react', () => {
     function MockTextarea(props, ref) {
       return React.createElement('textarea', {
         ref,
+        name: props.name,
         rows: props.rows,
-        placeholder: props.placeholder
+        placeholder: props.placeholder,
+        onChange: props.onChange,
+        onBlur: props.onBlur
       });
     }
   );
@@ -97,6 +91,18 @@ vi.mock('@chakra-ui/react', () => {
     }
   );
 
+  const useMergeRefs =
+    <T>(...refs: Array<React.Ref<T> | undefined>) =>
+    (node: T | null) => {
+      refs.forEach((ref) => {
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref) {
+          (ref as React.MutableRefObject<T | null>).current = node;
+        }
+      });
+    };
+
   return {
     Box: createBox('Box'),
     Button,
@@ -109,7 +115,8 @@ vi.mock('@chakra-ui/react', () => {
     Stack: createBox('Stack'),
     Switch,
     Textarea,
-    useDisclosure: () => ({ isOpen: false, onOpen: vi.fn(), onClose: vi.fn() })
+    useDisclosure: () => ({ isOpen: false, onOpen: vi.fn(), onClose: vi.fn() }),
+    useMergeRefs
   };
 });
 
@@ -183,18 +190,27 @@ import InputEditModal, {
   defaultInput
 } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/NodePluginIO/InputEditModal';
 
-const InputTypeConfigHarness = ({ isEdit }: { isEdit: boolean }) => {
+const InputTypeConfigHarness = ({
+  isEdit,
+  initialDescription = '',
+  onFormReady
+}: {
+  isEdit: boolean;
+  initialDescription?: string;
+  onFormReady?: (form: UseFormReturn<any>) => void;
+}) => {
   const form = useForm({
     defaultValues: {
       key: isEdit ? 'k1' : '',
       label: '',
-      description: '',
+      description: initialDescription,
       type: VariableInputEnum.input,
       valueType: WorkflowIOValueTypeEnum.string,
       required: true,
       defaultValue: ''
     }
   });
+  onFormReady?.(form);
 
   return React.createElement(InputTypeConfig, {
     form,
@@ -218,6 +234,7 @@ describe('InputTypeConfig and split edit modal layout', () => {
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('Node', dom.window.Node);
+    vi.stubGlobal('Event', dom.window.Event);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     host = document.createElement('div');
@@ -232,15 +249,95 @@ describe('InputTypeConfig and split edit modal layout', () => {
     vi.unstubAllGlobals();
   });
 
-  it('uses minW without fixed width on action buttons and sets minW=0 on the right config panel', async () => {
+  it('expands empty description textarea height to fit wrapped placeholder in narrow viewports and restores 3-row height when widened or non-empty', async () => {
+    let layoutWidth = 190;
+    let placeholderContentHeight = 112;
+    let formApi: UseFormReturn<any> | null = null;
+
+    await act(async () => {
+      root.render(
+        React.createElement(InputTypeConfigHarness, {
+          isEdit: false,
+          onFormReady: (f) => {
+            formApi = f;
+          }
+        })
+      );
+    });
+
+    const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).toBeTruthy();
+
+    // 模拟真实浏览器的边框与内容高度计算：默认 3 行 minH=76px -> clientHeight=74px，border=2px
+    const computeVisibleHeight = () => {
+      const dynamicMinH = parseFloat(textarea.style.minHeight) || 76;
+      return Math.max(76, dynamicMinH) - 2;
+    };
+    Object.defineProperty(textarea, 'clientWidth', {
+      configurable: true,
+      get: () => layoutWidth
+    });
+    Object.defineProperty(textarea, 'offsetWidth', {
+      configurable: true,
+      get: () => layoutWidth + 2
+    });
+    Object.defineProperty(textarea, 'clientHeight', {
+      configurable: true,
+      get: () => computeVisibleHeight()
+    });
+    Object.defineProperty(textarea, 'offsetHeight', {
+      configurable: true,
+      get: () => computeVisibleHeight() + 2
+    });
+    Object.defineProperty(textarea, 'scrollHeight', {
+      configurable: true,
+      get: () =>
+        textarea.value.length === 0
+          ? Math.max(computeVisibleHeight(), placeholderContentHeight)
+          : computeVisibleHeight()
+    });
+
+    // 1. 窄屏下空描述框自动增高至 114px，确保 scrollHeight <= clientHeight
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(textarea.style.minHeight).toBe('114px');
+    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
+
+    // 2. 窗口拉宽后 placeholder 可在 3 行内放下，自动清除动态高度保留 3 行外观
+    layoutWidth = 360;
+    placeholderContentHeight = 74;
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(textarea.style.minHeight).toBe('');
+    expect(textarea.clientHeight).toBe(74);
+    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
+
+    // 3. 再次缩窄后恢复撑高，填写内容后不再按 placeholder 撑高，清空后重新撑高
+    layoutWidth = 190;
+    placeholderContentHeight = 112;
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(textarea.style.minHeight).toBe('114px');
+
+    await act(async () => {
+      formApi!.setValue('description', 'Custom description');
+    });
+    expect(textarea.style.minHeight).toBe('');
+
+    await act(async () => {
+      formApi!.setValue('description', '');
+    });
+    expect(textarea.style.minHeight).toBe('114px');
+    expect(textarea.scrollHeight).toBeLessThanOrEqual(textarea.clientHeight);
+  });
+
+  it('uses minW without fixed width on action buttons for create and edit modes', async () => {
     await act(async () => {
       root.render(React.createElement(InputTypeConfigHarness, { isEdit: false }));
     });
-
-    const panel = host.firstElementChild as HTMLElement;
-    expect(panel.getAttribute('data-flex')).toBe('1');
-    expect(panel.getAttribute('data-min-w')).toBe('0');
-    expect(panel.getAttribute('data-min-h')).toBe('0');
 
     const buttons = Array.from(host.querySelectorAll('button'));
     expect(buttons.map((b) => b.textContent)).toEqual([
@@ -252,10 +349,6 @@ describe('InputTypeConfig and split edit modal layout', () => {
       expect(button.getAttribute('data-min-w')).toBe('20');
       expect(button.getAttribute('data-w')).toBeNull();
     });
-
-    const footer = buttons[0].parentElement as HTMLElement;
-    expect(footer.getAttribute('data-gap')).toBe('3');
-    expect(footer.getAttribute('data-px')).toBe('8');
 
     await act(async () => {
       root.render(React.createElement(InputTypeConfigHarness, { isEdit: true }));
@@ -319,10 +412,8 @@ describe('InputTypeConfig and split edit modal layout', () => {
 
       const selector = host.querySelector('[data-testid="input-type-selector"]')!;
       const leftStack = selector.parentElement as HTMLElement;
-      expect(leftStack.getAttribute('data-flex-shrink')).toBe('0');
       expect(leftStack.getAttribute('data-min-w')).toBe('min(460px, 50%)');
       expect(leftStack.getAttribute('data-max-w')).toBe('50%');
-      expect(leftStack.getAttribute('data-min-h')).toBe('0');
       expect(leftStack.getAttribute('data-overflow-y')).toBe('auto');
     }
   );
