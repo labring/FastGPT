@@ -324,8 +324,10 @@ export class WorkflowStreamWriter {
     });
     this.pendingBytes += itemBytes;
 
+    const intervalMs = this.getCurrentBatchIntervalMs();
     const mustFlushNow =
       immediate ||
+      intervalMs <= 0 ||
       this.pendingBytes >= this.batchMaxBytes ||
       (event !== undefined && IMMEDIATE_FLUSH_EVENTS.has(event)) ||
       isAnswerStopData(data);
@@ -336,7 +338,6 @@ export class WorkflowStreamWriter {
     }
 
     if (this.flushTimer === undefined) {
-      const intervalMs = this.getCurrentBatchIntervalMs();
       this.flushTimer = setTimeout(() => {
         this.flushTimer = undefined;
         void this.flushPendingBuffer();

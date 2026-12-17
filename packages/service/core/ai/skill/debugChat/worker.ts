@@ -56,11 +56,15 @@ const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS);
 export const executeSkillDebugRealtimeRun = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }: {
   input: WorkflowSkillDebugRunInput;
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  abortSignal?: AbortSignal;
+  isLocalExecution?: boolean;
 }): Promise<void> => {
   const chatSource = {
     sourceType: ChatSourceTypeEnum.skillEdit,
@@ -72,6 +76,8 @@ export const executeSkillDebugRealtimeRun = async ({
     ...chatSource,
     writer,
     setResult,
+    abortSignal,
+    isLocalExecution,
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
@@ -298,13 +304,17 @@ export const executeSkillDebugRealtimeRun = async ({
 const skillDebugLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }) => {
   if (input.kind !== 'skillDebug') return;
   await executeSkillDebugRealtimeRun({
     input: input as Extract<WorkflowRunInputPayload, { kind: 'skillDebug' }>,
     writer,
-    setResult
+    setResult,
+    abortSignal,
+    isLocalExecution
   });
 };
 

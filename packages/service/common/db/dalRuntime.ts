@@ -21,7 +21,11 @@ import { getLogger, LogCategories } from '../logger';
 import { createDbRuntimeMetrics } from '../metrics/db';
 import { createRedisRuntimeMetrics } from '../metrics/redis';
 import { isProfiling, recordDbOperation } from '../profiling';
-import { resetWorkflowShutdownStop, triggerWorkflowShutdownStop } from '../system/abort';
+import {
+  drainLocalWorkflowRuns,
+  resetWorkflowShutdownStop,
+  triggerWorkflowShutdownStop
+} from '../system/abort';
 import {
   connectionLogMongo,
   connectionMongo,
@@ -108,8 +112,19 @@ const DEFAULT_HOST_DRAIN_TIMEOUT_MS = 15_000;
 const DEFAULT_WORKFLOW_DRAIN_TIMEOUT_MS = 15_000;
 const DEFAULT_DAL_CLOSE_TIMEOUT_MS = 10_000;
 
-const defaultDrainWorkflowWorkers: DrainWorkflowWorkersFn = (params) =>
-  getConfiguredRedisBullMQRuntime()?.drainWorkflowWorkers(params);
+const defaultDrainWorkflowWorkers: DrainWorkflowWorkersFn = async (params) => {
+  let timeoutTriggered = false;
+  const onTimeoutOnce = () => {
+    if (timeoutTriggered) return;
+    timeoutTriggered = true;
+    return params.onTimeout();
+  };
+  const sharedParams = { ...params, onTimeout: onTimeoutOnce };
+  await Promise.all([
+    Promise.resolve(getConfiguredRedisBullMQRuntime()?.drainWorkflowWorkers(sharedParams)),
+    drainLocalWorkflowRuns(sharedParams)
+  ]);
+};
 
 const defaultOnWorkflowDrainTimeout = (): void => {
   triggerWorkflowShutdownStop();

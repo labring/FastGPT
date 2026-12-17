@@ -4,7 +4,6 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
 export type WorkflowServiceUnavailableReason =
   | 'queue_timeout'
-  | 'redis_memory_pressure'
   | 'stream_truncated'
   | 'enqueue_indeterminate';
 
@@ -14,7 +13,6 @@ export const WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES: Record<
   string
 > = {
   queue_timeout: i18nT('common:api_error.workflow_queue_timeout'),
-  redis_memory_pressure: i18nT('common:api_error.workflow_service_busy'),
   stream_truncated: i18nT('common:api_error.workflow_stream_truncated'),
   enqueue_indeterminate: i18nT('common:api_error.workflow_enqueue_indeterminate')
 };
@@ -29,7 +27,7 @@ export const getWorkflowServiceUnavailableI18nMessage = (
   WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES[reason] ?? i18nT('common:api_error.request_failed');
 
 /**
- * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时、流式 Redis 内存水位超限、流截断或入队应答未知）。
+ * 工作流调度护栏触发的 503 服务暂不可用异常（排队超时、流截断或入队应答未知）。
  *
  * 携带 `httpStatus = 503` 与结构化 `reason`，供 `processError` 与 HTTP 入口按过载告警处理并返回标准 503。
  */

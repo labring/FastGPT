@@ -18,9 +18,11 @@ import {
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import type { HistoricalAIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
+import { StreamResumeUnavailableReasonEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { isProcessDraining } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getChatGenerationLeaseState } from '../../chat/generationLease';
+import { setStreamResumeUnavailableState } from '../../chat/resume';
 import { failChatRound } from '../../chat/saveChat';
 import { setAgentRuntimeStop } from '../../chat/stop';
 import {
@@ -35,7 +37,11 @@ import {
   WORKFLOW_INTERRUPTED_I18N_MESSAGE,
   WorkflowServiceUnavailableError
 } from './errors';
-import { getWorkflowRunTransport, type WorkflowRunTransport } from './index';
+import {
+  getLocalFallbackWorkflowRunTransport,
+  getWorkflowRunTransport,
+  type WorkflowRunTransport
+} from './index';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
@@ -102,6 +108,19 @@ export const createTransportLeaseCallbacks = ({
       setLeaseHandedOff(false);
     }
     return released;
+  },
+  /**
+   * 本机内存降级直跑下客户端提前断连/流写异常时保留当前 API Pod 租约（不停止本地续租、保持同一 token），
+   * 仅标记 `leaseHandedOff = true` 阻止外层 HTTP catch/finally 提前释租或误回滚，返回释租函数待本机执行器退出后调用。
+   */
+  retainLeaseForDetachedLocalRun: () => {
+    if (!leaseValue || !preparedRound.releaseGenerationLease) return undefined;
+    setLeaseHandedOff(true);
+    return () => preparedRound.releaseGenerationLease?.();
+  },
+  /** 本机内存降级直跑正常收到终态帧后，在向客户端写出 `[DONE]` / JSON 响应前主动幂等释放当前 API Pod 租约。 */
+  releaseLocalFallbackLease: async () => {
+    await preparedRound.releaseGenerationLease?.();
   }
 });
 
@@ -258,6 +277,10 @@ export type RunWorkflowViaTransportParams = {
    * 返回 `true` 表示确实释放了己方初始租约（Worker 未曾接管）；返回 `false` 时外层不得回退 `leaseHandedOff`。
    */
   releaseLeaseIfCancelled?: () => Promise<boolean | void>;
+  /** 本机内存降级直跑下客户端断连/异常早退时保留本机续租并延后释租直至本机执行器完全退出。 */
+  retainLeaseForDetachedLocalRun?: () => (() => Promise<void> | void) | undefined;
+  /** 本机内存降级直跑正常收到终态帧后、写出响应终态前主动释放本机租约，防止客户端立即续聊撞 409。 */
+  releaseLocalFallbackLease?: () => Promise<void>;
   /** 收到开跑确认帧（`kind: 'started'`）时触发，用于此时才初始化 SSE 响应头（确保 503 可正常返回）。 */
   onStarted?: () => Promise<void> | void;
   /** 收到流式 SSE 事件项时写入响应；返回 `false` 表示 socket 背压，仅暂停当前订阅者直至 `drain`。 */
@@ -287,10 +310,11 @@ export type RunWorkflowViaTransportOutcome =
  *
  * 1. 排队超时（15s）：原子 `removePendingJob()` 仅移除等待态任务；成功移除则清理 `wf:input`、CAS 释租并抛 503；
  *    若已被 Worker 认领或已完结则无缝继续消费流；
- * 2. 流式 Redis 内存水位：在 `BullMQWorkflowRunTransport.enqueue()` 内校验超限即抛 503；
+ * 2. 流式 Redis 内存水位：命中红线时不抛 503，自动降级为当前 API Pod 本机直跑（不写 `wf:input`/`wf:result`/`wf:stream`，
+ *    不入队 BullMQ，持久化流式会话静默写入绑定同 token 的 `memoryPressure` 不可续流标记并保留本机租约续期至落盘完成）；
  * 3. 观察者防假死（65s）：持久化请求以 `fallbackOnError: false` 查租约（瞬态错下轮重试），无持久化请求经
  *    `transport.isRunAlive` 查队列 Job 存活态，确认失活后经 Mux 无竞态最终补拉仍无终止帧再触发回查/报错；
- * 4. `v1` 主动断连（且 `!isProcessDraining()`）：未开跑原子 `removePendingJob()` + CAS 释租；已开跑写隔离 stop 信号。
+ * 4. `v1` 主动断连（且 `!isProcessDraining()`）：未开跑原子 `removePendingJob()` + CAS 释租；已开跑写隔离 stop 信号（本机降级走内存 AbortSignal）。
  */
 export const runWorkflowViaTransport = async ({
   input,
@@ -308,6 +332,8 @@ export const runWorkflowViaTransport = async ({
   handoffLease,
   onCancelUnstartedRound,
   releaseLeaseIfCancelled,
+  retainLeaseForDetachedLocalRun,
+  releaseLocalFallbackLease,
   onStarted,
   writeSseItem,
   onTerminal,
@@ -322,8 +348,12 @@ export const runWorkflowViaTransport = async ({
   // 预先挂载空 catch 防止在 `subscribeStream` 挂起期间 `queueTimer` 提前 reject 触发 UnhandledPromiseRejection。
   deferred.promise.catch(() => undefined);
 
+  let effectiveTransport: WorkflowRunTransport = transport;
+  let isMemoryPressureFallback = false;
+  let localLeaseRetained = false;
   let settled = false;
   let hasStarted = false;
+  let hasReceivedTerminal = false;
   let enqueueInFlight = false;
   let disconnectedDuringEnqueue = false;
   let startedPromise: Promise<void> | undefined;
@@ -490,11 +520,21 @@ export const runWorkflowViaTransport = async ({
     return cancelSettlementPromise;
   };
 
+  const retainLocalFallbackLeaseUntilSettled = () => {
+    if (!isMemoryPressureFallback || localLeaseRetained || !effectiveTransport.onRunSettled) {
+      return;
+    }
+    const releaseDetachedLease = retainLeaseForDetachedLocalRun?.();
+    if (!releaseDetachedLease) return;
+    localLeaseRetained = true;
+    effectiveTransport.onRunSettled({ runId, epoch }, releaseDetachedLease);
+  };
+
   const cancelOrStopEnqueuedV1Run = async (): Promise<boolean> => {
     let cancelledBeforeStart = false;
     if (!hasStarted) {
       try {
-        cancelledBeforeStart = await transport.removePendingJob({ runId, epoch });
+        cancelledBeforeStart = await effectiveTransport.removePendingJob({ runId, epoch });
       } catch (error) {
         logger.warn('Failed to remove pending v1 job on client disconnect', {
           runId,
@@ -503,19 +543,24 @@ export const runWorkflowViaTransport = async ({
         });
       }
       if (cancelledBeforeStart) {
-        await transport.deleteInput(runId).catch(() => undefined);
+        await effectiveTransport.deleteInput(runId).catch(() => undefined);
         await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
       }
     }
 
-    if (!cancelledBeforeStart && stopSignalTarget) {
-      await setAgentRuntimeStop(stopSignalTarget).catch((error) => {
-        logger.warn('Failed to set stop signal on v1 client disconnect', {
-          runId,
-          epoch,
-          error
+    if (!cancelledBeforeStart) {
+      if (isMemoryPressureFallback && effectiveTransport.abortRun) {
+        // 本机降级直跑直接通过内存 AbortController 毫秒级中止，不向高压 Redis 写 stop 标记。
+        effectiveTransport.abortRun({ runId, epoch });
+      } else if (stopSignalTarget) {
+        await setAgentRuntimeStop(stopSignalTarget).catch((error) => {
+          logger.warn('Failed to set stop signal on v1 client disconnect', {
+            runId,
+            epoch,
+            error
+          });
         });
-      });
+      }
     }
 
     return cancelledBeforeStart;
@@ -531,16 +576,18 @@ export const runWorkflowViaTransport = async ({
       return;
     }
 
-    // 非 v1 入口（v2 / chatTest / skillDebug）：客户端断连仅退订本地 Mux，Worker 继续后台跑完供 /resume 续传。
+    // 非 v1 入口（v2 / chatTest / skillDebug）：客户端断连仅退订本地 Mux，Worker（或本机降级执行器）继续跑完供 /resume 续传或回读。
     if (!isV1AbortOnDisconnect) {
+      retainLocalFallbackLeaseUntilSettled();
       void finishWith(() =>
         deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
       );
       return;
     }
 
-    // 服务端停机排空期间导致的连接断开绝不误杀 Worker 在途任务，让 Worker 正常完成落库。
+    // 服务端停机排空期间导致的连接断开绝不误杀在途任务，让执行器正常完成落库。
     if (isProcessDraining()) {
+      retainLocalFallbackLeaseUntilSettled();
       void finishWith(() =>
         deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
       );
@@ -550,6 +597,9 @@ export const runWorkflowViaTransport = async ({
     // 护栏 ④：v1 客户端主动断连
     void (async () => {
       const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
+      if (!cancelledBeforeStart) {
+        retainLocalFallbackLeaseUntilSettled();
+      }
       await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
     })();
   };
@@ -559,6 +609,47 @@ export const runWorkflowViaTransport = async ({
     await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
     detachListeners();
     return { kind: 'disconnected', cancelledBeforeStart: true };
+  }
+
+  // 0. 护栏 ②：检查流式 Redis 内存水位。超水位时不返回 503，自动切换为本机 API Pod 直跑
+  //    （不写 wf:input / wf:result / wf:stream、不入队 BullMQ，仅牺牲本轮跨 Pod 续传）。
+  if (transport.mode === 'bullmq' && transport.shouldFallbackToLocal) {
+    const shouldFallback = await transport.shouldFallbackToLocal();
+    if (shouldFallback) {
+      isMemoryPressureFallback = true;
+      effectiveTransport = getLocalFallbackWorkflowRunTransport();
+      if (stream && leaseTarget?.roundToken) {
+        await setStreamResumeUnavailableState(
+          {
+            teamId: input.teamId,
+            sourceType: leaseTarget.sourceType,
+            sourceId: leaseTarget.sourceId,
+            chatId: leaseTarget.chatId
+          },
+          {
+            reason: StreamResumeUnavailableReasonEnum.memoryPressure,
+            token: leaseTarget.roundToken
+          }
+        ).catch((error) => {
+          logger.warn(
+            'Failed to mark stream resume unavailable during local memory-pressure fallback',
+            {
+              runId,
+              epoch,
+              sourceType: leaseTarget.sourceType,
+              sourceId: leaseTarget.sourceId,
+              chatId: leaseTarget.chatId,
+              error
+            }
+          );
+        });
+      }
+      if (isV1AbortOnDisconnect && !isProcessDraining() && abortTracker?.isClientAborted()) {
+        await cancelUnstartedWithLeaseFence(new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE));
+        detachListeners();
+        return { kind: 'disconnected', cancelledBeforeStart: true };
+      }
+    }
   }
 
   if (abortTracker) {
@@ -572,10 +663,15 @@ export const runWorkflowViaTransport = async ({
     }
   }
 
-  // 1. 先经 Transport 入队（含护栏 ② 流式 Redis 内存水位检测、URL 剥离与 Zod 校验），成功后再移交租约。
+  // 本机降级直跑时不向 Worker 移交租约 CAS 换 token：继续由当前 API Pod 原 token 续租并确保与 memoryPressure 标记严格对齐。
+  const transportInput: WorkflowRunInputPayload = isMemoryPressureFallback
+    ? { ...input, lease: undefined }
+    : input;
+
+  // 1. 经有效 Transport 入队或启动本机直跑（含 URL 剥离与 Zod 校验），成功后再按模式处理租约交接。
   enqueueInFlight = true;
   try {
-    await transport.enqueue({ input });
+    await effectiveTransport.enqueue({ input: transportInput });
   } catch (error) {
     enqueueInFlight = false;
     if (isWorkflowServiceUnavailableError(error) && error.reason === 'enqueue_indeterminate') {
@@ -592,7 +688,11 @@ export const runWorkflowViaTransport = async ({
   // 若在 `enqueue` 飞行期客户端断连，按入口语义立刻收尾，绝不启动 `queueTimer` 或多余 `subscribeStream`。
   if (disconnectedDuringEnqueue || (isV1AbortOnDisconnect && abortTracker?.isClientAborted())) {
     if (!isV1AbortOnDisconnect || isProcessDraining()) {
-      handoffLease?.();
+      if (isMemoryPressureFallback) {
+        retainLocalFallbackLeaseUntilSettled();
+      } else {
+        handoffLease?.();
+      }
       await finishWith(() =>
         deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
       );
@@ -600,27 +700,33 @@ export const runWorkflowViaTransport = async ({
     }
     const cancelledBeforeStart = await cancelOrStopEnqueuedV1Run();
     if (!cancelledBeforeStart) {
-      // 未能抢在开跑前移除任务，说明 Worker 已接管或即将执行，交出 HTTP 侧续租心跳由 Worker 兜底收尾。
-      handoffLease?.();
+      if (isMemoryPressureFallback) {
+        retainLocalFallbackLeaseUntilSettled();
+      } else {
+        // 未能抢在开跑前移除任务，说明 Worker 已接管或即将执行，交出 HTTP 侧续租心跳由 Worker 兜底收尾。
+        handoffLease?.();
+      }
     }
     await finishWith(() => deferred.resolve({ kind: 'disconnected', cancelledBeforeStart }));
     return deferred.promise;
   }
 
-  handoffLease?.();
+  if (!isMemoryPressureFallback) {
+    handoffLease?.();
+  }
 
   if (settled) {
     return deferred.promise;
   }
 
-  // 2. 启动护栏 ① 排队超时定时器（仅在未收到开跑确认帧前生效）。
-  if (queueTimeoutMs > 0 && Number.isFinite(queueTimeoutMs)) {
+  // 2. 启动护栏 ① 排队超时定时器（仅适用于 BullMQ 队列拥塞，且仅在未收到开跑确认帧前生效）。
+  if (!isMemoryPressureFallback && queueTimeoutMs > 0 && Number.isFinite(queueTimeoutMs)) {
     queueTimer = setTimeout(() => {
       if (settled || hasStarted) return;
       void (async () => {
         let removed = false;
         try {
-          removed = await transport.removePendingJob({ runId, epoch });
+          removed = await effectiveTransport.removePendingJob({ runId, epoch });
         } catch (error) {
           logger.warn('Queue timeout removePendingJob check failed; keeping stream open', {
             runId,
@@ -635,7 +741,7 @@ export const runWorkflowViaTransport = async ({
             reason: 'queue_timeout',
             message: 'Workflow queue wait timed out. Please retry later.'
           });
-          await transport.deleteInput(runId).catch(() => undefined);
+          await effectiveTransport.deleteInput(runId).catch(() => undefined);
           await cancelUnstartedWithLeaseFence(timeoutError);
           await finishWith(() => deferred.reject(timeoutError));
         }
@@ -677,11 +783,12 @@ export const runWorkflowViaTransport = async ({
       if (frame.kind === 'terminal') {
         clearQueueTimer();
         hasStarted = true;
+        hasReceivedTerminal = true;
         let result: WorkflowRunResultPayload | undefined;
         let resultFetchError: unknown;
         if (frame.payload.hasResultPayload) {
           try {
-            result = await transport.getResult(runId);
+            result = await effectiveTransport.getResult(runId);
           } catch (error) {
             resultFetchError = error;
             logger.warn('Failed to load workflow result payload from Redis', {
@@ -690,6 +797,12 @@ export const runWorkflowViaTransport = async ({
               error
             });
           }
+        }
+
+        // 本机内存降级直跑下由 API Pod 持有租约；收到终态帧说明本机执行器已完成 DB 落盘，
+        // 在写出 `[DONE]` / JSON 响应前释放租约，防止客户端立即发起下一轮撞 409。
+        if (isMemoryPressureFallback) {
+          await releaseLocalFallbackLease?.().catch(() => undefined);
         }
 
         await onTerminal?.({
@@ -717,6 +830,9 @@ export const runWorkflowViaTransport = async ({
         }
       })
       .catch((error) => {
+        if (isMemoryPressureFallback && !hasReceivedTerminal) {
+          retainLocalFallbackLeaseUntilSettled();
+        }
         void finishWith(() => deferred.reject(error));
       });
 
@@ -724,7 +840,7 @@ export const runWorkflowViaTransport = async ({
   };
 
   try {
-    const sub = await transport.subscribeStream({
+    const sub = await effectiveTransport.subscribeStream({
       runId,
       epoch,
       canReadModerationRecords,
@@ -756,7 +872,7 @@ export const runWorkflowViaTransport = async ({
             }
             return true;
           }
-        : () => transport.isRunAlive({ runId, epoch }),
+        : () => effectiveTransport.isRunAlive({ runId, epoch }),
       onFrame: (frame) => processFrameSequentially(frame),
       onGap: () => {
         frameChain = frameChain
@@ -765,6 +881,9 @@ export const runWorkflowViaTransport = async ({
               if (settled) return;
               clearQueueTimer();
               hasStarted = true;
+              if (isMemoryPressureFallback && !hasReceivedTerminal) {
+                retainLocalFallbackLeaseUntilSettled();
+              }
               await finishWith(() =>
                 deferred.reject(
                   new WorkflowServiceUnavailableError({
@@ -776,6 +895,9 @@ export const runWorkflowViaTransport = async ({
             })
           )
           .catch((error) => {
+            if (isMemoryPressureFallback && !hasReceivedTerminal) {
+              retainLocalFallbackLeaseUntilSettled();
+            }
             void finishWith(() => deferred.reject(error));
           });
       },
@@ -789,11 +911,17 @@ export const runWorkflowViaTransport = async ({
         }
       },
       onOverflow: () => {
+        if (isMemoryPressureFallback && !hasReceivedTerminal) {
+          retainLocalFallbackLeaseUntilSettled();
+        }
         void finishWith(() =>
           deferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false })
         );
       },
       onError: (error) => {
+        if (isMemoryPressureFallback && !hasReceivedTerminal) {
+          retainLocalFallbackLeaseUntilSettled();
+        }
         void finishWith(() => deferred.reject(error));
       }
     });
@@ -820,6 +948,9 @@ export const runWorkflowViaTransport = async ({
   } catch (error) {
     if (settled) {
       return deferred.promise;
+    }
+    if (isMemoryPressureFallback && !hasReceivedTerminal) {
+      retainLocalFallbackLeaseUntilSettled();
     }
     detachListeners();
     throw error;

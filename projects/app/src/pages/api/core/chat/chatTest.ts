@@ -41,7 +41,6 @@ import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import { assertWorkflowStreamRedisMemoryHealthy } from '@fastgpt/service/core/workflow/stream/memoryGuard';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
@@ -133,11 +132,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }))
     ) {
       return;
-    }
-
-    // 护栏 ②：写入占位与抢租前检测流式 Redis 内存水位，超限返回 HTTP 503。
-    if (transport.mode === 'bullmq') {
-      await assertWorkflowStreamRedisMemoryHealthy();
     }
 
     pushTrack.teamChatQPM({ teamId });

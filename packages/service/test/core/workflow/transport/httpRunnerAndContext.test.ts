@@ -34,7 +34,10 @@ import {
   STREAM_RESUME_REQUEST_HEADER
 } from '@fastgpt/global/core/chat/constants';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
-import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  SseResponseEventEnum,
+  StreamResumeUnavailableReasonEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
 import {
   context,
   ROOT_CONTEXT,
@@ -43,6 +46,10 @@ import {
   type ContextManager
 } from '@opentelemetry/api';
 import * as dalRuntimeMod from '@fastgpt/service/common/db/dalRuntime';
+import {
+  getWorkflowShutdownSignal,
+  resetWorkflowShutdownStop
+} from '@fastgpt/service/common/system/abort';
 import {
   extractCurrentTraceCarrier,
   runWithTraceCarrier
@@ -73,6 +80,7 @@ import {
 import { runWorkflowViaTransport } from '@fastgpt/service/core/workflow/transport/httpRunner';
 import {
   BullMQWorkflowRunTransport,
+  getLocalFallbackWorkflowRunTransport,
   LoopbackWorkflowRunTransport,
   registerWorkflowLoopbackExecutor,
   sanitizeWorkflowRunInputForTransport
@@ -181,7 +189,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
       mqService,
       payloadStore,
       getMux,
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
     });
 
     const { req, res } = createMockReqRes();
@@ -239,7 +247,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
           };
         })
       }),
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
     });
 
     const { req, res } = createMockReqRes();
@@ -285,46 +293,253 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
     expect(releaseLeaseIfCancelled).not.toHaveBeenCalled();
   });
 
-  it('Guardrail 2: fails fast with 503 before writing wf:input or enqueuing when Stream Redis memory pressure is high', async () => {
-    const mqService = {
-      enqueueRun: vi.fn(),
-      removePendingJob: vi.fn(),
-      isJobAlive: vi.fn().mockResolvedValue(true)
-    };
-    const payloadStore = {
-      setInput: vi.fn(),
-      deleteInput: vi.fn(),
-      getResult: vi.fn()
-    };
+  it('Guardrail 2: falls back to local Pod execution without 503/Redis writes, preserves stream/non-stream/disconnect/lease invariants, and leaves zero retained frames or maps', async () => {
+    vi.useRealTimers();
+    const mqService = { enqueueRun: vi.fn(), removePendingJob: vi.fn(), isJobAlive: vi.fn() };
+    const payloadStore = { setInput: vi.fn(), deleteInput: vi.fn(), getResult: vi.fn() };
+    const muxSubscribe = vi.fn();
     const transport = new BullMQWorkflowRunTransport({
       mqService,
       payloadStore,
-      getMux: () => ({ subscribe: vi.fn() }),
-      checkMemoryHealthy: vi.fn().mockRejectedValue(
-        new WorkflowServiceUnavailableError({
-          reason: 'redis_memory_pressure',
-          message: 'memory full'
-        })
-      )
+      getMux: () => ({ subscribe: muxSubscribe }),
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: true })
     });
 
-    const { req, res } = createMockReqRes();
-    await expect(
-      runWorkflowViaTransport({
-        input: createAppChatInput(),
-        transport,
-        stream: true,
-        req,
-        res,
-        canReadModerationRecords: false
-      })
-    ).rejects.toMatchObject({
-      httpStatus: 503,
-      reason: 'redis_memory_pressure'
+    const markUnavailableSpy = vi
+      .spyOn(resumeMod, 'setStreamResumeUnavailableState')
+      .mockRejectedValueOnce(new Error('OOM command not allowed'))
+      .mockResolvedValue(undefined);
+    const stopSpy = vi.spyOn(stopMod, 'setAgentRuntimeStop').mockResolvedValue(undefined);
+    const localTransport = getLocalFallbackWorkflowRunTransport();
+    const detachedDone = Promise.withResolvers<void>();
+    const v1Aborted = Promise.withResolvers<boolean>();
+
+    registerWorkflowLoopbackExecutor(
+      'appChat',
+      async ({ input, writer, setResult, abortSignal, isLocalExecution }) => {
+        if (input.kind !== 'appChat') return;
+        expect(isLocalExecution).toBe(true);
+        expect(input.lease).toBeUndefined();
+        await writer.emitStarted();
+
+        if (input.runId === 'run-fb-stream') {
+          writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"chunk":1}' });
+          await writer.finish({ status: 'completed', doneEvent: '[DONE]' });
+        } else if (input.runId === 'run-fb-json') {
+          await setResult({
+            runId: input.runId,
+            epoch: input.epoch,
+            status: 'completed',
+            assistantResponses: [{ text: { content: 'local-json-ok' } }],
+            flowResponses: [
+              { id: 'n1', moduleName: 'AI', moduleType: 'chatNode', runningTime: 0.1 }
+            ]
+          });
+          await writer.finish({ status: 'completed', hasResultPayload: true });
+        } else if (input.runId === 'run-fb-v2') {
+          writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"chunk":"before"}' });
+          await detachedDone.promise;
+          await writer.finish({ status: 'completed', doneEvent: '[DONE]' });
+        } else if (input.runId === 'run-fb-v1') {
+          writer.writeSse({ event: SseResponseEventEnum.answer, data: '{"chunk":"start"}' });
+          await new Promise<void>((r) =>
+            abortSignal?.aborted
+              ? r()
+              : abortSignal?.addEventListener('abort', () => r(), { once: true })
+          );
+          v1Aborted.resolve(Boolean(abortSignal?.aborted));
+          await writer.finish({ status: 'stopped' });
+        }
+      }
+    );
+
+    const leaseTarget = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      chatId: 'chat-1',
+      roundToken: 'tok-fb-1'
+    };
+
+    // 1. Streaming persisted fallback: tolerates OOM on markUnavailable, releases API Pod lease before onTerminal
+    const events: string[] = [];
+    const handoffLease = vi.fn();
+    const r1 = createMockReqRes();
+    const out1 = await runWorkflowViaTransport({
+      input: createAppChatInput({
+        runId: 'run-fb-stream',
+        lease: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-1',
+          chatId: 'chat-1',
+          expectedValue: JSON.stringify({ token: 'tok-fb-1', runId: 'run-fb-stream', epoch: 1 }),
+          recovery: { responseChatItemId: 'resp-1' }
+        }
+      }),
+      transport,
+      stream: true,
+      req: r1.req,
+      res: r1.res,
+      canReadModerationRecords: false,
+      queueTimeoutMs: 5,
+      leaseTarget,
+      handoffLease,
+      releaseLocalFallbackLease: async () => {
+        events.push('lease_released');
+      },
+      writeSseItem: (item) => {
+        events.push(`sse:${item.data}`);
+      },
+      onTerminal: () => {
+        events.push('on_terminal');
+      }
     });
+    expect(out1).toMatchObject({ kind: 'terminal', terminal: { status: 'completed' } });
+    expect(events).toEqual(['sse:{"chunk":1}', 'lease_released', 'on_terminal']);
+    expect(handoffLease).not.toHaveBeenCalled();
+    expect(markUnavailableSpy).toHaveBeenCalledWith(
+      { teamId: 'team-1', sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1', chatId: 'chat-1' },
+      { reason: StreamResumeUnavailableReasonEnum.memoryPressure, token: 'tok-fb-1' }
+    );
+    expect(await localTransport.isRunAlive({ runId: 'run-fb-stream', epoch: 1 })).toBe(false);
+
+    // 2. Non-streaming (stream: false) + detail: true flowResponses: deletes results/runs Maps on unsubscribe
+    const r2 = createMockReqRes();
+    const out2 = await runWorkflowViaTransport({
+      input: createAppChatInput({ runId: 'run-fb-json', stream: false, detail: true }),
+      transport,
+      stream: false,
+      req: r2.req,
+      res: r2.res,
+      canReadModerationRecords: false
+    });
+    expect(out2).toMatchObject({
+      kind: 'terminal',
+      result: {
+        assistantResponses: [{ text: { content: 'local-json-ok' } }],
+        flowResponses: [{ id: 'n1' }]
+      }
+    });
+    expect(await localTransport.getResult('run-fb-json')).toBeUndefined();
+    expect(await localTransport.isRunAlive({ runId: 'run-fb-json', epoch: 1 })).toBe(false);
+
+    // 3. v2 disconnect mid-run: zero frame retention + retains lease until detached local executor settles
+    const r3 = createMockReqRes();
+    const v2Started = Promise.withResolvers<void>();
+    const v2Released = Promise.withResolvers<void>();
+    const v2ReleaseFn = vi.fn(() => v2Released.resolve());
+    const v2Promise = runWorkflowViaTransport({
+      input: createAppChatInput({ runId: 'run-fb-v2', apiVersion: 'v2' }),
+      transport,
+      stream: true,
+      req: r3.req,
+      res: r3.res,
+      canReadModerationRecords: false,
+      leaseTarget,
+      retainLeaseForDetachedLocalRun: () => v2ReleaseFn,
+      writeSseItem: () => v2Started.resolve()
+    });
+    await v2Started.promise;
+    const lateFrames: ParsedWorkflowStreamEntry[] = [];
+    const lateSub = await localTransport.subscribeStream({
+      runId: 'run-fb-v2',
+      epoch: 1,
+      canReadModerationRecords: false,
+      onFrame: (f) => {
+        lateFrames.push(f);
+      }
+    });
+    expect(lateFrames).toEqual([]);
+    await lateSub.unsubscribe();
+
+    r3.resEmitter.emit('close');
+    expect(await v2Promise).toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
+    expect(v2ReleaseFn).not.toHaveBeenCalled();
+    detachedDone.resolve();
+    await v2Released.promise;
+    expect(v2ReleaseFn).toHaveBeenCalledTimes(1);
+    expect(await localTransport.isRunAlive({ runId: 'run-fb-v2', epoch: 1 })).toBe(false);
+
+    // 4. v1 disconnect mid-run: synchronous in-memory abortSignal stop without Redis setAgentRuntimeStop
+    const r4 = createMockReqRes();
+    const v1Started = Promise.withResolvers<void>();
+    const v1Released = Promise.withResolvers<void>();
+    const v1Promise = runWorkflowViaTransport({
+      input: createAppChatInput({ runId: 'run-fb-v1', apiVersion: 'v1' }),
+      transport,
+      stream: true,
+      req: r4.req,
+      res: r4.res,
+      canReadModerationRecords: false,
+      isV1AbortOnDisconnect: true,
+      stopSignalTarget: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1', chatId: 'run:v1' },
+      retainLeaseForDetachedLocalRun: () => () => v1Released.resolve(),
+      writeSseItem: () => v1Started.resolve()
+    });
+    await v1Started.promise;
+    r4.reqEmitter.emit('aborted');
+    expect(await v1Promise).toEqual({ kind: 'disconnected', cancelledBeforeStart: false });
+    expect(await v1Aborted.promise).toBe(true);
+    await v1Released.promise;
+    expect(stopSpy).not.toHaveBeenCalled();
+
+    // 5. Stage A graceful shutdown drains active local fallback run and triggers shutdown signal on timeout before Stage B closes DB
+    const drainTimeline: string[] = [];
+    const drainStarted = Promise.withResolvers<void>();
+    const listeners = new Map<NodeJS.Signals, Set<(s: NodeJS.Signals) => void>>();
+    const exited = Promise.withResolvers<number | undefined>();
+    const mockProcessRef = {
+      on: (s: NodeJS.Signals, fn: (sig: NodeJS.Signals) => void) => {
+        const set = listeners.get(s) ?? new Set();
+        set.add(fn);
+        listeners.set(s, set);
+      },
+      removeListener: (s: NodeJS.Signals, fn: (sig: NodeJS.Signals) => void) =>
+        listeners.get(s)?.delete(fn),
+      listeners: (s: NodeJS.Signals) => [...(listeners.get(s) ?? [])],
+      exit: (code?: number) => exited.resolve(code)
+    };
+    const unregisterShutdown = dalRuntimeMod.registerDalRuntimeShutdown({
+      processRef: mockProcessRef,
+      signals: ['SIGTERM'],
+      workflowDrainTimeoutMs: 20,
+      workflowShutdownGraceMs: 500,
+      closeBullMQRuntime: () => {
+        drainTimeline.push('bullmq_closed');
+      },
+      closeResources: [
+        () => {
+          drainTimeline.push('db_closed');
+        }
+      ]
+    });
+    try {
+      registerWorkflowLoopbackExecutor('appChat', async ({ writer }) => {
+        await writer.emitStarted();
+        drainStarted.resolve();
+        await new Promise<void>((r) => {
+          const sig = getWorkflowShutdownSignal();
+          if (sig.aborted) r();
+          else sig.addEventListener('abort', () => r(), { once: true });
+        });
+        drainTimeline.push('local_committed');
+        await writer.finish({ status: 'stopped' });
+      });
+      await localTransport.enqueue({ input: createAppChatInput({ runId: 'run-fb-drain' }) });
+      await drainStarted.promise;
+
+      for (const fn of [...(listeners.get('SIGTERM') ?? [])]) fn('SIGTERM');
+      await expect(exited.promise).resolves.toBe(0);
+      expect(drainTimeline).toEqual(['local_committed', 'bullmq_closed', 'db_closed']);
+    } finally {
+      unregisterShutdown();
+      // Reset process-global draining flag left true by simulated SIGTERM exit
+      dalRuntimeMod.registerDalRuntimeShutdown({ processRef: mockProcessRef, signals: [] })();
+      resetWorkflowShutdownStop();
+    }
 
     expect(payloadStore.setInput).not.toHaveBeenCalled();
     expect(mqService.enqueueRun).not.toHaveBeenCalled();
+    expect(muxSubscribe).not.toHaveBeenCalled();
   });
 
   it('Guardrail 3 & backpressure: pauses subscription on writableNeedDrain/false write, resumes on drain, and handles zombie timeout', async () => {
@@ -352,7 +567,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
           };
         })
       }),
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
     });
 
     const { req, res, resEmitter } = createMockReqRes();
@@ -422,7 +637,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
             unsubscribe: vi.fn().mockResolvedValue(undefined)
           })
         }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
       const { req, res, reqEmitter } = createMockReqRes();
@@ -480,7 +695,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
             };
           })
         }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
       const { req, res, reqEmitter } = createMockReqRes();
@@ -543,7 +758,7 @@ describe('runWorkflowViaTransport guardrails 1-4 and backpressure', () => {
             unsubscribe: vi.fn().mockResolvedValue(undefined)
           })
         }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
       const { req, res, reqEmitter } = createMockReqRes();
@@ -915,7 +1130,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
           return subDeferred.promise;
         })
       }),
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
     });
 
     const { req, res, reqEmitter } = createMockReqRes();
@@ -972,7 +1187,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
           };
         })
       }),
-      checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+      checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
     });
 
     const { req: req2, res: res2, reqEmitter: reqEmitter2 } = createMockReqRes();
@@ -1102,7 +1317,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
           getResult: vi.fn()
         },
         getMux: () => ({ subscribe: vi.fn() }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
       const outcome = await runWorkflowViaTransport({
@@ -1146,7 +1361,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
           getResult: vi.fn()
         },
         getMux: () => ({ subscribe }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
       const runPromise = runWorkflowViaTransport({
@@ -1398,7 +1613,7 @@ describe('Cross-process context propagation (File Manifest, Entry Moderation, W3
             return handle;
           })
         }),
-        checkMemoryHealthy: vi.fn().mockResolvedValue(undefined)
+        checkMemoryPressure: vi.fn().mockResolvedValue({ blocked: false })
       });
 
     // 1c. Lease-fenced cancel runs rollback BEFORE releaseLease; indeterminate enqueue returns 503 & preserves wf:input + lease

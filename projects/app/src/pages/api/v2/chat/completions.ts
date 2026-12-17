@@ -47,7 +47,6 @@ import {
 import type { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { assertWorkflowStreamRedisMemoryHealthy } from '@fastgpt/service/core/workflow/stream/memoryGuard';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
@@ -170,11 +169,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     ) {
       markProfileError();
       return;
-    }
-
-    // 护栏 ②：在写入持久化占位与抢占租约前校验流式 Redis 内存水位，超限返回 HTTP 503。
-    if (transport.mode === 'bullmq') {
-      await assertWorkflowStreamRedisMemoryHealthy();
     }
 
     const workflowFileLimits = await getWorkflowFileLimits({ teamId });

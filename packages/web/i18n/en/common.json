@@ -1465,7 +1465,6 @@
   "api_error.validation_error": "Data validation error",
   "api_error.resume_requires_sse": "This chat is still generating. Retry /api/core/chat/resume with Accept: text/event-stream.",
   "api_error.workflow_queue_timeout": "The request timed out while waiting in the queue. Please try again later.",
-  "api_error.workflow_service_busy": "The system is currently busy. Please try again later.",
   "api_error.workflow_stream_truncated": "The response stream ended before completion. If chat history is enabled, please refresh to view the result.",
   "api_error.workflow_enqueue_indeterminate": "The request submission status could not be confirmed. Please check the run status before retrying to avoid duplicate submissions.",
   "api_error.workflow_interrupted": "Execution was interrupted unexpectedly. Please refresh to check the status or try again.",

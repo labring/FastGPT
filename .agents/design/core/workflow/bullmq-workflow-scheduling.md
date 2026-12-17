@@ -311,10 +311,10 @@ export const WorkflowRunInputPayloadSchema = z.object({
 
 1. **排队超时 503（防 Worker 打满时前端无限挂死）**：
    - HTTP 投递任务后等待 Worker 写出首个开始信号（或首帧），若超过排队等待 SLO（默认如 `15_000ms`）Worker 仍未领走：尝试 `job.remove()`；若移除成功则释放 `generationLease`、清理 `wf:input:{runId}` 并向客户端返回 `503 Service Unavailable`（若刚好已被 Worker 领走则转正常流消费）。
-2. **Redis 内存水位拒新（防撞 `noeviction` OOM）**：
-   - 沿用 `packages/service/core/chat/resume.ts:23` 的 5s 周期 `INFO MEMORY` 检查，探测目标为实际使用的 Stream Redis；
-   - 当 `maxmemory > 0` 时按 `used_memory / maxmemory >= 0.5`（独立纯内存 `STREAM_REDIS_URL` 可放宽至 `0.75`）；当 Docker 默认 `maxmemory === 0` 时启用**绝对字节兜底阈值**（如 `1GB`，可配置）；
-   - 触发水位红线时**直接返回 `503` 拒绝新请求入队**（不动已在途的 Run），防止静默丢流或把 Redis 打死。
+2. **Redis 内存水位本机降级（防撞 `noeviction` OOM 且不误杀正常对话）**：
+   - 沿用 `5s` 周期单飞 `INFO MEMORY` 检查，探测目标为实际使用的 Stream Redis（探测持续失败超过 `30s` 宽限期自动 fail-open）；
+   - 当 `maxmemory > 0` 时：共享默认 `REDIS_URL` 维持 `used_memory / maxmemory >= 0.5`；独立纯内存 `STREAM_REDIS_URL`（推荐配置 `volatile-ttl` 淘汰策略）放宽至 `used_memory / maxmemory >= 0.85`；当 Docker 默认 `maxmemory === 0` 时启用**绝对字节兜底阈值**（共享默认 `4 GiB`、独立默认 `1 GiB`，均支持 `STREAM_REDIS_UNBOUNDED_MAX_BYTES` 覆盖或设 `0` 关闭）；
+   - 触发水位红线时**不返回 `503` 拒绝新对话**，而是自动降级为**当前 API Pod 本机直跑**（不写 `wf:input` / `wf:result` / `wf:stream`、不入队 `workflowRealtime` BullMQ，零历史帧堆积，仅牺牲本轮跨 Pod 续传；持久化流式会话静默写入绑定同 `token` 的 `stream:resume:unavailable(memoryPressure)` 标记并由当前 API Pod 保留原 `token` 续租至落盘完成，纳入阶段 A 优雅停机排空；注意 BullMQ 排队超时仍严格返回 `503`，绝不回落至 API Pod）。
 3. **防观察者假死**：
    - 读侧若连续超过 `65s`（略大于 60s 租约 TTL）未收到任何新帧且查询 `generationLease` 已消失/不属于当前 `runId`：回查一次 DB 终态（若已完成则补齐收尾），若仍无终态则返回明确错误帧结束 SSE，释放 HTTP 连接。
 4. **v1 断连即停**：
@@ -476,9 +476,9 @@ export const ChatStepMemoDomainReadSchema = z.object({
 3. **场景 3（PR 2：高并发实时 SSE、断线续流与 `detail=true` 完整一致）**：
    - **操作**：客户端发起 `/v2/chat/completions`（带 `detail=true`、多轮交互与私有 S3 上传文件），输出中途刷新浏览器触发 `/api/core/chat/resume`，并同时开启另一个标签页订阅同一会话。
    - **可观测结果**：Worker 经 `AuthorizedFileManifest` 正常读取私有文件且入口审核仅记 1 条审计；多标签页并发续流均完整收到不缺字的 SSE 流（无读者误 `DEL` 删流）；结束时 `flowResponses` 完整补发且 `moderationRecords` 按各自订阅者权限裁剪；API Pod 的 Redis 连接数保持常数级而非随对话数线性增长。
-4. **场景 4（PR 2：排队超时 503、内存水位保护与 v1 断连即停）**：
-   - **操作**：① 压满 `workflowRealtime` 并发使新请求排队超时；② 触发 Stream Redis 内存水位红线；③ v1 客户端在回答中途主动断开连接。
-   - **可观测结果**：①② 均由 HTTP 接口直接向调用方返回 `503`（不静默丢流、不挂死、不漏租约）；③ v1 断连后未开跑任务直接出队移除，已开跑任务在 Worker 侧毫秒~百毫秒级中止止损，不继续烧 token。
+4. **场景 4（PR 2：排队超时 503、内存水位本机降级与 v1 断连即停）**：
+   - **操作**：① 压满 `workflowRealtime` 并发使新请求排队超时；② 触发 Stream Redis 内存水位红线（共享 `50%` / 独立 `85%`）；③ v1 客户端在回答中途主动断开连接。
+   - **可观测结果**：① 排队超时仍由 HTTP 接口直接向调用方返回 `503`（不静默丢流、不挂死、不漏租约）；② 内存水位触发时不返回 `503`，自动在当前 API Pod 本机直跑完成流式/非流式响应（零 `wf:input`/`wf:result`/`wf:stream`/BullMQ 写入、零帧堆积、持久化流式写入同 `token` 的 `memoryPressure` 不可续流标记、租约正常续租并在落盘后释放）；③ v1 断连后未开跑任务直接出队移除，已开跑任务在 Worker（或本机降级内存 AbortSignal）毫秒~百毫秒级中止止损，不继续烧 token。
 5. **场景 5（阶段二：长工作流交接续跑跳过已完成昂贵节点，不重扣费）**：
    - **操作**：一条包含「知识库检索 → LLM 问题分类 → 慢速外部查询 → 最终回答」的长工作流在「慢速外部查询」期间遭遇发版超预算交接，以同一 `runId` + `epoch + 1` 由健康 Pod 接力续跑。
    - **可观测结果**：新 Pod 命中 `chat_step_memos` 直接复用前置检索与分类结果，**不再次调用检索/分类模型**；账单明细 `usage_items` 中前置节点仅出现 1 条扣费记录，团队套餐余额精确扣减一次；即使旧 Pod 僵尸迟到尝试写库或写流，均被 `epoch` CAS 与分 Key 流彻底拦截。
@@ -522,7 +522,7 @@ export const ChatStepMemoDomainReadSchema = z.object({
 - [x] **入口接入与 4 条线上护栏**：
   - [x] 抽象 `WorkflowRunTransport`（生产 BullMQ + 单测默认 Vitest Loopback 空桩）。
   - [x] 接入 `/v1/chat/completions`、`/v2/chat/completions`、`chatTest.ts`、`skill/debugChat.ts`、`auxiliaryGeneration/stream.ts` 与 `/api/core/chat/resume`；保持 `debug.ts` 本机直跑。
-  - [x] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（含 `maxmemory=0` 兜底绝对阈值）503 拒新、观察者假死超时收敛、v1 客户端主动断连即停。
+  - [x] 实现 4 条护栏：排队超时 503 + `job.remove()` 释租、内存水位检测（共享 `50%`/独立 `85%` 及 `maxmemory=0` 4GiB/1GiB 绝对兜底阈值）自动降级当前 API Pod 本机直跑（零 Redis 载荷/流写入 + `memoryPressure` 标记 + 本机租约闭环）、观察者假死超时收敛、v1 客户端主动断连即停。
   - [x] 在 `projects/app/src/service/common/bullmq/index.ts` 注册 `initWorkflowRealtimeWorker()`；清理旧 `resume.ts` 镜像双写逻辑。
 - [x] **测试验证**：
   - [x] 覆盖 `WorkflowStreamMux`（首帧追平、微批合帧、多标签页并发读、慢消费者隔离、权限裁剪、门铃丢包 1s 兜底）、租约交接、4 条护栏及全量现有对话单测。

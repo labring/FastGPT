@@ -48,7 +48,6 @@ import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/f
 import { getIpFromRequest } from '@fastgpt/service/common/geo';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { assertWorkflowStreamRedisMemoryHealthy } from '@fastgpt/service/core/workflow/stream/memoryGuard';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
 import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
@@ -175,11 +174,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     ) {
       markProfileError();
       return;
-    }
-
-    // 护栏 ②：在预写 DB 占位与抢占租约前拦截超水位的流式 Redis，直接返回 HTTP 503。
-    if (transport.mode === 'bullmq') {
-      await assertWorkflowStreamRedisMemoryHealthy();
     }
 
     const workflowFileLimits = await getWorkflowFileLimits({ teamId });

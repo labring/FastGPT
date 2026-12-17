@@ -39,7 +39,6 @@ import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
 } from '../../../workflow/dispatch/context/streamResponse';
-import { assertWorkflowStreamRedisMemoryHealthy } from '../../../workflow/stream/memoryGuard';
 import { getWorkflowRunTransport } from '../../../workflow/transport';
 import {
   createErrorFromWorkflowTransportPayload,
@@ -80,8 +79,8 @@ export type RunSkillDebugChatOptions = {
 /**
  * 执行与 HTTP 框架无关的 Skill 调试对话主流程（统一接入 `WorkflowRunTransport` 调度与流复用）。
  *
- * 权限、限流、护栏 ② 内存水位准入、轮次准备与流式消费编排在此收口，实际工作流执行由
- * BullMQ 实时 Worker（或 Vitest Loopback）完成。
+ * 权限、限流、护栏 ② 内存水位本机降级、轮次准备与流式消费编排在此收口，实际工作流执行由
+ * BullMQ 实时 Worker（或内存高压本机降级 / Vitest Loopback）完成。
  */
 export async function runSkillDebugChat({
   req,
@@ -155,11 +154,6 @@ export async function runSkillDebugChat({
       );
     }
     logger.debug('Edit debug sandbox found', { skillId, sandboxId: sandboxInstance.sandboxId });
-
-    // 护栏 ②：在写入持久化占位记录与抢租前拦截超水位的流式 Redis，返回 503。
-    if (transport.mode === 'bullmq') {
-      await assertWorkflowStreamRedisMemoryHealthy();
-    }
 
     const chatMessages = GPTMessages2Chats({ messages });
     const userQuestion = chatMessages.pop() as UserChatItemType;

@@ -8,11 +8,12 @@ import {
 } from '@fastgpt/dal/redis/workflow/stream';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
-  assertWorkflowStreamRedisMemoryHealthy,
   checkWorkflowStreamRedisMemoryPressure,
   resetWorkflowStreamMemoryGuardForTest,
   WORKFLOW_STREAM_MEMORY_CACHE_MAX_STALE_MS,
   WORKFLOW_STREAM_MEMORY_CHECK_INTERVAL_MS,
+  WORKFLOW_STREAM_SEPARATE_MAXMEMORY_RATIO,
+  WORKFLOW_STREAM_SHARED_MAXMEMORY_RATIO,
   WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES,
   WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES
 } from '@fastgpt/service/core/workflow/stream/memoryGuard';
@@ -26,7 +27,6 @@ import {
   WorkflowStreamWriter,
   WORKFLOW_STREAM_BATCH_INTERVAL_MS
 } from '@fastgpt/service/core/workflow/stream/writer';
-import { WorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
 
 /** 进程内无损模拟 WorkflowStreamStore，便于以假时钟精准验证写批、门铃、XRANGE/XREAD 竞态与防假死。 */
 const createInMemoryWorkflowStreamStore = () => {
@@ -876,45 +876,55 @@ describe('Workflow Stream Redis memory guard (Guardrail 2)', () => {
     resetWorkflowStreamMemoryGuardForTest();
   });
 
-  it('applies 50% threshold for shared Redis, 75% for separate STREAM_REDIS_URL, and 1GiB fallback when maxmemory=0', async () => {
-    // Shared Redis: 55% blocked
+  it('applies 50% threshold for shared Redis, 85% for separate STREAM_REDIS_URL, and 4GiB/1GiB fallback when maxmemory=0', async () => {
+    expect(WORKFLOW_STREAM_SHARED_MAXMEMORY_RATIO).toBe(0.5);
+    expect(WORKFLOW_STREAM_SEPARATE_MAXMEMORY_RATIO).toBe(0.85);
+
+    // Shared Redis: 49% allowed, 50% blocked (triggers local Pod fallback)
     const sharedStore = {
-      getMemoryInfo: vi.fn().mockResolvedValue({ usedMemory: 550, maxMemory: 1000 })
+      getMemoryInfo: vi
+        .fn()
+        .mockResolvedValueOnce({ usedMemory: 490, maxMemory: 1000 })
+        .mockResolvedValueOnce({ usedMemory: 500, maxMemory: 1000 })
     };
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store: sharedStore,
         separateStreamRedis: false,
         bypassCache: true
       })
-    ).rejects.toMatchObject({
-      httpStatus: 503,
-      reason: 'redis_memory_pressure'
-    });
+    ).resolves.toMatchObject({ blocked: false, thresholdRatio: 0.5, separateStreamRedis: false });
+    await expect(
+      checkWorkflowStreamRedisMemoryPressure({
+        store: sharedStore,
+        separateStreamRedis: false,
+        bypassCache: true
+      })
+    ).resolves.toMatchObject({ blocked: true, thresholdRatio: 0.5, separateStreamRedis: false });
 
-    // Separate STREAM_REDIS_URL: 60% allowed, 75% blocked
+    // Separate STREAM_REDIS_URL: 84% allowed, 85% blocked
     const separateStore = {
       getMemoryInfo: vi
         .fn()
-        .mockResolvedValueOnce({ usedMemory: 600, maxMemory: 1000 })
-        .mockResolvedValueOnce({ usedMemory: 750, maxMemory: 1000 })
+        .mockResolvedValueOnce({ usedMemory: 840, maxMemory: 1000 })
+        .mockResolvedValueOnce({ usedMemory: 850, maxMemory: 1000 })
     };
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store: separateStore,
         separateStreamRedis: true,
         bypassCache: true
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ blocked: false, thresholdRatio: 0.85, separateStreamRedis: true });
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store: separateStore,
         separateStreamRedis: true,
         bypassCache: true
       })
-    ).rejects.toBeInstanceOf(WorkflowServiceUnavailableError);
+    ).resolves.toMatchObject({ blocked: true, thresholdRatio: 0.85, separateStreamRedis: true });
 
-    // maxmemory === 0 → 1GiB absolute fallback
+    // maxmemory === 0 → 1GiB absolute fallback on separate Redis
     const unboundedStore = {
       getMemoryInfo: vi.fn().mockResolvedValue({
         usedMemory: WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES,
@@ -922,14 +932,14 @@ describe('Workflow Stream Redis memory guard (Guardrail 2)', () => {
       })
     };
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store: unboundedStore,
         separateStreamRedis: true,
         bypassCache: true
       })
-    ).rejects.toMatchObject({
-      httpStatus: 503,
-      reason: 'redis_memory_pressure'
+    ).resolves.toMatchObject({
+      blocked: true,
+      absoluteBytesLimit: WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES
     });
   });
 
@@ -987,17 +997,35 @@ describe('Workflow Stream Redis memory guard (Guardrail 2)', () => {
       })
     };
 
-    // Shared Redis defaults to 4GiB → 2GiB is allowed (does not break existing deployments)
+    // Shared Redis defaults to 4GiB → 2GiB is allowed (does not break existing deployments), 4GiB blocked
     expect(WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES).toBeGreaterThan(
       WORKFLOW_STREAM_UNBOUNDED_MAX_BYTES
     );
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store,
         separateStreamRedis: false,
         bypassCache: true
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({
+      blocked: false,
+      absoluteBytesLimit: WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES
+    });
+
+    store.getMemoryInfo.mockResolvedValueOnce({
+      usedMemory: WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES,
+      maxMemory: 0
+    });
+    await expect(
+      checkWorkflowStreamRedisMemoryPressure({
+        store,
+        separateStreamRedis: false,
+        bypassCache: true
+      })
+    ).resolves.toMatchObject({
+      blocked: true,
+      absoluteBytesLimit: WORKFLOW_STREAM_SHARED_UNBOUNDED_MAX_BYTES
+    });
 
     // Explicit unboundedMaxBytes: 0 disables maxmemory=0 fixed cap even above 4GiB
     store.getMemoryInfo.mockResolvedValueOnce({
@@ -1005,12 +1033,12 @@ describe('Workflow Stream Redis memory guard (Guardrail 2)', () => {
       maxMemory: 0
     });
     await expect(
-      assertWorkflowStreamRedisMemoryHealthy({
+      checkWorkflowStreamRedisMemoryPressure({
         store,
         separateStreamRedis: true,
         unboundedMaxBytes: 0,
         bypassCache: true
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ blocked: false });
   });
 });

@@ -126,11 +126,15 @@ const resolveWorkerUserContent = ({
 export const executeAppChatRealtimeRun = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }: {
   input: WorkflowAppChatRunInput;
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  abortSignal?: AbortSignal;
+  isLocalExecution?: boolean;
 }): Promise<void> => {
   const startTime = Date.now();
   const chatSource = {
@@ -144,6 +148,8 @@ export const executeAppChatRealtimeRun = async ({
     ...chatSource,
     writer,
     setResult,
+    abortSignal,
+    isLocalExecution,
     onCleanupBeforeError: () => {
       titleSender?.close();
     },
@@ -486,11 +492,15 @@ export const executeAppChatRealtimeRun = async ({
 export const executeAppTestRealtimeRun = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }: {
   input: WorkflowAppTestRunInput;
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  abortSignal?: AbortSignal;
+  isLocalExecution?: boolean;
 }): Promise<void> => {
   const chatSource = {
     sourceType: ChatSourceTypeEnum.app,
@@ -502,6 +512,8 @@ export const executeAppTestRealtimeRun = async ({
     ...chatSource,
     writer,
     setResult,
+    abortSignal,
+    isLocalExecution,
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
       if (!app) {
@@ -707,26 +719,34 @@ export const executeAppTestRealtimeRun = async ({
 const appChatLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }) => {
   if (input.kind !== 'appChat') return;
   await executeAppChatRealtimeRun({
     input: input as Extract<WorkflowRunInputPayload, { kind: 'appChat' }>,
     writer,
-    setResult
+    setResult,
+    abortSignal,
+    isLocalExecution
   });
 };
 
 const appTestLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
   input,
   writer,
-  setResult
+  setResult,
+  abortSignal,
+  isLocalExecution
 }) => {
   if (input.kind !== 'appTest') return;
   await executeAppTestRealtimeRun({
     input: input as Extract<WorkflowRunInputPayload, { kind: 'appTest' }>,
     writer,
-    setResult
+    setResult,
+    abortSignal,
+    isLocalExecution
   });
 };
 

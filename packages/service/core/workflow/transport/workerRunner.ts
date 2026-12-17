@@ -175,7 +175,9 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
-  listenRunScopedStopSignal = false
+  listenRunScopedStopSignal = false,
+  abortSignal,
+  isLocalExecution = false
 }: {
   input: WorkflowRunInputPayload;
   sourceType: ChatSourceTypeEnum;
@@ -190,6 +192,10 @@ export const runRealtimeWorkerLifecycle = async ({
   onCleanupBeforeError?: () => void;
   /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
   listenRunScopedStopSignal?: boolean;
+  /** 可选本机直跑模式下的内存中止信号（与失租及 run 级 Redis 停止信号合并为 `externalStopSignal`）。 */
+  abortSignal?: AbortSignal;
+  /** 为 true 时表示本机进程内执行（未落盘 Redis `wf:input`，且 `v1` 断连走内存 `abortSignal`），跳过冗余 Redis 读写。 */
+  isLocalExecution?: boolean;
 }): Promise<void> => {
   return runWithTraceCarrier(input.requestContext, async () => {
     const leaseLostController = new AbortController();
@@ -244,16 +250,22 @@ export const runRealtimeWorkerLifecycle = async ({
         }
       }
 
-      if (listenRunScopedStopSignal) {
+      if (listenRunScopedStopSignal && !isLocalExecution) {
         runStopController = await createChatStopController({
           sourceType,
           sourceId,
           chatId: buildWorkflowRunStopSignalChatId(input.runId)
         });
       }
-      const externalStopSignal = runStopController
-        ? AbortSignal.any([leaseLostController.signal, runStopController.stopSignal])
-        : leaseLostController.signal;
+      const stopSignals: AbortSignal[] = [leaseLostController.signal];
+      if (runStopController) {
+        stopSignals.push(runStopController.stopSignal);
+      }
+      if (abortSignal) {
+        stopSignals.push(abortSignal);
+      }
+      const externalStopSignal =
+        stopSignals.length === 1 ? stopSignals[0] : AbortSignal.any(stopSignals);
 
       await writer.emitStarted();
 
@@ -344,7 +356,9 @@ export const runRealtimeWorkerLifecycle = async ({
     } finally {
       await runStopController?.cleanup().catch(() => undefined);
       await workerLease?.release();
-      await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+      if (!isLocalExecution) {
+        await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
+      }
     }
   });
 };
