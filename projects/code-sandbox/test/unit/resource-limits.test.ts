@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { ProcessPool } from '../../src/pool/process-pool';
+import { useShortTaskTimeout } from '../helpers/task-timeout';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 import type { BaseProcessPool } from '../../src/pool/base-process-pool';
 import { env, RUNTIME_MEMORY_OVERHEAD_MB } from '../../src/env';
@@ -65,7 +66,7 @@ describe('内存限制', () => {
     expect(result.message).toMatch(/memory|Memory|crash|Worker|timed out/i);
 
     // 等 respawn
-    await new Promise((r) => setTimeout(r, 2000));
+    expect(await waitForCondition(() => pool.stats.idle === 1)).toBe(true);
 
     // 新 worker 应该可用
     const result2 = await pool.execute({
@@ -230,6 +231,7 @@ describe('JS CPU 密集型超时', () => {
   });
 
   it('纯计算死循环被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -243,10 +245,12 @@ describe('JS CPU 密集型超时', () => {
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/timed out|timeout/i);
     // 应该在合理时间内被终止（超时 + 一些余量）
-    expect(elapsed).toBeLessThan(30000);
+    expect(elapsed).toBeGreaterThanOrEqual(env.SANDBOX_MAX_TIMEOUT - 100);
+    expect(elapsed).toBeLessThan(env.SANDBOX_MAX_TIMEOUT + 10000);
   });
 
   it('CPU 密集型计算（大量数学运算）被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -264,6 +268,7 @@ describe('JS CPU 密集型超时', () => {
   });
 
   it('CPU 超时后 runner 可继续执行新任务', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -272,7 +277,7 @@ describe('JS CPU 密集型超时', () => {
       variables: {}
     });
 
-    await new Promise((r) => setTimeout(r, 1500));
+    expect(await waitForCondition(() => pool.stats.idle === 1)).toBe(true);
 
     const r2 = await pool.execute({
       code: `async function main() { return { ok: true }; }`,
@@ -292,6 +297,7 @@ describe('Python CPU 密集型超时', () => {
   });
 
   it('纯计算死循环被超时终止', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -304,10 +310,12 @@ describe('Python CPU 密集型超时', () => {
 
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/timed out|timeout/i);
-    expect(elapsed).toBeLessThan(30000);
+    expect(elapsed).toBeGreaterThanOrEqual(env.SANDBOX_MAX_TIMEOUT - 100);
+    expect(elapsed).toBeLessThan(env.SANDBOX_MAX_TIMEOUT + 10000);
   });
 
   it('CPU 超时后 worker 恢复正常', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -337,6 +345,7 @@ describe('JS 运行时长限制', () => {
   });
 
   it('sleep 超过 maxTimeoutMs 被终止', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
@@ -352,15 +361,17 @@ describe('JS 运行时长限制', () => {
 
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/timed out|timeout/i);
-    // 实际耗时应在 maxTimeoutMs 附近（加上 2s 余量），不会等到 sleep 结束
+    expect(elapsed).toBeGreaterThanOrEqual(env.SANDBOX_MAX_TIMEOUT - 100);
     expect(elapsed).toBeLessThan(env.SANDBOX_MAX_TIMEOUT + 10000);
   });
 
   it('异步超时后回收 worker，避免超时任务残留到下一次执行', async () => {
+    useShortTaskTimeout();
     pool = new ProcessPool(1);
     await pool.init();
 
-    const pidBefore = (pool as any).workers[0].proc.pid;
+    const pidBefore = getWorkerPid(pool);
+    expect(pidBefore).toBeTypeOf('number');
     const result = await pool.execute({
       code: `async function main() {
         await new Promise(resolve => setTimeout(resolve, ${env.SANDBOX_MAX_TIMEOUT + 5000}));
@@ -368,11 +379,12 @@ describe('JS 运行时长限制', () => {
       }`,
       variables: {}
     });
-    await new Promise((r) => setTimeout(r, 1500));
-    const pidAfter = (pool as any).workers[0].proc.pid;
+    expect(await waitForCondition(() => pool.stats.idle === 1)).toBe(true);
+    const pidAfter = getWorkerPid(pool);
 
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/timed out|timeout/i);
+    expect(pidAfter).toBeTypeOf('number');
     expect(pidAfter).not.toBe(pidBefore);
   });
 
@@ -417,6 +429,7 @@ describe('Python 运行时长限制', () => {
   });
 
   it('sleep 超过超时限制被终止', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
@@ -429,10 +442,12 @@ describe('Python 运行时长限制', () => {
 
     expect(result.success).toBe(false);
     expect(result.message).toMatch(/timed out|timeout/i);
+    expect(elapsed).toBeGreaterThanOrEqual(env.SANDBOX_MAX_TIMEOUT - 100);
     expect(elapsed).toBeLessThan(env.SANDBOX_MAX_TIMEOUT + 10000);
   });
 
   it('超时后清理 Python 子进程，避免状态残留到下一次执行', async () => {
+    useShortTaskTimeout();
     pool = new PythonIsolatedRunner(1);
     await pool.init();
 
