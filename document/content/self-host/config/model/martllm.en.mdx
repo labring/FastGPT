@@ -1,0 +1,42 @@
+---
+title: MartLLM Integration Example
+description: Connect a self-hosted FastGPT deployment to MartLLM, an OpenAI-compatible API for models from several vendors, through a model channel.
+---
+
+[MartLLM](https://martllm.com) is an API marketplace whose API follows the OpenAI format, so FastGPT can reach it through a normal OpenAI channel.
+
+Before reading this guide, make sure you've read the [Model Configuration Guide](/en/self-host/config/model/intro).
+
+## 1. Get an API Key
+
+1. Visit [MartLLM](https://martllm.com), sign up, and sign in.
+2. Create an API key in the MartLLM dashboard and keep it somewhere safe.
+
+## 2. Add Models
+
+If a model is already in the built-in catalog, enable it on the `Model Configuration` page. Otherwise [add a custom model](/en/self-host/config/model/intro#add-a-custom-model).
+
+MartLLM model IDs keep their `vendor/model` prefix, so enter them exactly as `GET https://api.martllm.com/v1/models` lists them.
+
+| Model ID                      | Context | Max Output |
+| ----------------------------- | ------- | ---------- |
+| `deepseek/deepseek-v3.2`      | 160K    | 32K        |
+| `anthropic/claude-sonnet-4.6` | 1000K   | 64K        |
+
+## 3. Add a Model provider
+
+On the Model providers page, click "Add Channel" and fill in the MartLLM channel:
+
+- **Name**: Custom channel name, e.g., `MartLLM`
+- **Protocol type**: Select **OpenAI**
+- **Proxy URL**: `https://api.martllm.com/v1`
+- **API Key**: Enter the MartLLM API key from step 1
+- **Models**: Select the models you enabled or added (such as `deepseek/deepseek-v3.2`)
+
+## 4. Test Models
+
+After configuration, click the test button in the channel list to verify channel connectivity and model availability.
+
+## 5. Associate Existing Channel
+
+You can also find the corresponding model on the "Model Configuration" page, open "Associate Existing Channel", select and test whether the channel is working properly, and click "Associate".
