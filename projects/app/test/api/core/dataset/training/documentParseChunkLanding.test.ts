@@ -2561,6 +2561,283 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 45_000);
 
+  it('preserves manual pushData across duplicate initial crawls and safely cancels uncommitted A->B->A reverts (queued & failed) while preserving 409 on committed parseRunId', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+
+    try {
+      const { root, dataset, datasetId } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk
+      });
+
+      // 1) 首次抓取新页入队（hashRawText 为 undefined）-> 手工 pushData 成功（1 条）-> 再次抓取相同 URL 与正文
+      //    不得挂上 clearBeforePromote，Worker 完成后应保留网页分块 + 手工追加行（零丢块）
+      const pageBody = Array.from(
+        { length: 12 },
+        (_, i) => `Initial crawl paragraph ${i}: ${'detailed content segment '.repeat(35)}`
+      ).join('\n\n');
+      const freshPage = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: pageBody,
+        asyncStaging: true,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Fresh Crawl Page',
+          rawLink: 'https://revert.example.com/fresh',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          chunkSize: 512
+        }
+      });
+      const pushOnFresh = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: freshPage.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          data: [{ q: 'Manual row appended before first crawl completes' }]
+        }
+      });
+      expect(pushOnFresh.code).toBe(200);
+      expect(await countDatasetDataDocs({ collectionId: freshPage.collectionId })).toBe(1);
+
+      const freshBeforeRecrawl = await colRepo.findById({
+        id: freshPage.collectionId,
+        teamId: String(root.teamId)
+      });
+      const firstTempKey = freshBeforeRecrawl!.training!.parse!.rawTextS3Key!;
+      const scheduleDelSpy = vi.spyOn(s3Utils, 'scheduleS3Deletion');
+      expect(
+        await syncCollection(
+          { ...freshBeforeRecrawl!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: pageBody, title: 'Fresh Crawl Page' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.success);
+
+      const freshAfterRecrawl = await colRepo.findById({
+        id: freshPage.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(freshAfterRecrawl?.training?.parse?.clearBeforePromote).toBeUndefined();
+      expect(scheduleDelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ bucketName: 'private', key: firstTempKey, delayMs: 0 })
+      );
+
+      let worker = await initDatasetTrainingWorker();
+      try {
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({
+              id: freshPage.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(col?.training?.parse).toBeUndefined();
+          },
+          { timeout: 20_000 }
+        );
+      } finally {
+        await worker.close();
+      }
+      const freshLandedDocs = await findDatasetDataDocs({ collectionId: freshPage.collectionId });
+      expect(freshLandedDocs.length).toBeGreaterThan(2);
+      expect(
+        freshLandedDocs.some((d) =>
+          d.q.includes('Manual row appended before first crawl completes')
+        )
+      ).toBe(true);
+
+      // 2) A -> B (排队中未提交) -> A：撤销未提交的 B 替换任务并回收 keyB，解锁写入，启动 Worker 后不发布 B 且保留 A + 手工行
+      const bodyA = 'Landed content A';
+      const bodyB = 'Transient content B that reverts before worker runs';
+      const colA = await createCollectionAndInsertData({
+        dataset: DatasetSchema.parse(dataset),
+        rawText: bodyA,
+        createCollectionParams: {
+          datasetId,
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          type: DatasetCollectionTypeEnum.link,
+          name: 'Revert Page',
+          rawLink: 'https://revert.example.com/aba',
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk
+        }
+      });
+      const pushManualA = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: colA.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          data: [{ q: 'Manual row kept across A->B->A' }]
+        }
+      });
+      expect(pushManualA.code).toBe(200);
+      expect(await countDatasetDataDocs({ collectionId: colA.collectionId })).toBe(2);
+
+      const snapshotA = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(
+        await syncCollection(
+          { ...snapshotA!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyB, title: 'Revert Page B' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.success);
+      const snapshotBQueued = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      const keyBQueued = snapshotBQueued!.training!.parse!.rawTextS3Key!;
+      expect(snapshotBQueued?.training?.parse?.clearBeforePromote).toBe(true);
+
+      scheduleDelSpy.mockClear();
+      expect(
+        await syncCollection(
+          { ...snapshotBQueued!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyA, title: 'Revert Page' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.sameRaw);
+      expect(scheduleDelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ bucketName: 'private', key: keyBQueued, delayMs: 0 })
+      );
+      const afterQueuedRevert = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(afterQueuedRevert?.training?.parse).toBeUndefined();
+
+      // 启动 Worker 后确认 B 不会被发布，且原有 A + 手工行 100% 完好，同时可继续正常写入
+      worker = await initDatasetTrainingWorker();
+      try {
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({
+              id: colA.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(col?.training).toBeUndefined();
+          },
+          { timeout: 15_000 }
+        );
+      } finally {
+        await worker.close();
+      }
+      const docsAfterQueuedRevert = await findDatasetDataDocs({ collectionId: colA.collectionId });
+      expect(docsAfterQueuedRevert).toHaveLength(2);
+      expect(docsAfterQueuedRevert.some((d) => d.q.includes('Landed content A'))).toBe(true);
+      expect(
+        docsAfterQueuedRevert.some((d) => d.q.includes('Manual row kept across A->B->A'))
+      ).toBe(true);
+
+      // 3) A -> B (容量失败进入 parse error) -> A：同样安全撤销失败任务不触发清旧，保留 A + 手工行并解锁写入
+      const snapshotBeforeFailedB = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(
+        await syncCollection(
+          { ...snapshotBeforeFailedB!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyB, title: 'Revert Page B Failed' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.success);
+      const snapshotBForFail = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      const keyBFailed = snapshotBForFail!.training!.parse!.rawTextS3Key!;
+
+      const limitFailSpy = vi
+        .spyOn(teamLimit, 'checkDatasetIndexLimit')
+        .mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
+      worker = await initDatasetTrainingWorker();
+      try {
+        await vi.waitFor(
+          async () => {
+            const col = await colRepo.findById({
+              id: colA.collectionId,
+              teamId: String(root.teamId)
+            });
+            expect(col?.training?.parse?.status).toBe('error');
+          },
+          { timeout: 15_000 }
+        );
+      } finally {
+        limitFailSpy.mockRestore();
+        await worker.close();
+      }
+
+      const snapshotBError = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      scheduleDelSpy.mockClear();
+      expect(
+        await syncCollection(
+          { ...snapshotBError!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyA, title: 'Revert Page' } }
+        )
+      ).toBe(DatasetCollectionSyncResultEnum.sameRaw);
+      expect(scheduleDelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ bucketName: 'private', key: keyBFailed, delayMs: 0 })
+      );
+      const afterFailedRevert = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      expect(afterFailedRevert?.training?.parse).toBeUndefined();
+      const docsAfterFailedRevert = await findDatasetDataDocs({ collectionId: colA.collectionId });
+      expect(docsAfterFailedRevert).toHaveLength(2);
+      expect(docsAfterFailedRevert.some((d) => d.q.includes('Landed content A'))).toBe(true);
+      expect(
+        docsAfterFailedRevert.some((d) => d.q.includes('Manual row kept across A->B->A'))
+      ).toBe(true);
+      const pushUnlockedAfterRevert = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: colA.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          data: [{ q: 'Unlocked append after A->B(error)->A' }]
+        }
+      });
+      expect(pushUnlockedAfterRevert.code).toBe(200);
+
+      // 4) 已提交 parseRunId 的替换批次仍受 409 互斥保护，回退同步不得打断清旧/转正
+      await colRepo.bumpOrInitializeTraining({
+        teamId: String(root.teamId),
+        datasetId,
+        collectionId: colA.collectionId,
+        mode: {
+          kind: 'bump',
+          resume: true,
+          activateParse: true,
+          parsePayload: { clearBeforePromote: true }
+        }
+      });
+      await colRepo.claimTrainingRun({ collectionId: colA.collectionId, runId: 'committed-b-run' });
+      expect(
+        await colRepo.commitTrainingParseStaging({
+          collectionId: colA.collectionId,
+          runId: 'committed-b-run',
+          parseRunId: 'committed-b-parse-run',
+          stagedCount: 1
+        })
+      ).toBe(true);
+      const committedCol = await colRepo.findById({
+        id: colA.collectionId,
+        teamId: String(root.teamId)
+      });
+      await expect(
+        syncCollection(
+          { ...committedCol!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText: bodyA, title: 'Revert Page' } }
+        )
+      ).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      await redis.close();
+    }
+  }, 45_000);
+
   it('rolls back formal inserts and staging deletes when advanceTrainingParsePromotion or completeTrainingParse returns false', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
