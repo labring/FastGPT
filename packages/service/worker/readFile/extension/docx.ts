@@ -4,6 +4,7 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type ReadRawTextByBuffer, type ReadFileResponse, type UploadFileHandler } from '../type';
 import { html2md } from '../../htmlStr2Md/utils';
+import { toTransferableArrayBuffer } from '../../utils/base64ImageUpload';
 import { getWorkerLogger } from '../../utils/logger';
 import { resolveMimeExtension } from '../../../common/s3/utils/mime';
 import { estimateFileParseMemoryBytes } from '../../fileParseResource';
@@ -11,6 +12,8 @@ import { preflightZipArchive } from './zipPreflight';
 
 const DOCX_MAX_ZIP_ENTRIES = 10_000;
 const DOCX_MAX_XML_BYTES = 64 * 1024 * 1024;
+const DOCX_IMAGE_UPLOAD_CONCURRENCY = 3;
+const DOCX_IMAGE_UPLOAD_WINDOW_BYTES = 8 * 1024 * 1024;
 const PACKAGE_RELATIONSHIPS_PATH = '_rels/.rels';
 const MAMMOTH_STYLE_MAP_PATH = 'mammoth/style-map';
 const PACKAGE_RELATIONSHIPS_NAMESPACE =
@@ -207,9 +210,7 @@ export const preflightDocx = async ({
   });
 };
 
-/**
- * read docx to markdown
- */
+/** 通过预检后将 DOCX 转成 Markdown，图片上传完成后按文档顺序还原引用。 */
 export const readDocsFile = async (
   { buffer }: ReadRawTextByBuffer,
   options: {
@@ -232,43 +233,77 @@ export const readDocsFile = async (
   }
 
   try {
-    const { value: html } = await mammoth.convertToHtml(
-      {
-        buffer
-      },
-      {
-        ignoreEmptyParagraphs: false,
-        convertImage: images.imgElement(async (image) => {
-          const mime = image.contentType;
-          const name = `${crypto.randomUUID()}${resolveMimeExtension(mime)}`;
+    // Mammoth 逐张等待 convertImage。先返回本次生成的临时文件名，上传与后续读图重叠。
+    const pending = new Set<Promise<void>>();
+    const imageKeys = new Map<string, string | undefined>();
+    let pendingBytes = 0;
+    const { value: html } = await mammoth
+      .convertToHtml(
+        {
+          buffer
+        },
+        {
+          ignoreEmptyParagraphs: false,
+          convertImage: images.imgElement(async (image) => {
+            const mime = image.contentType;
+            const name = `${crypto.randomUUID()}${resolveMimeExtension(mime)}`;
 
-          if (!options.uploadFile) {
-            logger.warn('Missing image upload handler when parsing docx image', { name, mime });
-            throw new Error('Missing imageKeyOptions.prefix for parsed document image upload');
-          }
+            if (!options.uploadFile) {
+              logger.warn('Missing image upload handler when parsing docx image', { name, mime });
+              throw new Error('Missing imageKeyOptions.prefix for parsed document image upload');
+            }
 
-          const imageBuffer = await image.read();
-          const imageArrayBuffer = new Uint8Array(imageBuffer.byteLength);
-          imageArrayBuffer.set(imageBuffer);
-          const { key } = await options
-            .uploadFile({
-              name,
-              mime,
-              buffer: imageArrayBuffer.buffer
-            })
-            .catch((error) => {
-              logger.warn('Failed to upload docx image from worker', { name, mime, error });
-              throw error;
-            });
+            // 先等空位再解压。Mammoth 读完才知道实际字节数，单张超过窗口时允许独占上传。
+            while (
+              pending.size >= DOCX_IMAGE_UPLOAD_CONCURRENCY ||
+              pendingBytes >= DOCX_IMAGE_UPLOAD_WINDOW_BYTES
+            ) {
+              await Promise.race(pending);
+            }
+            const imageBuffer = await image.read();
+            const size = imageBuffer.byteLength;
+            while (pending.size && pendingBytes + size > DOCX_IMAGE_UPLOAD_WINDOW_BYTES) {
+              await Promise.race(pending);
+            }
 
-          return {
-            src: key
-          };
-        })
-      }
-    );
+            const upload = options
+              .uploadFile({ name, mime, buffer: toTransferableArrayBuffer(imageBuffer) })
+              .then(({ key }) => {
+                imageKeys.set(name, key);
+              })
+              .catch((error) => {
+                logger.warn('Failed to upload docx image from worker', { name, mime, error });
+                imageKeys.set(name, undefined);
+              })
+              .finally(() => {
+                pendingBytes -= size;
+                pending.delete(upload);
+              });
+            pendingBytes += size;
+            pending.add(upload);
+            return { src: name };
+          })
+        }
+      )
+      .finally(() => Promise.all(pending));
 
-    const { rawText } = await html2md(html);
+    // 只处理 Mammoth 输出中本次生成的图片。沿用其单图失败时跳过节点的行为，保留 alt 和正文。
+    const resolvedHtml =
+      imageKeys.size === 0
+        ? html
+        : html.replace(/<img\b[^<>]*>/g, (tag) => {
+            const name = tag.match(/ src="([^"]+)"/)?.[1];
+            if (!name || !imageKeys.has(name)) return tag;
+            const key = imageKeys.get(name);
+            if (key === undefined) return '';
+            const escaped = key
+              .replace(/&/g, '&amp;')
+              .replace(/"/g, '&quot;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+            return tag.replace(` src="${name}"`, () => ` src="${escaped}"`);
+          });
+    const { rawText } = await html2md(resolvedHtml);
 
     return {
       rawText
