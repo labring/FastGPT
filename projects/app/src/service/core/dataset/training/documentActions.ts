@@ -16,7 +16,10 @@ import {
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
+import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
+import { scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { parseChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   enqueueDatasetTrainingBatch,
@@ -322,7 +325,17 @@ export const cancelDocumentTrainingTask = async (
     return false;
   }
 
-  const updated = await injectRepo(DatasetCollectionRepoToken).cancelTrainingTask({
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const parseAdmission = cancelParse
+    ? await datasetCollectionRepo.findTrainingAdmissionById({
+        id: String(collectionId),
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        tx
+      })
+    : null;
+
+  const updated = await datasetCollectionRepo.cancelTrainingTask({
     teamId: String(teamId),
     datasetId: String(datasetId),
     collectionId: String(collectionId),
@@ -330,6 +343,17 @@ export const cancelDocumentTrainingTask = async (
     tx
   });
   if (!updated) return false;
+
+  const cancelRawTextS3Key = cancelParse
+    ? parseAdmission?.training?.parse?.rawTextS3Key
+    : undefined;
+  if (
+    cancelRawTextS3Key &&
+    !parseChunkImageKey(cancelRawTextS3Key) &&
+    isAuthorizedDatasetFileS3Key({ key: cancelRawTextS3Key, datasetId: String(datasetId) })
+  ) {
+    await scheduleS3Deletion({ bucketName: 'private', key: cancelRawTextS3Key, delayMs: 0, tx });
+  }
 
   if (cancelIndex) {
     if (isInitialIndex) {

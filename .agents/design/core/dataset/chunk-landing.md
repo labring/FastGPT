@@ -22,13 +22,17 @@
 
 ### 2.2 极简状态机与完整性不变量（零新枚举、零 `phase` 字段）
 
-- 冻结 `dataset_collections.training.parse.status` 为 `'active' | 'error'`，仅在 `training.parse` 下新增可选字段：`parseRunId?: string`、`stagedCount?: number`、`nextPromoteSeq?: number`。
-- **所有非空异步解析（普通分块 / 增强 / 图片 / 模板 / 备份 / QA）统一强制走独立暂存表**（已移除 `DATASET_CHUNK_STAGING_ENABLED` 开关，消除默认关闭回退超大单事务的风险）：
-  - **未提交暂存态（`parse.status === 'active'` 且无 `parseRunId`）**：Worker 本地生成 `parseRunId = randomUUID()`，在每条暂存记录上绑定当前执行权 `trainingRunId = ownership.runId`，按 500 条 / 4 MiB 分页写入 `dataset_parse_chunks`。
+- 冻结 `dataset_collections.training.parse.status` 为 `'active' | 'error'`，仅在 `training.parse` 下新增可选字段：`parseRunId?: string`、`stagedCount?: number`、`nextPromoteSeq?: number`、`rawTextS3Key?: string`、`pendingName?: string`、`clearBeforePromote?: boolean`。
+- **所有异步解析（含普通分块 / 增强 / 图片 / 模板 / 备份 / QA / `syncCollection` / Pro `websiteProcessor`）统一走「先有集合 → Worker 分批暂存 → （可选）分批清理旧数据 → Worker 分批转正」单一路径**（已彻底移除 `DATASET_CHUNK_STAGING_ENABLED` 与 `preparePreStagedCollection` 等先分块后建集合路径）：
+  - **未提交暂存态（`parse.status === 'active'` 且无 `parseRunId`）**：Worker 本地生成 `parseRunId = randomUUID()`，在每条暂存记录上绑定当前执行权 `trainingRunId = ownership.runId`，按 500 条 / 4 MiB 分页写入 `dataset_parse_chunks`。若 `rawTextS3Key` 存在则直接从临时 S3 对象读取原文（无需重抓源站/重爬网页），`clearBeforePromote: true` 时按净增量 `estimatedNewLen - existingCollectionDataCount` 校验容量，并在失败时保留旧集合与正式分块。
     - **结构化 CSV 流式解析**：通过 `streamDatasetBackupCsvBatches`（受控 `Papa.parse` `pause/resume`）直接每 500 条原地转分块并落暂存，避免 Worker 构造百万行数组与全量分块对象（百万行 CSV 内存由 ~490 MiB 降至 <50 MiB）。
     - **受管内联图片归属预校验**：每页写入暂存前调用 `persistChunkImageReferences`（无受管图片时零 DB 查询），提前拦截旧集合备份中的非法图片引用并标记 `failTrainingParse`，避免污染正式表或在索引阶段死循环消耗向量模型调用。
-  - **原子提交点**：全部分页落入暂存表后，在 **1 个短事务** 内锁住 `training.runId`，原子写入 `parseRunId`、`stagedCount`、`nextPromoteSeq = 0`、集合元信息，并在同一事务 `tx` 内调用平台统一的 `pushLLMTrainingUsage(prepared.paragraphUsage, { event, tx })` 登记 `usage_tasks` 持久化用量事件。
-  - **同 Worker 搬运转正态（`parse.status === 'active'` 且存在 `parseRunId`）**：
+  - **原子提交点**：全部分页落入暂存表后，在 **1 个短事务** 内锁住 `training.runId`，原子写入 `parseRunId`、`stagedCount`（仅 `clearBeforePromote: true` 时允许为 `0`）、`nextPromoteSeq = 0`、集合元信息（含 `pendingName`、`hashRawText`、`updateTime`），unset `rawTextS3Key` / `pendingName` 并 `scheduleS3Deletion(delayMs: 0, tx)` 释放临时 S3 原文，在同一事务 `tx` 内调用平台统一的 `pushLLMTrainingUsage(prepared.paragraphUsage, { event, tx })` 登记 `usage_tasks` 持久化用量事件。
+  - **原地同步清理旧数据态（`parse.status === 'active'`、`parseRunId` 存在且 `clearBeforePromote === true`）**：
+    1. 每次 500 条短事务分批清空旧集合的 `dataset_qa_trainings` 与 `dataset_datas`，同步通过 `publishVectorChange` 投递向量删除事件（崩溃后天然幂等续跑）。
+    2. 清理期间对并发 `pushData`、`insertData`、`insertImages` 及重复 `syncCollection` 均返回 **HTTP 409**（接口层快速校验 + 事务内 `lockForChunkWrite` / `bumpOrInitializeTraining` 原子写锁双保护），且跳过团队配额暂停。
+    3. 全部旧数据清空后调用 `finishTrainingParseClearing`（`stagedCount === 0` 时直接 `completeParse: true` 结束解析；否则仅清除 `clearBeforePromote` 进入转正）。
+  - **同 Worker 搬运转正态（`parse.status === 'active'`、`parseRunId` 存在且 `clearBeforePromote !== true`）**：
     1. 主库读取 `listBatchForPromotion({ limit: 500, maxBytes: 4 MiB })`（多探 1 条精确判定 `hasMore`，逐行严格校验）。
     2. **严格连续性与总数校验**：校验本页 `seq` 从 `nextPromoteSeq` 连续递增；末页（`!hasMore`）必须严格满足 `nextPromoteSeq + items.length === stagedCount`，任何头部/中部/尾部缺行立即抛错拒收，杜绝静默丢块。
     3. 在 **1 个短事务** 内：锁住 `training.runId` → 按 `target` 分别写入 `dataset_datas`（`createPendingDatasetData`）或 `dataset_qa_trainings`（`createQaTrainingData`），均保留预生成 `_id` 保证幂等 → `deleteByIds` 精确删除本页暂存行 → 若 `hasMore` 调用 `advanceTrainingParsePromotion` 原子推进 `nextPromoteSeq`，否则调用 `completeTrainingParse({ expectedParseRunId: parseRunId })` 清除 `training.parse`。
@@ -38,9 +42,9 @@
 | 路径 | 改造后处理方式 |
 |---|---|
 | `fileId`、`localFile`、`text`、`link`、`apiCollection`/`V2`、`reTrainingCollection`、`createWithFiles`、`templateV2`/`backupV2` | 统一走 `documentWorker.processParse` → 分批暂存（含 QA、流式 CSV、图片校验）→ 逐页转正。 |
-| `syncCollection`（主仓单文档/API 文件同步） | 复用首次读取到的 `rawText` 与 `hashStr(rawText)`，在删除旧集合前先通过 `preparePreStagedCollection` 完成切块、容量校验与分页暂存，再以单条短事务原子删旧建新、继承 ACL 并绑定已提交 `parseRunId`，由 Worker 直接转正（不重复抓取源站，且任何前置失败均保留旧集合）。 |
+| `syncCollection`（主仓单文档/API 文件同步） | 原地保留现有集合 `_id`、权限、标签与 `chunkImagePrefixId`：将首次读取的 `rawText` 写入临时 S3（事务内原子移除 3h TTL），以单条短事务激活 `training.parse = { status: 'active', rawTextS3Key, pendingName, clearBeforePromote: true }` 并入队，由 Worker 读取临时 S3 分批暂存 → 提交并释放临时 S3 → 500 条分批清理旧数据与向量 → 分批转正（失败不伤旧数据、不重抓源站）。 |
 | Pro `externalFileUrl`（外部文件链接创建） | 校验必填非空 `externalFileId`（拒绝无效请求且不建集合），移除 HTTP 内同步 `readDatasetSourceRawText`，鉴权与入口容量预检后直接投递解析队列。 |
-| Pro `websiteProcessor`（整站爬虫同步） | 保留爬虫抓取的 `item.content` 与 `hashRawText`（不重复爬取），通过 `createCollectionAndInsertData({ asyncStaging: true })` 复用 `preparePreStagedCollection` 预暂存并在短事务内原子建集合 + 绑定已提交 `parseRunId`，由 Worker 逐页转正。 |
+| Pro `websiteProcessor`（整站爬虫同步） | 保留爬虫抓取的 `item.content` 与 `hashRawText`（不重复爬取），通过 `createCollectionAndInsertData({ asyncStaging: true })` 预检模型与容量、将 `rawText` 写入临时 S3、先建集合并绑定 `training.parse = { status: 'active', rawTextS3Key }`，由 Worker 读取临时 S3 分批暂存并转正。 |
 | V1 `template`/`backup`（已弃用）、`pushData`（限 200 条）、`images`/`insertImages`、`insertData` | 小规模有界同步路径，V1 硬限 5 万条，保持原接口契约。 |
 
 ### 2.4 关键边界与容错不变量
@@ -50,7 +54,7 @@
 | 超长在途写入（>24h）与孤儿清理竞争 | 双防线闭环：① 暂存行记录 `trainingRunId`，孤儿巡检调用 `isTrainingParseRunProtected` 同时保护「已提交 `parseRunId`」与「仍被集合当前活跃 `training.runId` 持有的在途写入」；② 提交记录 `stagedCount`、转正按 `nextPromoteSeq` 校验严格连续 `seq`，缺任意 1 行拒绝完成。 |
 | 原子提交 / 单页转正 `DbTransactionOutcomeUnknownError` | 提交未知时回查主库：确认命中 `parseRunId` 则补调 `enqueueUsageSettlement(teamId)` 后继续搬运；回查也失败则保留暂存交 BullMQ 接管。搬运单页未知时回查主库同步最新 `nextPromoteSeq` 幂等续跑（无进展超 3 次退避重试）。 |
 | 取消任务与配额暂停 | 提交前（无 `parseRunId`）可瞬时取消且不误伤并发 `pushData`；提交后拒绝取消且团队配额暂停跳过已提交批次，搬运完毕后在 QA/索引阶段再暂停。 |
-| 删除集合 / 删库 / 孤儿巡检 | 主事务仅删正式表与集合文档，在 `tx.afterCommit` 分页清理暂存表，并由定时孤儿巡检按 `(createdAt, _id)` 键集游标兜底回收。 |
+| 删除集合 / 删库 / 取消 / 孤儿巡检 | 主事务仅删正式表与集合文档，在事务内 `scheduleS3Deletion(delayMs: 0, tx)` 释放 `training.parse.rawTextS3Key`（即便 `delFile: false` 或被新同步覆盖），在 `tx.afterCommit` 分页清理暂存表，并由定时孤儿巡检按 `(createdAt, _id)` 键集游标兜底回收。 |
 
 ## 3. 模板与备份导入接口演进
 
@@ -62,14 +66,14 @@
 
 ## 4. 升级与兼容
 
-- `dataset_collections.training.parse` 仅增可选字段（`parseRunId`、`stagedCount`、`nextPromoteSeq`），不改枚举。
+- `dataset_collections.training.parse` 仅增可选字段（`parseRunId`、`stagedCount`、`nextPromoteSeq`、`rawTextS3Key`、`pendingName`、`clearBeforePromote`），不改枚举。
 - `dataset_parse_chunks` 启动期异步补建 `fg_dpc_scope_run_seq` 与 `fg_dpc_created_at`，无需停服迁移存量业务表。
-- **严禁新旧 `datasetTraining` 消费端混跑**：本版本全面启用独立暂存表且 `syncCollection` / Pro `websiteProcessor` 会在提交前预写入 `training.parse.parseRunId`；而 v4.18.3 及更早版本的 Worker 仅按 `training.parse.status === 'active'` 领取任务并清除整个 `training.parse`，若混跑可能覆盖预暂存内容或重复写入部分转正的批次。
-  - **升级切换顺序**：先停止全部旧版（v4.18.3 及更早）`datasetTraining` 消费端实例并确认退出，再启动新版 App / Worker 与配套 Pro PR（启用 `externalFileUrl` 异步解析与 `websiteProcessor` 预暂存）；AI 分段计费直接复用主干 `usage_tasks` 事务外盒。
-  - **回滚切换顺序**：先停止新版任务写入入口（含 Pro 预暂存生产端），保留新版 Worker 继续消费直至全部在途与已提交 `training.parse.parseRunId` 批次排空（确认库中无 `training.parse.parseRunId` 残留且 `dataset_parse_chunks` 已清空），再启动旧版镜像。
+- **严禁新旧 `datasetTraining` 消费端混跑**：本版本全面启用独立暂存表与临时 S3 `rawTextS3Key` / 原地同步 `clearBeforePromote` 清理阶段；而 v4.18.3 及更早版本的 Worker 仅按 `training.parse.status === 'active'` 领取任务且不识别 `rawTextS3Key`/`clearBeforePromote`/`parseRunId`，若混跑可能导致误抓源站、漏删旧数据或重复写入部分转正的批次。
+  - **升级切换顺序**：先停止全部旧版（v4.18.3 及更早）`datasetTraining` 消费端实例并确认退出，再启动新版 App / Worker 与配套 Pro PR；AI 分段计费直接复用主干 `usage_tasks` 事务外盒。
+  - **回滚切换顺序**：先停止新版任务写入入口，保留新版 Worker 继续消费直至全部在途与已提交 `training.parse`（含 `rawTextS3Key`/`clearBeforePromote`/`parseRunId`）批次排空（确认库中无残留且 `dataset_parse_chunks` 已清空），再启动旧版镜像。
 
 ## 5. 验收与压测清单
 
-- [x] DAL 契约测试：`DatasetParseChunkRepository`（含 `target: 'qa' | 'data'`、`trainingRunId`、`maxBytes` 小批量游标有界读取与实际读量校验、OceanBase fail-closed、`DbUniqueConflictError`、损坏行严格报错、`fg_dpc_created_at` 键集游标）与 `DatasetCollectionRepository`（`stagedCount`/`nextPromoteSeq`、`advanceTrainingParsePromotion`、`isTrainingParseRunProtected`、`preCommittedParse`）。
-- [x] 集成测试：流式 CSV 500 条分页暂存、跨集合图片引用暂存前拦截（零正式行/零向量调用）、QA 统一分批暂存与转正、`websiteProcessor` 预暂存 `asyncStaging` 无重抓转正、`syncCollection` 预暂存失败保留旧数据 / 源站不可用不丢新数据 / AI 分段改写后同源连续同步返回 `sameRaw`、旧版 v4.18.3 领取条件交接排空验证、24h 在途写入防孤儿误删与失权后回收、头部/尾部缺页 `seq` 连续性与总数拦截、双故障提交/搬运恢复、`usage_tasks` 原子精确一次计费、V1 5 万限制与 V2 100% 容量口径、Pro `externalFileUrl`（含缺参/空串拒绝）与 `websiteProcessor` 单测。
+- [x] DAL 契约测试：`DatasetParseChunkRepository`（含 `target: 'qa' | 'data'`、`trainingRunId`、`maxBytes` 小批量游标有界读取与实际读量校验、OceanBase fail-closed、`DbUniqueConflictError`、损坏行严格报错、`fg_dpc_created_at` 键集游标）、`DatasetCollectionRepository`（`parsePayload`/`listParseRawTextKeysByIds`/`failTrainingParse` 保留字段/`commitTrainingParseStaging` 支持 `stagedCount >= 0`/`finishTrainingParseClearing`/`lockForChunkWrite`/`advanceTrainingParsePromotion`/`isTrainingParseRunProtected`）、`DatasetDataRepository`（`listBatchForClearing`/`deleteByIds`）与 `DatasetQaTrainingRepository`（`deleteBatchByCollection`）。
+- [x] 集成测试：流式 CSV 500 条分页暂存、跨集合图片引用暂存前拦截（零正式行/零向量调用）、QA 统一分批暂存与转正、`websiteProcessor` 先建集合 + 临时 S3 无重抓转正、`syncCollection` 原地保留 `_id` / 失败保留旧数据 / 失误后重试不重抓 / 0 分块清空旧数据 / 多批 `clearing`（>500 条 + 向量 + QA）+ 409 并发写锁 + 崩溃续跑 / AI 分段改写后同源连续同步返回 `sameRaw`、取消/删集合临时 S3 回收、旧版 v4.18.3 领取条件交接排空验证、24h 在途写入防孤儿误删与失权后回收、头部/尾部缺页 `seq` 连续性与总数拦截、双故障提交/搬运恢复、`usage_tasks` 原子精确一次计费、V1 5 万限制与 V2 100% 容量口径、Pro `externalFileUrl`（含缺参/空串拒绝）与 `websiteProcessor` 单测。
 - [x] 性能与压测验证：100 万分块真实 MongoDB 8 全链路压测 + 100 万行 4MB CSV Worker 流式解析内存实测。

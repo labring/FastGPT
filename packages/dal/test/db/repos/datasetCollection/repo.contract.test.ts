@@ -1192,44 +1192,207 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
-    // bumpOrInitializeTraining 支持 preCommittedParse（用于网站爬虫预暂存原子建集合）
-    const [preStagedDoc] = await repo.createMany({
+    // bumpOrInitializeTraining 支持 parsePayload（rawTextS3Key / pendingName / clearBeforePromote），
+    // failTrainingParse 保留上述字段供重试与回收，finishTrainingParseClearing 守卫推进/完成，lockForChunkWrite 在 clearing 阶段拦截并发写入
+    const [syncDoc] = await repo.createMany({
       items: [
         {
           teamId,
           tmbId,
           datasetId,
           type: DatasetCollectionTypeEnum.link,
-          name: 'Pre-Staged Page',
-          nameSortKey: '0:p:1:pre-staged page'
+          name: 'In-Place Sync Page',
+          nameSortKey: '0:i:1:in-place sync page'
         }
       ]
     });
-    await repo.bumpOrInitializeTraining({
-      teamId,
-      datasetId,
-      collectionId: preStagedDoc._id,
-      mode: {
-        kind: 'initialize',
-        usageId,
-        activateParse: true,
-        preCommittedParse: { parseRunId: 'pre-staged-run', stagedCount: 42 }
-      }
-    });
     expect(
-      await repo.claimTrainingRun({ collectionId: preStagedDoc._id, runId: 'run-pre-staged' })
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: {
+          kind: 'initialize',
+          usageId,
+          activateParse: true,
+          parsePayload: {
+            rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
+            pendingName: 'Renamed Sync Page',
+            clearBeforePromote: true
+          }
+        }
+      })
+    ).toBe(true);
+    expect(await repo.listParseRawTextKeysByIds({ teamId, collectionIds: [syncDoc._id] })).toEqual([
+      {
+        _id: syncDoc._id,
+        datasetId,
+        training: {
+          parse: {
+            rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`
+          }
+        }
+      }
+    ]);
+    expect(
+      await repo.claimTrainingRun({ collectionId: syncDoc._id, runId: 'run-sync-1' })
     ).not.toBeNull();
     expect(
-      await repo.findActiveTrainingParseState({
-        collectionId: preStagedDoc._id,
-        runId: 'run-pre-staged'
-      })
+      await repo.findActiveTrainingParseState({ collectionId: syncDoc._id, runId: 'run-sync-1' })
     ).toEqual({
       active: true,
-      parseRunId: 'pre-staged-run',
-      stagedCount: 42,
-      nextPromoteSeq: 0
+      rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
+      pendingName: 'Renamed Sync Page',
+      clearBeforePromote: true
     });
+    // 未提交 parseRunId 之前允许并发写分块（不处于 clearing）
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      true
+    );
+
+    // failTrainingParse 必须保留 rawTextS3Key / pendingName / clearBeforePromote 供重试与清理
+    expect(
+      await repo.failTrainingParse({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        errorMsg: 'temp quota error'
+      })
+    ).toBe(true);
+    const failedSyncDoc = await repo.findById({ id: syncDoc._id, teamId });
+    expect(failedSyncDoc?.training?.parse).toEqual({
+      status: 'error',
+      errorMsg: 'temp quota error',
+      rawTextS3Key: `dataset/${datasetId}/sync-raw.txt`,
+      pendingName: 'Renamed Sync Page',
+      clearBeforePromote: true
+    });
+
+    // 重试恢复并提交 parseRunId 进入 clearing：unset rawTextS3Key/pendingName，拦截并发追加与推进
+    await repo.retryTrainingParse({ teamId, datasetId, collectionId: syncDoc._id });
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        parseRunId: 'sync-parse-run',
+        stagedCount: 5,
+        update: {
+          name: 'Renamed Sync Page',
+          nameSortKey: '0:r:1:renamed sync page',
+          hashRawText: 'hash-v2'
+        }
+      })
+    ).toBe(true);
+    expect(
+      await repo.findActiveTrainingParseState({ collectionId: syncDoc._id, runId: 'run-sync-1' })
+    ).toEqual({
+      active: true,
+      parseRunId: 'sync-parse-run',
+      stagedCount: 5,
+      nextPromoteSeq: 0,
+      clearBeforePromote: true
+    });
+    // clearing 期间：bump(pushData)、bump(activateParse)、lockForChunkWrite、advancePromotion、completeParse 全部被原子拒绝
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(false);
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump', activateParse: true, parsePayload: { clearBeforePromote: true } }
+      })
+    ).toBe(false);
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      false
+    );
+    expect(
+      await repo.advanceTrainingParsePromotion({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        parseRunId: 'sync-parse-run',
+        expectedNextSeq: 0,
+        nextSeq: 5
+      })
+    ).toBe(false);
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        expectedParseRunId: 'sync-parse-run'
+      })
+    ).toBe(false);
+
+    // 清旧完成后解锁转正与并发写分块
+    expect(
+      await repo.finishTrainingParseClearing({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        parseRunId: 'sync-parse-run'
+      })
+    ).toBe(true);
+    expect(await repo.lockForChunkWrite({ teamId, datasetId, collectionId: syncDoc._id })).toBe(
+      true
+    );
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: { kind: 'bump' }
+      })
+    ).toBe(true);
+    expect(
+      await repo.completeTrainingParse({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-1',
+        expectedParseRunId: 'sync-parse-run'
+      })
+    ).toBe(true);
+
+    // 空分块原地同步（stagedCount=0 + clearBeforePromote=true）由 finishTrainingParseClearing(completeParse=true) 直接收尾
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: syncDoc._id,
+        mode: {
+          kind: 'bump',
+          activateParse: true,
+          parsePayload: { clearBeforePromote: true }
+        }
+      })
+    ).toBe(true);
+    expect(
+      await repo.claimTrainingRun({ collectionId: syncDoc._id, runId: 'run-sync-empty' })
+    ).not.toBeNull();
+    expect(
+      await repo.commitTrainingParseStaging({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-empty',
+        parseRunId: 'sync-empty-run',
+        stagedCount: 0
+      })
+    ).toBe(true);
+    expect(
+      await repo.finishTrainingParseClearing({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-empty',
+        parseRunId: 'sync-empty-run',
+        completeParse: true
+      })
+    ).toBe(true);
+    expect(
+      await repo.findActiveTrainingParseState({
+        collectionId: syncDoc._id,
+        runId: 'run-sync-empty'
+      })
+    ).toEqual({ active: false });
   });
 });
 

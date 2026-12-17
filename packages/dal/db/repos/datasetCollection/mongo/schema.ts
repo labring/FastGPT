@@ -23,6 +23,9 @@ export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollec
 export type DatasetCollectionParseMongoDoc = {
   status: DatasetCollectionParseStatus;
   errorMsg?: string;
+  rawTextS3Key?: string;
+  pendingName?: string;
+  clearBeforePromote?: boolean;
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
@@ -134,6 +137,9 @@ const CollectionParseMongoSchema = new Schema(
       required: true
     },
     errorMsg: String,
+    rawTextS3Key: String,
+    pendingName: String,
+    clearBeforePromote: Boolean,
     parseRunId: String,
     stagedCount: Number,
     nextPromoteSeq: Number

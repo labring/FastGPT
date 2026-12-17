@@ -206,6 +206,13 @@ export async function delDatasetRelevantData(
       ...new Set(
         [
           ...collections.map(({ datasetId, fileId }) => ({ datasetId, key: fileId })),
+          ...collections.map(({ datasetId, fileId, training }) => ({
+            datasetId,
+            key:
+              training?.parse?.rawTextS3Key && training.parse.rawTextS3Key !== fileId
+                ? training.parse.rawTextS3Key
+                : undefined
+          })),
           ...images.map(({ datasetId, imageId }) => ({ datasetId, key: imageId }))
         ].flatMap(({ datasetId, key }) =>
           key &&

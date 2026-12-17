@@ -4,6 +4,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
@@ -240,6 +241,15 @@ export class DatasetDataOperation {
           tx: activeTx
         });
         if (!active) throw DatasetErrEnum.unExistCollection;
+        const canWrite = await injectRepo(DatasetCollectionRepoToken).lockForChunkWrite({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          tx: activeTx
+        });
+        if (!canWrite) {
+          throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+        }
         const [created] = await datasetDataRepo.createMany({
           items: [
             {

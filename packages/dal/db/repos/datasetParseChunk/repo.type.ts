@@ -137,15 +137,6 @@ export type DatasetParseChunkRepository = {
     params: { items: readonly CreateDatasetParseChunkWriteInput[] } & DbWriteOptions
   ) => Promise<number>;
 
-  /** 按作用域与 `parseRunId` 统计当前暂存分块总数（命中 `fg_dpc_scope_run_seq` 索引，支持在事务快照内校验）。 */
-  countByParseRun: (params: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    parseRunId: string;
-    tx?: DbSession;
-  }) => Promise<number>;
-
   /** 按 `seq` 升序读取指定提交批次的一页暂存分块（支持条数与字节预算双控），并通过多探 1 条精确判定是否末页。 */
   listBatchForPromotion: (params: {
     teamId: string;

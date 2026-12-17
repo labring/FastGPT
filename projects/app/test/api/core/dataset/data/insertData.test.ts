@@ -50,6 +50,10 @@ vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mocks.getCollectionWithDataset
 }));
 
+vi.mock('@fastgpt/service/core/dataset/training/orchestration', () => ({
+  assertDatasetCollectionWritableDuringSync: vi.fn().mockResolvedValue(undefined)
+}));
+
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
   getSystemModelHandle: async () => ({ getModelData: mocks.getEmbeddingModelData }),
   getTeamModelHandle: async () => ({ getModelData: mocks.getEmbeddingModelData })

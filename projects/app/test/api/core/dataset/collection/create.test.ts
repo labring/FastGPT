@@ -23,7 +23,6 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -101,19 +100,18 @@ describe('create collection parent checks', () => {
         teamId: String(scope.teamId),
         datasetId: scope.datasetId
       })
-    ).find((item) => item.apiFileId === 'file-20' && item.name === 'synced-file');
+    ).find((item) => item.apiFileId === 'file-20');
     expect(String(synced?.parentId)).toBe(String(parentId));
-    expect(String(synced?._id)).not.toBe(String(file!._id));
+    expect(String(synced?._id)).toBe(String(file!._id));
     expect(synced?.chunkImagePrefixId).toBe(String(file!._id));
     const syncedWithTraining = await injectRepo(DatasetCollectionRepoToken).findById({
       id: String(synced!._id)
     });
-    expect(syncedWithTraining?.hashRawText).toBe(hashStr('updated external body'));
     expect(syncedWithTraining?.training?.parse).toEqual({
       status: 'active',
-      parseRunId: expect.any(String),
-      stagedCount: 1,
-      nextPromoteSeq: 0
+      rawTextS3Key: expect.stringMatching(new RegExp(`^dataset/${scope.datasetId}/`)),
+      pendingName: 'synced-file',
+      clearBeforePromote: true
     });
 
     // 同父级混合批次也不能复用外部资源的深度校验结果，绕过普通创建限制。

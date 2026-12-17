@@ -170,4 +170,12 @@ export type DatasetQaTrainingRepository = {
   deleteMany: (
     params: DatasetQaTrainingDeleteScope & { tx?: DbSession; batchSize?: number }
   ) => Promise<number>;
+  /** 按单集合有界分批删除 QA 训练原文，供同步原地更新 `clearing` 子阶段控制单事务规模。 */
+  deleteBatchByCollection: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx?: DbSession;
+  }) => Promise<number>;
 };

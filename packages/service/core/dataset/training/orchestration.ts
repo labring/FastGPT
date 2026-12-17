@@ -24,7 +24,9 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
-import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
+import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
+import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
+import { parseChunkImageKey } from '../data/inlineImages/utils';
 import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
 import { teamPoint } from '../../../support/wallet/sub/utils';
 import {
@@ -218,12 +220,40 @@ type DocumentTrainingAdmission = {
   hasDatasetCapacity?: boolean;
 };
 
-/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
+/**
+ * 写入接口前置快速校验：若集合正处于同步原地更新的 `clearing` 阶段（已提交 `parseRunId` 且 `clearBeforePromote === true`），
+ * 在图片上传或向量推理前以 HTTP 409 拒绝；并发互斥仍由写入事务内的集合写锁兜底。
+ */
+export const assertDatasetCollectionWritableDuringSync = async ({
+  teamId,
+  datasetId,
+  collectionId
+}: {
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+}): Promise<void> => {
+  const row = await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
+    id: String(collectionId),
+    teamId: String(teamId),
+    datasetId: String(datasetId)
+  });
+  if (row?.training?.parse?.clearBeforePromote && row.training.parse.parseRunId) {
+    throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  }
+};
+
+/** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步清旧阶段互斥。 */
 export const ensureDatasetCollectionTraining = async (
   input: DocumentTrainingAdmission & {
     hasWork?: boolean;
     parse?: boolean;
-    preCommittedParse?: { parseRunId: string; stagedCount: number };
+    parsePayload?: {
+      rawTextS3Key?: string;
+      pendingName?: string;
+      clearBeforePromote?: boolean;
+    };
+    forceResume?: boolean;
   },
   tx?: DbSession
 ): Promise<void> => {
@@ -245,7 +275,8 @@ export const ensureDatasetCollectionTraining = async (
     hasDatasetCapacity = false,
     hasWork = true,
     parse = false,
-    preCommittedParse
+    parsePayload,
+    forceResume = false
   } = input;
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(teamId);
@@ -268,6 +299,18 @@ export const ensureDatasetCollectionTraining = async (
   if (existingUsageId && requestedBillId !== undefined && requestedBillId !== existingUsageId) {
     throw new ApiHttpError(409, 'The document already has a training bill');
   }
+  const syncingConflict = () =>
+    new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+  if (
+    !parse &&
+    collection.training?.parse?.clearBeforePromote &&
+    collection.training.parse.parseRunId
+  ) {
+    throw syncingConflict();
+  }
+  if (parse && collection.training?.parse?.parseRunId) {
+    throw syncingConflict();
+  }
   if (!hasWork) return;
 
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
@@ -275,22 +318,39 @@ export const ensureDatasetCollectionTraining = async (
   if (collection.training) {
     // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
     const canResumePaused = Boolean(
-      (collection.training.status === 'paused_unpaid' ||
+      forceResume ||
+      ((collection.training.status === 'paused_unpaid' ||
         (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
-      teamPoints &&
-      hasTeamAIPoints(teamPoints)
+        teamPoints &&
+        hasTeamAIPoints(teamPoints))
     );
-    await datasetCollectionRepo.bumpOrInitializeTraining({
+    const updated = await datasetCollectionRepo.bumpOrInitializeTraining({
       teamId: normalizedTeamId,
       datasetId: normalizedDatasetId,
       collectionId: normalizedCollectionId,
       mode: {
         kind: 'bump',
         resume: canResumePaused,
-        activateParse: parse
+        activateParse: parse,
+        ...(parse && parsePayload ? { parsePayload } : {})
       },
       tx
     });
+    if (!updated) {
+      throw syncingConflict();
+    }
+    if (parse && parsePayload?.rawTextS3Key) {
+      await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+      const oldRawTextS3Key = collection.training.parse?.rawTextS3Key;
+      if (
+        oldRawTextS3Key &&
+        oldRawTextS3Key !== parsePayload.rawTextS3Key &&
+        !parseChunkImageKey(oldRawTextS3Key) &&
+        isAuthorizedDatasetFileS3Key({ key: oldRawTextS3Key, datasetId: normalizedDatasetId })
+      ) {
+        await scheduleS3Deletion({ bucketName: 'private', key: oldRawTextS3Key, delayMs: 0, tx });
+      }
+    }
     await ensureTrainingUsageItems({ ...usageItems, usageId: collection.training.usageId }, tx);
     // Worker 投递前失效旧余额，重新领取时会读取最新余额。
     if (canResumePaused) tx.afterCommit(() => teamPoint.clearTeamPointsCache(teamId));
@@ -331,10 +391,13 @@ export const ensureDatasetCollectionTraining = async (
       kind: 'initialize',
       usageId: String(usageId),
       activateParse: parse,
-      ...(preCommittedParse ? { preCommittedParse } : {})
+      ...(parse && parsePayload ? { parsePayload } : {})
     },
     tx
   });
+  if (parse && parsePayload?.rawTextS3Key) {
+    await removeS3TTL({ key: parsePayload.rawTextS3Key, bucketName: 'private', tx });
+  }
 };
 
 /** 追加普通索引或增强，集合状态和待处理分块一起提交。 */

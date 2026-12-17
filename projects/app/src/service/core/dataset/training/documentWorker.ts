@@ -50,13 +50,17 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
+import { scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { parseChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
+import { publishVectorChange } from '@fastgpt/service/core/dataset/vectorTask/service';
 import {
   createPendingDatasetData,
   createQaTrainingData
@@ -65,6 +69,7 @@ import {
   claimDatasetTrainingRun,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
+  DATASET_PARSE_CLEAR_BATCH_SIZE,
   DATASET_PARSE_LANDING_MAX_BYTES,
   DATASET_PARSE_LANDING_PAGE_SIZE,
   getActiveDatasetTrainingParseState,
@@ -115,6 +120,7 @@ type CommittedParseState = {
   parseRunId: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
+  clearBeforePromote?: boolean;
 };
 
 const getWorkScope = (
@@ -283,14 +289,7 @@ async function processDatasetTraining(collectionId: string) {
       const parseState = await getActiveDatasetTrainingParseState(ownership);
       if (parseState === null) return;
       if (parseState.active) {
-        const committedParse: CommittedParseState | undefined = parseState.parseRunId
-          ? {
-              parseRunId: parseState.parseRunId,
-              stagedCount: parseState.stagedCount,
-              nextPromoteSeq: parseState.nextPromoteSeq
-            }
-          : undefined;
-        if (!(await processParse(context, committedParse))) return;
+        if (!(await processParse(context, parseState))) return;
         await clearBatchProgress(context);
       }
 
@@ -314,6 +313,7 @@ function buildParseCollectionUpdate(
         name?: string;
         rawTextLength?: number;
         hashRawText?: string;
+        updateTime?: Date;
       }
     | undefined
 ) {
@@ -322,7 +322,8 @@ function buildParseCollectionUpdate(
     ...(parseUpdate.rawTextLength !== undefined
       ? { rawTextLength: parseUpdate.rawTextLength }
       : {}),
-    ...(parseUpdate.hashRawText !== undefined ? { hashRawText: parseUpdate.hashRawText } : {})
+    ...(parseUpdate.hashRawText !== undefined ? { hashRawText: parseUpdate.hashRawText } : {}),
+    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {})
   };
   return parseUpdate.name !== undefined
     ? {
@@ -360,6 +361,145 @@ async function withParseProgressTracking<T>(
       });
     });
   }
+}
+
+/**
+ * 同步原地更新的 `clearing` 子阶段：在暂存提交后、转正写入前，每批最多 500 条清空原集合的旧 QA 训练项、
+ * 旧 `dataset_datas` 及对应向量删除 Outbox，清零后在同一短事务关闭 `clearBeforePromote`（若新批次为 0 分块则直接完结解析）。
+ * 全程幂等，崩溃或事务提交结果未知均可无缝续跑，彻底避免大文档同步单事务删旧超限。
+ */
+async function clearExistingCollectionDataForPromotion(
+  context: DocumentTrainingContext,
+  committedParse: CommittedParseState
+): Promise<'ready_to_promote' | 'completed_parse' | 'stopped'> {
+  const { scope, ownership } = context;
+  const { parseRunId, stagedCount } = committedParse;
+  const completeParseOnEmpty = stagedCount === 0;
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  const tracked = await withParseProgressTracking<
+    'ready_to_promote' | 'completed_parse' | 'stopped'
+  >(context, async () => {
+    let consecutiveUnknownOutcomes = 0;
+
+    for (;;) {
+      if (!(await stillOwnsRun(ownership))) return 'stopped';
+      if (await datasetTrainingMQService.getQueue().isPaused()) return 'stopped';
+
+      try {
+        const step = await writeWhileOwned(ownership, async (tx) => {
+          const qaDeleted = await datasetQaTrainingService.deleteBatchByCollection({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId),
+            limit: DATASET_PARSE_CLEAR_BATCH_SIZE,
+            tx
+          });
+          if (qaDeleted > 0) {
+            return { done: false as const, completedParse: false as const };
+          }
+
+          const batch = await datasetDataRepo.listBatchForClearing({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId),
+            limit: DATASET_PARSE_CLEAR_BATCH_SIZE,
+            tx
+          });
+          if (batch.length > 0) {
+            const vectorIds = batch.flatMap((item) => item.vectorIds);
+            if (vectorIds.length > 0) {
+              await publishVectorChange({
+                scope: {
+                  teamId: String(scope.teamId),
+                  datasetId: String(scope.datasetId),
+                  collectionId: String(scope.collectionId)
+                },
+                retired: vectorIds,
+                tx
+              });
+            }
+            const deletedCount = await datasetDataRepo.deleteByIds({
+              teamId: String(scope.teamId),
+              datasetId: String(scope.datasetId),
+              collectionId: String(scope.collectionId),
+              ids: batch.map((item) => item._id),
+              tx
+            });
+            if (deletedCount !== batch.length) {
+              throw new Error(
+                `Staged parse clearing delete mismatch for collection ${scope.collectionId} (expected=${batch.length}, deleted=${deletedCount})`
+              );
+            }
+            return { done: false as const, completedParse: false as const };
+          }
+
+          const finished = await datasetCollectionRepo.finishTrainingParseClearing({
+            collectionId: String(ownership.collectionId),
+            runId: ownership.runId,
+            parseRunId,
+            completeParse: completeParseOnEmpty,
+            tx
+          });
+          if (!finished) {
+            throw new Error(
+              `Failed to finish staged parse clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+            );
+          }
+          return { done: true as const, completedParse: completeParseOnEmpty };
+        });
+
+        if (!step) return 'stopped';
+        consecutiveUnknownOutcomes = 0;
+        if (step.done) {
+          return step.completedParse ? 'completed_parse' : 'ready_to_promote';
+        }
+      } catch (error) {
+        if (!isDbTransactionOutcomeUnknownError(error)) {
+          throw error;
+        }
+        consecutiveUnknownOutcomes += 1;
+        if (consecutiveUnknownOutcomes > MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES) {
+          throw error;
+        }
+        const currentState = await getActiveDatasetTrainingParseState(ownership);
+        if (currentState === null) return 'stopped';
+        if (!currentState.active) return 'completed_parse';
+        if (currentState.parseRunId === parseRunId) {
+          if (!currentState.clearBeforePromote) {
+            return 'ready_to_promote';
+          }
+          logger.warn('Staged parse clearing transaction outcome unknown; resuming from primary', {
+            collectionId: ownership.collectionId,
+            parseRunId,
+            attempt: consecutiveUnknownOutcomes,
+            error
+          });
+          continue;
+        }
+        throw error;
+      }
+    }
+  });
+
+  return tracked.executed ? tracked.value : 'stopped';
+}
+
+/** 串行执行已提交暂存批次的「可选清旧（clearing）→ 逐页转正（promoting）」。 */
+async function executeCommittedParseLanding(
+  context: DocumentTrainingContext,
+  committedParse: CommittedParseState
+): Promise<boolean> {
+  if (committedParse.clearBeforePromote) {
+    const clearResult = await clearExistingCollectionDataForPromotion(context, committedParse);
+    if (clearResult === 'stopped') return false;
+    if (clearResult === 'completed_parse') return true;
+  }
+  return promoteStagedParseChunks(context, {
+    ...committedParse,
+    clearBeforePromote: undefined
+  });
 }
 
 /**
@@ -562,22 +702,37 @@ async function promoteStagedParseChunks(
 /** 解析文件并统一通过独立暂存表分页落库与搬运转正（覆盖普通分块、增强、模板/备份与 QA），避免单事务超限。 */
 async function processParse(
   context: DocumentTrainingContext,
-  committedParse?: CommittedParseState
+  parseState: ActiveDatasetTrainingParseState
 ) {
-  // 已提交暂存批次（崩溃、重启恢复或网站爬虫预暂存）：直接续跑搬运转正，不再重复解析、不再重复计费、不受配额暂停阻断。
-  if (committedParse) {
-    return promoteStagedParseChunks(context, committedParse);
+  // 已提交暂存批次（崩溃、重启恢复）：直接续跑可选清旧（clearing）与搬运转正（promoting），不再重复解析或计费、不受配额暂停阻断。
+  if (parseState.parseRunId) {
+    return executeCommittedParseLanding(context, {
+      parseRunId: parseState.parseRunId,
+      stagedCount: parseState.stagedCount,
+      nextPromoteSeq: parseState.nextPromoteSeq,
+      clearBeforePromote: parseState.clearBeforePromote
+    });
   }
 
   const { collection, dataset, scope, ownership, teamId, usageId } = context;
-  // 解析前置同时校验知识库容量与 AI 积分，额度耗尽时先收敛整队待解析任务，避免批量文件继续读 S3/分块。
-  if (!(await canStartWork(context, { checkDatasetCapacity: true }))) return false;
+  const clearBeforePromote = Boolean(parseState.clearBeforePromote);
+  const rawTextS3Key = parseState.rawTextS3Key;
+  // 普通新建在解析前校验容量与积分；同步原地更新将清空旧分块，先验积分、切块后再按净增量校验容量。
+  if (!(await canStartWork(context, { checkDatasetCapacity: !clearBeforePromote }))) return false;
   const tmbId = String(collection.tmbId);
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const prepared = await runItem(context, {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
-    run: () => prepareDatasetCollectionParse({ collection, dataset, teamId, tmbId, usageId }),
+    run: () =>
+      prepareDatasetCollectionParse({
+        collection,
+        dataset,
+        teamId,
+        tmbId,
+        usageId,
+        parseState
+      }),
     markFailed: async (errorMsg, tx) =>
       datasetCollectionRepo.failTrainingParse({
         collectionId: String(ownership.collectionId),
@@ -591,16 +746,29 @@ async function processParse(
   }
 
   const parseCollectionUpdate = buildParseCollectionUpdate(prepared?.collectionUpdate);
+  const scheduleTempRawTextDeletionInTx = async (tx: DbSession) => {
+    if (
+      rawTextS3Key &&
+      rawTextS3Key !== collection.fileId &&
+      !parseChunkImageKey(rawTextS3Key) &&
+      isAuthorizedDatasetFileS3Key({ key: rawTextS3Key, datasetId: String(scope.datasetId) })
+    ) {
+      await scheduleS3Deletion({ bucketName: 'private', key: rawTextS3Key, delayMs: 0, tx });
+    }
+  };
 
   // 无需解析来源（如 virtual 集合）直接结束解析阶段。
   if (!prepared) {
-    const committed = await writeWhileOwned(ownership, (tx) =>
-      datasetCollectionRepo.completeTrainingParse({
+    const committed = await writeWhileOwned(ownership, async (tx) => {
+      const ok = await datasetCollectionRepo.completeTrainingParse({
         collectionId: String(ownership.collectionId),
         runId: ownership.runId,
         tx
-      })
-    );
+      });
+      if (!ok) return false;
+      await scheduleTempRawTextDeletionInTx(tx);
+      return true;
+    });
     return Boolean(committed && (await stillOwnsRun(ownership)));
   }
 
@@ -748,8 +916,8 @@ async function processParse(
           }
         }
 
-        // 空结果（空文件或全部被长度过滤掉）：无暂存行，直接单事务关闭解析并登记 AI 分段用量。
-        if (stagedCount === 0) {
+        // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；同步原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
+        if (stagedCount === 0 && !clearBeforePromote) {
           const completed = await writeWhileOwned(ownership, async (tx) => {
             const ok = await datasetCollectionRepo.completeTrainingParse({
               collectionId: String(ownership.collectionId),
@@ -758,6 +926,7 @@ async function processParse(
               tx
             });
             if (!ok) return false;
+            await scheduleTempRawTextDeletionInTx(tx);
             if (prepared.paragraphUsage && paragraphUsageEvent) {
               await pushLLMTrainingUsage(prepared.paragraphUsage, {
                 event: paragraphUsageEvent,
@@ -781,6 +950,7 @@ async function processParse(
                 tx
               });
               if (!committed) return false;
+              await scheduleTempRawTextDeletionInTx(tx);
               if (prepared.paragraphUsage && paragraphUsageEvent) {
                 await pushLLMTrainingUsage(prepared.paragraphUsage, {
                   event: paragraphUsageEvent,
@@ -882,10 +1052,11 @@ async function processParse(
     return Boolean(await stillOwnsRun(ownership));
   }
 
-  return promoteStagedParseChunks(context, {
+  return executeCommittedParseLanding(context, {
     parseRunId,
     stagedCount: stageAndCommit.value.stagedCount,
-    nextPromoteSeq: 0
+    nextPromoteSeq: 0,
+    clearBeforePromote
   });
 }
 

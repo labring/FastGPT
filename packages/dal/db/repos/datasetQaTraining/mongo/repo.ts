@@ -425,4 +425,40 @@ export class MongoDatasetQaTrainingRepository
     }
     return this.deleteManyCount(filter, txOpts);
   }
+
+  async deleteBatchByCollection({
+    teamId,
+    datasetId,
+    collectionId,
+    limit,
+    tx
+  }: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const txOpts = this.txOpts(tx);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: 500,
+      maxLimit: MAX_DATASET_QA_TRAINING_LIST_LIMIT
+    });
+    const filter = this.buildFilter({ teamId, datasetId, collectionId });
+    if (!filter) return 0;
+
+    const rows = await this.model
+      .find(filter, { _id: 1 }, { ...readOpts, limit: safeLimit })
+      .lean();
+    if (rows.length === 0) return 0;
+
+    return this.deleteManyCount(
+      {
+        ...filter,
+        _id: { $in: rows.map((row) => row._id) }
+      },
+      txOpts
+    );
+  }
 }

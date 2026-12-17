@@ -1,5 +1,5 @@
 import { isProVersion } from '../../../common/system/constants';
-import { readChunkImagePrefixIdForRebuild } from './entity';
+import { getLogger, LogCategories } from '../../../common/logger';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -33,19 +33,20 @@ import {
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
+import { scheduleS3Deletion } from '../../../common/s3/utils';
+import { getTeamModelHandle } from '../../ai/model/catalog/service';
+import { getDatasetModelReference } from '../model';
 import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  delCollection,
-  preparePreStagedCollection,
-  resolveCollectionSubtreeNodeView
-} from './controller';
+import { resolveCollectionSubtreeNodeView } from './controller';
 import { buildDatasetCollectionNameSortKey } from './sortKey';
+import { ensureDatasetCollectionTraining } from '../training/orchestration';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
-import { getCollectionCollaborators } from '../../../support/permission/collection/collaborator';
-import { carryOverCollectionPermission } from '../../../support/permission/collection/controller';
+
+const logger = getLogger(LogCategories.MODULE.DATASET);
 
 /**
  * get all collection by top collectionId
@@ -457,71 +458,78 @@ export const syncCollection = async (collection: CollectionWithDatasetEntityType
   // Check if the original text is the same: skip if same
   const hashRawText = hashStr(rawText);
   if (collection.hashRawText && hashRawText !== collection.hashRawText) {
-    // 复用首次抓取的原文在删旧之前完成切块、容量校验与分页暂存：前置失败绝不触碰旧集合，
-    // 替换成功后 Worker 直接转正而不再重复抓取远端源站，同时保留源文 hashRawText 供下轮去重。
-    const tags = await collectionTagsToTagLabel({
-      datasetId: collection.datasetId,
-      tags: collection.tags
+    // 原地替换：先校验模型并把已抓取正文落临时 S3，再在原集合上单短事务激活 `training.parse`（`clearBeforePromote: true`）。
+    // Worker 依次执行「暂存新分块（失败不碰旧数据）→ 分批 500 条清旧向量与旧分块 → 逐页转正新分块」，
+    // 既保持原 collectionId/权限/标签稳定，也彻底消除大文档单事务删旧与先写分块后建集合路径。
+    const teamId = String(collection.teamId);
+    const datasetId = String(collection.datasetId);
+    const collectionId = String(collection._id);
+    const modelHandle = await getTeamModelHandle({ teamId });
+    const agentModelData = modelHandle.getModelData(getDatasetModelReference(dataset, 'agent'), {
+      type: 'llm'
     });
-    const staged = await preparePreStagedCollection({
-      dataset,
-      rawText,
-      createCollectionParams: {
-        ...collection,
-        name: title || collection.name,
-        updateTime: new Date(),
-        tags
-      }
+    const embeddingModelData = modelHandle.getModelData(
+      getDatasetModelReference(dataset, 'embedding'),
+      { type: 'embedding' }
+    );
+    const vlmModelData = modelHandle.getModelData(getDatasetModelReference(dataset, 'vlm'), {
+      type: 'llm',
+      vision: true,
+      optional: true
+    });
+
+    const rawTextS3Key = await getS3DatasetSource().upload({
+      datasetId,
+      buffer: Buffer.from(rawText, 'utf-8'),
+      filename: 'parse-source.txt',
+      contentType: 'text/plain; charset=UTF-8'
     });
 
     try {
       await runInTransaction(
-        async (tx) => {
-          const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
-            teamId: String(collection.teamId),
-            datasetId: String(collection.datasetId),
-            collectionId: String(collection._id),
+        (tx) =>
+          ensureDatasetCollectionTraining(
+            {
+              teamId,
+              tmbId: String(collection.tmbId),
+              datasetId,
+              collectionId,
+              vectorModelId: embeddingModelData.modelId!,
+              agentModelId: agentModelData.modelId,
+              vlmModelId: vlmModelData?.modelId,
+              parse: true,
+              parsePayload: {
+                rawTextS3Key,
+                clearBeforePromote: true,
+                ...(title && title !== collection.name ? { pendingName: title } : {})
+              },
+              forceResume: true
+            },
             tx
-          });
-          // 同步同样以新 _id 重建 collection：删除前留存权限快照，创建后写回，避免协作者配置丢失。
-          const collaborators = await getCollectionCollaborators({
-            teamId: collection.teamId,
-            collectionId: String(collection._id),
-            tx
-          });
-
-          // Delete old collection
-          await delCollection({
-            collections: [collection],
-            delImg: false,
-            delFile: false,
-            tx
-          });
-
-          await staged.commitInTx(tx, { chunkImagePrefixId });
-
-          await carryOverCollectionPermission({
-            teamId: collection.teamId,
-            collectionId: staged.collectionId,
-            collaborators,
-            tx
-          });
-        },
+          ),
         { dialect: 'mongo', timeoutScope: 'commit' }
       );
     } catch (error) {
       if (!isDbTransactionOutcomeUnknownError(error)) {
-        await staged.cleanupStaging();
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          key: rawTextS3Key,
+          delayMs: 0
+        }).catch((cleanupError) => {
+          logger.warn('Failed to cleanup temp sync rawText S3 object after transaction failure', {
+            collectionId,
+            rawTextS3Key,
+            error: cleanupError
+          });
+        });
       }
       throw error;
     }
 
-    if (staged.stagedCount > 0) {
-      await enqueueDatasetTrainingBatch({
-        teamId: collection.teamId,
-        collectionIds: [staged.collectionId]
-      });
-    }
+    await enqueueDatasetTrainingBatch({
+      teamId,
+      collectionIds: [collectionId]
+    });
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {

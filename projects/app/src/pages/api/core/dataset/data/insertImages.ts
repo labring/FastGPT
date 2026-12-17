@@ -28,7 +28,10 @@ import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
 import { parseAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadConstraints';
 import { validateUploadFile } from '@fastgpt/service/common/s3/validation/upload';
-import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  appendDatasetIndexTraining,
+  assertDatasetCollectionWritableDuringSync
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
@@ -56,6 +59,11 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       req,
       authToken: true,
       authApiKey: true
+    });
+    await assertDatasetCollectionWritableDuringSync({
+      teamId,
+      datasetId: String(collection.datasetId),
+      collectionId
     });
     const dataset = collection.dataset;
     const modelHandle = await getTeamModelHandle({ teamId });

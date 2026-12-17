@@ -19,7 +19,8 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getTrainingModeByCollection } from '@fastgpt/service/core/dataset/collection/utils';
 import {
   appendDatasetIndexTraining,
-  appendDatasetQaTraining
+  appendDatasetQaTraining,
+  assertDatasetCollectionWritableDuringSync
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
@@ -46,6 +47,11 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     authApiKey: true,
     collectionId,
     per: WritePermissionVal
+  });
+  await assertDatasetCollectionWritableDuringSync({
+    teamId,
+    datasetId: String(collection.datasetId),
+    collectionId
   });
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({

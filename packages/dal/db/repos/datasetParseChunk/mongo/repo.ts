@@ -133,38 +133,6 @@ export class MongoDatasetParseChunkRepository
     });
   }
 
-  async countByParseRun({
-    teamId,
-    datasetId,
-    collectionId,
-    parseRunId,
-    tx
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-    parseRunId: string;
-    tx?: DbSession;
-  }): Promise<number> {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const collectionOid = this.tryOid(collectionId);
-    if (teamOid === null || datasetOid === null || collectionOid === null || !parseRunId) {
-      return 0;
-    }
-
-    return this.model.countDocuments(
-      {
-        teamId: teamOid,
-        datasetId: datasetOid,
-        collectionId: collectionOid,
-        parseRunId
-      },
-      readOpts
-    );
-  }
-
   async listBatchForPromotion({
     teamId,
     datasetId,

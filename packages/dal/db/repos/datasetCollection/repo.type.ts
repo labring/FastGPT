@@ -112,8 +112,11 @@ export const DatasetCollectionTrainingReadSchema = z.object({
     z.object({
       status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: optionalNullToUndefined(z.string()),
+      rawTextS3Key: optionalNullToUndefined(z.string().min(1)),
+      pendingName: optionalNullToUndefined(z.string()),
+      clearBeforePromote: optionalNullToUndefined(z.boolean()),
       parseRunId: optionalNullToUndefined(z.string().min(1)),
-      stagedCount: optionalNullToUndefined(z.number().int().positive()),
+      stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
       nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative())
     })
   ),
@@ -134,8 +137,11 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
     .object({
       status: DatasetCollectionParseStatusWriteSchema,
       errorMsg: z.string().optional(),
+      rawTextS3Key: z.string().min(1).optional(),
+      pendingName: z.string().optional(),
+      clearBeforePromote: z.boolean().optional(),
       parseRunId: z.string().min(1).optional(),
-      stagedCount: z.number().int().positive().optional(),
+      stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional()
     })
     .optional(),
@@ -364,6 +370,25 @@ export type DatasetCollectionChunkImageScopeDTO = z.infer<
   typeof DatasetCollectionChunkImageScopeReadSchema
 >;
 
+/** 删除集合前回收临时解析原文 S3 对象的窄 Read Schema。 */
+export const DatasetCollectionParseRawTextKeyReadSchema = z.object({
+  _id: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  fileId: optionalNullToUndefined(z.string()),
+  training: optionalNullToUndefined(
+    z.object({
+      parse: optionalNullToUndefined(
+        z.object({
+          rawTextS3Key: optionalNullToUndefined(z.string().min(1))
+        })
+      )
+    })
+  )
+});
+export type DatasetCollectionParseRawTextKeyDTO = z.infer<
+  typeof DatasetCollectionParseRawTextKeyReadSchema
+>;
+
 /** 删库/清空知识库资源回收窄 Read Schema。 */
 export const DatasetCollectionCleanupTargetReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -372,6 +397,16 @@ export const DatasetCollectionCleanupTargetReadSchema = DatasetCollectionReadSch
   fileId: true,
   metadata: true,
   chunkImagePrefixId: true
+}).extend({
+  training: optionalNullToUndefined(
+    z.object({
+      parse: optionalNullToUndefined(
+        z.object({
+          rawTextS3Key: optionalNullToUndefined(z.string().min(1))
+        })
+      )
+    })
+  )
 });
 export type DatasetCollectionCleanupTargetDTO = z.infer<
   typeof DatasetCollectionCleanupTargetReadSchema
@@ -1026,6 +1061,9 @@ export type DatasetCollectionRepository = {
   listChunkImageScopesByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
+  listParseRawTextKeysByIds: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
   listDatasetCleanupTargets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
@@ -1221,6 +1259,9 @@ export type DatasetCollectionRepository = {
     parseRunId?: string;
     stagedCount?: number;
     nextPromoteSeq?: number;
+    rawTextS3Key?: string;
+    pendingName?: string;
+    clearBeforePromote?: boolean;
   } | null>;
   claimTrainingRun: (
     params: { collectionId: string; runId: string } & DbWriteOptions
@@ -1269,7 +1310,17 @@ export type DatasetCollectionRepository = {
       ) & {
         rawTextLength?: number;
         hashRawText?: string;
+        updateTime?: Date;
       };
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 在同步原地更新清空旧分块与旧向量后关闭 `clearBeforePromote` 标记（0 分块时一并关闭 `training.parse`）。 */
+  finishTrainingParseClearing: (
+    params: {
+      collectionId: string;
+      runId: string;
+      parseRunId: string;
+      completeParse?: boolean;
     } & DbWriteOptions
   ) => Promise<boolean>;
   /** 在每页转正事务内原子推进已连续搬运序号，防止缺页或并发乱序推进。 */
@@ -1301,6 +1352,7 @@ export type DatasetCollectionRepository = {
       ) & {
         rawTextLength?: number;
         hashRawText?: string;
+        updateTime?: Date;
       };
     } & DbWriteOptions
   ) => Promise<boolean>;
@@ -1329,15 +1381,35 @@ export type DatasetCollectionRepository = {
       datasetId: string;
       collectionId: string;
       mode:
-        | { kind: 'bump'; resume?: boolean; activateParse?: boolean }
+        | {
+            kind: 'bump';
+            resume?: boolean;
+            activateParse?: boolean;
+            parsePayload?: {
+              rawTextS3Key?: string;
+              pendingName?: string;
+              clearBeforePromote?: boolean;
+            };
+          }
         | {
             kind: 'initialize';
             usageId: string;
             activateParse?: boolean;
-            preCommittedParse?: { parseRunId: string; stagedCount: number };
+            parsePayload?: {
+              rawTextS3Key?: string;
+              pendingName?: string;
+              clearBeforePromote?: boolean;
+            };
           };
     } & DbWriteOptions
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  /**
+   * 写分块事务内互斥守卫（供手工单条插入 `createDatasetData` 使用）：
+   * 存在活跃训练轮次时自增 `training.revision` 与 `clearing` 阶段串行化，若集合已进入同步清旧阶段返回 `false`。
+   */
+  lockForChunkWrite: (
+    params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
+  ) => Promise<boolean>;
   bulkUpdateTrainingForRebuild: (
     params: {
       teamId: string;

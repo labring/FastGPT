@@ -1,4 +1,6 @@
 import { isProVersion } from '@fastgpt/service/common/system/constants';
+import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
+import { getVectorCount } from '@fastgpt/service/common/vectorDB/controller';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 
@@ -117,13 +119,19 @@ export const prepareDatasetCollectionParse = async ({
   dataset,
   teamId,
   tmbId,
-  usageId
+  usageId,
+  parseState
 }: {
   collection: DatasetCollectionSchemaType;
   dataset: DatasetEntityType;
   teamId: string;
   tmbId: string;
   usageId: string;
+  parseState?: {
+    rawTextS3Key?: string;
+    pendingName?: string;
+    clearBeforePromote?: boolean;
+  };
 }) => {
   // 解析阶段只严格校验向量模型；辅助模型仅取分块元数据，不校验启用或可调用状态。
   const modelHandle = await getTeamModelHandle({ teamId });
@@ -150,64 +158,91 @@ export const prepareDatasetCollectionParse = async ({
       getDatasetImageIndexCapability({ vectorModel: embeddingModelData }).supportImageIndex
   });
 
-  // 1. Parse rawtext
-  const sourceReadType = await (async () => {
-    if (collection.type === DatasetCollectionTypeEnum.link) {
-      if (!collection.rawLink) return Promise.reject('rawLink is missing');
-      return {
-        type: DatasetSourceReadTypeEnum.link,
-        sourceId: collection.rawLink,
-        selector: collection.metadata?.webPageSelector
-      };
-    }
-    if (collection.type === DatasetCollectionTypeEnum.file) {
-      if (!collection.fileId) return Promise.reject('fileId is missing');
-      return {
-        type: DatasetSourceReadTypeEnum.fileLocal,
-        sourceId: String(collection.fileId)
-      };
-    }
-    if (collection.type === DatasetCollectionTypeEnum.apiFile) {
-      if (!collection.apiFileId) return Promise.reject('apiFileId is missing');
-      return {
-        type: DatasetSourceReadTypeEnum.apiFile,
-        sourceId: collection.apiFileId,
-        apiDatasetServer: dataset.apiDatasetServer
-      };
-    }
-    if (collection.type === DatasetCollectionTypeEnum.externalFile) {
-      if (!collection.externalFileUrl) return Promise.reject('externalFileId is missing');
-      return {
-        type: DatasetSourceReadTypeEnum.externalFile,
-        sourceId: collection.externalFileUrl,
-        externalFileId: collection.externalFileId
-      };
-    }
-
-    return null;
-  })();
-
-  if (!sourceReadType) return null;
+  const rawTextS3Key = parseState?.rawTextS3Key ?? collection.training?.parse?.rawTextS3Key;
+  const pendingName = parseState?.pendingName ?? collection.training?.parse?.pendingName;
+  const clearBeforePromote = Boolean(
+    parseState?.clearBeforePromote ?? collection.training?.parse?.clearBeforePromote
+  );
 
   // 模板与备份沿用结构化导入，按原坐标读取 XLSX，并保留旧 CSV 逐行解析。
   const structured =
     collection.trainingType === DatasetCollectionDataProcessModeEnum.backup ||
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
-  const { title, rawText, importedTable } = await readDatasetSourceRawText({
-    teamId,
-    tmbId,
-    customPdfParse: collection.customPdfParse,
-    getFormatText: !structured,
-    backupParse: structured,
-    // 解析开关仅对外部解析路径生效;非 customPdfParse 时传 undefined,rawText 缓存沿用旧 key
-    sangforFileParseConfig: collection.customPdfParse
-      ? getDatasetIultmzhFileParseConfig(dataset)
-      : undefined,
-    usageId,
-    datasetId: String(dataset._id),
-    ...sourceReadType
-  });
+  // 1. Parse rawtext（同步/爬虫已将预拉取正文存入临时 S3 时直接读取，避免二次抓取远端源站）
+  const sourceResult = await (async (): Promise<{
+    title?: string;
+    rawText: string;
+    importedTable?: Awaited<ReturnType<typeof readDatasetSourceRawText>>['importedTable'];
+  } | null> => {
+    if (rawTextS3Key) {
+      const cachedRawText = await getS3DatasetSource().getDatasetRawTextObject({
+        key: rawTextS3Key,
+        datasetId: String(dataset._id)
+      });
+      return {
+        title: pendingName,
+        rawText: cachedRawText,
+        importedTable: undefined
+      };
+    }
+
+    const sourceReadType = await (async () => {
+      if (collection.type === DatasetCollectionTypeEnum.link) {
+        if (!collection.rawLink) return Promise.reject('rawLink is missing');
+        return {
+          type: DatasetSourceReadTypeEnum.link,
+          sourceId: collection.rawLink,
+          selector: collection.metadata?.webPageSelector
+        };
+      }
+      if (collection.type === DatasetCollectionTypeEnum.file) {
+        if (!collection.fileId) return Promise.reject('fileId is missing');
+        return {
+          type: DatasetSourceReadTypeEnum.fileLocal,
+          sourceId: String(collection.fileId)
+        };
+      }
+      if (collection.type === DatasetCollectionTypeEnum.apiFile) {
+        if (!collection.apiFileId) return Promise.reject('apiFileId is missing');
+        return {
+          type: DatasetSourceReadTypeEnum.apiFile,
+          sourceId: collection.apiFileId,
+          apiDatasetServer: dataset.apiDatasetServer
+        };
+      }
+      if (collection.type === DatasetCollectionTypeEnum.externalFile) {
+        if (!collection.externalFileUrl) return Promise.reject('externalFileId is missing');
+        return {
+          type: DatasetSourceReadTypeEnum.externalFile,
+          sourceId: collection.externalFileUrl,
+          externalFileId: collection.externalFileId
+        };
+      }
+
+      return null;
+    })();
+
+    if (!sourceReadType) return null;
+
+    return readDatasetSourceRawText({
+      teamId,
+      tmbId,
+      customPdfParse: collection.customPdfParse,
+      getFormatText: !structured,
+      backupParse: structured,
+      // 解析开关仅对外部解析路径生效;非 customPdfParse 时传 undefined,rawText 缓存沿用旧 key
+      sangforFileParseConfig: collection.customPdfParse
+        ? getDatasetIultmzhFileParseConfig(dataset)
+        : undefined,
+      usageId,
+      datasetId: String(dataset._id),
+      ...sourceReadType
+    });
+  })();
+
+  if (!sourceResult) return null;
+  const { title, rawText, importedTable } = sourceResult;
 
   // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
   // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
@@ -278,11 +313,20 @@ export const prepareDatasetCollectionParse = async ({
       backupParse: structured
     }));
 
-  // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估）
+  // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估；
+  // 同步原地更新将在转正前清空原集合旧向量，按净增量校验容量（与 checkDatasetIndexLimit 同用向量口径）避免满额时缩小/等量同步被误拒。）
   const predictedLen = predictDataLimitLength(trainingMode, chunks);
+  const estimatedNewLen = structured ? predictedLen : Math.round(predictedLen * 0.7);
+  const existingCollectionVectorCount = clearBeforePromote
+    ? await getVectorCount({
+        teamId: String(teamId),
+        datasetId: String(dataset._id),
+        collectionId: String(collection._id)
+      })
+    : 0;
   await checkDatasetIndexLimit({
     teamId,
-    insertLen: structured ? predictedLen : Math.round(predictedLen * 0.7)
+    insertLen: estimatedNewLen - existingCollectionVectorCount
   });
 
   const trainingData = chunks.map((item, index) => ({
@@ -299,7 +343,8 @@ export const prepareDatasetCollectionParse = async ({
       ...(title && { name: title }),
       rawTextLength: importedTable?.rawTextLength ?? resultText.length,
       // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
-      ...(importedTable ? {} : { hashRawText: hashStr(rawText) })
+      ...(importedTable ? {} : { hashRawText: hashStr(rawText) }),
+      ...(clearBeforePromote ? { updateTime: new Date() } : {})
     },
     trainingMode,
     streamCsvRawText: undefined,

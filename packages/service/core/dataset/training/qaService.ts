@@ -110,6 +110,16 @@ export class DatasetQaTrainingService {
   deleteMany(params: DatasetQaTrainingDeleteScope & { tx?: DbSession }) {
     return this.repo.deleteMany(params);
   }
+
+  deleteBatchByCollection(params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx?: DbSession;
+  }) {
+    return this.repo.deleteBatchByCollection(params);
+  }
 }
 
 export const datasetQaTrainingService = new DatasetQaTrainingService();

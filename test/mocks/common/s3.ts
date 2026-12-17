@@ -278,16 +278,54 @@ vi.mock('@fastgpt/service/common/s3/sources/avatar', () => {
   };
 });
 
-vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => ({
-  getS3DatasetSource: vi.fn(() => ({
-    createUploadDatasetFileURL: vi.fn().mockResolvedValue({
-      url: 'http://localhost:9000/mock-bucket',
-      fields: { key: 'mock-key' },
-      maxSize: 500 * 1024 * 1024
-    })
-  })),
-  S3DatasetSource: vi.fn()
-}));
+vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => {
+  const datasetStorage = getMockStorage('fastgpt-private');
+  let uploadSeq = 0;
+  return {
+    getS3DatasetSource: vi.fn(() => ({
+      createUploadDatasetFileURL: vi.fn().mockResolvedValue({
+        url: 'http://localhost:9000/mock-bucket',
+        fields: { key: 'mock-key' },
+        maxSize: 500 * 1024 * 1024
+      }),
+      upload: vi.fn(
+        async ({
+          datasetId,
+          filename,
+          buffer
+        }: {
+          datasetId: string;
+          filename: string;
+          buffer?: Buffer;
+        }) => {
+          uploadSeq += 1;
+          const key = `dataset/${datasetId}/mock-${uploadSeq}-${filename}`;
+          await injectRepo(S3TtlRepoToken).create({
+            minioKey: key,
+            bucketName: 'fastgpt-private',
+            expiredTime: new Date(Date.now() + 3 * 60 * 60 * 1000)
+          });
+          await datasetStorage.uploadObject({ key, body: buffer ?? Buffer.alloc(0) });
+          return key;
+        }
+      ),
+      getDatasetRawTextObject: vi.fn(
+        async ({ key, datasetId }: { key: string; datasetId: string }) => {
+          if (!key.startsWith(`dataset/${datasetId}/`)) {
+            throw new Error('Invalid dataset file key');
+          }
+          const res = await datasetStorage.downloadObject({ key });
+          const chunks: Buffer[] = [];
+          for await (const chunk of res.body) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          return Buffer.concat(chunks).toString('utf-8');
+        }
+      )
+    })),
+    S3DatasetSource: vi.fn()
+  };
+});
 
 vi.mock('@fastgpt/service/common/s3/sources/chat/index', () => ({
   S3ChatSource: vi.fn(),

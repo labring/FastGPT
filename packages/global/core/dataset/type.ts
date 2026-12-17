@@ -259,8 +259,11 @@ export const DatasetCollectionTrainingSchema = z.object({
     .object({
       status: DatasetCollectionParseStatusSchema,
       errorMsg: z.string().optional(),
+      rawTextS3Key: z.string().min(1).optional(),
+      pendingName: z.string().optional(),
+      clearBeforePromote: z.boolean().optional(),
       parseRunId: z.string().min(1).optional(),
-      stagedCount: z.number().int().positive().optional(),
+      stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional()
     })
     .optional(),
