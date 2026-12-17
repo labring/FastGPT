@@ -42,20 +42,11 @@ export type InvokeUserInfoResponseType = z.infer<typeof InvokeUserInfoResponseSc
  * Description: 通过 invoke token 获取当前运行团队的企微企业短期访问凭证
  * Tags: ['Plugin', 'Invoke', 'Wecom', 'Read']
  * ============================================================================ */
-/** @deprecated 仅供当前 Pro 子模块过渡使用；该接口没有请求体。 */
-export const InvokeWecomCorpTokenBodySchema = z.object({});
-/** @deprecated 仅供当前 Pro 子模块过渡使用；该接口没有查询参数。 */
-export const InvokeWecomCorpTokenQuerySchema = z.object({});
-
 export const InvokeWecomCorpTokenResponseSchema = z.object({
   accessToken: z.string().describe('企微企业访问凭证'),
   expiresIn: z.number().describe('凭证有效期，单位秒')
 });
 
-/** @deprecated 仅供当前 Pro 子模块过渡使用。 */
-export type InvokeWecomCorpTokenBodyType = z.infer<typeof InvokeWecomCorpTokenBodySchema>;
-/** @deprecated 仅供当前 Pro 子模块过渡使用。 */
-export type InvokeWecomCorpTokenQueryType = z.infer<typeof InvokeWecomCorpTokenQuerySchema>;
 export type InvokeWecomCorpTokenResponseType = z.infer<typeof InvokeWecomCorpTokenResponseSchema>;
 
 /* ============================================================================

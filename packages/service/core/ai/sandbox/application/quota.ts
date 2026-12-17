@@ -236,7 +236,7 @@ export async function checkDockerSandboxDiskQuota(
         };
       }
     } catch {
-      // 兼容旧版非 JSON 标记，按默认配额保守拦截。
+      // 非法或损坏的超限标记按默认配额保守拦截。
     }
     return { enabled: true, exceeded: true, usedBytes: limitBytes, limitBytes };
   } catch (error) {

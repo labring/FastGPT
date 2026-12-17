@@ -22,8 +22,7 @@ describe('createAgentLoopCoreCompressNodeResponse', () => {
         },
         requestIds: ['', 'req_1'],
         seconds: 0.4,
-        textOutput: 'compressed',
-        includeCompressTextAgent: true
+        textOutput: 'compressed'
       })
     ).toEqual({
       id: 'req_1',
@@ -38,12 +37,7 @@ describe('createAgentLoopCoreCompressNodeResponse', () => {
       inputTokens: 10,
       outputTokens: 3,
       totalPoints: 0.2,
-      textOutput: 'compressed',
-      compressTextAgent: {
-        inputTokens: 10,
-        outputTokens: 3,
-        totalPoints: 0.2
-      }
+      textOutput: 'compressed'
     });
   });
 

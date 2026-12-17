@@ -45,8 +45,7 @@ describe('getAgentLoopCoreSystemToolInfo', () => {
     expect(getAgentLoopCoreSystemToolInfo({ name: SANDBOX_SHELL_TOOL_NAME, lang: 'en' })).toEqual({
       type: 'sandbox',
       name: 'Run shell',
-      avatar: 'sandbox-avatar',
-      toolDescription: 'Run command'
+      avatar: 'sandbox-avatar'
     });
   });
 });

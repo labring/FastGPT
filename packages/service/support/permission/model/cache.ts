@@ -4,9 +4,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getTmpData, setTmpData } from '../../tmpData/controller';
 
-/** dataId 固定为 `my_models--{teamId}--{tmbId}`，按前缀即可定位团队或全部成员缓存。 */
-const getMemberModelsCachePrefix = (teamId?: string) =>
-  `${TmpDataEnum.MemberModels}--${teamId ? `${teamId}--` : ''}`;
+/** dataId 固定为 `my_models--{teamId}--{tmbId}`，按团队前缀定位该团队全部成员缓存。 */
+const getMemberModelsCachePrefix = (teamId: string) => `${TmpDataEnum.MemberModels}--${teamId}--`;
 
 /**
  * 删除团队下所有成员的模型使用权缓存，下一次鉴权惰性重建。
@@ -21,19 +20,6 @@ export const clearMemberModelsCache = async ({
 }): Promise<{ deletedCount: number }> => {
   const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
     prefix: getMemberModelsCachePrefix(teamId),
-    tx
-  });
-  return { deletedCount };
-};
-
-/** 删除全部成员的模型使用权缓存，仅用于批量迁移权限数据。 */
-export const clearAllMemberModelsCache = async ({
-  tx
-}: {
-  tx?: DbSession;
-} = {}): Promise<{ deletedCount: number }> => {
-  const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
-    prefix: getMemberModelsCachePrefix(),
     tx
   });
   return { deletedCount };

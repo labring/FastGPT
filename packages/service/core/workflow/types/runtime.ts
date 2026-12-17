@@ -81,7 +81,6 @@ export type WorkflowDispatchProps = {
 
   nodeResponseParentId?: string; // 传递给 child，用于设置 nodeResponse 的 parentId
 
-  // TODO: 移除
   usageId?: string;
 };
 
@@ -152,9 +151,6 @@ export type DispatchNodeResultType<
   [DispatchNodeResponseKeyEnum.customFeedbacks]?: string[];
 
   data?: T;
-
-  /** @deprecated */
-  [DispatchNodeResponseKeyEnum.nodeDispatchUsages]?: ChatNodeUsageType[]; // Node total usage
 } & (
   | {
       rawError?: never;

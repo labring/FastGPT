@@ -25,8 +25,7 @@ export const getAgentLoopCoreSystemToolInfo = ({
     return {
       type: 'sandbox',
       name: sandboxToolInfo.name,
-      avatar: sandboxToolInfo.avatar,
-      toolDescription: sandboxToolInfo.toolDescription
+      avatar: sandboxToolInfo.avatar
     };
   }
 
@@ -45,8 +44,7 @@ export const getAgentLoopCoreSystemToolInfo = ({
     return {
       type,
       name: info?.name || name,
-      avatar: info?.avatar,
-      toolDescription: info?.toolDescription || info?.name || name
+      avatar: info?.avatar
     };
   }
 

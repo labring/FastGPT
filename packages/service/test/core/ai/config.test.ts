@@ -127,7 +127,7 @@ describe('AI config user OpenAI account', () => {
   });
 
   it('omits AI Proxy scope headers and selects SSRF-protected axios only for team custom endpoints', async () => {
-    const [{ getAiproxyScopeHeaders, getModelRequestClient, openaiBaseUrl }, axiosModule] =
+    const [{ getAiproxyScopeHeaders, getModelRequestClient, getOpenaiBaseUrl }, axiosModule] =
       await Promise.all([importConfig(), import('@fastgpt/service/common/api/axios')]);
 
     expect(
@@ -137,7 +137,7 @@ describe('AI config user OpenAI account', () => {
           tmbId: 'tmb-1',
           requestUrl: 'https://custom.example.com/v1'
         } as any,
-        openaiBaseUrl
+        getOpenaiBaseUrl()
       )
     ).toEqual({});
 

@@ -26,25 +26,21 @@ import {
 import { ChatTestPropsSchema } from '@fastgpt/global/openapi/core/chat/completion/api';
 import type { WorkflowDebugResponse } from '@fastgpt/global/openapi/core/workflow/api';
 import { getWorkflowChecksum } from '@fastgpt/workflow-core/domain/checksum';
-import { ensureSystemConfigNode } from '@fastgpt/workflow-core/domain/defaults';
 import {
   WorkflowCommandError,
   WorkflowValidationError
 } from '@fastgpt/workflow-core/domain/diagnostic';
 import { compileStoreWorkflow } from '@fastgpt/workflow-core/store/compile';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
-import { createTranslator } from '@fastgpt/workflow-core/template/i18n';
-import { createWorkflowTemplateBundleProvider } from '@fastgpt/workflow-core/template/provider';
 import { validateWorkflow } from '@fastgpt/workflow-core/validation';
 import type { FileIoAdapter } from '../../infra/fs/file-io';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
-import type { WorkflowTemplateLoader } from '../../infra/workflow/template-loader';
 import { CliApiError, CliArgumentError, CliAuthError } from '../../shared/errors';
 import { isPlainObject } from '../../shared/input';
 import { redactValue } from '../../shared/redact';
 import { createChangedResult, createDryRunResult, createSuccessResult } from '../../shared/result';
 import type { CliResult } from '../../shared/types';
-import { formatWorkflowWarnings, withWorkflowErrorMapping } from './workflow-error';
+import { withWorkflowErrorMapping } from './workflow-error';
 import {
   WORKFLOW_FILE_NAME,
   readWorkflowDocument,
@@ -84,8 +80,6 @@ export const WorkflowTestFileSchema = z.union([
 
 export type WorkflowSyncServiceDeps = {
   fileIo: FileIoAdapter;
-  templateLoader: WorkflowTemplateLoader;
-  env: NodeJS.ProcessEnv;
   readStdin: () => Promise<string>;
 };
 
@@ -93,7 +87,6 @@ export type WorkflowSyncService = {
   pull: (params: {
     client: FastGptHttpClient;
     dir: string;
-    locale: string;
     appId?: string;
     versionId?: string;
     force?: boolean;
@@ -405,7 +398,7 @@ function computeDocumentDiff(localDoc: WorkflowDocument, remoteDoc: WorkflowDocu
  * 云端工作流同步、调试与自动化测试领域服务。
  */
 export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): WorkflowSyncService {
-  const { fileIo, templateLoader, env, readStdin } = deps;
+  const { fileIo, readStdin } = deps;
 
   async function fetchAppDetailOrThrow(
     client: FastGptHttpClient,
@@ -458,15 +451,11 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
   async function fetchRemoteWorkflowDocument({
     client,
     appId,
-    versionId,
-    locale,
-    dir
+    versionId
   }: {
     client: FastGptHttpClient;
     appId: string;
     versionId?: string;
-    locale: string;
-    dir: string;
   }): Promise<{
     detail: GetAppDetailResponseType;
     document: WorkflowDocument;
@@ -515,23 +504,11 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
       }
     });
 
-    const templateProvider = createWorkflowTemplateBundleProvider(
-      await templateLoader.loadBundle({ locale, env, dir })
-    );
-    const systemConfigResult = await ensureSystemConfigNode({
-      document,
-      dependencies: {
-        templateProvider,
-        locale,
-        translate: createTranslator(locale)
-      }
-    });
-
     return {
       detail,
       document,
       remoteContentChecksum,
-      warnings: formatWorkflowWarnings(systemConfigResult.warnings)
+      warnings: [] as string[]
     };
   }
 
@@ -655,16 +632,14 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
   }
 
   return {
-    pull: ({ client, dir, locale, appId: explicitAppId, versionId, force, dryRun }) =>
+    pull: ({ client, dir, appId: explicitAppId, versionId, force, dryRun }) =>
       withWorkflowErrorMapping(async () => {
         const appId = await resolveAppId({ explicitAppId, dir });
         const { detail, document, remoteContentChecksum, warnings } =
           await fetchRemoteWorkflowDocument({
             client,
             appId,
-            versionId,
-            locale,
-            dir
+            versionId
           });
         const pulledChecksum = await getWorkflowChecksum(document);
 

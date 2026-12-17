@@ -234,17 +234,6 @@ export const getMongoModel = <T>(name: string, schema: mongoose.Schema): Model<T
   return model;
 };
 
-export const getMongoLogModel = <T>(name: string, schema: mongoose.Schema): Model<T> => {
-  if (connectionLogMongo.models[name]) return connectionLogMongo.models[name] as Model<T>;
-  logger.debug('Loading MongoDB log model', { modelName: name });
-
-  const model = connectionLogMongo.model(name, schema) as Model<T>;
-
-  ensureMongoIndexes(model);
-
-  return model;
-};
-
 /** 启动时固定维护 Schema 索引；测试、构建阶段、未配置数据库及纯 OceanBase（无伴生历史 Mongo 数据源）时跳过。 */
 const ensureMongoIndexes = (model: Model<any>) => {
   if (
@@ -271,22 +260,9 @@ const ensureMongoIndexes = (model: Model<any>) => {
 export const ReadPreference = connectionMongo.mongo.ReadPreference;
 
 export { MongoIndexManager } from './indexManager';
-export {
-  getDeprecatedIndexes as getSchemaDeprecatedMongoIndexes,
-  defineIndex
-} from './schemaIndexes';
-export type {
-  MongoIndexCleanupAction,
-  MongoIndexCleanupReport,
-  MongoIndexCleanupReportItem,
-  MongoIndexCleanupSummary,
-  MongoIndexSyncResult
-} from './indexManager';
-export type {
-  DefineMongoIndexOptions,
-  DeprecatedMongoIndexDefinition,
-  DeprecatedMongoIndexOptions
-} from './schemaIndexes';
+export { defineIndex } from './schemaIndexes';
+export type { MongoIndexSyncResult } from './indexManager';
+export type { DefineMongoIndexOptions } from './schemaIndexes';
 
 export type MongoDeleteResult = mongo.DeleteResult;
 export type MongoBulkWriteResult = mongo.BulkWriteResult;

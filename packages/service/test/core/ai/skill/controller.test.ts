@@ -21,7 +21,6 @@ import {
   createSkill,
   createSkillFolder,
   updateSkill,
-  deleteSkill,
   getSkillById,
   canModifySkill,
   markSkillSubtreeDeleted,
@@ -191,7 +190,7 @@ describe('AgentSkill Controller', () => {
       };
 
       const skillId = await createSkill(skillData);
-      await deleteSkill(skillId);
+      await markSkillSubtreeDeleted(skillId);
 
       const skill = await getSkillById(skillId);
       expect(skill).toBeNull();

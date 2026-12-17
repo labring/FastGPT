@@ -343,20 +343,3 @@ export type GetDatasetDataListBody = z.infer<typeof GetDatasetDataListBodySchema
 
 export const GetDatasetDataListResponseSchema = PaginationResponseSchema(GetDataListItemSchema);
 export type GetDatasetDataListResponse = z.infer<typeof GetDatasetDataListResponseSchema>;
-
-/* ============================================================================
- * API: 获取数据列表（已废弃，使用 v2/list）
- * Route: POST /api/core/dataset/data/list
- * @deprecated
- * ============================================================================ */
-export const GetDatasetDataListLegacyBodySchema = createPaginationSchema({
-  collectionId: ObjectIdSchema.meta({
-    example: '68ad85a7463006c963799a06',
-    description: '集合 ID'
-  }),
-  searchText: z.string().optional().meta({
-    example: 'FastGPT',
-    description: '搜索关键词'
-  })
-});
-export type GetDatasetDataListLegacyBody = z.infer<typeof GetDatasetDataListLegacyBodySchema>;

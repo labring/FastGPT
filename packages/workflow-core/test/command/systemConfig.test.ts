@@ -5,13 +5,12 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { applyWorkflowCommand } from '../../src/command/apply';
 import { builtinTemplateProvider } from '../template/provider';
-import { createDefaultWorkflowDocument, ensureSystemConfigNode } from '../../src/domain/defaults';
-import { createWorkflowDocument } from '../../src/domain/document';
+import { createDefaultWorkflowDocument } from '../../src/domain/defaults';
 import { describe, expect, it } from 'vitest';
 
 const dependencies = { templateProvider: builtinTemplateProvider, locale: 'en' };
 
-describe('legacy system config compatibility', () => {
+describe('default workflow structure without legacy systemConfig node', () => {
   it('creates only workflow start as the default workflow structure', async () => {
     const result = await createDefaultWorkflowDocument({
       app: { name: 'Default workflow' },
@@ -49,17 +48,5 @@ describe('legacy system config compatibility', () => {
       expect.objectContaining({ key: 'tenantId' })
     ]);
     expect(result.document.nodes).toHaveLength(1);
-  });
-
-  it('keeps the legacy ensure call as a no-op without overwriting chatConfig', async () => {
-    const document = createWorkflowDocument({ chatConfig: { welcomeText: 'Keep me' } });
-
-    const first = await ensureSystemConfigNode({ document, dependencies });
-    const second = await ensureSystemConfigNode({ document, dependencies });
-
-    expect(first.nodeIds).toEqual([]);
-    expect(second.nodeIds).toEqual([]);
-    expect(document.chatConfig.welcomeText).toBe('Keep me');
-    expect(document.nodes).toEqual([]);
   });
 });
