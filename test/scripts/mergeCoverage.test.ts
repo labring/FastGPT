@@ -116,6 +116,21 @@ describe('mergeCoverage', () => {
         presentShards: [1],
         missingShards: [2, 3]
       });
+
+      // 计划多分片但全部产物目录均缺失（0/3）时同样必须标记为 incomplete，不得退回 Full。
+      expect(
+        evaluatePackageCoverage({
+          coverageRoot: root,
+          baseName: 'coverage-app',
+          expectedShards: 3
+        })
+      ).toEqual({
+        status: 'incomplete',
+        total: null,
+        expectedShards: 3,
+        presentShards: [],
+        missingShards: [1, 2, 3]
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

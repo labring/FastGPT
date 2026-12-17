@@ -151,9 +151,8 @@ export const evaluatePackageCoverage = ({ coverageRoot, baseName, expectedShards
     }
 
     if (missingShards.length > 0) {
-      const anyMatchingDir = findPackageCoverageDirs(coverageRoot, baseName).length > 0;
       return {
-        status: anyMatchingDir || presentShards.length > 0 ? 'incomplete' : 'missing',
+        status: 'incomplete',
         total: null,
         expectedShards: expectedCount,
         presentShards,
