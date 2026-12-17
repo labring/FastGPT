@@ -26,7 +26,7 @@ type CapturedSubmitState = {
   isFileUploading: boolean;
   hasFileError: boolean;
   onSubmit: Parameters<
-    React.ComponentProps<typeof FormInputComponent>['SubmitButton']
+    NonNullable<React.ComponentProps<typeof FormInputComponent>['SubmitButton']>
   >[0]['onSubmit'];
 };
 
@@ -497,11 +497,27 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
+    // 表单编辑与提交由交互面板内的 FormInputComponent 承接，气泡内 RenderUserFormInteractive 仅做只读回执展示。
+    let registeredValidator: (() => Promise<Record<string, unknown> | null>) | null = null;
     await act(async () => {
       root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingCard,
-          isLastChild: true
+        React.createElement(FormInputComponent, {
+          key: pendingCard.interruptId,
+          interactiveParams: pendingCard.params,
+          defaultValues: { [plainKey]: '', [quotedKey]: '' },
+          onRegisterValidateSubmit: (validator) => {
+            registeredValidator = validator;
+          },
+          SubmitButton: ({ onSubmit }) =>
+            React.createElement('button', {
+              type: 'button',
+              onClick: onSubmit((data) => {
+                testState.continueInteractive({
+                  interruptId: pendingCard.interruptId,
+                  text: JSON.stringify(data)
+                });
+              })
+            })
         })
       );
     });
@@ -509,6 +525,16 @@ describe('FormInputComponent special-character field keys', () => {
     await act(async () => {
       testState.controls.get(plainKey)?.onChange?.('1');
       testState.controls.get(quotedKey)?.onChange?.('1');
+    });
+
+    // 验证向批量提交面板注册的 validator 能直接校验并取回含特殊字符键的原始对象
+    let batchValidated: Record<string, unknown> | null = null;
+    await act(async () => {
+      batchValidated = registeredValidator ? await registeredValidator() : null;
+    });
+    expect(batchValidated).toEqual({
+      [plainKey]: '1',
+      [quotedKey]: '1'
     });
 
     await act(async () => {
@@ -526,7 +552,7 @@ describe('FormInputComponent special-character field keys', () => {
       [quotedKey]: '1'
     });
 
-    // 通过真实本地回写函数生成 submitted 卡片，再重渲染验证已提交态双字段均正常回显。
+    // 通过真实本地回写函数生成 submitted 卡片，再用只读 RenderUserFormInteractive 验证双字段均正常回显。
     const rewritten = rewriteHistoriesByInteractiveResponse({
       histories: [
         {
@@ -568,8 +594,7 @@ describe('FormInputComponent special-character field keys', () => {
     await act(async () => {
       root.render(
         React.createElement(RenderUserFormInteractive, {
-          interactive: submittedCard,
-          isLastChild: true
+          interactive: submittedCard
         })
       );
     });
@@ -579,7 +604,7 @@ describe('FormInputComponent special-character field keys', () => {
     expect(testState.controls.get(quotedKey)?.isDisabled).toBe(true);
   });
 
-  it('isolates form state when RenderUserFormInteractive switches to a new interrupt card', async () => {
+  it('isolates form state when FormInputComponent switches to a new interrupt card key', async () => {
     const submittedOldCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
       type: 'userInput',
       interruptId: 'int-old',
@@ -602,14 +627,13 @@ describe('FormInputComponent special-character field keys', () => {
     await act(async () => {
       root.render(
         React.createElement(RenderUserFormInteractive, {
-          interactive: submittedOldCard,
-          isLastChild: true
+          interactive: submittedOldCard
         })
       );
     });
     expect(testState.controls.get('first')?.value).toBe('A');
 
-    // 同挂载点切换为无默认值的必填单选新卡（异名字段），未选时必须拦截提交，不得串入旧值 A。
+    // 切换为无默认值的必填单选新卡（异名字段），未选时必须拦截提交，不得串入旧值 A。
     const pendingNewCard: Extract<ClientInteractiveCard, { type: 'userInput' }> = {
       type: 'userInput',
       interruptId: 'int-new',
@@ -631,15 +655,30 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
-    await act(async () => {
-      root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingNewCard,
-          isLastChild: true
-        })
-      );
-    });
+    const renderEditableCard = async (
+      card: Extract<ClientInteractiveCard, { type: 'userInput' }>
+    ) => {
+      await act(async () => {
+        root.render(
+          React.createElement(FormInputComponent, {
+            key: card.interruptId,
+            interactiveParams: card.params,
+            SubmitButton: ({ onSubmit }) =>
+              React.createElement('button', {
+                type: 'button',
+                onClick: onSubmit((data) => {
+                  testState.continueInteractive({
+                    interruptId: card.interruptId,
+                    text: JSON.stringify(data)
+                  });
+                })
+              })
+          })
+        );
+      });
+    };
 
+    await renderEditableCard(pendingNewCard);
     expect(testState.controls.get('second')?.value).toBeUndefined();
 
     await act(async () => {
@@ -683,15 +722,7 @@ describe('FormInputComponent special-character field keys', () => {
       }
     };
 
-    await act(async () => {
-      root.render(
-        React.createElement(RenderUserFormInteractive, {
-          interactive: pendingSameKeyCard,
-          isLastChild: true
-        })
-      );
-    });
-
+    await renderEditableCard(pendingSameKeyCard);
     expect(testState.controls.get('second')?.value).toBeUndefined();
 
     await act(async () => {

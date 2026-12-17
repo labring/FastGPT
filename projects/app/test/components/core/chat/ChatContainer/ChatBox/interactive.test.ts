@@ -8,6 +8,7 @@ import type {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import {
+  applyClientInteractiveAnswer,
   findInteractiveByInterruptId,
   getInteractiveByHistories,
   refreshSubmittedFormInteractiveValues,
@@ -16,6 +17,10 @@ import {
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
+import {
+  findAllActivePendingInteractives,
+  mergeActiveInterruptCards
+} from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 
 const createAiRecord = (
   interactive?: ClientInteractiveCard,
@@ -470,4 +475,132 @@ describe('Ask and Preview immutable questions', () => {
       expect(result[1].value[0]).not.toHaveProperty('interactiveReply');
     }
   );
+});
+
+describe('parallel multi-interrupt card collection and batch rewrite', () => {
+  it('collects multiple parallel pending cards and keeps remaining pending card active when a later sibling is submitted', () => {
+    const formA = createUserInputInteractive({ interruptId: 'int-a' });
+    const selectB = createUserSelectInteractive({ interruptId: 'int-b' });
+    const aiRecord = createAiRecord(undefined, {
+      value: [{ interactive: formA }, { interactive: selectB }]
+    });
+
+    expect(
+      findAllActivePendingInteractives([aiRecord]).map((item) => item.card.interruptId)
+    ).toEqual(['int-a', 'int-b']);
+
+    // 即使后面的 sibling selectB 已 submitted，前面的 pending formA 仍保持活跃。
+    const afterSelectBSubmitted = createAiRecord(undefined, {
+      value: [{ interactive: formA }, { interactive: applyClientInteractiveAnswer(selectB, 'A') }]
+    });
+    expect(
+      findAllActivePendingInteractives([afterSelectBSubmitted]).map((item) => item.card.interruptId)
+    ).toEqual(['int-a']);
+    expect(getInteractiveByHistories([afterSelectBSubmitted])).toEqual({
+      interactive: formA,
+      canSendQuery: false
+    });
+  });
+
+  it('enforces paymentPause dominance over sibling pending cards', () => {
+    const formA = createUserInputInteractive({ interruptId: 'int-a' });
+    const payCard = createPaymentPauseInteractive({ interruptId: 'int-pay' });
+    const aiRecord = createAiRecord(undefined, {
+      value: [{ interactive: formA }, { interactive: payCard }]
+    });
+
+    expect(
+      findAllActivePendingInteractives([aiRecord]).map((item) => item.card.interruptId)
+    ).toEqual(['int-pay']);
+    expect(
+      mergeActiveInterruptCards({
+        histories: [createAiRecord(formA)],
+        initInterrupts: [payCard]
+      }).map((card) => card.interruptId)
+    ).toEqual(['int-pay']);
+  });
+
+  it('merges init activeInterrupts without resurrecting closed, non-tail, or Human-followed cards', () => {
+    const cardA = createUserInputInteractive({ interruptId: 'int-a' });
+    const cardB = createUserSelectInteractive({ interruptId: 'int-b' });
+    const closedA = applyClientInteractiveAnswer(cardA, { name: 'Alice' });
+
+    // 热态刷新场景：chatRecords 仅含已提交的 A，init 快照仍带 A+B 时，仅保留未决的 B
+    expect(
+      mergeActiveInterruptCards({
+        histories: [createAiRecord(closedA)],
+        initInterrupts: [cardA, cardB]
+      }).map((card) => card.interruptId)
+    ).toEqual(['int-b']);
+
+    // 本地乐观关闭 ID 立即生效
+    expect(
+      mergeActiveInterruptCards({
+        histories: [createAiRecord(cardA)],
+        initInterrupts: [cardA, cardB],
+        locallyClosedIds: new Set(['int-a'])
+      }).map((card) => card.interruptId)
+    ).toEqual(['int-b']);
+
+    // 末尾已是 Human 回复（新轮次已发出）时，不复活陈旧 init 卡片
+    expect(
+      mergeActiveInterruptCards({
+        histories: [createAiRecord(cardA), createHumanRecord()],
+        initInterrupts: [cardA]
+      })
+    ).toEqual([]);
+
+    // 非末尾历史轮次的旧卡不复活
+    expect(
+      mergeActiveInterruptCards({
+        histories: [
+          createAiRecord(cardA, { dataId: 'ai-old' }),
+          createHumanRecord(),
+          createAiRecord(undefined, { dataId: 'ai-new' })
+        ],
+        initInterrupts: [cardA]
+      })
+    ).toEqual([]);
+  });
+
+  it('batch-rewrites multiple submitted cards via interruptAnswers on cold chatTest resume', () => {
+    const formA = createUserInputInteractive({ interruptId: 'int-a' });
+    const selectB = createUserSelectInteractive({ interruptId: 'int-b' });
+    const formC = createUserInputInteractive({ interruptId: 'int-c' });
+    const histories: ChatSiteItemType[] = [
+      createAiRecord(undefined, {
+        value: [{ interactive: formA }, { interactive: selectB }, { interactive: formC }]
+      }),
+      createHumanRecord(),
+      createAiPlaceholder()
+    ];
+
+    const rewritten = rewriteHistoriesByInteractiveResponse({
+      histories,
+      interactive: formA,
+      interactiveVal: '',
+      interruptAnswers: [
+        { interruptId: 'int-a', payload: { name: 'Bob' } },
+        { interruptId: 'int-b', payload: 'A' }
+      ]
+    });
+
+    expect(rewritten).toHaveLength(1);
+    const ai = rewritten[0];
+    expect(ai.obj).toBe(ChatRoleEnum.AI);
+    if (ai.obj !== ChatRoleEnum.AI) throw new Error('Expected AI item');
+
+    const cardA = ai.value[0]?.interactive;
+    const cardB = ai.value[1]?.interactive;
+    const cardC = ai.value[2]?.interactive;
+    expect(cardA?.status).toBe('submitted');
+    if (cardA?.type === 'userInput') {
+      expect(cardA.params.inputForm[0]?.value).toBe('Bob');
+    }
+    expect(cardB?.status).toBe('submitted');
+    if (cardB?.type === 'userSelect') {
+      expect(cardB.params.userSelectedVal).toBe('A');
+    }
+    expect(cardC?.status).toBe('pending');
+  });
 });

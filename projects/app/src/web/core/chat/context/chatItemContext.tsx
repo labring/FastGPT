@@ -15,6 +15,7 @@ import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/d
 import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 export type WorkflowBuilderVersionActions = {
   /** 所有版本卡与画布横幅共享的应用状态。 */
@@ -56,6 +57,8 @@ type ChatBoxDataType = {
   /** 与 init 接口对齐；侧栏轮询、ChatBox `enableAutoResume` 依赖其是否为 generating */
   chatGenerateStatus?: ChatGenerateStatusEnum;
   hasBeenRead?: boolean;
+  /** 服务端 init 返回的当前活跃未决交互卡片列表（热/冷态权威快照，供 PendingInterruptDock 首屏挂载）。 */
+  activeInterrupts?: ClientInteractiveCard[];
 
   app: {
     chatConfig?: AppChatConfigType;

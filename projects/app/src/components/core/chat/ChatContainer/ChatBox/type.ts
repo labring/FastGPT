@@ -10,6 +10,7 @@ import type {
   ResponseTagItemType
 } from '@fastgpt/global/core/chat/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { WorkflowInterruptAnswerItem } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
 
 export type UserInputFileItemType = {
@@ -39,6 +40,7 @@ export type ChatBoxInputType = {
   files?: UserInputFileItemType[];
   interactive?: ClientInteractiveCard;
   interruptId?: string;
+  interruptAnswers?: WorkflowInterruptAnswerItem[];
   select?: UserChatSelectType;
   hideInUI?: boolean;
   /** 发送后是否清空输入框；默认不清空，只有主输入框确认发送等占用输入框内容的场景显式设为 true。 */

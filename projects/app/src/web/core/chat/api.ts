@@ -19,6 +19,12 @@ import type {
   StopV2ChatResponse
 } from '@fastgpt/global/openapi/core/chat/controler/api';
 import type { GetRecentlyUsedAppsResponseType } from '@fastgpt/global/openapi/core/chat/api';
+import type {
+  CancelChatInterruptBodyInput,
+  CancelChatInterruptResponse,
+  SubmitChatInterruptBodyInput,
+  SubmitChatInterruptResponse
+} from '@fastgpt/global/openapi/core/chat/interrupt/api';
 import {
   normalizeOptionalChatGenerateStatusField,
   toChatAuthQueryInput
@@ -86,4 +92,22 @@ export const postStopV2Chat = async (data: StopV2ChatParams): Promise<StopV2Chat
       await POST<StopV2ChatResponse>({ url: '/v2/chat/stop', data }),
       'stop chat'
     )
+  );
+
+/** 提交单张或多张工作流交互卡片答卷（热路径直达在途 Worker，冷路径入队后挂接 resume 流）。 */
+export const postSubmitChatInterrupt = async (
+  data: SubmitChatInterruptBodyInput
+): Promise<SubmitChatInterruptResponse> =>
+  assertResponseObject(
+    await POST<SubmitChatInterruptResponse>({ url: '/core/chat/interrupt/submit', data }),
+    'submit chat interrupt'
+  );
+
+/** 放弃当前会话全部未决工作流交互并清理活跃断点。 */
+export const postCancelChatInterrupt = async (
+  data: CancelChatInterruptBodyInput
+): Promise<CancelChatInterruptResponse> =>
+  assertResponseObject(
+    await POST<CancelChatInterruptResponse>({ url: '/core/chat/interrupt/cancel', data }),
+    'cancel chat interrupt'
   );

@@ -1,15 +1,15 @@
-import { Button, Flex } from '@chakra-ui/react';
+import { Box, Flex } from '@chakra-ui/react';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getFlatAppResponses } from '@fastgpt/global/core/chat/utils';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
-import React, { useCallback, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { resolveFormInputFileValues } from '../FormInputResult';
 import { FormInputComponent } from '../Interactive/InteractiveComponents';
 import InteractiveCard from './InteractiveCard';
-import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
 
 /**
  * 在整棵 `responseData` 响应树（含 `childrenResponses` 及历史 `*Detail` 子树）中提取唯一可归属的 `formInputResult`。
@@ -34,22 +34,19 @@ const getUniqueFormInputResult = (
 type RenderUserFormInteractiveProps = {
   interactive: Extract<ClientInteractiveCard, { type: 'userInput' }>;
   responseData?: ChatHistoryItemResType[];
-  isLastChild: boolean;
 };
 
 /**
- * 渲染标准 `userInput` 工作流交互表单。
+ * 渲染只读的 `userInput` 历史表单回执（动静分离后所有待填报操作统一收敛至底部/侧栏 `PendingInterruptDock`）。
  *
  * 优先使用 `inputForm[].value` 持久化值（保留显式空串/数组）；仅对已提交且缺值的旧历史卡片，
  * 在整棵 `responseData` 中恰好存在唯一 `formInputResult` 时做只读回填。
  */
 const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive({
   interactive,
-  responseData,
-  isLastChild
+  responseData
 }: RenderUserFormInteractiveProps) {
   const { t } = useTranslation();
-  const { continueInteractive } = useChatInstanceActions();
 
   const defaultValues = useMemo(() => {
     const fallbackResult =
@@ -80,41 +77,30 @@ const RenderUserFormInteractive = React.memo(function RenderUserFormInteractive(
     }, {});
   }, [interactive, responseData]);
 
-  const handleFormSubmit = useCallback(
-    (data: Record<string, any>) => {
-      const finalData: Record<string, any> = {};
-      interactive.params.inputForm?.forEach((item) => {
-        if (item.key in data) {
-          finalData[item.key] = data[item.key];
-        }
-      });
-
-      continueInteractive({
-        text: JSON.stringify(finalData),
-        interruptId: interactive.interruptId
-      });
-    },
-    [continueInteractive, interactive.interruptId, interactive.params.inputForm]
-  );
-
   return (
     <InteractiveCard>
       <Flex flexDirection={'column'} gap={2}>
+        {(interactive.nodeName || interactive.status === 'expired') && (
+          <Flex alignItems={'center'} justifyContent={'space-between'} gap={2}>
+            {interactive.nodeName && (
+              <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
+                <Box fontSize={'xs'} fontWeight={'medium'} color={'myGray.600'} noOfLines={1}>
+                  {interactive.nodeName}
+                </Box>
+              </MyTooltip>
+            )}
+            {interactive.status === 'expired' && (
+              <Box fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
+                {t('chat:interactive.pill.expired')}
+              </Box>
+            )}
+          </Flex>
+        )}
         <FormInputComponent
           key={interactive.interruptId}
           interactiveParams={interactive.params}
-          // 已提交、已过期或非最后一条消息均渲染为只读态，禁止重复提交。
-          isDisabled={interactive.status !== 'pending' || !isLastChild}
+          isDisabled
           defaultValues={defaultValues}
-          SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (
-            <Button
-              onClick={() => onSubmit(handleFormSubmit)()}
-              isDisabled={isFileUploading || hasFileError}
-              isLoading={isFileUploading}
-            >
-              {t('common:Submit')}
-            </Button>
-          )}
         />
       </Flex>
     </InteractiveCard>

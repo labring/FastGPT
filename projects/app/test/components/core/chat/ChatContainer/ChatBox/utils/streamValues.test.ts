@@ -190,4 +190,63 @@ describe('applyChatStreamEvent', () => {
       }
     ]);
   });
+
+  it('upserts parallel interactive cards in-place by interruptId without ever downgrading submitted cards back to pending', () => {
+    const cardA = {
+      type: 'userSelect' as const,
+      interruptId: 'int-a',
+      status: 'pending' as const,
+      nodeName: '分支 A',
+      params: {
+        description: 'Choose A',
+        userSelectOptions: [{ key: 'opt_1', value: 'Yes' }]
+      }
+    };
+    const cardB = {
+      type: 'userSelect' as const,
+      interruptId: 'int-b',
+      status: 'pending' as const,
+      nodeName: '分支 B',
+      params: {
+        description: 'Choose B',
+        userSelectOptions: [{ key: 'opt_2', value: 'No' }]
+      }
+    };
+
+    let values: AIChatItemValueItemType[] = [];
+    values = applyChatStreamEvent(values, {
+      event: SseResponseEventEnum.interactive,
+      interactive: cardA
+    });
+    values = applyChatStreamEvent(values, {
+      event: SseResponseEventEnum.interactive,
+      interactive: cardB
+    });
+    expect(values).toHaveLength(2);
+
+    // 原位刷新 cardA 为 submitted 回执，不新增重复元素且保留 sibling cardB
+    const submittedA = {
+      ...cardA,
+      status: 'submitted' as const,
+      params: {
+        ...cardA.params,
+        userSelectedVal: 'Yes'
+      }
+    };
+    values = applyChatStreamEvent(values, {
+      event: SseResponseEventEnum.interactive,
+      interactive: submittedA
+    });
+    expect(values).toHaveLength(2);
+    expect(values[0].interactive?.status).toBe('submitted');
+    expect(values[1].interactive?.status).toBe('pending');
+
+    // 乱序重放的 pending cardA 绝不能覆盖已 submitted 的回执
+    const afterStalePending = applyChatStreamEvent(values, {
+      event: SseResponseEventEnum.interactive,
+      interactive: cardA
+    });
+    expect(afterStalePending).toBe(values);
+    expect(afterStalePending[0].interactive?.status).toBe('submitted');
+  });
 });

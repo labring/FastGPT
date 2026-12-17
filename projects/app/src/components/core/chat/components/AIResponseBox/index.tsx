@@ -10,6 +10,7 @@ import {
   type OnOpenCiteModalProps
 } from '@/web/core/chat/context/chatItemContext';
 import RenderPaymentPauseInteractive from './RenderPaymentPauseInteractive';
+import InteractivePendingPill from './InteractivePendingPill';
 import RenderPlan from './RenderPlan';
 import RenderChatAgentBuilderVersion from './RenderChatAgentBuilderVersion';
 import RenderProcessingCollapse from './RenderProcessingCollapse';
@@ -228,27 +229,31 @@ const AIResponseBox = ({
 
   if (effectiveShowInteractive && 'interactive' in value && value.interactive) {
     const interactive = parseClientInteractiveCard(value.interactive);
-    if (interactive?.type === 'userSelect') {
+    if (
+      interactive &&
+      interactive.status === 'pending' &&
+      (interactive.type === 'userSelect' ||
+        interactive.type === 'userInput' ||
+        interactive.type === 'paymentPause')
+    ) {
+      responseBlocks.push(<InteractivePendingPill key="interactive" interactive={interactive} />);
+    } else if (interactive?.type === 'userSelect') {
       responseBlocks.push(
         <RenderUserSelectInteractive key="interactive" interactive={interactive} />
       );
-    }
-    if (interactive?.type === 'userInput') {
+    } else if (interactive?.type === 'userInput') {
       responseBlocks.push(
         <RenderUserFormInteractive
           key="interactive"
           interactive={interactive}
           responseData={responseData}
-          isLastChild={isLastChild}
         />
       );
-    }
-    if (interactive?.type === 'paymentPause') {
+    } else if (interactive?.type === 'paymentPause') {
       responseBlocks.push(
         <RenderPaymentPauseInteractive key="interactive" interactive={interactive} />
       );
-    }
-    if (interactive?.type === 'workflowBuilderPreview') {
+    } else if (interactive?.type === 'workflowBuilderPreview') {
       responseBlocks.push(
         <RenderWorkflowBuilderPreview
           key="interactive"
