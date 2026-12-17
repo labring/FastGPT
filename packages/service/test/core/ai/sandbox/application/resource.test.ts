@@ -59,10 +59,13 @@ vi.mock('@fastgpt/dal/redis/adapter', async (importOriginal) => ({
   redisCacheAdapter: mocks.redis
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => mocks.logger,
-  LogCategories: { MODULE: { AI: { SANDBOX: 'sandbox' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>()),

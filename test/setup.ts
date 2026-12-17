@@ -11,7 +11,7 @@ import {
   disableTestMongoIndexReadiness,
   enableTestMongoIndexReadiness,
   hasTestMongoEverDirtied
-} from '@fastgpt/dal/testing/mongoIndexReadiness';
+} from '@fastgpt/dal/testing';
 import type { Mongoose } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, inject, onTestFinished, vi } from 'vitest';
 import setupModels from './setupModels';

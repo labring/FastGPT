@@ -62,7 +62,9 @@ describe('resolveTestPlan', () => {
   });
 
   it('supports repo-only and workspace-only unit tests', () => {
-    expect(resolveTestPlan({ scopeValue: 'repo' })[0]?.args).toContain('vitest.config.mts');
+    const repoPlan = resolveTestPlan({ scopeValue: 'repo' });
+    expect(repoPlan[0]?.args).toContain('vitest.config.mts');
+    expect(repoPlan[0]?.args).not.toContain('--coverage');
 
     const workspacePlan = resolveTestPlan({ scopeValue: 'workspace' });
     expect(workspacePlan).toHaveLength(1);

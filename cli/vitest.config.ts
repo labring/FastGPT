@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 const cliRoot = dirname(fileURLToPath(import.meta.url));
+const isTruthyEnv = (value?: string) =>
+  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
 
 export default defineConfig({
   resolve: {
@@ -15,8 +17,10 @@ export default defineConfig({
     isolate: false,
     include: ['test/**/*.test.ts'],
     coverage: {
-      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
-      reporter: process.env.CI ? ['json-summary'] : ['text', 'text-summary', 'json-summary'],
+      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
+      reporter: isTruthyEnv(process.env.CI)
+        ? ['json-summary']
+        : ['text', 'text-summary', 'json-summary'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/types.ts', 'src/cli/cli.ts']
     }

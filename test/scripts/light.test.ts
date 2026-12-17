@@ -32,7 +32,7 @@ describe('test:light', () => {
     );
   });
 
-  it('单/双文件维持单 worker，目录或 >=3 文件自动启用文件级并行，并尊重显式 worker 参数', () => {
+  it('单/双文件维持单 worker，目录或 >=3 文件交由所属配置决策，并尊重显式 worker/并行参数', () => {
     const appRoot = path.join(REPO_ROOT, 'projects/app');
 
     expect(
@@ -42,24 +42,35 @@ describe('test:light', () => {
       })
     ).toEqual(['--maxWorkers=1', '--no-fileParallelism']);
 
-    const dirArgs = buildParallelArgs({
-      workspaceRoot: appRoot,
-      testPaths: ['test/pageComponents/app/detail/Edit']
-    });
-    expect(dirArgs[0]).toBe('--fileParallelism');
-    expect(dirArgs[1]).toMatch(/^--maxWorkers=\d+$/);
-
-    const multiArgs = buildParallelArgs({
-      workspaceRoot: appRoot,
-      testPaths: ['a.test.ts', 'b.test.ts', 'c.test.ts']
-    });
-    expect(multiArgs[0]).toBe('--fileParallelism');
+    // 目录与 >=3 文件不强塞 --fileParallelism，尊重集成 / Sandbox / Pro 配置的 fileParallelism: false
+    expect(
+      buildParallelArgs({
+        workspaceRoot: appRoot,
+        testPaths: ['test/pageComponents/app/detail/Edit']
+      })
+    ).toEqual([]);
 
     expect(
       buildParallelArgs({
         workspaceRoot: appRoot,
-        testPaths: ['test/pageComponents/app/detail/Edit'],
-        vitestArgs: ['--maxWorkers=2']
+        testPaths: ['a.test.ts', 'b.test.ts', 'c.test.ts']
+      })
+    ).toEqual([]);
+
+    // 显式参数（含 --fileParallelism=false 与百分比 --maxWorkers=50%）均透传不覆写
+    expect(
+      buildParallelArgs({
+        workspaceRoot: appRoot,
+        testPaths: ['test/env.test.ts'],
+        vitestArgs: ['--fileParallelism=false']
+      })
+    ).toEqual([]);
+
+    expect(
+      buildParallelArgs({
+        workspaceRoot: appRoot,
+        testPaths: ['test/env.test.ts'],
+        vitestArgs: ['--maxWorkers=50%']
       })
     ).toEqual([]);
   });

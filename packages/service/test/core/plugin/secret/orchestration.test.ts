@@ -54,12 +54,10 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
 }));
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  const { ResourcePermissionRepoToken } =
-    await import('@fastgpt/dal/db/repos/resourcePermission/repo');
   return {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
-      if (token === ResourcePermissionRepoToken) {
+      if (token.name === 'ResourcePermissionRepository') {
         return {
           replaceResource: mocks.replaceResource,
           deleteByResource: mocks.deleteByResource

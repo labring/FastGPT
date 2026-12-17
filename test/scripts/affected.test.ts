@@ -361,6 +361,10 @@ describe('affected test planner', () => {
     expect(isZeroDbUnitTest('service', 'test/core/workflow/dispatch/checkpoint.test.ts')).toBe(
       false
     );
+    // DB 例外优先级高于 *.unit.test.ts，与 Vitest project exclude 语义严格一致
+    expect(isZeroDbUnitTest('service', 'test/core/workflow/dispatch/sample.unit.test.ts')).toBe(
+      false
+    );
 
     const pureUiChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,

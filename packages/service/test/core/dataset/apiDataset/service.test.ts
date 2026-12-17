@@ -69,8 +69,8 @@ vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
   checkDatasetIndexLimit: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  LogCategories: { MODULE: { DATASET: 'dataset' } },
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
   getLogger: () => ({ info: vi.fn(), warn: mockLoggerWarn, error: mockLoggerError })
 }));
 

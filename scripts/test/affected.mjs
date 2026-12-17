@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { isServiceZeroDbUnitTest } from '../../packages/service/vitestProjectRules.mjs';
+import { isAppZeroDbUnitTest } from '../../projects/app/vitestProjectRules.mjs';
 
 export const DEFAULT_FULL_PROBABILITY = 0.05;
 // app 单测已超 790 文件，过低的绝对文件阈值（原 200）会使仅命中 26% 的普通 PR 被迫退化为全量回归；
@@ -18,52 +20,11 @@ const FULL_CI_SHARD_COUNTS = {
 
 /**
  * 判定单个测试文件（相对 workspace 目录 POSIX 路径）是否属于 L0 零数据库 `unit` project。
- * 与 `projects/app/vitest.config.ts` / `packages/service/vitest.config.ts` 保持对齐。
+ * 直接复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 单一事实源。
  */
 export const isZeroDbUnitTest = (scope, relativeTestPath) => {
-  if (relativeTestPath.endsWith('.unit.test.ts')) return true;
-
-  if (scope === 'app') {
-    const dbExceptions = new Set([
-      'test/pageComponents/admin/settings/subPlansPreservation.test.ts',
-      'test/web/common/system/useSystemStore.test.ts'
-    ]);
-    if (dbExceptions.has(relativeTestPath)) return false;
-    return (
-      relativeTestPath === 'test/env.test.ts' ||
-      /^(?:test\/(?:components|pageComponents|web|global|middleware|public|scripts)\/)/.test(
-        relativeTestPath
-      )
-    );
-  }
-
-  if (scope === 'service') {
-    const dbExceptionFiles = new Set([
-      'test/worker/function.test.ts',
-      'test/worker/function.production.test.ts',
-      'test/common/file/image/controller.test.ts',
-      'test/common/file/read/utils.test.ts',
-      'test/support/outLink/tools.test.ts',
-      'test/core/ai/llm/request/createLLMResponse.test.ts',
-      'test/core/ai/llm/request/createLLMResponse.contract.test.ts',
-      'test/core/workflow/resource/service.test.ts'
-    ]);
-    if (
-      dbExceptionFiles.has(relativeTestPath) ||
-      relativeTestPath.startsWith('test/core/ai/llm/agentLoop/') ||
-      relativeTestPath.startsWith('test/core/workflow/dispatch/')
-    ) {
-      return false;
-    }
-    return (
-      relativeTestPath === 'test/env.test.ts' ||
-      relativeTestPath === 'test/env.util.test.ts' ||
-      /^(?:test\/(?:worker|thirdProvider|support\/outLink|common\/(?:api|langfuse|parentFolder|response|security|string|file)|core\/ai\/llm|core\/workflow)\/)/.test(
-        relativeTestPath
-      )
-    );
-  }
-
+  if (scope === 'app') return isAppZeroDbUnitTest(relativeTestPath);
+  if (scope === 'service') return isServiceZeroDbUnitTest(relativeTestPath);
   return false;
 };
 
@@ -132,7 +93,8 @@ export const SCOPE_CONFIGS = {
       'test/setup.unit.ts',
       'test/globalSetup.ts',
       'test/vitestWorkers.ts',
-      'packages/dal/vitestBoundary.ts'
+      'packages/dal/vitestBoundary.ts',
+      'packages/service/vitestProjectRules.mjs'
     ],
     coverageDirs: [
       'packages/service/common',
@@ -175,7 +137,8 @@ export const SCOPE_CONFIGS = {
       'test/setup.ts',
       'test/setup.unit.ts',
       'test/globalSetup.ts',
-      'packages/dal/vitestBoundary.ts'
+      'packages/dal/vitestBoundary.ts',
+      'projects/app/vitestProjectRules.mjs'
     ],
     coverageDirs: ['projects/app/src'],
     needsMongo: true,

@@ -313,15 +313,7 @@ export const resolveTestPlan = ({
   if (unitScopes.includes('repo')) {
     plan.push({
       command: 'pnpm',
-      args: [
-        'exec',
-        'vitest',
-        'run',
-        '--config',
-        'vitest.config.mts',
-        '--coverage',
-        '--passWithNoTests'
-      ]
+      args: ['exec', 'vitest', 'run', '--config', 'vitest.config.mts', '--passWithNoTests']
     });
   }
 

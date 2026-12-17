@@ -202,42 +202,28 @@ const joinLineItems = (
   medianHeight: number,
   opts: Required<PdfTextPostprocessOptions>
 ) => {
-  // 使用数组收集与末项相邻判断，避免在超长单行（十万级文本项）上反复拼接并执行尾部正则导致 O(N²) 退化。
+  // 调用方已过滤空文本并按 x 排序；使用数组收集与前一项边界判断，避免超长单行上反复拼接与尾部正则导致 O(N²) 退化。
   const parts: string[] = [];
   let previous: NormalizedTextItem | undefined;
-  let lastText = '';
 
-  const orderedItems = (() => {
-    for (let i = 1; i < items.length; i += 1) {
-      if (items[i].x < items[i - 1].x) {
-        return [...items].sort((a, b) => a.x - b.x);
-      }
-    }
-    return items;
-  })();
-
-  for (const item of orderedItems) {
+  for (const item of items) {
     if (!previous) {
       parts.push(item.text);
       previous = item;
-      lastText = item.text;
       continue;
     }
 
     const gap = item.x - (previous.x + previous.width);
     const shouldSpace =
       gap > medianHeight * opts.wideSpaceGapRatio ||
-      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(lastText, item.text));
+      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(previous.text, item.text));
 
-    if (shouldSpace || needsSpace(lastText, item.text)) {
+    if (shouldSpace || needsSpace(previous.text, item.text)) {
       parts.push(' ', item.text);
     } else {
       parts.push(item.text);
     }
     previous = item;
-    if (item.text) {
-      lastText = item.text;
-    }
   }
 
   return normalizeText(parts.join(''), opts);

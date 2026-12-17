@@ -2,6 +2,10 @@ import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { blockPrivateDalRepoImports } from '../../packages/dal/vitestBoundary';
+import { APP_UNIT_TEST_DB_EXCEPTIONS, APP_UNIT_TEST_INCLUDES } from './vitestProjectRules.mjs';
+
+const isTruthyEnv = (value?: string) =>
+  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
 
 /**
  * Keep this helper local to the app project because the app Docker build context
@@ -19,23 +23,6 @@ const getTestMaxWorkers = () => {
   const isCI = Boolean(process.env.CI && !['0', 'false'].includes(process.env.CI.toLowerCase()));
   return Math.max(1, isCI ? cpuCount - 1 : Math.floor(cpuCount / 2));
 };
-
-const UNIT_TEST_INCLUDES = [
-  'test/**/*.unit.test.ts',
-  'test/components/**/*.test.ts',
-  'test/pageComponents/**/*.test.ts',
-  'test/web/**/*.test.ts',
-  'test/global/**/*.test.ts',
-  'test/middleware/**/*.test.ts',
-  'test/public/**/*.test.ts',
-  'test/scripts/**/*.test.ts',
-  'test/env.test.ts'
-];
-
-const UNIT_TEST_DB_EXCEPTIONS = [
-  'test/pageComponents/admin/settings/subPlansPreservation.test.ts',
-  'test/web/common/system/useSystemStore.test.ts'
-];
 
 const SHARED_TEST_ENV = {
   AIPROXY_API_ENDPOINT: process.env.AIPROXY_API_ENDPOINT ?? 'http://127.0.0.1:3000',
@@ -69,8 +56,8 @@ export default defineConfig({
   test: {
     env: SHARED_TEST_ENV,
     coverage: {
-      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
-      reporter: process.env.CI
+      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
+      reporter: isTruthyEnv(process.env.CI)
         ? ['json-summary', 'json']
         : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
@@ -106,8 +93,8 @@ export default defineConfig({
           name: 'unit',
           env: SHARED_TEST_ENV,
           setupFiles: '../../test/setup.unit.ts',
-          include: UNIT_TEST_INCLUDES,
-          exclude: [...configDefaults.exclude, ...UNIT_TEST_DB_EXCEPTIONS]
+          include: APP_UNIT_TEST_INCLUDES,
+          exclude: [...configDefaults.exclude, ...APP_UNIT_TEST_DB_EXCEPTIONS]
         }
       },
       {
@@ -118,7 +105,7 @@ export default defineConfig({
           setupFiles: '../../test/setup.ts',
           globalSetup: '../../test/globalSetup.ts',
           include: ['test/**/*.test.ts'],
-          exclude: [...configDefaults.exclude, ...UNIT_TEST_INCLUDES]
+          exclude: [...configDefaults.exclude, ...APP_UNIT_TEST_INCLUDES]
         }
       },
       {
@@ -128,7 +115,7 @@ export default defineConfig({
           env: SHARED_TEST_ENV,
           setupFiles: '../../test/setup.ts',
           globalSetup: '../../test/globalSetup.ts',
-          include: UNIT_TEST_DB_EXCEPTIONS,
+          include: APP_UNIT_TEST_DB_EXCEPTIONS,
           exclude: [...configDefaults.exclude]
         }
       }

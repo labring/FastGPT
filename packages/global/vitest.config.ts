@@ -2,6 +2,9 @@ import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 import { getTestMaxWorkers } from '../../test/vitestWorkers';
 
+const isTruthyEnv = (value?: string) =>
+  Boolean(value && !['0', 'false'].includes(value.trim().toLowerCase()));
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -18,8 +21,8 @@ export default defineConfig({
   test: {
     isolate: false,
     coverage: {
-      enabled: Boolean(process.env.CI || process.env.FASTGPT_TEST_COVERAGE),
-      reporter: process.env.CI
+      enabled: isTruthyEnv(process.env.CI) || isTruthyEnv(process.env.FASTGPT_TEST_COVERAGE),
+      reporter: isTruthyEnv(process.env.CI)
         ? ['json-summary', 'json']
         : ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,

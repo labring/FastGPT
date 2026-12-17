@@ -1,5 +1,4 @@
 import { existsSync, statSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import process from 'node:process';
@@ -84,17 +83,10 @@ export const groupTestsByConfig = (testPaths) => {
   return [...configTests.values()];
 };
 
-const getLocalMaxWorkers = () => {
-  const raw = process.env.FASTGPT_TEST_MAX_WORKERS;
-  if (raw?.endsWith('%')) return raw;
-  const parsed = Number(raw);
-  if (raw && Number.isFinite(parsed) && parsed > 0) return String(parsed);
-  return String(Math.max(1, Math.floor(availableParallelism() / 2)));
-};
-
 /**
- * 传入目录或 3 个及以上测试文件时自动启用文件级并行，避免局部目录回归被迫退化为单线程；
- * 单文件或双文件场景维持单 worker，消除多余线程池冷启动开销。
+ * 单文件或双文件场景维持单 worker，消除多余线程池冷启动开销；
+ * 传入目录或 3 个及以上测试文件时不再注入并行 CLI 标志，默认交由所属 Vitest 配置决定
+ * （避免覆盖集成 / Sandbox / Pro 显式声明的 `fileParallelism: false`）。
  *
  * @param {{ workspaceRoot: string; testPaths: string[]; vitestArgs?: string[] }} options
  * @returns {string[]}
@@ -102,8 +94,10 @@ const getLocalMaxWorkers = () => {
 export const buildParallelArgs = ({ workspaceRoot, testPaths, vitestArgs = [] }) => {
   const hasExplicitWorkerArg = vitestArgs.some(
     (arg) =>
-      arg.startsWith('--maxWorkers') ||
+      arg === '--maxWorkers' ||
+      arg.startsWith('--maxWorkers=') ||
       arg === '--fileParallelism' ||
+      arg.startsWith('--fileParallelism=') ||
       arg === '--no-fileParallelism'
   );
   if (hasExplicitWorkerArg) {
@@ -118,7 +112,7 @@ export const buildParallelArgs = ({ workspaceRoot, testPaths, vitestArgs = [] })
     });
 
   if (isMultiFileTarget) {
-    return ['--fileParallelism', `--maxWorkers=${getLocalMaxWorkers()}`];
+    return [];
   }
 
   return ['--maxWorkers=1', '--no-fileParallelism'];
