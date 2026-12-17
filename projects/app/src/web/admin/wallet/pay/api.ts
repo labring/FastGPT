@@ -1,6 +1,10 @@
 import { POST } from '@/web/admin/common/request';
 import { assertResponseObject, normalizeListResponse } from '@/web/common/api/readBoundary';
-import { BillSchema } from '@fastgpt/global/support/wallet/bill/type';
+import {
+  BillSchema,
+  BillStatusReadSchema,
+  BillTypeReadSchema
+} from '@fastgpt/global/support/wallet/bill/type';
 import type {
   GetPaysBodyType,
   GetPaysResponseType
@@ -13,12 +17,17 @@ export const getPays = async (data: GetPaysBodyType): Promise<GetPaysResponseTyp
     config: { maxQuantity: 1 }
   });
   return normalizeListResponse(response, (item) => {
-    if (item.metadata === undefined) {
-      return item;
-    }
-    const validMetadata = assertResponseObject(item.metadata, 'admin pay metadata');
-    return {
+    const normalizedBase = {
       ...item,
+      status: BillStatusReadSchema.parse(item.status),
+      type: BillTypeReadSchema.parse(item.type)
+    };
+    if (normalizedBase.metadata === undefined) {
+      return normalizedBase;
+    }
+    const validMetadata = assertResponseObject(normalizedBase.metadata, 'admin pay metadata');
+    return {
+      ...normalizedBase,
       metadata: {
         ...validMetadata,
         ...(validMetadata.payWay !== undefined

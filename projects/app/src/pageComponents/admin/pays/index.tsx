@@ -15,6 +15,7 @@ import {
   BillStatusEnum,
   BillTypeEnum
 } from '@fastgpt/global/support/wallet/bill/constants';
+import { resolveBillEnumEntry } from '@fastgpt/global/support/wallet/bill/tools';
 import { StandardSubLevelEnum, SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
@@ -162,30 +163,37 @@ const BillTable = () => {
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {bills.map((item) => (
-              <Tr key={item._id}>
-                <Td>
-                  {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
-                </Td>
-                <Td>{item.teamId}</Td>
-                <Td>{billTypeMap[item.type]?.label}</Td>
-                <Td>{t('admin:yuan', { amount: formatStorePrice2Read(item.price) })}</Td>
-                <Td>
-                  {billStatusTagMap[item.status] ? (
-                    <MyTag colorSchema={billStatusTagMap[item.status].colorSchema} type={'fill'}>
-                      {billStatusTagMap[item.status].label}
-                    </MyTag>
-                  ) : (
-                    item.status
-                  )}
-                </Td>
-                <Td>
-                  <Button variant={'whiteBase'} size={'sm'} onClick={() => setBillDetail(item)}>
-                    {t('admin:details')}
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
+            {bills.map((item) => {
+              const statusTag = resolveBillEnumEntry(item.status, billStatusTagMap);
+              return (
+                <Tr key={item._id}>
+                  <Td>
+                    {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
+                  </Td>
+                  <Td>{item.teamId}</Td>
+                  <Td>
+                    {resolveBillEnumEntry(item.type, billTypeMap)?.label ?? t('common:UnKnow')}
+                  </Td>
+                  <Td>{t('admin:yuan', { amount: formatStorePrice2Read(item.price) })}</Td>
+                  <Td>
+                    {statusTag ? (
+                      <MyTag colorSchema={statusTag.colorSchema} type={'fill'}>
+                        {statusTag.label}
+                      </MyTag>
+                    ) : (
+                      <MyTag colorSchema={'gray'} type={'fill'}>
+                        {t('common:UnKnow')}
+                      </MyTag>
+                    )}
+                  </Td>
+                  <Td>
+                    <Button variant={'whiteBase'} size={'sm'} onClick={() => setBillDetail(item)}>
+                      {t('admin:details')}
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && bills.length === 0 && (
@@ -320,7 +328,7 @@ function BillDetailModal({ bill, onClose }: { bill: BillItemType; onClose: () =>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:order_type')}</Box>
-        <Box>{billTypeMap[bill.type]?.label}</Box>
+        <Box>{resolveBillEnumEntry(bill.type, billTypeMap)?.label ?? t('common:UnKnow')}</Box>
       </Flex>
       {!!bill.metadata?.subMode && (
         <Flex alignItems={'center'} pb={4}>

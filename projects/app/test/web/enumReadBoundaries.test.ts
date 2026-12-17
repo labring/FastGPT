@@ -954,8 +954,8 @@ describe('frontend HTTP read boundary enum normalization', () => {
           username: 'bob',
           createTime: '2026-01-01T00:00:00Z',
           orderId: 'o2',
-          status: BillStatusEnum.SUCCESS,
-          type: BillTypeEnum.standSubPlan,
+          status: 'PENDING_SETTLEMENT',
+          type: 'aiCreditsV2',
           price: 9900,
           metadata: {
             payWay: 'retired_channel',
@@ -972,6 +972,8 @@ describe('frontend HTTP read boundary enum normalization', () => {
       subMode: SubModeEnum.month,
       standSubLevel: StandardSubLevelEnum.basic
     });
+    expect(pays.list[1]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(pays.list[1]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(pays.list[1]?.metadata).toEqual({
       payWay: undefined,
       subMode: undefined,

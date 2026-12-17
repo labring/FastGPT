@@ -7,6 +7,8 @@ import {
   BillStatusEnum,
   BillTypeEnum
 } from '@fastgpt/global/support/wallet/bill/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { refreshBillPayOrder } from '@/web/support/wallet/bill/utils';
 import BillTable from '@/pageComponents/account/bill/BillTable';
 
 const mocks = vi.hoisted(() => ({
@@ -107,15 +109,30 @@ vi.mock('@chakra-ui/react', () => {
     React.createElement('th', {}, children);
   const Td = ({ children }: { children?: React.ReactNode }) =>
     React.createElement('td', {}, children);
-  const Button = ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
-    React.createElement('button', { type: 'button', onClick }, children);
+  const Button = ({
+    children,
+    isDisabled,
+    onClick
+  }: {
+    children?: React.ReactNode;
+    isDisabled?: boolean;
+    onClick?: () => void;
+  }) =>
+    React.createElement(
+      'button',
+      { type: 'button', disabled: Boolean(isDisabled), onClick },
+      children
+    );
 
   return { Box: Div, Flex: Div, Table, Thead, Tbody, Tr, Th, Td, Button };
 });
 
 const BILL_ID = '68ee0bd23d17260b7829b137';
 
-const createRawBill = (metadata: Record<string, unknown>) => ({
+const createRawBill = (
+  metadata: Record<string, unknown>,
+  overrides: Record<string, unknown> = {}
+) => ({
   _id: BILL_ID,
   teamId: '68ee0bd23d17260b7829b138',
   tmbId: '68ee0bd23d17260b7829b139',
@@ -124,7 +141,8 @@ const createRawBill = (metadata: Record<string, unknown>) => ({
   status: BillStatusEnum.NOTPAY,
   type: BillTypeEnum.standSubPlan,
   price: 9900000,
-  metadata
+  metadata,
+  ...overrides
 });
 
 describe('BillTable NOTPAY retry payment guard', () => {
@@ -254,4 +272,45 @@ describe('BillTable NOTPAY retry payment guard', () => {
       }
     }
   );
+
+  it('disables Update button, keeps Details enabled, and short-circuits refreshBillPayOrder for NOTPAY bills with unknown type', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      list: [createRawBill({ payWay: BillPayWayEnum.wx }, { type: 'future_bill_type_v9' })]
+    });
+
+    await act(async () => {
+      root.render(React.createElement(BillTable, {}));
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const updateButton = buttons.find((btn) => btn.textContent === 'common:Update');
+    const detailButton = buttons.find((btn) => btn.textContent === 'account_bill:detail');
+    expect(updateButton?.disabled).toBe(true);
+    expect(detailButton?.disabled).toBe(false);
+
+    await refreshBillPayOrder({
+      bill: {
+        _id: BILL_ID,
+        teamId: '68ee0bd23d17260b7829b138',
+        tmbId: '68ee0bd23d17260b7829b139',
+        createTime: new Date('2026-01-01T00:00:00.000Z'),
+        orderId: 'order-1',
+        status: BillStatusEnum.NOTPAY,
+        type: UNKNOWN_ENUM_VALUE,
+        price: 9900000,
+        metadata: { payWay: BillPayWayEnum.wx }
+      },
+      t: (key) => key,
+      toast: mocks.toast,
+      onOpenQrPay: () => undefined,
+      onRefreshList: () => undefined
+    });
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(mocks.put).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      title: 'common:not_support',
+      status: 'warning'
+    });
+  });
 });

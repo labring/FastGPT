@@ -43,5 +43,7 @@
   "support_wallet_amount": "Tutar",
   "yes": "Evet",
   "no": "Hayır",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "unsupported_bill_status": "Desteklenmeyen sipariş durumu",
+  "unsupported_bill_type": "Desteklenmeyen sipariş türü"
 }
