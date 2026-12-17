@@ -298,7 +298,6 @@ describe('WorkflowLocalService', () => {
     const service2 = createLocalService(dir2);
     const imported = await service2.importWorkflow({
       dir: dir2,
-      locale: 'en',
       inputPath: storePath
     });
     expect(imported.changed).toBe(true);

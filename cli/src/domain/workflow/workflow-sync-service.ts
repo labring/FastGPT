@@ -35,7 +35,6 @@ import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import { validateWorkflow } from '@fastgpt/workflow-core/validation';
 import type { FileIoAdapter } from '../../infra/fs/file-io';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
-import type { WorkflowTemplateLoader } from '../../infra/workflow/template-loader';
 import { CliApiError, CliArgumentError, CliAuthError } from '../../shared/errors';
 import { isPlainObject } from '../../shared/input';
 import { redactValue } from '../../shared/redact';
@@ -81,8 +80,6 @@ export const WorkflowTestFileSchema = z.union([
 
 export type WorkflowSyncServiceDeps = {
   fileIo: FileIoAdapter;
-  templateLoader: WorkflowTemplateLoader;
-  env: NodeJS.ProcessEnv;
   readStdin: () => Promise<string>;
 };
 
@@ -90,7 +87,6 @@ export type WorkflowSyncService = {
   pull: (params: {
     client: FastGptHttpClient;
     dir: string;
-    locale: string;
     appId?: string;
     versionId?: string;
     force?: boolean;

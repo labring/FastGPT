@@ -37,20 +37,11 @@ vi.mock('@fastgpt/service/common/s3/buckets/private', () => ({
 
 vi.resetModules();
 
-const [
-  stringTools,
-  {
-    encodeS3ObjectKey,
-    truncateFilename,
-    S3_FILENAME_MAX_LENGTH,
-    isS3ObjectKey,
-    getFileS3Key,
-    uploadImage2S3Bucket
-  }
-] = await Promise.all([
-  import('@fastgpt/global/common/string/tools'),
-  import('@fastgpt/service/common/s3/utils')
-]);
+const [stringTools, { encodeS3ObjectKey, isS3ObjectKey, getFileS3Key, uploadImage2S3Bucket }] =
+  await Promise.all([
+    import('@fastgpt/global/common/string/tools'),
+    import('@fastgpt/service/common/s3/utils')
+  ]);
 
 describe('uploadImage2S3Bucket', () => {
   afterEach(() => {
@@ -107,70 +98,6 @@ describe('uploadImage2S3Bucket', () => {
       })
     ).rejects.toThrow('mongo unavailable');
     expect(mockPrivateUploadObject).not.toHaveBeenCalled();
-  });
-});
-
-describe('truncateFilename', () => {
-  it('should return filename as-is if within max length', () => {
-    const filename = 'short.pdf';
-    expect(truncateFilename(filename)).toBe('short.pdf');
-  });
-
-  it('should return filename as-is if exactly at max length', () => {
-    const filename = 'a'.repeat(46) + '.pdf'; // 46 + 4 = 50
-    expect(truncateFilename(filename, 50)).toBe(filename);
-  });
-
-  it('should truncate long filename while preserving extension', () => {
-    const filename = 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBe(50);
-    expect(result.endsWith('.pdf')).toBe(true);
-    expect(result).toBe('a'.repeat(46) + '.pdf');
-  });
-
-  it('should handle filename with very long extension', () => {
-    const filename = 'test.' + 'x'.repeat(100);
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBeLessThanOrEqual(50);
-    expect(result.startsWith('.')).toBe(true);
-  });
-
-  it('should handle filename without extension', () => {
-    const filename = 'a'.repeat(100);
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBe(50);
-    expect(result).toBe('a'.repeat(50));
-  });
-
-  it('should handle empty filename', () => {
-    expect(truncateFilename('')).toBe('');
-  });
-
-  it('should use default max length if not specified', () => {
-    const filename = 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename);
-
-    expect(result.length).toBe(S3_FILENAME_MAX_LENGTH);
-  });
-
-  it('should handle filename with multiple dots', () => {
-    const filename = 'my.file.name.with.dots.' + 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename, 30);
-
-    expect(result.length).toBe(30);
-    expect(result.endsWith('.pdf')).toBe(true);
-  });
-
-  it('should handle Chinese characters in filename', () => {
-    const filename = '这是一个很长的中文文件名'.repeat(10) + '.pdf';
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBeLessThanOrEqual(50);
-    expect(result.endsWith('.pdf')).toBe(true);
   });
 });
 

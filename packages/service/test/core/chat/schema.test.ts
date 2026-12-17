@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { getSchemaDeprecatedMongoIndexes } from '@fastgpt/service/common/mongo';
 
 const chatCollection = coreMongoCollections.find((item) => item.name === 'chats');
 if (!chatCollection) {
@@ -54,6 +53,5 @@ describe('chat schema indexes', () => {
       true
     );
     expect(hasIndex(chatSchema.indexes(), { chatGenerateStatus: 1, updateTime: 1 })).toBe(false);
-    expect(getSchemaDeprecatedMongoIndexes(chatSchema)).toEqual([]);
   });
 });

@@ -276,8 +276,6 @@ export function createCliContainer(deps: CliRuntimeDeps): CliContainer {
   });
   const workflowSyncService = createWorkflowSyncService({
     fileIo,
-    templateLoader: workflowTemplateLoader,
-    env: deps.env,
     readStdin: deps.readStdin
   });
 

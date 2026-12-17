@@ -15,15 +15,11 @@ import {
   UploadImage2S3BucketParamsSchema
 } from './contracts/type';
 import { S3PublicBucket } from './buckets/public';
-import path from 'node:path';
 import type { ParsedFileContentS3KeyParams } from './sources/dataset/type';
 import { encodeS3ObjectKey } from './keySanitizer';
 import { createOpaqueS3FileKey, getS3ParsedPrefix } from './opaqueKey';
 import { encodeS3Filename, getS3UploadContentDisposition } from './filename';
 import { assertStorageObjectKey } from '@fastgpt-sdk/storage';
-
-// S3文件名最大长度配置
-export const S3_FILENAME_MAX_LENGTH = 50;
 
 /**
  * 将 S3 下载流读取为 Buffer。
@@ -86,42 +82,6 @@ export async function readStreamToBuffer(params: {
   } finally {
     signal?.removeEventListener('abort', onAbort);
   }
-}
-
-/**
- * 截断文件名，确保不超过最大长度，同时保留扩展名
- * @param filename 原始文件名
- * @param maxLength 最大长度限制
- * @returns 截断后的文件名
- */
-export function truncateFilename(
-  filename: string,
-  maxLength: number = S3_FILENAME_MAX_LENGTH
-): string {
-  if (!filename) return filename;
-
-  // 如果文件名长度已经符合要求，直接返回
-  if (filename.length <= maxLength) {
-    return filename;
-  }
-
-  const extension = path.extname(filename); // 包含点的扩展名，如 ".pdf"
-  const nameWithoutExt = path.basename(filename, extension); // 不包含扩展名的文件名
-
-  // 计算名称部分的最大长度（总长度减去扩展名长度）
-  const maxNameLength = maxLength - extension.length;
-
-  // 如果扩展名本身就很长导致没有空间放名称，则截断扩展名
-  if (maxNameLength <= 0) {
-    // 保留扩展名的开头部分，至少保留一个点
-    const truncatedExt = extension.substring(0, Math.min(maxLength, extension.length));
-    return truncatedExt;
-  }
-
-  // 截断文件名部分
-  const truncatedName = nameWithoutExt.substring(0, maxNameLength);
-
-  return truncatedName + extension;
 }
 
 export type S3TtlDeleteResult = {

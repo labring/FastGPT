@@ -21,7 +21,6 @@ import {
   createSkill,
   createSkillFolder,
   updateSkill,
-  markSkillSubtreeDeleted,
   getSkillById,
   canModifySkill,
   markSkillSubtreeDeleted,

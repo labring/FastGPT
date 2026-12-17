@@ -102,7 +102,6 @@ export type WorkflowLocalService = {
   build: (params: { dir: string; output: string; dryRun?: boolean }) => Promise<CliResult>;
   importWorkflow: (params: {
     dir: string;
-    locale: string;
     inputPath: string;
     dryRun?: boolean;
   }) => Promise<CliResult>;
