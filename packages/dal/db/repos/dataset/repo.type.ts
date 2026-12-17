@@ -1078,7 +1078,10 @@ export type DatasetRepository = {
     params: { id: string; data: UpdateDatasetConfigWriteInput } & DbWriteOptions
   ) => Promise<boolean>;
 
-  /** 仅消费本轮同步校验过的站点配置，和旧集合标记在同一事务内提交。 */
+  /**
+   * 按团队、站点和更新时间认领一次重建，与旧集合标记在同一事务提交。
+   * 非法 ID 抛错。未命中、已软删、非站点、版本过期或无待办时返回 false。
+   */
   consumeWebsiteRebuild: (
     params: { datasetId: string; teamId: string; updateTime: Date } & DbWriteOptions
   ) => Promise<boolean>;

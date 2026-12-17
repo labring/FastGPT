@@ -2647,6 +2647,7 @@ export class MongoDatasetRepository
     updateTime,
     tx
   }: Parameters<DatasetRepository['consumeWebsiteRebuild']>[0]) {
+    const txOpts = this.txOpts(tx);
     const result = await this.model.updateOne(
       {
         _id: this.oid(datasetId),
@@ -2657,7 +2658,7 @@ export class MongoDatasetRepository
         updateTime
       },
       { $unset: { websiteRebuildPending: 1 } },
-      this.txOpts(tx)
+      txOpts
     );
     return result.modifiedCount === 1;
   }

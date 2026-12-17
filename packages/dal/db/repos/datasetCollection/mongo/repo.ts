@@ -837,26 +837,44 @@ export class MongoDatasetCollectionRepository
     collectionIds,
     tx
   }: Parameters<DatasetCollectionRepository['markForDeletion']>[0]) {
+    const txOpts = this.txOpts(tx);
     const scope = { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: null };
     const update = {
       $set: { deleteTime: new Date(), forbid: true },
       $unset: { training: 1, externalFileId: 1 }
     };
-    // 站点重建直接按库标记，避免先把所有集合 ID 拉回内存。
-    if (collectionIds === 'all') {
-      return (await this.model.updateMany(scope, update, this.txOpts(tx))).modifiedCount;
-    }
+    const markBatch = async (ids: Types.ObjectId[]) => {
+      const result = await this.model.updateMany({ ...scope, _id: { $in: ids } }, update, txOpts);
+      return result.modifiedCount;
+    };
+
     let count = 0;
-    for (const ids of this.chunkBatch(
-      this.validUniqueOids(collectionIds),
-      MAX_MONGO_INSERT_CHUNK_SIZE
-    )) {
-      const result = await this.model.updateMany(
-        { ...scope, _id: { $in: ids } },
-        update,
-        this.txOpts(tx)
-      );
-      count += result.modifiedCount;
+    if (collectionIds === 'all') {
+      // 沿现有目录名称索引遍历，标记不会改变排序键。只保留一批 ID，所有批次共用同一事务。
+      let batch: Types.ObjectId[] = [];
+      for await (const id of this.iterateRows(
+        this.model
+          .find(scope, ID_PROJECTION, txOpts)
+          .sort({ parentId: 1, nameSortKey: 1, _id: 1 })
+          .lean()
+          .cursor({ batchSize: MAX_MONGO_INSERT_CHUNK_SIZE }),
+        ID_CURSOR_FROM_DOC_SCHEMA,
+        'strict'
+      )) {
+        batch.push(this.oid(id));
+        if (batch.length === MAX_MONGO_INSERT_CHUNK_SIZE) {
+          count += await markBatch(batch);
+          batch = [];
+        }
+      }
+      if (batch.length) count += await markBatch(batch);
+    } else {
+      for (const ids of this.chunkBatch(
+        this.validUniqueOids(collectionIds),
+        MAX_MONGO_INSERT_CHUNK_SIZE
+      )) {
+        count += await markBatch(ids);
+      }
     }
     return count;
   }

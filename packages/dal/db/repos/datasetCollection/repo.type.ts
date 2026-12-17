@@ -861,6 +861,10 @@ export type DatasetCollectionRepository = {
       collectionId: string;
     } & DbWriteOptions
   ) => Promise<boolean>;
+  /**
+   * 仅标记本团队、本库未软删的集合，返回本次标记数。站点重建传 all 并复用认领事务。
+   * 团队或库 ID 非法时抛错。忽略非法或重复集合 ID，空列表或未命中返回 0。
+   */
   markForDeletion: (
     params: {
       teamId: string;

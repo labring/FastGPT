@@ -283,7 +283,15 @@ describe('beginWebsiteRebuild', () => {
   it('keeps pending pages and suppresses cleanup on a stale claim or outer rollback', async () => {
     const { teamId, datasetId, collectionId, updateTime } = await createPendingWebsite();
     const scope = { teamId, datasetId, updateTime };
-    const enqueue = vi.spyOn(collectionDeleteMQService, 'addJob');
+    const collections = injectRepo(DatasetCollectionRepoToken);
+    let visibleAtEnqueue: boolean | undefined;
+    const addJob = collectionDeleteMQService.addJob.bind(collectionDeleteMQService);
+    const enqueue = vi
+      .spyOn(collectionDeleteMQService, 'addJob')
+      .mockImplementation(async (data) => {
+        visibleAtEnqueue = !!(await collections.findById({ id: collectionId }));
+        return addJob(data);
+      });
     try {
       expect(await beginWebsiteRebuild({ ...scope, updateTime: new Date(0) })).toBe(false);
       await expect(
@@ -297,10 +305,9 @@ describe('beginWebsiteRebuild', () => {
       expect(await injectRepo(DatasetRepoToken).findById({ id: datasetId })).toMatchObject({
         websiteRebuildPending: true
       });
-      const collections = injectRepo(DatasetCollectionRepoToken);
       expect(await collections.findById({ id: collectionId })).toBeTruthy();
       expect(await beginWebsiteRebuild(scope)).toBe(true);
-      expect(await collections.findById({ id: collectionId })).toBeNull();
+      expect(visibleAtEnqueue).toBe(false);
       expect(enqueue).toHaveBeenCalledExactlyOnceWith({ teamId, datasetId });
     } finally {
       enqueue.mockRestore();

@@ -904,6 +904,7 @@ export class MongoDatasetDataRepository
   }: Parameters<DatasetDataRepository['listImageRefsByCollections']>[0]): Promise<
     DatasetDataImageRefDTO[]
   > {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOids = this.validUniqueOids(datasetIds);
     const collectionOids = this.validUniqueOids(collectionIds);
@@ -914,7 +915,7 @@ export class MongoDatasetDataRepository
       values: collectionOids,
       projection: DATASET_DATA_IMAGE_REF_PROJECTION,
       readSchema: DatasetDataImageRefReadSchema,
-      readOpts: this.readOpts({ tx, useReadReplica }),
+      readOpts,
       buildFilter: (collectionFilter) => ({
         teamId: teamOid,
         datasetId: datasetFilter,

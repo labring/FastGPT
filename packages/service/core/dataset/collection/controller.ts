@@ -1248,7 +1248,7 @@ export async function markCollectionsForDeletion(input: {
   const { teamId, datasetId, tx } = input;
   if (!tx) {
     return runInTransaction((tx) => markCollectionsForDeletion({ ...input, tx }), {
-      dialect: 'mongo',
+      repos: [DatasetCollectionRepoToken],
       timeoutScope: 'commit'
     });
   }

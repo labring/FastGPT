@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import type {
   DatasetDeleteNodeDTO,
   DatasetDeleteStateDTO,
@@ -150,7 +152,12 @@ export async function beginWebsiteRebuild(input: {
 }): Promise<boolean> {
   if (!input.tx) {
     return runInTransaction((tx) => beginWebsiteRebuild({ ...input, tx }), {
-      dialect: 'mongo',
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetSynonymRepoToken,
+        DatasetSynonymMappingRepoToken
+      ],
       timeoutScope: 'commit'
     });
   }
