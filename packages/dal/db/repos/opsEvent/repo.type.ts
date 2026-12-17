@@ -14,7 +14,7 @@ import {
   SandboxEventOperationReadSchema,
   SandboxEventOperationWriteSchema,
   SandboxSourceTypeOptionalReadSchema,
-  SandboxSourceTypeSchema,
+  SandboxSourceTypeWriteSchema,
   type SandboxErrorCategory,
   type SandboxEventOperation
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -183,7 +183,7 @@ export const CreateSandboxOpsEventWriteSchema = CreateOpsEventBaseWriteSchema.ex
   domain: z.literal('sandbox'),
   operation: SandboxEventOperationWriteSchema,
   category: SandboxErrorCategoryWriteSchema,
-  sourceType: SandboxSourceTypeSchema.optional(),
+  sourceType: SandboxSourceTypeWriteSchema.optional(),
   detail: SandboxOpsEventDetailWriteSchema.default(() => ({}))
 });
 

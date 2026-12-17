@@ -10,6 +10,7 @@ import type {
   SandboxInstanceDTO,
   SandboxInstanceRepository
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -735,6 +736,39 @@ describe('sandbox ops application service', () => {
     await expect(getAgentSandboxOpsArchiveRun('missing')).rejects.toMatchObject({
       statusCode: 404
     });
+
+    // 跨版本未知状态、未知来源或未知操作元数据必须 fail-closed 拦截 stop / delete / 单实例归档管控动作，避免误删或覆写新态实例
+    const unknownActionDocs = [
+      makeDoc({ status: UNKNOWN_ENUM_VALUE }),
+      makeDoc({ sourceType: UNKNOWN_ENUM_VALUE }),
+      makeDoc({
+        status: SandboxInstanceStatusEnum.provisioning,
+        operation: {
+          id: 'op-future-type',
+          type: UNKNOWN_ENUM_VALUE,
+          phase: 'claimed',
+          startedAt: new Date('2026-11-30T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-11-30T00:00:00.000Z')
+        }
+      })
+    ];
+    for (const doc of unknownActionDocs) {
+      for (const action of ['stop', 'delete'] as const) {
+        mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(doc);
+        await expect(
+          executeAgentSandboxOpsAction({ sandboxId: 'app-0123456789abcdef', action })
+        ).rejects.toMatchObject({ statusCode: 409 });
+      }
+      mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(doc);
+      await expect(
+        dispatchAgentSandboxOpsArchive({
+          scope: 'instance',
+          sandboxId: 'app-0123456789abcdef'
+        })
+      ).rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(mocks.deleteSandboxResource).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchSandboxArchive).not.toHaveBeenCalled();
   });
 
   it('bounds disk probe auth steps (getEndpoint & readFiles) by deadline, preserves metrics, releases handle, and skips fetch after timeout', async () => {

@@ -4,7 +4,9 @@ import type {
   SandboxInstanceDTO,
   SandboxInstanceRepository
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
 import {
   RedisLeaseAcquireError,
   RedisLeaseLostError,
@@ -1380,5 +1382,23 @@ describe('sandbox archive lifecycle', () => {
       },
       ttlMs: 3_600_000
     });
+  });
+
+  it('fails closed before claiming when archiving a running instance with unknown sourceType', async () => {
+    const runningUnknownSource = createResource('running', {
+      sourceType: UNKNOWN_ENUM_VALUE
+    });
+    const result = await archiveSandboxResourceWithinLease({
+      resource: runningUnknownSource,
+      lease: lease as any
+    });
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      cause: expect.any(SandboxLifecycleStateError)
+    });
+    expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+    expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+    expect(mocks.markSandboxOperationFailed).not.toHaveBeenCalled();
   });
 });

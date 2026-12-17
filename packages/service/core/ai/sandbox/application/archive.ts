@@ -85,7 +85,7 @@ import type { SandboxMetricStage } from '../observability/metrics';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertKnownSandboxSourceType, canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteOpenSandboxContainer } from './resource';
 import type { OwnedSandboxResource } from './runtime/type';
 
@@ -124,15 +124,16 @@ async function connectSandboxForArchive({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
+  const sourceType = assertKnownSandboxSourceType(resource);
   const vmConfig = await observeStage('ensure_volume', () =>
     getSessionVolumeConfig(claimName, {
-      storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+      storageSize: getInitialSandboxVolumeStorageSize(sourceType)
     })
   );
   const sandbox = createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId,
-    sourceType: resource.sourceType,
+    sourceType,
     volumes: vmConfig.volumes,
     createConfig: { metadata: { archive: 'true' } }
   });
@@ -947,12 +948,13 @@ export async function restoreArchivedSandboxWithinLease(params: {
                   `OpenSandbox ${claimed.sandboxId} has no assigned workspace claimName`
                 );
               }
+              const sourceType = assertKnownSandboxSourceType(claimed);
 
               const storageSize = (() => {
                 if (!isAgentSandboxDynamicPvcResizeEnabled()) {
-                  return getInitialSandboxVolumeStorageSize(claimed.sourceType);
+                  return getInitialSandboxVolumeStorageSize(sourceType);
                 }
-                const maxGi = getAgentSandboxStorageSizeGi(claimed.sourceType);
+                const maxGi = getAgentSandboxStorageSizeGi(sourceType);
                 if (archive.sizeBytes <= 0) return `${SANDBOX_PVC_RESIZE_INITIAL_GI}Gi`;
                 // 按常见 `.tar.zst` 4× 解压比 + 8% 文件系统开销 + 200MiB 余量预估初卷；极端高压缩比由解压 ENOSPC 重试兜底。
                 const neededBytes = archive.sizeBytes * 4 * 1.08 + 200 * MIB_BYTES;
@@ -968,7 +970,7 @@ export async function restoreArchivedSandboxWithinLease(params: {
               assertValid();
               sandbox = createRuntimeOpenSandboxClient({
                 sandboxId: claimed.sandboxId,
-                sourceType: claimed.sourceType,
+                sourceType,
                 volumes: vmConfig.volumes,
                 createConfig: params.createConfig
               });

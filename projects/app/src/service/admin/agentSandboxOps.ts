@@ -6,14 +6,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { isAppSandboxSourceType, isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import {
   isValidEntityId,
   normalizeEntityId,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { MAX_OPS_EVENT_KEYWORD_LENGTH } from '@fastgpt/global/common/opsEvent/constants';
-import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
+import type { SandboxSourceTypeRead } from '@fastgpt/global/core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
   AgentSandboxOpsEventItem,
@@ -29,7 +29,7 @@ import { getUsernameMap } from '@fastgpt/service/support/user/controller';
 import { getTeamMemberMap, getTeamNameMap } from '@fastgpt/service/support/user/team/utils';
 
 type SandboxOpsOwnershipFields = {
-  sourceType?: SandboxSourceType;
+  sourceType?: SandboxSourceTypeRead;
   sourceId?: string;
   teamId?: string;
   userId?: string;
@@ -56,7 +56,7 @@ async function loadSandboxOpsOwnershipMaps(items: ReadonlyArray<SandboxOpsOwners
     if (item.userId) {
       rawUserIds.push(item.userId);
     }
-    if (item.sourceId && item.sourceType) {
+    if (item.sourceId && isSandboxSourceType(item.sourceType)) {
       if (isAppSandboxSourceType(item.sourceType)) {
         rawAppIds.push(item.sourceId);
       } else if (item.sourceType === ChatSourceTypeEnum.skillEdit) {
@@ -93,7 +93,8 @@ function resolveSandboxOpsOwnershipDisplay(
 
   let sourceName: string | null = null;
   let sourceDeleted = false;
-  if (item.sourceId && item.sourceType) {
+  // 跨版本未知 sourceType 无法查表，保留 sourceDeleted=false 避免误标为源已删除
+  if (item.sourceId && isSandboxSourceType(item.sourceType)) {
     const sourceKey = normalizeEntityId(item.sourceId);
     const sourceEntry = isAppSandboxSourceType(item.sourceType)
       ? appMap.get(sourceKey)

@@ -5,6 +5,7 @@ import {
   sandboxDiskCheckMQService,
   type SandboxDiskCheckJobData
 } from '@fastgpt/dal/redis/bullmq/services/sandboxDiskCheck';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -73,6 +74,7 @@ export async function processSandboxDiskCheckJob(
     doc?.status !== SandboxInstanceStatusEnum.running ||
     doc.operation ||
     !doc.instanceId ||
+    !isSandboxSourceType(doc.sourceType) ||
     getSessionVolumeClaimName(doc.storage) !== claimName ||
     !shouldCheckClaim(claimName, doc.sourceType)
   ) {

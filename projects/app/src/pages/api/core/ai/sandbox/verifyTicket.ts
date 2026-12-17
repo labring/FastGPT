@@ -1,4 +1,4 @@
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { NextApiResponse } from 'next';
@@ -30,7 +30,6 @@ import {
   SANDBOX_IDE_AGENT_HTTP_PORT,
   SANDBOX_IDE_AGENT_WS_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   isSandboxPreviewSessionInvalidError,
   resolveSandboxPreviewSession
@@ -49,7 +48,7 @@ const SandboxTicketClaimsSchema = z.object({
   teamId: z.string(),
   channel: SandboxChannelSchema,
   permission: SandboxTicketPermissionSchema,
-  sourceType: z.enum(ChatSourceTypeEnum),
+  sourceType: ChatSourceTypeSchema,
   sourceId: z.string()
 });
 

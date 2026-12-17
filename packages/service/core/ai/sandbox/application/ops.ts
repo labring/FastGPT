@@ -26,7 +26,7 @@ import type {
   SandboxDiskUsageSnapshot,
   SandboxErrorCategory,
   SandboxEventOperation,
-  SandboxInstanceStatusType,
+  SandboxInstanceStatusRead,
   SandboxMetrics,
   SandboxSourceType
 } from '@fastgpt/global/core/ai/sandbox/type';
@@ -73,7 +73,7 @@ import { sanitizeSandboxError, withTimeoutSignal } from '../utils';
 import { dispatchSandboxArchive } from './archive';
 import { getSandboxDiskUsage, getSandboxFilesystemUsage } from './ideAgent';
 import { SandboxLifecycleStateError } from './lifecycle/error';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertSandboxLifecycleControllable, canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteSandboxResource, stopSandboxResource } from './resource';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
@@ -407,7 +407,7 @@ type ProbeResult<T> = {
 
 /** 判定 Mongo 持久化状态与 OpenSandbox 远端容器状态之间是否存在漂移。 */
 function isRemoteStateDrifted(params: {
-  docStatus: SandboxInstanceStatusType;
+  docStatus: SandboxInstanceStatusRead;
   docInstanceId?: string;
   remoteState: AgentSandboxRemoteInfoProbeData['state'];
   remoteId?: string;
@@ -705,13 +705,15 @@ export async function executeAgentSandboxOpsAction(params: {
     throw new ApiHttpError(404, `Sandbox instance not found: ${sandboxId}`);
   }
 
-  logger.info('Executing admin ops sandbox action', {
-    sandboxId,
-    action,
-    currentStatus: current.status
-  });
-
   try {
+    assertSandboxLifecycleControllable(current);
+
+    logger.info('Executing admin ops sandbox action', {
+      sandboxId,
+      action,
+      currentStatus: current.status
+    });
+
     if (action === 'stop') {
       if (current.status === SandboxInstanceStatusEnum.stopped) {
         return {
@@ -788,6 +790,7 @@ export async function dispatchAgentSandboxOpsArchive(
       if (!current) {
         throw new ApiHttpError(404, `Sandbox instance not found: ${body.sandboxId}`);
       }
+      assertSandboxLifecycleControllable(current);
       if (
         current.status !== SandboxInstanceStatusEnum.running &&
         current.status !== SandboxInstanceStatusEnum.stopped
