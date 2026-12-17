@@ -427,6 +427,7 @@ const InputTypeConfig = ({
   return (
     <Stack
       flex={1}
+      minW={0}
       minH={0}
       overflow={'hidden'}
       borderLeft={'1px solid #F0F1F6'}
@@ -1297,8 +1298,8 @@ const InputTypeConfig = ({
         )}
       </Grid>
 
-      <Flex justify={'flex-end'} mt={4} gap={3} pb={6} pr={8}>
-        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} w={20}>
+      <Flex justify={'flex-end'} mt={4} gap={3} pb={6} px={8}>
+        <Button variant={'whiteBase'} fontWeight={'medium'} onClick={onClose} minW={20}>
           {t('common:Close')}
         </Button>
         <Button
@@ -1308,7 +1309,7 @@ const InputTypeConfig = ({
             (data) => onSubmitSuccess(filterValidField(data), 'confirm'),
             onSubmitError
           )}
-          w={20}
+          minW={20}
         >
           {t('common:Confirm')}
         </Button>
@@ -1319,7 +1320,7 @@ const InputTypeConfig = ({
               (data) => onSubmitSuccess(filterValidField(data), 'continue'),
               onSubmitError
             )}
-            w={20}
+            minW={20}
           >
             {t('common:Continue_Adding')}
           </Button>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import MyIcon from '../Icon';
+import MyTooltip from '../MyTooltip';
 import QuestionTip from '../MyTooltip/QuestionTip';
 import type { InputTypeConfigItem } from './configs';
 import { useTranslation } from 'next-i18next';
@@ -16,21 +17,17 @@ const InputTypeSelector = ({
 }) => {
   const { t } = useTranslation();
   return (
-    <Flex flexDirection={'column'} gap={4}>
+    <Flex flexDirection={'column'} gap={4} mt={3}>
       {inputTypeList.map((group, groupIndex) => {
         return (
-          <Box
-            key={groupIndex}
-            display={'grid'}
-            gridTemplateColumns={'repeat(3, 1fr)'}
-            gap={4}
-            mt={3}
-          >
+          <Box key={groupIndex} display={'grid'} gridTemplateColumns={'repeat(2, 1fr)'} gap={4}>
             {group.map((item) => {
               const isSelected = selectedType === item.value;
+              const label = t(item.label);
               return (
                 <Box
                   display={'flex'}
+                  minW={0}
                   key={item.label}
                   border={'1px solid'}
                   borderColor={isSelected ? 'primary.600' : 'myGray.250'}
@@ -57,12 +54,27 @@ const InputTypeSelector = ({
                     name={item.icon as any}
                     w={'20px'}
                     mr={1.5}
+                    flexShrink={0}
                     color={isSelected ? 'primary.600' : 'myGray.400'}
                   />
-                  <Box as="span" color={isSelected ? 'myGray.900' : 'inherit'} whiteSpace="nowrap">
-                    {t(item.label)}
-                  </Box>
-                  {item.description && <QuestionTip label={t(item.description)} ml={1} />}
+                  <MyTooltip label={label} showOnlyWhenOverflow>
+                    <Box
+                      as="span"
+                      flex={1}
+                      minW={0}
+                      overflow={'hidden'}
+                      textOverflow={'ellipsis'}
+                      whiteSpace={'nowrap'}
+                      color={isSelected ? 'myGray.900' : 'inherit'}
+                    >
+                      {label}
+                    </Box>
+                  </MyTooltip>
+                  {item.description && (
+                    <Box ml={1} flexShrink={0} display={'flex'} alignItems={'center'}>
+                      <QuestionTip label={t(item.description)} />
+                    </Box>
+                  )}
                 </Box>
               );
             })}

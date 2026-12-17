@@ -183,7 +183,14 @@ const VariableEditModal = ({
       isCentered
     >
       <Flex h={'560px'}>
-        <Stack p={8}>
+        <Stack
+          p={8}
+          flexShrink={0}
+          minW={'min(460px, 50%)'}
+          maxW={'50%'}
+          minH={0}
+          overflowY={'auto'}
+        >
           <FormLabel color={'myGray.600'} fontWeight={'medium'}>
             {t('workflow:Variable.Variable type')}
           </FormLabel>
