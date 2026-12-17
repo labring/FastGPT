@@ -264,7 +264,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.plan.outputs.run_lint_diff == 'true' || steps.plan.outputs.run_planner_guard == 'true'
-        run: pnpm install --frozen-lockfile
+        run: pnpm --filter fastgpt install --frozen-lockfile --ignore-scripts
 
       - name: 'Test ESLint Rules & Diff Linter'
         if: ${{ steps.plan.outputs.run_lint_diff == 'true' }}

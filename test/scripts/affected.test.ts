@@ -153,6 +153,11 @@ describe('affected test planner', () => {
     expect(shouldRunRandomFull({ fullProbability: 0, random: () => 0 })).toBe(false);
     expect(shouldRunRandomFull({ fullProbability: 1, random: () => 0.9999 })).toBe(true);
     expect(shouldRunRandomFull({ fullProbability: Number.NaN, random: () => 0 })).toBe(false);
+    // 两个 job 的本机随机数即使不同，同一个 run 也应抽到相同计划。
+    for (const random of [() => 0, () => 0.99]) {
+      expect(shouldRunRandomFull({ seed: '39', random })).toBe(true);
+      expect(shouldRunRandomFull({ seed: '40', random })).toBe(false);
+    }
   });
 
   it('parses git name-status keeping deleted and renamed old paths for dead-import detection', () => {

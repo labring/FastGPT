@@ -86,14 +86,19 @@ jobs:
   warm-workspace:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [lint, test]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-test-workspace
         with:
+          profile: ${{ matrix.profile }}
           save: 'true'
       - uses: ./.github/actions/typecheck-app
+        if: matrix.profile == 'test'
 
   detect-changes:
     if: github.event_name != 'push'
@@ -204,6 +209,8 @@ jobs:
 
       - uses: ./.github/actions/setup-test-workspace
         if: steps.plan.outputs.run_inline == 'true'
+        with:
+          save: ${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Cache MongoDB binary
         if: steps.plan.outputs.inline_mongo == 'true'
@@ -246,6 +253,7 @@ jobs:
       - uses: ./.github/actions/setup-test-workspace
         if: steps.plan.outputs.run_lint_diff == 'true' || steps.plan.outputs.run_planner_guard == 'true'
         with:
+          profile: lint
           save: ${{ github.event_name == 'workflow_dispatch' }}
 
       - name: 'Test ESLint Rules & Diff Linter'
@@ -287,6 +295,8 @@ jobs:
           path: ${{ runner.temp }}/ci-test-plan
 
       - uses: ./.github/actions/setup-test-workspace
+        with:
+          save: ${{ github.event_name == 'workflow_dispatch' }}
 
       - name: 'Test Global'
         if: ${{ needs.detect-changes.outputs.mode_global != 'skip' }}

@@ -1165,14 +1165,15 @@ const collectRepoFiles = ({ repoRoot, includePro }) => {
 
 /**
  * 判定本次运行是否命中随机全量回归抽样（默认 5% 概率）。
- * 支持通过 `random` 注入随机数源以保证单测确定性。
+ * 同一 CI run 的并行 job 使用相同种子，未传种子时使用随机数源。
  *
- * @param {{ fullProbability?: number; random?: () => number }} [params]
+ * @param {{ fullProbability?: number; random?: () => number; seed?: string }} [params]
  * @returns {boolean}
  */
 export const shouldRunRandomFull = ({
   fullProbability = DEFAULT_FULL_PROBABILITY,
-  random = Math.random
+  random = Math.random,
+  seed
 } = {}) => {
   if (
     typeof fullProbability !== 'number' ||
@@ -1184,7 +1185,10 @@ export const shouldRunRandomFull = ({
   if (fullProbability >= 1) {
     return true;
   }
-  return random() < fullProbability;
+  const sample = seed
+    ? createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32
+    : random();
+  return sample < fullProbability;
 };
 
 const formatProbabilityPct = (probability) => `${Number((probability * 100).toFixed(2))}%`;
@@ -2146,12 +2150,8 @@ const runCli = () => {
   let proDiffFailed = false;
 
   // 在 CLI 层先做一次随机抽样判定，命中全量时直接跳过 git diff 与全仓依赖图扫描。
-  // 并行的 lint 和测试 job 必须得出相同的抽样结论；本地和未传种子的工作流仍独立抽样。
   const seed = process.env.FASTGPT_TEST_SAMPLE_SEED;
-  const random = seed
-    ? () => createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32
-    : Math.random;
-  if (!forceFull && shouldRunRandomFull({ fullProbability, random })) {
+  if (!forceFull && shouldRunRandomFull({ fullProbability, seed })) {
     forceFull = true;
     forceFullReason = `random-full (${formatProbabilityPct(fullProbability)} sampling)`;
   }
