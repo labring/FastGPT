@@ -9,7 +9,7 @@ description: >-
 
 # FastGPT MongoDB + OceanBase 领域仓储重构 SOP
 
-本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。编码与审查细则配套 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md)、[代码规范](../../../code/syntax.md) 与 [OceanBase 接入专项审查清单](../pr-review/references/oceanbase-adaptation-review.md)。
+本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。仓储契约、实现、事务并发与测试的通用规范以 [DAL 设计规范](../../../code/dal.md) 为准；本技能补充存量迁移专属的 1:1 行为等价红线与落地流程。编码与审查细则配套 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md)、[代码规范](../../../code/syntax.md) 与 [OceanBase 接入专项审查清单](../pr-review/references/oceanbase-adaptation-review.md)。
 
 ## 0. 第一红线：纯架构迁移 · 零业务逻辑改动
 

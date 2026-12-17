@@ -2,7 +2,7 @@
 
 > 状态：收敛定稿（仅面向 MongoDB 与 OceanBase 4.3+ / SeekDB）
 >
-> 关联文档：[FastGPT Data Access Layer 设计](./data-access-layer.md)、[Mongo 索引同步策略](../mongo-index-sync-strategy.md)
+> 关联文档：[FastGPT Data Access Layer 设计](./data-access-layer.md)、[Mongo 索引同步策略](../mongo-index-sync-strategy.md)、[DAL 设计规范（编码与评审约束）](../../../code/dal.md)
 
 ## 1. 背景、定位与边界
 
