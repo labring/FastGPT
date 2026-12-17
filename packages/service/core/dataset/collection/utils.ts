@@ -483,101 +483,93 @@ export const syncCollection = async (
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
   const hashRawText = hashStr(rawText);
 
-  const cancelUncommittedParseIfMatched = async (
+  // 同正文收敛：统一处理未提交过期替换的撤销、临时原文回收、改名与返回值映射。
+  const applyMatchedLandedContent = async (
     latest: DatasetCollectionDTO,
-    tx: DbSession
-  ): Promise<{ cancelled: boolean; needsWakeup: boolean }> => {
+    tx?: DbSession
+  ): Promise<{ result: DatasetCollectionSyncResultEnum; needsWakeup: boolean }> => {
+    let needsWakeup = false;
     const existingParse = latest.training?.parse;
-    if (!existingParse) return { cancelled: false, needsWakeup: false };
-    if (existingParse.parseRunId) {
-      throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
-    }
-    const cancelled = await collectionRepo.cancelTrainingTask({
-      teamId,
-      datasetId,
-      collectionId,
-      cancelParse: true,
-      tx
-    });
-    if (!cancelled) {
-      throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
-    }
-    const oldRawTextS3Key = existingParse.rawTextS3Key;
-    if (
-      oldRawTextS3Key &&
-      oldRawTextS3Key !== latest.fileId &&
-      !parseChunkImageKey(oldRawTextS3Key) &&
-      isAuthorizedDatasetFileS3Key({ key: oldRawTextS3Key, datasetId })
-    ) {
-      await scheduleS3Deletion({
-        bucketName: 'private',
-        key: oldRawTextS3Key,
-        delayMs: 0,
+    if (existingParse) {
+      if (!tx) {
+        throw new Error('Transaction is required to cancel uncommitted parse');
+      }
+      if (existingParse.parseRunId) {
+        throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+      }
+      const cancelled = await collectionRepo.cancelTrainingTask({
+        teamId,
+        datasetId,
+        collectionId,
+        cancelParse: true,
         tx
       });
+      if (!cancelled) {
+        throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+      }
+      const oldRawTextS3Key = existingParse.rawTextS3Key;
+      if (
+        oldRawTextS3Key &&
+        oldRawTextS3Key !== latest.fileId &&
+        !parseChunkImageKey(oldRawTextS3Key) &&
+        isAuthorizedDatasetFileS3Key({ key: oldRawTextS3Key, datasetId })
+      ) {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          key: oldRawTextS3Key,
+          delayMs: 0,
+          tx
+        });
+      }
+      const settled = await settleDatasetTrainingRoundAfterWrite(
+        { teamId, datasetId, collectionId },
+        tx
+      );
+      needsWakeup = !settled;
     }
-    const settled = await settleDatasetTrainingRoundAfterWrite(
-      { teamId, datasetId, collectionId },
-      tx
-    );
-    return { cancelled: true, needsWakeup: !settled };
+
+    if (title && latest.name !== title) {
+      await collectionRepo.updateMetadataById({
+        id: collectionId,
+        name: title,
+        nameSortKey: buildDatasetCollectionNameSortKey(title),
+        tx
+      });
+      return { result: DatasetCollectionSyncResultEnum.success, needsWakeup };
+    }
+    return { result: DatasetCollectionSyncResultEnum.sameRaw, needsWakeup };
   };
 
-  // 从主库读取当前权威状态（含已落地 hashRawText 与 training.parse），避免依赖调用方投影（如 excludeTraining）或过时快照。
+  // 从主库读取当前权威状态（仅以库中 hashRawText 判断正文是否已落地，不回退调用方快照）。
   const currentSnapshot = await collectionRepo.findById({ id: collectionId, teamId });
   if (!currentSnapshot) {
     return Promise.reject(DatasetErrEnum.unExistCollection);
   }
-  const snapshotLandedHash = currentSnapshot.hashRawText ?? collection.hashRawText;
 
-  // 1) 最新正文与已落地正文一致：无需重新解析或清旧；若存在尚未提交的过期替换任务（如 A -> B -> A），原子撤销并回收临时原文。
-  if (snapshotLandedHash && snapshotLandedHash === hashRawText) {
+  // 1) 最新正文与已落地正文一致：无需重新解析或清旧；若存在未提交的过期替换任务（如 A -> B -> A），原子撤销并回收临时原文。
+  if (currentSnapshot.hashRawText && currentSnapshot.hashRawText === hashRawText) {
     if (!currentSnapshot.training?.parse) {
-      if (title && currentSnapshot.name !== title) {
-        await collectionRepo.updateMetadataById({
-          id: collectionId,
-          name: title,
-          nameSortKey: buildDatasetCollectionNameSortKey(title)
-        });
-        return DatasetCollectionSyncResultEnum.success;
-      }
-      return DatasetCollectionSyncResultEnum.sameRaw;
+      return (await applyMatchedLandedContent(currentSnapshot)).result;
     }
 
     const revertOutcome = await runInTransaction(
       async (tx) => {
         const latest = await collectionRepo.findById({ id: collectionId, teamId, tx });
         if (!latest) throw DatasetErrEnum.unExistCollection;
-        const latestLandedHash = latest.hashRawText ?? collection.hashRawText;
-        if (latestLandedHash !== hashRawText) {
-          return { kind: 'changed' as const, needsWakeup: false };
-        }
-        const { needsWakeup } = await cancelUncommittedParseIfMatched(latest, tx);
-        if (title && latest.name !== title) {
-          await collectionRepo.updateMetadataById({
-            id: collectionId,
-            name: title,
-            nameSortKey: buildDatasetCollectionNameSortKey(title),
-            tx
-          });
-          return { kind: 'renamed' as const, needsWakeup };
-        }
-        return { kind: 'sameRaw' as const, needsWakeup };
+        if (latest.hashRawText !== hashRawText) return null;
+        return applyMatchedLandedContent(latest, tx);
       },
       { dialect: 'mongo', timeoutScope: 'commit' }
     );
-    if (revertOutcome.needsWakeup) {
-      await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
-    }
-    if (revertOutcome.kind === 'renamed') {
-      return DatasetCollectionSyncResultEnum.success;
-    }
-    if (revertOutcome.kind === 'sameRaw') {
-      return DatasetCollectionSyncResultEnum.sameRaw;
+    if (revertOutcome) {
+      if (revertOutcome.needsWakeup) {
+        await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
+      }
+      return revertOutcome.result;
     }
   }
 
-  // 2) 首次异步导入刷新/重试（无已落地 hashRawText，不设 clearBeforePromote 以保留已确认的手工追加），
+  // 2) 首次异步导入刷新/重试（库中尚无已落地 hashRawText，不设 clearBeforePromote 以保留已确认的手工追加），
   //    或已有落地正文发生变更（设 clearBeforePromote: true 走先暂存、再 500 条分批清旧、后转正）。
   const modelHandle = await getTeamModelHandle({ teamId });
   const agentModelData = modelHandle.getModelData(getDatasetModelReference(dataset, 'agent'), {
@@ -600,35 +592,24 @@ export const syncCollection = async (
     contentType: 'text/plain; charset=UTF-8'
   });
 
-  let syncOutcome: { kind: 'queued' | 'renamed' | 'sameRaw'; needsWakeup: boolean };
+  let syncOutcome: { result: DatasetCollectionSyncResultEnum; needsWakeup: boolean };
   try {
     syncOutcome = await runInTransaction(
       async (tx) => {
         const latest = await collectionRepo.findById({ id: collectionId, teamId, tx });
         if (!latest) throw DatasetErrEnum.unExistCollection;
-        const latestLandedHash = latest.hashRawText ?? collection.hashRawText;
-        // 上传临时正文期间若 Worker 恰好提交了相同正文，回收本次临时文件并走一致分支。
-        if (latestLandedHash && latestLandedHash === hashRawText) {
+        // 上传临时正文期间若 Worker 恰好提交了相同正文，回收本次临时文件并走统一同正文分支。
+        if (latest.hashRawText && latest.hashRawText === hashRawText) {
           await scheduleS3Deletion({
             bucketName: 'private',
             key: rawTextS3Key,
             delayMs: 0,
             tx
           });
-          const { needsWakeup } = await cancelUncommittedParseIfMatched(latest, tx);
-          if (title && latest.name !== title) {
-            await collectionRepo.updateMetadataById({
-              id: collectionId,
-              name: title,
-              nameSortKey: buildDatasetCollectionNameSortKey(title),
-              tx
-            });
-            return { kind: 'renamed' as const, needsWakeup };
-          }
-          return { kind: 'sameRaw' as const, needsWakeup };
+          return applyMatchedLandedContent(latest, tx);
         }
 
-        const shouldClearBeforePromote = Boolean(latestLandedHash);
+        const shouldClearBeforePromote = Boolean(latest.hashRawText);
         await ensureDatasetCollectionTraining(
           {
             teamId,
@@ -648,7 +629,7 @@ export const syncCollection = async (
           },
           tx
         );
-        return { kind: 'queued' as const, needsWakeup: true };
+        return { result: DatasetCollectionSyncResultEnum.success, needsWakeup: true };
       },
       { dialect: 'mongo', timeoutScope: 'commit' }
     );
@@ -676,9 +657,7 @@ export const syncCollection = async (
     });
   }
 
-  return syncOutcome.kind === 'sameRaw'
-    ? DatasetCollectionSyncResultEnum.sameRaw
-    : DatasetCollectionSyncResultEnum.success;
+  return syncOutcome.result;
 };
 
 /*
