@@ -5,7 +5,7 @@ import type {
   GetPathProps,
   ParentTreePathItemType
 } from '@fastgpt/global/common/parentFolder/type';
-import type { DatasetItemType, DatasetSimpleItemType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
 import type {
   PostDatasetSyncParams,
   CreateDatasetBody,
@@ -78,9 +78,6 @@ export const getDatasetsV2 = async (
  * @deprecated 使用 getDatasetsV2，并按需加载后续页。
  */
 export const getAllDatasets = (data: GetDatasetListBody = {}) => getDatasets(data);
-
-export const getDatasetsByAppIdAndDatasetIds = (data: { appId: string; datasetIdList: string[] }) =>
-  POST<DatasetSimpleItemType[]>({ url: `/core/dataset/listByAppIdAndDatasetIds`, data });
 
 export const getDatasetPaths = (data: GetPathProps) => {
   if (!data.sourceId) return Promise.resolve([]);

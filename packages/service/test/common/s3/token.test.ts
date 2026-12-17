@@ -47,25 +47,11 @@ describe('s3 token validation', () => {
     await expect(jwtVerifyS3DownloadToken(token)).rejects.toBe(ERROR_ENUM.unAuthFile);
   });
 
-  it('rejects download tokens when verifying upload tokens', async () => {
-    const { jwtVerifyS3UploadToken } = await loadTokenModule();
-    const token = jwt.sign(
-      {
-        objectKey: 'dataset/datasetId/file.txt',
-        bucketName: 'fastgpt-private',
-        type: 'download'
-      },
-      strongFileTokenKey,
-      { expiresIn: 300 }
-    );
-
-    await expect(jwtVerifyS3UploadToken(token)).rejects.toBe(ERROR_ENUM.unAuthFile);
-  });
-
-  it('does not expose legacy JWT signing helpers', async () => {
+  it('does not expose retired JWT upload or signing helpers', async () => {
     const tokenModule = await loadTokenModule();
 
     expect('jwtSignS3DownloadToken' in tokenModule).toBe(false);
     expect('jwtSignS3UploadToken' in tokenModule).toBe(false);
+    expect('jwtVerifyS3UploadToken' in tokenModule).toBe(false);
   });
 });

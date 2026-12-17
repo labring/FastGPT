@@ -438,15 +438,6 @@ export type ResourcePermissionRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
-  /** 按遗留 `resourceName` 清理旧模型 ACL 行。 */
-  deleteByResourceName: (
-    params: {
-      teamId: string;
-      resourceType: PerResourceTypeEnum;
-      resourceName: string;
-    } & DbWriteOptions
-  ) => Promise<number>;
-
   /** 删除整个团队的全部 ACL 行。 */
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 

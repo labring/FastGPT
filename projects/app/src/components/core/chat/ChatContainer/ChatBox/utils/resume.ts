@@ -25,8 +25,8 @@ export const getLastAiDataId = (records: ChatSiteItemType[]) =>
  * 等待服务端预创建的当前轮记录可见。
  *
  * 生成槽会先于 Human/AI placeholder 被占用，冲突请求可能在预创建事务提交前到达。
- * 服务端给出当前消息 ID 时只等待该 ID，已加载过的同一轮也能直接恢复。
- * 旧版本响应没有目标 ID 时，沿用新轮次等待不同 ID、交互续跑允许复用的兼容逻辑。
+ * 服务端给出当前消息 ID 时只等待该 ID，已加载过的同一轮也能直接恢复；
+ * 响应缺少目标 ID 时，按新轮次等待不同 ID、交互续跑允许复用的方式兜底恢复。
  */
 export const waitForConflictRecoveryRecords = async ({
   loadRecords,

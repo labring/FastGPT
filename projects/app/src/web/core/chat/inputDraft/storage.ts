@@ -128,16 +128,12 @@ const readEntries = (): ChatInputDraft[] => {
     .slice(0, CHAT_INPUT_DRAFT_LIMIT);
 };
 
-/** 保存归一化的有界草稿集合；只清理由旧输入实现创建的键。 */
+/** 保存归一化的有界草稿集合。 */
 const persistEntries = (entries: ChatInputDraft[]) => {
   if (typeof window === 'undefined') return;
   fallbackEntries = entries;
   try {
     const storage = window.sessionStorage;
-    const legacyKeys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
-    legacyKeys.forEach((key) => {
-      if (key?.startsWith('chatInput_')) storage.removeItem(key);
-    });
     if (entries.length === 0) {
       storage.removeItem(CHAT_INPUT_DRAFT_STORAGE_KEY);
     } else {

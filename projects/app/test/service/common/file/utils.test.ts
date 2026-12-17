@@ -26,7 +26,7 @@ describe('S3FileUploader', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses single PUT when upload mode is omitted and normalizes progress', async () => {
+  it('uses single PUT for single upload mode and normalizes progress', async () => {
     const progress: Array<[number, number]> = [];
     const onSuccess = vi.fn();
     const put = vi.spyOn(axios, 'put').mockImplementation(async (_url, _body, config) => {
@@ -36,6 +36,7 @@ describe('S3FileUploader', () => {
 
     const uploader = new S3FileUploader({
       url: '/api/system/file/u/token',
+      uploadMode: 'single',
       file,
       t,
       onProgress: (loaded, total) => progress.push([loaded, total]),
@@ -66,6 +67,7 @@ describe('S3FileUploader', () => {
 
     const uploader = new S3FileUploader({
       url: '/api/system/file/u/token',
+      uploadMode: 'single',
       file,
       maxSize: 100,
       t

@@ -63,16 +63,14 @@ describe('workflow local draft', () => {
     });
   });
 
-  it('removes a legacy draft without a member ID', () => {
+  it('removes a malformed scoped draft missing a member ID', () => {
     const saved = saveWorkflowLocalDraft({ ...scope, data: draftData });
+    const scopedKey = `${WORKFLOW_LOCAL_DRAFT_STORAGE_KEY}:${JSON.stringify([scope.tmbId, scope.appId])}`;
     window.localStorage.clear();
-    window.localStorage.setItem(
-      WORKFLOW_LOCAL_DRAFT_STORAGE_KEY,
-      JSON.stringify({ ...saved, tmbId: undefined })
-    );
+    window.localStorage.setItem(scopedKey, JSON.stringify({ ...saved, tmbId: undefined }));
 
     expect(readWorkflowLocalDraft()).toBeNull();
-    expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(scopedKey)).toBeNull();
   });
 
   it('replaces the previous same-app draft when an edit removes every node', () => {
@@ -115,7 +113,8 @@ describe('workflow local draft', () => {
   });
 
   it('clears malformed and expired drafts', () => {
-    window.localStorage.setItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY, '{bad-json');
+    const scopedKey = `${WORKFLOW_LOCAL_DRAFT_STORAGE_KEY}:${JSON.stringify([scope.tmbId, scope.appId])}`;
+    window.localStorage.setItem(scopedKey, '{bad-json');
     expect(readWorkflowLocalDraft()).toBeNull();
     expect(window.localStorage.length).toBe(0);
 

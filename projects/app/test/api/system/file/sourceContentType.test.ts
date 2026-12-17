@@ -1,21 +1,15 @@
 import { PassThrough, Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import proxyDownloadHandler from '@/pages/api/system/file/download/[token]';
-import proxyUploadHandler from '@/pages/api/system/file/upload/[token]';
 import legacyFileHandler from '@/pages/api/system/file/[jwt]';
 import { resolveS3ProxyErrorResponse } from '@/service/common/s3/proxy';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import {
-  jwtVerifyS3DownloadToken,
-  jwtVerifyS3UploadToken,
-  verifyToken
-} from '@fastgpt/service/common/s3/security/token';
+import { jwtVerifyS3DownloadToken, verifyToken } from '@fastgpt/service/common/s3/security/token';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { getS3ChatSource } from '@fastgpt/service/common/s3/sources/chat';
 
 vi.mock('@fastgpt/service/common/s3/security/token', () => ({
   jwtVerifyS3DownloadToken: vi.fn(),
-  jwtVerifyS3UploadToken: vi.fn(),
   verifyToken: vi.fn(),
   isS3ObjectKeyTokenPayload: vi.fn()
 }));
@@ -141,54 +135,6 @@ describe('system file response content type', () => {
     });
     expect(resolveS3ProxyErrorResponse(new Error('InvalidUploadFileType')).httpStatus).toBe(400);
     expect(resolveS3ProxyErrorResponse(new Error('EntityTooLarge')).httpStatus).toBe(413);
-  });
-
-  it('keeps legacy jwt proxy upload mode working through the shared proxy handler', async () => {
-    const uploadObject = vi.fn().mockResolvedValue(undefined);
-    (global as any).s3BucketMap = {
-      'fastgpt-private': {
-        client: {
-          uploadObject
-        }
-      }
-    };
-    vi.mocked(jwtVerifyS3UploadToken).mockResolvedValue({
-      objectKey: 'chat/app/user/chat/file.txt',
-      bucketName: 'fastgpt-private',
-      maxSize: 1024,
-      uploadConstraints: {
-        defaultContentType: 'text/plain',
-        allowedExtensions: ['.txt']
-      },
-      metadata: {
-        originFilename: encodeURIComponent('file.txt')
-      },
-      type: 'upload'
-    });
-
-    const req = {
-      method: 'PUT',
-      url: '/api/system/file/upload/token',
-      headers: { 'content-length': '5' },
-      query: { token: 'token' },
-      once: vi.fn(),
-      off: vi.fn(),
-      pipe: vi.fn((target) => {
-        Readable.from([Buffer.from('hello')]).pipe(target);
-        return target;
-      })
-    } as any;
-    const res = makeMockRes() as any;
-
-    await proxyUploadHandler(req, res);
-
-    expect(uploadObject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        key: 'chat/app/user/chat/file.txt',
-        contentType: 'text/plain',
-        contentLength: 5
-      })
-    );
   });
 
   it('adds utf-8 charset for text files in legacy file entry', async () => {

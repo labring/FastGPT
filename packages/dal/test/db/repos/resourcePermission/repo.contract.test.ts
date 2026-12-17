@@ -1266,21 +1266,6 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
       expect(modelRows.map((row) => row.resourceName)).toContain('legacy-gpt-4');
       expect(modelRows.map((row) => row.resourceId)).toContain(String(modelResourceId));
 
-      // deleteByResourceName 仅删指定旧 resourceName 行
-      expect(
-        await repo.deleteByResourceName({
-          teamId: String(teamId),
-          resourceType: PerResourceTypeEnum.model,
-          resourceName: 'legacy-gpt-4'
-        })
-      ).toBe(1);
-      expect(
-        await repo.findByTeam({
-          teamId: String(teamId),
-          resourceType: PerResourceTypeEnum.model
-        })
-      ).toHaveLength(1);
-
       // distinct 查询兼容历史非 ObjectId 字符串 resourceId
       const distinctModelKeys = await repo.findDistinctResourceIdsByCollaborators({
         teamId: String(teamId),
@@ -2059,12 +2044,6 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
               teamId: id,
               resourceType: PerResourceTypeEnum.app,
               resourceId: id
-            }),
-          () =>
-            repo.deleteByResourceName({
-              teamId: id,
-              resourceType: PerResourceTypeEnum.model,
-              resourceName: 'gpt-4'
             }),
           () =>
             repo.deleteByResources({

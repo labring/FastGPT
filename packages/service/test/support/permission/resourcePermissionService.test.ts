@@ -61,7 +61,6 @@ const createStubRepo = (
   applyRowMutations: vi.fn().mockResolvedValue(undefined),
   deleteCollaborator: vi.fn().mockResolvedValue(0),
   deleteByResource: vi.fn().mockResolvedValue(0),
-  deleteByResourceName: vi.fn().mockResolvedValue(0),
   deleteByResources: vi.fn().mockResolvedValue(0),
   deleteByResourceIdsForTeams: vi.fn().mockResolvedValue(0),
   deleteByResourceIdsAcrossTeams: vi.fn().mockResolvedValue(0),

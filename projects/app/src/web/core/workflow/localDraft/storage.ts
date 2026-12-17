@@ -82,10 +82,9 @@ export const removeWorkflowLocalDraft = (draft: WorkflowLocalDraft) => {
   try {
     const storage = window.localStorage;
     const confirmed = JSON.stringify(draft);
-    for (const key of [getDraftKey(draft), WORKFLOW_LOCAL_DRAFT_STORAGE_KEY]) {
-      if (JSON.stringify(readStoredDraft(storage, key)) === confirmed) {
-        storage.removeItem(key);
-      }
+    const key = getDraftKey(draft);
+    if (JSON.stringify(readStoredDraft(storage, key)) === confirmed) {
+      storage.removeItem(key);
     }
   } catch (error) {
     console.warn('[Workflow local draft] Failed to remove local draft:', error);
@@ -100,9 +99,9 @@ export const readWorkflowLocalDraft = (
   try {
     const storage = window.localStorage;
     const { appId, tmbId, requireLoginRestore = !appId } = filter;
-    const keys = [WORKFLOW_LOCAL_DRAFT_STORAGE_KEY];
+    const keys: string[] = [];
     if (appId && tmbId) {
-      keys.unshift(getDraftKey({ appId, tmbId }));
+      keys.push(getDraftKey({ appId, tmbId }));
     } else {
       // 读取时也会清理过期草稿，因此先收集 key 再读。
       for (let index = 0; index < storage.length; index++) {
@@ -149,8 +148,6 @@ export const saveWorkflowLocalDraft = ({
     };
 
     window.localStorage.setItem(getDraftKey(draft), JSON.stringify(draft));
-    const legacy = readStoredDraft(window.localStorage, WORKFLOW_LOCAL_DRAFT_STORAGE_KEY);
-    if (legacy?.appId === appId && legacy.tmbId === tmbId) removeWorkflowLocalDraft(legacy);
     return draft;
   } catch (error) {
     console.warn('[Workflow local draft] Failed to save local draft:', error);

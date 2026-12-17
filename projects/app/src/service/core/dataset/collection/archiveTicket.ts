@@ -16,8 +16,7 @@ export type DatasetArchiveTicketPayload = {
   tmbId: string;
   teamId: string;
   datasetId: string;
-  /** 兼容发布切换期间由旧版本生成的 Ticket；新建 Ticket 必须保存知识库名称。 */
-  datasetName?: string;
+  datasetName: string;
   manifest: DatasetArchiveManifest;
 };
 
@@ -76,7 +75,7 @@ const parseTicketPayload = (value: string): DatasetArchiveTicketPayload | undefi
       typeof tmbId !== 'string' ||
       typeof teamId !== 'string' ||
       typeof datasetId !== 'string' ||
-      (datasetName !== undefined && typeof datasetName !== 'string') ||
+      typeof datasetName !== 'string' ||
       !isManifest(manifest)
     ) {
       return undefined;
@@ -100,7 +99,6 @@ export const createDatasetArchiveTicket = async ({
   redis = redisCacheAdapter,
   now = Date.now
 }: DatasetArchiveTicketPayload & {
-  datasetName: string;
   redis?: ArchiveTicketRedis;
   now?: () => number;
 }) => {

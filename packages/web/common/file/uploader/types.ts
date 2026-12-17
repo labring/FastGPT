@@ -12,8 +12,7 @@ export type S3FileUploaderBaseParams = {
 };
 
 export type S3FileUploaderSingleParams = S3FileUploaderBaseParams & {
-  /** 未提供上传模式的旧接口仍按单 PUT 处理。 */
-  uploadMode?: 'single';
+  uploadMode: 'single';
 };
 
 export type S3FileUploaderMultipartParams = S3FileUploaderBaseParams & {
