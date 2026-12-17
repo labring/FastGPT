@@ -113,83 +113,76 @@ export type RunAppChatCompletionsViaTransportParams = {
  * - 观察者 65s 超时回查权威 DB 终态与孤儿占位收敛；
  * - v1 客户端断连取消的 CAS 守卫 `failChatRound`。
  */
-export const runAppChatCompletionsViaTransport = async ({
-  apiVersion,
-  req,
-  res,
-  transport,
-  clientAbortTracker,
-  preparedRound,
-  teamId,
-  tmbId,
-  uid,
-  runningAppId,
-  versionId,
-  saveChatId,
-  finalResponseChatItemId,
-  stream,
-  detail,
-  showCite,
-  showRunningStatus,
-  responseAllData,
-  canReadModerationRecords,
-  workflowRetainDatasetCite,
-  jsonRetainDatasetCite,
-  authType,
-  apiKeyType,
-  isRoot,
-  source,
-  sourceName,
-  publishSource,
-  shareId,
-  outLinkUserId,
-  hasVerifiedMember,
-  isAnonymousVisitor,
-  isPlugin,
-  pluginFixedTitle,
-  originIp,
-  workflowUserQuestion,
-  newHistories,
-  chatMessages,
-  historyLimit,
-  maxFileAmount,
-  maxBytesPerFile,
-  runtimeVariables,
-  entryVariables,
-  metadata,
-  getStreamResponseContext,
-  setStreamResponseContext,
-  setLeaseHandedOff,
-  markRoundFinalized,
-  releaseGenerationLeaseOnce
-}: RunAppChatCompletionsViaTransportParams): Promise<void> => {
-  const chatSource = {
-    sourceType: ChatSourceTypeEnum.app,
-    sourceId: runningAppId
-  };
+export const runAppChatCompletionsViaTransport = async (
+  params: RunAppChatCompletionsViaTransportParams
+): Promise<void> => {
+  const {
+    apiVersion,
+    req,
+    res,
+    transport,
+    clientAbortTracker,
+    preparedRound,
+    teamId,
+    tmbId,
+    uid,
+    runningAppId,
+    versionId,
+    saveChatId,
+    finalResponseChatItemId,
+    stream,
+    detail,
+    showCite,
+    showRunningStatus,
+    responseAllData,
+    canReadModerationRecords,
+    workflowRetainDatasetCite,
+    jsonRetainDatasetCite,
+    authType,
+    apiKeyType,
+    isRoot,
+    source,
+    sourceName,
+    publishSource,
+    shareId,
+    outLinkUserId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
+    isPlugin,
+    pluginFixedTitle,
+    originIp,
+    workflowUserQuestion,
+    newHistories,
+    chatMessages,
+    historyLimit,
+    maxFileAmount,
+    maxBytesPerFile,
+    runtimeVariables,
+    entryVariables,
+    metadata,
+    getStreamResponseContext,
+    setStreamResponseContext,
+    setLeaseHandedOff,
+    markRoundFinalized,
+    releaseGenerationLeaseOnce
+  } = params;
+  const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: runningAppId };
 
   const runId = preparedRound.runId || randomUUID();
   const epoch = preparedRound.epoch ?? 1;
   const leaseValue = preparedRound.getGenerationLeaseValue?.();
   const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
-
   const authorizedFiles = exportAuthorizedManifest({
     query: workflowUserQuestion.value,
     histories: newHistories,
     variables: entryVariables,
     checkpoint: preparedRound.activeCheckpoint,
-    scope: {
-      ...chatSource,
-      uid,
-      chatId: saveChatId
-    }
+    scope: { ...chatSource, uid, chatId: saveChatId }
   });
-
   const apiKeyId =
     publishSource?.type === ChatSourceEnum.api && publishSource.id
       ? String(publishSource.id)
       : undefined;
-  const traceCarrier = extractCurrentTraceCarrier();
 
   const runInput: WorkflowAppChatRunInput = {
     kind: 'appChat',
@@ -220,7 +213,7 @@ export const runAppChatCompletionsViaTransport = async ({
       ? { answeringInterrupt: preparedRound.answeringInterrupt }
       : {}),
     requestContext: {
-      ...traceCarrier,
+      ...extractCurrentTraceCarrier(),
       lang: getLocale(req),
       ...(typeof req.headers.origin === 'string' ? { requestOrigin: req.headers.origin } : {}),
       ...(originIp ? { originIp } : {}),
@@ -272,6 +265,15 @@ export const runAppChatCompletionsViaTransport = async ({
     ...(metadata ? { metadata } : {})
   };
 
+  const loadFlowResponses = () =>
+    detail
+      ? getChatItemResponseData({
+          ...chatSource,
+          chatId: saveChatId,
+          chatItemDataId: finalResponseChatItemId
+        })
+      : Promise.resolve([] as ChatHistoryItemResType[]);
+
   const ensureStreamContext = async () => {
     if (!stream) return;
     const existing = getStreamResponseContext();
@@ -306,18 +308,15 @@ export const runAppChatCompletionsViaTransport = async ({
     finalError?: unknown;
     rawFlowResponses?: ChatHistoryItemResType[];
   }) => {
-    if (finalError) {
-      markProfileError(finalError);
-    }
+    if (finalError) markProfileError(finalError);
     const feResponseData = filterWorkflowFinalResponseData({
       responseData: rawFlowResponses,
       canReadModerationRecords,
       responseAllData,
       responseDetail: showCite
     });
-    const formatResponseContent = removeAIResponseCite(assistantResponses, jsonRetainDatasetCite);
     const formattdResponse = formatCompletionResponseContent({
-      responseContent: formatResponseContent,
+      responseContent: removeAIResponseCite(assistantResponses, jsonRetainDatasetCite),
       detail,
       includeLegacyType: apiVersion === 'v1'
     });
@@ -350,35 +349,6 @@ export const runAppChatCompletionsViaTransport = async ({
     });
   };
 
-  const loadAuthoritativeDbResult = async () => {
-    const [aiItem, rawFlowResponses] = await Promise.all([
-      injectRepo(ChatItemRepoToken).findByDataId({
-        ...chatSource,
-        chatId: saveChatId,
-        dataId: finalResponseChatItemId,
-        obj: ChatRoleEnum.AI,
-        fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
-      }),
-      detail
-        ? getChatItemResponseData({
-            ...chatSource,
-            chatId: saveChatId,
-            chatItemDataId: finalResponseChatItemId
-          })
-        : Promise.resolve([] as ChatHistoryItemResType[])
-    ]);
-    if (!aiItem || aiItem.obj !== ChatRoleEnum.AI) {
-      return undefined;
-    }
-    return {
-      aiItem: {
-        ...aiItem,
-        value: Array.isArray(aiItem.value) ? aiItem.value : []
-      },
-      rawFlowResponses
-    };
-  };
-
   await runWorkflowViaTransport({
     input: runInput,
     transport,
@@ -389,26 +359,13 @@ export const runAppChatCompletionsViaTransport = async ({
     isV1AbortOnDisconnect: apiVersion === 'v1',
     clientAbortTracker,
     ...(apiVersion === 'v1'
-      ? {
-          stopSignalTarget: {
-            ...chatSource,
-            chatId: buildWorkflowRunStopSignalChatId(runId)
-          }
-        }
+      ? { stopSignalTarget: { ...chatSource, chatId: buildWorkflowRunStopSignalChatId(runId) } }
       : {}),
     leaseTarget:
       preparedRound.shouldPersistChatRound && leaseValue
-        ? {
-            ...chatSource,
-            chatId: saveChatId,
-            roundToken: preparedRound.generationToken
-          }
+        ? { ...chatSource, chatId: saveChatId, roundToken: preparedRound.generationToken }
         : undefined,
-    ...createTransportLeaseCallbacks({
-      preparedRound,
-      leaseValue,
-      setLeaseHandedOff
-    }),
+    ...createTransportLeaseCallbacks({ preparedRound, leaseValue, setLeaseHandedOff }),
     onCancelUnstartedRound: async (cancelError) => {
       markRoundFinalized();
       await settleUnstartedPreparedRound({
@@ -422,14 +379,11 @@ export const runAppChatCompletionsViaTransport = async ({
     onStarted: async () => {
       await ensureStreamContext();
     },
-    writeSseItem: (item) => {
-      const ctx = getStreamResponseContext();
-      if (!ctx) return;
-      return ctx.responseWrite({
+    writeSseItem: (item) =>
+      getStreamResponseContext()?.responseWrite({
         event: item.event as SseResponseEventEnum | undefined,
         data: item.data
-      });
-    },
+      }),
     onTerminal: async ({ terminal, result, resultFetchError }) => {
       markRoundFinalized();
 
@@ -449,19 +403,13 @@ export const runAppChatCompletionsViaTransport = async ({
           return;
         }
         // 工作流节点软错误（HTTP 200 正常收尾但 workflowRuntimeSummary.errorText 非空）必须在 HTTP 进程 ALS 内标为失败。
-        if (terminal.finalError) {
-          markProfileError(terminal.finalError);
-        }
+        if (terminal.finalError) markProfileError(terminal.finalError);
 
         if (apiVersion === 'v1' && detail) {
           // `flowResponses` 不塞入 Redis Stream：持久化轮次由 HTTP 回查 DB，无持久化 `/v1` 回查 `wf:result:{runId}`。
           let rawFlowResponses: ChatHistoryItemResType[];
           if (preparedRound.shouldPersistChatRound) {
-            rawFlowResponses = await getChatItemResponseData({
-              ...chatSource,
-              chatId: saveChatId,
-              chatItemDataId: finalResponseChatItemId
-            });
+            rawFlowResponses = await loadFlowResponses();
           } else {
             if (!result) {
               ctx?.writeStreamError(
@@ -506,14 +454,23 @@ export const runAppChatCompletionsViaTransport = async ({
       if (!result) {
         // 严禁吞掉 wf:result 缺失/读错返回 200 空回答：持久化会话回源权威 DB，无持久化显式报错。
         if (preparedRound.shouldPersistChatRound) {
-          const recovered = await loadAuthoritativeDbResult();
-          if (recovered && (recovered.aiItem.value.length > 0 || recovered.aiItem.errorMsg)) {
-            if (recovered.aiItem.errorMsg && recovered.aiItem.value.length === 0) {
-              throw new Error(recovered.aiItem.errorMsg);
-            }
+          const [aiItem, rawFlowResponses] = await Promise.all([
+            injectRepo(ChatItemRepoToken).findByDataId({
+              ...chatSource,
+              chatId: saveChatId,
+              dataId: finalResponseChatItemId,
+              obj: ChatRoleEnum.AI,
+              fields: ['dataId', 'obj', 'value', 'memories', 'customFeedbacks', 'errorMsg']
+            }),
+            loadFlowResponses()
+          ]);
+          const value =
+            aiItem?.obj === ChatRoleEnum.AI && Array.isArray(aiItem.value) ? aiItem.value : [];
+          if (aiItem?.obj === ChatRoleEnum.AI && (value.length > 0 || aiItem.errorMsg)) {
+            if (aiItem.errorMsg && value.length === 0) throw new Error(aiItem.errorMsg);
             await writeJsonCompletion({
-              assistantResponses: recovered.aiItem.value as AIChatItemValueItemType[],
-              rawFlowResponses: recovered.rawFlowResponses
+              assistantResponses: value as AIChatItemValueItemType[],
+              rawFlowResponses
             });
             return;
           }
@@ -540,8 +497,7 @@ export const runAppChatCompletionsViaTransport = async ({
       });
 
       if (stream) {
-        const ctx = await ensureStreamContext();
-        writeZombieTimeoutStreamError({ ctx, recovery });
+        writeZombieTimeoutStreamError({ ctx: await ensureStreamContext(), recovery });
         return;
       }
 
@@ -550,24 +506,14 @@ export const runAppChatCompletionsViaTransport = async ({
           jsonRes(res, { code: 500, error: new Error(recovery.aiItem.errorMsg) });
           return;
         }
-        const rawFlowResponses = detail
-          ? await getChatItemResponseData({
-              ...chatSource,
-              chatId: saveChatId,
-              chatItemDataId: finalResponseChatItemId
-            })
-          : [];
         await writeJsonCompletion({
           assistantResponses: recovery.aiItem.value as AIChatItemValueItemType[],
-          rawFlowResponses
+          rawFlowResponses: await loadFlowResponses()
         });
         return;
       }
 
-      jsonRes(res, {
-        code: 500,
-        error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE)
-      });
+      jsonRes(res, { code: 500, error: new Error(WORKFLOW_INTERRUPTED_I18N_MESSAGE) });
     }
   });
 };

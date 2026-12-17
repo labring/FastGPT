@@ -143,6 +143,7 @@ describe('chat generation lease', () => {
     const renew = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
     await lease?.release();
     await lease?.release();
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_TTL_MS * 2);
     expect(renew).not.toHaveBeenCalled();
     expect(await (getRedisRuntime().getCommandConnection() as any).get(key)).toBeNull();
@@ -152,8 +153,10 @@ describe('chat generation lease', () => {
   it('does not release a replacement lease after the original expires', async () => {
     const lease = await startLease();
     const redis = getRedisRuntime().getCommandConnection() as any;
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
     await redis.set(key, 'replacement', 'PX', CHAT_GENERATION_LEASE_TTL_MS);
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
+    expect(lease?.leaseLostSignal.aborted).toBe(true);
     await lease?.release();
     expect(await redis.get(key)).toBe('replacement');
     expect(await startLease()).toBeUndefined();
@@ -162,12 +165,13 @@ describe('chat generation lease', () => {
   });
 
   it('retries a transient renewal failure on the next heartbeat', async () => {
-    await startLease();
+    const lease = await startLease();
     const renew = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'renew')
       .mockRejectedValueOnce(new Error('temporary Redis outage'));
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS * 2);
     expect(renew).toHaveBeenCalledTimes(2);
+    expect(lease?.leaseLostSignal.aborted).toBe(false);
   });
 
   it('does not override a completed request when release fails', async () => {
@@ -457,11 +461,12 @@ describe('chat generation lease', () => {
       epoch: 1
     });
 
-    // HTTP handoff stops HTTP renew timer without deleting the key in Redis
+    // HTTP handoff stops HTTP renew timer without deleting the key in Redis or triggering leaseLostSignal
     const renewSpy = vi.spyOn(ChatGenerationLeaseCache.prototype, 'renew');
     httpLease!.handoff();
     await vi.advanceTimersByTimeAsync(CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS * 2);
     expect(renewSpy).not.toHaveBeenCalled();
+    expect(httpLease!.leaseLostSignal.aborted).toBe(false);
 
     // CAS takeover with wrong expectedValue fails cleanly
     const failedTakeover = await takeoverChatGenerationLease({

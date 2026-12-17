@@ -1499,7 +1499,7 @@ describe('prepare chat round', () => {
       sourceId: testAppId,
       chatId,
       aiChatItemDataId: aiDataId,
-      scopes: { root: { entryNodeIds: ['n1'], nodeStates: {} } as any },
+      scopes: {},
       pendingInterrupts: [
         {
           interruptId: 'int-q-1',

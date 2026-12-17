@@ -15,6 +15,7 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { AppChatConfigType, AppResourcesType } from '@fastgpt/global/core/app/type';
 import {
   ChatRoleEnum,
@@ -34,7 +35,6 @@ import {
   getWorkflowEntryNodeIds,
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -48,11 +48,7 @@ import {
   updateWorkflowToolInputByVariables
 } from '@fastgpt/service/core/app/tool/workflowTool/utils';
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
-import {
-  finalizeChatRound,
-  type Props as SaveChatProps,
-  updateInteractiveChat
-} from '@fastgpt/service/core/chat/saveChat';
+import type { Props as SaveChatProps } from '@fastgpt/service/core/chat/saveChat';
 import {
   createGeneratedChatTitleSender,
   syncGeneratedChatTitleFromUserContent
@@ -69,6 +65,7 @@ import {
 import { getWorkflowServiceUnavailableI18nMessage } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   buildShutdownInterruptedFields,
+  commitWorkerChatRound,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle
 } from '@fastgpt/service/core/workflow/transport/workerRunner';
@@ -83,64 +80,108 @@ import {
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 
-/**
- * 为工作流工具（`isPlugin`）按单份 `pluginInputVariables` 无损还原完整 `userContent`（保留已校验附件项），
- * 兼容滚动升级期已携带序列化文本的旧载荷，避免大文本工具输入在 Redis 传输中重复占用两倍体积。
- */
-const resolveWorkerUserContent = ({
+type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> = {
+  input: T;
+  writer: WorkflowStreamWriter;
+  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
+  abortSignal?: AbortSignal;
+  leaseLostSignal?: AbortSignal;
+  releaseLocalLease?: () => Promise<void> | void;
+  isLocalExecution?: boolean;
+};
+
+/** 公共应用工作流运行态准备（`appChat` 与 `appTest` 共享）：还原插件输入、构造运行时节点/边/写流器与断点上下文。 */
+const prepareAppWorkflowExecution = ({
   isPlugin,
   nodes,
-  input
+  edges,
+  input,
+  writer,
+  detail,
+  stream,
+  showRunningStatus
 }: {
   isPlugin: boolean;
   nodes: StoreNodeItemType[];
-  input: Pick<
-    WorkflowAppChatRunInput | WorkflowAppTestRunInput,
-    'userContent' | 'pluginInputVariables' | 'variables'
-  >;
-}): WorkflowRunUserContent => {
-  if (!isPlugin || input.userContent.value.some((item) => item.text?.content !== undefined)) {
-    return input.userContent;
+  edges: StoreEdgeItemType[];
+  input: WorkflowAppChatRunInput | WorkflowAppTestRunInput;
+  writer: WorkflowStreamWriter;
+  detail: boolean;
+  stream: boolean;
+  showRunningStatus: boolean;
+}) => {
+  const effectiveUserContent: WorkflowRunUserContent =
+    isPlugin && !input.userContent.value.some((item) => item.text?.content !== undefined)
+      ? {
+          ...input.userContent,
+          // 与 runtimePrompt2ChatsValue 一致：文件项在前，序列化工具表单文本在后
+          value: [
+            ...input.userContent.value,
+            ...serverGetWorkflowToolRunUserQuery({
+              pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
+              variables: input.pluginInputVariables ?? input.variables,
+              files: []
+            }).value
+          ]
+        }
+      : input.userContent;
+
+  let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
+  let runtimeVariables: Record<string, any> = { ...input.variables };
+  if (isPlugin) {
+    runtimeNodes = updateWorkflowToolInputByVariables({
+      nodes: runtimeNodes,
+      variables: input.pluginInputVariables ?? input.variables,
+      inputFormat: 'legacyForm'
+    });
+    runtimeVariables = {};
   }
-  const reconstructed = serverGetWorkflowToolRunUserQuery({
-    pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
-    variables: input.pluginInputVariables ?? input.variables,
-    files: []
-  });
+
+  const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
+  const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
+
   return {
-    ...input.userContent,
-    // 与 runtimePrompt2ChatsValue 一致：文件项在前，序列化工具表单文本在后
-    value: [...input.userContent.value, ...reconstructed.value]
+    effectiveUserContent,
+    effectiveQuery: removeEmptyUserInput(
+      resolveWorkflowRunQuery({ userContent: effectiveUserContent, query: input.query })
+    ),
+    runtimeNodes,
+    runtimeEdges: storeEdges2RuntimeEdges(edges),
+    runtimeVariables,
+    activeCheckpoint,
+    answeringInterrupt,
+    checkpointContext: createWorkflowCheckpointContext(
+      activeCheckpoint ? { checkpoint: activeCheckpoint, answeringInterrupt } : undefined
+    ),
+    workflowResponseWrite: getWorkflowResponseWrite({
+      detail,
+      streamResponse: stream,
+      id: input.chatId,
+      showNodeStatus: showRunningStatus,
+      onWrite: (item) => writer.writeSse(item)
+    }),
+    controlResponseWrite: getWorkflowResponseWrite({
+      detail,
+      streamResponse: stream,
+      id: input.chatId,
+      showNodeStatus: showRunningStatus,
+      onWrite: (item) => writer.writeControlSse(item)
+    })
   };
 };
 
-/**
- * 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。
- *
- * 严格安全与性能边界（生产 BullMQ 与单测 Loopback 100% 同构，无测试旁路）：
- * - 按 `appId` / `appVersionId` / `tmbId` 实时查库加载应用版本与运行人信息（按 HTTP 权威 `authPolicy` 复验）；
- * - 首轮自动标题生成收敛到 Worker 内与主输出共享唯一 `WorkflowStreamWriter`，杜绝 HTTP/Worker 双写交错；
- * - `flowResponses`（`detail=true`）不写入 Redis Stream：持久化轮次由 HTTP/resume 查 DB 补发，无持久化 `/v1` 与非流式写入 `wf:result:{runId}`；
- * - 统一委托 `runRealtimeWorkerLifecycle` 保证 `fence → DB 提交 → 释租 → answerStop → finish(EXPIRE 30s)` 严格顺序。
- */
+/** 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。 */
 export const executeAppChatRealtimeRun = async ({
   input,
   writer,
   setResult,
   abortSignal,
+  leaseLostSignal,
+  releaseLocalLease,
   isLocalExecution
-}: {
-  input: WorkflowAppChatRunInput;
-  writer: WorkflowStreamWriter;
-  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
-  abortSignal?: AbortSignal;
-  isLocalExecution?: boolean;
-}): Promise<void> => {
+}: RealtimeRunExecutionProps<WorkflowAppChatRunInput>): Promise<void> => {
   const startTime = Date.now();
-  const chatSource = {
-    sourceType: ChatSourceTypeEnum.app,
-    sourceId: input.appId
-  };
+  const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
   let titleSender: ReturnType<typeof createGeneratedChatTitleSender> | undefined;
 
   await runRealtimeWorkerLifecycle({
@@ -149,23 +190,17 @@ export const executeAppChatRealtimeRun = async ({
     writer,
     setResult,
     abortSignal,
+    leaseLostSignal,
+    releaseLocalLease,
     isLocalExecution,
-    onCleanupBeforeError: () => {
-      titleSender?.close();
-    },
+    onCleanupBeforeError: () => titleSender?.close(),
     listenRunScopedStopSignal: input.apiVersion === 'v1',
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
-      if (!app) {
-        throw new Error(`App not found: ${input.appId}`);
-      }
+      if (!app) throw new Error(`App not found: ${input.appId}`);
 
       const [workflowVersion, runningUserInfo, newHistories] = await Promise.all([
-        getAppVersionById({
-          appId: input.appId,
-          versionId: input.appVersionId,
-          app
-        }),
+        getAppVersionById({ appId: input.appId, versionId: input.appVersionId, app }),
         getRunningUserInfoByTmbId(input.tmbId, {
           verifyActiveAndCancellation: true,
           expectedTeamId: input.teamId,
@@ -183,38 +218,15 @@ export const executeAppChatRealtimeRun = async ({
       ]);
 
       const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
-      const isPlugin = app.type === AppTypeEnum.workflowTool;
-      const effectiveUserContent = resolveWorkerUserContent({ isPlugin, nodes, input });
-      const effectiveQuery = resolveWorkflowRunQuery({
-        userContent: effectiveUserContent,
-        query: input.query
-      });
-
-      let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
-      let runtimeVariables: Record<string, any> = { ...input.variables };
-      if (isPlugin) {
-        runtimeNodes = updateWorkflowToolInputByVariables({
-          nodes: runtimeNodes,
-          variables: input.pluginInputVariables ?? input.variables,
-          inputFormat: 'legacyForm'
-        });
-        runtimeVariables = {};
-      }
-
-      const workflowResponseWrite = getWorkflowResponseWrite({
+      const prepared = prepareAppWorkflowExecution({
+        isPlugin: app.type === AppTypeEnum.workflowTool,
+        nodes,
+        edges,
+        input,
+        writer,
         detail: input.detail,
-        streamResponse: input.stream,
-        id: input.chatId,
-        showNodeStatus: input.showRunningStatus,
-        onWrite: (item) => writer.writeSse(item)
-      });
-
-      const controlResponseWrite = getWorkflowResponseWrite({
-        detail: input.detail,
-        streamResponse: input.stream,
-        id: input.chatId,
-        showNodeStatus: input.showRunningStatus,
-        onWrite: (item) => writer.writeControlSse(item)
+        stream: input.stream,
+        showRunningStatus: input.showRunningStatus
       });
 
       const titleGeneration =
@@ -223,7 +235,7 @@ export const executeAppChatRealtimeRun = async ({
               ...chatSource,
               chatId: input.chatId,
               teamId: input.teamId,
-              userContent: effectiveUserContent,
+              userContent: prepared.effectiveUserContent,
               shouldGenerateTitle: true,
               fixedTitle: input.fixedTitle,
               locale: input.requestContext.lang as localeType | undefined
@@ -234,22 +246,9 @@ export const executeAppChatRealtimeRun = async ({
         titleGeneration,
         stream: input.stream,
         detail: input.detail,
-        writeChatTitle: (payload) => controlResponseWrite(payload)
+        writeChatTitle: (payload) => prepared.controlResponseWrite(payload)
       });
-      if (input.stream) {
-        void titleSender.start();
-      }
-
-      const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
-      const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
-      const checkpointContext = createWorkflowCheckpointContext(
-        activeCheckpoint
-          ? {
-              checkpoint: activeCheckpoint,
-              answeringInterrupt
-            }
-          : undefined
-      );
+      if (input.stream) void titleSender.start();
 
       const shouldCollectFinalResponseData = shouldRetainWorkflowNodeResponses({
         apiVersion: input.apiVersion,
@@ -261,19 +260,7 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
-      const {
-        flowUsages,
-        assistantResponses,
-        newVariables,
-        durationSeconds,
-        system_memories,
-        customFeedbacks,
-        workflowRuntimeSummary,
-        flatNodeResponses,
-        workflowSuspendResult,
-        usageId: workflowUsageId,
-        stopped
-      } = await dispatchWorkFlow({
+      const dispatchRes = await dispatchWorkFlow({
         apiVersion: input.apiVersion,
         lang: input.requestContext.lang as localeType | undefined,
         requestOrigin: input.requestContext.requestOrigin,
@@ -283,10 +270,9 @@ export const executeAppChatRealtimeRun = async ({
           shareId: input.shareId,
           authType: input.authType as `${AuthUserTypeEnum}`
         }),
-        usageId: activeCheckpoint?.usageId,
+        usageId: prepared.activeCheckpoint?.usageId,
         runningAppInfo: {
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: String(app._id),
+          ...chatSource,
           name: app.name,
           teamId: String(app.teamId),
           tmbId: String(app.tmbId)
@@ -301,27 +287,21 @@ export const executeAppChatRealtimeRun = async ({
         uid: input.uid,
         chatId: input.chatId,
         responseChatItemId: input.responseChatItemId,
-        runtimeNodes,
-        runtimeEdges: storeEdges2RuntimeEdges(edges),
-        variables: runtimeVariables,
-        query: removeEmptyUserInput(effectiveQuery),
+        runtimeNodes: prepared.runtimeNodes,
+        runtimeEdges: prepared.runtimeEdges,
+        variables: prepared.runtimeVariables,
+        query: prepared.effectiveQuery,
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
-        checkpointContext,
+        checkpointContext: prepared.checkpointContext,
         chatConfig,
-        resourceContext: createWorkflowResourceContext({
-          resources,
-          teamId: input.teamId
-        }),
+        resourceContext: createWorkflowResourceContext({ resources, teamId: input.teamId }),
         histories: newHistories,
         stream: input.stream,
         retainDatasetCite: input.workflowRetainDatasetCite,
-        workflowStreamResponse: workflowResponseWrite,
+        workflowStreamResponse: prepared.workflowResponseWrite,
         ...(input.apiVersion === 'v2'
-          ? {
-              responseAllData: input.responseAllData,
-              responseDetail: input.showCite
-            }
+          ? { responseAllData: input.responseAllData, responseDetail: input.showCite }
           : {}),
         nodeResponseWriteConfig: {
           persistToDb: input.shouldPersistChatRound,
@@ -334,28 +314,25 @@ export const executeAppChatRealtimeRun = async ({
 
       await writer.fence();
 
-      // 明确失租后严禁再执行 DB 写入、用量记录、标题发帧或后置计费回调，杜绝脑裂旧 Worker 覆盖新轮次。
+      // 明确失租后严禁 DB 写入、用量记录、标题发帧或后置计费回调，杜绝脑裂覆盖新轮次。
       if (isLeaseLost()) {
         titleSender.close();
         return {
-          terminalPayload: {
-            status: 'stopped',
-            responseChatItemId: input.responseChatItemId
-          }
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
         };
       }
 
       const shutdownFields = buildShutdownInterruptedFields({
-        stopped,
+        stopped: dispatchRes.stopped,
         metadata: input.metadata,
-        workflowRuntimeSummary
+        workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
       const aiResponse: AIChatItemType & { dataId?: string } = {
         dataId: input.responseChatItemId,
         obj: ChatRoleEnum.AI,
-        value: assistantResponses,
-        memories: system_memories,
-        customFeedbacks
+        value: dispatchRes.assistantResponses,
+        memories: dispatchRes.system_memories,
+        customFeedbacks: dispatchRes.customFeedbacks
       };
 
       const saveParams: SaveChatProps = {
@@ -366,35 +343,29 @@ export const executeAppChatRealtimeRun = async ({
         tmbId: input.tmbId,
         nodes,
         appChatConfig: chatConfig,
-        variables: newVariables,
+        variables: dispatchRes.newVariables,
         outLinkUid: input.outLinkUid,
         source: input.source as `${ChatSourceEnum}`,
         publishSource: input.publishSource as ChatPublishSourceType | undefined,
         sourceName: input.sourceName,
-        userContent: effectiveUserContent,
+        userContent: prepared.effectiveUserContent,
         aiContent: aiResponse,
         metadata: shutdownFields.metadata,
-        systemMetadata: {
-          originIp: input.requestContext.originIp
-        },
-        durationSeconds,
+        systemMetadata: { originIp: input.requestContext.originIp },
+        durationSeconds: dispatchRes.durationSeconds,
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
-        workflowSuspendResult,
-        usageId: workflowUsageId,
-        stopped
+        workflowSuspendResult: dispatchRes.workflowSuspendResult,
+        usageId: dispatchRes.usageId,
+        stopped: dispatchRes.stopped
       };
 
-      if (activeCheckpoint && answeringInterrupt) {
-        await updateInteractiveChat({
-          activeCheckpoint,
-          answeringInterrupt,
-          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-          ...saveParams
-        });
-      } else if (input.shouldFinalizePreparedRound) {
-        await finalizeChatRound(saveParams);
-      }
-      markFinalized();
+      await commitWorkerChatRound({
+        saveParams,
+        activeCheckpoint: prepared.activeCheckpoint,
+        answeringInterrupt: prepared.answeringInterrupt,
+        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+        markFinalized
+      });
 
       if (!input.shareId && input.source === ChatSourceEnum.online) {
         await appRecordService.recordUsage({
@@ -407,7 +378,7 @@ export const executeAppChatRealtimeRun = async ({
       logger.info(`completions running time: ${(Date.now() - startTime) / 1000}s`);
 
       const finalResponseData = getWorkflowFinalResponseData({
-        flatNodeResponses,
+        flatNodeResponses: dispatchRes.flatNodeResponses,
         shouldCollect: needFlowResponsesInMemory
       });
       const finalError = getWorkflowFinalResponseError({
@@ -419,14 +390,11 @@ export const executeAppChatRealtimeRun = async ({
 
       let generatedTitle: string | undefined;
       if (input.stream) {
-        if (!stopped) {
-          await titleSender.send();
-        }
-        titleSender.close();
+        if (!dispatchRes.stopped) await titleSender.send();
       } else {
-        generatedTitle = stopped ? undefined : await titleSender.send();
-        titleSender.close();
+        generatedTitle = dispatchRes.stopped ? undefined : await titleSender.send();
       }
+      titleSender.close();
 
       const shouldStoreResultPayload =
         !input.stream || (!input.shouldPersistChatRound && input.detail);
@@ -434,24 +402,27 @@ export const executeAppChatRealtimeRun = async ({
         await setResult({
           runId: input.runId,
           epoch: input.epoch,
-          status: stopped ? 'stopped' : 'completed',
-          assistantResponses,
-          newVariables,
+          status: dispatchRes.stopped ? 'stopped' : 'completed',
+          assistantResponses: dispatchRes.assistantResponses,
+          newVariables: dispatchRes.newVariables,
           ...(generatedTitle !== undefined ? { generatedTitle } : {}),
           ...(finalError !== undefined ? { finalError } : {}),
           ...(needFlowResponsesInMemory ? { flowResponses: finalResponseData } : {}),
-          durationSeconds,
-          stopped: Boolean(stopped)
+          durationSeconds: dispatchRes.durationSeconds,
+          stopped: Boolean(dispatchRes.stopped)
         });
       }
 
-      const totalPoints = flowUsages.reduce((sum, item) => sum + (item.totalPoints || 0), 0);
+      const totalPoints = dispatchRes.flowUsages.reduce(
+        (sum, item) => sum + (item.totalPoints || 0),
+        0
+      );
       return {
         writeBeforeTerminal: input.stream
-          ? () => controlResponseWrite(workflowSseEvent.answerStop())
+          ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
           : undefined,
         terminalPayload: {
-          status: stopped ? 'stopped' : 'completed',
+          status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: input.detail ? SseResponseEventEnum.answer : undefined,
           ...(finalErrorText !== undefined ? { finalError: finalErrorText } : {}),
           hasResultPayload: shouldStoreResultPayload,
@@ -467,18 +438,12 @@ export const executeAppChatRealtimeRun = async ({
               flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
               chatId: input.chatId
             });
-            void Promise.resolve(
-              addOutLinkUsage({
-                shareId: input.shareId,
-                totalPoints
-              })
-            ).catch(() => undefined);
+            void Promise.resolve(addOutLinkUsage({ shareId: input.shareId, totalPoints })).catch(
+              () => undefined
+            );
           }
           if (input.apiKeyId) {
-            updateApiKeyUsageById({
-              apiKeyId: input.apiKeyId,
-              totalPoints
-            });
+            updateApiKeyUsageById({ apiKeyId: input.apiKeyId, totalPoints });
           }
         }
       };
@@ -486,26 +451,17 @@ export const executeAppChatRealtimeRun = async ({
   });
 };
 
-/**
- * 执行编辑器临时草稿测试（`chatTest`）的 Worker 内核。
- */
+/** 执行编辑器临时草稿测试（`chatTest`）的 Worker 内核。 */
 export const executeAppTestRealtimeRun = async ({
   input,
   writer,
   setResult,
   abortSignal,
+  leaseLostSignal,
+  releaseLocalLease,
   isLocalExecution
-}: {
-  input: WorkflowAppTestRunInput;
-  writer: WorkflowStreamWriter;
-  setResult: (result: WorkflowRunResultPayload) => Promise<void>;
-  abortSignal?: AbortSignal;
-  isLocalExecution?: boolean;
-}): Promise<void> => {
-  const chatSource = {
-    sourceType: ChatSourceTypeEnum.app,
-    sourceId: input.appId
-  };
+}: RealtimeRunExecutionProps<WorkflowAppTestRunInput>): Promise<void> => {
+  const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
 
   await runRealtimeWorkerLifecycle({
     input,
@@ -513,12 +469,12 @@ export const executeAppTestRealtimeRun = async ({
     writer,
     setResult,
     abortSignal,
+    leaseLostSignal,
+    releaseLocalLease,
     isLocalExecution,
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
-      if (!app) {
-        throw new Error(`App not found: ${input.appId}`);
-      }
+      if (!app) throw new Error(`App not found: ${input.appId}`);
 
       const [runningUserInfo, newHistories] = await Promise.all([
         getRunningUserInfoByTmbId(input.tmbId, {
@@ -541,94 +497,46 @@ export const executeAppTestRealtimeRun = async ({
       const edges = input.edges as StoreEdgeItemType[];
       const chatConfig = input.chatConfig as AppChatConfigType;
       const resources = input.resources as AppResourcesType;
-      const isPlugin = app.type === AppTypeEnum.workflowTool;
-      const effectiveUserContent = resolveWorkerUserContent({ isPlugin, nodes, input });
-      const effectiveQuery = resolveWorkflowRunQuery({
-        userContent: effectiveUserContent,
-        query: input.query
-      });
-
-      let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
-      let runtimeVariables: Record<string, any> = { ...input.variables };
-      if (isPlugin) {
-        runtimeNodes = updateWorkflowToolInputByVariables({
-          nodes: runtimeNodes,
-          variables: input.pluginInputVariables ?? input.variables,
-          inputFormat: 'legacyForm'
-        });
-        runtimeVariables = {};
-      }
-
-      const workflowResponseWrite = getWorkflowResponseWrite({
+      const prepared = prepareAppWorkflowExecution({
+        isPlugin: app.type === AppTypeEnum.workflowTool,
+        nodes,
+        edges,
+        input,
+        writer,
         detail: true,
-        streamResponse: true,
-        id: input.chatId,
-        showNodeStatus: true,
-        onWrite: (item) => writer.writeSse(item)
+        stream: true,
+        showRunningStatus: true
       });
 
-      const controlResponseWrite = getWorkflowResponseWrite({
-        detail: true,
-        streamResponse: true,
-        id: input.chatId,
-        showNodeStatus: true,
-        onWrite: (item) => writer.writeControlSse(item)
-      });
-
-      const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
-      const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
-      const checkpointContext = createWorkflowCheckpointContext(
-        activeCheckpoint
-          ? {
-              checkpoint: activeCheckpoint,
-              answeringInterrupt
-            }
-          : undefined
-      );
-
-      const {
-        assistantResponses,
-        system_memories,
-        newVariables,
-        durationSeconds,
-        customFeedbacks,
-        workflowRuntimeSummary,
-        workflowSuspendResult,
-        usageId: workflowUsageId,
-        stopped
-      } = await dispatchWorkFlow({
+      const dispatchRes = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
         requestOrigin: input.requestContext.requestOrigin,
         requestId: input.requestContext.requestId,
         mode: 'test',
         usageSource: UsageSourceEnum.fastgpt,
-        usageId: activeCheckpoint?.usageId,
+        usageId: prepared.activeCheckpoint?.usageId,
         uid: input.uid,
         runningAppInfo: {
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: String(app._id),
+          ...chatSource,
           name: input.appName,
           teamId: String(app.teamId),
           tmbId: String(app.tmbId)
         },
-        runningUserInfo: {
-          ...runningUserInfo,
-          hasVerifiedMember: true
-        },
+        runningUserInfo: { ...runningUserInfo, hasVerifiedMember: true },
         chatId: input.chatId,
         responseChatItemId: input.responseChatItemId,
-        runtimeNodes,
-        runtimeEdges: storeEdges2RuntimeEdges(edges),
-        variables: runtimeVariables,
-        query: removeEmptyUserInput(effectiveQuery),
+        runtimeNodes: prepared.runtimeNodes,
+        runtimeEdges: prepared.runtimeEdges,
+        variables: prepared.runtimeVariables,
+        query: prepared.effectiveQuery,
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
-        checkpointContext,
+        checkpointContext: prepared.checkpointContext,
         chatConfig,
         histories: newHistories,
         stream: true,
-        workflowStreamResponse: workflowResponseWrite,
+        workflowStreamResponse: prepared.workflowResponseWrite,
         responseDetail: true,
         nodeResponseWriteConfig: {
           persistToDb: input.shouldPersistChatRound,
@@ -646,28 +554,16 @@ export const executeAppTestRealtimeRun = async ({
 
       await writer.fence();
 
-      // 明确失租后严禁任何持久化回写，防止覆盖新接管轮次。
       if (isLeaseLost()) {
         return {
-          terminalPayload: {
-            status: 'stopped',
-            responseChatItemId: input.responseChatItemId
-          }
+          terminalPayload: { status: 'stopped', responseChatItemId: input.responseChatItemId }
         };
       }
 
       const shutdownFields = buildShutdownInterruptedFields({
-        stopped,
-        workflowRuntimeSummary
+        stopped: dispatchRes.stopped,
+        workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
-      const aiResponse: AIChatItemType & { dataId?: string } = {
-        dataId: input.responseChatItemId,
-        obj: ChatRoleEnum.AI,
-        value: assistantResponses,
-        memories: system_memories,
-        customFeedbacks
-      };
-
       const saveParams: SaveChatProps = {
         ...chatSource,
         chatId: input.chatId,
@@ -675,39 +571,41 @@ export const executeAppTestRealtimeRun = async ({
         tmbId: input.tmbId,
         nodes,
         appChatConfig: chatConfig,
-        variables: newVariables,
+        variables: dispatchRes.newVariables,
         source: ChatSourceEnum.test,
         sourceName: input.appName || '',
-        userContent: effectiveUserContent,
-        aiContent: aiResponse,
-        durationSeconds,
+        userContent: prepared.effectiveUserContent,
+        aiContent: {
+          dataId: input.responseChatItemId,
+          obj: ChatRoleEnum.AI,
+          value: dispatchRes.assistantResponses,
+          memories: dispatchRes.system_memories,
+          customFeedbacks: dispatchRes.customFeedbacks
+        },
+        durationSeconds: dispatchRes.durationSeconds,
         systemMetadata: {
           originIp: input.requestContext.originIp,
           [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: input.appSandboxEnabled
         },
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
-        workflowSuspendResult,
-        usageId: workflowUsageId,
-        stopped
+        workflowSuspendResult: dispatchRes.workflowSuspendResult,
+        usageId: dispatchRes.usageId,
+        stopped: dispatchRes.stopped
       };
 
-      if (activeCheckpoint && answeringInterrupt) {
-        await updateInteractiveChat({
-          activeCheckpoint,
-          answeringInterrupt,
-          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-          ...saveParams
-        });
-      } else if (input.shouldFinalizePreparedRound) {
-        await finalizeChatRound(saveParams);
-      }
-      markFinalized();
+      await commitWorkerChatRound({
+        saveParams,
+        activeCheckpoint: prepared.activeCheckpoint,
+        answeringInterrupt: prepared.answeringInterrupt,
+        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+        markFinalized
+      });
 
       return {
-        writeBeforeTerminal: () => controlResponseWrite(workflowSseEvent.answerStop()),
+        writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),
         terminalPayload: {
-          status: stopped ? 'stopped' : 'completed',
+          status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: SseResponseEventEnum.answer,
           responseChatItemId: input.responseChatItemId
         }
@@ -716,41 +614,23 @@ export const executeAppTestRealtimeRun = async ({
   });
 };
 
-const appChatLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
-  input,
-  writer,
-  setResult,
-  abortSignal,
-  isLocalExecution
-}) => {
-  if (input.kind !== 'appChat') return;
+const appChatLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async (params) => {
+  if (params.input.kind !== 'appChat') return;
   await executeAppChatRealtimeRun({
-    input: input as Extract<WorkflowRunInputPayload, { kind: 'appChat' }>,
-    writer,
-    setResult,
-    abortSignal,
-    isLocalExecution
+    ...params,
+    input: params.input as Extract<WorkflowRunInputPayload, { kind: 'appChat' }>
   });
 };
 
-const appTestLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
-  input,
-  writer,
-  setResult,
-  abortSignal,
-  isLocalExecution
-}) => {
-  if (input.kind !== 'appTest') return;
+const appTestLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async (params) => {
+  if (params.input.kind !== 'appTest') return;
   await executeAppTestRealtimeRun({
-    input: input as Extract<WorkflowRunInputPayload, { kind: 'appTest' }>,
-    writer,
-    setResult,
-    abortSignal,
-    isLocalExecution
+    ...params,
+    input: params.input as Extract<WorkflowRunInputPayload, { kind: 'appTest' }>
   });
 };
 
-/** 幂等注册线上对话与草稿测试的 Loopback 执行器。 */
+/** 幂等注册线上对话与草稿测试的本机/Loopback 执行器。 */
 export const ensureAppWorkflowLoopbackRegistered = () => {
   registerWorkflowLoopbackExecutor('appChat', appChatLoopbackAdapter);
   registerWorkflowLoopbackExecutor('appTest', appTestLoopbackAdapter);
@@ -758,18 +638,13 @@ export const ensureAppWorkflowLoopbackRegistered = () => {
 
 ensureAppWorkflowLoopbackRegistered();
 
-/**
- * 处理单条在线实时工作流队列任务（供 `initWorkflowRealtimeWorker` 注册与单测直调）。
- */
+/** 处理单条在线实时工作流队列任务（供 `initWorkflowRealtimeWorker` 注册与单测直调）。 */
 export const processWorkflowRealtimeJob = async (job: {
   id?: string;
   data: { runId: string; epoch: number; kind: string };
 }): Promise<void> => {
   const { runId, epoch } = job.data;
-  const writer = new WorkflowStreamWriter({
-    runId,
-    epoch
-  });
+  const writer = new WorkflowStreamWriter({ runId, epoch });
   const input = await workflowRunPayloadStore.getInput(runId);
   if (!input) {
     logger.warn('Workflow realtime run input payload missing or expired; emitting terminal error', {
@@ -791,35 +666,15 @@ export const processWorkflowRealtimeJob = async (job: {
   }
 
   const setResult = (result: WorkflowRunResultPayload) => workflowRunPayloadStore.setResult(result);
-
   if (input.kind === 'appChat') {
-    await executeAppChatRealtimeRun({
-      input,
-      writer,
-      setResult
-    });
-    return;
+    await executeAppChatRealtimeRun({ input, writer, setResult });
+  } else if (input.kind === 'appTest') {
+    await executeAppTestRealtimeRun({ input, writer, setResult });
+  } else {
+    await executeSkillDebugRealtimeRun({ input, writer, setResult });
   }
-
-  if (input.kind === 'appTest') {
-    await executeAppTestRealtimeRun({
-      input,
-      writer,
-      setResult
-    });
-    return;
-  }
-
-  await executeSkillDebugRealtimeRun({
-    input,
-    writer,
-    setResult
-  });
 };
 
-/**
- * 初始化在线实时对话工作流 BullMQ Worker（`QueueNames.workflowRealtime`），
- * 自动纳入两阶段优雅停机排空（`WORKFLOW_QUEUE_NAMES`）。
- */
+/** 注册 `workflowRealtime` BullMQ Worker（纳入两阶段优雅停机排空）。 */
 export const initWorkflowRealtimeWorker = () =>
   workflowRealtimeMQService.getWorker(processWorkflowRealtimeJob);

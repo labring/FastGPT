@@ -26,11 +26,7 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import { assertAuthModels } from '../../../../support/permission/model/auth';
 import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
-import {
-  finalizeChatRound,
-  type Props as SaveChatProps,
-  updateInteractiveChat
-} from '../../../chat/saveChat';
+import type { Props as SaveChatProps } from '../../../chat/saveChat';
 import { createWorkflowCheckpointContext } from '../../../workflow/checkpoint/context';
 import { dispatchWorkFlow } from '../../../workflow/dispatch';
 import { createRegisterSkillScanDirectoriesAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox/prepare';
@@ -43,6 +39,7 @@ import {
 } from '../../../workflow/transport';
 import {
   buildShutdownInterruptedFields,
+  commitWorkerChatRound,
   loadWorkerPersistedHistories,
   runRealtimeWorkerLifecycle
 } from '../../../workflow/transport/workerRunner';
@@ -58,12 +55,16 @@ export const executeSkillDebugRealtimeRun = async ({
   writer,
   setResult,
   abortSignal,
+  leaseLostSignal,
+  releaseLocalLease,
   isLocalExecution
 }: {
   input: WorkflowSkillDebugRunInput;
   writer: WorkflowStreamWriter;
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
   abortSignal?: AbortSignal;
+  leaseLostSignal?: AbortSignal;
+  releaseLocalLease?: () => Promise<void> | void;
   isLocalExecution?: boolean;
 }): Promise<void> => {
   const chatSource = {
@@ -77,6 +78,8 @@ export const executeSkillDebugRealtimeRun = async ({
     writer,
     setResult,
     abortSignal,
+    leaseLostSignal,
+    releaseLocalLease,
     isLocalExecution,
     execute: async ({ externalStopSignal, isLeaseLost, markFinalized }) => {
       const [runningUserInfo, modelHandle, newHistories] = await Promise.all([
@@ -271,17 +274,13 @@ export const executeSkillDebugRealtimeRun = async ({
         stopped
       };
 
-      if (activeCheckpoint && answeringInterrupt) {
-        await updateInteractiveChat({
-          activeCheckpoint,
-          answeringInterrupt,
-          shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
-          ...saveParams
-        });
-      } else if (input.shouldFinalizePreparedRound) {
-        await finalizeChatRound(saveParams);
-      }
-      markFinalized();
+      await commitWorkerChatRound({
+        saveParams,
+        activeCheckpoint,
+        answeringInterrupt,
+        shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
+        markFinalized
+      });
 
       return {
         writeBeforeTerminal: () => {
@@ -306,6 +305,8 @@ const skillDebugLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
   writer,
   setResult,
   abortSignal,
+  leaseLostSignal,
+  releaseLocalLease,
   isLocalExecution
 }) => {
   if (input.kind !== 'skillDebug') return;
@@ -314,6 +315,8 @@ const skillDebugLoopbackAdapter: WorkflowRealtimeLoopbackExecutor = async ({
     writer,
     setResult,
     abortSignal,
+    leaseLostSignal,
+    releaseLocalLease,
     isLocalExecution
   });
 };

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  WORKFLOW_REALTIME_DEFAULT_CONCURRENCY,
   workflowRealtimeMQService,
   type WorkflowRealtimeMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowRealtime';
@@ -12,7 +13,12 @@ import {
   type WorkflowRunPayloadStore,
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
-import type { ParsedWorkflowStreamEntry } from '@fastgpt/dal/redis/workflow/stream';
+import type {
+  ParsedWorkflowStreamEntry,
+  WorkflowStreamSseItem,
+  WorkflowStreamTerminalPayload
+} from '@fastgpt/dal/redis/workflow/stream';
+import { isProcessDraining } from '../../../common/db/dalRuntime';
 import { getLogger, LogCategories } from '../../../common/logger';
 import {
   registerLocalWorkflowDrainer,
@@ -21,8 +27,12 @@ import {
 import { stripPrivateFileUrlsForTransport } from '../dispatch/context/file';
 import { checkWorkflowStreamRedisMemoryPressure } from '../stream/memoryGuard';
 import {
+  estimateWorkflowStreamFrameBytes,
   filterWorkflowStreamFrameForSubscriber,
   getWorkflowStreamMux,
+  WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
+  WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_BYTES,
+  WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_FRAMES,
   type WorkflowStreamMux,
   type WorkflowStreamSubscribeOptions,
   type WorkflowStreamSubscription
@@ -31,65 +41,40 @@ import { WorkflowStreamWriter } from '../stream/writer';
 import { WorkflowServiceUnavailableError } from './errors';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
-/** 在模块初始化期捕获空 AsyncLocalStorage 快照，供 Loopback 执行器切断 HTTP 请求上下文泄漏，真实模拟跨进程隔离。 */
+/** 模块初始化期捕获空 AsyncLocalStorage 快照，切断 HTTP 请求上下文泄漏到工作流执行内核。 */
 const runOutsideAsyncLocalStorage = AsyncLocalStorage.snapshot();
 
-/**
- * 统一在入队前剥离 `wf:input:{runId}` 中所有携带私有 S3 `key` 文件项的临时预签名 URL，
- * 确保无论是生产 BullMQ 还是单测 Loopback 都绝不将临时签名下载链接落盘或跨进程透传。
- */
+/** 入队前剥离 `wf:input:{runId}` 中私有 S3 文件临时预签名 URL，确保跨进程与本机路径遵循同一最小载荷契约。 */
 export const sanitizeWorkflowRunInputForTransport = <T extends WorkflowRunInputPayload>(
   input: T
 ): T => {
   const authorizedObjectKeys = new Set<string>();
   for (const item of input.authorizedFiles) {
-    if (item.sourceType === 'chatObject') {
-      authorizedObjectKeys.add(item.objectKey);
-    }
+    if (item.sourceType === 'chatObject') authorizedObjectKeys.add(item.objectKey);
   }
-  const sanitizedBase = {
+  const strip = <V>(value: V) => stripPrivateFileUrlsForTransport(value, authorizedObjectKeys);
+  const base = {
     ...input,
-    userContent: stripPrivateFileUrlsForTransport(input.userContent, authorizedObjectKeys),
-    ...(input.query !== undefined
-      ? { query: stripPrivateFileUrlsForTransport(input.query, authorizedObjectKeys) }
-      : {}),
-    ...(input.extraMessages !== undefined
-      ? {
-          extraMessages: stripPrivateFileUrlsForTransport(input.extraMessages, authorizedObjectKeys)
-        }
-      : {}),
+    userContent: strip(input.userContent),
+    ...(input.query !== undefined ? { query: strip(input.query) } : {}),
+    ...(input.extraMessages !== undefined ? { extraMessages: strip(input.extraMessages) } : {}),
     ...(input.activeCheckpoint !== undefined
-      ? {
-          activeCheckpoint: stripPrivateFileUrlsForTransport(
-            input.activeCheckpoint,
-            authorizedObjectKeys
-          )
-        }
+      ? { activeCheckpoint: strip(input.activeCheckpoint) }
       : {}),
     ...(input.answeringInterrupt !== undefined
-      ? {
-          answeringInterrupt: stripPrivateFileUrlsForTransport(
-            input.answeringInterrupt,
-            authorizedObjectKeys
-          )
-        }
+      ? { answeringInterrupt: strip(input.answeringInterrupt) }
       : {})
   };
   if (input.kind === 'appChat' || input.kind === 'appTest') {
     return {
-      ...sanitizedBase,
-      variables: stripPrivateFileUrlsForTransport(input.variables, authorizedObjectKeys),
+      ...base,
+      variables: strip(input.variables),
       ...(input.pluginInputVariables !== undefined
-        ? {
-            pluginInputVariables: stripPrivateFileUrlsForTransport(
-              input.pluginInputVariables,
-              authorizedObjectKeys
-            )
-          }
+        ? { pluginInputVariables: strip(input.pluginInputVariables) }
         : {})
     } as T;
   }
-  return sanitizedBase as T;
+  return base as T;
 };
 
 export type WorkflowRunTransportEnqueueParams = {
@@ -98,7 +83,7 @@ export type WorkflowRunTransportEnqueueParams = {
 
 export type WorkflowRunTransport = {
   readonly mode: 'bullmq' | 'loopback';
-  /** 检查流式 Redis 是否触发内存水位需要降级为当前 API Pod 本机直跑（仅 BullMQ 传输实现）。 */
+  /** 检查流式 Redis 内存水位是否需降级为当前 API Pod 本机直跑（仅 BullMQ 传输实现）。 */
   shouldFallbackToLocal?: () => Promise<boolean>;
   enqueue: (params: WorkflowRunTransportEnqueueParams) => Promise<void>;
   removePendingJob: (params: { runId: string; epoch: number }) => Promise<boolean>;
@@ -107,13 +92,6 @@ export type WorkflowRunTransport = {
   subscribeStream: (options: WorkflowStreamSubscribeOptions) => Promise<WorkflowStreamSubscription>;
   getResult: (runId: string) => Promise<WorkflowRunResultPayload | undefined>;
   deleteInput: (runId: string) => Promise<boolean>;
-  /** 本机直跑模式下通过内存 AbortSignal 毫秒级中止在途执行（用于 v1 客户端主动断连）。 */
-  abortRun?: (params: { runId: string; epoch: number }) => void;
-  /** 订阅本机直跑执行器完全落盘退出（含 finally）后的回调；若已退出则立即异步触发。 */
-  onRunSettled?: (
-    params: { runId: string; epoch: number },
-    callback: () => Promise<void> | void
-  ) => void;
 };
 
 export type WorkflowRealtimeLoopbackExecutor = (params: {
@@ -122,15 +100,16 @@ export type WorkflowRealtimeLoopbackExecutor = (params: {
   setResult: (result: WorkflowRunResultPayload) => Promise<void>;
   /** 本机直跑模式下的内存中止信号（v1 客户端主动断连时同步触发）。 */
   abortSignal?: AbortSignal;
-  /** 标识当前处于进程内 Loopback / 本机降级直跑，跳过 Redis `wf:input` 清理与 run 级 Redis stop 订阅。 */
+  /** 本机降级直跑模式下由 HTTP 持租端透传的明确失租信号（续租 CAS 返回 false）。 */
+  leaseLostSignal?: AbortSignal;
+  /** 本机降级直跑模式下由执行器在 DB 落盘后立即调用的幂等释租回调（独立于慢客户端读流速度）。 */
+  releaseLocalLease?: () => Promise<void> | void;
+  /** 标识进程内执行（未写 Redis `wf:input`，`v1` 断连走内存 `abortSignal`），跳过冗余 Redis 读写。 */
   isLocalExecution?: boolean;
 }) => Promise<void>;
 
 /**
- * 生产环境 BullMQ + WorkflowStreamMux 传输实现：
- * - 通过 `shouldFallbackToLocal()` 评估流式 Redis 内存水位（护栏 ②），超限时由上层无感降级为本机 API Pod 直跑；
- * - 正常路径下剥离私有文件临时签名 URL，先落盘 `wf:input:{runId}` 再投递轻量 BullMQ Job（失败按核验结果回滚）；
- * - 读侧复用进程单例 `WorkflowStreamMux`。
+ * 生产环境 BullMQ + WorkflowStreamMux 传输实现。
  */
 export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
   readonly mode = 'bullmq' as const;
@@ -138,9 +117,7 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
   private readonly mqService: Pick<
     WorkflowRealtimeMQService,
     'enqueueRun' | 'removePendingJob' | 'isJobAlive'
-  > & {
-    hasJob?: WorkflowRealtimeMQService['hasJob'];
-  };
+  > & { hasJob?: WorkflowRealtimeMQService['hasJob'] };
   private readonly payloadStore: Pick<
     WorkflowRunPayloadStore,
     'setInput' | 'deleteInput' | 'getResult'
@@ -157,9 +134,7 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
     mqService?: Pick<
       WorkflowRealtimeMQService,
       'enqueueRun' | 'removePendingJob' | 'isJobAlive'
-    > & {
-      hasJob?: WorkflowRealtimeMQService['hasJob'];
-    };
+    > & { hasJob?: WorkflowRealtimeMQService['hasJob'] };
     payloadStore?: Pick<WorkflowRunPayloadStore, 'setInput' | 'deleteInput' | 'getResult'>;
     getMux?: () => Pick<WorkflowStreamMux, 'subscribe'>;
     checkMemoryPressure?: () => Promise<{ blocked: boolean }>;
@@ -171,13 +146,13 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
   }
 
   async shouldFallbackToLocal(): Promise<boolean> {
-    const status = await this.checkMemoryPressure();
-    return status.blocked;
+    return (await this.checkMemoryPressure()).blocked;
   }
 
   async enqueue({ input }: WorkflowRunTransportEnqueueParams): Promise<void> {
-    const sanitizedInput = sanitizeWorkflowRunInputForTransport(input);
-    const parsedInput = WorkflowRunInputPayloadSchema.parse(sanitizedInput);
+    const parsedInput = WorkflowRunInputPayloadSchema.parse(
+      sanitizeWorkflowRunInputForTransport(input)
+    );
     await this.payloadStore.setInput(parsedInput);
     try {
       await this.mqService.enqueueRun({
@@ -186,22 +161,18 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
         kind: parsedInput.kind
       });
     } catch (error) {
-      // 入队应答丢失属于“结果未知”：先通过 removePendingJob + hasJob 核验任务是否确实未启动。
-      // 仅确认未入队或已原子移出等待态时才清理 wf:input；否则保留载荷并抛结果未知错误，防误删运行中任务输入。
       let confirmedNotStarted = false;
       try {
         const removed = await this.mqService.removePendingJob({
           runId: parsedInput.runId,
           epoch: parsedInput.epoch
         });
-        if (removed) {
-          confirmedNotStarted = true;
-        } else if (this.mqService.hasJob) {
-          confirmedNotStarted = !(await this.mqService.hasJob({
-            runId: parsedInput.runId,
-            epoch: parsedInput.epoch
-          }));
-        }
+        confirmedNotStarted =
+          removed ||
+          Boolean(
+            this.mqService.hasJob &&
+            !(await this.mqService.hasJob({ runId: parsedInput.runId, epoch: parsedInput.epoch }))
+          );
       } catch {
         confirmedNotStarted = false;
       }
@@ -240,6 +211,425 @@ export class BullMQWorkflowRunTransport implements WorkflowRunTransport {
   }
 }
 
+type TransportRegistry = {
+  overrideTransport?: WorkflowRunTransport;
+  bullmqTransport?: BullMQWorkflowRunTransport;
+  loopbackTransport?: LoopbackWorkflowRunTransport;
+  loopbackExecutors: Map<string, WorkflowRealtimeLoopbackExecutor>;
+  activeLocalRuns: Set<Promise<void>>;
+  localDrainerRegistered: boolean;
+  localMaxConcurrencyOverride?: number;
+};
+
+const TRANSPORT_REGISTRY_SYMBOL = Symbol.for('@fastgpt/service/workflow-run-transport-registry');
+
+const getTransportRegistry = (): TransportRegistry => {
+  const existing = Reflect.get(globalThis, TRANSPORT_REGISTRY_SYMBOL) as
+    | TransportRegistry
+    | undefined;
+  if (existing) return existing;
+  const created: TransportRegistry = {
+    loopbackExecutors: new Map(),
+    activeLocalRuns: new Set(),
+    localDrainerRegistered: false
+  };
+  Reflect.set(globalThis, TRANSPORT_REGISTRY_SYMBOL, created);
+  return created;
+};
+
+const waitSettledWithin = async (
+  promises: readonly Promise<void>[],
+  timeoutMs: number
+): Promise<boolean> => {
+  if (promises.length === 0) return true;
+  const allDone = Promise.allSettled(promises).then(() => true);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return allDone;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      allDone,
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+};
+
+const ensureLocalFallbackDrainerRegistered = (registry: TransportRegistry) => {
+  if (registry.localDrainerRegistered) return;
+  registry.localDrainerRegistered = true;
+  registerLocalWorkflowDrainer(
+    async ({ timeoutMs, onTimeout, shutdownGraceMs }: LocalWorkflowRunDrainParams) => {
+      if (registry.activeLocalRuns.size === 0) return;
+      const done = await waitSettledWithin(Array.from(registry.activeLocalRuns), timeoutMs);
+      if (done || registry.activeLocalRuns.size === 0) return;
+      await onTimeout();
+      if (registry.activeLocalRuns.size > 0 && shutdownGraceMs > 0) {
+        await waitSettledWithin(Array.from(registry.activeLocalRuns), shutdownGraceMs);
+      }
+    }
+  );
+};
+
+/** 注册进程内工作流执行器（供高水位本机直跑与 Vitest 无 Redis 单测复用同一 Worker 内核）。 */
+export const registerWorkflowLoopbackExecutor = (
+  kind: WorkflowRunInputPayload['kind'],
+  executor: WorkflowRealtimeLoopbackExecutor
+): void => {
+  getTransportRegistry().loopbackExecutors.set(kind, executor);
+};
+
+export type LocalFallbackHttpResponse = {
+  closed?: boolean;
+  destroyed?: boolean;
+  writableEnded?: boolean;
+  writableNeedDrain?: boolean;
+  once?: (event: string, listener: () => void) => unknown;
+  off?: (event: string, listener: () => void) => unknown;
+};
+
+export type LocalFallbackExecutionHandle = {
+  /** HTTP 侧断连时调用：立刻清空本地背压缓冲与监听器，按需触发 v1 内存 AbortSignal 中止执行器。 */
+  detach: (options?: { abortExecutor?: boolean }) => void;
+  promise: Promise<
+    | {
+        kind: 'terminal';
+        terminal: WorkflowStreamTerminalPayload;
+        result?: WorkflowRunResultPayload;
+      }
+    | { kind: 'disconnected'; cancelledBeforeStart: false }
+  >;
+};
+
+/**
+ * 流式 Redis 超水位时的极简本机 API Pod 直跑执行器：
+ * - 同步原子准入：处于 `isProcessDraining()` 或活跃并发达到上限（默认 50）立即抛 503，绝不绕过停机排空或造第二套内存排队队列；
+ * - 零 Redis 载荷/流写入、零历史帧堆积；复用 Mux 256 帧 / 4 MiB / 暂停超时保护，慢连接溢出时清缓冲并以 `stream_truncated` 结束不完整 HTTP 流；
+ * - 透传持租端 `leaseLostSignal` 与 `releaseLocalLease`，明确失租立即中止并阻断 DB 覆写，正常/异常落盘后立刻释租（独立于慢客户端读流速度）；
+ * - 全部已准入任务同步登记至 `activeLocalRuns` 并接入阶段 A 优雅停机排空。
+ */
+export const startLocalFallbackWorkflowRun = ({
+  input,
+  stream,
+  res,
+  canReadModerationRecords,
+  idleTimeoutMs = WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS,
+  maxConcurrency,
+  maxQueuedFrames = WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_FRAMES,
+  maxQueuedBytes = WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_BYTES,
+  runInRequestContext,
+  leaseLostSignal,
+  adoptLocalLease,
+  onStarted,
+  writeSseItem,
+  onTerminal
+}: {
+  input: WorkflowRunInputPayload;
+  stream: boolean;
+  res: LocalFallbackHttpResponse;
+  canReadModerationRecords: boolean;
+  idleTimeoutMs?: number;
+  maxConcurrency?: number;
+  maxQueuedFrames?: number;
+  maxQueuedBytes?: number;
+  runInRequestContext: <T>(fn: () => T) => T;
+  leaseLostSignal?: AbortSignal;
+  adoptLocalLease?: () => (() => Promise<void> | void) | undefined;
+  onStarted?: () => Promise<void> | void;
+  writeSseItem?: (item: WorkflowStreamSseItem) => boolean | void;
+  onTerminal?: (params: {
+    terminal: WorkflowStreamTerminalPayload;
+    result?: WorkflowRunResultPayload;
+  }) => Promise<void> | void;
+}): LocalFallbackExecutionHandle => {
+  const registry = getTransportRegistry();
+  ensureLocalFallbackDrainerRegistered(registry);
+
+  // 1. 同步原子准入闸门（位于任何 await 之前，杜绝 SIGTERM 排空启动后仍有新降级任务漏入）。
+  if (isProcessDraining()) {
+    throw new WorkflowServiceUnavailableError({
+      reason: 'queue_timeout',
+      message: 'Workflow server is draining; rejecting new local fallback run'
+    });
+  }
+  const effectiveMaxConcurrency =
+    maxConcurrency ?? registry.localMaxConcurrencyOverride ?? WORKFLOW_REALTIME_DEFAULT_CONCURRENCY;
+  if (registry.activeLocalRuns.size >= effectiveMaxConcurrency) {
+    throw new WorkflowServiceUnavailableError({
+      reason: 'queue_timeout',
+      message: 'Local workflow fallback concurrency limit reached. Please retry later.'
+    });
+  }
+
+  const executor = registry.loopbackExecutors.get(input.kind);
+  if (!executor) {
+    throw new Error(`No local workflow executor registered for kind: ${input.kind}`);
+  }
+
+  // 本机降级不移交 Worker CAS 换 token：保留 API Pod 原 token 续租并将失租信号与落盘释租权直接注入执行器。
+  const localInput = WorkflowRunInputPayloadSchema.parse(
+    sanitizeWorkflowRunInputForTransport({ ...input, lease: undefined })
+  );
+  const rawReleaseLocalLease = adoptLocalLease?.();
+  let localLeaseReleased = false;
+  const releaseLocalLease = rawReleaseLocalLease
+    ? async () => {
+        if (localLeaseReleased) return;
+        localLeaseReleased = true;
+        await Promise.resolve(rawReleaseLocalLease()).catch(() => undefined);
+      }
+    : undefined;
+  const abortController = new AbortController();
+
+  const httpDeferred = Promise.withResolvers<
+    | {
+        kind: 'terminal';
+        terminal: WorkflowStreamTerminalPayload;
+        result?: WorkflowRunResultPayload;
+      }
+    | { kind: 'disconnected'; cancelledBeforeStart: false }
+  >();
+  httpDeferred.promise.catch(() => undefined);
+
+  let httpDetached = false;
+  let starting = false;
+  let paused = false;
+  let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainListener: (() => void) | undefined;
+  let localResult: WorkflowRunResultPayload | undefined;
+  let terminalResult: WorkflowRunResultPayload | undefined;
+  let queuedBytes = 0;
+  const queuedFrames: ParsedWorkflowStreamEntry[] = [];
+
+  const clearPauseTimer = () => {
+    if (pauseTimer !== undefined) {
+      clearTimeout(pauseTimer);
+      pauseTimer = undefined;
+    }
+  };
+
+  const cleanupHttp = () => {
+    clearPauseTimer();
+    if (drainListener && typeof res.off === 'function') {
+      res.off('drain', drainListener);
+      drainListener = undefined;
+    }
+    queuedFrames.length = 0;
+    queuedBytes = 0;
+    terminalResult = undefined;
+  };
+
+  const failHttp = (error: unknown) => {
+    if (httpDetached) return;
+    httpDetached = true;
+    cleanupHttp();
+    httpDeferred.reject(error);
+  };
+
+  const detachWithOverflow = (reason: 'buffer_limit' | 'paused_idle_timeout') => {
+    logger.warn('Slow local fallback workflow client detached', {
+      runId: localInput.runId,
+      epoch: localInput.epoch,
+      reason,
+      queuedFrames: queuedFrames.length,
+      queuedBytes
+    });
+    failHttp(
+      new WorkflowServiceUnavailableError({
+        reason: 'stream_truncated',
+        message:
+          'Workflow stream subscriber exceeded backpressure limit or stalled before completion'
+      })
+    );
+  };
+
+  const pauseHttp = () => {
+    if (httpDetached || paused) return;
+    paused = true;
+    if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+      pauseTimer = setTimeout(() => {
+        pauseTimer = undefined;
+        if (!httpDetached && paused) detachWithOverflow('paused_idle_timeout');
+      }, idleTimeoutMs);
+      pauseTimer.unref?.();
+    }
+    if (typeof res.once === 'function' && !drainListener) {
+      const onDrain = () => {
+        drainListener = undefined;
+        clearPauseTimer();
+        paused = false;
+        flushQueue();
+      };
+      drainListener = onDrain;
+      res.once('drain', onDrain);
+    }
+  };
+
+  const deliverFrame = (frame: ParsedWorkflowStreamEntry) => {
+    if (httpDetached) return;
+    if (frame.kind === 'started') {
+      starting = true;
+      void Promise.resolve()
+        .then(() => runInRequestContext(() => onStarted?.()))
+        .then(() => {
+          starting = false;
+          if (!httpDetached) flushQueue();
+        }, failHttp);
+      return;
+    }
+
+    if (frame.kind === 'sse') {
+      if (!stream || !writeSseItem) return;
+      for (let i = 0; i < frame.payload.items.length; i++) {
+        if (httpDetached || res.closed || res.writableEnded || res.destroyed) return;
+        let ok: boolean | void;
+        try {
+          ok = runInRequestContext(() => writeSseItem(frame.payload.items[i]));
+        } catch (error) {
+          failHttp(error);
+          return;
+        }
+        if (ok === false || res.writableNeedDrain === true) {
+          if (i + 1 < frame.payload.items.length) {
+            const remainder: ParsedWorkflowStreamEntry = {
+              ...frame,
+              payload: { items: frame.payload.items.slice(i + 1) }
+            };
+            const remainderBytes = estimateWorkflowStreamFrameBytes(remainder);
+            if (
+              queuedFrames.length >= maxQueuedFrames ||
+              queuedBytes + remainderBytes > maxQueuedBytes
+            ) {
+              detachWithOverflow('buffer_limit');
+              return;
+            }
+            queuedFrames.unshift(remainder);
+            queuedBytes += remainderBytes;
+          }
+          pauseHttp();
+          return;
+        }
+      }
+      return;
+    }
+
+    // terminal 帧：直接消费单次 terminalResult 并立即清空引用，绝不驻留 Map。
+    const resultSnapshot = terminalResult ?? localResult;
+    terminalResult = undefined;
+    localResult = undefined;
+    httpDetached = true;
+    cleanupHttp();
+    void Promise.resolve()
+      .then(() =>
+        runInRequestContext(() => onTerminal?.({ terminal: frame.payload, result: resultSnapshot }))
+      )
+      .then(
+        () =>
+          httpDeferred.resolve({
+            kind: 'terminal',
+            terminal: frame.payload,
+            result: resultSnapshot
+          }),
+        (error) => httpDeferred.reject(error)
+      );
+  };
+
+  const flushQueue = () => {
+    while (!httpDetached && !starting && !paused && queuedFrames.length > 0) {
+      const next = queuedFrames.shift()!;
+      queuedBytes = Math.max(0, queuedBytes - estimateWorkflowStreamFrameBytes(next));
+      deliverFrame(next);
+    }
+  };
+
+  const writer = new WorkflowStreamWriter({
+    runId: localInput.runId,
+    epoch: localInput.epoch,
+    batchIntervalMs: 0,
+    throttleTier1IntervalMs: 0,
+    throttleTier2IntervalMs: 0,
+    hardCapBytes: Number.POSITIVE_INFINITY,
+    onLocalFrame: ({ seq, kind, payload }) => {
+      if (httpDetached || (!stream && kind === 'sse')) return;
+      if (kind === 'terminal') {
+        terminalResult = localResult;
+        localResult = undefined;
+      }
+      const frame = filterWorkflowStreamFrameForSubscriber({
+        frame: { id: `${Date.now()}-${seq}`, seq, kind, payload } as ParsedWorkflowStreamEntry,
+        canReadModerationRecords
+      });
+      if (starting || paused || queuedFrames.length > 0) {
+        const frameBytes = estimateWorkflowStreamFrameBytes(frame);
+        if (queuedFrames.length >= maxQueuedFrames || queuedBytes + frameBytes > maxQueuedBytes) {
+          detachWithOverflow('buffer_limit');
+          return;
+        }
+        queuedFrames.push(frame);
+        queuedBytes += frameBytes;
+        return;
+      }
+      deliverFrame(frame);
+    }
+  });
+
+  // 2. 同步登记在途执行 Promise（先于微任务启动），确保并发与阶段 A 优雅停机排空零竞态窗口。
+  const runDone = Promise.withResolvers<void>();
+  registry.activeLocalRuns.add(runDone.promise);
+
+  queueMicrotask(() =>
+    runOutsideAsyncLocalStorage(() => {
+      void (async () => {
+        try {
+          await executor({
+            input: localInput,
+            writer,
+            abortSignal: abortController.signal,
+            leaseLostSignal,
+            releaseLocalLease,
+            isLocalExecution: true,
+            setResult: async (result) => {
+              localResult = WorkflowRunResultPayloadSchema.parse(result);
+            }
+          });
+        } catch (error) {
+          logger.error('Local fallback workflow executor threw unhandled error', {
+            runId: localInput.runId,
+            error
+          });
+          await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
+          await writer.finish({
+            status: 'error',
+            error: { message: error instanceof Error ? error.message : String(error) }
+          });
+        } finally {
+          writer.dispose();
+          await Promise.resolve(releaseLocalLease?.()).catch(() => undefined);
+          localResult = undefined;
+          registry.activeLocalRuns.delete(runDone.promise);
+          runDone.resolve();
+        }
+      })();
+    })
+  );
+
+  return {
+    detach: ({ abortExecutor = false } = {}) => {
+      if (abortExecutor && !abortController.signal.aborted) {
+        abortController.abort('client_disconnected');
+      }
+      if (httpDetached) return;
+      httpDetached = true;
+      cleanupHttp();
+      httpDeferred.resolve({ kind: 'disconnected', cancelledBeforeStart: false });
+    },
+    promise: httpDeferred.promise
+  };
+};
+
 type LoopbackSubscriber = {
   canReadModerationRecords: boolean;
   onFrame: (frame: ParsedWorkflowStreamEntry) => boolean | void;
@@ -249,8 +639,6 @@ type LoopbackSubscriber = {
   paused: boolean;
   closed: boolean;
   reachedTerminal: boolean;
-  pendingCatchupComplete: boolean;
-  catchupBoundarySeq: number;
   lastDeliveredSeq: number;
   queuedFrames: ParsedWorkflowStreamEntry[];
 };
@@ -261,193 +649,19 @@ type LoopbackRunState = {
   input: WorkflowRunInputPayload;
   frames: ParsedWorkflowStreamEntry[];
   subscribers: Set<LoopbackSubscriber>;
-  abortController: AbortController;
-  settledCallbacks: Array<() => Promise<void> | void>;
-  /** 生产降级模式（`retainFrames: false`）下仅在首个订阅者接入前短时缓冲帧，接入或脱钩后立刻置 false。 */
-  allowPreSubscribeBuffer: boolean;
   started: boolean;
   cancelled: boolean;
   finished: boolean;
-  settled: boolean;
-  result?: WorkflowRunResultPayload;
-};
-
-const TRANSPORT_REGISTRY_SYMBOL = Symbol.for('@fastgpt/service/workflow-run-transport-registry');
-
-type TransportRegistry = {
-  overrideTransport?: WorkflowRunTransport;
-  bullmqTransport?: BullMQWorkflowRunTransport;
-  loopbackTransport?: LoopbackWorkflowRunTransport;
-  localFallbackTransport?: LoopbackWorkflowRunTransport;
-  loopbackExecutors: Map<string, WorkflowRealtimeLoopbackExecutor>;
-};
-
-const getTransportRegistry = (): TransportRegistry => {
-  const existing = Reflect.get(globalThis, TRANSPORT_REGISTRY_SYMBOL) as
-    | TransportRegistry
-    | undefined;
-  if (existing) return existing;
-  const created: TransportRegistry = {
-    loopbackExecutors: new Map()
-  };
-  Reflect.set(globalThis, TRANSPORT_REGISTRY_SYMBOL, created);
-  return created;
 };
 
 /**
- * 注册进程内 Loopback 执行器（供 Vitest 空桩环境驱动与生产 100% 同构的 Worker 内核与帧编解码）。
- */
-export const registerWorkflowLoopbackExecutor = (
-  kind: WorkflowRunInputPayload['kind'],
-  executor: WorkflowRealtimeLoopbackExecutor
-): void => {
-  getTransportRegistry().loopbackExecutors.set(kind, executor);
-};
-
-/**
- * 进程内 Loopback 传输实现（同时承担 Vitest 默认无 Redis 传输与生产流式 Redis 内存超水位时的本机 API Pod 降级直跑）：
- * - 严格经过相同的 URL 剥离、JSON 往返、`WorkflowRunInputPayloadSchema` 校验、`WorkflowStreamWriter` 帧协议与 Worker 内核；
- * - 生产降级模式（`retainFrames: false`）在订阅者接入或脱钩后绝不累积 `frames` 历史，并在结束/异常/退订后立即释放 `runs` 与 `results`；
- * - 生产降级模式（`trackForShutdownDrain: true`）纳入阶段 A 优雅停机排空，确保在途本机直跑先于 DB/Redis 关闭前完成落库。
+ * Vitest 默认无 Redis 进程内轻量 Loopback 测试传输桩：
+ * 保留相同的 URL 剥离、JSON 往返与 Zod 校验、空 ALS 隔离及 `WorkflowStreamWriter` 帧协议，不承担生产本机调度职责。
  */
 export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
   readonly mode = 'loopback' as const;
-  private readonly retainFrames: boolean;
   private readonly runs = new Map<string, LoopbackRunState>();
   private readonly results = new Map<string, WorkflowRunResultPayload>();
-  private readonly activeRuns = new Set<string>();
-  private readonly idleWaiters = new Set<() => void>();
-
-  constructor({
-    retainFrames = true,
-    trackForShutdownDrain = false
-  }: {
-    /** 是否在订阅者接入后保留完整历史帧供多订阅者重放（Vitest 默认 true；生产本机降级为 false 实现零帧堆积）。 */
-    retainFrames?: boolean;
-    /** 是否将活跃本机直跑纳入进程优雅停机阶段 A 排空（生产本机降级单例为 true）。 */
-    trackForShutdownDrain?: boolean;
-  } = {}) {
-    this.retainFrames = retainFrames;
-    if (trackForShutdownDrain) {
-      registerLocalWorkflowDrainer((params) => this.drainActiveRuns(params));
-    }
-  }
-
-  private async waitForIdleWithin(timeoutMs: number): Promise<boolean> {
-    if (this.activeRuns.size === 0) return true;
-    let onIdle: (() => void) | undefined;
-    const idlePromise = new Promise<void>((resolve) => {
-      onIdle = resolve;
-      this.idleWaiters.add(resolve);
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        await idlePromise;
-        return true;
-      }
-      return await Promise.race([
-        idlePromise.then(() => true),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), timeoutMs);
-          timer.unref?.();
-        })
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      if (onIdle) this.idleWaiters.delete(onIdle);
-    }
-  }
-
-  /** 阶段 A 停机排空：等待本机降级直跑在途任务落库退出，超预算触发本地 shutdown 信号并给予收尾宽限期。 */
-  async drainActiveRuns({
-    timeoutMs,
-    onTimeout,
-    shutdownGraceMs
-  }: LocalWorkflowRunDrainParams): Promise<void> {
-    if (this.activeRuns.size === 0) return;
-    const finishedWithinBudget = await this.waitForIdleWithin(timeoutMs);
-    if (finishedWithinBudget || this.activeRuns.size === 0) return;
-    await onTimeout();
-    if (this.activeRuns.size > 0 && shutdownGraceMs > 0) {
-      await this.waitForIdleWithin(shutdownGraceMs);
-    }
-  }
-
-  private stopBufferingFrames(state: LoopbackRunState) {
-    state.allowPreSubscribeBuffer = false;
-    if (!this.retainFrames) {
-      state.frames.length = 0;
-    }
-  }
-
-  private cleanupRunIfIdle(key: string, state: LoopbackRunState) {
-    if (state.subscribers.size > 0) return;
-    if (state.finished) {
-      state.frames.length = 0;
-      state.result = undefined;
-      this.results.delete(state.runId);
-    }
-    if (state.settled) {
-      this.runs.delete(key);
-    }
-  }
-
-  private markRunSettled(key: string, state: LoopbackRunState) {
-    if (state.settled) return;
-    state.finished = true;
-    state.settled = true;
-    this.activeRuns.delete(key);
-    if (this.activeRuns.size === 0) {
-      for (const resolve of Array.from(this.idleWaiters)) {
-        resolve();
-      }
-      this.idleWaiters.clear();
-    }
-    const callbacks = state.settledCallbacks.splice(0);
-    for (const callback of callbacks) {
-      void Promise.resolve()
-        .then(() => callback())
-        .catch((error) => {
-          logger.warn('Loopback workflow run settled callback failed', {
-            runId: state.runId,
-            epoch: state.epoch,
-            error
-          });
-        });
-    }
-    this.cleanupRunIfIdle(key, state);
-  }
-
-  private invokeSubFrame(sub: LoopbackSubscriber, frame: ParsedWorkflowStreamEntry) {
-    if (sub.closed || sub.reachedTerminal) return;
-    try {
-      const keepGoing = sub.onFrame(frame);
-      if (frame.kind === 'terminal') {
-        sub.reachedTerminal = true;
-      }
-      if (keepGoing === false && !sub.reachedTerminal && !sub.closed) {
-        sub.paused = true;
-      }
-    } catch (error) {
-      sub.onError?.(error);
-    }
-  }
-
-  private fireCatchupComplete(sub: LoopbackSubscriber) {
-    if (sub.closed || !sub.pendingCatchupComplete) return;
-    sub.pendingCatchupComplete = false;
-    const callback = sub.onCatchupComplete;
-    if (!callback) return;
-    try {
-      const keepGoing = callback({ reachedTerminal: sub.reachedTerminal });
-      if (keepGoing === false && !sub.reachedTerminal && !sub.closed) {
-        sub.paused = true;
-      }
-    } catch (error) {
-      sub.onError?.(error);
-    }
-  }
 
   private deliverToSub(sub: LoopbackSubscriber, rawFrame: ParsedWorkflowStreamEntry) {
     if (sub.closed || sub.reachedTerminal || rawFrame.seq <= sub.lastDeliveredSeq) return;
@@ -455,15 +669,9 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
     if (rawFrame.seq > expectedSeq) {
       sub.closed = true;
       sub.queuedFrames.length = 0;
-      if (sub.onGap) {
-        sub.onGap({ expectedSeq, actualSeq: rawFrame.seq });
-      } else {
-        sub.onError?.(
-          new Error(
-            `Workflow stream frame gap detected (expected seq ${expectedSeq}, got ${rawFrame.seq})`
-          )
-        );
-      }
+      if (sub.onGap) sub.onGap({ expectedSeq, actualSeq: rawFrame.seq });
+      else
+        sub.onError?.(new Error(`Workflow stream frame gap (${expectedSeq} -> ${rawFrame.seq})`));
       return;
     }
     const frame = filterWorkflowStreamFrameForSubscriber({
@@ -475,104 +683,18 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
       sub.queuedFrames.push(frame);
       return;
     }
-    this.invokeSubFrame(sub, frame);
-  }
-
-  private scheduleExecution(key: string, state: LoopbackRunState) {
-    queueMicrotask(() =>
-      runOutsideAsyncLocalStorage(() => {
-        if (state.cancelled || state.started) return;
-        state.started = true;
-
-        const executor = getTransportRegistry().loopbackExecutors.get(state.input.kind);
-        if (!executor) {
-          const missingErrorFrame: ParsedWorkflowStreamEntry = {
-            id: `${Date.now()}-0`,
-            seq: 0,
-            kind: 'terminal',
-            payload: {
-              status: 'error',
-              error: { message: `No loopback executor registered for kind: ${state.input.kind}` }
-            }
-          };
-          if (this.retainFrames || state.allowPreSubscribeBuffer) {
-            state.frames.push(missingErrorFrame);
-          }
-          state.finished = true;
-          for (const sub of Array.from(state.subscribers)) {
-            this.deliverToSub(sub, missingErrorFrame);
-          }
-          this.markRunSettled(key, state);
-          return;
-        }
-
-        const writer = new WorkflowStreamWriter({
-          runId: state.runId,
-          epoch: state.epoch,
-          // 进程内直跑不经 Redis，关闭微批合帧与节流延迟；生产降级直跑不受 Redis 16MB 流截断上限约束。
-          batchIntervalMs: 0,
-          throttleTier1IntervalMs: 0,
-          throttleTier2IntervalMs: 0,
-          ...(this.retainFrames ? {} : { hardCapBytes: Number.POSITIVE_INFINITY }),
-          onLocalFrame: ({ seq, kind, payload }) => {
-            const entry = {
-              id: `${Date.now()}-${seq}`,
-              seq,
-              kind,
-              payload
-            } as ParsedWorkflowStreamEntry;
-            if (this.retainFrames || state.allowPreSubscribeBuffer) {
-              state.frames.push(entry);
-            }
-            if (entry.kind === 'terminal') {
-              state.finished = true;
-            }
-            for (const sub of Array.from(state.subscribers)) {
-              this.deliverToSub(sub, entry);
-            }
-          }
-        });
-
-        void (async () => {
-          try {
-            await executor({
-              input: state.input,
-              writer,
-              abortSignal: state.abortController.signal,
-              isLocalExecution: true,
-              setResult: async (result) => {
-                const parsed = WorkflowRunResultPayloadSchema.parse(
-                  JSON.parse(JSON.stringify(result))
-                );
-                state.result = parsed;
-                this.results.set(parsed.runId, parsed);
-              }
-            });
-          } catch (error) {
-            logger.error('Loopback workflow executor threw unhandled error', {
-              runId: state.runId,
-              error
-            });
-            await writer.finish({
-              status: 'error',
-              error: {
-                message: error instanceof Error ? error.message : String(error)
-              }
-            });
-          } finally {
-            writer.dispose();
-            this.markRunSettled(key, state);
-          }
-        })();
-      })
-    );
+    try {
+      const keepGoing = sub.onFrame(frame);
+      if (frame.kind === 'terminal') sub.reachedTerminal = true;
+      if (keepGoing === false && !sub.reachedTerminal && !sub.closed) sub.paused = true;
+    } catch (error) {
+      sub.onError?.(error);
+    }
   }
 
   async enqueue({ input }: WorkflowRunTransportEnqueueParams): Promise<void> {
-    const sanitizedInput = sanitizeWorkflowRunInputForTransport(input);
-    // 强制经过 JSON 往返、大小硬上限与 Zod 解析，与生产 Redis `wf:input:{runId}` 保持完全一致的跨进程契约边界。
     const parsedInput = WorkflowRunInputPayloadSchema.parse(
-      JSON.parse(JSON.stringify(sanitizedInput))
+      JSON.parse(JSON.stringify(sanitizeWorkflowRunInputForTransport(input)))
     );
     assertWorkflowRunInputSizeWithinLimit({
       serialized: JSON.stringify(parsedInput),
@@ -585,62 +707,78 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
       input: parsedInput,
       frames: [],
       subscribers: new Set(),
-      abortController: new AbortController(),
-      settledCallbacks: [],
-      allowPreSubscribeBuffer: true,
       started: false,
       cancelled: false,
-      finished: false,
-      settled: false
+      finished: false
     };
     this.runs.set(key, state);
-    this.activeRuns.add(key);
-    this.scheduleExecution(key, state);
+
+    queueMicrotask(() =>
+      runOutsideAsyncLocalStorage(() => {
+        if (state.cancelled || state.started) return;
+        state.started = true;
+        const executor = getTransportRegistry().loopbackExecutors.get(state.input.kind);
+        if (!executor) {
+          const errFrame: ParsedWorkflowStreamEntry = {
+            id: `${Date.now()}-0`,
+            seq: 0,
+            kind: 'terminal',
+            payload: {
+              status: 'error',
+              error: { message: `No loopback executor registered for kind: ${state.input.kind}` }
+            }
+          };
+          state.frames.push(errFrame);
+          state.finished = true;
+          for (const sub of Array.from(state.subscribers)) this.deliverToSub(sub, errFrame);
+          return;
+        }
+        const writer = new WorkflowStreamWriter({
+          runId: state.runId,
+          epoch: state.epoch,
+          batchIntervalMs: 0,
+          onLocalFrame: ({ seq, kind, payload }) => {
+            const entry = {
+              id: `${Date.now()}-${seq}`,
+              seq,
+              kind,
+              payload
+            } as ParsedWorkflowStreamEntry;
+            state.frames.push(entry);
+            if (entry.kind === 'terminal') state.finished = true;
+            for (const sub of Array.from(state.subscribers)) this.deliverToSub(sub, entry);
+          }
+        });
+        void executor({
+          input: state.input,
+          writer,
+          isLocalExecution: true,
+          setResult: async (result) => {
+            const parsed = WorkflowRunResultPayloadSchema.parse(JSON.parse(JSON.stringify(result)));
+            this.results.set(parsed.runId, parsed);
+          }
+        }).catch((error) => {
+          void writer.finish({
+            status: 'error',
+            error: { message: error instanceof Error ? error.message : String(error) }
+          });
+        });
+      })
+    );
   }
 
   async removePendingJob({ runId, epoch }: { runId: string; epoch: number }): Promise<boolean> {
     const key = `${runId}:${epoch}`;
     const state = this.runs.get(key);
-    if (!state || state.started || state.finished || state.settled) return false;
+    if (!state || state.started || state.finished) return false;
     state.cancelled = true;
-    this.stopBufferingFrames(state);
-    this.markRunSettled(key, state);
+    this.runs.delete(key);
     return true;
-  }
-
-  abortRun({ runId, epoch }: { runId: string; epoch: number }): void {
-    const state = this.runs.get(`${runId}:${epoch}`);
-    if (!state || state.settled) return;
-    if (state.subscribers.size === 0) {
-      this.stopBufferingFrames(state);
-    }
-    if (!state.abortController.signal.aborted) {
-      state.abortController.abort('client_disconnected');
-    }
-  }
-
-  onRunSettled(
-    { runId, epoch }: { runId: string; epoch: number },
-    callback: () => Promise<void> | void
-  ): void {
-    const state = this.runs.get(`${runId}:${epoch}`);
-    if (!state || state.settled) {
-      void Promise.resolve()
-        .then(() => callback())
-        .catch((error) => {
-          logger.warn('Loopback workflow run settled callback failed', { runId, epoch, error });
-        });
-      return;
-    }
-    if (state.subscribers.size === 0) {
-      this.stopBufferingFrames(state);
-    }
-    state.settledCallbacks.push(callback);
   }
 
   async isRunAlive({ runId, epoch }: { runId: string; epoch: number }): Promise<boolean> {
     const state = this.runs.get(`${runId}:${epoch}`);
-    return Boolean(state && !state.cancelled && !state.finished && !state.settled);
+    return Boolean(state && !state.cancelled && !state.finished);
   }
 
   async subscribeStream(
@@ -657,67 +795,45 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
       paused: false,
       closed: false,
       reachedTerminal: false,
-      pendingCatchupComplete: false,
-      catchupBoundarySeq: -1,
       lastDeliveredSeq: -1,
       queuedFrames: []
     };
-
     const handle: WorkflowStreamSubscription = {
       pause: () => {
-        if (!sub.closed && !sub.reachedTerminal) {
-          sub.paused = true;
-        }
+        if (!sub.closed && !sub.reachedTerminal) sub.paused = true;
       },
       resume: () => {
         if (sub.closed || !sub.paused) return;
         sub.paused = false;
-        while (!sub.closed && !sub.paused) {
-          if (
-            sub.pendingCatchupComplete &&
-            (sub.reachedTerminal ||
-              sub.queuedFrames.length === 0 ||
-              sub.queuedFrames[0].seq > sub.catchupBoundarySeq)
-          ) {
-            this.fireCatchupComplete(sub);
-            if (sub.closed || sub.paused) break;
-          }
-          if (sub.reachedTerminal || sub.queuedFrames.length === 0) break;
+        while (!sub.closed && !sub.paused && !sub.reachedTerminal && sub.queuedFrames.length > 0) {
           const next = sub.queuedFrames.shift()!;
-          this.invokeSubFrame(sub, next);
+          try {
+            const keepGoing = sub.onFrame(next);
+            if (next.kind === 'terminal') sub.reachedTerminal = true;
+            if (keepGoing === false && !sub.reachedTerminal && !sub.closed) sub.paused = true;
+          } catch (error) {
+            sub.onError?.(error);
+          }
         }
       },
       unsubscribe: async () => {
         sub.closed = true;
         sub.queuedFrames.length = 0;
         state?.subscribers.delete(sub);
-        if (state) {
-          if (state.subscribers.size === 0) {
-            this.stopBufferingFrames(state);
-          }
-          this.cleanupRunIfIdle(key, state);
+        if (state && state.finished && state.subscribers.size === 0) {
+          this.runs.delete(key);
+          this.results.delete(state.runId);
         }
       }
     };
-
     options.onSubscription?.(handle);
-
     if (state) {
-      state.allowPreSubscribeBuffer = false;
       state.subscribers.add(sub);
-      const initialFrames = this.retainFrames ? state.frames : state.frames.splice(0);
-      for (const frame of initialFrames) {
-        this.deliverToSub(sub, frame);
-      }
+      for (const frame of state.frames) this.deliverToSub(sub, frame);
     }
-    if (!sub.closed) {
-      sub.pendingCatchupComplete = true;
-      sub.catchupBoundarySeq = sub.lastDeliveredSeq;
-      if (!sub.paused && (sub.reachedTerminal || sub.queuedFrames.length === 0)) {
-        this.fireCatchupComplete(sub);
-      }
+    if (!sub.closed && !sub.paused) {
+      sub.onCatchupComplete?.({ reachedTerminal: sub.reachedTerminal });
     }
-
     return handle;
   }
 
@@ -729,41 +845,22 @@ export class LoopbackWorkflowRunTransport implements WorkflowRunTransport {
     let deleted = false;
     for (const [key, state] of this.runs) {
       if (state.runId === runId && !state.started) {
-        state.cancelled = true;
-        this.stopBufferingFrames(state);
-        this.markRunSettled(key, state);
+        this.runs.delete(key);
         deleted = true;
       }
-    }
-    if (deleted) {
-      this.results.delete(runId);
     }
     return deleted;
   }
 }
 
 /**
- * 获取生产流式 Redis 内存超水位时的本机 API Pod 降级直跑传输单例（零历史帧堆积 + 接入阶段 A 优雅停机排空）。
- */
-export const getLocalFallbackWorkflowRunTransport = (): LoopbackWorkflowRunTransport => {
-  const registry = getTransportRegistry();
-  registry.localFallbackTransport ??= new LoopbackWorkflowRunTransport({
-    retainFrames: false,
-    trackForShutdownDrain: true
-  });
-  return registry.localFallbackTransport;
-};
-
-/**
  * 获取当前进程的实时工作流传输层：
  * - 生产环境默认使用 `BullMQWorkflowRunTransport`；
- * - Vitest 测试环境默认使用进程内 `LoopbackWorkflowRunTransport`（可通过 `setWorkflowRunTransportForTest` 覆盖为真实 BullMQ 传输）。
+ * - Vitest 测试环境默认使用进程内 `LoopbackWorkflowRunTransport`（可通过 `setWorkflowRunTransportForTest` 覆盖）。
  */
 export const getWorkflowRunTransport = (): WorkflowRunTransport => {
   const registry = getTransportRegistry();
-  if (registry.overrideTransport) {
-    return registry.overrideTransport;
-  }
+  if (registry.overrideTransport) return registry.overrideTransport;
   if (process.env.VITEST === 'true') {
     registry.loopbackTransport ??= new LoopbackWorkflowRunTransport();
     return registry.loopbackTransport;
@@ -772,7 +869,11 @@ export const getWorkflowRunTransport = (): WorkflowRunTransport => {
   return registry.bullmqTransport;
 };
 
-/** 仅单测使用：显式指定或重置全局 `WorkflowRunTransport`。 */
+/** 仅单测使用：显式指定或重置全局 `WorkflowRunTransport` 与本机降级并发上限。 */
 export const setWorkflowRunTransportForTest = (transport: WorkflowRunTransport | undefined) => {
   getTransportRegistry().overrideTransport = transport;
+};
+
+export const setLocalFallbackMaxConcurrencyForTest = (limit: number | undefined) => {
+  getTransportRegistry().localMaxConcurrencyOverride = limit;
 };

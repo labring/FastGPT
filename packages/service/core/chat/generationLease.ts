@@ -150,6 +150,8 @@ export type ChatGenerationLeaseHandle = {
   getLeaseValue: () => string;
   /** 读取当前最新 recovery 载荷（含 `updateRecovery` 切换后的最新值）。 */
   getRecovery: () => ChatGenerationLeaseRecovery | undefined;
+  /** 仅当 Redis 续租 CAS 明确返回 false（失租/被新轮次取代）时中止；瞬时 Redis 异常或正常释租/移交绝不触发。 */
+  readonly leaseLostSignal: AbortSignal;
 };
 
 export type WorkerChatGenerationLeaseHandle = {
@@ -223,7 +225,8 @@ export const tryStartChatGenerationLease = async (
       updateRecovery: async () => false,
       handoff: () => {},
       getLeaseValue: () => '',
-      getRecovery: () => currentRecovery
+      getRecovery: () => currentRecovery,
+      leaseLostSignal: new AbortController().signal
     };
   }
   if (!acquisition.acquired) {
@@ -241,6 +244,7 @@ export const tryStartChatGenerationLease = async (
   let renewing = false;
   let pendingUpdate: Promise<boolean> | undefined;
   let releaseOutcomePromise: Promise<boolean> | undefined;
+  const leaseLostController = new AbortController();
   const timer = setInterval(async () => {
     if (released || handedOff || renewing) return;
     renewing = true;
@@ -254,6 +258,9 @@ export const tryStartChatGenerationLease = async (
       // 若期间刚经 updateRecovery 切换过 currentToken，不误判失租，下一轮心跳使用新 token 续租。
       if (!renewed && !released && !handedOff && tokenSnapshot === currentToken) {
         clearInterval(timer);
+        if (!leaseLostController.signal.aborted) {
+          leaseLostController.abort('lease_lost');
+        }
         logger.warn('Chat generation lease expired before request completed', params);
       }
     } catch (error) {
@@ -327,7 +334,8 @@ export const tryStartChatGenerationLease = async (
     updateRecovery,
     handoff,
     getLeaseValue: () => currentToken,
-    getRecovery: () => currentRecovery
+    getRecovery: () => currentRecovery,
+    leaseLostSignal: leaseLostController.signal
   };
 };
 

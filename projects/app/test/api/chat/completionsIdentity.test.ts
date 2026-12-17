@@ -25,6 +25,14 @@ import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { jsonRes, responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import { FASTGPT_REDIS_PREFIX, getRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { getChatGenerationLeaseKey } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS } from '@fastgpt/service/core/chat/generationLease';
+import {
+  BullMQWorkflowRunTransport,
+  setWorkflowRunTransportForTest
+} from '@fastgpt/service/core/workflow/transport';
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ dispatchWorkFlow: vi.fn() }));
 vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
@@ -253,12 +261,25 @@ describe.each([
       });
       return {
         flowUsages: [],
-        assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
+        debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
+        toolResponse: undefined,
+        assistantResponses: [{ text: { content: 'ok' } }],
+        runTimes: 1,
         newVariables: {},
         durationSeconds: 1,
         flatNodeResponses: [],
-        workflowRuntimeSummary: { errorCount: 0 }
-      } as any;
+        workflowRuntimeSummary: {
+          responseIds: [],
+          finishedNodeIds: [],
+          errorCount: 0,
+          hasLoopRunBreak: false,
+          hasToolStop: false,
+          hasNestedEnd: false,
+          citeCollectionIds: [],
+          llmInputTokens: 0,
+          llmOutputTokens: 0
+        }
+      };
     });
 
     await Call(handler, {
@@ -301,6 +322,112 @@ describe.each([
     expect(responseWrite).not.toHaveBeenCalledWith(
       expect.objectContaining({ event: SseResponseEventEnum.flowNodeStatus })
     );
+  });
+
+  it('aborts local-fallback Round A on Redis lease loss so stale Round A cannot overwrite Round B variables', async () => {
+    const chatId = 'fallback-lease-loss-chat';
+    const leaseKey = `${FASTGPT_REDIS_PREFIX}${getChatGenerationLeaseKey({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId
+    })}`;
+    const renewCallbacks: (() => void)[] = [];
+    const origSetInterval = globalThis.setInterval;
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+      fn: (...args: any[]) => void,
+      ms?: number,
+      ...args: any[]
+    ) => {
+      if (ms === CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS) {
+        renewCallbacks.push(() => fn(...args));
+      }
+      return origSetInterval(fn, ms, ...args);
+    }) as typeof setInterval);
+
+    setWorkflowRunTransportForTest(
+      new BullMQWorkflowRunTransport({
+        checkMemoryPressure: async () => ({ blocked: true })
+      })
+    );
+    try {
+      const makeDispatchResult = (
+        content: string,
+        winner: string
+      ): Awaited<ReturnType<typeof dispatchWorkFlow>> => ({
+        flowUsages: [],
+        debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
+        toolResponse: undefined,
+        assistantResponses: [{ text: { content } }],
+        runTimes: 1,
+        newVariables: { winner },
+        durationSeconds: 1,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: {
+          responseIds: [],
+          finishedNodeIds: [],
+          errorCount: 0,
+          hasLoopRunBreak: false,
+          hasToolStop: false,
+          hasNestedEnd: false,
+          citeCollectionIds: [],
+          llmInputTokens: 0,
+          llmOutputTokens: 0
+        }
+      });
+
+      const roundAEntered = Promise.withResolvers<void>();
+      let roundAAborted = false;
+      vi.mocked(dispatchWorkFlow)
+        .mockImplementationOnce(async (params) => {
+          roundAEntered.resolve();
+          await new Promise<void>((resolve) => {
+            const sig = params.externalStopSignal;
+            if (!sig || sig.aborted) {
+              roundAAborted = Boolean(sig?.aborted);
+              resolve();
+            } else {
+              sig.addEventListener(
+                'abort',
+                () => {
+                  roundAAborted = true;
+                  resolve();
+                },
+                { once: true }
+              );
+            }
+          });
+          return makeDispatchResult('stale-A', 'A');
+        })
+        .mockResolvedValueOnce(makeDispatchResult('fresh-B', 'B'));
+
+      const roundAPromise = Call(handler, {
+        auth,
+        headers: {},
+        body: { appId, chatId, messages: [{ role: 'user', content: 'round A' }] }
+      });
+      await roundAEntered.promise;
+
+      // Simulate lease expiry + Round B acquiring lease and committing winner='B'
+      await getRedisRuntime().getCommandConnection().del(leaseKey);
+      const roundBResult = await Call(handler, {
+        auth,
+        headers: {},
+        body: { appId, chatId, messages: [{ role: 'user', content: 'round B' }] }
+      });
+      expect(roundBResult.code, String(roundBResult.error)).toBe(200);
+
+      // Trigger Round A's renew heartbeat -> CAS returns false -> leaseLostSignal aborts Round A & blocks DB overwrite
+      expect(renewCallbacks.length).toBeGreaterThanOrEqual(1);
+      renewCallbacks[0]();
+      await roundAPromise;
+
+      expect(roundAAborted).toBe(true);
+      const chat = await findOneChatDoc({ appId, chatId });
+      expect(chat?.variables).toEqual({ winner: 'B' });
+    } finally {
+      setWorkflowRunTransportForTest(undefined);
+      intervalSpy.mockRestore();
+    }
   });
 });
 

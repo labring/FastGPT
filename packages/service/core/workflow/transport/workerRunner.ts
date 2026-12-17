@@ -29,7 +29,14 @@ import {
   takeoverChatGenerationLease,
   type WorkerChatGenerationLeaseHandle
 } from '../../chat/generationLease';
-import { failChatRound } from '../../chat/saveChat';
+import {
+  finalizeChatRound,
+  failChatRound,
+  updateInteractiveChat,
+  type Props as SaveChatProps
+} from '../../chat/saveChat';
+import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
@@ -56,6 +63,33 @@ export const serializeWorkflowTransportError = (error: unknown): WorkflowTranspo
     ...(processed.data !== undefined ? { data: processed.data } : {}),
     ...(processed.zodError !== undefined ? { zodError: processed.zodError } : {})
   };
+};
+
+/** 统一提交工作流交互续跑或普通预创建轮次并标记 `finalized`（被 `appChat` / `appTest` / `skillDebug` 复用）。 */
+export const commitWorkerChatRound = async ({
+  saveParams,
+  activeCheckpoint,
+  answeringInterrupt,
+  shouldFinalizePreparedRound,
+  markFinalized
+}: {
+  saveParams: SaveChatProps;
+  activeCheckpoint?: ChatCheckpointDomainDTO;
+  answeringInterrupt?: PendingInterruptEntry;
+  shouldFinalizePreparedRound: boolean;
+  markFinalized: () => void;
+}): Promise<void> => {
+  if (activeCheckpoint && answeringInterrupt) {
+    await updateInteractiveChat({
+      activeCheckpoint,
+      answeringInterrupt,
+      shouldFinalizePreparedRound,
+      ...saveParams
+    });
+  } else if (shouldFinalizePreparedRound) {
+    await finalizeChatRound(saveParams);
+  }
+  markFinalized();
 };
 
 /** 构造停机中断时的统一落库 metadata 与 runtimeSummary，保证所有实时 Worker 口径一致。 */
@@ -177,6 +211,8 @@ export const runRealtimeWorkerLifecycle = async ({
   onCleanupBeforeError,
   listenRunScopedStopSignal = false,
   abortSignal,
+  leaseLostSignal,
+  releaseLocalLease,
   isLocalExecution = false
 }: {
   input: WorkflowRunInputPayload;
@@ -194,15 +230,52 @@ export const runRealtimeWorkerLifecycle = async ({
   listenRunScopedStopSignal?: boolean;
   /** 可选本机直跑模式下的内存中止信号（与失租及 run 级 Redis 停止信号合并为 `externalStopSignal`）。 */
   abortSignal?: AbortSignal;
+  /** 可选本机降级直跑下由 HTTP 持租端透传的明确失租信号（续租 CAS 返回 false），统一阻断迟到 DB 写入。 */
+  leaseLostSignal?: AbortSignal;
+  /** 可选本机降级直跑下由执行器在 DB 终态落盘后立即调用的幂等释租回调（独立于慢客户端读流速度）。 */
+  releaseLocalLease?: () => Promise<void> | void;
   /** 为 true 时表示本机进程内执行（未落盘 Redis `wf:input`，且 `v1` 断连走内存 `abortSignal`），跳过冗余 Redis 读写。 */
   isLocalExecution?: boolean;
 }): Promise<void> => {
   return runWithTraceCarrier(input.requestContext, async () => {
     const leaseLostController = new AbortController();
-    const isLeaseLost = () => leaseLostController.signal.aborted;
+    const isLeaseLost = () =>
+      leaseLostController.signal.aborted || Boolean(leaseLostSignal?.aborted);
     let workerLease: WorkerChatGenerationLeaseHandle | undefined;
     let runStopController: Awaited<ReturnType<typeof createChatStopController>> | undefined;
     let finalized = false;
+    let leaseReleased = false;
+
+    const releaseOwnedLease = async () => {
+      if (leaseReleased) return;
+      leaseReleased = true;
+      await workerLease?.release();
+      if (releaseLocalLease) {
+        await Promise.resolve(releaseLocalLease()).catch(() => undefined);
+      }
+    };
+
+    const finishLeaseLost = async () => {
+      const leaseLostError = serializeWorkflowTransportError(
+        new Error('Workflow generation lease lost')
+      );
+      if (!input.stream) {
+        await setResult({
+          runId: input.runId,
+          epoch: input.epoch,
+          status: 'error',
+          error: leaseLostError,
+          errorMessage: leaseLostError.message,
+          errorCode: leaseLostError.code,
+          errorData: leaseLostError.data
+        }).catch(() => undefined);
+      }
+      await writer.finish({
+        status: 'error',
+        error: leaseLostError,
+        hasResultPayload: !input.stream
+      });
+    };
 
     try {
       if (input.lease) {
@@ -258,6 +331,9 @@ export const runRealtimeWorkerLifecycle = async ({
         });
       }
       const stopSignals: AbortSignal[] = [leaseLostController.signal];
+      if (leaseLostSignal) {
+        stopSignals.push(leaseLostSignal);
+      }
       if (runStopController) {
         stopSignals.push(runStopController.stopSignal);
       }
@@ -266,6 +342,12 @@ export const runRealtimeWorkerLifecycle = async ({
       }
       const externalStopSignal =
         stopSignals.length === 1 ? stopSignals[0] : AbortSignal.any(stopSignals);
+
+      // 若本机降级直跑在排队/启动前已明确失租，绝不启动执行或触碰 DB，直接结束本轮流。
+      if (isLeaseLost()) {
+        await finishLeaseLost();
+        return;
+      }
 
       await writer.emitStarted();
 
@@ -279,30 +361,12 @@ export const runRealtimeWorkerLifecycle = async ({
 
       // 失租分支：绝不触发计费/外链回调或伪造正常完成帧，直接向本轮专属流收尾错误帧防观察者干等。
       if (isLeaseLost()) {
-        const leaseLostError = serializeWorkflowTransportError(
-          new Error('Workflow generation lease lost')
-        );
-        if (!input.stream) {
-          await setResult({
-            runId: input.runId,
-            epoch: input.epoch,
-            status: 'error',
-            error: leaseLostError,
-            errorMessage: leaseLostError.message,
-            errorCode: leaseLostError.code,
-            errorData: leaseLostError.data
-          }).catch(() => undefined);
-        }
-        await writer.finish({
-          status: 'error',
-          error: leaseLostError,
-          hasResultPayload: !input.stream
-        });
+        await finishLeaseLost();
         return;
       }
 
-      // 终态落库后先释放生成租约，避免客户端在收到终止帧瞬间发起下一轮命中 409。
-      await workerLease?.release();
+      // 终态落库后先释放生成租约（不依赖客户端读流速度），避免客户端立即发起下一轮撞 409。
+      await releaseOwnedLease();
 
       // 写入 answerStop 等终态前控制帧，再写入终止帧并将流 TTL 缩至 30s。
       outcome.writeBeforeTerminal?.();
@@ -347,7 +411,7 @@ export const runRealtimeWorkerLifecycle = async ({
         }).catch(() => undefined);
       }
 
-      await workerLease?.release();
+      await releaseOwnedLease();
       await writer.finish({
         status: 'error',
         error: serializedError,
@@ -355,7 +419,7 @@ export const runRealtimeWorkerLifecycle = async ({
       });
     } finally {
       await runStopController?.cleanup().catch(() => undefined);
-      await workerLease?.release();
+      await releaseOwnedLease();
       if (!isLocalExecution) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
       }

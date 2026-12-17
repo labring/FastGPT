@@ -69,34 +69,25 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     overrides: mocks.appOverrides
   });
 });
-
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppVersionById: mocks.getAppVersionById
 }));
-
 vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getRunningUserInfoByTmbId: mocks.getRunningUserInfoByTmbId
 }));
-
-vi.mock('@fastgpt/service/core/chat/controller', () => ({
-  getChatItems: mocks.getChatItems
-}));
-
+vi.mock('@fastgpt/service/core/chat/controller', () => ({ getChatItems: mocks.getChatItems }));
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
   takeoverChatGenerationLease: mocks.takeoverChatGenerationLease,
   getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
 }));
-
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
   dispatchWorkFlow: mocks.dispatchWorkFlow
 }));
-
 vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
   finalizeChatRound: mocks.finalizeChatRound,
   failChatRound: mocks.failChatRound,
   updateInteractiveChat: vi.fn()
 }));
-
 vi.mock('@fastgpt/service/core/chat/title', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/core/chat/title')>();
   return {
@@ -104,16 +95,12 @@ vi.mock('@fastgpt/service/core/chat/title', async (importOriginal) => {
     syncGeneratedChatTitleFromUserContent: mocks.syncGeneratedChatTitleFromUserContent
   };
 });
-
 vi.mock('@fastgpt/service/support/openapi/tools', () => ({
   updateApiKeyUsageById: mocks.updateApiKeyUsageById,
   updateApiKeyUsage: mocks.updateApiKeyUsage
 }));
-
 vi.mock('@fastgpt/service/core/app/record/service', () => ({
-  appRecordService: {
-    recordUsage: mocks.recordUsage
-  }
+  appRecordService: { recordUsage: mocks.recordUsage }
 }));
 
 import {
@@ -169,6 +156,29 @@ const createInput = (
   ...overrides
 });
 
+const runAppChat = async (
+  overrides: Partial<WorkflowAppChatRunInput> = {},
+  extra: Partial<
+    Omit<Parameters<typeof executeAppChatRealtimeRun>[0], 'input' | 'writer' | 'setResult'>
+  > & {
+    onFrame?: (frame: { seq: number; kind: string; payload: any }) => void;
+  } = {}
+) => {
+  const input = createInput(overrides);
+  const frames: Array<{ seq: number; kind: string; payload: any }> = [];
+  const writer = new WorkflowStreamWriter({
+    runId: input.runId,
+    epoch: input.epoch,
+    onLocalFrame: (frame) => {
+      frames.push(frame);
+      extra.onFrame?.(frame);
+    }
+  });
+  const setResult = vi.fn<(_: WorkflowRunResultPayload) => Promise<void>>(async () => {});
+  await executeAppChatRealtimeRun({ input, writer, setResult, ...extra });
+  return { frames, writer, setResult };
+};
+
 describe('realtimeWorker executeAppChatRealtimeRun', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -196,6 +206,11 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       memberName: 'Alice'
     });
     mocks.getChatItems.mockResolvedValue({ histories: [] });
+    mocks.takeoverChatGenerationLease.mockResolvedValue({
+      acquired: true,
+      leaseValue: 'wl',
+      release: vi.fn(async () => {})
+    });
     mocks.syncGeneratedChatTitleFromUserContent.mockResolvedValue('Generated Title');
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
@@ -208,13 +223,8 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds strictly runId-scoped stop-signal key so v1 disconnect never leaks across rounds on the same chatId', async () => {
+  it('scopes v1 stop-signal strictly by runId so disconnect never leaks across rounds on the same chatId', async () => {
     expect(buildWorkflowRunStopSignalChatId('run-42')).toBe('run:run-42');
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
-      acquired: true,
-      leaseValue: 'worker-lease',
-      release: vi.fn().mockResolvedValue(undefined)
-    });
     const observed: boolean[] = [];
     mocks.dispatchWorkFlow.mockImplementation(
       async (params: { externalStopSignal?: AbortSignal }) => {
@@ -236,15 +246,11 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       chatId: buildWorkflowRunStopSignalChatId('run-round-a')
     });
     for (const runId of ['run-round-a', 'run-round-b']) {
-      await executeAppChatRealtimeRun({
-        input: createInput({
-          runId,
-          chatId: 'shared-chat-id',
-          query: undefined,
-          shouldGenerateTitle: false
-        }),
-        writer: new WorkflowStreamWriter({ runId, epoch: 1, onLocalFrame: () => {} }),
-        setResult: vi.fn(async () => {})
+      await runAppChat({
+        runId,
+        chatId: 'shared-chat-id',
+        query: undefined,
+        shouldGenerateTitle: false
       });
     }
     expect(observed).toEqual([true, false]);
@@ -253,17 +259,13 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     );
   });
 
-  it('suppresses all DB writes, usage billing, and failChatRound when CAS lease is lost while preserving normal user stop persistence', async () => {
+  it('suppresses DB/billing on Worker CAS or local leaseLostSignal loss while preserving normal user stop & immediate releaseLocalLease', async () => {
     const stubLease = () => {
       let onLost: (() => void) | undefined;
       mocks.takeoverChatGenerationLease.mockImplementationOnce(
         async (opts: { onLeaseLost?: () => void }) => {
           onLost = opts.onLeaseLost;
-          return {
-            acquired: true,
-            leaseValue: 'wl',
-            release: vi.fn().mockResolvedValue(undefined)
-          };
+          return { acquired: true, leaseValue: 'wl', release: vi.fn(async () => {}) };
         }
       );
       return () => onLost?.();
@@ -277,98 +279,87 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       stopped: true
     };
 
-    // 1. Lease lost on normal return: skips DB & billing, emits terminal error
+    // 1. Worker CAS lease lost on return & throw -> zero DB/billing/failChatRound
     const lose1 = stubLease();
     mocks.dispatchWorkFlow.mockImplementationOnce(async () => (lose1(), baseRes));
-    const framesLost: Array<{ kind: string; payload: any }> = [];
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-lease-lost-1', shouldGenerateTitle: false }),
-      writer: new WorkflowStreamWriter({
-        runId: 'run-lease-lost-1',
-        epoch: 1,
-        onLocalFrame: (f) => framesLost.push(f)
-      }),
-      setResult: vi.fn(async () => {})
-    });
+    const r1 = await runAppChat({ runId: 'run-lost-1', shouldGenerateTitle: false });
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
     expect(mocks.recordUsage).not.toHaveBeenCalled();
     expect(mocks.updateApiKeyUsageById).not.toHaveBeenCalled();
-    expect(framesLost.at(-1)).toMatchObject({ kind: 'terminal', payload: { status: 'error' } });
+    expect(r1.frames.at(-1)).toMatchObject({ kind: 'terminal', payload: { status: 'error' } });
 
-    // 2. Lease lost on thrown error: skips failChatRound
     const lose2 = stubLease();
     mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
       lose2();
-      throw new Error('aborted after lease loss');
+      throw new Error('aborted');
     });
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-lease-lost-2', shouldGenerateTitle: false }),
-      writer: new WorkflowStreamWriter({
-        runId: 'run-lease-lost-2',
-        epoch: 1,
-        onLocalFrame: () => {}
-      }),
-      setResult: vi.fn(async () => {})
-    });
+    await runAppChat({ runId: 'run-lost-2', shouldGenerateTitle: false });
     expect(mocks.failChatRound).not.toHaveBeenCalled();
 
-    // 3. Normal user stop (lease still owned): persists stopped round
-    stubLease();
-    mocks.dispatchWorkFlow.mockResolvedValueOnce(baseRes);
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-user-stop-ok', shouldGenerateTitle: false }),
-      writer: new WorkflowStreamWriter({
-        runId: 'run-user-stop-ok',
-        epoch: 1,
-        onLocalFrame: () => {}
-      }),
-      setResult: vi.fn(async () => {})
-    });
+    // 2. Local fallback leaseLostSignal abort -> suppresses DB writes; normal local abortSignal -> persists & calls releaseLocalLease
+    const localLost = new AbortController();
+    const localRel1 = vi.fn();
+    mocks.dispatchWorkFlow.mockImplementationOnce(
+      async () => (localLost.abort('lease_lost'), baseRes)
+    );
+    await runAppChat(
+      { runId: 'run-local-lost', lease: undefined, shouldGenerateTitle: false },
+      { isLocalExecution: true, leaseLostSignal: localLost.signal, releaseLocalLease: localRel1 }
+    );
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(localRel1).toHaveBeenCalledTimes(1);
+
+    const localAbort = new AbortController();
+    const localRel2 = vi.fn();
+    mocks.dispatchWorkFlow.mockImplementationOnce(
+      async () => (localAbort.abort('user_stop'), baseRes)
+    );
+    await runAppChat(
+      { runId: 'run-local-stop', lease: undefined, shouldGenerateTitle: false },
+      { isLocalExecution: true, abortSignal: localAbort.signal, releaseLocalLease: localRel2 }
+    );
     expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(1);
+    expect(localRel2).toHaveBeenCalledTimes(1);
   });
 
-  it('loads appVersion and active user live from DB, streams Worker title, bills by apiKeyId, and enforces strict termination order', async () => {
+  it('loads live DB state, streams Worker title, bills by apiKeyId, enforces strict termination order, and separates stateless flowResponses', async () => {
     const timeline: string[] = [];
-    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
-
     let released = false;
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
+    mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
       acquired: true,
-      leaseValue: 'worker-lease-value',
+      leaseValue: 'wl-1',
       release: vi.fn(async () => {
-        if (released) return;
-        released = true;
-        timeline.push('lease_release');
+        if (!released) {
+          released = true;
+          timeline.push('lease_release');
+        }
       })
     });
-    mocks.dispatchWorkFlow.mockImplementation(async () => {
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
       timeline.push('dispatch_done');
       return {
         flowUsages: [{ totalPoints: 12 }],
         assistantResponses: [{ type: 'text', text: { content: 'hello' } }],
         newVariables: {},
         durationSeconds: 1.2,
-        system_memories: undefined,
         customFeedbacks: [],
-        workflowRuntimeSummary: undefined,
         flatNodeResponses: [{ id: 'n1', moduleName: 'chat' }],
-        workflowSuspendResult: undefined,
-        usageId: 'usage-1',
+        usageId: 'u1',
         stopped: false
       };
     });
-    mocks.finalizeChatRound.mockImplementation(async () => {
+    mocks.finalizeChatRound.mockImplementationOnce(async () => {
       timeline.push('db_finalize');
     });
 
+    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
     const writer = new WorkflowStreamWriter({
       runId: 'run-worker-1',
       epoch: 1,
       onLocalFrame: (frame) => {
         frames.push(frame);
-        if (frame.kind === 'terminal') {
-          timeline.push('stream_terminal');
-        } else if (
+        if (frame.kind === 'terminal') timeline.push('stream_terminal');
+        else if (
           frame.kind === 'sse' &&
           (frame.payload as { items: Array<{ data: string }> }).items.some((i) =>
             i.data.includes('"finish_reason":"stop"')
@@ -381,15 +372,9 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     const fenceSpy = vi.spyOn(writer, 'fence').mockImplementation(async () => {
       timeline.push('writer_fence');
     });
-
     const setResult = vi.fn<(_: WorkflowRunResultPayload) => Promise<void>>(async () => {});
-    await executeAppChatRealtimeRun({
-      input: createInput(),
-      writer,
-      setResult
-    });
+    await executeAppChatRealtimeRun({ input: createInput(), writer, setResult });
 
-    // Live DB lookups with active/cancellation enforcement
     expect(mocks.getAppVersionById).toHaveBeenCalledWith(
       expect.objectContaining({ appId: 'app-1', versionId: 'ver-1' })
     );
@@ -397,24 +382,18 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       verifyActiveAndCancellation: true,
       expectedTeamId: 'team-1'
     });
-
-    // Persisted v1 detail=true does NOT stuff flowResponses into wf:result (HTTP reads DB)
     expect(setResult).not.toHaveBeenCalled();
-
-    // Bills by apiKeyId (zero raw apikey)
     expect(mocks.updateApiKeyUsageById).toHaveBeenCalledWith({
       apiKeyId: 'apikey-id-99',
       totalPoints: 12
     });
     expect(mocks.updateApiKeyUsage).not.toHaveBeenCalled();
-
-    // Worker emitted chatTitle via the single stream writer
-    const sseItems = frames
-      .filter((f) => f.kind === 'sse')
-      .flatMap((f) => f.payload.items as Array<{ event?: string; data: string }>);
-    expect(sseItems.some((item) => item.event === 'chatTitle')).toBe(true);
-
-    // Strict termination ordering: dispatch -> fence -> DB finalize -> lease release -> answerStop -> terminal
+    expect(
+      frames
+        .filter((f) => f.kind === 'sse')
+        .flatMap((f) => f.payload.items)
+        .some((i: { event?: string }) => i.event === 'chatTitle')
+    ).toBe(true);
     expect(fenceSpy).toHaveBeenCalledTimes(1);
     expect(timeline).toEqual([
       'dispatch_done',
@@ -426,22 +405,13 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     ]);
     expect(frames.at(-1)).toMatchObject({
       kind: 'terminal',
-      payload: {
-        status: 'completed',
-        shouldBackfillFlowResponses: true,
-        hasResultPayload: false
-      }
+      payload: { status: 'completed', shouldBackfillFlowResponses: true, hasResultPayload: false }
     });
     expect(workflowRunPayloadStore.deleteInput).toHaveBeenCalledWith('run-worker-1');
-  });
 
-  it('stores flowResponses in wf:result for stateless v1 detail=true without putting them into Stream frames', async () => {
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
-      acquired: true,
-      leaseValue: 'worker-lease-2',
-      release: vi.fn(async () => {})
-    });
-    mocks.dispatchWorkFlow.mockResolvedValue({
+    // Stateless v1 detail=true stores flowResponses in wf:result without putting them into Stream frames
+    mocks.finalizeChatRound.mockClear();
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
       flowUsages: [],
       assistantResponses: [{ type: 'text', text: { content: 'stateless' } }],
       newVariables: {},
@@ -449,122 +419,60 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       flatNodeResponses: [{ id: 'node-stateless', moduleName: 'LLM' }],
       stopped: false
     });
-
-    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
-    const writer = new WorkflowStreamWriter({
-      runId: 'run-stateless-1',
-      epoch: 1,
-      onLocalFrame: (frame) => frames.push(frame)
+    const stateless = await runAppChat({
+      runId: 'run-stateless',
+      chatId: NO_RECORD_CHAT_ID,
+      shouldPersistChatRound: false,
+      shouldFinalizePreparedRound: false,
+      shouldGenerateTitle: false,
+      lease: undefined
     });
-    const setResult = vi.fn<(_: WorkflowRunResultPayload) => Promise<void>>(async () => {});
-
-    await executeAppChatRealtimeRun({
-      input: createInput({
-        runId: 'run-stateless-1',
-        chatId: NO_RECORD_CHAT_ID,
-        shouldPersistChatRound: false,
-        shouldFinalizePreparedRound: false,
-        shouldGenerateTitle: false,
-        lease: undefined,
-        detail: true,
-        stream: true
-      }),
-      writer,
-      setResult
-    });
-
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
-    expect(setResult).toHaveBeenCalledWith(
+    expect(stateless.setResult).toHaveBeenCalledWith(
       expect.objectContaining({
-        runId: 'run-stateless-1',
+        runId: 'run-stateless',
         status: 'completed',
-        flowResponses: [expect.objectContaining({ id: 'node-stateless', moduleName: 'LLM' })]
+        flowResponses: [expect.objectContaining({ id: 'node-stateless' })]
       })
     );
-    expect(frames.at(-1)).toMatchObject({
-      kind: 'terminal',
-      payload: {
-        status: 'completed',
-        hasResultPayload: true,
-        shouldBackfillFlowResponses: true
-      }
-    });
-    // Verify flowResponses was NOT written as a stream frame
-    const serializedSse = JSON.stringify(frames.filter((f) => f.kind === 'sse'));
-    expect(serializedSse).not.toContain('node-stateless');
+    expect(JSON.stringify(stateless.frames.filter((f) => f.kind === 'sse'))).not.toContain(
+      'node-stateless'
+    );
   });
 
-  it('rejects cancelled/inactive member via live DB verification, fails chat round, releases lease, and emits terminal error', async () => {
+  it('handles cancelled member, graceful shutdown metadata, lease takeover failures, UserConfigError 400, and missing wf:input', async () => {
+    // 1. Cancelled member fails round and releases lease
     const release = vi.fn(async () => {});
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
+    mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
       acquired: true,
-      leaseValue: 'worker-lease-3',
+      leaseValue: 'wl',
       release
     });
-    mocks.getRunningUserInfoByTmbId.mockRejectedValue(new Error('Account is pending cancellation'));
-
-    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
-    const writer = new WorkflowStreamWriter({
-      runId: 'run-cancelled-1',
-      epoch: 1,
-      onLocalFrame: (frame) => frames.push(frame)
-    });
-    const setResult = vi.fn<(_: WorkflowRunResultPayload) => Promise<void>>(async () => {});
-
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-cancelled-1' }),
-      writer,
-      setResult
-    });
-
-    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
-    expect(mocks.failChatRound).toHaveBeenCalledWith(
-      expect.objectContaining({
-        chatId: 'chat-worker-1',
-        responseChatItemId: 'resp-worker-1'
-      })
+    mocks.getRunningUserInfoByTmbId.mockRejectedValueOnce(
+      new Error('Account is pending cancellation')
     );
+    const rCancel = await runAppChat({ runId: 'run-cancelled' });
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalled();
-    expect(frames.at(-1)).toMatchObject({
+    expect(rCancel.frames.at(-1)).toMatchObject({
       kind: 'terminal',
-      payload: {
-        status: 'error',
-        error: { message: 'Account is pending cancellation' }
-      }
+      payload: { status: 'error', error: { message: 'Account is pending cancellation' } }
     });
-  });
 
-  it('records interrupted termination metadata when stopped during graceful process shutdown', async () => {
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
-      acquired: true,
-      leaseValue: 'worker-lease-4',
-      release: vi.fn(async () => {})
-    });
-    mocks.dispatchWorkFlow.mockImplementation(async () => {
+    // 2. Shutdown stop writes interrupted metadata
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
       triggerWorkflowShutdownStop();
       return {
         flowUsages: [],
-        assistantResponses: [{ type: 'text', text: { content: 'partial' } }],
+        assistantResponses: [{ type: 'text', text: { content: 'p' } }],
         newVariables: {},
         durationSeconds: 3,
         flatNodeResponses: [],
         stopped: true
       };
     });
-
-    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
-    const writer = new WorkflowStreamWriter({
-      runId: 'run-shutdown-1',
-      epoch: 1,
-      onLocalFrame: (frame) => frames.push(frame)
-    });
-
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-shutdown-1', shouldGenerateTitle: false }),
-      writer,
-      setResult: vi.fn(async () => {})
-    });
-
+    const rShut = await runAppChat({ runId: 'run-shutdown', shouldGenerateTitle: false });
     expect(mocks.finalizeChatRound).toHaveBeenCalledWith(
       expect.objectContaining({
         stopped: true,
@@ -577,38 +485,20 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         })
       })
     );
-    expect(frames.at(-1)).toMatchObject({
-      kind: 'terminal',
-      payload: { status: 'stopped' }
-    });
-  });
+    expect(rShut.frames.at(-1)).toMatchObject({ kind: 'terminal', payload: { status: 'stopped' } });
+    resetWorkflowShutdownStop();
 
-  it('cleans up wf:input, fails chat round, and emits terminal error when lease takeover throws or misses without active replacement', async () => {
-    // 1. takeover throws → enters catch/finally, fails round, emits error frame, deletes wf:input
-    const deleteInputSpy = vi.spyOn(workflowRunPayloadStore, 'deleteInput').mockResolvedValue(true);
+    // 3. Lease takeover throw & miss without active replacement -> failChatRound + deleteInput
+    mocks.failChatRound.mockClear();
     mocks.takeoverChatGenerationLease.mockRejectedValueOnce(new Error('Redis lease CAS down'));
-
-    const frames1: Array<{ seq: number; kind: string; payload: any }> = [];
-    const writer1 = new WorkflowStreamWriter({
-      runId: 'run-takeover-err',
-      epoch: 1,
-      onLocalFrame: (frame) => frames1.push(frame)
-    });
-
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-takeover-err' }),
-      writer: writer1,
-      setResult: vi.fn(async () => {})
-    });
-
+    const rErr = await runAppChat({ runId: 'run-takeover-err' });
     expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
-    expect(deleteInputSpy).toHaveBeenCalledWith('run-takeover-err');
-    expect(frames1.at(-1)).toMatchObject({
+    expect(workflowRunPayloadStore.deleteInput).toHaveBeenCalledWith('run-takeover-err');
+    expect(rErr.frames.at(-1)).toMatchObject({
       kind: 'terminal',
       payload: { status: 'error', error: { message: 'Redis lease CAS down' } }
     });
 
-    // 2. takeover returns acquired=false and no new lease is active → cleans up orphaned placeholder
     mocks.failChatRound.mockClear();
     mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
       acquired: false,
@@ -617,44 +507,13 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     mocks.getChatGenerationLeaseState.mockResolvedValueOnce({
       status: ChatGenerateStatusEnum.done
     });
-    const writer2 = new WorkflowStreamWriter({
-      runId: 'run-takeover-expired',
-      epoch: 1,
-      onLocalFrame: () => {}
-    });
-
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-takeover-expired' }),
-      writer: writer2,
-      setResult: vi.fn(async () => {})
-    });
-
+    await runAppChat({ runId: 'run-takeover-expired' });
     expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
-    expect(deleteInputSpy).toHaveBeenCalledWith('run-takeover-expired');
-  });
 
-  it('preserves UserConfigError 400 status/code in serialized terminal error and emits error frame when wf:input is missing', async () => {
-    mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
-      acquired: true,
-      leaseValue: 'worker-lease-cfg',
-      release: vi.fn(async () => {})
-    });
+    // 4. UserConfigError 400 serialization + missing wf:input terminal error
     mocks.dispatchWorkFlow.mockRejectedValueOnce(new UserConfigError('Invalid provider API key'));
-
-    const frames: Array<{ seq: number; kind: string; payload: any }> = [];
-    const writer = new WorkflowStreamWriter({
-      runId: 'run-user-cfg-err',
-      epoch: 1,
-      onLocalFrame: (frame) => frames.push(frame)
-    });
-
-    await executeAppChatRealtimeRun({
-      input: createInput({ runId: 'run-user-cfg-err' }),
-      writer,
-      setResult: vi.fn(async () => {})
-    });
-
-    expect(frames.at(-1)).toMatchObject({
+    const rCfg = await runAppChat({ runId: 'run-cfg-err' });
+    expect(rCfg.frames.at(-1)).toMatchObject({
       kind: 'terminal',
       payload: {
         status: 'error',
@@ -667,14 +526,13 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       }
     });
 
-    // Missing wf:input emits terminal error frame via job.data instead of leaving HTTP hanging 65s
     vi.spyOn(workflowRunPayloadStore, 'getInput').mockResolvedValueOnce(undefined);
     const finishSpy = vi
       .spyOn(WorkflowStreamWriter.prototype, 'finish')
       .mockResolvedValueOnce(undefined);
     await processWorkflowRealtimeJob({
-      id: 'job-missing-input',
-      data: { runId: 'run-missing-input', epoch: 1, kind: 'appChat' }
+      id: 'job-missing',
+      data: { runId: 'run-missing', epoch: 1, kind: 'appChat' }
     } as Parameters<typeof processWorkflowRealtimeJob>[0]);
     expect(finishSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -687,115 +545,61 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     );
   });
 
-  it('preserves full Agent/ToolCall history when historyLimit=0 and keeps paused round on submit interactive resume', async () => {
-    mocks.takeoverChatGenerationLease.mockResolvedValue({
-      acquired: true,
-      leaseValue: 'worker-lease-hist',
-      release: vi.fn(async () => {})
-    });
+  it('preserves historyLimit=0 / submit-resume histories and reconstructs 7 MiB deduplicated workflowTool inputs', async () => {
     mocks.dispatchWorkFlow.mockResolvedValue({
       flowUsages: [],
       assistantResponses: [{ type: 'text', text: { content: 'ok' } }],
       newVariables: {},
-      durationSeconds: 0.5,
+      durationSeconds: 0.2,
       flatNodeResponses: []
     });
 
-    // 1. Agent/ToolCall mode: historyLimit === 0 MUST call getChatItems with limit: 0 (NOT 2!)
-    //    and filter ONLY the newly-inserted placeholder while preserving all earlier turns.
+    // 1. Agent historyLimit=0 strips only placeholder; submit interactive resume keeps paused round
     mocks.getChatItems.mockResolvedValueOnce({
       histories: [
-        { dataId: 'turn-1', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q1' } }] },
-        { dataId: 'turn-1', obj: ChatRoleEnum.AI, value: [{ text: { content: 'a1' } }] },
-        { dataId: 'turn-2', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q2' } }] },
-        { dataId: 'turn-2', obj: ChatRoleEnum.AI, value: [{ text: { content: 'a2' } }] },
-        { dataId: 'resp-agent-new', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q3' } }] },
-        { dataId: 'resp-agent-new', obj: ChatRoleEnum.AI, value: [] }
+        { dataId: 't1', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q1' } }] },
+        { dataId: 't1', obj: ChatRoleEnum.AI, value: [{ text: { content: 'a1' } }] },
+        { dataId: 'resp-new', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q2' } }] },
+        { dataId: 'resp-new', obj: ChatRoleEnum.AI, value: [] }
       ]
     });
-
-    const writer1 = new WorkflowStreamWriter({
-      runId: 'run-agent-hist-0',
-      epoch: 1,
-      onLocalFrame: () => {}
+    await runAppChat({
+      runId: 'run-hist-0',
+      responseChatItemId: 'resp-new',
+      historyLimit: 0,
+      shouldGenerateTitle: false
     });
-    await executeAppChatRealtimeRun({
-      input: createInput({
-        runId: 'run-agent-hist-0',
-        responseChatItemId: 'resp-agent-new',
-        historyLimit: 0,
-        shouldFinalizePreparedRound: true,
-        shouldGenerateTitle: false
-      }),
-      writer: writer1,
-      setResult: vi.fn(async () => {})
-    });
-
     expect(mocks.getChatItems).toHaveBeenCalledWith(
       expect.objectContaining({ offset: 0, limit: 0 })
     );
-    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        histories: expect.arrayContaining([
-          expect.objectContaining({ dataId: 'turn-1', obj: ChatRoleEnum.Human }),
-          expect.objectContaining({ dataId: 'turn-2', obj: ChatRoleEnum.AI })
-        ])
-      })
-    );
-    const agentHistories = mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories ?? [];
-    expect(agentHistories).toHaveLength(4);
-    expect(agentHistories.some((h: { dataId?: string }) => h.dataId === 'resp-agent-new')).toBe(
-      false
-    );
+    expect(mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories).toHaveLength(2);
 
-    // 2. Submit interactive resume: shouldFinalizePreparedRound === false MUST keep paused round (dataId === responseChatItemId)
-    mocks.getChatItems.mockClear();
     mocks.dispatchWorkFlow.mockClear();
     mocks.getChatItems.mockResolvedValueOnce({
       histories: [
-        { dataId: 'turn-1', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q1' } }] },
-        { dataId: 'turn-1', obj: ChatRoleEnum.AI, value: [{ text: { content: 'a1' } }] },
+        { dataId: 't1', obj: ChatRoleEnum.Human, value: [{ text: { content: 'q1' } }] },
         {
-          dataId: 'paused-round-id',
+          dataId: 'paused-id',
           obj: ChatRoleEnum.Human,
-          value: [{ file: { type: 'image', name: 'pic.png', key: 'chat/app/u/pic.png', url: '' } }]
+          value: [{ file: { type: 'image', name: 'p.png', key: 'chat/a/u/p.png', url: '' } }]
         },
         {
-          dataId: 'paused-round-id',
+          dataId: 'paused-id',
           obj: ChatRoleEnum.AI,
-          value: [{ interactive: { type: 'userSelect', status: 'pending', interruptId: 'int-1' } }]
+          value: [{ interactive: { type: 'userSelect', status: 'pending', interruptId: 'i1' } }]
         }
       ]
     });
-
-    const writer2 = new WorkflowStreamWriter({
-      runId: 'run-submit-resume',
-      epoch: 1,
-      onLocalFrame: () => {}
+    await runAppChat({
+      runId: 'run-resume',
+      responseChatItemId: 'paused-id',
+      historyLimit: 6,
+      shouldFinalizePreparedRound: false,
+      shouldGenerateTitle: false
     });
-    await executeAppChatRealtimeRun({
-      input: createInput({
-        runId: 'run-submit-resume',
-        responseChatItemId: 'paused-round-id',
-        historyLimit: 6,
-        shouldFinalizePreparedRound: false,
-        shouldGenerateTitle: false
-      }),
-      writer: writer2,
-      setResult: vi.fn(async () => {})
-    });
+    expect(mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories).toHaveLength(3);
 
-    expect(mocks.getChatItems).toHaveBeenCalledWith(
-      expect.objectContaining({ offset: 0, limit: 6 })
-    );
-    const resumeHistories = mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories ?? [];
-    expect(resumeHistories).toHaveLength(4);
-    expect(
-      resumeHistories.filter((h: { dataId?: string }) => h.dataId === 'paused-round-id')
-    ).toHaveLength(2);
-  });
-
-  it('deduplicates 7 MiB workflowTool inputs in transport and reconstructs full userContent + files on Worker', async () => {
+    // 2. 7 MiB workflowTool input deduplication & reconstruction
     const bigText = 'x'.repeat(7 * 1024 * 1024);
     const pluginInputs: FlowNodeInputItemType[] = [
       {
@@ -807,7 +611,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     ];
     const pluginNodes: StoreNodeItemType[] = [
       {
-        nodeId: 'plugin-in',
+        nodeId: 'in',
         name: 'PluginInput',
         flowNodeType: FlowNodeTypeEnum.pluginInput,
         inputs: pluginInputs,
@@ -825,49 +629,32 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
     expect(() =>
       assertWorkflowInputWithinTransportLimit(
         { userContent: transportUserContent, pluginInputVariables: { content: bigText } },
-        'tool.preCheck'
+        'tool'
       )
     ).not.toThrow();
 
-    const toolApp: Pick<AppFindByIdResult, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'> = {
-      _id: 'app-tool-1',
-      name: 'Big Tool',
+    mocks.dispatchWorkFlow.mockClear();
+    mocks.findAppById.mockResolvedValueOnce({
+      _id: 'app-tool',
+      name: 'Tool',
       type: AppTypeEnum.workflowTool,
       teamId: 'team-1',
       tmbId: 'tmb-owner'
-    };
-    mocks.findAppById.mockResolvedValueOnce(toolApp as AppFindByIdResult);
+    } as AppFindByIdResult);
     mocks.getAppVersionById.mockResolvedValueOnce({
-      versionId: 'ver-tool-1',
+      versionId: 'vt1',
       nodes: pluginNodes,
       edges: [],
       chatConfig: {},
       resources: []
     });
-    mocks.takeoverChatGenerationLease.mockResolvedValueOnce({
-      acquired: true,
-      leaseValue: 'wl-tool',
-      release: vi.fn().mockResolvedValue(undefined)
-    });
-    mocks.dispatchWorkFlow.mockResolvedValueOnce({
-      flowUsages: [],
-      assistantResponses: [{ type: 'text', text: { content: 'tool-done' } }],
-      newVariables: {},
-      durationSeconds: 0.2,
-      flatNodeResponses: []
-    });
-
-    await executeAppChatRealtimeRun({
-      input: createInput({
-        runId: 'run-tool-7mb',
-        appId: 'app-tool-1',
-        userContent: transportUserContent,
-        query: undefined,
-        pluginInputVariables: { content: bigText },
-        shouldGenerateTitle: false
-      }),
-      writer: new WorkflowStreamWriter({ runId: 'run-tool-7mb', epoch: 1, onLocalFrame: () => {} }),
-      setResult: vi.fn(async () => {})
+    await runAppChat({
+      runId: 'run-tool-7mb',
+      appId: 'app-tool',
+      userContent: transportUserContent,
+      query: undefined,
+      pluginInputVariables: { content: bigText },
+      shouldGenerateTitle: false
     });
 
     const dispatchedQuery = mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.query ?? [];

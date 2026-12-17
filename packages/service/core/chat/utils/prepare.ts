@@ -134,6 +134,8 @@ export type PreChatRoundResult = {
   getGenerationLeaseValue?: () => string;
   /** 读取当前租约最新的 409 恢复目标载荷。 */
   getGenerationLeaseRecovery?: () => ChatGenerationLeaseRecovery | undefined;
+  /** 仅当本端持租续租 CAS 明确返回 false（明确失租）时中止，供本机降级直跑阻断迟到落库。 */
+  generationLeaseLostSignal?: AbortSignal;
   /** 入口审核已完成状态，供跨进程 Worker 透传跳过重复 Entry Guard。 */
   entryModerationChecked?: WorkflowRunEntryModerationState;
   /** 是否需要生成首轮会话标题（当 `deferTitleGeneration=true` 时交由 Worker 执行并入流）。 */
@@ -725,6 +727,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         handoffGenerationLease: lease.handoff,
         getGenerationLeaseValue: lease.getLeaseValue,
         getGenerationLeaseRecovery: lease.getRecovery,
+        generationLeaseLostSignal: lease.leaseLostSignal,
         entryModerationChecked: {
           queryChecked: true,
           variablesChecked: params.variables !== undefined
@@ -807,6 +810,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       handoffGenerationLease: lease.handoff,
       getGenerationLeaseValue: lease.getLeaseValue,
       getGenerationLeaseRecovery: lease.getRecovery,
+      generationLeaseLostSignal: lease.leaseLostSignal,
       entryModerationChecked: {
         queryChecked: true,
         variablesChecked: params.variables !== undefined
