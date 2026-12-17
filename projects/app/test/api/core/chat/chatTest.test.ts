@@ -303,6 +303,7 @@ describe('chatTest API permission', () => {
     });
 
     await handler(varCtx.req, varCtx.res);
+    expect(preChatRound).not.toHaveBeenCalled();
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(mocks.sseErrRes).toHaveBeenLastCalledWith(varCtx.res, expect.any(UserConfigError));
 
@@ -344,6 +345,7 @@ describe('chatTest API permission', () => {
     });
 
     await handler(movedHostCtx.req, movedHostCtx.res);
+    expect(preChatRound).not.toHaveBeenCalled();
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
     expect(mocks.sseErrRes).toHaveBeenLastCalledWith(movedHostCtx.res, expect.any(UserConfigError));
   });

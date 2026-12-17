@@ -1,4 +1,6 @@
 import { workflowStartNodeId } from '@/web/core/app/constants';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import {
   FlowNodeTemplateTypeEnum,
@@ -407,15 +409,19 @@ describe('SimpleApp tool nodeId stability and secret hydration', () => {
     });
     const roundTripped = form2AppWorkflow(form, (key: string) => key);
 
-    const parsedBody = PublishAppBodySchema.parse({
+    const {
+      nodes: parsedNodes = [],
+      edges: parsedEdges = [],
+      chatConfig: parsedChatConfig
+    } = PublishAppBodySchema.parse({
       nodes: roundTripped.nodes,
       edges: roundTripped.edges,
       chatConfig: roundTripped.chatConfig
     });
     const migrated = migrateWorkflowToCurrent({
-      nodes: parsedBody.nodes,
-      edges: parsedBody.edges,
-      chatConfig: parsedBody.chatConfig
+      nodes: parsedNodes,
+      edges: parsedEdges,
+      chatConfig: parsedChatConfig
     });
     assertWorkflowDocumentStructure(migrated);
 
@@ -460,16 +466,20 @@ describe('SimpleApp tool nodeId stability and secret hydration', () => {
     restoredForm.chatConfig.welcomeText = 'Restored from V1';
     const submittedWorkflow = form2AppWorkflow(restoredForm, (key: string) => key);
 
-    const parsedBody = PublishAppBodySchema.parse({
+    const {
+      nodes: parsedNodes = [],
+      edges: parsedEdges = [],
+      chatConfig: parsedChatConfig
+    } = PublishAppBodySchema.parse({
       nodes: submittedWorkflow.nodes,
       edges: submittedWorkflow.edges,
       chatConfig: submittedWorkflow.chatConfig,
       sourceVersionId: '68ad85a7463006c963799a06'
     });
     const migratedForV1 = migrateWorkflowToCurrent({
-      nodes: parsedBody.nodes,
-      edges: parsedBody.edges,
-      chatConfig: parsedBody.chatConfig
+      nodes: parsedNodes,
+      edges: parsedEdges,
+      chatConfig: parsedChatConfig
     });
     assertWorkflowDocumentStructure(migratedForV1);
 
@@ -501,21 +511,23 @@ describe('SimpleApp tool nodeId stability and secret hydration', () => {
 
     // Without sourceVersionId (against empty draft), hydration rejects as expected
     const migratedForDraft = migrateWorkflowToCurrent({
-      nodes: parsedBody.nodes,
-      edges: parsedBody.edges,
-      chatConfig: parsedBody.chatConfig
+      nodes: parsedNodes,
+      edges: parsedEdges,
+      chatConfig: parsedChatConfig
     });
     const draftMigrated = migrateWorkflowToCurrent({
       nodes: currentDraftWithoutTool.nodes,
       edges: []
     });
-    await expect(
-      hydrateWorkflowNodeSecrets({
-        nodes: migratedForDraft.nodes,
-        loadPreviousNodes: async () => draftMigrated.nodes,
-        onUnmatchedCipher: 'reject'
-      })
-    ).rejects.toThrow();
+    const rejectedError: unknown = await hydrateWorkflowNodeSecrets({
+      nodes: migratedForDraft.nodes,
+      loadPreviousNodes: async () => draftMigrated.nodes,
+      onUnmatchedCipher: 'reject'
+    }).catch((err: unknown) => err);
+    expect(rejectedError).toBeInstanceOf(UserConfigError);
+    expect(rejectedError).toMatchObject({
+      displayMessage: i18nT('app:secret_binding_error_reconfigure_required')
+    });
   });
 
   it('allocates unique fallback nodeIds when selectedTools have reserved or duplicate ids', () => {
