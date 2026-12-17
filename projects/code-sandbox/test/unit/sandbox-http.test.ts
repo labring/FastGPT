@@ -649,7 +649,7 @@ describe('sandbox HTTP request lifecycle', () => {
 
       const proxy = await startServer(http.createServer((_req, res) => res.writeHead(405).end()));
       process.env.HTTPS_PROXY = `http://127.0.0.1:${getServerPort(proxy)}`;
-      let proxySocket: net.Socket | undefined;
+      let proxySocket: Duplex | undefined;
       const socketClosed = Promise.withResolvers<void>();
 
       proxy.once('connect', (_req, socket) => {
