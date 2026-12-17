@@ -245,7 +245,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
   }
   const restoredMessages = restoredState?.transcript;
 
-  // 若上一轮因并行工具批次暂停了多个工具，按 answeringInterrupt 定位本轮待恢复工具，其余工具留在队列中。
+  // 若上一轮因并行工具批次暂停了多个工具，按 answeringInterrupts 定位本轮待恢复工具，其余工具留在队列中。
   const resumedToolSelection = (() => {
     if (restoredState?.pauseReason !== 'tool') {
       return {
@@ -254,19 +254,24 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       };
     }
     const queued = restoredState.queuedPausedTools ?? [];
-    const answering = checkpointContext?.answeringInterrupt;
-    const matched = answering
-      ? queued.find((item) => {
-          if (item.interrupts.some((entry) => entry.interruptId === answering.interruptId)) {
-            return true;
-          }
-          if (!checkpointContext) return false;
-          const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
-          return (
-            answering.scopePath === toolScope || answering.scopePath.startsWith(`${toolScope}/`)
-          );
-        })
-      : undefined;
+    const answeringEntries = checkpointContext
+      ? Array.from(checkpointContext.answeringInterrupts.values(), (item) => item.entry)
+      : [];
+    const matched =
+      answeringEntries.length > 0
+        ? queued.find((item) =>
+            answeringEntries.some((answering) => {
+              if (item.interrupts.some((entry) => entry.interruptId === answering.interruptId)) {
+                return true;
+              }
+              if (!checkpointContext) return false;
+              const toolScope = `${checkpointContext.scopePath}/${encodeScopeSegment(item.toolCallId)}`;
+              return (
+                answering.scopePath === toolScope || answering.scopePath.startsWith(`${toolScope}/`)
+              );
+            })
+          )
+        : undefined;
     const target = matched ?? queued[0];
     return {
       targetToolCallId: target?.toolCallId,
@@ -676,6 +681,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
             priority: 1,
             rootEntryNodeId: nodeId,
             sourceNodeId: nodeId,
+            ...(props.node.name ? { nodeName: props.node.name } : {}),
             prompt: directAsk.data
           };
           checkpointContext?.writeNodeState({

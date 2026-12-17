@@ -3,6 +3,7 @@ import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import z from 'zod';
 import { AppTypeEnum } from '../../../../core/app/constants';
 import { ChatGenerateStatusEnum } from '../../../../core/chat/constants';
+import { ClientInteractiveCardSchema } from '../../../../core/workflow/template/system/interactive/type';
 import { OpenAPIFlowNodeInputItemTypeSchema } from '../../workflow/node';
 import { OpenAPIAppChatConfigSchema } from '../../app/common/api';
 import {
@@ -39,6 +40,10 @@ export const InitChatResponseSchema = createChatTargetResponseSchema({
   variables: z.record(z.string(), z.any()).optional().describe('全局变量值'),
   chatGenerateStatus: ChatGenerateStatusReadSchema.optional(),
   hasBeenRead: z.boolean().optional().describe('是否已读'),
+  activeInterrupts: z
+    .array(ClientInteractiveCardSchema)
+    .optional()
+    .describe('当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）'),
   app: z
     .object({
       chatConfig: OpenAPIAppChatConfigSchema.optional().describe('聊天配置'),

@@ -583,6 +583,31 @@ export const mergeResumedAssistantValues = ({
   // 使用显式循环完成全部回填后再拼接 trailing，禁止把带副作用的回调赋给单次使用的 const 并展开，
   // 防止生产 SWC minifier 将其内联为 `[...mergedExisting, ...incoming.flatMap(...)]` 导致先展开旧快照再回填。
   for (const item of incoming) {
+    // 多卡部分续跑时，未答的 carryover 卡片在 existing 中已存在：按 interruptId 原位刷新，避免重复追加。
+    const incomingInterruptId = item.interactive?.interruptId;
+    if (incomingInterruptId) {
+      const existingCardIndex = mergedExisting.findIndex(
+        (existingItem) => existingItem.interactive?.interruptId === incomingInterruptId
+      );
+      if (existingCardIndex !== -1) {
+        const { interactive: incomingCard, ...restIncoming } = item;
+        const existingCard = mergedExisting[existingCardIndex].interactive;
+        // 已有卡片已进入终态（submitted/expired）时，不被兄弟分支重发的旧 pending 副本回退。
+        const resolvedCard =
+          existingCard && existingCard.status !== 'pending' && incomingCard?.status === 'pending'
+            ? existingCard
+            : incomingCard;
+        mergedExisting[existingCardIndex] = {
+          ...mergedExisting[existingCardIndex],
+          interactive: resolvedCard
+        };
+        if (hasAIChatSemanticValue(restIncoming)) {
+          trailing.push(restIncoming);
+        }
+        continue;
+      }
+    }
+
     const hasTools = Boolean(item.tools?.length);
     const hasToolResponses = Boolean(item.toolResponses?.length);
     if (!hasTools && !hasToolResponses) {

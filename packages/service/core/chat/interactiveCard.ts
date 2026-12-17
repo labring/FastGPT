@@ -110,7 +110,8 @@ export const buildClientInteractiveCardFromInterrupt = ({
   deriveClientInteractiveCompatFields({
     ...entry.prompt,
     interruptId: entry.interruptId,
-    status
+    status,
+    ...(entry.nodeName ? { nodeName: entry.nodeName } : {})
   });
 
 /** 将服务端 PendingInterruptEntry 构建为 ChatItem 持久化卡片（仅在子工具交互时附带内部 parentToolCallId）。 */
@@ -124,6 +125,7 @@ export const buildPersistedInteractiveCardFromInterrupt = ({
   ...entry.prompt,
   interruptId: entry.interruptId,
   status,
+  ...(entry.nodeName ? { nodeName: entry.nodeName } : {}),
   ...(entry.parentToolCallId ? { parentToolCallId: entry.parentToolCallId } : {})
 });
 
@@ -165,6 +167,8 @@ export const stripInternalInteractiveFields = <
 export type ToClientInteractiveCardContext = {
   chatItemDataId?: string;
   valueIndex?: number;
+  /** 该交互卡片是否位于当前页最后一条可见 AI 消息中（支持同轮并行多 pending 卡片共存）。 */
+  isTailMessage?: boolean;
   /** 该交互卡片是否为当前会话/页中最后一条可见交互项（兼容旧版未标记 submitted 的非尾项 userInput）。 */
   isTailItem?: boolean;
   /** 当前分页之后是否还有更新的消息（非尾页翻页时历史卡片一律视为已结束）。 */
@@ -202,12 +206,14 @@ export function toClientInteractiveCard(
     typeof rawInteractive.type === 'string' &&
     !LEGACY_CHILD_WRAPPER_TYPES.has(rawInteractive.type)
   ) {
+    const isStaleCard =
+      context.hasMoreNext ||
+      (context.isTailMessage !== undefined
+        ? context.isTailMessage === false
+        : context.isTailItem === false);
     const expireIfNonTail = <TCard extends PersistedInteractiveCard | ClientInteractiveCard>(
       card: TCard
-    ): TCard =>
-      (context.hasMoreNext || context.isTailItem === false) && card.status === 'pending'
-        ? { ...card, status: 'expired' }
-        : card;
+    ): TCard => (isStaleCard && card.status === 'pending' ? { ...card, status: 'expired' } : card);
 
     if (context.keepInternalFields) {
       const parsed = PersistedInteractiveCardSchema.safeParse(rawInteractive);
@@ -529,6 +535,7 @@ const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
   valueIndex: number,
   context: {
     chatItemDataId?: string;
+    isTailMessage: boolean;
     isTailItem: boolean;
     hasMoreNext: boolean;
     hasFollowingHuman: boolean;
@@ -545,6 +552,7 @@ const normalizeAiInteractiveEntry = <TValue extends Record<string, unknown>>(
   const commonContext = {
     chatItemDataId: context.chatItemDataId,
     valueIndex,
+    isTailMessage: context.isTailMessage,
     isTailItem: context.isTailItem,
     hasMoreNext: context.hasMoreNext,
     hasFollowingHuman: context.hasFollowingHuman
@@ -611,6 +619,7 @@ const normalizeChatItemsList = ({
       isPlainRecord(value)
         ? normalizeAiInteractiveEntry(value, valueIndex, {
             chatItemDataId: item.dataId,
+            isTailMessage: isLastMessageInPage && !value.displayOnly,
             isTailItem: isLastMessageInPage && valueIndex === lastVisibleInteractiveValueIndex,
             hasMoreNext,
             hasFollowingHuman,

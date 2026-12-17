@@ -333,19 +333,26 @@ export class WorkflowQueue {
       }
     }
 
-    // 3. 按 answeringInterrupt 划分本次派发的暂停节点与留作 carryover 的兄弟暂停节点。
+    // 3. 按 answeringInterrupts 划分本次并发派发的暂停节点与留作 carryover 的兄弟暂停节点。
     const currentScope = this.checkpointContext.scopePath;
-    const answering = this.checkpointContext.answeringInterrupt;
-    const isSelfPaymentPause = answering?.priority === 0 && answering.scopePath === currentScope;
+    const answeringEntries = Array.from(
+      this.checkpointContext.answeringInterrupts.values(),
+      (item) => item.entry
+    );
+    const isSelfPaymentPause = answeringEntries.some(
+      (entry) => entry.priority === 0 && entry.scopePath === currentScope
+    );
 
     for (const [nodeId, cursor] of Object.entries(priorDagCursor.pausedNodes)) {
       const shouldDispatch = (() => {
-        if (!answering) return false;
-        if (isSelfPaymentPause) {
-          return cursor.entryMode === 'pre_execute';
+        if (answeringEntries.length === 0) return false;
+        if (isSelfPaymentPause && cursor.entryMode === 'pre_execute') {
+          return true;
         }
         const nodeScope = `${currentScope}/${encodeScopeSegment(nodeId)}`;
-        return answering.scopePath === nodeScope || answering.scopePath.startsWith(`${nodeScope}/`);
+        return answeringEntries.some(
+          (entry) => entry.scopePath === nodeScope || entry.scopePath.startsWith(`${nodeScope}/`)
+        );
       })();
 
       if (shouldDispatch) {
@@ -409,8 +416,13 @@ export class WorkflowQueue {
    */
   private restoreDebugCarryover(debugResumeNodeIds: readonly string[]) {
     const currentScope = this.checkpointContext.scopePath;
-    const answering = this.checkpointContext.answeringInterrupt;
-    const isSelfPaymentPause = answering?.priority === 0 && answering.scopePath === currentScope;
+    const answeringEntries = Array.from(
+      this.checkpointContext.answeringInterrupts.values(),
+      (item) => item.entry
+    );
+    const isSelfPaymentPause = answeringEntries.some(
+      (entry) => entry.priority === 0 && entry.scopePath === currentScope
+    );
     const selfPaymentInterrupt = this.checkpointContext.initialPendingInterrupts.find(
       (entry) => entry.priority === 0 && entry.scopePath === currentScope
     );
@@ -424,11 +436,13 @@ export class WorkflowQueue {
       );
 
       const shouldResume = (() => {
-        if (!answering) return false;
-        if (isSelfPaymentPause) {
-          return subtreeInterrupts.length === 0;
+        if (answeringEntries.length === 0) return false;
+        if (isSelfPaymentPause && subtreeInterrupts.length === 0) {
+          return true;
         }
-        return answering.scopePath === nodeScope || answering.scopePath.startsWith(`${nodeScope}/`);
+        return answeringEntries.some(
+          (entry) => entry.scopePath === nodeScope || entry.scopePath.startsWith(`${nodeScope}/`)
+        );
       })();
 
       if (shouldResume) {
@@ -500,16 +514,24 @@ export class WorkflowQueue {
     if (this.dispatchedPausedNodes.size > 0) {
       return Array.from(this.dispatchedPausedNodes.keys());
     }
-    const answering = this.checkpointContext.answeringInterrupt;
-    if (
-      this.isRootRuntime &&
-      this.checkpointContext.isResuming &&
-      answering &&
-      answering.scopePath !== this.checkpointContext.scopePath &&
-      this.runtimeNodesMap.has(answering.rootEntryNodeId)
-    ) {
-      this.resumedNodeIds.add(answering.rootEntryNodeId);
-      return [answering.rootEntryNodeId];
+    if (this.isRootRuntime && this.checkpointContext.isResuming) {
+      const dispatchIds: string[] = [];
+      const seen = new Set<string>();
+      for (const item of this.checkpointContext.answeringInterrupts.values()) {
+        const answering = item.entry;
+        if (
+          answering.scopePath !== this.checkpointContext.scopePath &&
+          this.runtimeNodesMap.has(answering.rootEntryNodeId) &&
+          !seen.has(answering.rootEntryNodeId)
+        ) {
+          seen.add(answering.rootEntryNodeId);
+          this.resumedNodeIds.add(answering.rootEntryNodeId);
+          dispatchIds.push(answering.rootEntryNodeId);
+        }
+      }
+      if (dispatchIds.length > 0) {
+        return dispatchIds;
+      }
     }
     return [];
   }
@@ -1013,7 +1035,19 @@ export class WorkflowQueue {
 
     const executeNode = async (stepSpan?: Span): Promise<WorkflowObservedStepResult> => {
       const priorPaused = this.dispatchedPausedNodes.get(node.nodeId);
-      const answeringPromptType = this.checkpointContext.answeringInterrupt?.prompt.type;
+      const nodeScope = `${this.checkpointContext.scopePath}/${encodeScopeSegment(node.nodeId)}`;
+      const matchedNodeAnswering = (() => {
+        for (const item of this.checkpointContext.answeringInterrupts.values()) {
+          if (
+            item.entry.scopePath === nodeScope ||
+            item.entry.scopePath.startsWith(`${nodeScope}/`)
+          ) {
+            return item.entry;
+          }
+        }
+        return this.checkpointContext.answeringInterrupt;
+      })();
+      const answeringPromptType = matchedNodeAnswering?.prompt.type;
       const isSubmitResume =
         this.checkpointContext.isResuming &&
         answeringPromptType !== undefined &&
@@ -1976,12 +2010,13 @@ export class WorkflowQueue {
             priority: 0,
             rootEntryNodeId: node.nodeId,
             sourceNodeId: node.nodeId,
+            nodeName: node.name,
             prompt: interactiveResponse
           };
-          const answeringId = this.checkpointContext.answeringInterrupt?.interruptId;
+          const answeringIds = new Set(this.checkpointContext.answeringInterrupts.keys());
           for (const entry of subtreeInterrupts) {
             this.suspendedInterrupts.push(
-              entry.interruptId === answeringId ? { ...entry, interruptId: getNanoid() } : entry
+              answeringIds.has(entry.interruptId) ? { ...entry, interruptId: getNanoid() } : entry
             );
           }
           nodeInterrupts = [paymentInterrupt];
@@ -1993,9 +2028,11 @@ export class WorkflowQueue {
           consumedIncomingEdges: preRunIncomingEdgeStates,
           ...(nodeResponseId ? { nodeResponseId } : {})
         });
-        nodeInterrupts = interactiveResponse.pendingInterrupts.map((entry) =>
-          this.isRootRuntime ? { ...entry, rootEntryNodeId: node.nodeId } : entry
-        );
+        nodeInterrupts = interactiveResponse.pendingInterrupts.map((entry) => ({
+          ...entry,
+          ...(this.isRootRuntime ? { rootEntryNodeId: node.nodeId } : {}),
+          ...(!entry.nodeName && node.name ? { nodeName: node.name } : {})
+        }));
         this.suspendedInterrupts.push(...nodeInterrupts);
       } else {
         // 叶子交互节点（userSelect / userInput / paymentPause / agentAsk / workflowBuilderPreview）。
@@ -2010,6 +2047,7 @@ export class WorkflowQueue {
           priority: interactiveResponse.type === 'paymentPause' ? 0 : 1,
           rootEntryNodeId: node.nodeId,
           sourceNodeId: node.nodeId,
+          nodeName: node.name,
           prompt: interactiveResponse
         };
         nodeInterrupts = [entry];
@@ -2111,6 +2149,7 @@ export class WorkflowQueue {
 
     if (preExecutePausedNodeIds.length > 0 || this.preExecutePaymentNodeIds.length > 0) {
       const primaryNodeId = this.preExecutePaymentNodeIds[0] ?? preExecutePausedNodeIds[0];
+      const primaryNodeName = this.runtimeNodesMap.get(primaryNodeId)?.name;
       combinedInterrupts.push(
         existingSelfPaymentCarryover ?? {
           interruptId: this.getPreExecutePaymentInterruptId(),
@@ -2118,6 +2157,7 @@ export class WorkflowQueue {
           priority: 0,
           rootEntryNodeId: primaryNodeId,
           sourceNodeId: primaryNodeId,
+          ...(primaryNodeName ? { nodeName: primaryNodeName } : {}),
           prompt: {
             type: 'paymentPause',
             params: {
@@ -2184,36 +2224,49 @@ export class WorkflowQueue {
       });
     }
 
-    const clientCard: ClientInteractiveCard = buildClientInteractiveCardFromInterrupt({
-      entry: finalInterrupts[0]
-    });
-    const persistedCard: PersistedInteractiveCard = buildPersistedInteractiveCardFromInterrupt({
-      entry: finalInterrupts[0]
-    });
+    // 存在 priority=0 欠费暂停时仅优先呈现欠费卡；其余普通交互则全部平级呈现，支持前端多卡并行操作。
+    const hasPaymentPause = finalInterrupts[0]?.priority === 0;
+    const visibleInterrupts = hasPaymentPause
+      ? finalInterrupts.filter((entry) => entry.priority === 0)
+      : finalInterrupts;
+    const clientCards: ClientInteractiveCard[] = visibleInterrupts.map((entry) =>
+      buildClientInteractiveCardFromInterrupt({ entry })
+    );
+    const persistedCards: PersistedInteractiveCard[] = visibleInterrupts.map((entry) =>
+      buildPersistedInteractiveCardFromInterrupt({ entry })
+    );
+    const clientCard = clientCards[0];
 
     if (this.isRootRuntime) {
-      this.stripProvisionalInteractiveCards(persistedCard);
+      this.stripProvisionalInteractiveCards(persistedCards);
       if (!isInsideToolCall(this.runtimeControl)) {
-        getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.interactive(clientCard));
+        const streamResponse = getWorkflowContext().workflowStreamResponse;
+        for (const card of clientCards) {
+          streamResponse?.(workflowSseEvent.interactive(card));
+        }
       }
-      attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);
+      for (const persistedCard of persistedCards) {
+        attachClientInteractiveCard(this.chatAssistantResponse, persistedCard);
+      }
     }
 
     return {
       pendingInterrupts: finalInterrupts,
       clientCard,
+      clientCards,
       scopes: this.checkpointContext.snapshotScopes()
     };
   }
 
   /**
    * 根层挂起收口前剥离 Agent 等子组件写入的临时 interactive 卡片：
-   * - 若当前胜出头卡片是直调（无 parentToolCallId）的 agentAsk/workflowBuilderPreview，
+   * - 若当前胜出卡片中存在直调（无 parentToolCallId）的 agentAsk/workflowBuilderPreview，
    *   保留匹配 toolCallId 的分组壳（含 modelResponseId/toolCallIds），供 attachClientInteractiveCard 原位挂载正式卡片；
+   * - 已进入 submitted/expired 终态的卡片（如热唤醒已提交卡）原样保留；
    * - 其余未胜出的临时卡片连同其悬挂 toolCallId 一并剔除，若分组已无有效载荷则整条移除；
    * - 全程浅拷贝不原地修改对象，避免污染已写入 checkpoint nodeState 的 Agent transcript 引用。
    */
-  private stripProvisionalInteractiveCards(persistedCard: PersistedInteractiveCard) {
+  private stripProvisionalInteractiveCards(persistedCards: readonly PersistedInteractiveCard[]) {
     const hasAssistantValuePayload = (value: AIChatItemValueItemType): boolean =>
       Boolean(
         value.text ||
@@ -2232,24 +2285,29 @@ export class WorkflowQueue {
         value.workflowBuilderVersion ||
         value.chatAgentBuilderVersion
       );
-    const winningDirectAskToolCallId =
-      !persistedCard.parentToolCallId &&
-      (persistedCard.type === 'agentAsk' || persistedCard.type === 'workflowBuilderPreview')
-        ? persistedCard.params.toolCallId
-        : undefined;
+    const winningDirectAskToolCallIds = new Set<string>();
+    for (const persistedCard of persistedCards) {
+      if (
+        !persistedCard.parentToolCallId &&
+        (persistedCard.type === 'agentAsk' || persistedCard.type === 'workflowBuilderPreview') &&
+        persistedCard.params.toolCallId
+      ) {
+        winningDirectAskToolCallIds.add(persistedCard.params.toolCallId);
+      }
+    }
 
     const cleaned: AIChatItemValueItemType[] = [];
     for (const value of this.chatAssistantResponse) {
-      if (!value.interactive) {
+      if (!value.interactive || value.interactive.status !== 'pending') {
         cleaned.push(value);
         continue;
       }
 
       const { interactive: provisional, ...rest } = value;
       const matchesWinningAsk = Boolean(
-        winningDirectAskToolCallId &&
+        winningDirectAskToolCallIds.size > 0 &&
         !rest.displayOnly &&
-        rest.toolCallIds?.includes(winningDirectAskToolCallId)
+        rest.toolCallIds?.some((id) => winningDirectAskToolCallIds.has(id))
       );
       if (matchesWinningAsk) {
         cleaned.push(rest);

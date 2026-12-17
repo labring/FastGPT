@@ -37,6 +37,7 @@ import {
 } from '../../chat/saveChat';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../checkpoint/type';
 import { createChatStopController } from '../../chat/stop';
 import type { WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
@@ -70,12 +71,14 @@ export const commitWorkerChatRound = async ({
   saveParams,
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   shouldFinalizePreparedRound,
   markFinalized
 }: {
   saveParams: SaveChatProps;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
 }): Promise<void> => {
@@ -83,6 +86,7 @@ export const commitWorkerChatRound = async ({
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
+      answeringInterrupts,
       shouldFinalizePreparedRound,
       ...saveParams
     });

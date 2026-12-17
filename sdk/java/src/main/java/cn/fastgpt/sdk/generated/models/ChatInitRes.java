@@ -101,6 +101,989 @@ public final class ChatInitRes {
     }
   }
 
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem {
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem() {}
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserSelectParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("userSelectOptions")
+    private List<WorkflowBuilderVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions;
+
+    @JsonProperty("userSelectedVal")
+    private String userSelectedVal;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserSelectParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("userSelectOptions")
+    public List<WorkflowBuilderVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions() {
+      return userSelectOptions;
+    }
+
+    @JsonProperty("userSelectedVal")
+    public String userSelectedVal() {
+      return userSelectedVal;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * WorkflowBuilderVariantActiveInterruptsItem UserSelect variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserSelect {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private WorkflowBuilderVariantActiveInterruptsItemUserSelectParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserSelect() {}
+
+    /**
+     * Fixed value: "userSelect".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public WorkflowBuilderVariantActiveInterruptsItemUserSelectParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItemListItem {
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItemListItem() {}
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItem {
+    @JsonProperty("maxFiles")
+    private Long maxFiles;
+
+    @JsonProperty("canSelectFile")
+    private Boolean canSelectFile;
+
+    @JsonProperty("canSelectImg")
+    private Boolean canSelectImg;
+
+    @JsonProperty("canSelectVideo")
+    private Boolean canSelectVideo;
+
+    @JsonProperty("canSelectAudio")
+    private Boolean canSelectAudio;
+
+    @JsonProperty("canSelectCustomFileExtension")
+    private Boolean canSelectCustomFileExtension;
+
+    @JsonProperty("customFileExtensionList")
+    private List<String> customFileExtensionList;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private Object value;
+
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("defaultValue")
+    private Object defaultValue;
+
+    @JsonProperty("required")
+    private Boolean required;
+
+    @JsonProperty("timeGranularity")
+    private String timeGranularity;
+
+    @JsonProperty("timeRangeStart")
+    private String timeRangeStart;
+
+    @JsonProperty("timeRangeEnd")
+    private String timeRangeEnd;
+
+    @JsonProperty("maxLength")
+    private Double maxLength;
+
+    @JsonProperty("minLength")
+    private Double minLength;
+
+    @JsonProperty("max")
+    private Double max;
+
+    @JsonProperty("min")
+    private Double min;
+
+    @JsonProperty("list")
+    private List<WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list;
+
+    @JsonProperty("canLocalUpload")
+    private Boolean canLocalUpload;
+
+    @JsonProperty("canUrlUpload")
+    private Boolean canUrlUpload;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItem() {}
+
+    /**
+     * 单次对话允许选择的最大文件数量
+     */
+    @JsonProperty("maxFiles")
+    public Long maxFiles() {
+      return maxFiles;
+    }
+
+    /**
+     * 是否允许在对话中选择普通文件
+     */
+    @JsonProperty("canSelectFile")
+    public Boolean canSelectFile() {
+      return canSelectFile;
+    }
+
+    /**
+     * 是否允许在对话中选择图片
+     */
+    @JsonProperty("canSelectImg")
+    public Boolean canSelectImg() {
+      return canSelectImg;
+    }
+
+    /**
+     * 是否允许在对话中选择视频
+     */
+    @JsonProperty("canSelectVideo")
+    public Boolean canSelectVideo() {
+      return canSelectVideo;
+    }
+
+    /**
+     * 是否允许在对话中选择音频
+     */
+    @JsonProperty("canSelectAudio")
+    public Boolean canSelectAudio() {
+      return canSelectAudio;
+    }
+
+    /**
+     * 是否允许选择自定义扩展名的文件
+     */
+    @JsonProperty("canSelectCustomFileExtension")
+    public Boolean canSelectCustomFileExtension() {
+      return canSelectCustomFileExtension;
+    }
+
+    /**
+     * 允许选择的自定义文件扩展名列表
+     */
+    @JsonProperty("customFileExtensionList")
+    public List<String> customFileExtensionList() {
+      return customFileExtensionList;
+    }
+
+    /**
+     * Allowed values: "reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    /**
+     * 当前填写值
+     */
+    @JsonProperty("value")
+    public Object value() {
+      return value;
+    }
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    /**
+     * 默认值
+     */
+    @JsonProperty("defaultValue")
+    public Object defaultValue() {
+      return defaultValue;
+    }
+
+    @JsonProperty("required")
+    public Boolean required() {
+      return required;
+    }
+
+    /**
+     * Allowed values: "day", "hour", "minute", "second".
+     */
+    @JsonProperty("timeGranularity")
+    public String timeGranularity() {
+      return timeGranularity;
+    }
+
+    @JsonProperty("timeRangeStart")
+    public String timeRangeStart() {
+      return timeRangeStart;
+    }
+
+    @JsonProperty("timeRangeEnd")
+    public String timeRangeEnd() {
+      return timeRangeEnd;
+    }
+
+    @JsonProperty("maxLength")
+    public Double maxLength() {
+      return maxLength;
+    }
+
+    @JsonProperty("minLength")
+    public Double minLength() {
+      return minLength;
+    }
+
+    @JsonProperty("max")
+    public Double max() {
+      return max;
+    }
+
+    @JsonProperty("min")
+    public Double min() {
+      return min;
+    }
+
+    @JsonProperty("list")
+    public List<WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list() {
+      return list;
+    }
+
+    @JsonProperty("canLocalUpload")
+    public Boolean canLocalUpload() {
+      return canLocalUpload;
+    }
+
+    @JsonProperty("canUrlUpload")
+    public Boolean canUrlUpload() {
+      return canUrlUpload;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserInputParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("inputForm")
+    private List<WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm;
+
+    @Deprecated
+    @JsonProperty("submitted")
+    private Boolean submitted;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserInputParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("inputForm")
+    public List<WorkflowBuilderVariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm() {
+      return inputForm;
+    }
+
+    /**
+     * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("submitted")
+    public Boolean submitted() {
+      return submitted;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * WorkflowBuilderVariantActiveInterruptsItem UserInput variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemUserInput {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private WorkflowBuilderVariantActiveInterruptsItemUserInputParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemUserInput() {}
+
+    /**
+     * Fixed value: "userInput".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public WorkflowBuilderVariantActiveInterruptsItemUserInputParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemPaymentPauseParams {
+    @JsonProperty("description")
+    private String description;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemPaymentPauseParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * WorkflowBuilderVariantActiveInterruptsItem PaymentPause variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemPaymentPause {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private WorkflowBuilderVariantActiveInterruptsItemPaymentPauseParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemPaymentPause() {}
+
+    /**
+     * Fixed value: "paymentPause".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public WorkflowBuilderVariantActiveInterruptsItemPaymentPauseParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemAgentAskParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemAgentAskParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * WorkflowBuilderVariantActiveInterruptsItem AgentAsk variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemAgentAsk {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private WorkflowBuilderVariantActiveInterruptsItemAgentAskParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemAgentAsk() {}
+
+    /**
+     * Fixed value: "agentAsk".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public WorkflowBuilderVariantActiveInterruptsItemAgentAskParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreviewParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreviewParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * WorkflowBuilderVariantActiveInterruptsItem WorkflowBuilderPreview variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreview {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreviewParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreview() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreviewParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class WorkflowBuilderVariantActiveInterruptsItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public WorkflowBuilderVariantActiveInterruptsItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static WorkflowBuilderVariantActiveInterruptsItem fromJson(JsonNode rawJson) {
+      return new WorkflowBuilderVariantActiveInterruptsItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isUserSelect() {
+      return rawJson != null && rawJson.isObject() && "userSelect".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<WorkflowBuilderVariantActiveInterruptsItemUserSelect> asUserSelect() {
+      if (!isUserSelect()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantActiveInterruptsItemUserSelect.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isUserInput() {
+      return rawJson != null && rawJson.isObject() && "userInput".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<WorkflowBuilderVariantActiveInterruptsItemUserInput> asUserInput() {
+      if (!isUserInput()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantActiveInterruptsItemUserInput.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isPaymentPause() {
+      return rawJson != null && rawJson.isObject() && "paymentPause".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<WorkflowBuilderVariantActiveInterruptsItemPaymentPause> asPaymentPause() {
+      if (!isPaymentPause()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantActiveInterruptsItemPaymentPause.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isAgentAsk() {
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<WorkflowBuilderVariantActiveInterruptsItemAgentAsk> asAgentAsk() {
+      if (!isAgentAsk()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantActiveInterruptsItemAgentAsk.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreview() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreview> asWorkflowBuilderPreview() {
+      if (!isWorkflowBuilderPreview()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantActiveInterruptsItemWorkflowBuilderPreview.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+  }
+
   /**
    * 开场白配置
    */
@@ -2965,6 +3948,9 @@ public final class ChatInitRes {
     @JsonProperty("hasBeenRead")
     private Boolean hasBeenRead;
 
+    @JsonProperty("activeInterrupts")
+    private List<WorkflowBuilderVariantActiveInterruptsItem> activeInterrupts;
+
     @JsonProperty("app")
     private WorkflowBuilderVariantApp app;
 
@@ -3028,6 +4014,14 @@ public final class ChatInitRes {
     }
 
     /**
+     * 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）
+     */
+    @JsonProperty("activeInterrupts")
+    public List<WorkflowBuilderVariantActiveInterruptsItem> activeInterrupts() {
+      return activeInterrupts;
+    }
+
+    /**
      * 应用配置
      */
     @JsonProperty("app")
@@ -3062,6 +4056,989 @@ public final class ChatInitRes {
     @JsonAnyGetter
     public Map<String, Object> additionalProperties() {
       return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem {
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem() {}
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserSelectParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("userSelectOptions")
+    private List<ChatAgentHelperVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions;
+
+    @JsonProperty("userSelectedVal")
+    private String userSelectedVal;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserSelectParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("userSelectOptions")
+    public List<ChatAgentHelperVariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions() {
+      return userSelectOptions;
+    }
+
+    @JsonProperty("userSelectedVal")
+    public String userSelectedVal() {
+      return userSelectedVal;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatAgentHelperVariantActiveInterruptsItem UserSelect variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserSelect {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private ChatAgentHelperVariantActiveInterruptsItemUserSelectParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserSelect() {}
+
+    /**
+     * Fixed value: "userSelect".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public ChatAgentHelperVariantActiveInterruptsItemUserSelectParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItemListItem {
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItemListItem() {}
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItem {
+    @JsonProperty("maxFiles")
+    private Long maxFiles;
+
+    @JsonProperty("canSelectFile")
+    private Boolean canSelectFile;
+
+    @JsonProperty("canSelectImg")
+    private Boolean canSelectImg;
+
+    @JsonProperty("canSelectVideo")
+    private Boolean canSelectVideo;
+
+    @JsonProperty("canSelectAudio")
+    private Boolean canSelectAudio;
+
+    @JsonProperty("canSelectCustomFileExtension")
+    private Boolean canSelectCustomFileExtension;
+
+    @JsonProperty("customFileExtensionList")
+    private List<String> customFileExtensionList;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private Object value;
+
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("defaultValue")
+    private Object defaultValue;
+
+    @JsonProperty("required")
+    private Boolean required;
+
+    @JsonProperty("timeGranularity")
+    private String timeGranularity;
+
+    @JsonProperty("timeRangeStart")
+    private String timeRangeStart;
+
+    @JsonProperty("timeRangeEnd")
+    private String timeRangeEnd;
+
+    @JsonProperty("maxLength")
+    private Double maxLength;
+
+    @JsonProperty("minLength")
+    private Double minLength;
+
+    @JsonProperty("max")
+    private Double max;
+
+    @JsonProperty("min")
+    private Double min;
+
+    @JsonProperty("list")
+    private List<ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list;
+
+    @JsonProperty("canLocalUpload")
+    private Boolean canLocalUpload;
+
+    @JsonProperty("canUrlUpload")
+    private Boolean canUrlUpload;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItem() {}
+
+    /**
+     * 单次对话允许选择的最大文件数量
+     */
+    @JsonProperty("maxFiles")
+    public Long maxFiles() {
+      return maxFiles;
+    }
+
+    /**
+     * 是否允许在对话中选择普通文件
+     */
+    @JsonProperty("canSelectFile")
+    public Boolean canSelectFile() {
+      return canSelectFile;
+    }
+
+    /**
+     * 是否允许在对话中选择图片
+     */
+    @JsonProperty("canSelectImg")
+    public Boolean canSelectImg() {
+      return canSelectImg;
+    }
+
+    /**
+     * 是否允许在对话中选择视频
+     */
+    @JsonProperty("canSelectVideo")
+    public Boolean canSelectVideo() {
+      return canSelectVideo;
+    }
+
+    /**
+     * 是否允许在对话中选择音频
+     */
+    @JsonProperty("canSelectAudio")
+    public Boolean canSelectAudio() {
+      return canSelectAudio;
+    }
+
+    /**
+     * 是否允许选择自定义扩展名的文件
+     */
+    @JsonProperty("canSelectCustomFileExtension")
+    public Boolean canSelectCustomFileExtension() {
+      return canSelectCustomFileExtension;
+    }
+
+    /**
+     * 允许选择的自定义文件扩展名列表
+     */
+    @JsonProperty("customFileExtensionList")
+    public List<String> customFileExtensionList() {
+      return customFileExtensionList;
+    }
+
+    /**
+     * Allowed values: "reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    /**
+     * 当前填写值
+     */
+    @JsonProperty("value")
+    public Object value() {
+      return value;
+    }
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    /**
+     * 默认值
+     */
+    @JsonProperty("defaultValue")
+    public Object defaultValue() {
+      return defaultValue;
+    }
+
+    @JsonProperty("required")
+    public Boolean required() {
+      return required;
+    }
+
+    /**
+     * Allowed values: "day", "hour", "minute", "second".
+     */
+    @JsonProperty("timeGranularity")
+    public String timeGranularity() {
+      return timeGranularity;
+    }
+
+    @JsonProperty("timeRangeStart")
+    public String timeRangeStart() {
+      return timeRangeStart;
+    }
+
+    @JsonProperty("timeRangeEnd")
+    public String timeRangeEnd() {
+      return timeRangeEnd;
+    }
+
+    @JsonProperty("maxLength")
+    public Double maxLength() {
+      return maxLength;
+    }
+
+    @JsonProperty("minLength")
+    public Double minLength() {
+      return minLength;
+    }
+
+    @JsonProperty("max")
+    public Double max() {
+      return max;
+    }
+
+    @JsonProperty("min")
+    public Double min() {
+      return min;
+    }
+
+    @JsonProperty("list")
+    public List<ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list() {
+      return list;
+    }
+
+    @JsonProperty("canLocalUpload")
+    public Boolean canLocalUpload() {
+      return canLocalUpload;
+    }
+
+    @JsonProperty("canUrlUpload")
+    public Boolean canUrlUpload() {
+      return canUrlUpload;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserInputParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("inputForm")
+    private List<ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm;
+
+    @Deprecated
+    @JsonProperty("submitted")
+    private Boolean submitted;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserInputParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("inputForm")
+    public List<ChatAgentHelperVariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm() {
+      return inputForm;
+    }
+
+    /**
+     * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("submitted")
+    public Boolean submitted() {
+      return submitted;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatAgentHelperVariantActiveInterruptsItem UserInput variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemUserInput {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private ChatAgentHelperVariantActiveInterruptsItemUserInputParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemUserInput() {}
+
+    /**
+     * Fixed value: "userInput".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public ChatAgentHelperVariantActiveInterruptsItemUserInputParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemPaymentPauseParams {
+    @JsonProperty("description")
+    private String description;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemPaymentPauseParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatAgentHelperVariantActiveInterruptsItem PaymentPause variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemPaymentPause {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private ChatAgentHelperVariantActiveInterruptsItemPaymentPauseParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemPaymentPause() {}
+
+    /**
+     * Fixed value: "paymentPause".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public ChatAgentHelperVariantActiveInterruptsItemPaymentPauseParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemAgentAskParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemAgentAskParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatAgentHelperVariantActiveInterruptsItem AgentAsk variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemAgentAsk {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private ChatAgentHelperVariantActiveInterruptsItemAgentAskParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemAgentAsk() {}
+
+    /**
+     * Fixed value: "agentAsk".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public ChatAgentHelperVariantActiveInterruptsItemAgentAskParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreviewParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreviewParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ChatAgentHelperVariantActiveInterruptsItem WorkflowBuilderPreview variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreview {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreviewParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreview() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreviewParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class ChatAgentHelperVariantActiveInterruptsItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ChatAgentHelperVariantActiveInterruptsItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ChatAgentHelperVariantActiveInterruptsItem fromJson(JsonNode rawJson) {
+      return new ChatAgentHelperVariantActiveInterruptsItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isUserSelect() {
+      return rawJson != null && rawJson.isObject() && "userSelect".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ChatAgentHelperVariantActiveInterruptsItemUserSelect> asUserSelect() {
+      if (!isUserSelect()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantActiveInterruptsItemUserSelect.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isUserInput() {
+      return rawJson != null && rawJson.isObject() && "userInput".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ChatAgentHelperVariantActiveInterruptsItemUserInput> asUserInput() {
+      if (!isUserInput()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantActiveInterruptsItemUserInput.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isPaymentPause() {
+      return rawJson != null && rawJson.isObject() && "paymentPause".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ChatAgentHelperVariantActiveInterruptsItemPaymentPause> asPaymentPause() {
+      if (!isPaymentPause()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantActiveInterruptsItemPaymentPause.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isAgentAsk() {
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ChatAgentHelperVariantActiveInterruptsItemAgentAsk> asAgentAsk() {
+      if (!isAgentAsk()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantActiveInterruptsItemAgentAsk.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreview() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreview> asWorkflowBuilderPreview() {
+      if (!isWorkflowBuilderPreview()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantActiveInterruptsItemWorkflowBuilderPreview.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
     }
   }
 
@@ -5929,6 +7906,9 @@ public final class ChatInitRes {
     @JsonProperty("hasBeenRead")
     private Boolean hasBeenRead;
 
+    @JsonProperty("activeInterrupts")
+    private List<ChatAgentHelperVariantActiveInterruptsItem> activeInterrupts;
+
     @JsonProperty("app")
     private ChatAgentHelperVariantApp app;
 
@@ -5992,6 +7972,14 @@ public final class ChatInitRes {
     }
 
     /**
+     * 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）
+     */
+    @JsonProperty("activeInterrupts")
+    public List<ChatAgentHelperVariantActiveInterruptsItem> activeInterrupts() {
+      return activeInterrupts;
+    }
+
+    /**
      * 应用配置
      */
     @JsonProperty("app")
@@ -6026,6 +8014,989 @@ public final class ChatInitRes {
     @JsonAnyGetter
     public Map<String, Object> additionalProperties() {
       return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem {
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem() {}
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserSelectParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("userSelectOptions")
+    private List<Variant3VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions;
+
+    @JsonProperty("userSelectedVal")
+    private String userSelectedVal;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserSelectParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("userSelectOptions")
+    public List<Variant3VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions() {
+      return userSelectOptions;
+    }
+
+    @JsonProperty("userSelectedVal")
+    public String userSelectedVal() {
+      return userSelectedVal;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant3VariantActiveInterruptsItem UserSelect variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserSelect {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant3VariantActiveInterruptsItemUserSelectParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserSelect() {}
+
+    /**
+     * Fixed value: "userSelect".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant3VariantActiveInterruptsItemUserSelectParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserInputParamsInputFormItemListItem {
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserInputParamsInputFormItemListItem() {}
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserInputParamsInputFormItem {
+    @JsonProperty("maxFiles")
+    private Long maxFiles;
+
+    @JsonProperty("canSelectFile")
+    private Boolean canSelectFile;
+
+    @JsonProperty("canSelectImg")
+    private Boolean canSelectImg;
+
+    @JsonProperty("canSelectVideo")
+    private Boolean canSelectVideo;
+
+    @JsonProperty("canSelectAudio")
+    private Boolean canSelectAudio;
+
+    @JsonProperty("canSelectCustomFileExtension")
+    private Boolean canSelectCustomFileExtension;
+
+    @JsonProperty("customFileExtensionList")
+    private List<String> customFileExtensionList;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private Object value;
+
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("defaultValue")
+    private Object defaultValue;
+
+    @JsonProperty("required")
+    private Boolean required;
+
+    @JsonProperty("timeGranularity")
+    private String timeGranularity;
+
+    @JsonProperty("timeRangeStart")
+    private String timeRangeStart;
+
+    @JsonProperty("timeRangeEnd")
+    private String timeRangeEnd;
+
+    @JsonProperty("maxLength")
+    private Double maxLength;
+
+    @JsonProperty("minLength")
+    private Double minLength;
+
+    @JsonProperty("max")
+    private Double max;
+
+    @JsonProperty("min")
+    private Double min;
+
+    @JsonProperty("list")
+    private List<Variant3VariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list;
+
+    @JsonProperty("canLocalUpload")
+    private Boolean canLocalUpload;
+
+    @JsonProperty("canUrlUpload")
+    private Boolean canUrlUpload;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserInputParamsInputFormItem() {}
+
+    /**
+     * 单次对话允许选择的最大文件数量
+     */
+    @JsonProperty("maxFiles")
+    public Long maxFiles() {
+      return maxFiles;
+    }
+
+    /**
+     * 是否允许在对话中选择普通文件
+     */
+    @JsonProperty("canSelectFile")
+    public Boolean canSelectFile() {
+      return canSelectFile;
+    }
+
+    /**
+     * 是否允许在对话中选择图片
+     */
+    @JsonProperty("canSelectImg")
+    public Boolean canSelectImg() {
+      return canSelectImg;
+    }
+
+    /**
+     * 是否允许在对话中选择视频
+     */
+    @JsonProperty("canSelectVideo")
+    public Boolean canSelectVideo() {
+      return canSelectVideo;
+    }
+
+    /**
+     * 是否允许在对话中选择音频
+     */
+    @JsonProperty("canSelectAudio")
+    public Boolean canSelectAudio() {
+      return canSelectAudio;
+    }
+
+    /**
+     * 是否允许选择自定义扩展名的文件
+     */
+    @JsonProperty("canSelectCustomFileExtension")
+    public Boolean canSelectCustomFileExtension() {
+      return canSelectCustomFileExtension;
+    }
+
+    /**
+     * 允许选择的自定义文件扩展名列表
+     */
+    @JsonProperty("customFileExtensionList")
+    public List<String> customFileExtensionList() {
+      return customFileExtensionList;
+    }
+
+    /**
+     * Allowed values: "reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    /**
+     * 当前填写值
+     */
+    @JsonProperty("value")
+    public Object value() {
+      return value;
+    }
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    /**
+     * 默认值
+     */
+    @JsonProperty("defaultValue")
+    public Object defaultValue() {
+      return defaultValue;
+    }
+
+    @JsonProperty("required")
+    public Boolean required() {
+      return required;
+    }
+
+    /**
+     * Allowed values: "day", "hour", "minute", "second".
+     */
+    @JsonProperty("timeGranularity")
+    public String timeGranularity() {
+      return timeGranularity;
+    }
+
+    @JsonProperty("timeRangeStart")
+    public String timeRangeStart() {
+      return timeRangeStart;
+    }
+
+    @JsonProperty("timeRangeEnd")
+    public String timeRangeEnd() {
+      return timeRangeEnd;
+    }
+
+    @JsonProperty("maxLength")
+    public Double maxLength() {
+      return maxLength;
+    }
+
+    @JsonProperty("minLength")
+    public Double minLength() {
+      return minLength;
+    }
+
+    @JsonProperty("max")
+    public Double max() {
+      return max;
+    }
+
+    @JsonProperty("min")
+    public Double min() {
+      return min;
+    }
+
+    @JsonProperty("list")
+    public List<Variant3VariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list() {
+      return list;
+    }
+
+    @JsonProperty("canLocalUpload")
+    public Boolean canLocalUpload() {
+      return canLocalUpload;
+    }
+
+    @JsonProperty("canUrlUpload")
+    public Boolean canUrlUpload() {
+      return canUrlUpload;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserInputParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("inputForm")
+    private List<Variant3VariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm;
+
+    @Deprecated
+    @JsonProperty("submitted")
+    private Boolean submitted;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserInputParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("inputForm")
+    public List<Variant3VariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm() {
+      return inputForm;
+    }
+
+    /**
+     * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("submitted")
+    public Boolean submitted() {
+      return submitted;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant3VariantActiveInterruptsItem UserInput variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemUserInput {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant3VariantActiveInterruptsItemUserInputParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemUserInput() {}
+
+    /**
+     * Fixed value: "userInput".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant3VariantActiveInterruptsItemUserInputParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemPaymentPauseParams {
+    @JsonProperty("description")
+    private String description;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemPaymentPauseParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant3VariantActiveInterruptsItem PaymentPause variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemPaymentPause {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant3VariantActiveInterruptsItemPaymentPauseParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemPaymentPause() {}
+
+    /**
+     * Fixed value: "paymentPause".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant3VariantActiveInterruptsItemPaymentPauseParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemAgentAskParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemAgentAskParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant3VariantActiveInterruptsItem AgentAsk variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemAgentAsk {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant3VariantActiveInterruptsItemAgentAskParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemAgentAsk() {}
+
+    /**
+     * Fixed value: "agentAsk".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant3VariantActiveInterruptsItemAgentAskParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemWorkflowBuilderPreviewParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemWorkflowBuilderPreviewParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant3VariantActiveInterruptsItem WorkflowBuilderPreview variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant3VariantActiveInterruptsItemWorkflowBuilderPreview {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant3VariantActiveInterruptsItemWorkflowBuilderPreviewParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant3VariantActiveInterruptsItemWorkflowBuilderPreview() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant3VariantActiveInterruptsItemWorkflowBuilderPreviewParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class Variant3VariantActiveInterruptsItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public Variant3VariantActiveInterruptsItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static Variant3VariantActiveInterruptsItem fromJson(JsonNode rawJson) {
+      return new Variant3VariantActiveInterruptsItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isUserSelect() {
+      return rawJson != null && rawJson.isObject() && "userSelect".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant3VariantActiveInterruptsItemUserSelect> asUserSelect() {
+      if (!isUserSelect()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant3VariantActiveInterruptsItemUserSelect.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isUserInput() {
+      return rawJson != null && rawJson.isObject() && "userInput".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant3VariantActiveInterruptsItemUserInput> asUserInput() {
+      if (!isUserInput()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant3VariantActiveInterruptsItemUserInput.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isPaymentPause() {
+      return rawJson != null && rawJson.isObject() && "paymentPause".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant3VariantActiveInterruptsItemPaymentPause> asPaymentPause() {
+      if (!isPaymentPause()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant3VariantActiveInterruptsItemPaymentPause.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isAgentAsk() {
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant3VariantActiveInterruptsItemAgentAsk> asAgentAsk() {
+      if (!isAgentAsk()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant3VariantActiveInterruptsItemAgentAsk.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreview() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant3VariantActiveInterruptsItemWorkflowBuilderPreview> asWorkflowBuilderPreview() {
+      if (!isWorkflowBuilderPreview()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant3VariantActiveInterruptsItemWorkflowBuilderPreview.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
     }
   }
 
@@ -8893,6 +11864,9 @@ public final class ChatInitRes {
     @JsonProperty("hasBeenRead")
     private Boolean hasBeenRead;
 
+    @JsonProperty("activeInterrupts")
+    private List<Variant3VariantActiveInterruptsItem> activeInterrupts;
+
     @JsonProperty("app")
     private Variant3VariantApp app;
 
@@ -8953,6 +11927,14 @@ public final class ChatInitRes {
     }
 
     /**
+     * 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）
+     */
+    @JsonProperty("activeInterrupts")
+    public List<Variant3VariantActiveInterruptsItem> activeInterrupts() {
+      return activeInterrupts;
+    }
+
+    /**
      * 应用配置
      */
     @JsonProperty("app")
@@ -8978,6 +11960,989 @@ public final class ChatInitRes {
     @JsonAnyGetter
     public Map<String, Object> additionalProperties() {
       return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem {
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem() {}
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserSelectParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("userSelectOptions")
+    private List<Variant4VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions;
+
+    @JsonProperty("userSelectedVal")
+    private String userSelectedVal;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserSelectParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("userSelectOptions")
+    public List<Variant4VariantActiveInterruptsItemUserSelectParamsUserSelectOptionsItem> userSelectOptions() {
+      return userSelectOptions;
+    }
+
+    @JsonProperty("userSelectedVal")
+    public String userSelectedVal() {
+      return userSelectedVal;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant4VariantActiveInterruptsItem UserSelect variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserSelect {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant4VariantActiveInterruptsItemUserSelectParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserSelect() {}
+
+    /**
+     * Fixed value: "userSelect".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant4VariantActiveInterruptsItemUserSelectParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserInputParamsInputFormItemListItem {
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private String value;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserInputParamsInputFormItemListItem() {}
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    @JsonProperty("value")
+    public String value() {
+      return value;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserInputParamsInputFormItem {
+    @JsonProperty("maxFiles")
+    private Long maxFiles;
+
+    @JsonProperty("canSelectFile")
+    private Boolean canSelectFile;
+
+    @JsonProperty("canSelectImg")
+    private Boolean canSelectImg;
+
+    @JsonProperty("canSelectVideo")
+    private Boolean canSelectVideo;
+
+    @JsonProperty("canSelectAudio")
+    private Boolean canSelectAudio;
+
+    @JsonProperty("canSelectCustomFileExtension")
+    private Boolean canSelectCustomFileExtension;
+
+    @JsonProperty("customFileExtensionList")
+    private List<String> customFileExtensionList;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("key")
+    private String key;
+
+    @JsonProperty("label")
+    private String label;
+
+    @JsonProperty("value")
+    private Object value;
+
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("defaultValue")
+    private Object defaultValue;
+
+    @JsonProperty("required")
+    private Boolean required;
+
+    @JsonProperty("timeGranularity")
+    private String timeGranularity;
+
+    @JsonProperty("timeRangeStart")
+    private String timeRangeStart;
+
+    @JsonProperty("timeRangeEnd")
+    private String timeRangeEnd;
+
+    @JsonProperty("maxLength")
+    private Double maxLength;
+
+    @JsonProperty("minLength")
+    private Double minLength;
+
+    @JsonProperty("max")
+    private Double max;
+
+    @JsonProperty("min")
+    private Double min;
+
+    @JsonProperty("list")
+    private List<Variant4VariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list;
+
+    @JsonProperty("canLocalUpload")
+    private Boolean canLocalUpload;
+
+    @JsonProperty("canUrlUpload")
+    private Boolean canUrlUpload;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserInputParamsInputFormItem() {}
+
+    /**
+     * 单次对话允许选择的最大文件数量
+     */
+    @JsonProperty("maxFiles")
+    public Long maxFiles() {
+      return maxFiles;
+    }
+
+    /**
+     * 是否允许在对话中选择普通文件
+     */
+    @JsonProperty("canSelectFile")
+    public Boolean canSelectFile() {
+      return canSelectFile;
+    }
+
+    /**
+     * 是否允许在对话中选择图片
+     */
+    @JsonProperty("canSelectImg")
+    public Boolean canSelectImg() {
+      return canSelectImg;
+    }
+
+    /**
+     * 是否允许在对话中选择视频
+     */
+    @JsonProperty("canSelectVideo")
+    public Boolean canSelectVideo() {
+      return canSelectVideo;
+    }
+
+    /**
+     * 是否允许在对话中选择音频
+     */
+    @JsonProperty("canSelectAudio")
+    public Boolean canSelectAudio() {
+      return canSelectAudio;
+    }
+
+    /**
+     * 是否允许选择自定义扩展名的文件
+     */
+    @JsonProperty("canSelectCustomFileExtension")
+    public Boolean canSelectCustomFileExtension() {
+      return canSelectCustomFileExtension;
+    }
+
+    /**
+     * 允许选择的自定义文件扩展名列表
+     */
+    @JsonProperty("customFileExtensionList")
+    public List<String> customFileExtensionList() {
+      return customFileExtensionList;
+    }
+
+    /**
+     * Allowed values: "reference", "input", "textarea", "numberInput", "switch", "select", "multipleSelect", "JSONEditor", "addInputParam", "customVariable", "selectApp", "selectLLMModel", "settingLLMModel", "selectDataset", "selectDatasetParamsModal", "settingDatasetQuotePrompt", "hidden", "custom", "selectSkill", "selectTool", "fileSelect", "timePointSelect", "timeRangeSelect", "password", "datasetTagFilter", "off", "agentGenerated".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("key")
+    public String key() {
+      return key;
+    }
+
+    @JsonProperty("label")
+    public String label() {
+      return label;
+    }
+
+    /**
+     * 当前填写值
+     */
+    @JsonProperty("value")
+    public Object value() {
+      return value;
+    }
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    /**
+     * 默认值
+     */
+    @JsonProperty("defaultValue")
+    public Object defaultValue() {
+      return defaultValue;
+    }
+
+    @JsonProperty("required")
+    public Boolean required() {
+      return required;
+    }
+
+    /**
+     * Allowed values: "day", "hour", "minute", "second".
+     */
+    @JsonProperty("timeGranularity")
+    public String timeGranularity() {
+      return timeGranularity;
+    }
+
+    @JsonProperty("timeRangeStart")
+    public String timeRangeStart() {
+      return timeRangeStart;
+    }
+
+    @JsonProperty("timeRangeEnd")
+    public String timeRangeEnd() {
+      return timeRangeEnd;
+    }
+
+    @JsonProperty("maxLength")
+    public Double maxLength() {
+      return maxLength;
+    }
+
+    @JsonProperty("minLength")
+    public Double minLength() {
+      return minLength;
+    }
+
+    @JsonProperty("max")
+    public Double max() {
+      return max;
+    }
+
+    @JsonProperty("min")
+    public Double min() {
+      return min;
+    }
+
+    @JsonProperty("list")
+    public List<Variant4VariantActiveInterruptsItemUserInputParamsInputFormItemListItem> list() {
+      return list;
+    }
+
+    @JsonProperty("canLocalUpload")
+    public Boolean canLocalUpload() {
+      return canLocalUpload;
+    }
+
+    @JsonProperty("canUrlUpload")
+    public Boolean canUrlUpload() {
+      return canUrlUpload;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserInputParams {
+    @JsonProperty("description")
+    private String description;
+
+    @JsonProperty("inputForm")
+    private List<Variant4VariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm;
+
+    @Deprecated
+    @JsonProperty("submitted")
+    private Boolean submitted;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserInputParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonProperty("inputForm")
+    public List<Variant4VariantActiveInterruptsItemUserInputParamsInputFormItem> inputForm() {
+      return inputForm;
+    }
+
+    /**
+     * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("submitted")
+    public Boolean submitted() {
+      return submitted;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant4VariantActiveInterruptsItem UserInput variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemUserInput {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant4VariantActiveInterruptsItemUserInputParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemUserInput() {}
+
+    /**
+     * Fixed value: "userInput".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant4VariantActiveInterruptsItemUserInputParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemPaymentPauseParams {
+    @JsonProperty("description")
+    private String description;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemPaymentPauseParams() {}
+
+    @JsonProperty("description")
+    public String description() {
+      return description;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant4VariantActiveInterruptsItem PaymentPause variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemPaymentPause {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant4VariantActiveInterruptsItemPaymentPauseParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemPaymentPause() {}
+
+    /**
+     * Fixed value: "paymentPause".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant4VariantActiveInterruptsItemPaymentPauseParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemAgentAskParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemAgentAskParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant4VariantActiveInterruptsItem AgentAsk variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemAgentAsk {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant4VariantActiveInterruptsItemAgentAskParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemAgentAsk() {}
+
+    /**
+     * Fixed value: "agentAsk".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant4VariantActiveInterruptsItemAgentAskParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemWorkflowBuilderPreviewParams {
+    @JsonProperty("toolCallId")
+    private String toolCallId;
+
+    @JsonProperty("arguments")
+    private String arguments;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemWorkflowBuilderPreviewParams() {}
+
+    /**
+     * 模型返回的原始 tool call ID
+     */
+    @JsonProperty("toolCallId")
+    public String toolCallId() {
+      return toolCallId;
+    }
+
+    /**
+     * 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用
+     */
+    @JsonProperty("arguments")
+    public String arguments() {
+      return arguments;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * Variant4VariantActiveInterruptsItem WorkflowBuilderPreview variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class Variant4VariantActiveInterruptsItemWorkflowBuilderPreview {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("params")
+    private Variant4VariantActiveInterruptsItemWorkflowBuilderPreviewParams params;
+
+    @JsonProperty("interruptId")
+    private String interruptId;
+
+    @JsonProperty("status")
+    private String status;
+
+    @JsonProperty("nodeName")
+    private String nodeName;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private Variant4VariantActiveInterruptsItemWorkflowBuilderPreview() {}
+
+    /**
+     * Fixed value: "workflowBuilderPreview".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("params")
+    public Variant4VariantActiveInterruptsItemWorkflowBuilderPreviewParams params() {
+      return params;
+    }
+
+    /**
+     * 服务端签发的不透明交互 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 卡片展示状态
+     * Allowed values: "pending", "submitted", "expired".
+     */
+    @JsonProperty("status")
+    public String status() {
+      return status;
+    }
+
+    /**
+     * 产生该交互的来源节点名称
+     */
+    @JsonProperty("nodeName")
+    public String nodeName() {
+      return nodeName;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  public static final class Variant4VariantActiveInterruptsItem {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public Variant4VariantActiveInterruptsItem(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static Variant4VariantActiveInterruptsItem fromJson(JsonNode rawJson) {
+      return new Variant4VariantActiveInterruptsItem(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isUserSelect() {
+      return rawJson != null && rawJson.isObject() && "userSelect".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant4VariantActiveInterruptsItemUserSelect> asUserSelect() {
+      if (!isUserSelect()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant4VariantActiveInterruptsItemUserSelect.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isUserInput() {
+      return rawJson != null && rawJson.isObject() && "userInput".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant4VariantActiveInterruptsItemUserInput> asUserInput() {
+      if (!isUserInput()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant4VariantActiveInterruptsItemUserInput.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isPaymentPause() {
+      return rawJson != null && rawJson.isObject() && "paymentPause".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant4VariantActiveInterruptsItemPaymentPause> asPaymentPause() {
+      if (!isPaymentPause()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant4VariantActiveInterruptsItemPaymentPause.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isAgentAsk() {
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant4VariantActiveInterruptsItemAgentAsk> asAgentAsk() {
+      if (!isAgentAsk()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant4VariantActiveInterruptsItemAgentAsk.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isWorkflowBuilderPreview() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<Variant4VariantActiveInterruptsItemWorkflowBuilderPreview> asWorkflowBuilderPreview() {
+      if (!isWorkflowBuilderPreview()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant4VariantActiveInterruptsItemWorkflowBuilderPreview.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
     }
   }
 
@@ -11845,6 +15810,9 @@ public final class ChatInitRes {
     @JsonProperty("hasBeenRead")
     private Boolean hasBeenRead;
 
+    @JsonProperty("activeInterrupts")
+    private List<Variant4VariantActiveInterruptsItem> activeInterrupts;
+
     @JsonProperty("app")
     private Variant4VariantApp app;
 
@@ -11902,6 +15870,14 @@ public final class ChatInitRes {
     @JsonProperty("hasBeenRead")
     public Boolean hasBeenRead() {
       return hasBeenRead;
+    }
+
+    /**
+     * 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影）
+     */
+    @JsonProperty("activeInterrupts")
+    public List<Variant4VariantActiveInterruptsItem> activeInterrupts() {
+      return activeInterrupts;
     }
 
     /**

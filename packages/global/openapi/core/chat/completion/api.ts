@@ -22,6 +22,7 @@ import {
 import { AppChatConfigInputSchema } from '../../app/common/api';
 import { optionalNullToUndefined } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
+import { WorkflowInterruptAnswerItemSchema } from '../../../../core/workflow/checkpoint/type';
 
 /** 带默认值的字段仅归一空值，保留原 Schema 的必填输出类型和默认值。 */
 const nullishToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
@@ -106,6 +107,11 @@ const CompletionsBodySchema = WebCompletionsSchema.extend({
   }),
   interruptId: optionalNullToUndefined(z.string().min(1)).meta({
     description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
+  }),
+  interruptAnswers: optionalNullToUndefined(
+    z.array(WorkflowInterruptAnswerItemSchema).min(1).max(50)
+  ).meta({
+    description: '多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表'
   })
 });
 
@@ -302,6 +308,11 @@ export const ChatTestPropsSchema = z.object({
   }),
   interruptId: optionalNullToUndefined(z.string().min(1)).meta({
     description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
+  }),
+  interruptAnswers: optionalNullToUndefined(
+    z.array(WorkflowInterruptAnswerItemSchema).min(1).max(50)
+  ).meta({
+    description: '草稿测试多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表'
   })
 });
 export type ChatTestPropsType = z.infer<typeof ChatTestPropsSchema>;

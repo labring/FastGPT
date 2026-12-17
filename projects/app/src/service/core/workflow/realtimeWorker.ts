@@ -53,7 +53,10 @@ import {
   createGeneratedChatTitleSender,
   syncGeneratedChatTitleFromUserContent
 } from '@fastgpt/service/core/chat/title';
-import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import {
+  createWorkflowCheckpointContext,
+  resolveAnsweringInterruptInputs
+} from '@fastgpt/service/core/workflow/checkpoint/context';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
@@ -139,6 +142,11 @@ const prepareAppWorkflowExecution = ({
 
   const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
   const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
+  const answeringInterrupts = resolveAnsweringInterruptInputs({
+    checkpoint: activeCheckpoint,
+    answeringInterrupt,
+    interruptAnswers: input.interruptAnswers
+  });
 
   return {
     effectiveUserContent,
@@ -149,9 +157,12 @@ const prepareAppWorkflowExecution = ({
     runtimeEdges: storeEdges2RuntimeEdges(edges),
     runtimeVariables,
     activeCheckpoint,
-    answeringInterrupt,
+    answeringInterrupt: answeringInterrupt ?? answeringInterrupts?.[0]?.entry,
+    answeringInterrupts,
     checkpointContext: createWorkflowCheckpointContext(
-      activeCheckpoint ? { checkpoint: activeCheckpoint, answeringInterrupt } : undefined
+      activeCheckpoint
+        ? { checkpoint: activeCheckpoint, answeringInterrupt, answeringInterrupts }
+        : undefined
     ),
     workflowResponseWrite: getWorkflowResponseWrite({
       detail,
@@ -363,6 +374,7 @@ export const executeAppChatRealtimeRun = async ({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
+        answeringInterrupts: prepared.answeringInterrupts,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });
@@ -598,6 +610,7 @@ export const executeAppTestRealtimeRun = async ({
         saveParams,
         activeCheckpoint: prepared.activeCheckpoint,
         answeringInterrupt: prepared.answeringInterrupt,
+        answeringInterrupts: prepared.answeringInterrupts,
         shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
         markFinalized
       });

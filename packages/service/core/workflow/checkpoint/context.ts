@@ -3,11 +3,17 @@ import type z from 'zod';
 import type {
   DagCursor,
   PendingInterruptEntry,
-  ScopeCheckpoint
+  ScopeCheckpoint,
+  WorkflowInterruptAnswerItem,
+  WorkflowInterruptAnswerPayload
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { encodeScopeSegment } from '@fastgpt/global/core/workflow/checkpoint/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { WorkflowCheckpointContext } from './type';
+import type {
+  AnsweringInterruptInput,
+  AnsweringInterruptRuntimeEntry,
+  WorkflowCheckpointContext
+} from './type';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -21,20 +27,29 @@ export type WorkflowCheckpointInput = {
 export type CreateWorkflowCheckpointContextParams = {
   /** 待恢复断点（来自 ChatCheckpointDomainDTO 或 DebugCheckpoint）；全新执行省略。 */
   checkpoint?: WorkflowCheckpointInput;
-  /** 本轮正在回答的目标中断项；缺省时默认取 checkpoint.pendingInterrupts[0]，显式传 null 表示仅保留 carryover 不触发恢复。 */
+  /** 本轮正在回答的单个目标中断项（兼容旧调用方）；显式传 null 表示仅保留 carryover 不触发恢复。 */
   answeringInterrupt?: PendingInterruptEntry | null;
+  /** 本轮正在并发回答的多中断集合（含各自独立答卷载荷）；优先于单条 answeringInterrupt。 */
+  answeringInterrupts?: readonly AnsweringInterruptInput[];
   /** 根作用域路径，默认为 'root'。 */
   rootScopePath?: string;
 };
 
+type MutableAnsweringInterruptEntry = {
+  entry: PendingInterruptEntry;
+  payload?: WorkflowInterruptAnswerPayload;
+  consumed: boolean;
+};
+
 type SharedCheckpointRuntimeState = {
-  readonly isResuming: boolean;
-  readonly answeringInterrupt?: PendingInterruptEntry;
+  isResuming: boolean;
+  readonly answeringInterrupts: Map<string, MutableAnsweringInterruptEntry>;
   readonly initialPendingInterrupts: readonly PendingInterruptEntry[];
   readonly draftScopes: Record<string, ScopeCheckpoint>;
   readonly resumeReadableScopes: Record<string, ScopeCheckpoint>;
-  answeringConsumed: boolean;
 };
+
+const EMPTY_ANSWERING_MAP: ReadonlyMap<string, AnsweringInterruptRuntimeEntry> = new Map();
 
 /** 按优先级稳定排序待处理中断队列：priority=0（paymentPause）恒排在 priority=1（业务交互）之前。 */
 export const sortPendingInterrupts = (
@@ -54,6 +69,34 @@ const deleteScopeTree = (scopes: Record<string, ScopeCheckpoint>, targetScope: s
   }
 };
 
+const copyScopeTreeToReadable = ({
+  draftScopes,
+  resumeReadableScopes,
+  targetScope
+}: {
+  draftScopes: Record<string, ScopeCheckpoint>;
+  resumeReadableScopes: Record<string, ScopeCheckpoint>;
+  targetScope: string;
+}): void => {
+  const prefix = `${targetScope}/`;
+  for (const [key, value] of Object.entries(draftScopes)) {
+    if (key === targetScope || key.startsWith(prefix)) {
+      resumeReadableScopes[key] = cloneDeep(value);
+    }
+  }
+};
+
+const getPrimaryAnsweringInterrupt = (
+  answeringInterrupts: ReadonlyMap<string, MutableAnsweringInterruptEntry>
+): PendingInterruptEntry | undefined => {
+  let first: PendingInterruptEntry | undefined;
+  for (const item of answeringInterrupts.values()) {
+    if (!first) first = item.entry;
+    if (!item.consumed) return item.entry;
+  }
+  return first;
+};
+
 const createScopedContext = ({
   state,
   scopePath,
@@ -71,18 +114,26 @@ const createScopedContext = ({
       return state.isResuming && !bypassed;
     },
     get answeringInterrupt() {
-      return bypassed ? undefined : state.answeringInterrupt;
+      return bypassed ? undefined : getPrimaryAnsweringInterrupt(state.answeringInterrupts);
+    },
+    get answeringInterrupts(): ReadonlyMap<string, AnsweringInterruptRuntimeEntry> {
+      return bypassed ? EMPTY_ANSWERING_MAP : state.answeringInterrupts;
     },
     get initialPendingInterrupts() {
       return bypassed ? [] : state.initialPendingInterrupts;
     },
 
     isOnResumePath() {
-      if (!state.isResuming || bypassed || !state.answeringInterrupt) {
+      if (!state.isResuming || bypassed || state.answeringInterrupts.size === 0) {
         return false;
       }
-      const target = state.answeringInterrupt.scopePath;
-      return scopePath === target || target.startsWith(`${scopePath}/`);
+      for (const item of state.answeringInterrupts.values()) {
+        const target = item.entry.scopePath;
+        if (scopePath === target || target.startsWith(`${scopePath}/`)) {
+          return true;
+        }
+      }
+      return false;
     },
 
     forkScope(segment, opts) {
@@ -155,18 +206,44 @@ const createScopedContext = ({
     },
 
     consumeLeafInterrupt(expectedType, nodeId) {
-      if (!state.isResuming || bypassed || state.answeringConsumed || !state.answeringInterrupt) {
+      if (!state.isResuming || bypassed || state.answeringInterrupts.size === 0) {
         return undefined;
       }
-      if (
-        scopePath !== state.answeringInterrupt.scopePath ||
-        state.answeringInterrupt.sourceNodeId !== nodeId ||
-        state.answeringInterrupt.prompt.type !== expectedType
-      ) {
-        return undefined;
+      for (const item of state.answeringInterrupts.values()) {
+        if (item.consumed) continue;
+        if (
+          scopePath === item.entry.scopePath &&
+          item.entry.sourceNodeId === nodeId &&
+          item.entry.prompt.type === expectedType
+        ) {
+          item.consumed = true;
+          return {
+            interruptId: item.entry.interruptId,
+            ...(item.payload !== undefined ? { answerPayload: cloneDeep(item.payload) } : {})
+          };
+        }
       }
-      state.answeringConsumed = true;
-      return { interruptId: state.answeringInterrupt.interruptId };
+      return undefined;
+    },
+
+    registerHotResumeAnswers(items) {
+      if (items.length === 0) return;
+      state.isResuming = true;
+      for (const item of items) {
+        const entry = cloneDeep(item.entry);
+        state.answeringInterrupts.set(entry.interruptId, {
+          entry,
+          ...(item.payload !== undefined ? { payload: cloneDeep(item.payload) } : {}),
+          consumed: false
+        });
+        // 仅迁移本次被热唤醒分支的子树状态，绝不触碰仍在并发运行或继续挂起的兄弟分支。
+        const branchScope = `${scopePath}/${encodeScopeSegment(entry.rootEntryNodeId)}`;
+        copyScopeTreeToReadable({
+          draftScopes: state.draftScopes,
+          resumeReadableScopes: state.resumeReadableScopes,
+          targetScope: branchScope
+        });
+      }
     },
 
     clearScope(targetScope?: string) {
@@ -184,28 +261,82 @@ const createScopedContext = ({
 };
 
 /**
+ * 从跨进程运行输入（`activeCheckpoint`、`answeringInterrupt` 与 `interruptAnswers`）
+ * 还原按 `interruptId` 对齐的 `AnsweringInterruptInput[]` 列表（被 appChat / appTest / skillDebug 共享）。
+ */
+export const resolveAnsweringInterruptInputs = ({
+  checkpoint,
+  answeringInterrupt,
+  interruptAnswers
+}: {
+  checkpoint?: Pick<WorkflowCheckpointInput, 'pendingInterrupts'>;
+  answeringInterrupt?: PendingInterruptEntry;
+  interruptAnswers?: readonly WorkflowInterruptAnswerItem[];
+}): AnsweringInterruptInput[] | undefined => {
+  if (!checkpoint) return undefined;
+  if (interruptAnswers && interruptAnswers.length > 0) {
+    const pendingById = new Map(
+      checkpoint.pendingInterrupts.map((entry) => [entry.interruptId, entry])
+    );
+    const matched: AnsweringInterruptInput[] = [];
+    for (const answer of interruptAnswers) {
+      const entry = pendingById.get(answer.interruptId);
+      if (entry) {
+        matched.push({
+          entry,
+          ...(answer.payload !== undefined ? { payload: answer.payload } : {})
+        });
+      }
+    }
+    if (matched.length > 0) {
+      return matched;
+    }
+  }
+  return answeringInterrupt ? [{ entry: answeringInterrupt }] : undefined;
+};
+
+/**
  * 创建根作用域的 WorkflowCheckpointContext：
+ * - 支持多中断并发恢复（`answeringInterrupts`）与旧单中断兼容入口（`answeringInterrupt`）；
  * - 恢复启动时以 `cloneDeep(checkpoint.scopes)` 同时初始化可写草稿 `draftScopes`（保留兄弟分支）
  *   与一次性只读池 `resumeReadableScopes`（消费即弹出，防止循环回连与 LoopRun 后续迭代误消费）。
  */
 export const createWorkflowCheckpointContext = ({
   checkpoint,
   answeringInterrupt,
+  answeringInterrupts,
   rootScopePath = ROOT_WORKFLOW_SCOPE_PATH
 }: CreateWorkflowCheckpointContextParams = {}): WorkflowCheckpointContext => {
-  const resolvedAnsweringInterrupt =
-    answeringInterrupt === null
-      ? undefined
-      : (answeringInterrupt ?? checkpoint?.pendingInterrupts[0]);
-  const isResuming = Boolean(checkpoint && resolvedAnsweringInterrupt);
+  const resolvedEntries: AnsweringInterruptInput[] = (() => {
+    if (answeringInterrupts && answeringInterrupts.length > 0) {
+      return [...answeringInterrupts];
+    }
+    if (answeringInterrupt === null) {
+      return [];
+    }
+    const single = answeringInterrupt ?? checkpoint?.pendingInterrupts[0];
+    return single ? [{ entry: single }] : [];
+  })();
+
+  const isResuming = Boolean(checkpoint && resolvedEntries.length > 0);
+  const answeringMap = new Map<string, MutableAnsweringInterruptEntry>();
+  if (isResuming) {
+    for (const item of resolvedEntries) {
+      const clonedEntry = cloneDeep(item.entry);
+      answeringMap.set(clonedEntry.interruptId, {
+        entry: clonedEntry,
+        ...(item.payload !== undefined ? { payload: cloneDeep(item.payload) } : {}),
+        consumed: false
+      });
+    }
+  }
 
   const state: SharedCheckpointRuntimeState = {
     isResuming,
-    answeringInterrupt: isResuming ? cloneDeep(resolvedAnsweringInterrupt) : undefined,
+    answeringInterrupts: answeringMap,
     initialPendingInterrupts: checkpoint ? cloneDeep(checkpoint.pendingInterrupts) : [],
     draftScopes: checkpoint ? cloneDeep(checkpoint.scopes) : {},
-    resumeReadableScopes: checkpoint ? cloneDeep(checkpoint.scopes) : {},
-    answeringConsumed: false
+    resumeReadableScopes: checkpoint ? cloneDeep(checkpoint.scopes) : {}
   };
 
   return createScopedContext({

@@ -28,6 +28,7 @@ const CHAT_CHECKPOINT_PROJECTION = {
   chatId: 1,
   aiChatItemDataId: 1,
   usageId: 1,
+  appVersionId: 1,
   scopes: 1,
   pendingInterrupts: 1,
   createdAt: 1,
@@ -102,7 +103,12 @@ export class MongoChatCheckpointRepository
       scopes: parsed.scopes,
       pendingInterrupts: parsed.pendingInterrupts,
       updatedAt: timestamp,
-      ...(parsed.usageId !== undefined ? { usageId: parsed.usageId } : {})
+      ...(parsed.usageId !== undefined ? { usageId: parsed.usageId } : {}),
+      ...(parsed.appVersionId !== undefined ? { appVersionId: parsed.appVersionId } : {})
+    };
+    const unsetFields: Record<string, 1> = {
+      ...(parsed.usageId === undefined ? { usageId: 1 } : {}),
+      ...(parsed.appVersionId === undefined ? { appVersionId: 1 } : {})
     };
 
     const inActiveTx = this.isInActiveTransaction(txOpts);
@@ -116,7 +122,7 @@ export class MongoChatCheckpointRepository
             filter,
             {
               $set: setFields,
-              ...(parsed.usageId === undefined ? { $unset: { usageId: 1 } } : {}),
+              ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
               $setOnInsert: {
                 _id: this.oid(insertId),
                 createdAt: timestamp

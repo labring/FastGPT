@@ -172,11 +172,19 @@ export const runAppChatCompletionsViaTransport = async (
   const epoch = preparedRound.epoch ?? 1;
   const leaseValue = preparedRound.getGenerationLeaseValue?.();
   const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
+  const interruptAnswersPayload =
+    preparedRound.answeringInterrupts && preparedRound.answeringInterrupts.length > 0
+      ? preparedRound.answeringInterrupts.map((item) => ({
+          interruptId: item.entry.interruptId,
+          ...(item.payload !== undefined ? { payload: item.payload } : {})
+        }))
+      : undefined;
   const authorizedFiles = exportAuthorizedManifest({
     query: workflowUserQuestion.value,
     histories: newHistories,
     variables: entryVariables,
     checkpoint: preparedRound.activeCheckpoint,
+    interruptAnswers: interruptAnswersPayload,
     scope: { ...chatSource, uid, chatId: saveChatId }
   });
   const apiKeyId =
@@ -212,6 +220,7 @@ export const runAppChatCompletionsViaTransport = async (
     ...(preparedRound.answeringInterrupt
       ? { answeringInterrupt: preparedRound.answeringInterrupt }
       : {}),
+    ...(interruptAnswersPayload ? { interruptAnswers: interruptAnswersPayload } : {}),
     requestContext: {
       ...extractCurrentTraceCarrier(),
       lang: getLocale(req),

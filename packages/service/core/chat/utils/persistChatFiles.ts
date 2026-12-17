@@ -19,13 +19,44 @@ export const persistChatFiles = async ({
   contents,
   variables,
   variableList,
+  interruptAnswers,
   tx
 }: {
   contents: (UserChatItemType | AIChatItemType)[];
   variables?: Record<string, any>;
   variableList?: VariableItemType[];
+  interruptAnswers?: readonly { payload?: unknown }[];
   tx?: DbSession;
 }) => {
+  const extractFileKeysFromRecord = (record: unknown): string[] => {
+    if (!record || typeof record !== 'object') return [];
+    const keys: string[] = [];
+    if (Array.isArray(record)) {
+      record.forEach((field) => {
+        if (isFileValueWithKey(field)) {
+          keys.push(field.key);
+        } else if (field && typeof field === 'object' && Array.isArray((field as any).value)) {
+          (field as any).value.forEach((file: unknown) => {
+            if (isFileValueWithKey(file)) {
+              keys.push(file.key);
+            }
+          });
+        }
+      });
+      return keys;
+    }
+    Object.values(record as Record<string, unknown>).forEach((fieldValue) => {
+      if (Array.isArray(fieldValue)) {
+        fieldValue.forEach((file) => {
+          if (isFileValueWithKey(file)) {
+            keys.push(file.key);
+          }
+        });
+      }
+    });
+    return keys;
+  };
+
   const contentFileKeys = contents
     .map((item) => {
       if (item.value && Array.isArray(item.value)) {
@@ -41,30 +72,7 @@ export const persistChatFiles = async ({
           if ('text' in valueItem && valueItem.text?.content) {
             try {
               const parsed = JSON.parse(valueItem.text.content);
-              // 2.1 plugin input - 数组格式
-              if (Array.isArray(parsed)) {
-                parsed.forEach((field) => {
-                  if (field.value && Array.isArray(field.value)) {
-                    field.value.forEach((file: { key: string }) => {
-                      if (file.key && typeof file.key === 'string') {
-                        keys.push(file.key);
-                      }
-                    });
-                  }
-                });
-              }
-              // 2.2 form input - 对象格式 { "字段名": [{ key, url, ... }] }
-              else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                Object.values(parsed).forEach((fieldValue) => {
-                  if (Array.isArray(fieldValue)) {
-                    fieldValue.forEach((file) => {
-                      if (isFileValueWithKey(file)) {
-                        keys.push(file.key);
-                      }
-                    });
-                  }
-                });
-              }
+              keys.push(...extractFileKeysFromRecord(parsed));
             } catch {}
           }
 
@@ -75,6 +83,20 @@ export const persistChatFiles = async ({
     })
     .flat()
     .filter(Boolean) as string[];
+
+  const interruptAnswerFileKeys: string[] = [];
+  if (interruptAnswers && interruptAnswers.length > 0) {
+    interruptAnswers.forEach((answer) => {
+      if (answer.payload === undefined) return;
+      if (typeof answer.payload === 'string') {
+        try {
+          interruptAnswerFileKeys.push(...extractFileKeysFromRecord(JSON.parse(answer.payload)));
+        } catch {}
+      } else {
+        interruptAnswerFileKeys.push(...extractFileKeysFromRecord(answer.payload));
+      }
+    });
+  }
 
   const variableFileKeys: string[] = [];
   if (variables && variableList) {
@@ -92,7 +114,9 @@ export const persistChatFiles = async ({
     });
   }
 
-  const allFileKeys = [...new Set([...contentFileKeys, ...variableFileKeys])];
+  const allFileKeys = [
+    ...new Set([...contentFileKeys, ...interruptAnswerFileKeys, ...variableFileKeys])
+  ];
 
   if (allFileKeys.length > 0) {
     await removeS3TTL({ key: allFileKeys, bucketName: 'private', tx });

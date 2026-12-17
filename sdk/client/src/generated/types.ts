@@ -541,6 +541,13 @@ export type ChatCompletionsV2Req = {
   showSkillReferences?: boolean;
   /** 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝 */
   interruptId?: string;
+  /** 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表 */
+  interruptAnswers?: Array<{
+    /** 待响应的交互中断 ID */
+    interruptId: string;
+    /** 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略） */
+    payload?: string | Record<string, unknown>;
+  }>;
   /** API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段 */
   customUid?: string;
   authProxy?:
@@ -883,6 +890,150 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
+      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
+      activeInterrupts?: Array<
+        | {
+            type: 'userSelect';
+            params: {
+              description: string;
+              userSelectOptions: Array<{
+                key: string;
+                value: string;
+              }>;
+              userSelectedVal?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'userInput';
+            params: {
+              description: string;
+              inputForm: Array<{
+                /** 单次对话允许选择的最大文件数量 */
+                maxFiles?: number;
+                /** 是否允许在对话中选择普通文件 */
+                canSelectFile?: boolean;
+                /** 是否允许在对话中选择图片 */
+                canSelectImg?: boolean;
+                /** 是否允许在对话中选择视频 */
+                canSelectVideo?: boolean;
+                /** 是否允许在对话中选择音频 */
+                canSelectAudio?: boolean;
+                /** 是否允许选择自定义扩展名的文件 */
+                canSelectCustomFileExtension?: boolean;
+                /** 允许选择的自定义文件扩展名列表 */
+                customFileExtensionList?: string[];
+                type:
+                  | 'reference'
+                  | 'input'
+                  | 'textarea'
+                  | 'numberInput'
+                  | 'switch'
+                  | 'select'
+                  | 'multipleSelect'
+                  | 'JSONEditor'
+                  | 'addInputParam'
+                  | 'customVariable'
+                  | 'selectApp'
+                  | 'selectLLMModel'
+                  | 'settingLLMModel'
+                  | 'selectDataset'
+                  | 'selectDatasetParamsModal'
+                  | 'settingDatasetQuotePrompt'
+                  | 'hidden'
+                  | 'custom'
+                  | 'selectSkill'
+                  | 'selectTool'
+                  | 'fileSelect'
+                  | 'timePointSelect'
+                  | 'timeRangeSelect'
+                  | 'password'
+                  | 'datasetTagFilter'
+                  | 'off'
+                  | 'agentGenerated';
+                key: string;
+                label: string;
+                /** 当前填写值 */
+                value?: unknown;
+                description?: string;
+                /** 默认值 */
+                defaultValue?: unknown;
+                required: boolean;
+                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
+                timeRangeStart?: string;
+                timeRangeEnd?: string;
+                maxLength?: number;
+                minLength?: number;
+                max?: number;
+                min?: number;
+                list?: Array<{
+                  label: string;
+                  value: string;
+                }>;
+                canLocalUpload?: boolean;
+                canUrlUpload?: boolean;
+              }>;
+              /**
+               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+               * @deprecated
+               */
+              submitted?: boolean;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'paymentPause';
+            params: {
+              description?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'agentAsk';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'workflowBuilderPreview';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -1680,6 +1831,150 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
+      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
+      activeInterrupts?: Array<
+        | {
+            type: 'userSelect';
+            params: {
+              description: string;
+              userSelectOptions: Array<{
+                key: string;
+                value: string;
+              }>;
+              userSelectedVal?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'userInput';
+            params: {
+              description: string;
+              inputForm: Array<{
+                /** 单次对话允许选择的最大文件数量 */
+                maxFiles?: number;
+                /** 是否允许在对话中选择普通文件 */
+                canSelectFile?: boolean;
+                /** 是否允许在对话中选择图片 */
+                canSelectImg?: boolean;
+                /** 是否允许在对话中选择视频 */
+                canSelectVideo?: boolean;
+                /** 是否允许在对话中选择音频 */
+                canSelectAudio?: boolean;
+                /** 是否允许选择自定义扩展名的文件 */
+                canSelectCustomFileExtension?: boolean;
+                /** 允许选择的自定义文件扩展名列表 */
+                customFileExtensionList?: string[];
+                type:
+                  | 'reference'
+                  | 'input'
+                  | 'textarea'
+                  | 'numberInput'
+                  | 'switch'
+                  | 'select'
+                  | 'multipleSelect'
+                  | 'JSONEditor'
+                  | 'addInputParam'
+                  | 'customVariable'
+                  | 'selectApp'
+                  | 'selectLLMModel'
+                  | 'settingLLMModel'
+                  | 'selectDataset'
+                  | 'selectDatasetParamsModal'
+                  | 'settingDatasetQuotePrompt'
+                  | 'hidden'
+                  | 'custom'
+                  | 'selectSkill'
+                  | 'selectTool'
+                  | 'fileSelect'
+                  | 'timePointSelect'
+                  | 'timeRangeSelect'
+                  | 'password'
+                  | 'datasetTagFilter'
+                  | 'off'
+                  | 'agentGenerated';
+                key: string;
+                label: string;
+                /** 当前填写值 */
+                value?: unknown;
+                description?: string;
+                /** 默认值 */
+                defaultValue?: unknown;
+                required: boolean;
+                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
+                timeRangeStart?: string;
+                timeRangeEnd?: string;
+                maxLength?: number;
+                minLength?: number;
+                max?: number;
+                min?: number;
+                list?: Array<{
+                  label: string;
+                  value: string;
+                }>;
+                canLocalUpload?: boolean;
+                canUrlUpload?: boolean;
+              }>;
+              /**
+               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+               * @deprecated
+               */
+              submitted?: boolean;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'paymentPause';
+            params: {
+              description?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'agentAsk';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'workflowBuilderPreview';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -2477,6 +2772,150 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
+      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
+      activeInterrupts?: Array<
+        | {
+            type: 'userSelect';
+            params: {
+              description: string;
+              userSelectOptions: Array<{
+                key: string;
+                value: string;
+              }>;
+              userSelectedVal?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'userInput';
+            params: {
+              description: string;
+              inputForm: Array<{
+                /** 单次对话允许选择的最大文件数量 */
+                maxFiles?: number;
+                /** 是否允许在对话中选择普通文件 */
+                canSelectFile?: boolean;
+                /** 是否允许在对话中选择图片 */
+                canSelectImg?: boolean;
+                /** 是否允许在对话中选择视频 */
+                canSelectVideo?: boolean;
+                /** 是否允许在对话中选择音频 */
+                canSelectAudio?: boolean;
+                /** 是否允许选择自定义扩展名的文件 */
+                canSelectCustomFileExtension?: boolean;
+                /** 允许选择的自定义文件扩展名列表 */
+                customFileExtensionList?: string[];
+                type:
+                  | 'reference'
+                  | 'input'
+                  | 'textarea'
+                  | 'numberInput'
+                  | 'switch'
+                  | 'select'
+                  | 'multipleSelect'
+                  | 'JSONEditor'
+                  | 'addInputParam'
+                  | 'customVariable'
+                  | 'selectApp'
+                  | 'selectLLMModel'
+                  | 'settingLLMModel'
+                  | 'selectDataset'
+                  | 'selectDatasetParamsModal'
+                  | 'settingDatasetQuotePrompt'
+                  | 'hidden'
+                  | 'custom'
+                  | 'selectSkill'
+                  | 'selectTool'
+                  | 'fileSelect'
+                  | 'timePointSelect'
+                  | 'timeRangeSelect'
+                  | 'password'
+                  | 'datasetTagFilter'
+                  | 'off'
+                  | 'agentGenerated';
+                key: string;
+                label: string;
+                /** 当前填写值 */
+                value?: unknown;
+                description?: string;
+                /** 默认值 */
+                defaultValue?: unknown;
+                required: boolean;
+                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
+                timeRangeStart?: string;
+                timeRangeEnd?: string;
+                maxLength?: number;
+                minLength?: number;
+                max?: number;
+                min?: number;
+                list?: Array<{
+                  label: string;
+                  value: string;
+                }>;
+                canLocalUpload?: boolean;
+                canUrlUpload?: boolean;
+              }>;
+              /**
+               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+               * @deprecated
+               */
+              submitted?: boolean;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'paymentPause';
+            params: {
+              description?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'agentAsk';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'workflowBuilderPreview';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -3272,6 +3711,150 @@ export type ChatInitRes =
       chatGenerateStatus?: 0 | 1;
       /** 是否已读 */
       hasBeenRead?: boolean;
+      /** 当前会话待处理的活跃交互卡片列表（由服务端断点与运行态权威投影） */
+      activeInterrupts?: Array<
+        | {
+            type: 'userSelect';
+            params: {
+              description: string;
+              userSelectOptions: Array<{
+                key: string;
+                value: string;
+              }>;
+              userSelectedVal?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'userInput';
+            params: {
+              description: string;
+              inputForm: Array<{
+                /** 单次对话允许选择的最大文件数量 */
+                maxFiles?: number;
+                /** 是否允许在对话中选择普通文件 */
+                canSelectFile?: boolean;
+                /** 是否允许在对话中选择图片 */
+                canSelectImg?: boolean;
+                /** 是否允许在对话中选择视频 */
+                canSelectVideo?: boolean;
+                /** 是否允许在对话中选择音频 */
+                canSelectAudio?: boolean;
+                /** 是否允许选择自定义扩展名的文件 */
+                canSelectCustomFileExtension?: boolean;
+                /** 允许选择的自定义文件扩展名列表 */
+                customFileExtensionList?: string[];
+                type:
+                  | 'reference'
+                  | 'input'
+                  | 'textarea'
+                  | 'numberInput'
+                  | 'switch'
+                  | 'select'
+                  | 'multipleSelect'
+                  | 'JSONEditor'
+                  | 'addInputParam'
+                  | 'customVariable'
+                  | 'selectApp'
+                  | 'selectLLMModel'
+                  | 'settingLLMModel'
+                  | 'selectDataset'
+                  | 'selectDatasetParamsModal'
+                  | 'settingDatasetQuotePrompt'
+                  | 'hidden'
+                  | 'custom'
+                  | 'selectSkill'
+                  | 'selectTool'
+                  | 'fileSelect'
+                  | 'timePointSelect'
+                  | 'timeRangeSelect'
+                  | 'password'
+                  | 'datasetTagFilter'
+                  | 'off'
+                  | 'agentGenerated';
+                key: string;
+                label: string;
+                /** 当前填写值 */
+                value?: unknown;
+                description?: string;
+                /** 默认值 */
+                defaultValue?: unknown;
+                required: boolean;
+                timeGranularity?: 'day' | 'hour' | 'minute' | 'second';
+                timeRangeStart?: string;
+                timeRangeEnd?: string;
+                maxLength?: number;
+                minLength?: number;
+                max?: number;
+                min?: number;
+                list?: Array<{
+                  label: string;
+                  value: string;
+                }>;
+                canLocalUpload?: boolean;
+                canUrlUpload?: boolean;
+              }>;
+              /**
+               * 已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status
+               * @deprecated
+               */
+              submitted?: boolean;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'paymentPause';
+            params: {
+              description?: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'agentAsk';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始工具参数 JSON 字符串，保存及恢复时不重新序列化 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+        | {
+            type: 'workflowBuilderPreview';
+            params: {
+              /** 模型返回的原始 tool call ID */
+              toolCallId: string;
+              /** 模型原始 Preview 工具参数 JSON 字符串，展示时解析，恢复时原样使用 */
+              arguments: string;
+            };
+            /** 服务端签发的不透明交互 ID */
+            interruptId: string;
+            /** 卡片展示状态 */
+            status: 'pending' | 'submitted' | 'expired';
+            /** 产生该交互的来源节点名称 */
+            nodeName?: string;
+          }
+      >;
       /** 应用配置 */
       app: {
         /** 聊天配置 */
@@ -5255,6 +5838,8 @@ export type ChatRecordsListByAnchorRes = {
                 interruptId: string;
                 /** 卡片展示状态 */
                 status: 'pending' | 'submitted' | 'expired';
+                /** 产生该交互的来源节点名称 */
+                nodeName?: string;
               }
             | {
                 type: 'userInput';
@@ -5335,6 +5920,8 @@ export type ChatRecordsListByAnchorRes = {
                 interruptId: string;
                 /** 卡片展示状态 */
                 status: 'pending' | 'submitted' | 'expired';
+                /** 产生该交互的来源节点名称 */
+                nodeName?: string;
               }
             | {
                 type: 'paymentPause';
@@ -5345,6 +5932,8 @@ export type ChatRecordsListByAnchorRes = {
                 interruptId: string;
                 /** 卡片展示状态 */
                 status: 'pending' | 'submitted' | 'expired';
+                /** 产生该交互的来源节点名称 */
+                nodeName?: string;
               }
             | {
                 type: 'agentAsk';
@@ -5358,6 +5947,8 @@ export type ChatRecordsListByAnchorRes = {
                 interruptId: string;
                 /** 卡片展示状态 */
                 status: 'pending' | 'submitted' | 'expired';
+                /** 产生该交互的来源节点名称 */
+                nodeName?: string;
               }
             | {
                 type: 'workflowBuilderPreview';
@@ -5371,6 +5962,8 @@ export type ChatRecordsListByAnchorRes = {
                 interruptId: string;
                 /** 卡片展示状态 */
                 status: 'pending' | 'submitted' | 'expired';
+                /** 产生该交互的来源节点名称 */
+                nodeName?: string;
               };
           plan?: {
             planId: string;

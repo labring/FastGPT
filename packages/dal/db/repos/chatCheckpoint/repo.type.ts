@@ -25,6 +25,8 @@ export const ChatCheckpointDomainReadSchema = z.object({
   chatId: ChatIdSchema.min(1),
   aiChatItemDataId: z.string().min(1),
   usageId: optionalNullToUndefined(z.string().min(1)),
+  /** 创建断点时的应用发布版本 ID，用于恢复前拦截画布改版导致的陈年断点漂移。 */
+  appVersionId: optionalNullToUndefined(z.string().min(1)),
   /** 按 scopePath 索引的扁平作用域断点表（含各层 dag 游标与容器私有 nodeState）。 */
   scopes: z.record(z.string(), ScopeCheckpointSchema),
   /** 按优先级排序的待处理中断队列（priority=0 的 paymentPause 始终排最前；队首即当前展示卡片）。 */
@@ -44,6 +46,7 @@ export const UpsertChatCheckpointWriteSchema = z.object({
   chatId: ChatIdSchema.min(1),
   aiChatItemDataId: z.string().min(1).max(256),
   usageId: z.string().min(1).max(64).optional(),
+  appVersionId: z.string().min(1).max(128).optional(),
   scopes: z.record(z.string(), ScopeCheckpointSchema),
   pendingInterrupts: z.array(PendingInterruptEntrySchema).min(1)
 });

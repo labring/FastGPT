@@ -2,14 +2,37 @@ import type z from 'zod';
 import type {
   DagCursor,
   PendingInterruptEntry,
-  ScopeCheckpoint
+  ScopeCheckpoint,
+  WorkflowInterruptAnswerPayload
 } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+
+/** 单条待消费的交互续跑项（含服务端权威中断描述与该中断专属答卷载荷）。 */
+export type AnsweringInterruptRuntimeEntry = {
+  readonly entry: PendingInterruptEntry;
+  readonly payload?: WorkflowInterruptAnswerPayload;
+  readonly consumed: boolean;
+};
+
+/** 构造或热唤醒多中断续跑上下文时的输入项。 */
+export type AnsweringInterruptInput = {
+  entry: PendingInterruptEntry;
+  payload?: WorkflowInterruptAnswerPayload;
+};
+
+/** 叶子交互节点一次性消费返回的命中结果。 */
+export type ConsumedLeafInterrupt = {
+  interruptId: string;
+  answerPayload?: WorkflowInterruptAnswerPayload;
+};
 
 /** 工作流或子容器因交互节点 / 欠费暂停时向上返回的轻量结果。 */
 export type WorkflowSuspendResult = {
   pendingInterrupts: PendingInterruptEntry[];
+  /** 队首卡片（兼容旧单卡调用方，恒等于 clientCards[0]）。 */
   clientCard: ClientInteractiveCard;
+  /** 本次挂起面向客户端展示的全部扁平交互卡片（欠费暂停时仅含 priority=0 卡；普通交互含全部并发 pending 卡）。 */
+  clientCards: ClientInteractiveCard[];
   scopes: Record<string, ScopeCheckpoint>;
 };
 
@@ -19,11 +42,14 @@ export type WorkflowSuspendResult = {
 export type WorkflowCheckpointContext = {
   readonly scopePath: string;
   readonly isResuming: boolean;
+  /** 兼容旧单中断调用方：返回首个待消费或首个已注册的回答中断。 */
   readonly answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮（或热唤醒注入）全部待恢复的中断映射（按 interruptId 索引，支持多分支并发恢复）。 */
+  readonly answeringInterrupts: ReadonlyMap<string, AnsweringInterruptRuntimeEntry>;
   /** 本轮恢复启动时原始断点中的全部待处理中断只读快照（用于队列计算 carryover）。 */
   readonly initialPendingInterrupts: readonly PendingInterruptEntry[];
 
-  /** 判断当前作用域是否处于本次恢复目标路径上（被 pre_execute bypass 时恒为 false）。 */
+  /** 判断当前作用域是否处于本次任意恢复目标路径上（被 pre_execute bypass 时恒为 false）。 */
   isOnResumePath: () => boolean;
 
   /** 派生子作用域上下文；'pre_execute' 节点与 LoopRun 非恢复迭代传 bypass: true 彻底隔离旧断点。 */
@@ -39,11 +65,17 @@ export type WorkflowCheckpointContext = {
   /** 容器暂停时写入私有状态到 checkpointDraft.scopes[scopePath].nodeState。 */
   writeNodeState: (state: Record<string, unknown>) => void;
 
-  /** 严格一次性消费本次叶子回答（置 answeringConsumed = true），防止循环回连或后续迭代重复消费同一答案。 */
+  /** 严格一次性消费当前作用域匹配的叶子回答（置对应条目 consumed = true），并返回该中断专属答卷载荷。 */
   consumeLeafInterrupt: (
     expectedType: 'userSelect' | 'userInput',
     nodeId: string
-  ) => { interruptId: string } | undefined;
+  ) => ConsumedLeafInterrupt | undefined;
+
+  /**
+   * 运行中热唤醒注入：将指定中断对应的 `draftScopes` 分支子树局部迁移至 `resumeReadableScopes`
+   * 并写入 `answeringInterrupts`，使该分支可在同一进程内与运行中的兄弟分支并发续跑。
+   */
+  registerHotResumeAnswers: (items: readonly AnsweringInterruptInput[]) => void;
 
   /** 节点正常完成（返回 0 中断）后清理当前作用域及 `${scopePath}/` 后代，不影响兄弟作用域。 */
   clearScope: (targetScope?: string) => void;

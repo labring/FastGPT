@@ -60,6 +60,7 @@ import { runAppChatCompletionsViaTransport } from '@/service/core/workflow/compl
 import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import type { WorkflowStreamResponseContext } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
+import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import {
   getCompletionStartHookText,
   normalizeCompletionMessages
@@ -80,7 +81,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     responseChatItemId,
     metadata,
     authProxy,
-    interruptId
+    interruptId,
+    interruptAnswers
   } = completionBody;
   const { retainDatasetCite } = completionBody;
   let { detail, variables } = completionBody;
@@ -194,13 +196,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const isPlugin = app.type === AppTypeEnum.workflowTool;
     const pluginFixedTitle = isPlugin ? variables.cTime || formatTime2YMDHM(new Date()) : undefined;
 
+    const hasInterruptAnswers = Boolean(interruptAnswers && interruptAnswers.length > 0);
     // Check message type
     if (isPlugin) {
       detail = true;
-    } else {
-      if (messages.length === 0) {
-        throw new UserError('messages is empty');
-      }
+    } else if (!hasInterruptAnswers && messages.length === 0) {
+      throw new UserError('messages is empty');
     }
 
     const workflowVersion = await getAppLatestVersion(app._id, app);
@@ -217,10 +218,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
 
       const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
-      if (!latestHumanChat) {
-        throw new Error('User question is empty');
+      if (latestHumanChat) {
+        return latestHumanChat;
       }
-      return latestHumanChat;
+      if (hasInterruptAnswers && interruptAnswers) {
+        return formatInterruptAnswersAsUserContent(interruptAnswers);
+      }
+      throw new Error('User question is empty');
     })();
 
     // Get and concat history;
@@ -307,6 +311,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
       interruptId,
+      ...(hasInterruptAnswers ? { interruptAnswers } : {}),
+      ...(versionId ? { appVersionId: String(versionId) } : {}),
       fixedTitle: pluginFixedTitle,
       locale: getLocale(req),
       deferTitleGeneration: true,
