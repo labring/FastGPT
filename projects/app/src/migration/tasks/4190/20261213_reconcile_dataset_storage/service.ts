@@ -55,6 +55,7 @@ type Chunk = {
   datasetId: Types.ObjectId;
   collectionId: Types.ObjectId;
   indexes?: { dataId?: string | null }[];
+  indexesInvalidObject?: boolean;
 };
 
 const scopeOf = (row: Chunk | VectorRow, storeKey: string) =>
@@ -247,7 +248,9 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
           datasetId: 1,
           collectionId: 1,
           // 点路径投影会丢掉历史 null 或标量。逐项保留占位，补建时才能按原下标更新；
-          // 历史损坏块若 indexes 非数组或元素非对象，先兜底为 [] / {}，避免 $map 触发 Mongo 28651。
+          // 历史损坏块若 indexes 为非数组标量或元素非对象，先兜底为 [] / {}，避免 $map 触发 Mongo 28651；
+          // 若 indexes 为单个非数组 BSON object（可能持有有效引用），单独标记并在后续校验中显式报错。
+          indexesInvalidObject: { $eq: [{ $type: '$indexes' }, 'object'] },
           indexes: {
             $cond: {
               if: { $isArray: '$indexes' },
@@ -278,6 +281,9 @@ export async function scanChunks(context: SystemMigrationContext, state: Dataset
   const ids = new Set<string>();
   for (const row of rows) {
     try {
+      if (row.indexesInvalidObject) {
+        throw new Error('Invalid non-array object indexes');
+      }
       // 历史索引可能没有 ID。保留同分块的有效引用，非空非法值仍须拦截。
       for (const { dataId } of row.indexes ?? []) {
         if (dataId !== undefined && dataId !== null && dataId !== '')
@@ -432,7 +438,15 @@ export async function scanVectors(
     { ...primary, projection: { _id: 0, 'indexes.dataId': 1 } }
   );
   for await (const row of liveRows) {
-    for (const index of row.indexes ?? []) livePage.add(index.dataId);
+    const rawIndexes: unknown = row.indexes;
+    const rowIndexes: Array<{ dataId?: unknown }> = Array.isArray(rawIndexes)
+      ? rawIndexes
+      : rawIndexes && typeof rawIndexes === 'object'
+        ? [rawIndexes as { dataId?: unknown }]
+        : [];
+    for (const index of rowIndexes) {
+      if (typeof index?.dataId === 'string') livePage.add(index.dataId);
+    }
   }
 
   const tasks = injectRepo(VectorTaskRepoToken);

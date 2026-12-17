@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -9,7 +9,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getDbRuntime } from '../../../../db/runtime';
+import { runInTransaction } from '../../../../db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
@@ -20,7 +21,10 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { datasetDataMongoCollection } from '../../../../db/repos/datasetData/mongo/schema';
+import {
+  datasetDataMongoCollection,
+  type DatasetDataMongoDoc
+} from '../../../../db/repos/datasetData/mongo/schema';
 
 const backends = createContractBackends({
   mongoCollections: [datasetDataMongoCollection]
@@ -643,6 +647,56 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect(repairedScalarDoc?.indexes).toEqual([
       { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-scalar-fixed', text: 'fixed' }
     ]);
+
+    // 2c. 历史损坏单对象 indexes（非数组 BSON object，可能持有手工索引）下 updateSystemIndexesAndContent 必须拒绝覆盖
+    const objectIndexesId = createEntityId();
+    const objectCollectionId = createEntityId();
+    const legacyObjectIndex = {
+      type: DatasetDataIndexTypeEnum.custom,
+      dataId: 'v1',
+      text: 'keep this'
+    };
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(objectIndexesId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(objectCollectionId),
+        q: 'legacy single object indexes',
+        a: '',
+        indexes: legacyObjectIndex,
+        updateTime: new Date('2025-02-01T00:00:00.000Z')
+      }
+    });
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: objectIndexesId,
+        q: 'updated body only',
+        a: 'updated a',
+        replaceAllIndexes: false,
+        expectedVectorIds: [],
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'v2', text: 'sys' }],
+        expectedUpdateTime: new Date('2025-02-01T00:00:00.000Z'),
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(0);
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: objectIndexesId,
+        q: 'updated body without expectedVectorIds',
+        a: 'updated a',
+        replaceAllIndexes: false,
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'v2', text: 'sys' }],
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(0);
+    const untouchedObjectDoc = await getDbRuntime('mongo')
+      .bindMongoModel<DatasetDataMongoDoc, Model<DatasetDataMongoDoc>>(datasetDataMongoCollection)
+      .collection.findOne({ _id: new Types.ObjectId(objectIndexesId) });
+    expect(untouchedObjectDoc?.indexes).toEqual(legacyObjectIndex);
+    expect(untouchedObjectDoc?.q).toBe('legacy single object indexes');
 
     // 3. replaceCustomIndex: null CAS 成功，并发写成 BSON Date 后拒绝
     const replaceOkId = await insertDocWithUpdateTimeState({ suffix: 'replace-ok' });

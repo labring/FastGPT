@@ -444,6 +444,14 @@ const SAFE_INDEXES_ARRAY_EXPR = {
   $cond: [{ $isArray: '$indexes' }, '$indexes', []]
 } as const;
 
+/**
+ * 在 `$expr` 中 `$type` 会精确区分 `'array'` 与单文档 `'object'`（不同于顶层查询的 `$type: 'object'`）。
+ * 单对象形态的 `indexes` 可能持有历史手工索引，CAS 与部分保留更新必须拒绝覆盖，防止静默丢失手工索引。
+ */
+const NOT_OBJECT_INDEXES_EXPR = {
+  $ne: [{ $type: '$indexes' }, 'object']
+} as const;
+
 /* 同一毫秒内也可能先后替换索引。按原顺序比较真实引用，阻止旧快照重新挂回已退出的 ID。 */
 const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[], systemOnly = false) => {
   if (!expectedVectorIds) return {};
@@ -465,9 +473,14 @@ const buildIndexSnapshotFilter = (expectedVectorIds?: readonly string[], systemO
   };
   return {
     $expr: {
-      $eq: [
-        { $map: { input: indexes, as: 'index', in: '$$index.dataId' } },
-        { $literal: expectedVectorIds }
+      $and: [
+        NOT_OBJECT_INDEXES_EXPR,
+        {
+          $eq: [
+            { $map: { input: indexes, as: 'index', in: '$$index.dataId' } },
+            { $literal: expectedVectorIds }
+          ]
+        }
       ]
     }
   };
@@ -2651,6 +2664,9 @@ export class MongoDatasetDataRepository
     const filter: FilterQuery<DatasetDataMongoDoc> = {
       _id: idOid,
       ...buildIndexSnapshotFilter(expectedVectorIds, !replaceAllIndexes),
+      ...(expectedVectorIds === undefined && !replaceAllIndexes
+        ? { $expr: NOT_OBJECT_INDEXES_EXPR }
+        : {}),
       ...(expectedUpdateTime !== undefined
         ? buildExpectedUpdateTimeFilter(expectedUpdateTime)
         : {}),

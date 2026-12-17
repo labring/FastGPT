@@ -12,6 +12,7 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as vectors from '@fastgpt/service/common/vectorDB/controller';
 import type { VectorRow } from '@fastgpt/service/common/vectorDB/type';
 import {
+  getStoreKey as getVectorStoreKey,
   registerVectorWrite,
   processVectorTasks
 } from '@fastgpt/service/core/dataset/vectorTask/service';
@@ -24,6 +25,7 @@ import { createSystemMigrationRunner } from '@/migration/runner';
 import { retrySystemMigration, startManualSystemMigration } from '@/migration/service';
 import { DATASET_STORAGE_MIGRATION_ID } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { reconcileDatasetStorage } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage';
+import { scanVectors } from '@/migration/tasks/4190/20261213_reconcile_dataset_storage/service';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@/migration/constants', async (original) => ({
@@ -642,6 +644,47 @@ describe('dataset storage migration', () => {
     expect(await chunks().findOne({ _id: mixedItemsChunk._id })).toMatchObject({
       indexes: mixedItemsChunk.indexes
     });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+  });
+
+  it('fails chunk scan on non-array object indexes with failedRecords and handles single-object liveRows safely in scanVectors', async () => {
+    const { context } = createContext();
+    const objectIndexes = index('1');
+    const objectChunk = {
+      _id: oid(),
+      ...scope,
+      indexes: objectIndexes
+    };
+    await chunks().insertOne(objectChunk);
+
+    await expect(reconcileDatasetStorage(context)).rejects.toThrow('Invalid chunk reference');
+    expect(await context.getFailedRecords()).toMatchObject([
+      { stageKey: 'chunks', data: { chunkId: String(objectChunk._id) } }
+    ]);
+    expect(await chunks().findOne({ _id: objectChunk._id })).toMatchObject({
+      indexes: objectIndexes
+    });
+    expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
+
+    // 即使跳过第一阶段直接从 scanVectors 反查，单对象 indexes 命中 'indexes.dataId' 也不抛错且不会误登记为孤儿向量
+    const directState = await scanVectors(createContext().context, {
+      storeKey: getVectorStoreKey(),
+      endId: String(objectChunk._id),
+      before: Date.now(),
+      lastId: String(objectChunk._id),
+      after: null,
+      chunksDone: true,
+      vectorsDone: false,
+      matched: 1,
+      chunks: 1,
+      repaired: 0,
+      skipped: 0,
+      skippedIds: [],
+      vectors: 0,
+      protectedCount: 0,
+      retired: 0
+    });
+    expect(directState).toMatchObject({ vectors: 1, retired: 0 });
     expect(await tasks().countDocuments({ type: 'deleting' })).toBe(0);
   });
 });
