@@ -805,6 +805,7 @@ export type DatasetDataRepository = {
       teamId: string;
       datasetId: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       maxRows?: number;
     } & DbReadOptions
   ) => Promise<DatasetDataBackupExportSchemaDTO>;
@@ -814,6 +815,7 @@ export type DatasetDataRepository = {
       teamId: string;
       datasetId: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       maxRows?: number;
       signal?: AbortSignal;
     } & DbReadOptions
@@ -835,6 +837,26 @@ export type DatasetDataRepository = {
     collectionId: string;
     vectorIds: string[];
   }) => Promise<string[]>;
+  listDeletionBatch: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionIds: readonly string[];
+    tx: DbSession;
+  }) => Promise<
+    {
+      _id: string;
+      datasetId: string;
+      collectionId: string;
+      vectorIds: string[];
+      imageId?: string;
+    }[]
+  >;
+  deleteBatch: (params: {
+    teamId: string;
+    datasetId: string;
+    ids: readonly string[];
+    tx: DbSession;
+  }) => Promise<number>;
   listVectorTargets: (params: {
     teamId: string;
     datasetIds: readonly string[];

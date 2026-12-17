@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -74,10 +75,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
 
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const collectionIds = readableCollectionIds?.map(String);
+  // 全库导出可跳过文件 ACL，仍需排除后台尚在清理的分块。
+  const excludedCollectionIds = await injectRepo(DatasetCollectionRepoToken).listDeletingIds({
+    teamId: datasetTeamId,
+    datasetId: String(dataset._id)
+  });
   const exportSchema = await datasetDataRepo.getBackupExportSchema({
     teamId: datasetTeamId,
     datasetId: String(dataset._id),
     collectionIds,
+    excludedCollectionIds,
     maxRows: maxBackupDataRows,
     useReadReplica: true
   });
@@ -97,6 +104,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       teamId: datasetTeamId,
       datasetId: String(dataset._id),
       collectionIds,
+      excludedCollectionIds,
       maxRows: maxBackupDataRows,
       signal,
       useReadReplica: true

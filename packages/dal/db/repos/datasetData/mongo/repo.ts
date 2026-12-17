@@ -1093,6 +1093,7 @@ export class MongoDatasetDataRepository
     teamId,
     datasetId,
     collectionIds,
+    excludedCollectionIds,
     maxRows = DEFAULT_BACKUP_EXPORT_LIMIT,
     tx,
     useReadReplica
@@ -1100,6 +1101,7 @@ export class MongoDatasetDataRepository
     teamId: string;
     datasetId: string;
     collectionIds?: readonly string[];
+    excludedCollectionIds?: readonly string[];
     maxRows?: number;
   } & DbReadOptions): Promise<DatasetDataBackupExportSchemaDTO> {
     const readOpts = this.readOpts({ tx, useReadReplica });
@@ -1129,7 +1131,10 @@ export class MongoDatasetDataRepository
           $match: {
             teamId: teamOid,
             datasetId: datasetOid,
-            ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {})
+            ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {}),
+            ...(excludedCollectionIds?.length
+              ? { $and: [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }] }
+              : {})
           }
         },
         { $sort: { _id: 1 } },
@@ -1174,6 +1179,7 @@ export class MongoDatasetDataRepository
     teamId,
     datasetId,
     collectionIds,
+    excludedCollectionIds,
     maxRows = DEFAULT_BACKUP_EXPORT_LIMIT,
     signal,
     tx,
@@ -1182,6 +1188,7 @@ export class MongoDatasetDataRepository
     teamId: string;
     datasetId: string;
     collectionIds?: readonly string[];
+    excludedCollectionIds?: readonly string[];
     maxRows?: number;
     signal?: AbortSignal;
   } & DbReadOptions): AsyncGenerator<DatasetDataBackupExportRowDTO> {
@@ -1212,7 +1219,10 @@ export class MongoDatasetDataRepository
         {
           teamId: teamOid,
           datasetId: datasetOid,
-          ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {})
+          ...(collectionFilter !== undefined ? { collectionId: collectionFilter } : {}),
+          ...(excludedCollectionIds?.length
+            ? { $and: [{ collectionId: { $nin: this.validUniqueOids(excludedCollectionIds) } }] }
+            : {})
         },
         DATASET_DATA_BACKUP_EXPORT_PROJECTION,
         {
@@ -1307,6 +1317,50 @@ export class MongoDatasetDataRepository
       )
       .lean();
     return rows.flatMap((row) => readVectorIds(row.indexes));
+  }
+
+  /** 已删分块本身就是进度，不做偏移分页，也不能跳过没有向量的分块。 */
+  async listDeletionBatch({
+    teamId,
+    datasetId,
+    collectionIds,
+    tx
+  }: Parameters<DatasetDataRepository['listDeletionBatch']>[0]) {
+    const docs = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          collectionId: { $in: this.validUniqueOids(collectionIds) }
+        },
+        { _id: 1, collectionId: 1, imageId: 1, 'indexes.dataId': 1 },
+        this.readOpts({ tx })
+      )
+      .limit(500)
+      .lean();
+    return docs.map((row) => ({
+      _id: String(row._id),
+      datasetId,
+      collectionId: String(row.collectionId),
+      imageId: row.imageId ?? undefined,
+      vectorIds: readVectorIds(row.indexes)
+    }));
+  }
+
+  async deleteBatch({
+    teamId,
+    datasetId,
+    ids,
+    tx
+  }: Parameters<DatasetDataRepository['deleteBatch']>[0]) {
+    return this.deleteManyCount(
+      {
+        teamId: this.oid(teamId),
+        datasetId: this.oid(datasetId),
+        _id: { $in: this.validUniqueOids(ids) }
+      },
+      this.txOpts(tx)
+    );
   }
 
   /** 批量删除前，按与 deleteByScope 相同的事务快照分页保存实际向量 ID。 */

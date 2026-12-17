@@ -20,7 +20,7 @@ import {
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 集合类型写契约枚举（决定目录树结构、删除清理、同步和训练分发路径，不可静默降级）。 */
 const DatasetCollectionTypeWriteSchema = strictEnum(DatasetCollectionTypeEnum, {
@@ -804,6 +804,7 @@ export type DatasetCollectionRepository = {
   findIdByApiFileId: (
     params: { teamId: string; datasetId: string; apiFileId: string } & DbReadOptions
   ) => Promise<string | null>;
+  /** 物理存在性检查供孤儿回收使用，包含正在清理的集合。业务读取使用 findById。 */
   existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
   findNameById: (params: { id: string } & DbReadOptions) => Promise<string | null>;
   findDatasetIdById: (
@@ -818,8 +819,31 @@ export type DatasetCollectionRepository = {
   createMany: (
     params: { items: readonly CreateDatasetCollectionWriteInput[] } & DbWriteOptions
   ) => Promise<DatasetCollectionDTO[]>;
+  touchForDataInsert: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    tx: DbSession;
+  }) => Promise<boolean>;
+  markForDeletion: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionIds: readonly string[];
+    tx: DbSession;
+  }) => Promise<number>;
+  iterateDeletionDatasets: () => AsyncGenerator<{ _id: string; teamId: string }>;
+  listPendingDeletion: (params: {
+    teamId: string;
+    datasetId: string;
+    tx: DbSession;
+  }) => Promise<(DatasetCollectionCleanupTargetDTO & DatasetCollectionIdTypeDTO)[]>;
+  listDeletingIds: (params: { teamId: string; datasetId: string }) => Promise<string[]>;
   deleteByIds: (
-    params: { collectionIds: readonly string[]; teamId?: string } & DbWriteOptions
+    params: {
+      collectionIds: readonly string[];
+      teamId?: string;
+      markedOnly?: boolean;
+    } & DbWriteOptions
   ) => Promise<number>;
   deleteByDatasets: (
     params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions

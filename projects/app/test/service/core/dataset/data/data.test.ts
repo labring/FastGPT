@@ -446,6 +446,35 @@ describe('Dataset data service', () => {
   });
 
   describe('createDatasetData', () => {
+    it('rejects an in-flight insert when deletion commits after embedding', async () => {
+      const { root, dataset, collection } = await createDatasetContext();
+      const teamId = String(root.teamId);
+      const datasetId = String(dataset._id);
+      const collectionId = String(collection._id);
+      await expect(
+        createDatasetData({
+          teamId,
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          q: 'in flight',
+          embeddingModel,
+          commit: async (write) => {
+            await runInTransaction((tx) =>
+              injectRepo(DatasetCollectionRepoToken).markForDeletion({
+                teamId,
+                datasetId,
+                collectionIds: [collectionId],
+                tx
+              })
+            );
+            await runInTransaction(write);
+          }
+        })
+      ).rejects.toBe(DatasetErrEnum.unExistCollection);
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+    });
+
     it('does not persist synonym state when the feature is disabled', async () => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const { root, dataset, collection } = await createDatasetContext();

@@ -166,5 +166,7 @@ export type DatasetQaTrainingRepository = {
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }) => Promise<number>;
-  deleteMany: (params: DatasetQaTrainingDeleteScope & { tx?: DbSession }) => Promise<number>;
+  deleteMany: (
+    params: DatasetQaTrainingDeleteScope & { tx?: DbSession; batchSize?: number }
+  ) => Promise<number>;
 };

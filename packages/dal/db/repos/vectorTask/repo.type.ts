@@ -38,6 +38,10 @@ export type VectorTask = z.infer<typeof VectorTaskSchema>;
 export type VectorTaskRepository = {
   register: (scope: VectorScope) => Promise<string>;
   confirmWrite: (id: string) => Promise<void>;
+  registerDeletions: (params: {
+    groups: { scope: VectorScope; vectorIds: string[] }[];
+    tx: DbSession;
+  }) => Promise<string | undefined>;
   publish: (params: {
     scope: VectorScope;
     writingId?: string;

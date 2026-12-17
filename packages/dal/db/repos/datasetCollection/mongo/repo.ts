@@ -157,6 +157,9 @@ const PERMISSION_SOURCE_PROJECTION = {
   inheritPermission: 1
 } as const;
 const BASIC_META_PROJECTION = { _id: 1, parentId: 1, name: 1, metadata: 1 } as const;
+const PendingDeletionSchema = DatasetCollectionCleanupTargetReadSchema.merge(
+  DatasetCollectionIdTypeReadSchema
+);
 const DELETE_DETAIL_PROJECTION = {
   _id: 1,
   teamId: 1,
@@ -653,7 +656,10 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    const row = await this.model.findOne({ _id: idOid }, ID_PROJECTION, readOpts).lean();
+    // 孤儿回收仅检查物理存在性，不能抢先清空标记集合的图片和向量引用。
+    const row = await this.model
+      .findOne({ _id: idOid }, ID_PROJECTION, { ...readOpts, includeDeleting: true })
+      .lean();
     return row !== null;
   }
 
@@ -774,11 +780,98 @@ export class MongoDatasetCollectionRepository
     return parsedDocs;
   }
 
+  /** 手工写入分块时同步更新有效集合，和删除标记竞争同一条记录。 */
+  async touchForDataInsert({
+    teamId,
+    datasetId,
+    collectionId,
+    tx
+  }: Parameters<DatasetCollectionRepository['touchForDataInsert']>[0]) {
+    const result = await this.model.updateOne(
+      {
+        _id: this.oid(collectionId),
+        teamId: this.oid(teamId),
+        datasetId: this.oid(datasetId),
+        deleteTime: null
+      },
+      { $currentDate: { updateTime: true } },
+      this.txOpts(tx)
+    );
+    return result.matchedCount === 1;
+  }
+
+  /** 标记、停训和释放唯一外部文件 ID 同时提交，旧 runId 不能再发布。 */
+  async markForDeletion({
+    teamId,
+    datasetId,
+    collectionIds,
+    tx
+  }: Parameters<DatasetCollectionRepository['markForDeletion']>[0]) {
+    const now = new Date();
+    let count = 0;
+    for (const ids of this.chunkBatch(
+      this.validUniqueOids(collectionIds),
+      MAX_MONGO_INSERT_CHUNK_SIZE
+    )) {
+      const result = await this.model.updateMany(
+        {
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          _id: { $in: ids },
+          deleteTime: null
+        },
+        { $set: { deleteTime: now, forbid: true }, $unset: { training: 1, externalFileId: 1 } },
+        this.txOpts(tx)
+      );
+      count += result.modifiedCount;
+    }
+    return count;
+  }
+
+  async *iterateDeletionDatasets() {
+    const cursor = this.model
+      .aggregate([
+        { $match: { deleteTime: { $type: 'date' } } },
+        { $group: { _id: '$datasetId', teamId: { $first: '$teamId' } } }
+      ])
+      .read('primary')
+      .cursor({ batchSize: 100 });
+    yield* this.iterateRows(cursor, DatasetCollectionReadSchema.pick({ _id: true, teamId: true }));
+  }
+
+  async listPendingDeletion({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['listPendingDeletion']>[0]) {
+    const rows = await this.model
+      .find(
+        { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: { $type: 'date' } },
+        { ...CLEANUP_TARGET_PROJECTION, type: 1 },
+        this.readOpts({ tx })
+      )
+      .limit(100)
+      .lean();
+    return rows.map((row) => this.parseRow(row, PendingDeletionSchema));
+  }
+
+  async listDeletingIds({ teamId, datasetId }: { teamId: string; datasetId: string }) {
+    const rows = await this.model
+      .find(
+        { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: { $type: 'date' } },
+        ID_PROJECTION,
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean();
+    return rows.map((row) => String(row._id));
+  }
+
   async deleteByIds({
     collectionIds,
     teamId,
+    markedOnly,
     tx
-  }: { collectionIds: readonly string[]; teamId?: string } & DbWriteOptions): Promise<number> {
+  }: Parameters<DatasetCollectionRepository['deleteByIds']>[0]): Promise<number> {
     const txOpts = this.txOpts(tx);
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     const oids = this.validUniqueOids(collectionIds);
@@ -792,6 +885,7 @@ export class MongoDatasetCollectionRepository
       txOpts,
       buildFilter: (idFilter) => ({
         ...(teamOid !== undefined ? { teamId: teamOid } : {}),
+        ...(markedOnly ? { deleteTime: { $type: 'date' as const } } : {}),
         _id: idFilter
       })
     });
@@ -1659,6 +1753,7 @@ export class MongoDatasetCollectionRepository
       operations.push({
         updateOne: {
           filter: {
+            deleteTime: null,
             _id: colOid,
             teamId: teamOid,
             datasetId: datasetOid,
@@ -1739,7 +1834,7 @@ export class MongoDatasetCollectionRepository
         id: item.id,
         op: {
           updateOne: {
-            filter: { _id: idOid, teamId: teamOid },
+            filter: { deleteTime: null, _id: idOid, teamId: teamOid },
             update: updateDoc
           }
         }
@@ -2409,6 +2504,7 @@ export class MongoDatasetCollectionRepository
       operations.push({
         updateOne: {
           filter: {
+            deleteTime: null,
             _id: colOid,
             teamId: teamOid,
             datasetId: datasetOid,
@@ -2563,6 +2659,7 @@ export class MongoDatasetCollectionRepository
         [
           {
             $match: {
+              deleteTime: null,
               teamId: teamOid,
               datasetId: buildEqOrInFilter(chunk),
               type: { $ne: DatasetCollectionTypeEnum.folder }
@@ -2622,12 +2719,14 @@ export class MongoDatasetCollectionRepository
       return [];
     }
 
+    // 检索排除列表需要包含标记后尚未清空的集合，并继续走原有覆盖索引。
+    const options = { ...readOpts, includeDeleting: true };
     const rows = await this.findManyByInChunks({
       values: datasetOids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
       projection: ID_PROJECTION,
       readSchema: DatasetCollectionIdReadSchema,
-      readOpts,
+      readOpts: options,
       buildFilter: (datasetFilter) => ({
         teamId: teamOid,
         datasetId: datasetFilter,
@@ -2852,6 +2951,7 @@ export class MongoDatasetCollectionRepository
       [
         {
           $match: {
+            deleteTime: null,
             teamId: teamOid,
             datasetId: datasetOid
           }
@@ -3239,7 +3339,7 @@ export class MongoDatasetCollectionRepository
       if (idOid === null) continue;
       operations.push({
         updateOne: {
-          filter: { _id: idOid, teamId: teamOid },
+          filter: { deleteTime: null, _id: idOid, teamId: teamOid },
           update: { $set: { tags: [...item.tags] } }
         }
       });
@@ -3855,7 +3955,7 @@ export class MongoDatasetCollectionRepository
       return;
     }
 
-    const filter = { _id: colOid, teamId: teamOid, datasetId: datasetOid };
+    const filter = { deleteTime: null, _id: colOid, teamId: teamOid, datasetId: datasetOid };
     if (mode.kind === 'bump') {
       const resumeUpdate = mode.resume ? buildTrainingResumeUpdate() : undefined;
       const setPayload: Record<string, unknown> = {
@@ -3912,7 +4012,7 @@ export class MongoDatasetCollectionRepository
     for (const op of operations) {
       const colOid = this.tryOid(op.collectionId);
       if (colOid === null) continue;
-      const filter = { _id: colOid, teamId: teamOid, datasetId: datasetOid };
+      const filter = { deleteTime: null, _id: colOid, teamId: teamOid, datasetId: datasetOid };
       if (op.kind === 'bump') {
         bulkOps.push({
           updateOne: {

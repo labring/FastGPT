@@ -62,6 +62,7 @@ export type DatasetCollectionMongoDoc = {
   hashRawText?: string;
 
   metadata?: Record<string, unknown>;
+  deleteTime?: Date;
   forbid?: boolean;
   inheritPermission?: boolean;
 
@@ -224,6 +225,7 @@ const DatasetCollectionMongoSchema = new Schema(
       default: {}
     },
 
+    deleteTime: Date,
     forbid: Boolean,
 
     inheritPermission: {
@@ -241,10 +243,37 @@ const DatasetCollectionMongoSchema = new Schema(
   { versionKey: false }
 );
 
-/**
- * dataset_collections 物理索引清单（原地冻结 10 条既有索引，不重命名、不新增墓碑）。
- */
+// 标记后立即退出业务读写。删除 Worker 显式指定 deleteTime，聚合和 bulkWrite 单独限定范围。
+DatasetCollectionMongoSchema.pre(
+  [
+    'find',
+    'findOne',
+    'countDocuments',
+    'distinct',
+    'findOneAndUpdate',
+    'updateOne',
+    'updateMany',
+    'deleteOne',
+    'deleteMany'
+  ],
+  function () {
+    const options = this.getOptions();
+    if (options.includeDeleting) {
+      delete options.includeDeleting;
+      return;
+    }
+    if (!('deleteTime' in this.getFilter())) this.where({ deleteTime: null });
+  }
+);
+
 const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
+  {
+    key: { teamId: 1, datasetId: 1, deleteTime: 1 },
+    options: {
+      name: 'fg_dataset_col_pending_delete',
+      partialFilterExpression: { deleteTime: { $type: 'date' } }
+    }
+  },
   // auth file
   { key: { teamId: 1, fileId: 1 } },
   // list collection; deep find collections

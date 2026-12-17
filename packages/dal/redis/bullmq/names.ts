@@ -17,6 +17,7 @@ export enum QueueNames {
   workflowAsync = 'workflowAsync',
 
   // Delete Queue
+  collectionDelete = 'collectionDelete',
   datasetDelete = 'datasetDelete',
   appDelete = 'appDelete',
   agentSkillDelete = 'agentSkillDelete',

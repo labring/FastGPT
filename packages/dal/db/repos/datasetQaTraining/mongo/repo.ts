@@ -11,7 +11,6 @@ import {
   MAX_DATASET_QA_TRAINING_LIST_LIMIT,
   type CreateDatasetQaTrainingWriteInput,
   type DatasetQaTrainingCounts,
-  type DatasetQaTrainingDeleteScope,
   type DatasetQaTrainingDomainDTO,
   type DatasetQaTrainingRepository,
   type DatasetQaTrainingScope,
@@ -419,8 +418,9 @@ export class MongoDatasetQaTrainingRepository
     datasetIds,
     collectionId,
     collectionIds,
+    batchSize,
     tx
-  }: DatasetQaTrainingDeleteScope & { tx?: DbSession }): Promise<number> {
+  }: Parameters<DatasetQaTrainingRepository['deleteMany']>[0]): Promise<number> {
     const txOpts = this.txOpts(tx);
     const filter = this.buildFilter({
       teamId,
@@ -431,6 +431,14 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter || Object.keys(filter).length === 0) return 0;
 
+    if (batchSize !== undefined) {
+      const rows = await this.model
+        .find(filter, { _id: 1 }, this.readOpts({ tx }))
+        .limit(clampQueryLimit(batchSize, { defaultLimit: 500, maxLimit: 500 }))
+        .lean();
+      if (!rows.length) return 0;
+      filter._id = { $in: rows.map((item) => item._id) };
+    }
     return this.deleteManyCount(filter, txOpts);
   }
 }
