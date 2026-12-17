@@ -17,6 +17,11 @@ import {
   getFileParseMemoryState,
   getUnknownFileParseBaseMemoryBytes
 } from './fileParseResource';
+import {
+  getReadFileFormat,
+  withReadFileMetrics,
+  type ReadFileCaller
+} from '../common/metrics/readFileWorker';
 import type { FileSource } from '../common/file/read/source';
 import {
   resolveFileSourceDeclaredExtension,
@@ -89,8 +94,7 @@ const getReadFileWorker = () => {
       },
       queueTimeoutMs: fileParseResourceConstants.queueTimeoutMs
     },
-    // 扩展名集合由上传白名单约束，可作为结构化日志中稳定、低基数的任务类型。
-    getTaskType: ({ extension }) => extension.replace(/^\./, '').toLowerCase() || 'unknown',
+    getTaskType: ({ extension }) => getReadFileFormat(extension),
     idleWorkerTimeoutMs: fileParseResourceConstants.idleWorkerTimeoutMs,
     minIdleWorkers: fileParseResourceConstants.minIdleWorkers
   });
@@ -126,10 +130,12 @@ const createUploadFileHandler = (imageKeyOptions?: ReadFileWorkerProps['imageKey
  */
 export const readRawContentFromSource = ({
   source,
+  caller,
   imageKeyOptions,
   signal: callerSignal
 }: {
   source: FileSource;
+  caller?: ReadFileCaller;
   imageKeyOptions?: ReadFileWorkerProps['imageKeyOptions'];
   signal?: AbortSignal;
 }) => {
@@ -167,9 +173,13 @@ export const readRawContentFromSource = ({
       imageKeyOptions
     },
     undefined,
-    {
+    withReadFileMetrics({
+      source: source.kind,
+      caller,
+      extension: initialExtension,
+      sizeBytes: source.kind === 'externalHttp' ? undefined : source.sizeBytes,
       uploadFile: createUploadFileHandler(imageKeyOptions),
-      loadFile: async (controller, workerSignal) => {
+      loadFile: async ({ controller, signal: workerSignal, onMaterialized }) => {
         // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
         const effectiveSignal = callerSignal
           ? AbortSignal.any([workerSignal, callerSignal])
@@ -191,6 +201,8 @@ export const readRawContentFromSource = ({
               : undefined
         });
         const finalExtension = resolveFileSourceExtension(materialized);
+        // 文件已完整读取。后续即使无法识别格式或解析预算超限，终态指标也要保留实际大小和格式。
+        onMaterialized({ extension: finalExtension, sizeBytes: materialized.buffer.length });
         if (!finalExtension) {
           throw new Error('Unable to determine a supported file extension from source metadata');
         }
@@ -227,7 +239,7 @@ export const readRawContentFromSource = ({
           }
         };
       }
-    }
+    })
   );
 
   if (!callerSignal) {
@@ -259,7 +271,12 @@ export const readRawContentFromBuffer = (props: {
     props.buffer.byteLength === sourceArrayBuffer.byteLength &&
     sourceArrayBuffer instanceof ArrayBuffer;
 
-  const uploadFile = createUploadFileHandler(props.imageKeyOptions);
+  const handlers = withReadFileMetrics({
+    source: 'buffer',
+    extension: props.extension,
+    sizeBytes: bufferSize,
+    uploadFile: createUploadFileHandler(props.imageKeyOptions)
+  });
 
   if (canTransferBuffer) {
     /**
@@ -275,7 +292,7 @@ export const readRawContentFromBuffer = (props: {
         imageKeyOptions: props.imageKeyOptions
       },
       [sourceArrayBuffer],
-      { uploadFile }
+      handlers
     );
   }
 
@@ -292,6 +309,6 @@ export const readRawContentFromBuffer = (props: {
       imageKeyOptions: props.imageKeyOptions
     },
     undefined,
-    { uploadFile }
+    handlers
   );
 };

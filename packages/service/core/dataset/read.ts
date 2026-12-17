@@ -96,6 +96,7 @@ export const readFileRawTextByUrl = async ({
   });
   const { rawText } = await retryFn(() =>
     readFileContentBySource({
+      caller: 'dataset',
       customPdfParse,
       sangforFileParseConfig,
       usageId,

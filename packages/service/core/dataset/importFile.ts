@@ -27,6 +27,7 @@ export const parseDatasetImportFile = async ({
   }
 
   const { rawText, tableInfo } = await readFileContentBySource({
+    caller: 'dataset_import',
     teamId,
     tmbId,
     source,

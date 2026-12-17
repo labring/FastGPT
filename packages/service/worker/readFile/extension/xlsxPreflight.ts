@@ -51,11 +51,7 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
   let insideTag = false;
   let quote = 0;
   let disabled = false;
-
-  const hasPrefix = (prefix: string) => {
-    if (tagLength < prefix.length) return false;
-    return tagBuffer.subarray(0, prefix.length).toString('ascii').toLowerCase() === prefix;
-  };
+  let specialEnd: '?>' | '-->' | ']]>' | undefined;
 
   const appendByte = (byte: number) => {
     if (tagLength >= maxXmlTagBytes) {
@@ -65,37 +61,28 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
     tagLength += 1;
   };
 
-  const isSpecialTagEnd = () => {
-    if (hasPrefix('<!--')) {
-      return (
-        tagLength >= 3 &&
-        tagBuffer[tagLength - 3] === 0x2d &&
-        tagBuffer[tagLength - 2] === 0x2d &&
-        tagBuffer[tagLength - 1] === 0x3e
-      );
+  // 仅在前缀刚收齐时识别特殊标记。普通 tag 不做 ASCII 解码，跨 chunk 保留终止符。
+  const scanPrefix = (): typeof specialEnd => {
+    // 与 Buffer.toString('ascii') 相同，比较时忽略最高位。
+    const marker = tagBuffer[1] & 0x7f;
+    if (tagLength === 2 && marker === 0x3f) return '?>';
+    if (marker !== 0x21) return;
+    if (tagLength === 4 && tagBuffer.toString('ascii', 0, 4) === '<!--') return '-->';
+    if (tagLength === 9) {
+      const prefix = tagBuffer.toString('ascii', 0, 9).toLowerCase();
+      if (prefix === '<!doctype') {
+        throw new Error('XLSX XML must not contain a DOCTYPE declaration');
+      }
+      if (prefix === '<![cdata[') return ']]>';
     }
-    if (hasPrefix('<![cdata[')) {
-      return (
-        tagLength >= 3 &&
-        tagBuffer[tagLength - 3] === 0x5d &&
-        tagBuffer[tagLength - 2] === 0x5d &&
-        tagBuffer[tagLength - 1] === 0x3e
-      );
-    }
-    if (hasPrefix('<?')) {
-      return (
-        tagLength >= 2 && tagBuffer[tagLength - 2] === 0x3f && tagBuffer[tagLength - 1] === 0x3e
-      );
-    }
-    return false;
   };
 
   const finishTag = () => {
-    const isIgnoredTag = hasPrefix('<!--') || hasPrefix('<![cdata[') || hasPrefix('<?');
-    const tag = isIgnoredTag ? undefined : tagBuffer.subarray(0, tagLength).toString('utf8');
+    const tag = specialEnd ? undefined : tagBuffer.toString('utf8', 0, tagLength);
     tagLength = 0;
     insideTag = false;
     quote = 0;
+    specialEnd = undefined;
     if (tag) onStartTag(tag);
   };
 
@@ -117,14 +104,16 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
 
         appendByte(byte);
 
-        if (hasPrefix('<!doctype')) {
-          throw new Error('XLSX XML must not contain a DOCTYPE declaration');
-        }
-        if (isSpecialTagEnd()) {
-          finishTag();
+        if (!specialEnd && tagLength <= 9) specialEnd = scanPrefix();
+        if (specialEnd) {
+          if (
+            byte === 0x3e &&
+            tagBuffer.toString('latin1', tagLength - specialEnd.length, tagLength) === specialEnd
+          ) {
+            finishTag();
+          }
           continue;
         }
-        if (hasPrefix('<!--') || hasPrefix('<![cdata[') || hasPrefix('<?')) continue;
 
         if (quote !== 0) {
           if (byte === quote) quote = 0;
@@ -142,6 +131,7 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
     },
     disable() {
       disabled = true;
+      specialEnd = undefined;
       tagLength = 0;
       insideTag = false;
       quote = 0;

@@ -87,6 +87,7 @@ parentPort.on('message', (message) => {
       parentPort.postMessage({
         id,
         type: message.fail ? 'error' : 'success',
+        processingDurationMs: message.processingDurationMs,
         data: message.fail ? 'simple failure' : { payload: message.payload }
       });
     }, message.delayMs || 0);
@@ -422,9 +423,13 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
-    await expect(pool.run({ resourceBytes: 81 })).rejects.toMatchObject({
+    const onFinished = vi.fn();
+    await expect(pool.run({ resourceBytes: 81 }, undefined, { onFinished })).rejects.toMatchObject({
       name: 'WorkerTaskResourceLimitError'
     });
+    expect(onFinished).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ outcome: 'resource_limit', executionDurationMs: 0 })
+    );
     expect(pool.workerQueue).toHaveLength(0);
     expect(pool.waitQueue).toHaveLength(0);
   });
@@ -779,7 +784,13 @@ describe('worker/utils WorkerPool', () => {
     const events: WorkerPoolEvent[] = [];
     const logger = createLogger();
     const pool = createPool<
-      { loadFile?: true; simple?: true; payload?: string; fail?: boolean },
+      {
+        loadFile?: true;
+        simple?: true;
+        payload?: string;
+        fail?: boolean;
+        processingDurationMs?: number;
+      },
       { payload?: string }
     >({
       name: WorkerNameEnum.readFile,
@@ -793,21 +804,40 @@ describe('worker/utils WorkerPool', () => {
       }
     });
     const blocker = await startBlockingTask(pool);
-    const queued = pool.run({ simple: true, payload: 'private input', fail: true });
+    const onFinished = vi.fn(() => {
+      throw new Error('Task metrics failed');
+    });
+    const queued = pool.run(
+      { simple: true, payload: 'private input', fail: true, processingDurationMs: 0.5 },
+      undefined,
+      {
+        onFinished
+      }
+    );
     blocker.release();
     await blocker.promise;
     await expect(queued).rejects.toBe('simple failure');
-    await expect(pool.run({ simple: true, payload: 'ok' })).resolves.toEqual({ payload: 'ok' });
+    await expect(
+      pool.run({ simple: true, payload: 'ok', processingDurationMs: NaN })
+    ).resolves.toEqual({ payload: 'ok' });
 
     const times = { queueDurationMs: expect.any(Number), executionDurationMs: expect.any(Number) };
     expect(events).toEqual([
       { type: 'created', replacement: false },
       { type: 'finished', taskType: 'load', firstTask: true, outcome: 'success', ...times },
-      { type: 'finished', taskType: 'count', firstTask: false, outcome: 'error', ...times },
+      {
+        type: 'finished',
+        taskType: 'count',
+        firstTask: false,
+        outcome: 'error',
+        processingDurationMs: 0.5,
+        ...times
+      },
       { type: 'created', replacement: true },
       { type: 'finished', taskType: 'count', firstTask: true, outcome: 'success', ...times }
     ]);
     const failed = events[2];
+    expect(onFinished).toHaveBeenCalledExactlyOnceWith(failed);
     if (failed.type !== 'finished') throw new Error('Missing task event');
     expect(failed.queueDurationMs).toBeGreaterThan(0);
     expect(failed.executionDurationMs).toBeGreaterThan(0);

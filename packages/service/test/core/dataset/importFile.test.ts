@@ -39,6 +39,7 @@ describe('parseDatasetImportFile', () => {
     expect(mockReadFileContentBySource).toHaveBeenCalledWith({
       teamId: defaultParams.teamId,
       tmbId: defaultParams.tmbId,
+      caller: 'dataset_import',
       source: defaultParams.source,
       getFormatText: false,
       forceSystemParse: true
@@ -61,6 +62,14 @@ describe('parseDatasetImportFile', () => {
     const rawText = await parseDatasetImportFile({
       ...defaultParams,
       filename: 'template.xlsx'
+    });
+    expect(mockReadFileContentBySource).toHaveBeenCalledWith({
+      teamId: defaultParams.teamId,
+      tmbId: defaultParams.tmbId,
+      source: defaultParams.source,
+      caller: 'dataset_import',
+      getFormatText: false,
+      forceSystemParse: true
     });
 
     expect(Papa.parse(rawText).data).toEqual([
