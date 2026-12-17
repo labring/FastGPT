@@ -1,4 +1,9 @@
-import { markedDeletionRoots, buildEqOrInFilter } from '../../../mongo/query';
+import {
+  assertValidMongoChunkSize,
+  buildEqOrInFilter,
+  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  markedDeletionRoots
+} from '../../../mongo/query';
 import type { FilterQuery, Types } from 'mongoose';
 import z from 'zod';
 import {
@@ -23,7 +28,6 @@ import {
   AgentSkillAvatarSnapshotReadSchema,
   AgentSkillFolderListItemReadSchema,
   AgentSkillFolderPathNodeReadSchema,
-  AgentSkillIdParentReadSchema,
   AgentSkillListItemReadSchema,
   AgentSkillNameStatusReadSchema,
   AgentSkillNodeReadSchema,
@@ -40,7 +44,6 @@ import {
   type AgentSkillField,
   type AgentSkillFolderListItemDTO,
   type AgentSkillFolderPathNodeDTO,
-  type AgentSkillIdParentDTO,
   type AgentSkillListItemDTO,
   type AgentSkillNameStatusDTO,
   type AgentSkillNodeDTO,
@@ -165,6 +168,12 @@ const AGENT_SKILL_PARENT_SNAPSHOT_PROJECTION = {
   parentId: 1
 } as const;
 
+const AgentSkillTeamDeletionRootReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  teamId: true,
+  parentId: true
+});
+
 const AGENT_SKILL_PENDING_CREATION_PROJECTION = {
   _id: 1,
   teamId: 1,
@@ -193,13 +202,33 @@ export class MongoAgentSkillRepository
     });
   }
 
-  async *iterateDeletionRoots() {
+  async *iterateDeletionRoots(params?: { teamId?: string }) {
+    const hasTeamScope = params?.teamId !== undefined;
+    const teamOid = params?.teamId !== undefined ? this.tryOid(params.teamId) : undefined;
+    if (teamOid === null) {
+      return;
+    }
+
+    const scope: Record<string, unknown> = hasTeamScope
+      ? { teamId: teamOid }
+      : { source: AgentSkillSourceEnum.personal };
     const cursor = this.model
-      .aggregate(
-        markedDeletionRoots(this.collection.name, { source: AgentSkillSourceEnum.personal })
-      )
+      .aggregate(markedDeletionRoots(this.collection.name, scope))
       .read('primary')
       .cursor({ batchSize: 100 });
+    // 按团队扫描时开启严格逐行校验（覆盖 parentId），防止损坏树边被静默吞掉或遗漏整棵子树清理；
+    // 全库恢复扫表沿用容错 skip，避免单条历史脏数据阻塞其他团队清理队列。
+    if (hasTeamScope) {
+      for await (const row of this.iterateRows(
+        cursor,
+        AgentSkillTeamDeletionRootReadSchema,
+        'strict'
+      )) {
+        if (row.teamId) yield { _id: row._id, teamId: row.teamId };
+      }
+      return;
+    }
+
     const schema = AgentSkillReadSchema.pick({ _id: true, teamId: true });
     for await (const row of this.iterateRows(cursor, schema)) {
       if (row.teamId) yield { _id: row._id, teamId: row.teamId };
@@ -817,24 +846,6 @@ export class MongoAgentSkillRepository
 
     const docs = await this.model.find(filter, AGENT_SKILL_ID_PROJECTION, readOpts).lean();
     return docs.map((doc) => this.parseRow(doc, AgentSkillIdReadSchema)._id);
-  }
-
-  async listIdParentsByTeam({
-    teamId,
-    tx,
-    useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<AgentSkillIdParentDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find({ teamId: teamOid }, AGENT_SKILL_PARENT_SNAPSHOT_PROJECTION, readOpts)
-      .lean();
-    // 团队删库根节点枚举必须逐行 Fail-Fast，防止静默丢行遗漏整棵子树清理。
-    return docs.map((doc) => this.parseRow(doc, AgentSkillIdParentReadSchema));
   }
 
   async countByTeam({
@@ -1489,6 +1500,61 @@ export class MongoAgentSkillRepository
       );
       modified += res.modifiedCount ?? 0;
     }
+    return modified;
+  }
+
+  async markDeletedByTeam({
+    teamId,
+    deleteTime,
+    batchSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    tx
+  }: {
+    teamId: string;
+    deleteTime?: Date;
+    batchSize?: number;
+  } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    assertValidMongoChunkSize(batchSize);
+    const resolvedDeleteTime =
+      deleteTime !== undefined ? PersistedDateSchema.parse(deleteTime) : new Date();
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return 0;
+    }
+
+    let modified = 0;
+    for (;;) {
+      const docs = await this.model
+        .find({ teamId: teamOid, deleteTime: null }, AGENT_SKILL_ID_PROJECTION, {
+          ...txOpts,
+          limit: batchSize
+        })
+        .lean();
+      if (docs.length === 0) {
+        break;
+      }
+
+      const ids = docs.map((doc) => this.parseRow(doc, AgentSkillIdReadSchema)._id);
+      const res = await this.model.updateMany(
+        {
+          _id: buildEqOrInFilter(this.validUniqueOids(ids)),
+          teamId: teamOid,
+          deleteTime: null
+        },
+        { $set: { deleteTime: resolvedDeleteTime } },
+        txOpts
+      );
+      const batchModified = res.modifiedCount ?? 0;
+      modified += batchModified;
+
+      if (docs.length < batchSize) {
+        break;
+      }
+      if (batchModified === 0 && (res.matchedCount ?? 0) > 0) {
+        break;
+      }
+    }
+
     return modified;
   }
 

@@ -65,10 +65,11 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.listActivePersonalFolders({ teamId: id }),
         () => repo.listTeamTransferItems({ teamId: id }),
         () => repo.listTeamIds({ teamId: id }),
-        () => repo.listIdParentsByTeam({ teamId: id }),
+        () => repo.markDeletedByTeam({ teamId: id }),
         () => repo.countByTeam({ teamId: id }),
         () => Array.fromAsync(repo.iteratePendingCreationSkills()),
         () => Array.fromAsync(repo.iterateDeletionRoots()),
+        () => Array.fromAsync(repo.iterateDeletionRoots({ teamId: id })),
         () =>
           repo.existsActivePersonalSkillInFolders({
             teamId: id,
@@ -1839,11 +1840,35 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(categoryListPlan.explain.hasCollscan).toBe(false);
       expect(categoryListPlan.explain.usesIndex('category_1')).toBe(true);
 
-      // listIdParentsByTeam & countByTeam：含已软删记录与孤立子节点，隔离异团队，且损坏行 fail-fast 并命中索引
+      // markDeletedByTeam（分批标记）、iterateDeletionRoots({ teamId })（跨批父子/已软删根/孤儿补偿）与 countByTeam：
+      // 隔离异团队、损坏行 fail-fast 且全部命中索引
       const delTeam = createEntityId();
       const otherTeam = createEntityId();
+      const deferredRootId = createEntityId();
+      // 先插入子技能与叶子技能（_id 较小，落入第一批），再插入父目录与孤儿（落入第二批），验证跨批父子识别。
+      const childSkill = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          parentId: deferredRootId,
+          name: 'Team Delete Child Skill',
+          teamId: delTeam,
+          tmbId
+        }
+      });
+      const extraLeaf = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          type: AgentSkillTypeEnum.skill,
+          parentId: deferredRootId,
+          name: 'Team Delete Extra Leaf',
+          teamId: delTeam,
+          tmbId
+        }
+      });
       const rootFolder = await repo.create({
         data: {
+          id: deferredRootId,
           source: AgentSkillSourceEnum.personal,
           type: AgentSkillTypeEnum.folder,
           name: 'Team Delete Root Folder',
@@ -1851,26 +1876,16 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
           tmbId
         }
       });
-      const childSkill = await repo.create({
+      const softDeletedRoot = await repo.create({
         data: {
           source: AgentSkillSourceEnum.personal,
           type: AgentSkillTypeEnum.skill,
-          parentId: rootFolder._id,
-          name: 'Team Delete Child Skill',
+          name: 'Already Soft Deleted Root',
           teamId: delTeam,
           tmbId
         }
       });
-      const softDeletedSkill = await repo.create({
-        data: {
-          source: AgentSkillSourceEnum.personal,
-          type: AgentSkillTypeEnum.skill,
-          name: 'Already Soft Deleted',
-          teamId: delTeam,
-          tmbId
-        }
-      });
-      await repo.markDeletedByIds({ ids: [softDeletedSkill._id], teamId: delTeam });
+      await repo.markDeletedByIds({ ids: [softDeletedRoot._id], teamId: delTeam });
       const orphanChildId = createEntityId();
       const missingParentId = createEntityId();
       await db.collection(AgentSkillCollectionName).insertOne({
@@ -1891,27 +1906,53 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
         }
       });
 
-      expect(await repo.listIdParentsByTeam({ teamId: 'invalid-team' })).toEqual([]);
-      expect(await repo.countByTeam({ teamId: 'invalid-team' })).toBe(0);
-      expect(await repo.countByTeam({ teamId: delTeam })).toBe(4);
-      const idParents = await repo.listIdParentsByTeam({ teamId: delTeam });
-      expect(idParents).toHaveLength(4);
-      expect(new Map(idParents.map((item) => [item._id, item.parentId]))).toEqual(
-        new Map<string, string | null>([
-          [rootFolder._id, null],
-          [childSkill._id, rootFolder._id],
-          [softDeletedSkill._id, null],
-          [orphanChildId, missingParentId]
-        ])
+      expect(await repo.markDeletedByTeam({ teamId: 'invalid-team' })).toBe(0);
+      expect(await Array.fromAsync(repo.iterateDeletionRoots({ teamId: 'invalid-team' }))).toEqual(
+        []
       );
+      expect(await repo.countByTeam({ teamId: 'invalid-team' })).toBe(0);
+      expect(await repo.countByTeam({ teamId: delTeam })).toBe(5);
 
-      const idParentsPlan = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: () => repo.listIdParentsByTeam({ teamId: delTeam })
-      });
-      expect(idParentsPlan.explain.hasCollscan).toBe(false);
-      expect(idParentsPlan.explain.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+      const updateManySpy = vi.spyOn(model, 'updateMany');
+      let markedCount = 0;
+      let markExplain!: Awaited<ReturnType<typeof captureAndExplainMongoQuery>>;
+      try {
+        markExplain = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: async () => {
+            markedCount = await repo.markDeletedByTeam({ teamId: delTeam, batchSize: 2 });
+          }
+        });
+        expect(updateManySpy).toHaveBeenCalledTimes(2);
+      } finally {
+        updateManySpy.mockRestore();
+      }
+      expect(markedCount).toBe(4);
+      expect(markExplain.explain.hasCollscan).toBe(false);
+      expect(markExplain.explain.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+      expect(await repo.markDeletedByTeam({ teamId: delTeam, batchSize: 2 })).toBe(0);
+      expect(await repo.countByTeam({ teamId: otherTeam })).toBe(1);
+      expect(await repo.findActiveIdsByIds({ ids: [childSkill._id, extraLeaf._id] })).toEqual([]);
+
+      // 跨批父子只输出父根；已软删根与孤立子节点均补偿为独立根；异团队隔离。
+      const aggregateSpy = vi.spyOn(model, 'aggregate');
+      let roots: Array<{ _id: string; teamId: string }> = [];
+      try {
+        roots = await Array.fromAsync(repo.iterateDeletionRoots({ teamId: delTeam }));
+        const aggregatePipeline = aggregateSpy.mock.calls[0]?.[0];
+        const aggregatePlan = inspectMongoExplainResult(
+          await model.aggregate(aggregatePipeline ?? []).explain('executionStats')
+        );
+        expect(aggregatePlan.hasCollscan).toBe(false);
+        expect(aggregatePlan.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+      } finally {
+        aggregateSpy.mockRestore();
+      }
+      expect(roots.map((item) => item._id).sort()).toEqual(
+        [rootFolder._id, softDeletedRoot._id, orphanChildId].sort()
+      );
+      expect(roots.every((item) => item.teamId === delTeam)).toBe(true);
 
       const countTeamSpy = vi.spyOn(model, 'countDocuments');
       try {
@@ -1926,7 +1967,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
         countTeamSpy.mockRestore();
       }
 
-      // listIdParentsByTeam 对损坏 parentId 行必须 fail-fast 抛 DbRecordCorruptedError
+      // iterateDeletionRoots({ teamId }) 对损坏 parentId 行必须 fail-fast 抛 DbRecordCorruptedError
       await db.collection(AgentSkillCollectionName).insertOne({
         _id: new Types.ObjectId(),
         parentId: 'corrupted-parent-id',
@@ -1936,9 +1977,10 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
         tmbId: new Types.ObjectId(tmbId),
         deleteTime: null
       });
-      await expect(repo.listIdParentsByTeam({ teamId: delTeam })).rejects.toBeInstanceOf(
-        DbRecordCorruptedError
-      );
+      await repo.markDeletedByTeam({ teamId: delTeam, batchSize: 2 });
+      await expect(
+        Array.fromAsync(repo.iterateDeletionRoots({ teamId: delTeam }))
+      ).rejects.toBeInstanceOf(DbRecordCorruptedError);
     } finally {
       await harness.close();
     }
@@ -1996,7 +2038,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
           })
         );
         await assertRejectsOceanBaseTx((obTx) =>
-          repo.listIdParentsByTeam({ teamId: 'bad-id', tx: obTx })
+          repo.markDeletedByTeam({ teamId: 'bad-id', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) => repo.countByTeam({ teamId: 'bad-id', tx: obTx }));
       }
