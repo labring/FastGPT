@@ -531,11 +531,29 @@ export class MongoOpenApiRepository
 
     let modified = 0;
     for (const chunk of this.chunkBatch(appOids)) {
+      const lowerHexes = chunk.map((oid) => oid.toHexString());
+      // 历史文档 appId 可能以大小写字符串或 ObjectId 存储，Schema 为 ObjectId 时直接传入字符串会被 Mongoose 强制转型；
+      // 须将 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $toLower 收到 ObjectId/null 报错。
       const result = await this.model.updateMany(
         {
           teamId: teamOid,
-          ...buildPersonalKeyTypeFilter(),
-          appId: buildEqOrInFilter(chunk)
+          $and: [
+            buildPersonalKeyTypeFilter(),
+            {
+              $or: [
+                { appId: buildEqOrInFilter(chunk) },
+                {
+                  $expr: {
+                    $cond: {
+                      if: { $eq: [{ $type: '$appId' }, 'string'] },
+                      then: { $in: [{ $toLower: '$appId' }, { $literal: lowerHexes }] },
+                      else: false
+                    }
+                  }
+                }
+              ]
+            }
+          ]
         },
         {
           $unset: { appId: '', appName: '' }

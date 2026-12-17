@@ -677,6 +677,81 @@ describe.each(createContractBackends({ mongoCollections: [openApiMongoCollection
       const untouchedCorrupt = await model.findById(legacyCorruptNullTypeId).lean();
       expect(untouchedCorrupt?.appId?.toHexString()).toBe(legacyAppId);
       expect(untouchedCorrupt?.tagIds?.map(String)).toEqual([legacyTagId]);
+
+      // 6) unsetDefaultAppByApps 同步清理历史字符串 appId（大小写 hex）与 ObjectId appId，且保持 IXSCAN
+      const mixedAppId = createEntityId();
+      const lowerStrKeyId = new Types.ObjectId();
+      const upperStrKeyId = new Types.ObjectId();
+      const oidKeyId = new Types.ObjectId();
+      const corruptStrNullTypeId = new Types.ObjectId();
+      await Promise.all([
+        ctx.insertRawRow({
+          table: OpenApiCollectionName,
+          row: {
+            _id: lowerStrKeyId,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(legacyScopeMember),
+            apiKey: 'fg-legacy-str-lower',
+            appId: mixedAppId.toLowerCase(),
+            appName: 'Lower String App'
+          }
+        }),
+        ctx.insertRawRow({
+          table: OpenApiCollectionName,
+          row: {
+            _id: upperStrKeyId,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(legacyScopeMember),
+            apiKey: 'fg-legacy-str-upper',
+            appId: mixedAppId.toUpperCase(),
+            appName: 'Upper String App'
+          }
+        }),
+        ctx.insertRawRow({
+          table: OpenApiCollectionName,
+          row: {
+            _id: oidKeyId,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(legacyScopeMember),
+            apiKey: 'fg-legacy-oid',
+            appId: new Types.ObjectId(mixedAppId),
+            appName: 'ObjectId App'
+          }
+        }),
+        ctx.insertRawRow({
+          table: OpenApiCollectionName,
+          row: {
+            _id: corruptStrNullTypeId,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(legacyScopeMember),
+            type: null,
+            apiKey: 'fg-legacy-str-null-type',
+            appId: mixedAppId.toLowerCase(),
+            appName: 'Corrupt Str Null'
+          }
+        })
+      ]);
+
+      let mixedModified = 0;
+      const mixedExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateMany',
+        run: async () => {
+          mixedModified = await repo.unsetDefaultAppByApps({ teamId, appIds: [mixedAppId] });
+        }
+      });
+      expect(mixedModified).toBe(3);
+      expect(mixedExplain.explain.hasStage('IXSCAN')).toBe(true);
+      expect(mixedExplain.explain.hasCollscan).toBe(false);
+
+      for (const clearedId of [lowerStrKeyId, upperStrKeyId, oidKeyId]) {
+        const doc = await repo.findById({ id: clearedId.toHexString() });
+        expect(doc?.appId).toBeUndefined();
+        expect(doc?.appName).toBeUndefined();
+      }
+      const rawCorruptStr = await model.collection.findOne({ _id: corruptStrNullTypeId });
+      expect(rawCorruptStr?.appId).toBe(mixedAppId.toLowerCase());
+      expect(rawCorruptStr?.appName).toBe('Corrupt Str Null');
     });
 
     it('normalizes historical raw rows and rejects corrupted fields fail-fast', async () => {
