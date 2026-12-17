@@ -2,15 +2,41 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
-import {
-  SERVICE_UNIT_TEST_DB_EXCEPTIONS,
-  SERVICE_UNIT_TEST_INCLUDES
-} from '../../packages/service/vitestProjectRules.mjs';
-import {
-  APP_UNIT_TEST_DB_EXCEPTIONS,
-  APP_UNIT_TEST_INCLUDES
-} from '../../projects/app/vitestProjectRules.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PLANNER_SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PLANNER_REPO_ROOT = path.resolve(PLANNER_SCRIPT_DIR, '../..');
+
+/**
+ * 按需加载包内 L0 零库分组规则：
+ * 完整仓库与包含规则文件的稀疏检出均直接复用单一事实源；
+ * 仅检出 `scripts/test` 的历史稀疏工作流（例如旧 PR 的 Pro CI）缺文件时保守退化为空白名单（按需启 Mongo），
+ * 避免规划器因 `ERR_MODULE_NOT_FOUND` 启动失败。
+ */
+const loadZeroDbRuleModule = async ({ relativePath, includesKey, exceptionsKey }) => {
+  const fullPath = path.join(PLANNER_REPO_ROOT, relativePath);
+  if (!existsSync(fullPath)) {
+    return { includes: [], exceptions: [] };
+  }
+  const mod = await import(pathToFileURL(fullPath).href);
+  return {
+    includes: Array.isArray(mod[includesKey]) ? mod[includesKey] : [],
+    exceptions: Array.isArray(mod[exceptionsKey]) ? mod[exceptionsKey] : []
+  };
+};
+
+const [SERVICE_ZERO_DB_RULE_LISTS, APP_ZERO_DB_RULE_LISTS] = await Promise.all([
+  loadZeroDbRuleModule({
+    relativePath: 'packages/service/vitestProjectRules.mjs',
+    includesKey: 'SERVICE_UNIT_TEST_INCLUDES',
+    exceptionsKey: 'SERVICE_UNIT_TEST_DB_EXCEPTIONS'
+  }),
+  loadZeroDbRuleModule({
+    relativePath: 'projects/app/vitestProjectRules.mjs',
+    includesKey: 'APP_UNIT_TEST_INCLUDES',
+    exceptionsKey: 'APP_UNIT_TEST_DB_EXCEPTIONS'
+  })
+]);
 
 export const DEFAULT_FULL_PROBABILITY = 0.05;
 // app 单测已超 790 文件，过低的绝对文件阈值（原 200）会使仅命中 26% 的普通 PR 被迫退化为全量回归；
@@ -41,14 +67,8 @@ const compileZeroDbRules = ({ includes, exceptions }) => ({
 });
 
 const ZERO_DB_PROJECT_RULES = {
-  app: compileZeroDbRules({
-    includes: APP_UNIT_TEST_INCLUDES,
-    exceptions: APP_UNIT_TEST_DB_EXCEPTIONS
-  }),
-  service: compileZeroDbRules({
-    includes: SERVICE_UNIT_TEST_INCLUDES,
-    exceptions: SERVICE_UNIT_TEST_DB_EXCEPTIONS
-  })
+  app: compileZeroDbRules(APP_ZERO_DB_RULE_LISTS),
+  service: compileZeroDbRules(SERVICE_ZERO_DB_RULE_LISTS)
 };
 
 /**

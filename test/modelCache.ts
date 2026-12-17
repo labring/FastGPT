@@ -118,13 +118,23 @@ export const syncModelTestHandleToRedis = async (
   await writeModelCatalogVersion(handle.version);
 };
 
-/** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取；零库 L0 单测首次读取时按需初始化默认内存快照。 */
-export const getModelTestDefaults = (): SystemDefaultModelType => {
+/**
+ * 统一获取当前测试目录快照；零库 L0 单测首次读取/局部更新时按需初始化默认内存快照。
+ * 若测试已通过 `publishModelTestHandle(undefined)` / `setModelTestMap(undefined)` 显式清空目录，
+ * 则保留 `undefined` 语义不再自动回填。
+ */
+const getOrInitModelTestHandle = (): ModelHandle | undefined => {
   let handle = getCachedSystemModelHandle();
   if (!handle && !hasExplicitModelHandleState) {
     handle = createDefaultTestModelHandle();
     publishModelTestHandle(handle, { syncRedis: false });
   }
+  return handle;
+};
+
+/** 测试显式注入目录，不再依赖 Node 全局变量。默认值按当前真实 handle 的槽位读取；零库 L0 单测首次读取时按需初始化默认内存快照。 */
+export const getModelTestDefaults = (): SystemDefaultModelType => {
+  const handle = getOrInitModelTestHandle();
   const defaults: SystemDefaultModelType = {};
   if (!handle) return defaults;
   for (const slot of [
@@ -146,7 +156,7 @@ export const getModelTestDefaults = (): SystemDefaultModelType => {
 
 /** 局部覆盖测试目录并发布新快照；未指定的数据保留，避免测试回写冻结的共享对象。 */
 export const setModelTestSnapshot = (patch: Partial<Parameters<typeof createModelHandle>[0]>) => {
-  const previous = getCachedSystemModelHandle();
+  const previous = getOrInitModelTestHandle();
   publishModelTestHandle(
     createModelHandle({
       defaultModels: getModelTestDefaults(),
@@ -173,7 +183,7 @@ export const setModelTestMap = (map?: Map<string, AIModelDataType>) => {
 
 export const getModelTestMap = () =>
   new Map(
-    (getCachedSystemModelHandle()?.getAllModels() ?? []).flatMap((model) => [
+    (getOrInitModelTestHandle()?.getAllModels() ?? []).flatMap((model) => [
       [`id:${model.modelId}`, model] as const,
       [`model:${model.model}`, model] as const
     ])
@@ -183,7 +193,7 @@ export const getModelTestMap = () =>
 export const addModelTestModel = (model: AIModelDataType) =>
   setModelTestSnapshot({
     models: [
-      ...(getCachedSystemModelHandle()?.getAllModels() ?? []).filter(
+      ...(getOrInitModelTestHandle()?.getAllModels() ?? []).filter(
         (item) => item.modelId !== model.modelId
       ),
       model

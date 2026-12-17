@@ -63,6 +63,37 @@ describe('clearTestMongoDirtyCollections cached handle tracking', () => {
     expect(await col.countDocuments({})).toBe(0);
   });
 
+  it('cleans target collections created by aggregation $out across consecutive tests', async () => {
+    const sourceCol = harness.client.connection.collection(collectionName);
+    await sourceCol.insertOne({ key: 'agg-out-seed', value: 1 });
+    await sourceCol
+      .aggregate([{ $match: { key: 'agg-out-seed' } }, { $out: 'agg_out_target' }])
+      .toArray();
+
+    expect(await harness.client.connection.collection('agg_out_target').countDocuments({})).toBe(1);
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await harness.client.connection.collection('agg_out_target').countDocuments({})).toBe(0);
+  });
+
+  it('cleans collections written via raw db.command while keeping read-only commands on fast path', async () => {
+    const db = harness.client.connection.db;
+    if (!db) {
+      throw new Error('Expected connected Mongo db instance');
+    }
+
+    await db.command({ ping: 1 });
+    await db.command({
+      insert: 'raw_command_written_target',
+      documents: [{ key: 'cmd-seed' }]
+    });
+
+    const targetCol = harness.client.connection.collection('raw_command_written_target');
+    expect(await targetCol.countDocuments({})).toBe(1);
+
+    await clearTestMongoDirtyCollections([harness.client]);
+    expect(await targetCol.countDocuments({})).toBe(0);
+  });
+
   it('surfaces non-NamespaceNotFound cleanup errors and retains dirty state for retry', async () => {
     const fakeClient = new Mongoose();
     const deleteManyError = Object.assign(new Error('simulated cleanup failure'), { code: 13 });

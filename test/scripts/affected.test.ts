@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -465,6 +473,48 @@ describe('affected test planner', () => {
       expect(cliRes.stderr).not.toContain('unregisteredGuard.test.ts');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs cleanly from a sparse scripts/test-only checkout without sibling vitestProjectRules files', () => {
+    const sparseRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-planner-')));
+    const targetRepo = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-target-')));
+    try {
+      const sparseScript = path.join(sparseRoot, 'scripts/test/affected.mjs');
+      mkdirSync(path.dirname(sparseScript), { recursive: true });
+      copyFileSync(path.join(REPO_ROOT, 'scripts/test/affected.mjs'), sparseScript);
+
+      mkdirSync(path.join(targetRepo, 'pro/admin/test'), { recursive: true });
+      writeFileSync(
+        path.join(targetRepo, 'pro/admin/package.json'),
+        '{"name":"@fastgpt/admin"}\n'
+      );
+      writeFileSync(
+        path.join(targetRepo, 'pro/admin/test/sample.test.ts'),
+        'export const ok = true;\n'
+      );
+
+      const res = spawnSync(
+        process.execPath,
+        [
+          sparseScript,
+          '--repo-root',
+          targetRepo,
+          '--scopes',
+          'admin',
+          '--include-pro',
+          '--force-full',
+          '--json'
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(res.status, res.stderr).toBe(0);
+      const plan = JSON.parse(res.stdout);
+      expect(plan.scopes.admin.mode).toBe('full');
+      expect(plan.scopes.admin.totalTests).toBe(1);
+    } finally {
+      rmSync(sparseRoot, { recursive: true, force: true });
+      rmSync(targetRepo, { recursive: true, force: true });
     }
   });
 });
