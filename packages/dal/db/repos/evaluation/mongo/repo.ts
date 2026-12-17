@@ -408,7 +408,11 @@ export class MongoEvaluationRepository
     return res.matchedCount > 0;
   }
 
-  async clearErrorMessage({ id, tx }: { id: string; tx?: DbSession }): Promise<boolean> {
+  async clearErrorMessage({
+    id,
+    expectedErrorMessage,
+    tx
+  }: Parameters<EvaluationRepository['clearErrorMessage']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const idOid = this.tryOid(id);
     if (idOid === null) {
@@ -416,7 +420,10 @@ export class MongoEvaluationRepository
     }
 
     const res = await this.model.updateOne(
-      { _id: idOid },
+      {
+        _id: idOid,
+        ...(expectedErrorMessage !== undefined ? { errorMessage: expectedErrorMessage } : {})
+      },
       { $unset: { errorMessage: '' } },
       txOpts
     );
